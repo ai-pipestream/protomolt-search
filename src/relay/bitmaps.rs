@@ -149,6 +149,8 @@ fn bitmap_filters(req: &crate::pb::FilterBitmapRequest) -> RequestFilters {
         geo: req.geo_filters.clone(),
         tree: req.filter.clone(),
         enumerate_max_rows: None,
+        filter_strategy: 0,
+        enumerate_all: false,
         patience_saturation_ppm: None,
         patience_hops: None,
         finish_settle_us: None,

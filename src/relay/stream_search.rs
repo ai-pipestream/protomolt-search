@@ -126,6 +126,8 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
         geo: start.geo_filters.clone(),
         tree: start.filter.clone(),
         enumerate_max_rows: start.enumerate_max_rows,
+        filter_strategy: start.filter_strategy,
+        enumerate_all: start.enumerate_all,
         patience_saturation_ppm: start.patience_saturation_ppm,
         patience_hops: start.patience_hops,
         finish_settle_us: None,

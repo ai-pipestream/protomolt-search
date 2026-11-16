@@ -10,9 +10,8 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, selection_query, AddDocumentsRequest, AddVectorsRequest, ClusterHealthRequest,
-    DenseQualityPolicy, DenseQuery, DenseScoreMode, DocLineage, FacetValue, FusionMode,
-    HybridLegOptions, HybridSearchRequest, QueryRequest, SearchQuery, SearchRequest,
-    SelectionQuery,
+    DenseQualityPolicy, DenseQuery, DocLineage, FacetValue, FusionMode, HybridLegOptions,
+    HybridSearchRequest, QueryRequest, SearchQuery, SearchRequest, SelectionQuery,
 };
 use pipestream_search::vector::{VectorIndex, VectorSearchOptions, EMBEDDED_TURBOVEC};
 use tokio::sync::mpsc;
@@ -403,6 +402,8 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             floor_greediness_ppm: None,
             floor_clamp_min: None,
             include_rerank_candidate: false,
+            filter_strategy: 0,
+            enumerate_all: false,
         }),
     )
     .await
@@ -428,6 +429,8 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             floor_greediness_ppm: None,
             floor_clamp_min: None,
             include_rerank_candidate: false,
+            filter_strategy: 0,
+            enumerate_all: false,
         }),
     )
     .await
@@ -463,6 +466,8 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             floor_greediness_ppm: None,
             floor_clamp_min: None,
             include_rerank_candidate: false,
+            filter_strategy: 0,
+            enumerate_all: false,
         }),
     )
     .await
@@ -489,7 +494,8 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
                 id: "dense".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     vector: public_query.clone(),
-                    score_mode: DenseScoreMode::Fp32Rerank as i32,
+                    execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
+                    precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
                     ..Default::default()
                 })),
             })),
@@ -556,12 +562,13 @@ candidates = {ROWS}
                     id: "dense".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         vector: public_query.clone(),
-                        score_mode: DenseScoreMode::Fp32Rerank as i32,
                         quality: Some(DenseQualityPolicy {
                             target_recall_ppm: 1_000_000,
                             max_candidates: ROWS as u32,
                             required_profile_fingerprint: String::new(),
                         }),
+                        execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
+                        precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
                         ..Default::default()
                     })),
                 })),

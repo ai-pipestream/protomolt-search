@@ -101,6 +101,8 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         vector: q_vec.clone(),
+                        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
+                            as i32,
                         ..Default::default()
                     })),
                 })),
@@ -164,6 +166,8 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                         id: "vec".into(),
                         query: Some(search_query::Query::Dense(DenseQuery {
                             vector: q_vec.clone(),
+                            execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
+                                as i32,
                             ..Default::default()
                         })),
                     })),
@@ -226,6 +230,9 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                                     id: "vec".into(),
                                     query: Some(search_query::Query::Dense(DenseQuery {
                                         vector: q_vec.clone(),
+                                        execution_mode:
+                                            pipestream_search::pb::DenseExecutionMode::Exhaustive
+                                                as i32,
                                         ..Default::default()
                                     })),
                                 })),

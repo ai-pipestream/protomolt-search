@@ -17,10 +17,9 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     selection_query, AddDocumentsRequest, AddVectorsRequest, AggregateOp, AggregateRequest,
-    Aggregation, DeleteDocumentsRequest, DenseQuery, DenseScoreMode, DocumentField, FacetValue,
-    FilterQuery, FlushRequest, IntegerValue, LexicalQuery, MapIntegerEntry,
-    MapUnsignedIntegerEntry, NumericValue, PhraseMatch, QueryRequest, QueryResponse, SearchQuery,
-    SelectionQuery,
+    Aggregation, DeleteDocumentsRequest, DenseQuery, DocumentField, FacetValue, FilterQuery,
+    FlushRequest, IntegerValue, LexicalQuery, MapIntegerEntry, MapUnsignedIntegerEntry,
+    NumericValue, PhraseMatch, QueryRequest, QueryResponse, SearchQuery, SelectionQuery,
 };
 use pipestream_search::placement::{
     PinnedLeaf, Placement, PlacementNodeConfig, PlacementTreeConfig,
@@ -359,12 +358,21 @@ fn lexical(text: &str, phrase: Option<u32>) -> SelectionQuery {
     )
 }
 
-fn dense(q: usize, mode: DenseScoreMode) -> SelectionQuery {
+fn dense(q: usize, fp32: bool) -> SelectionQuery {
     search(
         "v",
         pipestream_search::pb::search_query::Query::Dense(DenseQuery {
             vector: corpus()[q * DIM..(q + 1) * DIM].to_vec(),
-            score_mode: mode as i32,
+            execution_mode: if fp32 {
+                pipestream_search::pb::DenseExecutionMode::Balanced as i32
+            } else {
+                pipestream_search::pb::DenseExecutionMode::Exhaustive as i32
+            },
+            precision: if fp32 {
+                pipestream_search::pb::DensePrecisionRequest::Fp32 as i32
+            } else {
+                pipestream_search::pb::DensePrecisionRequest::Auto as i32
+            },
             ..Default::default()
         }),
     )
@@ -438,8 +446,8 @@ fn battery() -> Vec<(&'static str, QueryRequest)> {
             phrase.projections.clear();
             phrase
         }),
-        ("dense", request(dense(7, DenseScoreMode::Native))),
-        ("dense fp32", request(dense(7, DenseScoreMode::Fp32Rerank))),
+        ("dense", request(dense(7, false))),
+        ("dense fp32", request(dense(7, true))),
         (
             "filtered lexical",
             request(filtered(
@@ -449,10 +457,7 @@ fn battery() -> Vec<(&'static str, QueryRequest)> {
         ),
         (
             "filtered dense",
-            request(filtered(
-                "court == \"ca9\"",
-                dense(11, DenseScoreMode::Native),
-            )),
+            request(filtered("court == \"ca9\"", dense(11, false))),
         ),
     ];
     let mut with_aggregate = request(lexical("court", None));
@@ -508,6 +513,15 @@ fn same_documents(a: &[(&str, QueryResponse)], b: &[(&str, QueryResponse)], what
         ry.hits.clear();
         rx.next_cursor.clear();
         ry.next_cursor.clear();
+        // Parts per technique count the physical segments, which differ
+        // between the transplanted and the re-analyzed layouts.
+        for r in [&mut rx, &mut ry] {
+            if let Some(execution) = r.dense_execution.as_mut() {
+                for technique in &mut execution.techniques {
+                    technique.parts = 0;
+                }
+            }
+        }
         assert_eq!(rx, ry, "{what}: {name} differs outside the hits");
     }
 }

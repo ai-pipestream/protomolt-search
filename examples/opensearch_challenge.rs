@@ -657,6 +657,7 @@ fn search_leaf(workload: &Workload, dense: bool) -> SelectionQuery {
     let query = if dense {
         search_query::Query::Dense(DenseQuery {
             vector: workload.vector.clone(),
+            execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
             ..Default::default()
         })
     } else {

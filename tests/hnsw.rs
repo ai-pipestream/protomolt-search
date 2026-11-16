@@ -1,31 +1,27 @@
 //! The HNSW graph provider (`docs/hnsw.md`) served by real nodes behind a
-//! coordinator: it is selected by `vector_backend`, it is never treated as
-//! exact (EXACT, the legacy unspecified mode and AUTO without a policy
-//! refuse naming it), explicit ANN finds the FP32 top-k through a graph each
-//! node builds on seal/flush (while unsealed tails enumerate) and reports
-//! exact FP32 scores, AUTO qualifies it only through a policy bound to its
-//! scoring fingerprint, and the streaming scan reaches it with the request's
-//! candidate depth.
+//! coordinator: it is selected by `vector_backend`, EXHAUSTIVE and AUTO pin
+//! enumeration of every admitted row and match the FP32 oracle, BALANCED
+//! finds the FP32 top-k through a graph each node builds on seal/flush
+//! (while unsealed tails enumerate) and reports exact FP32 scores without
+//! certifying coverage, and the streaming scan reaches it with the
+//! request's candidate depth.
 
 mod common;
-
-use std::path::PathBuf;
 
 use common::{start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::dense_policy::DenseExecutionPolicy;
 use pipestream_search::hnsw::{HnswConfig, HNSW};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     filter_query, search_query, selection_query, stream_search_request, stream_search_response,
-    AddDocumentsRequest, AddVectorsRequest, BooleanQuery, CompositeSearchStrategy,
-    DenseExecutionMode, DenseFilterRegimes, DenseQuery, DenseScoreMode, FacetValue, FilterQuery,
-    FlushRequest, GetVectorBackendRequest, QueryRequest, QueryResponse, SearchQuery,
-    SelectionOperator, SelectionQuery, StartStreamSearch, StreamSearchRequest,
-    VectorQualityContract,
+    AddDocumentsRequest, AddVectorsRequest, BooleanQuery, CompositeSearchStrategy, DenseCoverage,
+    DenseExecutionMode, DenseFilterRegimes, DenseFilterStrategy, DenseQuery, DenseScorePrecision,
+    DenseTechnique, FacetValue, FilterQuery, FlushRequest, GetVectorBackendRequest, QueryRequest,
+    QueryResponse, SearchQuery, SelectionOperator, SelectionQuery, StartStreamSearch,
+    StreamSearchRequest, VectorQualityContract,
 };
 use pipestream_search::vector::VectorIndex;
 use tokio::sync::mpsc;
@@ -42,7 +38,6 @@ struct Fixture {
     addrs: Vec<String>,
     corpus: Vec<f32>,
     query_vector: Vec<f32>,
-    fingerprint: String,
     handles: Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
 }
 
@@ -131,7 +126,6 @@ async fn start_fixture() -> Fixture {
         addrs,
         corpus,
         query_vector: unit_vectors(1, DIM, 0x4A5E_0002),
-        fingerprint: graph_index().descriptor().scoring_fingerprint,
         handles,
     }
 }
@@ -145,7 +139,11 @@ fn dense_request(vector: &[f32], k: u32, mode: DenseExecutionMode) -> QueryReque
                 query: Some(search_query::Query::Dense(DenseQuery {
                     vector: vector.to_vec(),
                     execution_mode: mode as i32,
-                    score_mode: DenseScoreMode::Unspecified as i32,
+                    filter_strategy: if mode == DenseExecutionMode::Balanced {
+                        DenseFilterStrategy::Speed as i32
+                    } else {
+                        DenseFilterStrategy::Default as i32
+                    },
                     ..Default::default()
                 })),
             })),
@@ -187,7 +185,7 @@ async fn explicit_ann_returns_the_fp32_top_k_and_reports_the_graph() {
     for query_vector in queries.as_chunks::<DIM>().0 {
         let answer = query(
             &fixture.coordinator,
-            dense_request(query_vector, 5, DenseExecutionMode::Ann),
+            dense_request(query_vector, 5, DenseExecutionMode::Balanced),
         )
         .await
         .unwrap();
@@ -209,109 +207,44 @@ async fn explicit_ann_returns_the_fp32_top_k_and_reports_the_graph() {
     let response = response.unwrap();
     let outcome = response.dense_execution.unwrap();
     assert_eq!(outcome.provider_backend, HNSW);
-    assert_eq!(outcome.resolved_mode, DenseExecutionMode::Ann as i32);
+    assert_eq!(outcome.resolved_mode, DenseExecutionMode::Balanced as i32);
     assert_eq!(
         outcome.quality_contract,
         VectorQualityContract::ConfiguredAnn as i32
     );
-    assert!(!outcome.exhaustive_completion);
+    assert_eq!(outcome.coverage, DenseCoverage::CandidateSet as i32);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_graph_is_never_taken_for_exact() {
+async fn exhaustive_enumerates_every_row_and_matches_the_fp32_oracle() {
     let fixture = start_fixture().await;
-    for mode in [
-        DenseExecutionMode::Exact,
-        DenseExecutionMode::Unspecified,
-        DenseExecutionMode::Auto,
-    ] {
-        let error = query(
+    let truth = fp32_top(&fixture.corpus, &fixture.query_vector, 5);
+    for mode in [DenseExecutionMode::Exhaustive, DenseExecutionMode::Auto] {
+        let answer = query(
             &fixture.coordinator,
             dense_request(&fixture.query_vector, 5, mode),
         )
         .await
-        .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition, "{mode:?}");
-        assert!(
-            error.message().contains(HNSW),
-            "{mode:?}: {}",
-            error.message()
-        );
+        .unwrap();
+        let got: Vec<u64> = answer.hits.iter().map(|hit| hit.doc_id).collect();
+        let want: Vec<u64> = truth.iter().map(|hit| hit.0).collect();
+        assert_eq!(got, want, "{mode:?}");
+        let outcome = answer.dense_execution.unwrap();
+        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Exhaustive as i32);
+        assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+        assert_eq!(outcome.output_precision, DenseScorePrecision::Fp32 as i32);
+        assert!(outcome
+            .techniques
+            .iter()
+            .all(|t| t.technique == DenseTechnique::Fp32Scan as i32));
     }
-}
-
-/// A policy document through the file, as a coordinator loads it.
-fn load_policy(tag: &str, text: &str) -> DenseExecutionPolicy {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("hnsw_policy_{tag}_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("policy.toml");
-    std::fs::write(&path, text).unwrap();
-    let policy = DenseExecutionPolicy::load(&path).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    policy
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn auto_qualifies_the_graph_only_through_its_own_fingerprint() {
-    let fixture = start_fixture().await;
-    let policy_for = |fingerprint: &str, tag: &str| {
-        let text = format!(
-            "format_version = 1\npolicy_id = \"hnsw-v1\"\nembedding_model = \"test-embed\"\n\
-             corpus_generation = {GENERATION}\ncorpus_rows = {N_DOCS}\ndimensions = {DIM}\n\
-             provider_backend = \"{HNSW}\"\nscoring_fingerprint = \"{fingerprint}\"\n\
-             measured_queries = 16\n\n[[points]]\nk = 5\n\
-             filter_selectivity_ppm_min = 1000000\nfilter_selectivity_ppm_max = 1000000\n\
-             candidates = 10\nmeasured_recall_ppm = 990000\n"
-        );
-        load_policy(tag, &text)
-    };
-
-    // A policy measured at another graph configuration does not qualify.
-    let other = VectorIndex::from_backend_config(
-        DIM,
-        &HnswConfig {
-            ef_construction: 300,
-            ..Default::default()
-        }
-        .backend_config()
-        .unwrap(),
-    )
-    .unwrap()
-    .descriptor()
-    .scoring_fingerprint;
-    assert_ne!(other, fixture.fingerprint);
-    let coordinator = fixture
-        .coordinator
-        .clone()
-        .with_dense_execution_policy(policy_for(&other, "other"));
     let error = query(
-        &coordinator,
-        dense_request(&fixture.query_vector, 5, DenseExecutionMode::Auto),
+        &fixture.coordinator,
+        dense_request(&fixture.query_vector, 5, DenseExecutionMode::Unspecified),
     )
     .await
     .unwrap_err();
-    assert!(
-        error.message().contains("scoring_fingerprint"),
-        "{}",
-        error.message()
-    );
-
-    let coordinator = fixture
-        .coordinator
-        .clone()
-        .with_dense_execution_policy(policy_for(&fixture.fingerprint, "own"));
-    let response = query(
-        &coordinator,
-        dense_request(&fixture.query_vector, 5, DenseExecutionMode::Auto),
-    )
-    .await
-    .unwrap();
-    assert_eq!(response.hits.len(), 5);
-    let outcome = response.dense_execution.unwrap();
-    assert_eq!(outcome.resolved_mode, DenseExecutionMode::Ann as i32);
-    assert_eq!(outcome.policy_id, "hnsw-v1");
-    assert_eq!(outcome.candidate_depth, 10);
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
 
 /// The streaming scan reaches each node's graph walk with the request's
@@ -448,25 +381,13 @@ async fn candidate_depth_sizes_the_walk_and_is_reported() {
     for k in [5u32, 40] {
         let response = query(
             &fixture.coordinator,
-            dense_request(query_vector, k, DenseExecutionMode::Ann),
+            dense_request(query_vector, k, DenseExecutionMode::Balanced),
         )
         .await
         .unwrap();
         assert_eq!(response.hits.len(), k as usize);
         assert_eq!(response.dense_execution.unwrap().candidate_depth, k);
     }
-    let mut pooled = dense_request(query_vector, 5, DenseExecutionMode::Ann);
-    pooled.selection_k = 64;
-    if let Some(selection_query::Node::Search(search)) =
-        pooled.selection.as_mut().and_then(|s| s.node.as_mut())
-    {
-        if let Some(search_query::Query::Dense(dense)) = search.query.as_mut() {
-            dense.score_mode = DenseScoreMode::Fp32Rerank as i32;
-        }
-    }
-    let response = query(&fixture.coordinator, pooled).await.unwrap();
-    assert_eq!(response.hits.len(), 5);
-    assert_eq!(response.dense_execution.unwrap().candidate_depth, 64);
 }
 
 const FILTERED_SHARD_DOCS: usize = 7800;
@@ -544,7 +465,6 @@ async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         addrs: addrs.clone(),
         corpus,
         query_vector: Vec::new(),
-        fingerprint: String::new(),
         handles,
     };
     (fixture, addrs)
@@ -639,7 +559,12 @@ async fn a_filtered_ann_query_reports_its_regime_and_keeps_recall() {
             for query_vector in queries.as_chunks::<DIM>().0 {
                 let response = query(
                     &coordinator,
-                    filtered_dense_request(query_vector, K as u32, court, DenseExecutionMode::Ann),
+                    filtered_dense_request(
+                        query_vector,
+                        K as u32,
+                        court,
+                        DenseExecutionMode::Balanced,
+                    ),
                 )
                 .await
                 .unwrap();
@@ -676,7 +601,7 @@ async fn a_filtered_ann_query_reports_its_regime_and_keeps_recall() {
         dense_request(
             queries.as_chunks::<DIM>().0[0].as_slice(),
             K as u32,
-            DenseExecutionMode::Ann,
+            DenseExecutionMode::Balanced,
         ),
     )
     .await
@@ -723,7 +648,7 @@ async fn boolean_dense_leaves_are_answered_exactly_by_enumerate() {
         }
     };
     for query_vector in queries.as_chunks::<DIM>().0 {
-        for mode in [DenseExecutionMode::Exact, DenseExecutionMode::Unspecified] {
+        for mode in [DenseExecutionMode::Exhaustive, DenseExecutionMode::Auto] {
             for court in [None, Some("wide"), Some("narrow")] {
                 let mut expected: Vec<(u64, f32)> = fixture
                     .corpus
@@ -751,179 +676,16 @@ async fn boolean_dense_leaves_are_answered_exactly_by_enumerate() {
         }
         let error = query(
             &coordinator,
-            boolean(query_vector, DenseExecutionMode::Ann, None),
+            boolean(query_vector, DenseExecutionMode::Balanced, None),
         )
         .await
         .unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert!(error.message().contains("ANN"), "{}", error.message());
-    }
-}
-
-/// AUTO serves a filtered query under the enumerate threshold its policy
-/// point was measured with, not the provider's own. The same half-corpus
-/// mask is walked filter-aware under a threshold below its 3900 rows a shard
-/// and enumerated, exactly, under one above; the outcome names the
-/// threshold; and a filtered point that names none is refused, because the
-/// regime that would serve it is not the one anything measured.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_point_serves_a_filter_under_its_measured_threshold() {
-    const K: usize = 20;
-    let (fixture, addrs) = start_filtered_fixture().await;
-    let fingerprint = graph_index().descriptor().scoring_fingerprint;
-    let rows = FILTERED_SHARD_DOCS * SHARDS;
-    let policy = |tag: &str, threshold: Option<u32>| {
-        let threshold =
-            threshold.map_or_else(String::new, |rows| format!("enumerate_max_rows = {rows}\n"));
-        load_policy(
-            tag,
-            &format!(
-                "format_version = 1\npolicy_id = \"hnsw-filtered\"\n\
-                 embedding_model = \"test-embed\"\ncorpus_generation = {GENERATION}\n\
-                 corpus_rows = {rows}\ndimensions = {DIM}\nprovider_backend = \"{HNSW}\"\n\
-                 scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-                 [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 400000\n\
-                 filter_selectivity_ppm_max = 600000\ncandidates = {K}\n\
-                 measured_recall_ppm = 900000\n{threshold}"
-            ),
-        )
-    };
-    let query_vector = unit_vectors(1, DIM, 0x4A5E_0058);
-    let mut exact: Vec<(u64, f32)> = fixture
-        .corpus
-        .as_chunks::<DIM>()
-        .0
-        .iter()
-        .enumerate()
-        .filter(|(id, _)| court_of(*id) == "wide")
-        .map(|(id, row)| {
-            (
-                id as u64,
-                pipestream_search::exact_vectors::dot(row, &query_vector),
-            )
-        })
-        .collect();
-    exact.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    exact.truncate(K);
-    let exact: Vec<u64> = exact.into_iter().map(|hit| hit.0).collect();
-    let request =
-        || filtered_dense_request(&query_vector, K as u32, "wide", DenseExecutionMode::Auto);
-    for streaming in [false, true] {
-        let coordinator = CoordinatorServiceImpl::new(addrs.clone())
-            .with_bm25(
-                Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                Default::default(),
-            )
-            .with_topology_generation(GENERATION)
-            .with_stream_search(streaming);
-
-        let walked = coordinator
-            .clone()
-            .with_dense_execution_policy(policy("walked", Some(100)));
-        let response = query(&walked, request()).await.unwrap();
-        assert_eq!(response.hits.len(), K);
-        let outcome = response.dense_execution.unwrap();
-        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Ann as i32);
-        assert_eq!(outcome.filter_selectivity_ppm, 500_000);
-        assert_eq!(outcome.policy_point.unwrap().enumerate_max_rows, Some(100));
         assert!(
-            outcome
-                .planner_reason
-                .contains("enumerate threshold 100 rows"),
-            "{}",
-            outcome.planner_reason
-        );
-        assert_eq!(
-            outcome.filter_regimes,
-            Some(DenseFilterRegimes {
-                plain: SHARDS as u32,
-                ..Default::default()
-            }),
-            "streaming={streaming}"
-        );
-
-        let enumerated = coordinator
-            .clone()
-            .with_dense_execution_policy(policy("enumerated", Some(4000)));
-        let response = query(&enumerated, request()).await.unwrap();
-        let outcome = response.dense_execution.unwrap();
-        assert_eq!(
-            outcome.filter_regimes,
-            Some(DenseFilterRegimes {
-                enumerate: SHARDS as u32,
-                ..Default::default()
-            }),
-            "streaming={streaming}"
-        );
-        let got: Vec<u64> = response.hits.iter().map(|hit| hit.doc_id).collect();
-        assert_eq!(got, exact, "streaming={streaming}");
-
-        let unmeasured = coordinator
-            .clone()
-            .with_dense_execution_policy(policy("unmeasured", None));
-        let error = query(&unmeasured, request()).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(
-            error.message().contains("names no enumerate_max_rows"),
+            error.message().contains("approximate"),
             "{}",
             error.message()
         );
-
-        // A bridge-heavy sparse filter just above the policy's enumerate
-        // threshold starts filter-aware, hits its visit budget mid-walk,
-        // finishes by enumerating the remaining allowed rows without
-        // duplicates, and reports both `enumerate` and `budget_handoffs`.
-        let budget_policy = load_policy(
-            "budget-handoff",
-            &format!(
-                "format_version = 1\npolicy_id = \"hnsw-budget\"\n\
-                 embedding_model = \"test-embed\"\ncorpus_generation = {GENERATION}\n\
-                 corpus_rows = {rows}\ndimensions = {DIM}\nprovider_backend = \"{HNSW}\"\n\
-                 scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-                 [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 20000\n\
-                 filter_selectivity_ppm_max = 50000\ncandidates = {K}\n\
-                 measured_recall_ppm = 900000\nenumerate_max_rows = 150\n"
-            ),
-        );
-        let mut exact_sparse: Vec<(u64, f32)> = fixture
-            .corpus
-            .as_chunks::<DIM>()
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(id, _)| court_of(*id) == "sparse")
-            .map(|(id, row)| {
-                (
-                    id as u64,
-                    pipestream_search::exact_vectors::dot(row, &query_vector),
-                )
-            })
-            .collect();
-        exact_sparse.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        exact_sparse.truncate(K);
-        let exact_sparse: Vec<u64> = exact_sparse.into_iter().map(|hit| hit.0).collect();
-
-        let budgeted = coordinator
-            .clone()
-            .with_dense_execution_policy(budget_policy);
-        let response = query(
-            &budgeted,
-            filtered_dense_request(&query_vector, K as u32, "sparse", DenseExecutionMode::Auto),
-        )
-        .await
-        .unwrap();
-        let outcome = response.dense_execution.unwrap();
-        assert_eq!(
-            outcome.filter_regimes,
-            Some(DenseFilterRegimes {
-                enumerate: SHARDS as u32,
-                budget_handoffs: SHARDS as u32,
-                ..Default::default()
-            }),
-            "streaming={streaming}"
-        );
-        let got_sparse: Vec<u64> = response.hits.iter().map(|hit| hit.doc_id).collect();
-        assert_eq!(got_sparse, exact_sparse, "streaming={streaming}");
     }
 }
 
@@ -980,7 +742,7 @@ async fn unsealed_tail_enumerates_until_flushed() {
             .with_stream_search(streaming);
         let unsealed = query(
             &coordinator,
-            dense_request(&query_vector, 5, DenseExecutionMode::Ann),
+            dense_request(&query_vector, 5, DenseExecutionMode::Balanced),
         )
         .await
         .unwrap();
@@ -1005,7 +767,7 @@ async fn unsealed_tail_enumerates_until_flushed() {
             .with_stream_search(streaming);
         let sealed = query(
             &coordinator,
-            dense_request(&query_vector, 5, DenseExecutionMode::Ann),
+            dense_request(&query_vector, 5, DenseExecutionMode::Balanced),
         )
         .await
         .unwrap();
@@ -1022,97 +784,6 @@ async fn unsealed_tail_enumerates_until_flushed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_point_serves_patience_and_reports_stopped_walks() {
-    const K: u32 = 10;
-    const DEPTH: u32 = 256;
-    let (_fixture, addrs) = start_filtered_fixture().await;
-    let fingerprint = graph_index().descriptor().scoring_fingerprint;
-    let rows = FILTERED_SHARD_DOCS * SHARDS;
-    let policy = load_policy(
-        "patience-auto",
-        &format!(
-            "format_version = 1\npolicy_id = \"hnsw-patience\"\n\
-             embedding_model = \"test-embed\"\ncorpus_generation = {GENERATION}\n\
-             corpus_rows = {rows}\ndimensions = {DIM}\nprovider_backend = \"{HNSW}\"\n\
-             scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-             [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 1000000\n\
-             filter_selectivity_ppm_max = 1000000\ncandidates = {DEPTH}\n\
-             measured_recall_ppm = 990000\npatience_saturation_ppm = 900000\n\
-             patience_hops = 3\n"
-        ),
-    );
-    let query_vector = unit_vectors(1, DIM, 0x4A5E_0095);
-    for streaming in [false, true] {
-        let coordinator = CoordinatorServiceImpl::new(addrs.clone())
-            .with_bm25(
-                Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                Default::default(),
-            )
-            .with_topology_generation(GENERATION)
-            .with_stream_search(streaming)
-            .with_dense_execution_policy(policy.clone());
-        let response = query(
-            &coordinator,
-            dense_request(&query_vector, K, DenseExecutionMode::Auto),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.hits.len(), K as usize, "streaming={streaming}");
-        let outcome = response.dense_execution.unwrap();
-        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Ann as i32);
-        assert_eq!(outcome.candidate_depth, DEPTH);
-        let point = outcome.policy_point.unwrap();
-        assert_eq!(point.patience_saturation_ppm, Some(900_000));
-        assert_eq!(point.patience_hops, Some(3));
-        assert!(
-            outcome
-                .planner_reason
-                .contains("patience 900000 ppm over 3 hops"),
-            "streaming={streaming}: {}",
-            outcome.planner_reason
-        );
-        assert!(
-            outcome.patience_stopped > 0,
-            "streaming={streaming}: wide ef={DEPTH} walk with (s=0.90, p=3) must stop early on >=1 shard"
-        );
-    }
-
-    // Direct node validation: half-specified patience is InvalidArgument.
-    let mut node_client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
-    let half_err = node_client
-        .stream_search(tokio_stream::iter(vec![
-            pipestream_search::pb::StreamSearchRequest {
-                payload: Some(
-                    pipestream_search::pb::stream_search_request::Payload::Start(
-                        pipestream_search::pb::StartStreamSearch {
-                            request_id: "half-patience".into(),
-                            vector: query_vector.clone(),
-                            candidate_depth: Some(64),
-                            patience_saturation_ppm: Some(990_000),
-                            patience_hops: None,
-                            ..Default::default()
-                        },
-                    ),
-                ),
-            },
-        ]))
-        .await;
-    // Stream error arrives either immediately or as first item on the stream.
-    let status = match half_err {
-        Err(status) => status,
-        Ok(resp) => resp.into_inner().message().await.unwrap_err(),
-    };
-    assert_eq!(status.code(), tonic::Code::InvalidArgument);
-    assert!(
-        status
-            .message()
-            .contains("patience_saturation_ppm and patience_hops must be set together"),
-        "{}",
-        status.message()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects_exhaustive() {
     use pipestream_search::coordinator::RequestFilters;
     use pipestream_search::harness::serve_node;
@@ -1124,7 +795,6 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     use std::time::Duration;
 
     const PER_SHARD: usize = 1200;
-    const K: u32 = 10;
     let query_vector = unit_vectors(1, DIM, 0x4A5E_0100);
     let mut corpus = unit_vectors(PER_SHARD * 2, DIM, 0x4A5E_0101);
     // Plant the unique global #1 hit (exact match = score 1.0) at row 0 of
@@ -1246,41 +916,6 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
         Some(&planted_identity),
         "IdentityReady + ResolveStreamIdentities must resolve straggler's flushed #1 hit"
     );
-
-    // 2. Policy-driven `finish_settle_us` through `Query` under `AUTO`.
-    let fingerprint = graph_index().descriptor().scoring_fingerprint;
-    let policy = load_policy(
-        "finish-settle-auto",
-        &format!(
-            "format_version = 1\npolicy_id = \"hnsw-finish\"\n\
-             embedding_model = \"test-embed\"\ncorpus_generation = {GENERATION}\n\
-             corpus_rows = {}\ndimensions = {DIM}\nprovider_backend = \"{HNSW}\"\n\
-             scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-             [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 1000000\n\
-             filter_selectivity_ppm_max = 1000000\ncandidates = 200\n\
-             measured_recall_ppm = 990000\nfinish_settle_us = 45000\n",
-            PER_SHARD * 2
-        ),
-    );
-    let auto_coord = CoordinatorServiceImpl::new(addrs.clone())
-        .with_bm25(
-            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            Default::default(),
-        )
-        .with_topology_generation(GENERATION)
-        .with_dense_execution_policy(policy);
-    let qresp = query(
-        &auto_coord,
-        dense_request(&query_vector, K, DenseExecutionMode::Auto),
-    )
-    .await
-    .unwrap();
-    assert_eq!(qresp.hits[0].doc_id, planted_id);
-    assert_eq!(qresp.hits[0].identity.as_ref(), Some(&planted_identity));
-    let outcome = qresp.dense_execution.unwrap();
-    assert_eq!(outcome.shards_finished_early, 1);
-    assert_eq!(outcome.policy_point.unwrap().finish_settle_us, Some(45_000));
-    assert!(outcome.planner_reason.contains("finish settle 45000 us"));
 
     // 3. Coordinator deadline finish (`finish_deadline_us = 35_000`) sets
     //    `StreamEndReason::Deadline`.
@@ -1412,7 +1047,6 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
 
     const LOCAL_DIM: usize = 16;
     const K: u32 = 32;
-    const LOCAL_GENERATION: u64 = 19;
 
     let mut q = vec![0.0_f32; LOCAL_DIM];
     q[0] = 1.0;
@@ -1458,7 +1092,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
         cold[r * LOCAL_DIM] = -2.5 - (r as f32) * 0.005;
     }
     // Shard 2 (empty participant, 0 rows).
-    let (node_hot, fingerprint) = make_hnsw_shard(&hot, 0, 0);
+    let (node_hot, _) = make_hnsw_shard(&hot, 0, 0);
     let (node_cold, _) = make_hnsw_shard(&cold, 1_000, 2);
     let (node_empty, _) = make_hnsw_shard(&[], 2_000, 0);
 
@@ -1536,43 +1170,6 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     assert_eq!(underfilled.floors_sent, 0);
     assert_eq!(underfilled.shards_floor_pruned, 0);
     assert_eq!(underfilled.hits.len(), 256 + 512);
-
-    // 3. Policy `AUTO` qualification on HNSW carries `floor_greediness_ppm` + `floor_clamp_min`
-    //    and reports `shards_floor_pruned` on `DenseExecutionOutcome`.
-    let policy = load_policy(
-        "hnsw-floor-prune",
-        &format!(
-            "format_version = 1\npolicy_id = \"hnsw-floor\"\n\
-             embedding_model = \"test-embed\"\ncorpus_generation = {LOCAL_GENERATION}\n\
-             corpus_rows = {}\ndimensions = {LOCAL_DIM}\nprovider_backend = \"{HNSW}\"\n\
-             scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-             [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 1000000\n\
-             filter_selectivity_ppm_max = 1000000\ncandidates = 96\n\
-             measured_recall_ppm = 995000\nfloor_greediness_ppm = 500000\n\
-             floor_clamp_min = 8\n",
-            256 + 512
-        ),
-    );
-    let auto_coord = CoordinatorServiceImpl::new(addrs)
-        .with_bm25(
-            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            Default::default(),
-        )
-        .with_stream_search(true)
-        .with_topology_generation(LOCAL_GENERATION)
-        .with_dense_execution_policy(policy);
-    let qresp = query(&auto_coord, dense_request(&q, K, DenseExecutionMode::Auto))
-        .await
-        .unwrap();
-    assert_eq!(qresp.hits.len(), K as usize);
-    let outcome = qresp.dense_execution.unwrap();
-    assert!(outcome.shards_floor_pruned >= 1);
-    let pt = outcome.policy_point.unwrap();
-    assert_eq!(pt.floor_greediness_ppm, Some(500_000));
-    assert_eq!(pt.floor_clamp_min, Some(8));
-    assert!(outcome
-        .planner_reason
-        .contains("floor prune 500000 ppm (clamp 8)"));
 
     h0.abort();
     h1.abort();

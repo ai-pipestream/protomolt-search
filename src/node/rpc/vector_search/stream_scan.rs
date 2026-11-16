@@ -43,6 +43,17 @@ fn build_stream_options<'a>(
     if let Some(rows) = start.enumerate_max_rows {
         options = options.with_enumerate_max_rows(rows as usize);
     }
+    let controls = selection_controls(index, start.filter_strategy, start.enumerate_all)?;
+    options.filter_routing = controls.filter_routing;
+    if controls.enumerate_all {
+        options.allow = Some(
+            options
+                .allow
+                .unwrap_or(crate::vector::Mask::All(index.len())),
+        );
+        options.filter_regime = Some(crate::vector::FilterRegime::Enumerate);
+        options.enumerate_max_rows = None;
+    }
     if let Some(patience) =
         check_patience_options(index, start.patience_saturation_ppm, start.patience_hops)?
     {

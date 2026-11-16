@@ -1625,9 +1625,9 @@ async fn cascade_and_decomposed_fusion_through_relays_equal_the_flat_fanout() {
 }
 
 use pipestream_search::pb::{
-    filter_query, search_query, selection_query, BooleanQuery, CompositeSearchStrategy, DenseQuery,
-    FilterQuery, LexicalQuery, QueryHit, QueryRequest, SearchQuery, SelectionOperator,
-    SelectionQuery,
+    filter_query, search_query, selection_query, BooleanQuery, CompositeSearchStrategy,
+    DenseExecutionMode, DenseQuery, FilterQuery, LexicalQuery, QueryHit, QueryRequest, SearchQuery,
+    SelectionOperator, SelectionQuery,
 };
 
 fn cel_clause(id: &str, cel: &str) -> SelectionQuery {
@@ -1657,20 +1657,23 @@ fn dense_clause(id: &str, vector: &[f32]) -> SelectionQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 vector: vector.to_vec(),
+                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
         })),
     }
 }
 
-/// A dense clause reranked on the original vectors (`ExactVectorRescore`).
-fn fp32_clause(id: &str, vector: &[f32]) -> SelectionQuery {
+/// A dense clause scored from the original vectors (`ExactVectorRescore`):
+/// a BALANCED pool, or under EXHAUSTIVE every admitted row.
+fn fp32_clause(id: &str, vector: &[f32], mode: DenseExecutionMode) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 vector: vector.to_vec(),
-                score_mode: pipestream_search::pb::DenseScoreMode::Fp32Rerank as i32,
+                execution_mode: mode as i32,
+                precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
                 ..Default::default()
             })),
         })),
@@ -1797,12 +1800,15 @@ async fn filtered_and_boolean_queries_through_relays_equal_the_flat_fanout() {
                 Vec::new(),
             ),
         ),
-        ("fp32 rerank", fp32_clause("vec", &vector)),
+        (
+            "fp32 rerank",
+            fp32_clause("vec", &vector, DenseExecutionMode::Balanced),
+        ),
         (
             "boolean fp32 must filter",
             boolean(
                 vec![
-                    fp32_clause("vec", &vector),
+                    fp32_clause("vec", &vector, DenseExecutionMode::Exhaustive),
                     cel_clause("f", r#"court == "scotus""#),
                 ],
                 Vec::new(),

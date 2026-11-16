@@ -391,6 +391,8 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                     id: "v".to_string(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         vector: vecs[0..DIM].to_vec(),
+                        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
+                            as i32,
                         ..Default::default()
                     })),
                 })),
@@ -416,47 +418,51 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
     );
 
     // 2. Hybrid Composite RRF over TCP: also zero GetDocuments RPCs!
-    let hybrid_resp = SearchService::query(
-        &coord,
-        Request::new(QueryRequest {
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-                    operator: SelectionOperator::Or as i32,
-                    scoring: Some(SelectionScoreStrategy {
-                        strategy: Some(
-                            selection_score_strategy::Strategy::Rrf(RrfScore::default()),
-                        ),
-                    }),
-                    clauses: vec![
-                        SelectionQuery {
-                            node: Some(selection_query::Node::Search(SearchQuery {
-                                id: "v".to_string(),
-                                query: Some(search_query::Query::Dense(DenseQuery {
-                                    vector: vecs[0..DIM].to_vec(),
-                                    ..Default::default()
+    let hybrid_resp =
+        SearchService::query(
+            &coord,
+            Request::new(QueryRequest {
+                selection: Some(SelectionQuery {
+                    node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
+                        operator: SelectionOperator::Or as i32,
+                        scoring: Some(SelectionScoreStrategy {
+                            strategy: Some(selection_score_strategy::Strategy::Rrf(
+                                RrfScore::default(),
+                            )),
+                        }),
+                        clauses: vec![
+                            SelectionQuery {
+                                node: Some(selection_query::Node::Search(SearchQuery {
+                                    id: "v".to_string(),
+                                    query: Some(search_query::Query::Dense(DenseQuery {
+                                        vector: vecs[0..DIM].to_vec(),
+                                        execution_mode:
+                                            pipestream_search::pb::DenseExecutionMode::Exhaustive
+                                                as i32,
+                                        ..Default::default()
+                                    })),
                                 })),
-                            })),
-                        },
-                        SelectionQuery {
-                            node: Some(selection_query::Node::Search(SearchQuery {
-                                id: "l".to_string(),
-                                query: Some(search_query::Query::Lexical(LexicalQuery {
-                                    text: "lithium battery".to_string(),
-                                    analysis: Some(body_spec()),
-                                    ..Default::default()
+                            },
+                            SelectionQuery {
+                                node: Some(selection_query::Node::Search(SearchQuery {
+                                    id: "l".to_string(),
+                                    query: Some(search_query::Query::Lexical(LexicalQuery {
+                                        text: "lithium battery".to_string(),
+                                        analysis: Some(body_spec()),
+                                        ..Default::default()
+                                    })),
                                 })),
-                            })),
-                        },
-                    ],
-                })),
+                            },
+                        ],
+                    })),
+                }),
+                k: 2,
+                ..Default::default()
             }),
-            k: 2,
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+        )
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(hybrid_resp.hits[0].doc_id, 1);
     assert!(!hybrid_resp.hits[0].snippets.is_empty());
     assert_eq!(
@@ -472,6 +478,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                 id: "v".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     vector: vecs[0..DIM].to_vec(),
+                    execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                     ..Default::default()
                 })),
             })),

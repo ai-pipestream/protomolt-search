@@ -136,7 +136,6 @@ pub(crate) use aggregate_plan::PctMerge;
 pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
-pub use dense_execution::DenseRequestKey;
 pub(crate) use dense_execution::ExactRerankScores;
 pub use dense_execution::FleetVectorIdentity;
 use filters::mark_known;

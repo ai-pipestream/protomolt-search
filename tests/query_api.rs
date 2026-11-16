@@ -14,8 +14,8 @@ use pipestream_search::pb::{
     selection_score_strategy, AddDocumentsRequest, AddVectorsRequest, AggregateOp,
     AggregateRequest, Aggregation, Bm25SearchRequest, BooleanQuery, BoostQuery, BoostRescore,
     CascadeScore, CollapseSpec, CompositeScorer, CompositeSearchStrategy, DecomposedScore,
-    DeleteDocumentsRequest, DenseExecutionMode, DenseQualityPolicy, DenseQuery, DenseScoreMode,
-    DocLineage, FacetValue, FilterQuery, FlushRequest, FusionMode, HealthRequest, HybridLegOptions,
+    DeleteDocumentsRequest, DenseExecutionMode, DenseQualityPolicy, DenseQuery, DocLineage,
+    FacetValue, FilterQuery, FlushRequest, FusionMode, HealthRequest, HybridLegOptions,
     HybridSearchRequest, IntegerValue, LexicalQuery, QueryRequest, QueryResponse, QuerySort,
     QueryStreamCompletion, QueryStreamPhase, QueryStreamRequest, QueryStreamResponse,
     QueryStreamRevision, RrfScore, ScoreOp, ScoreStage, SearchQuery, SearchRequest,
@@ -403,6 +403,7 @@ fn dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 vector: vector.to_vec(),
+                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
         })),
@@ -415,7 +416,8 @@ fn fp32_dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 vector: vector.to_vec(),
-                score_mode: DenseScoreMode::Fp32Rerank as i32,
+                execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
+                precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
                 ..Default::default()
             })),
         })),
@@ -593,18 +595,21 @@ async fn single_leaves_execute_their_ordinary_routes() {
         .expect("every dense result reports its execution contract");
     assert_eq!(
         DenseExecutionMode::try_from(execution.requested_mode).unwrap(),
-        DenseExecutionMode::Unspecified
+        DenseExecutionMode::Exhaustive
     );
     assert_eq!(
         DenseExecutionMode::try_from(execution.resolved_mode).unwrap(),
-        DenseExecutionMode::Exact
+        DenseExecutionMode::Exhaustive
     );
     assert_eq!(execution.provider_backend, "embedded-turbovec");
     assert_eq!(
         VectorQualityContract::try_from(execution.quality_contract).unwrap(),
         VectorQualityContract::ExhaustiveNativeScore
     );
-    assert!(execution.exhaustive_completion);
+    assert_eq!(
+        execution.coverage,
+        pipestream_search::pb::DenseCoverage::ExhaustiveCertified as i32
+    );
     assert!(!execution.scoring_fingerprint.is_empty());
 }
 
@@ -627,7 +632,7 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
         ..Default::default()
     };
 
-    let exact = query(&coordinator, run(DenseExecutionMode::Exact))
+    let exact = query(&coordinator, run(DenseExecutionMode::Exhaustive))
         .await
         .unwrap();
     let auto = query(&coordinator, run(DenseExecutionMode::Auto))
@@ -645,24 +650,31 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
             .collect::<Vec<_>>()
     );
     for (response, requested) in [
-        (exact, DenseExecutionMode::Exact),
+        (exact, DenseExecutionMode::Exhaustive),
         (auto, DenseExecutionMode::Auto),
     ] {
         let outcome = response.dense_execution.unwrap();
         assert_eq!(outcome.requested_mode, requested as i32);
-        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Exact as i32);
-        assert!(outcome.exhaustive_completion);
+        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Exhaustive as i32);
+        assert_eq!(
+            outcome.coverage,
+            pipestream_search::pb::DenseCoverage::ExhaustiveCertified as i32
+        );
         assert!(!outcome.planner_reason.is_empty());
     }
 
-    let ann = query(&coordinator, run(DenseExecutionMode::Ann))
+    let fast = query(&coordinator, run(DenseExecutionMode::Fast))
         .await
         .unwrap_err();
-    assert_eq!(ann.code(), tonic::Code::FailedPrecondition);
-    assert!(ann.message().contains("ANN"), "{}", ann.message());
-    assert!(ann.message().contains("exhaustive"), "{}", ann.message());
+    assert_eq!(fast.code(), tonic::Code::FailedPrecondition);
+    assert!(fast.message().contains("FAST"), "{}", fast.message());
+    assert!(
+        fast.message().contains("never substituted"),
+        "{}",
+        fast.message()
+    );
 
-    let mut unknown = run(DenseExecutionMode::Exact);
+    let mut unknown = run(DenseExecutionMode::Exhaustive);
     let Some(selection_query::Node::Search(leaf)) =
         unknown.selection.as_mut().unwrap().node.as_mut()
     else {
@@ -750,7 +762,7 @@ candidates = {ROWS}
         ..Default::default()
     };
     let response = query(&coordinator, request.clone()).await.unwrap();
-    assert_eq!(response.executed, "search:fp32_rerank");
+    assert_eq!(response.executed, "search:fp32_pool");
     let physical = response.profile.as_ref().unwrap();
     assert!(physical.rerank_ms >= 0.0);
     assert_eq!(physical.rerank_rows, ROWS as u64);
@@ -792,12 +804,13 @@ candidates = {ROWS}
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     vector: query_vector.clone(),
-                    score_mode: DenseScoreMode::Fp32Rerank as i32,
                     quality: Some(DenseQualityPolicy {
                         target_recall_ppm: 1_000_000,
                         max_candidates: ROWS as u32,
                         required_profile_fingerprint: String::new(),
                     }),
+                    execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
+                    precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
                     ..Default::default()
                 })),
             })),

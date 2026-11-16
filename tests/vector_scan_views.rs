@@ -753,6 +753,8 @@ async fn public_named_dense_selection_matches_the_legacy_field_and_refuses_an_al
                         query: Some(search_query::Query::Dense(DenseQuery {
                             field: field.into(),
                             vector: fixture.vector.clone(),
+                            execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
+                                as i32,
                             ..Default::default()
                         })),
                     })),

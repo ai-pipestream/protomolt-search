@@ -24,8 +24,8 @@ use pipestream_search::pb::{
     install_snapshot_from_request, search_query, search_shard_request, search_shard_response,
     selection_query, AddDocumentsRequest, AddVectorsRequest, CommitReplacementsRequest,
     CompactShardRequest, ConfigureVectorBackendRequest, DeleteDocumentsRequest, DenseExecutionMode,
-    DenseQuery, ExportSnapshotRequest, FlushRequest, GetDocumentsRequest, HealthRequest,
-    InstallSnapshotFromRequest, QueryRequest, Replacement, ScoredHit, SearchQuery,
+    DenseFilterStrategy, DenseQuery, ExportSnapshotRequest, FlushRequest, GetDocumentsRequest,
+    HealthRequest, InstallSnapshotFromRequest, QueryRequest, Replacement, ScoredHit, SearchQuery,
     SearchShardRequest, SelectionQuery, StartShardSearch, VectorBackendConfig,
 };
 use pipestream_search::segments::{OpenedSegmentSet, SegmentCatalog, VectorLoad};
@@ -166,7 +166,8 @@ async fn ann_with_tail_stats(
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         vector: vector.to_vec(),
-                        execution_mode: DenseExecutionMode::Ann as i32,
+                        execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
+                        filter_strategy: pipestream_search::pb::DenseFilterStrategy::Speed as i32,
                         ..Default::default()
                     })),
                 })),
@@ -178,7 +179,7 @@ async fn ann_with_tail_stats(
         .into_inner();
     let outcome = response.dense_execution.unwrap();
     assert_eq!(outcome.provider_backend, HNSW);
-    assert_eq!(outcome.resolved_mode, DenseExecutionMode::Ann as i32);
+    assert_eq!(outcome.resolved_mode, DenseExecutionMode::Balanced as i32);
     (
         response.hits.iter().map(|h| (h.doc_id, h.score)).collect(),
         outcome.tail_enumerated_rows,
@@ -910,7 +911,10 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
                                 vector: q_vec.to_vec(),
-                                execution_mode: DenseExecutionMode::Ann as i32,
+                                execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced
+                                    as i32,
+                                filter_strategy: pipestream_search::pb::DenseFilterStrategy::Speed
+                                    as i32,
                                 ..Default::default()
                             })),
                         })),
@@ -1028,7 +1032,10 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
                                 vector: reader_probe.clone(),
-                                execution_mode: DenseExecutionMode::Ann as i32,
+                                execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced
+                                    as i32,
+                                filter_strategy: pipestream_search::pb::DenseFilterStrategy::Speed
+                                    as i32,
                                 ..Default::default()
                             })),
                         })),
@@ -1389,7 +1396,12 @@ async fn locality_reordering_round_trips_seal_compaction_collapse_and_column_fil
                                         id: "vec".into(),
                                         query: Some(search_query::Query::Dense(DenseQuery {
                                             vector: qv.clone(),
-                                            execution_mode: DenseExecutionMode::Ann as i32,
+                                            execution_mode:
+                                                pipestream_search::pb::DenseExecutionMode::Balanced
+                                                    as i32,
+                                            filter_strategy:
+                                                pipestream_search::pb::DenseFilterStrategy::Speed
+                                                    as i32,
                                             ..Default::default()
                                         })),
                                     })),
@@ -1429,7 +1441,11 @@ async fn locality_reordering_round_trips_seal_compaction_collapse_and_column_fil
                                                             DenseQuery {
                                                                 vector: qv.clone(),
                                                                 execution_mode:
-                                                                    DenseExecutionMode::Ann as i32,
+                                                                    DenseExecutionMode::Balanced
+                                                                        as i32,
+                                                                filter_strategy:
+                                                                    DenseFilterStrategy::Speed
+                                                                        as i32,
                                                                 ..Default::default()
                                                             },
                                                         )),
@@ -1509,7 +1525,12 @@ async fn locality_reordering_round_trips_seal_compaction_collapse_and_column_fil
                                         id: "vec".into(),
                                         query: Some(search_query::Query::Dense(DenseQuery {
                                             vector: qv.clone(),
-                                            execution_mode: DenseExecutionMode::Ann as i32,
+                                            execution_mode:
+                                                pipestream_search::pb::DenseExecutionMode::Balanced
+                                                    as i32,
+                                            filter_strategy:
+                                                pipestream_search::pb::DenseFilterStrategy::Speed
+                                                    as i32,
                                             ..Default::default()
                                         })),
                                     })),

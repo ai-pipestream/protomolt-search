@@ -105,13 +105,30 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
         Answer::Paged(response) => *response,
     };
-    answer.dense_execution = run.dense.execution;
+    answer.dense_execution = composite_receipt(run.dense)?;
     if let Some(bound) = &run.one_pass {
         answer
             .synonym_expansions
             .extend(bound.synonym_expansions.iter().cloned());
     }
     Ok(Routed::Done(Box::new(answer)))
+}
+
+/// The composite's dense receipt. Only plans whose receipt the provider fixes
+/// reach a composite (`prepare_dense::fp32_pool`), so the plan alone states it.
+fn composite_receipt(
+    dense: super::prepare_dense::DensePlan,
+) -> Result<Option<crate::pb::DenseExecutionOutcome>, Status> {
+    let (Some(mut outcome), Some(plan)) = (dense.execution, dense.plan) else {
+        return Ok(None);
+    };
+    let evidence = crate::dense_execution::Evidence {
+        requested: dense.rows,
+        rows: dense.rows,
+        ..Default::default()
+    };
+    crate::dense_execution::stamp(&plan, &evidence, &mut outcome)?;
+    Ok(Some(outcome))
 }
 
 /// The route request. The selection phase runs selection_k deep; the
@@ -135,6 +152,7 @@ fn hybrid_request(
         geo_filters: run.base.plan.geo_filters.clone(),
         filter: std::mem::take(&mut run.filter),
         enumerate_max_rows: knobs.enumerate_max_rows,
+        filter_strategy: knobs.filter_strategy,
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
         finish_settle_us: knobs.finish_settle_us,

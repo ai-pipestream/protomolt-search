@@ -1296,6 +1296,7 @@ async fn public_query_admits_every_field_before_statistics_or_selection() {
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "secret".into(),
                 vector: vec![0.25; 16],
+                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
         }),

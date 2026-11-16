@@ -2,7 +2,6 @@
 
 use super::*;
 
-mod auto;
 mod exact;
 mod fleet;
 mod provider;
@@ -57,15 +56,6 @@ pub struct FleetVectorIdentity {
     pub scoring_fingerprint: String,
     pub dimensions: u32,
     pub rows: u64,
-}
-
-/// Request-side key for dense execution policy lookup: raw `k`, optional
-/// `candidate_depth` (`selection_k`), and compiled filters for live selectivity.
-#[derive(Debug, Clone, Copy)]
-pub struct DenseRequestKey<'a> {
-    pub k: u32,
-    pub candidate_depth: u32,
-    pub filters: Option<&'a RequestFilters>,
 }
 
 /// Hold `actual` as the fleet-wide value on first sight, and refuse with

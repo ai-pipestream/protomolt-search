@@ -14,11 +14,10 @@ use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     score_signal, search_query, selection_query, selection_score_strategy, AddDocumentsRequest,
     AddVectorsRequest, BlendScore, BooleanQuery, BoostQuery, CascadeScore, CompositeScoreOperation,
-    CompositeScorer, CompositeSearchStrategy, DecomposedScore, DenseQuery, DenseScoreMode,
-    DocLineage, Explanation, FacetValue, FilterQuery, IntegerValue, LexicalQuery, QueryHit,
-    QueryRequest, QueryResponse, QuerySort, QueryStreamRequest, RrfScore, ScoreDimension, ScoreOp,
-    ScoreSignal, ScoreStage, SearchQuery, SelectionOperator, SelectionQuery,
-    SelectionScoreStrategy, TermPrefix,
+    CompositeScorer, CompositeSearchStrategy, DecomposedScore, DenseQuery, DocLineage, Explanation,
+    FacetValue, FilterQuery, IntegerValue, LexicalQuery, QueryHit, QueryRequest, QueryResponse,
+    QuerySort, QueryStreamRequest, RrfScore, ScoreDimension, ScoreOp, ScoreSignal, ScoreStage,
+    SearchQuery, SelectionOperator, SelectionQuery, SelectionScoreStrategy, TermPrefix,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -129,13 +128,22 @@ fn lexical_leaf(id: &str, query: LexicalQuery) -> SelectionQuery {
     }
 }
 
-fn dense_leaf(id: &str, vector: &[f32], mode: DenseScoreMode) -> SelectionQuery {
+fn dense_leaf(id: &str, vector: &[f32], fp32: bool) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 vector: vector.to_vec(),
-                score_mode: mode as i32,
+                execution_mode: if fp32 {
+                    pipestream_search::pb::DenseExecutionMode::Balanced as i32
+                } else {
+                    pipestream_search::pb::DenseExecutionMode::Exhaustive as i32
+                },
+                precision: if fp32 {
+                    pipestream_search::pb::DensePrecisionRequest::Fp32 as i32
+                } else {
+                    pipestream_search::pb::DensePrecisionRequest::Auto as i32
+                },
                 ..Default::default()
             })),
         })),
@@ -381,7 +389,7 @@ async fn dense_leaves_report_the_native_score_and_the_rerank_estimate() {
         &coordinator,
         QueryRequest {
             k: 4,
-            selection: Some(dense_leaf("vec", &qvec, DenseScoreMode::Native)),
+            selection: Some(dense_leaf("vec", &qvec, false)),
             ..Default::default()
         },
     )
@@ -398,7 +406,7 @@ async fn dense_leaves_report_the_native_score_and_the_rerank_estimate() {
         QueryRequest {
             k: 4,
             selection_k: 8,
-            selection: Some(dense_leaf("vec", &qvec, DenseScoreMode::Fp32Rerank)),
+            selection: Some(dense_leaf("vec", &qvec, true)),
             ..Default::default()
         },
     )
@@ -430,7 +438,7 @@ async fn composite_trees_recompose_their_fusion_arithmetic() {
     let (coordinator, qvec, _handles) = start_cluster().await;
     let leaves = || {
         vec![
-            dense_leaf("vec", &qvec, DenseScoreMode::Native),
+            dense_leaf("vec", &qvec, false),
             lexical_leaf("lex", lexical_query("zebra")),
         ]
     };
@@ -563,7 +571,7 @@ async fn boolean_roots_sum_their_clauses() {
                     must: vec![cel_filter("recent", "year >= 2")],
                     should: vec![
                         lexical_leaf("lex", lexical_query("zebra")),
-                        dense_leaf("vec", &qvec, DenseScoreMode::Native),
+                        dense_leaf("vec", &qvec, false),
                     ],
                     ..Default::default()
                 })),

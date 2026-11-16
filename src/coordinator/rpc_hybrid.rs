@@ -92,6 +92,8 @@ impl CoordinatorServiceImpl {
         // Compile one filter tree for both retrieval legs.
         let mut filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
         filters.enumerate_max_rows = req.enumerate_max_rows;
+        filters.filter_strategy = req.filter_strategy;
+        filters.enumerate_all = req.enumerate_all;
         filters.patience_saturation_ppm = req.patience_saturation_ppm;
         filters.patience_hops = req.patience_hops;
         filters.finish_settle_us = req.finish_settle_us;

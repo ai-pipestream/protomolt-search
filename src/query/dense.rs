@@ -7,12 +7,9 @@ use super::pool::{answer_pool, Answer, Routed};
 use super::rerank::{turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
 use super::run::Run;
-use super::selection::dense_score_mode;
+use crate::dense_execution::Route;
 use crate::pb::search_service_server::SearchService;
-use crate::pb::{
-    DenseExecutionMode, DenseQuery, DenseScoreMode, QueryHit, QueryResponse, SearchRequest,
-    SearchResponse,
-};
+use crate::pb::{DenseQuery, QueryHit, QueryResponse, SearchRequest, SearchResponse};
 
 pub(super) async fn execute_dense(
     mut run: Run<'_>,
@@ -21,7 +18,8 @@ pub(super) async fn execute_dense(
 ) -> Result<Routed, Status> {
     let base = run.base;
     let t_sel = std::time::Instant::now();
-    let request = search_request(&mut run, query);
+    let request = search_request(&mut run, query)?;
+    let requested = u64::from(request.k);
     let response = base
         .coordinator
         .search(crate::metrics::nested(Request::new(request)))
@@ -32,7 +30,7 @@ pub(super) async fn execute_dense(
         p.segments_total = response.segments_total;
         p.segments_skipped = response.segments_skipped;
     }
-    report_shard_regimes(&mut run, &response);
+    stamp_receipt(&mut run, &response, requested)?;
     let matched = matched(vec![id.to_string()], &base.plan.filter_ids);
     let mut hits: Vec<QueryHit> = response
         .hits
@@ -47,17 +45,24 @@ pub(super) async fn execute_dense(
             )
         })
         .collect();
-    let dense_mode = dense_score_mode(query)?;
-    let mut route = if run.dense.fp32_rerank {
-        fp32_rescore(&mut run, id, query, dense_mode, &mut hits).await?;
-        "search:fp32_rerank"
-    } else {
-        if base.req.explain {
-            for hit in &mut hits {
-                hit.explain = Some(crate::explain::dense(id, hit.score, dense_mode, None));
-            }
+    let mut route = match run.dense.route() {
+        Some(Route::Fp32Pool) => {
+            fp32_rescore(&mut run, id, query, &mut hits).await?;
+            "search:fp32_pool"
         }
-        "search"
+        Some(Route::Fp32AllRows) => {
+            fp32_rescore(&mut run, id, query, &mut hits).await?;
+            hits.truncate(run.depths.fetch_k as usize);
+            "search:fp32_scan"
+        }
+        _ => {
+            if base.req.explain {
+                for hit in &mut hits {
+                    hit.explain = Some(crate::explain::dense(id, hit.score, None));
+                }
+            }
+            "search"
+        }
     };
     let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
     if turbo_rerank(&base, &base.req.request_id, &sources, &mut hits).await? {
@@ -71,15 +76,21 @@ pub(super) async fn execute_dense(
     Ok(Routed::Done(Box::new(answer)))
 }
 
-fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
+fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> Result<SearchRequest, Status> {
     let knobs = run.dense.knobs;
-    SearchRequest {
+    let k = match run.dense.route() {
+        Some(Route::Fp32AllRows) => row_scan_depth(run)?,
+        _ => run.depths.fetch_k,
+    };
+    Ok(SearchRequest {
         request_id: run.base.req.request_id.clone(),
-        k: run.depths.fetch_k,
+        k,
         vector: query.vector.clone(),
         geo_filters: run.base.plan.geo_filters.clone(),
         filter: std::mem::take(&mut run.filter),
         enumerate_max_rows: knobs.enumerate_max_rows,
+        filter_strategy: knobs.filter_strategy,
+        enumerate_all: knobs.enumerate_all,
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
         finish_settle_us: knobs.finish_settle_us,
@@ -88,18 +99,50 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
         floor_clamp_min: knobs.floor_clamp_min,
         include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
         ..Default::default()
-    }
+    })
 }
 
-/// The regime the shards answered the filter in is theirs to report.
-fn report_shard_regimes(run: &mut Run<'_>, response: &SearchResponse) {
-    if let Some(outcome) = run.dense.execution.as_mut() {
-        outcome.filter_regimes = response.filter_regimes;
-        outcome.tail_enumerated_rows = response.tail_enumerated_rows;
-        outcome.patience_stopped = response.patience_stopped;
-        outcome.shards_finished_early = response.shards_finished_early;
-        outcome.shards_floor_pruned = response.shards_floor_pruned;
-    }
+/// An FP32 row scan fetches every row the fleet holds from the quantized
+/// scan, so the FP32 order covers the whole admitted set.
+fn row_scan_depth(run: &Run<'_>) -> Result<u32, Status> {
+    let rows = run.dense.rows.max(u64::from(run.depths.fetch_k));
+    let max_k = run.base.coordinator.max_k();
+    u32::try_from(rows)
+        .ok()
+        .filter(|rows| *rows <= max_k)
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "EXHAUSTIVE FP32 on a quantized provider scores all {rows} rows from the \
+                 FP32 sidecar, above this coordinator's max_k={max_k}; request QUANTIZED \
+                 precision, BALANCED, or raise --max-k"
+            ))
+        })
+}
+
+/// Validate what the shards reported against the plan and stamp it.
+fn stamp_receipt(
+    run: &mut Run<'_>,
+    response: &SearchResponse,
+    requested: u64,
+) -> Result<(), Status> {
+    let (Some(outcome), Some(plan)) = (run.dense.execution.as_mut(), run.dense.plan.as_ref())
+    else {
+        return Ok(());
+    };
+    let evidence = crate::dense_execution::Evidence {
+        regimes: response.filter_regimes,
+        parts: response
+            .segments_total
+            .saturating_sub(response.segments_skipped),
+        tail_enumerated_rows: response.tail_enumerated_rows,
+        patience_stopped: response.patience_stopped,
+        shards_finished_early: response.shards_finished_early,
+        shards_floor_pruned: response.shards_floor_pruned,
+        requested,
+        returned: response.hits.len() as u64,
+        rows: run.dense.rows,
+    };
+    crate::dense_execution::stamp(plan, &evidence, outcome)
 }
 
 fn rerank_sources(
@@ -127,7 +170,6 @@ async fn fp32_rescore(
     run: &mut Run<'_>,
     id: &str,
     query: &DenseQuery,
-    dense_mode: DenseScoreMode,
     hits: &mut [QueryHit],
 ) -> Result<(), Status> {
     let t0 = std::time::Instant::now();
@@ -140,17 +182,12 @@ async fn fp32_rescore(
     for hit in hits.iter_mut() {
         let score = *reranked.scores.get(&hit.doc_id).ok_or_else(|| {
             Status::failed_precondition(format!(
-                "FP32 rerank candidate {} has no exact score",
+                "FP32 candidate {} has no score from its original row",
                 hit.doc_id
             ))
         })?;
         if run.base.req.explain {
-            hit.explain = Some(crate::explain::dense(
-                id,
-                score,
-                dense_mode,
-                Some(hit.score),
-            ));
+            hit.explain = Some(crate::explain::dense(id, score, Some(hit.score)));
         }
         hit.score = score;
         hit.signals[0].score = score;
@@ -171,16 +208,16 @@ async fn fp32_rescore(
 }
 
 /// What only the dense route reports: the quality resolution that fixed
-/// the depth, and the execution outcome with the planner's reasons.
+/// the FP32 pool depth, and the execution outcome.
 fn report_dense(run: Run<'_>, response: &mut QueryResponse) {
     let mut dense = run.dense;
-    if dense.auto_default_depth {
+    if dense.quality_default {
         if let (Some(outcome), Some(resolution)) =
             (dense.execution.as_mut(), dense.quality.as_ref())
         {
             outcome.planner_reason.push_str(&format!(
-                "; FP32 rerank depth selection_k={} resolved through quality profile \
-                 {:?} default_target_recall_ppm={} (as an explicit DenseQualityPolicy would)",
+                "; FP32 pool depth selection_k={} resolved through quality profile {:?} \
+                 default_target_recall_ppm={}",
                 resolution.selection_k, resolution.profile_id, resolution.target_recall_ppm
             ));
         }
@@ -199,15 +236,5 @@ fn report_dense(run: Run<'_>, response: &mut QueryResponse) {
             provider_backend: resolution.provider_backend,
             scoring_fingerprint: resolution.scoring_fingerprint,
         });
-    if dense.fp32_rerank {
-        if let Some(outcome) = dense.execution.as_mut() {
-            if outcome.resolved_mode == DenseExecutionMode::Ann as i32 {
-                outcome.planner_reason.push_str(
-                    "; FP32 rerank rescored that candidate pool without widening it, so \
-                     the traversal stays approximate",
-                );
-            }
-        }
-    }
     response.dense_execution = dense.execution;
 }
