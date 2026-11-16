@@ -12,6 +12,7 @@ mod resolve;
 
 pub(crate) use direct::{verify_search, DirectControls};
 pub(in crate::coordinator) use evidence::{stream_evidence, unary_evidence};
+pub(in crate::coordinator) use resolve::FleetProfile;
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,

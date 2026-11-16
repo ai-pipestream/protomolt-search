@@ -37,6 +37,10 @@ Loading is strict and fails the coordinator by name:
   range; `enumerate_max_rows` is in `1..=corpus_rows`. Two points with the
   same `k`, depth, mode, output precision and shape must have disjoint
   selectivity bands.
+- Every point carries both techniques' measured latency
+  (`approximate_p50_us`/`p99_us`, `exhaustive_p50_us`/`p99_us`, and QPS),
+  and the document names the measured hardware (`hardware_fingerprint` and
+  the one `host` profile every shard shares).
 
 `corpus_version` is SHA-256 over every shard's statistics epoch and
 incarnation in shard order, read with a version-only `TermStats` from the
@@ -59,17 +63,28 @@ drift too.
    technique refuses, naming the drift.
 2. The coordinator measures the live filter selectivity of the request's
    filters under the caller's authority view (1,000,000 ppm unfiltered).
-3. A point qualifies when its `k`, selectivity band, output precision and
+3. The policy's `hardware_fingerprint` must equal the live fleet's: the
+   fingerprint of the one host profile every shard reports in
+   `GetVectorBackend` (CPU model, or on aarch64 Linux the CPU implementer,
+   part and variant; the runtime SIMD features; logical cores). The shard
+   count is not part of it, so adding a homogeneous replica keeps the
+   policy. Other hardware, mixed hosts, or a relay whose children differ
+   (it then reports no profile) fail closed like a drifted identity: AUTO
+   runs the exhaustive technique, names `hardware_fingerprint`, logs a
+   warning and counts the drift until `optimize()` runs on this fleet.
+4. A point qualifies when its `k`, selectivity band, output precision and
    execution shape (`STREAMING` when the coordinator streams dense search)
    match the request exactly, a named `selection_k` equals its `candidates`,
-   and its `measured_recall_ppm` meets `target_recall_ppm`. Among
-   qualifying points the fewest candidates wins, then `FAST` before
-   `BALANCED`. Nothing is interpolated; evidence never transfers across a
-   changed precision, routing or shape.
-4. The live provider must serve every regime the point was measured under
+   its `measured_recall_ppm` meets `target_recall_ppm`, **and** its
+   approximate technique measured faster than the exhaustive one
+   (`approximate_p50_us < exhaustive_p50_us`). Among qualifying points the
+   fastest p50 wins, then the fewest candidates, then `FAST`. Nothing is
+   interpolated; evidence never transfers across a changed precision,
+   routing, shape or hardware.
+5. The live provider must serve every regime the point was measured under
    (a graph walk, staged bit-plane selection, an enumerate threshold,
    patience, the selection precision); otherwise the request is refused.
-5. The plan runs at the point's depth and controls, with
+6. The plan runs at the point's depth and controls, with
    `policy_qualified = true`, `policy_id`, `policy_fingerprint`,
    `policy_point`, `filter_selectivity_ppm` and
    `evidence_scope = SELECTIVITY_BAND_BENCHMARK`. Coverage stays
@@ -89,3 +104,46 @@ advertises `staged_top_k`. `BALANCED` there selects by staged top-k
 exhaustive fallback, and an FP32 `BALANCED` leaf rescores the staged pool.
 Staged selection is a unary technique: a streaming coordinator does not
 offer it, and a node refuses it on the streaming route.
+
+## optimize()
+
+`SearchService.OptimizeDensePolicy` (Admin; `examples/dense_optimize.rs` is
+the CLI) measures the fleet it runs on and produces the policy:
+
+- **Sample.** The request supplies sample query vectors at the fleet's
+  dimension.
+- **Fleet.** Every shard must report the same host profile; mixed or
+  unprofiled shards, including a relay that hides them, refuse the sweep.
+  One sweep runs per coordinator at a time; a second is refused with
+  `ABORTED`.
+- **Sweep.** For each `k` band (default 10, 100, 1,000 and 10,000; the
+  requested bands are deduplicated, and none fitting the corpus and
+  `--max-k` is `INVALID_ARGUMENT`) the exhaustive technique runs every
+  sample query through the Query route as an explicit `EXHAUSTIVE` plan,
+  giving the truth and the exhaustive latency; its receipt must certify
+  exhaustive coverage. Each approximate technique the fleet serves (an HNSW
+  `BALANCED` walk, an HNSW `FAST` walk with patience, TurboVec staged
+  bit-plane selection) then runs at depths `k`, `2k`, `4k` and `8k` as a
+  direct `Search` whose controls the coordinator resolves to that
+  technique's plan or refuses, at the depth a qualified AUTO plan later
+  walks. On a quantized provider the cells are measured again at FP32
+  through `BALANCED` Query pools, whose receipt must show no fallback,
+  wherever the fleet can certify the FP32 truth. A cell records the worst
+  sample query's recall and both techniques' p50/p99 latency and QPS.
+- **Bound.** `max_runtime_ms` is required and bounds every query, not only
+  the gaps between them: a query still running at the bound is abandoned,
+  cells unfinished at the bound are not written, and the response says the
+  sweep was truncated. The run time is reported as `elapsed_ms`.
+- **Guard.** The fleet's identity and host profile are read again after the
+  sweep. If a write, a compaction or a host change moved them, the evidence
+  is discarded with `ABORTED` and nothing is installed.
+- **Install.** With `install`, the coordinator writes the policy atomically
+  to its `--dense-execution-policy` path through a temporary file unique to
+  that write (the previous file stays until the new one is complete), one
+  install at a time, and serves it to every request that starts
+  afterwards. Without a configured path, install is refused before the
+  sweep; the CLI still writes the returned document with `--out`.
+
+The first delivery measures the unfiltered band; filtered selectivity bands
+and fitting `enumerate_max_rows`, visit budgets and patience values per
+cell remain follow-ups, and a point that needs them is not produced.

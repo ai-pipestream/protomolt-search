@@ -19,6 +19,8 @@ pub(super) struct DenseProviderFacts {
     pub(super) staged: bool,
     pub(super) rows: u64,
     pub(super) generation: u64,
+    /// Each shard's host, in node order (empty for an unprofiled shard).
+    pub(super) hosts: Vec<Option<crate::pb::DenseHostProfile>>,
 }
 
 impl DenseProviderFacts {
@@ -39,12 +41,20 @@ impl DenseProviderFacts {
             staged: false,
             rows: identity.rows,
             generation: identity.topology_generation,
+            hosts: Vec::new(),
         }
     }
 
     /// Whether the provider proves exhaustive native scoring and completion.
     pub(super) fn exact_available(&self) -> bool {
         self.quality == crate::pb::VectorQualityContract::ExhaustiveNativeScore && self.exhaustive
+    }
+
+    /// The fingerprint of the one host profile every shard shares, or why
+    /// the fleet has none.
+    pub(super) fn hardware_fingerprint(&self) -> Result<String, String> {
+        crate::dense_policy::shared_host(&self.hosts)
+            .map(|host| crate::dense_policy::host_fingerprint(&host))
     }
 
     /// Whether the provider exposes a configured approximate traversal.
@@ -71,6 +81,7 @@ struct ShardFactsFold {
     bits_per_dimension: Option<u32>,
     staged: bool,
     rows: u64,
+    hosts: Vec<Option<crate::pb::DenseHostProfile>>,
 }
 
 impl ShardFactsFold {
@@ -90,6 +101,7 @@ impl ShardFactsFold {
             bits_per_dimension: None,
             staged: true,
             rows: 0,
+            hosts: Vec::new(),
         }
     }
 
@@ -157,6 +169,7 @@ impl ShardFactsFold {
             staged: self.staged && configured,
             rows: self.rows,
             generation,
+            hosts: self.hosts,
         }
     }
 }
@@ -239,6 +252,7 @@ impl CoordinatorServiceImpl {
             let (addr, backend) = task.await.map_err(|error| {
                 Status::internal(format!("dense execution preflight failed: {error}"))
             })??;
+            fold.hosts.push(backend.host.clone());
             fold.rows = fold
                 .rows
                 .checked_add(backend.num_vectors)

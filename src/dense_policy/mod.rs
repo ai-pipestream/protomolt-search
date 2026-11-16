@@ -13,7 +13,10 @@
 //! point whose key it matches exactly (`k`, selectivity band, output
 //! precision, execution shape, and a named candidate depth): no
 //! interpolation between points and no evidence carried across a changed
-//! precision, routing or shape.
+//! precision, routing or shape. Each point also carries the latency of its
+//! approximate technique and of the exhaustive one on the measured fleet's
+//! hardware ([`host_fingerprint`]); AUTO selects a point only where it was
+//! measured faster, and only on that hardware.
 
 use std::path::Path;
 
@@ -21,10 +24,15 @@ use prost::Message;
 
 use crate::pb::{DenseExecutionPolicyDocument, DensePolicyPoint};
 
+mod hardware;
 mod qualify;
+mod slot;
 #[cfg(test)]
 mod tests;
 mod validate;
+
+pub use hardware::{cpu_identity, host_fingerprint, local_host_profile, shared_host};
+pub use slot::{PolicySlot, SweepGuard};
 
 pub use qualify::{Qualification, Qualified, RequestKey};
 
@@ -84,10 +92,16 @@ impl DenseExecutionPolicy {
     }
 
     /// Write the binary document `load` reads, fsynced, through a temporary
-    /// file renamed into place so a reader never sees a partial policy.
+    /// file renamed into place so a reader never sees a partial policy. The
+    /// temporary name is unique to this write, so concurrent or retried
+    /// saves never share one.
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let bytes = self.document.encode_to_vec();
-        let temporary = path.with_extension("tmp");
+        let write_id = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".tmp-{}-{write_id}", std::process::id()));
+        let temporary = path.with_file_name(name);
         let write = || -> std::io::Result<()> {
             use std::io::Write;
             let mut file = std::fs::File::create(&temporary)?;
@@ -100,7 +114,10 @@ impl DenseExecutionPolicy {
                 None => Ok(()),
             }
         };
-        write().map_err(|error| format!("write dense execution policy {}: {error}", path.display()))
+        write().map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("write dense execution policy {}: {error}", path.display())
+        })
     }
 
     /// The policy binds to one live identity; the first field that
@@ -170,6 +187,10 @@ impl DenseExecutionPolicy {
 
     pub fn points(&self) -> &[DensePolicyPoint] {
         &self.document.points
+    }
+
+    pub fn hardware_fingerprint(&self) -> &str {
+        &self.document.hardware_fingerprint
     }
 
     pub fn document(&self) -> &DenseExecutionPolicyDocument {

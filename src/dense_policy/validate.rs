@@ -46,6 +46,14 @@ pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String>
     if doc.points.is_empty() {
         return Err("a policy measures at least one point".into());
     }
+    match &doc.host {
+        Some(host) if super::host_fingerprint(host) == doc.hardware_fingerprint => {}
+        _ => {
+            return Err(
+                "hardware_fingerprint must be the fingerprint of the measured host profile".into(),
+            )
+        }
+    }
     for (index, point) in doc.points.iter().enumerate() {
         self::point(point, doc.corpus_rows).map_err(|why| format!("point {index}: {why}"))?;
     }
@@ -113,7 +121,31 @@ fn point(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
             point.measured_recall_ppm
         ));
     }
+    latency(point)?;
     controls(point, corpus_rows)
+}
+
+/// Both techniques' latencies are measured: a positive p50 at most the p99.
+fn latency(point: &DensePolicyPoint) -> Result<(), String> {
+    for (name, p50, p99) in [
+        (
+            "approximate",
+            point.approximate_p50_us,
+            point.approximate_p99_us,
+        ),
+        (
+            "exhaustive",
+            point.exhaustive_p50_us,
+            point.exhaustive_p99_us,
+        ),
+    ] {
+        if p50 == 0 || p99 < p50 {
+            return Err(format!(
+                "{name} latency p50 {p50} us / p99 {p99} us is not a measurement"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {

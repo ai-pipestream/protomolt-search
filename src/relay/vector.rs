@@ -55,10 +55,14 @@ pub fn merge_vector_backend(
             ))
         })?;
     }
+    // The children's one shared host profile; mixed or unprofiled children
+    // leave the relay unprofiled, which the root never fingerprints.
+    let hosts: Vec<_> = reports.iter().map(|report| report.host.clone()).collect();
     Ok(crate::pb::GetVectorBackendResponse {
         descriptor: first.descriptor.clone(),
         config: first.config.clone(),
         num_vectors,
+        host: crate::dense_policy::shared_host(&hosts).ok(),
     })
 }
 

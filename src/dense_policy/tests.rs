@@ -19,6 +19,10 @@ fn point(k: u32, candidates: u32, recall: u32) -> DensePolicyPoint {
         output_precision: Precision::Fp32 as i32,
         filter_strategy: Strategy::EnumerateSmall as i32,
         shape: Shape::Unary as i32,
+        approximate_p50_us: 10,
+        approximate_p99_us: 20,
+        exhaustive_p50_us: 100,
+        exhaustive_p99_us: 200,
         ..Default::default()
     }
 }
@@ -37,6 +41,8 @@ fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDocument {
         measured_queries: 32,
         target_recall_ppm: 950_000,
         points,
+        hardware_fingerprint: host_fingerprint(&local_host_profile()),
+        host: Some(local_host_profile()),
     }
 }
 
@@ -207,6 +213,31 @@ fn qualification_binds_every_key_field_and_the_recall_target() {
             "{unqualified:?}"
         );
     }
+}
+
+#[test]
+fn a_point_that_meets_recall_but_measured_slower_routes_to_exhaustive() {
+    let mut slow = point(10, 40, 990_000);
+    slow.approximate_p50_us = 150;
+    slow.approximate_p99_us = 300;
+    let mut faster = point(10, 80, 990_000);
+    faster.approximate_p50_us = 60;
+    faster.approximate_p99_us = 90;
+    let policy = DenseExecutionPolicy::from_document(document(vec![slow])).unwrap();
+    let Qualification::Unqualified(reason) = policy.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("slower than exhaustive")
+    };
+    assert!(reason.contains("faster"), "{reason}");
+    let policy =
+        DenseExecutionPolicy::from_document(document(vec![point(10, 40, 990_000), faster]))
+            .unwrap();
+    let Qualification::Qualified(hit) = policy.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("qualifies")
+    };
+    assert_eq!(
+        hit.point.candidates, 40,
+        "fastest p50 wins over fewer candidates"
+    );
 }
 
 #[test]

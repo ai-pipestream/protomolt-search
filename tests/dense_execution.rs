@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::dense_policy::DenseExecutionPolicy;
+use pipestream_search::dense_policy::{host_fingerprint, local_host_profile, DenseExecutionPolicy};
 use pipestream_search::harness::{fake_ann, seeded_index};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -159,6 +159,8 @@ fn fake_policy(fingerprint: &str, generation: u64, corpus_version: String) -> Ve
         dimensions: DIM as u32,
         measured_queries: 16,
         target_recall_ppm: 950_000,
+        hardware_fingerprint: host_fingerprint(&local_host_profile()),
+        host: Some(local_host_profile()),
         points: vec![DensePolicyPoint {
             k: 3,
             filter_selectivity_ppm_min: 1_000_000,
@@ -171,6 +173,10 @@ fn fake_policy(fingerprint: &str, generation: u64, corpus_version: String) -> Ve
             output_precision: DenseScorePrecision::Quantized as i32,
             filter_strategy: DenseFilterStrategy::Speed as i32,
             shape: DenseExecutionShape::Unary as i32,
+            approximate_p50_us: 10,
+            approximate_p99_us: 20,
+            exhaustive_p50_us: 100,
+            exhaustive_p99_us: 200,
             ..Default::default()
         }],
     }

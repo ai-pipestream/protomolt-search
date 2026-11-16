@@ -54,7 +54,26 @@ struct PolicyDecision {
     selectivity_ppm: u32,
 }
 
+/// What `OptimizeDensePolicy` binds its evidence to.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::coordinator) struct FleetProfile {
+    pub(in crate::coordinator) caps: ProviderCaps,
+    pub(in crate::coordinator) identity: crate::dense_policy::LiveIdentity,
+    /// The host profile every shard shares, or why there is none.
+    pub(in crate::coordinator) host: Result<crate::pb::DenseHostProfile, String>,
+}
+
 impl CoordinatorServiceImpl {
+    /// The shard fleet's executable capabilities, identity and hardware.
+    pub(in crate::coordinator) async fn dense_fleet_profile(&self) -> Result<FleetProfile, Status> {
+        let facts = self.shard_dense_facts().await?;
+        Ok(FleetProfile {
+            caps: facts.caps(self.stream_search),
+            identity: facts.live_identity(self.dense_corpus_version().await?),
+            host: crate::dense_policy::shared_host(&facts.hosts),
+        })
+    }
+
     /// Prove the dense execution contract against every live shard before a
     /// dense route runs. Provider identity is generation-wide: mixed
     /// providers, score spaces, precisions or dimensions are refused rather
@@ -76,7 +95,8 @@ impl CoordinatorServiceImpl {
             )));
         }
         let caps = facts.caps(self.stream_search);
-        let decision = match (&self.dense_execution_policy, request.mode) {
+        let policy = self.dense_execution_policy.current();
+        let decision = match (policy.as_deref(), request.mode) {
             (Some(policy), crate::pb::DenseExecutionMode::Auto) => {
                 self.decide_auto(policy, request, &facts, &caps, key)
                     .await?
@@ -139,6 +159,22 @@ impl CoordinatorServiceImpl {
         let live = facts.live_identity(version);
         if let Err(drift) = policy.verify_identity(&live) {
             return drifted(request, caps, drift);
+        }
+        match facts.hardware_fingerprint() {
+            Ok(live) if live == policy.hardware_fingerprint() => {}
+            Ok(live) => {
+                return drifted(
+                    request,
+                    caps,
+                    format!(
+                        "hardware_fingerprint: policy {:?} was measured on {}, the live fleet \
+                         runs on {live}",
+                        policy.policy_id(),
+                        policy.hardware_fingerprint()
+                    ),
+                )
+            }
+            Err(why) => return drifted(request, caps, format!("hardware_fingerprint: {why}")),
         }
         let selectivity_ppm = self
             .dense_filter_selectivity(key.filters, facts.rows)

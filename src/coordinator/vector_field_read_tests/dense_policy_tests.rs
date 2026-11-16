@@ -28,6 +28,10 @@ fn view_point(band: u32, candidates: u32, recall: u32) -> crate::pb::DensePolicy
         output_precision: crate::pb::DenseScorePrecision::Quantized as i32,
         filter_strategy: crate::pb::DenseFilterStrategy::Speed as i32,
         shape: crate::pb::DenseExecutionShape::Unary as i32,
+        approximate_p50_us: 10,
+        approximate_p99_us: 20,
+        exhaustive_p50_us: 100,
+        exhaustive_p99_us: 200,
         ..Default::default()
     }
 }
@@ -50,6 +54,10 @@ async fn view_owner() -> (CoordinatorServiceImpl, Arc<crate::node::NodeServiceIm
             dimensions: 16,
             measured_queries: 20,
             target_recall_ppm: 950_000,
+            hardware_fingerprint: crate::dense_policy::host_fingerprint(
+                &crate::dense_policy::local_host_profile(),
+            ),
+            host: Some(crate::dense_policy::local_host_profile()),
             points: vec![
                 view_point(1_000_000, 1, 990_000),
                 view_point(500_000, 2, 980_000),

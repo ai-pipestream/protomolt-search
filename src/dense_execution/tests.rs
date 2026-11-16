@@ -335,6 +335,10 @@ fn measured(technique: DenseTechnique, output: Precision) -> crate::pb::DensePol
         output_precision: output as i32,
         filter_strategy: Strategy::Speed as i32,
         shape: crate::pb::DenseExecutionShape::Unary as i32,
+        approximate_p50_us: 10,
+        approximate_p99_us: 20,
+        exhaustive_p50_us: 100,
+        exhaustive_p99_us: 200,
         ..Default::default()
     }
 }

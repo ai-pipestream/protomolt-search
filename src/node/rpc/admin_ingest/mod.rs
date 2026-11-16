@@ -135,6 +135,7 @@ impl NodeServiceImpl {
                 descriptor: None,
                 config: None,
                 num_vectors: 0,
+                host: Some(crate::dense_policy::local_host_profile()),
             }));
         };
         let config = index
@@ -144,6 +145,7 @@ impl NodeServiceImpl {
             descriptor: Some(wire_backend_descriptor(index)),
             config: Some(wire_backend_config(&config)),
             num_vectors: index.len() as u64,
+            host: Some(crate::dense_policy::local_host_profile()),
         }))
     }
 

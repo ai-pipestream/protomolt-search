@@ -12,12 +12,11 @@ mod qualified;
 mod receipt;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-use plan::{HNSW_BALANCED, HNSW_FAST};
 
 pub(crate) use error::DenseError;
 pub(crate) use plan::{
-    output_precision, parse_request, resolve, DenseRequest, ProviderCaps, ResolvedDensePlan, Route,
+    output_precision, parse_request, resolve, DenseRequest, Preset, ProviderCaps,
+    ResolvedDensePlan, Route, HNSW_BALANCED, HNSW_FAST,
 };
 pub(crate) use qualified::qualified;
 pub(crate) use receipt::{planned_outcome, stamp, verify, Evidence};
