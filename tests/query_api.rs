@@ -350,7 +350,6 @@ async fn every_query_shape_and_collapse_carries_imported_identity() {
             let events = streamed_query(&coordinator, Some(request), 0).await;
             let (revisions, completion) = stream_parts(&events);
             for revision in revisions {
-                assert_eq!(revision.content_fingerprint_version, 2);
                 if revision.hits.is_empty() {
                     continue;
                 }
@@ -1432,9 +1431,7 @@ async fn boolean_candidate_rescore_preserves_the_ordinary_score_stage_bits() {
             query: Some(search_query::Query::Lexical(LexicalQuery {
                 text: "document".into(),
                 score_stages: vec![ScoreStage {
-                    operation: Some(pipestream_search::pb::score_stage::Operation::Op(
-                        ScoreOp::AddLinear as i32,
-                    )),
+                    op: ScoreOp::AddLinear as i32,
                     column: "year".into(),
                     weight: 0.125,
                     ..Default::default()

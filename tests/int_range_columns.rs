@@ -144,8 +144,11 @@ async fn start_integer_shards(
 fn range_field(column: &str, edges: &[f64]) -> RangeFacetField {
     RangeFacetField {
         column: column.to_string(),
-        key: String::new(),
-        edges: edges.to_vec(),
+        edges: edges
+            .iter()
+            .copied()
+            .map(pipestream_search::pb::FilterBound::num)
+            .collect(),
         ..Default::default()
     }
 }
@@ -153,7 +156,18 @@ fn range_field(column: &str, edges: &[f64]) -> RangeFacetField {
 /// A range facet's buckets as `(from, to, count)`, for hand-computed
 /// comparisons.
 fn buckets_of(rf: &pipestream_search::pb::RangeFacetCounts) -> Vec<(f64, f64, u64)> {
-    rf.buckets.iter().map(|b| (b.from, b.to, b.count)).collect()
+    use pipestream_search::pb::filter_bound::Value;
+    let edge = |bound: &Option<pipestream_search::pb::FilterBound>| match bound
+        .as_ref()
+        .and_then(|b| b.value)
+    {
+        Some(Value::Num(v)) => v,
+        other => panic!("double edge expected, got {other:?}"),
+    };
+    rf.buckets
+        .iter()
+        .map(|b| (edge(&b.from), edge(&b.to), b.count))
+        .collect()
 }
 
 fn hit_signature(hits: &[Bm25Hit]) -> Vec<(u64, u32)> {
@@ -788,16 +802,14 @@ async fn distributed_integer_chain_matches_monolith() {
         .with_bm25(Some(analysis.clone()), Default::default());
 
     let stages = vec![ScoreStage {
-        operation: Some(pipestream_search::pb::score_stage::Operation::Op(
-            ScoreOp::MultLog as i32,
-        )),
+        op: ScoreOp::MultLog as i32,
         column: "citations".to_string(),
-        key: String::new(),
         weight: 1.0,
         origin: 0.0,
         scale: 0.0,
         origin_lat: 0.0,
         origin_lon: 0.0,
+        map_key: None,
     }];
     for text in ["rust", "search rust", "vector"] {
         let (got, _, _) = distributed
