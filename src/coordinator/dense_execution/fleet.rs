@@ -1,8 +1,39 @@
-//! Fleet-wide vector identity preflights.
+//! Live filter selectivity and fleet-wide vector identity preflights.
 
 use super::*;
 
 impl CoordinatorServiceImpl {
+    pub(in crate::coordinator) async fn dense_filter_selectivity(
+        &self,
+        filters: Option<&RequestFilters>,
+        rows: u64,
+    ) -> Result<u32, Status> {
+        let caller_filtered = filters.is_some_and(|f| !f.geo.is_empty() || f.tree.is_some());
+        if !caller_filtered && self.document_visibility.is_none() {
+            return Ok(crate::dense_policy::UNFILTERED_PPM);
+        }
+        // Both membership passes must describe the same physical read. A
+        // standalone planner has no public Query envelope to pin them for it.
+        if self.query_read_versions.is_none() {
+            let (pinned, reads) = self.pin_read_versions().await?;
+            let result = Box::pin(pinned.dense_filter_selectivity(filters, rows)).await;
+            pinned.validate_read_versions(&reads).await?;
+            return result;
+        }
+        let vectors = self
+            .vector_membership(self.vector_read_field.as_deref().unwrap_or(""))
+            .await?;
+        let admitted = if caller_filtered {
+            let documents = self
+                .filter_membership(filters.expect("caller filter"))
+                .await?;
+            vectors.ids.intersection(&documents.ids).count()
+        } else {
+            vectors.ids.len()
+        };
+        Ok(crate::dense_policy::selectivity_ppm(admitted as u64, rows))
+    }
+
     /// Verify uniform vector provider kind, scoring fingerprint, and dimension
     /// across reachable shards. When `require_configured` is set, unconfigured
     /// shards also fail preflight; otherwise they are skipped.

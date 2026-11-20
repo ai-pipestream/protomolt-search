@@ -78,7 +78,7 @@ pub(crate) enum Route {
     /// Every admitted row fetched from the quantized scan, then scored in
     /// FP32 from the original rows.
     Fp32AllRows,
-    /// A graph walk under a built-in preset.
+    /// A graph walk under a built-in preset or a measured point.
     Walk,
     /// A quantized candidate pool rescored in FP32.
     Fp32Pool,
@@ -119,6 +119,8 @@ pub(crate) struct ResolvedDensePlan {
     pub(crate) preset: Option<Preset>,
     /// The technique that selects the candidates of an FP32 pool.
     pub(crate) pool_selection: DenseTechnique,
+    /// Measured evidence, not a built-in preset, admitted the technique.
+    pub(crate) policy_qualified: bool,
     pub(crate) fallback_reason: String,
     pub(crate) planner_reason: String,
 }
@@ -129,7 +131,10 @@ impl ResolvedDensePlan {
     }
 }
 
-fn output_precision(request: &DenseRequest, caps: &ProviderCaps) -> Result<Precision, Status> {
+pub(crate) fn output_precision(
+    request: &DenseRequest,
+    caps: &ProviderCaps,
+) -> Result<Precision, Status> {
     match request.precision {
         DensePrecisionRequest::Auto => Ok(caps.native),
         DensePrecisionRequest::Fp32 => Ok(Precision::Fp32),
@@ -145,23 +150,25 @@ fn output_precision(request: &DenseRequest, caps: &ProviderCaps) -> Result<Preci
 }
 
 /// The technique a mode resolved to, before it is bound to the request.
-struct Choice {
-    mode: Mode,
-    route: Route,
-    selection: Precision,
-    preset: Option<Preset>,
-    reason: &'static str,
-    fallback: String,
+pub(super) struct Choice {
+    pub(super) mode: Mode,
+    pub(super) route: Route,
+    pub(super) selection: Precision,
+    pub(super) preset: Option<Preset>,
+    pub(super) pool: DenseTechnique,
+    pub(super) reason: String,
+    pub(super) fallback: String,
 }
 
 impl Choice {
-    fn new(mode: Mode, route: Route, selection: Precision, reason: &'static str) -> Self {
+    pub(super) fn new(mode: Mode, route: Route, selection: Precision, reason: &str) -> Self {
         Self {
             mode,
             route,
             selection,
             preset: None,
-            reason,
+            pool: DenseTechnique::QuantizedScan,
+            reason: reason.to_string(),
             fallback: String::new(),
         }
     }
@@ -206,7 +213,18 @@ pub(crate) fn resolve(
         (Some(preset), Strategy::Default) => preset.default_strategy,
         (_, strategy) => strategy,
     };
-    Ok(ResolvedDensePlan {
+    Ok(bind(request, output, filter_strategy, choice, false))
+}
+
+/// Bind a chosen technique to the request it serves.
+pub(super) fn bind(
+    request: DenseRequest,
+    output: Precision,
+    filter_strategy: Strategy,
+    choice: Choice,
+    policy_qualified: bool,
+) -> ResolvedDensePlan {
+    ResolvedDensePlan {
         request,
         resolved_mode: choice.mode,
         route: choice.route,
@@ -214,34 +232,33 @@ pub(crate) fn resolve(
         output_precision: output,
         filter_strategy,
         preset: choice.preset,
-        pool_selection: if caps.exhaustive_scan {
-            DenseTechnique::QuantizedScan
-        } else {
-            DenseTechnique::HnswWalk
-        },
+        pool_selection: choice.pool,
+        policy_qualified,
         fallback_reason: choice.fallback,
-        planner_reason: choice.reason.to_string(),
-    })
+        planner_reason: choice.reason,
+    }
 }
 
-/// BALANCED: the graph preset, a quantized pool rescored in FP32, or the
-/// disclosed same-precision exhaustive technique.
+/// BALANCED: the graph preset, an FP32 pool over a traversal or a quantized
+/// scan, or the disclosed same-precision exhaustive technique.
 fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, Status> {
-    if caps.walks && output != caps.native {
-        return Ok(Choice::new(
-            Mode::Balanced,
-            Route::Fp32Pool,
-            caps.native,
-            "BALANCED rescored the traversal's quantized candidate pool in FP32",
-        ));
-    }
     if caps.walks {
-        let mut choice = Choice::new(
-            Mode::Balanced,
-            Route::Walk,
-            output,
-            "BALANCED walked the graph under its built-in preset",
-        );
+        let mut choice = if output == caps.native {
+            Choice::new(
+                Mode::Balanced,
+                Route::Walk,
+                output,
+                "BALANCED walked the graph under its built-in preset",
+            )
+        } else {
+            Choice::new(
+                Mode::Balanced,
+                Route::Fp32Pool,
+                caps.native,
+                "BALANCED rescored the traversal's quantized candidate pool in FP32",
+            )
+        };
+        choice.pool = DenseTechnique::HnswWalk;
         choice.preset = Some(HNSW_BALANCED);
         return Ok(choice);
     }
@@ -265,8 +282,8 @@ fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, Status> {
         "BALANCED ran the same-precision exhaustive technique",
     );
     choice.fallback = format!(
-        "provider {} has no balanced approximate technique; the exhaustive technique ran \
-         at the same precision",
+        "provider {} has no balanced approximate technique available; the exhaustive \
+         technique ran at the same precision",
         caps.provider
     );
     Ok(choice)

@@ -137,7 +137,7 @@ pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
 pub(crate) use dense_execution::ExactRerankScores;
-pub use dense_execution::FleetVectorIdentity;
+pub use dense_execution::{DenseRequestKey, FleetVectorIdentity};
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
 pub(crate) use filters::BooleanFanoutPlan;

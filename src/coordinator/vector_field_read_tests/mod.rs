@@ -5,6 +5,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::*;
 use prost::Message;
 
+mod dense_policy_tests;
 mod hybrid_leg_tests;
 mod query_grant_tests;
 mod scan_tests;

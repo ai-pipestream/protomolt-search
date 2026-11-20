@@ -260,3 +260,39 @@ fn approximate_receipts_never_certify_and_report_termination() {
         ]
     );
 }
+
+fn measured(technique: DenseTechnique, output: Precision) -> crate::pb::DensePolicyPoint {
+    crate::pb::DensePolicyPoint {
+        k: 10,
+        candidates: 40,
+        filter_selectivity_ppm_min: 1,
+        filter_selectivity_ppm_max: 1_000_000,
+        measured_recall_ppm: 990_000,
+        mode: Mode::Balanced as i32,
+        technique: technique as i32,
+        selection_precision: Precision::Quantized as i32,
+        output_precision: output as i32,
+        filter_strategy: Strategy::Speed as i32,
+        shape: crate::pb::DenseExecutionShape::Unary as i32,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn qualified_points_bind_their_technique_and_refuse_unserved_regimes() {
+    let auto = request(Mode::Auto, Request::Auto);
+    let mut graph = measured(DenseTechnique::HnswWalk, Precision::Fp32);
+    graph.selection_precision = Precision::Fp32 as i32;
+    graph.patience_saturation_ppm = Some(990_000);
+    graph.patience_hops = Some(15);
+    let p = super::qualified(auto, &hnsw(), &graph).unwrap();
+    assert_eq!((p.route, p.preset), (Route::Walk, None));
+    assert!(p.policy_qualified);
+    assert_eq!(p.filter_strategy, Strategy::Speed);
+    assert!(planned_outcome(&p).policy_qualified);
+    let walk = measured(DenseTechnique::HnswWalk, Precision::Quantized);
+    assert!(super::qualified(auto, &turbovec(), &walk).is_err());
+    let mut no_patience = hnsw();
+    no_patience.patience = false;
+    assert!(super::qualified(auto, &no_patience, &graph).is_err());
+}

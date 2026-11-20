@@ -11,6 +11,7 @@ mod common;
 use common::{start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::dense_policy::DenseExecutionPolicy;
 use pipestream_search::hnsw::{HnswConfig, HNSW};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -18,8 +19,9 @@ use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     filter_query, search_query, selection_query, stream_search_request, stream_search_response,
     AddDocumentsRequest, AddVectorsRequest, BooleanQuery, CompositeSearchStrategy, DenseCoverage,
-    DenseExecutionMode, DenseFilterRegimes, DenseFilterStrategy, DenseQuery, DenseScorePrecision,
-    DenseTechnique, FacetValue, FilterQuery, FlushRequest, GetVectorBackendRequest, QueryRequest,
+    DenseExecutionMode, DenseExecutionPolicyDocument, DenseExecutionShape, DenseFilterRegimes,
+    DenseFilterStrategy, DensePolicyPoint, DenseQuery, DenseScorePrecision, DenseTechnique,
+    DenseTermination, FacetValue, FilterQuery, FlushRequest, GetVectorBackendRequest, QueryRequest,
     QueryResponse, SearchQuery, SelectionOperator, SelectionQuery, StartStreamSearch,
     StreamSearchRequest, VectorQualityContract,
 };
@@ -245,6 +247,149 @@ async fn exhaustive_enumerates_every_row_and_matches_the_fp32_oracle() {
     .await
     .unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
+}
+
+/// A version-2 policy for the graph fixture: one unary and one streaming
+/// BALANCED walk point per `(k, depth)` at the unfiltered band.
+fn graph_policy(
+    fingerprint: &str,
+    rows: usize,
+    k: u32,
+    depth: u32,
+    patience: Option<(u32, u32)>,
+) -> DenseExecutionPolicy {
+    let point = |shape: DenseExecutionShape| DensePolicyPoint {
+        k,
+        filter_selectivity_ppm_min: 1_000_000,
+        filter_selectivity_ppm_max: 1_000_000,
+        candidates: depth,
+        measured_recall_ppm: 990_000,
+        patience_saturation_ppm: patience.map(|(ppm, _)| ppm),
+        patience_hops: patience.map(|(_, hops)| hops),
+        mode: DenseExecutionMode::Balanced as i32,
+        technique: DenseTechnique::HnswWalk as i32,
+        selection_precision: DenseScorePrecision::Fp32 as i32,
+        output_precision: DenseScorePrecision::Fp32 as i32,
+        filter_strategy: DenseFilterStrategy::Speed as i32,
+        shape: shape as i32,
+        ..Default::default()
+    };
+    DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
+        format_version: pipestream_search::dense_policy::FORMAT_VERSION,
+        policy_id: "hnsw-v2".into(),
+        embedding_model: "test-embed".into(),
+        provider_backend: HNSW.into(),
+        scoring_fingerprint: fingerprint.into(),
+        corpus_generation: GENERATION,
+        corpus_rows: rows as u64,
+        dimensions: DIM as u32,
+        measured_queries: 16,
+        target_recall_ppm: 950_000,
+        points: vec![
+            point(DenseExecutionShape::Unary),
+            point(DenseExecutionShape::Streaming),
+        ],
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_qualifies_the_graph_only_through_its_own_fingerprint() {
+    let fixture = start_fixture().await;
+    let own = graph_index().descriptor().scoring_fingerprint;
+    let other = VectorIndex::from_backend_config(
+        DIM,
+        &HnswConfig {
+            ef_construction: 300,
+            ..Default::default()
+        }
+        .backend_config()
+        .unwrap(),
+    )
+    .unwrap()
+    .descriptor()
+    .scoring_fingerprint;
+    assert_ne!(other, own);
+    let auto = || dense_request(&fixture.query_vector, 5, DenseExecutionMode::Auto);
+    let coordinator = fixture
+        .coordinator
+        .clone()
+        .with_dense_execution_policy(graph_policy(&other, N_DOCS, 5, 10, None));
+    let error = query(&coordinator, auto()).await.unwrap_err();
+    assert!(
+        error.message().contains("scoring_fingerprint"),
+        "{}",
+        error.message()
+    );
+    let coordinator = fixture
+        .coordinator
+        .clone()
+        .with_dense_execution_policy(graph_policy(&own, N_DOCS, 5, 10, None));
+    let response = query(&coordinator, auto()).await.unwrap();
+    assert_eq!(response.hits.len(), 5);
+    let outcome = response.dense_execution.unwrap();
+    assert_eq!(outcome.resolved_mode, DenseExecutionMode::Balanced as i32);
+    assert!(outcome.policy_qualified && outcome.preset.is_empty());
+    assert_eq!(outcome.policy_id, "hnsw-v2");
+    assert_eq!(outcome.candidate_depth, 10);
+    assert_eq!(outcome.coverage, DenseCoverage::CandidateSet as i32);
+    // A k the policy never measured runs the exhaustive technique, disclosed.
+    let unmeasured = query(
+        &coordinator,
+        dense_request(&fixture.query_vector, 4, DenseExecutionMode::Auto),
+    )
+    .await
+    .unwrap()
+    .dense_execution
+    .unwrap();
+    assert_eq!(
+        unmeasured.resolved_mode,
+        DenseExecutionMode::Exhaustive as i32
+    );
+    assert!(!unmeasured.fallback_reason.is_empty());
+    assert!(!unmeasured.policy_qualified);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_point_serves_patience_on_both_shapes_and_reports_stopped_walks() {
+    const K: u32 = 10;
+    const DEPTH: u32 = 256;
+    let (_fixture, addrs) = start_filtered_fixture().await;
+    let fingerprint = graph_index().descriptor().scoring_fingerprint;
+    let rows = FILTERED_SHARD_DOCS * SHARDS;
+    let policy = graph_policy(&fingerprint, rows, K, DEPTH, Some((900_000, 3)));
+    let query_vector = unit_vectors(1, DIM, 0x4A5E_0095);
+    for streaming in [false, true] {
+        let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+            .with_bm25(
+                Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+                Default::default(),
+            )
+            .with_topology_generation(GENERATION)
+            .with_stream_search(streaming)
+            .with_dense_execution_policy(policy.clone());
+        let response = query(
+            &coordinator,
+            dense_request(&query_vector, K, DenseExecutionMode::Auto),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.hits.len(), K as usize, "streaming={streaming}");
+        let outcome = response.dense_execution.unwrap();
+        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Balanced as i32);
+        assert_eq!(outcome.candidate_depth, DEPTH);
+        let point = outcome.policy_point.unwrap();
+        assert_eq!(point.patience_hops, Some(3));
+        assert!(
+            outcome.patience_stopped > 0,
+            "streaming={streaming}: a wide walk with (s=0.90, p=3) stops early on a shard"
+        );
+        assert_eq!(
+            outcome.termination,
+            DenseTermination::BudgetStopped as i32,
+            "streaming={streaming}"
+        );
+    }
 }
 
 /// The streaming scan reaches each node's graph walk with the request's

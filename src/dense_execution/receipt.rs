@@ -157,7 +157,7 @@ pub(crate) fn planned_outcome(plan: &ResolvedDensePlan) -> DenseExecutionOutcome
         output_precision: plan.output_precision as i32,
         filter_strategy: plan.filter_strategy as i32,
         preset: plan.preset.map(|p| p.name.to_string()).unwrap_or_default(),
-        policy_qualified: false,
+        policy_qualified: plan.policy_qualified,
         fallback_reason: plan.fallback_reason.clone(),
         planner_reason: plan.planner_reason.clone(),
         evidence_scope: crate::pb::DenseEvidenceScope::NotApplicable as i32,

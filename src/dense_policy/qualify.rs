@@ -1,93 +1,90 @@
 //! Exact-key qualification of a request against the measured points.
 
-use super::{DenseExecutionPolicy, PolicyPoint, Qualified, RequestKey, UNFILTERED_PPM};
+use crate::pb::{DenseExecutionShape, DensePolicyPoint, DenseScorePrecision};
+
+use super::{DenseExecutionPolicy, UNFILTERED_PPM};
+
+/// The request side of the key. `candidate_depth` is the request's
+/// `selection_k`; 0 means the request named none, and the cheapest
+/// qualifying depth is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestKey {
+    pub k: u32,
+    pub candidate_depth: u32,
+    pub filter_selectivity_ppm: u32,
+    pub output_precision: DenseScorePrecision,
+    pub shape: DenseExecutionShape,
+}
+
+/// The policy and the point that admitted approximation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Qualified {
+    pub policy_id: String,
+    pub policy_fingerprint: String,
+    pub embedding_model: String,
+    pub measured_queries: u32,
+    pub target_recall_ppm: u32,
+    pub point: DensePolicyPoint,
+}
+
+/// A qualifying point, or why no point qualifies (the request then runs the
+/// exhaustive technique and the reason is disclosed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Qualification {
+    Qualified(Box<Qualified>),
+    Unqualified(String),
+}
 
 impl DenseExecutionPolicy {
-    /// The point a request key matches exactly, or a refusal naming the
-    /// key and what the policy measured for that `k`.
-    pub fn qualify(&self, key: RequestKey) -> Result<Qualified, String> {
+    /// The cheapest point the key matches exactly whose measured recall meets
+    /// the target: fewest candidates, then FAST before BALANCED.
+    pub fn qualify(&self, key: RequestKey) -> Qualification {
+        let id = self.policy_id();
         if key.k == 0 {
-            return Err("AUTO through a dense execution policy requires an explicit k".into());
+            return Qualification::Unqualified(format!(
+                "policy {id:?} qualifies only an explicit k"
+            ));
         }
         if !(1..=UNFILTERED_PPM).contains(&key.filter_selectivity_ppm) {
-            return Err(format!(
-                "filter selectivity {} ppm is outside 1..=1000000",
+            return Qualification::Unqualified(format!(
+                "live filter selectivity {} ppm admits no measured band",
                 key.filter_selectivity_ppm
             ));
         }
-        let for_k: Vec<&PolicyPoint> = self.points.iter().filter(|p| p.k == key.k).collect();
-        if for_k.is_empty() {
-            return Err(format!(
-                "dense execution policy {:?} measured no point for k={}; measured k values: {:?}",
-                self.policy_id,
-                key.k,
-                self.measured_ks()
-            ));
-        }
-        let in_band: Vec<&PolicyPoint> = for_k
+        let target = self.target_recall_ppm();
+        let mut matching: Vec<&DensePolicyPoint> = self
+            .points()
             .iter()
-            .copied()
-            .filter(|p| {
-                (p.selectivity_min_ppm..=p.selectivity_max_ppm)
-                    .contains(&key.filter_selectivity_ppm)
-            })
+            .filter(|p| matches(p, &key) && p.measured_recall_ppm >= target)
             .collect();
-        if in_band.is_empty() {
-            let bands: Vec<String> = for_k
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{}..={} ppm at depth {}",
-                        p.selectivity_min_ppm, p.selectivity_max_ppm, p.candidates
-                    )
-                })
-                .collect();
-            return Err(format!(
-                "dense execution policy {:?} measured no point for k={} at filter selectivity \
-                 {} ppm; measured bands for that k: [{}]",
-                self.policy_id,
+        matching.sort_by_key(|p| (p.candidates, std::cmp::Reverse(p.mode)));
+        match matching.first() {
+            Some(point) => Qualification::Qualified(Box::new(Qualified {
+                policy_id: id.to_string(),
+                policy_fingerprint: self.fingerprint().to_string(),
+                embedding_model: self.document().embedding_model.clone(),
+                measured_queries: self.measured_queries(),
+                target_recall_ppm: target,
+                point: **point,
+            })),
+            None => Qualification::Unqualified(format!(
+                "policy {id:?} measured no point meeting {target} ppm recall for k={} depth {} \
+                 at selectivity {} ppm, {} precision, {} shape",
                 key.k,
+                key.candidate_depth,
                 key.filter_selectivity_ppm,
-                bands.join(", ")
-            ));
+                key.output_precision.as_str_name(),
+                key.shape.as_str_name()
+            )),
         }
-        let point = if key.candidate_depth == 0 {
-            match in_band.as_slice() {
-                [only] => **only,
-                many => {
-                    let depths: Vec<u32> = many.iter().map(|p| p.candidates).collect();
-                    return Err(format!(
-                        "dense execution policy {:?} measured k={} at selectivity {} ppm at \
-                         several candidate depths {depths:?}; set selection_k to one of them",
-                        self.policy_id, key.k, key.filter_selectivity_ppm
-                    ));
-                }
-            }
-        } else {
-            match in_band.iter().find(|p| p.candidates == key.candidate_depth) {
-                Some(point) => **point,
-                None => {
-                    let depths: Vec<u32> = in_band.iter().map(|p| p.candidates).collect();
-                    return Err(format!(
-                        "dense execution policy {:?} measured k={} at selectivity {} ppm at \
-                         candidate depths {depths:?}, not at the requested {}; the depth is not \
-                         interpolated",
-                        self.policy_id, key.k, key.filter_selectivity_ppm, key.candidate_depth
-                    ));
-                }
-            }
-        };
-        Ok(Qualified {
-            policy_id: self.policy_id.clone(),
-            policy_fingerprint: self.fingerprint.clone(),
-            embedding_model: self.embedding_model.clone(),
-            point,
-        })
     }
+}
 
-    fn measured_ks(&self) -> Vec<u32> {
-        let mut ks: Vec<u32> = self.points.iter().map(|p| p.k).collect();
-        ks.dedup();
-        ks
-    }
+fn matches(point: &DensePolicyPoint, key: &RequestKey) -> bool {
+    point.k == key.k
+        && (point.filter_selectivity_ppm_min..=point.filter_selectivity_ppm_max)
+            .contains(&key.filter_selectivity_ppm)
+        && point.output_precision == key.output_precision as i32
+        && point.shape == key.shape as i32
+        && (key.candidate_depth == 0 || point.candidates == key.candidate_depth)
 }

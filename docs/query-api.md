@@ -292,9 +292,11 @@ precision they are ranked; the two are independent.
 - `FAST` runs a distinct speed preset (`hnsw-fast-v1`: patience 0.99 over 15
   hops, `SPEED` routing) and refuses where the provider has none. It is never
   replaced by another mode.
-- `AUTO` lets the coordinator choose. Approximation needs qualifying measured
-  evidence, so AUTO runs the exhaustive technique at the requested precision;
-  an installed version-1 policy cannot qualify a plan and refuses by name.
+- `AUTO` lets the coordinator choose. It approximates only through a
+  qualifying point of the installed version-2 policy
+  ([Dense execution policy](dense-execution-policy.md)); otherwise it runs
+  the exhaustive technique at the requested precision and says why in
+  `fallback_reason`.
 
 `DenseQuery.precision` is `AUTO` (the provider's native precision: FP32 for
 `hnsw`, quantized for TurboVec), `FP32` or `QUANTIZED`. Explicit precisions

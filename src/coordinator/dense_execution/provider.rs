@@ -14,6 +14,7 @@ pub(super) struct DenseProviderFacts {
     /// 32 for providers that score original FP32 rows.
     pub(super) bits_per_dimension: u32,
     pub(super) rows: u64,
+    pub(super) generation: u64,
 }
 
 impl DenseProviderFacts {
@@ -30,6 +31,7 @@ impl DenseProviderFacts {
             dimensions: identity.dimensions,
             bits_per_dimension: 0,
             rows: identity.rows,
+            generation: identity.topology_generation,
         }
     }
 
@@ -121,7 +123,7 @@ impl ShardFactsFold {
         )
     }
 
-    fn finish(self) -> DenseProviderFacts {
+    fn finish(self, generation: u64) -> DenseProviderFacts {
         let configured = self.provider.is_some();
         DenseProviderFacts {
             provider: self.provider.unwrap_or_default(),
@@ -135,6 +137,7 @@ impl ShardFactsFold {
             dimensions: self.dimensions.unwrap_or_default(),
             bits_per_dimension: self.bits_per_dimension.unwrap_or_default(),
             rows: self.rows,
+            generation,
         }
     }
 }
@@ -233,6 +236,6 @@ impl CoordinatorServiceImpl {
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }
-        Ok(fold.finish())
+        Ok(fold.finish(self.topology_generation))
     }
 }

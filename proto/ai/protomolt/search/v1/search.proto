@@ -6176,9 +6176,10 @@ message DenseExecutionOutcome {
   string fallback_reason = 28;
 }
 
-// One measured point of a dense execution policy
-// (docs/dense-execution-policy.md): the exact key a request must match and
-// the recall measured there against the exhaustive traversal.
+// One measured point of a dense execution policy: the key a request must
+// match exactly, the controls the approximate technique runs under, and the
+// recall measured there against the exhaustive selection. Recall evidence
+// applies to the dense candidates at `k`, never to a document aggregate.
 message DensePolicyPoint {
   uint32 k = 1;
   uint32 filter_selectivity_ppm_min = 2;
@@ -6190,18 +6191,53 @@ message DensePolicyPoint {
   // exactly. Absent on a point for a provider without filter regimes.
   optional uint32 enumerate_max_rows = 6;
   // Optional hop-to-hop beam saturation early-stop parameters the point was
-  // measured under and is served under (docs/hnsw.md, "Patience"). Set
-  // together or absent together.
+  // measured under and is served under. Set together or absent together.
   optional uint32 patience_saturation_ppm = 7;
   optional uint32 patience_hops = 8;
   // Optional settle window in microseconds the point was measured under and
-  // is served under for graceful stream finish (#100; docs/hnsw.md).
+  // is served under for graceful stream finish.
   optional uint32 finish_settle_us = 9;
   // Optional shared-floor pruning clamp parameters the point was measured
-  // under and is served under (#72; docs/hnsw.md, "Floor pruning"). Set
-  // together or absent together.
+  // under and is served under. Set together or absent together.
   optional uint32 floor_greediness_ppm = 10;
   optional uint32 floor_clamp_min = 11;
+  // BALANCED or FAST: the approximate mode the point measured.
+  DenseExecutionMode mode = 12;
+  // The approximate technique: HNSW_WALK or BITPLANE_STAGED.
+  DenseTechnique technique = 13;
+  DenseScorePrecision selection_precision = 14;
+  DenseScorePrecision output_precision = 15;
+  DenseFilterStrategy filter_strategy = 16;
+  DenseExecutionShape shape = 17;
+}
+
+// Whether a measurement ran through the unary or the streaming route; the
+// two complete differently, so evidence does not transfer between them.
+enum DenseExecutionShape {
+  DENSE_EXECUTION_SHAPE_UNSPECIFIED = 0;
+  DENSE_EXECUTION_SHAPE_UNARY = 1;
+  DENSE_EXECUTION_SHAPE_STREAMING = 2;
+}
+
+// The version-2 dense execution policy document, persisted as binary
+// protobuf. It binds measured evidence to one provider, score space,
+// corpus generation and shape; AUTO selects approximation only through a
+// point whose measured recall meets `target_recall_ppm`.
+message DenseExecutionPolicyDocument {
+  // Must be 2.
+  uint32 format_version = 1;
+  string policy_id = 2;
+  string embedding_model = 3;
+  string provider_backend = 4;
+  string scoring_fingerprint = 5;
+  uint64 corpus_generation = 6;
+  uint64 corpus_rows = 7;
+  uint32 dimensions = 8;
+  // Held-out queries behind every point.
+  uint32 measured_queries = 9;
+  // The recall a point must have measured for AUTO to select it.
+  uint32 target_recall_ppm = 10;
+  repeated DensePolicyPoint points = 11;
 }
 
 // Public streaming query controls. The query itself is byte-for-byte the

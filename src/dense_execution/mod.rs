@@ -6,6 +6,7 @@
 //! FP32 rescoring of a candidate pool never certifies exhaustive coverage.
 
 mod plan;
+mod qualified;
 mod receipt;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ mod tests;
 use plan::{HNSW_BALANCED, HNSW_FAST};
 
 pub(crate) use plan::{
-    parse_request, resolve, DenseRequest, ProviderCaps, ResolvedDensePlan, Route,
+    output_precision, parse_request, resolve, DenseRequest, ProviderCaps, ResolvedDensePlan, Route,
 };
+pub(crate) use qualified::qualified;
 pub(crate) use receipt::{planned_outcome, stamp, Evidence};
