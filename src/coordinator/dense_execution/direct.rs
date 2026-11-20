@@ -58,15 +58,17 @@ impl DirectControls {
     }
 
     /// Staged selection is its own BALANCED technique: it cannot be pinned
-    /// to enumeration, routed or budgeted.
+    /// to enumeration or budgeted. It searches the whole image, so a mask
+    /// routing it names (a measured point records the one it was measured
+    /// under) has nothing to steer and is not an error.
     fn staged_request(
         self,
-        strategy: Strategy,
+        _strategy: Strategy,
     ) -> Result<Option<(DenseRequest, Route)>, DenseError> {
-        if self.enumerate_all || self.patience || strategy != Strategy::Default {
+        if self.enumerate_all || self.patience {
             return Err(DenseError::Invalid(
                 "staged_selection is the BALANCED staged technique; it takes no \
-                 enumerate_all, filter_strategy or patience"
+                 enumerate_all or patience"
                     .to_string(),
             ));
         }
@@ -130,4 +132,29 @@ pub(crate) fn verify_search(
         rows: 0,
     };
     Ok(crate::dense_execution::verify(plan, &evidence)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn staged(filter_strategy: Strategy, patience: bool) -> DirectControls {
+        DirectControls {
+            enumerate_all: false,
+            filter_strategy: filter_strategy as i32,
+            patience,
+            staged: true,
+        }
+    }
+
+    /// The controls a qualified staged point or an optimize cell sends
+    /// resolve to the staged plan whatever routing the point recorded.
+    #[test]
+    fn staged_controls_resolve_to_the_staged_plan_under_any_routing() {
+        for strategy in [Strategy::Default, Strategy::Speed, Strategy::EnumerateSmall] {
+            let (request, route) = staged(strategy, false).request().unwrap().unwrap();
+            assert_eq!((request.mode, route), (Mode::Balanced, Route::Staged));
+        }
+        assert!(staged(Strategy::Speed, true).request().is_err());
+    }
 }

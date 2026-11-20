@@ -106,3 +106,69 @@ async fn small_images_and_streaming_coordinators_keep_the_disclosed_fallback() {
         assert!(!outcome.fallback_reason.is_empty());
     }
 }
+
+/// A staged point a policy measured qualifies AUTO end to end: the routing
+/// the point recorded reaches the shards as part of the staged plan instead
+/// of being refused by the direct plan check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_serves_a_measured_staged_point() {
+    use pipestream_search::pb::{
+        DenseExecutionPolicyDocument, DenseExecutionShape, DenseFilterStrategy, DensePolicyPoint,
+        DenseScorePrecision,
+    };
+    if !host_reads_bit_planes() {
+        return;
+    }
+    let (coordinator, vector) = coordinator(40_000, false).await;
+    let served = coordinator.query(Request::new(balanced(&vector, 10))).await;
+    let served = served.unwrap().into_inner().dense_execution.unwrap();
+    let point = DensePolicyPoint {
+        k: 10,
+        filter_selectivity_ppm_min: 1_000_000,
+        filter_selectivity_ppm_max: 1_000_000,
+        candidates: 10,
+        measured_recall_ppm: 990_000,
+        mode: Mode::Balanced as i32,
+        technique: DenseTechnique::BitplaneStaged as i32,
+        selection_precision: DenseScorePrecision::Quantized as i32,
+        output_precision: DenseScorePrecision::Quantized as i32,
+        filter_strategy: DenseFilterStrategy::Speed as i32,
+        shape: DenseExecutionShape::Unary as i32,
+        ..Default::default()
+    };
+    let document = DenseExecutionPolicyDocument {
+        format_version: pipestream_search::dense_policy::FORMAT_VERSION,
+        policy_id: "staged".into(),
+        embedding_model: "test".into(),
+        provider_backend: served.provider_backend,
+        scoring_fingerprint: served.scoring_fingerprint,
+        corpus_version: coordinator.dense_corpus_version().await.unwrap(),
+        corpus_rows: 40_000,
+        dimensions: DIM as u32,
+        measured_queries: 8,
+        target_recall_ppm: 950_000,
+        points: vec![point],
+        ..Default::default()
+    };
+    let policy = pipestream_search::dense_policy::DenseExecutionPolicy::from_document(document);
+    let auto = coordinator.with_dense_execution_policy(policy.unwrap());
+    let mut request = balanced(&vector, 10);
+    if let Some(selection_query::Node::Search(leaf)) =
+        request.selection.as_mut().unwrap().node.as_mut()
+    {
+        if let Some(search_query::Query::Dense(dense)) = leaf.query.as_mut() {
+            dense.execution_mode = Mode::Auto as i32;
+        }
+    }
+    let outcome = auto
+        .query(Request::new(request))
+        .await
+        .unwrap()
+        .into_inner();
+    let outcome = outcome.dense_execution.unwrap();
+    assert!(outcome.policy_qualified, "{}", outcome.fallback_reason);
+    assert_eq!(
+        outcome.techniques[0].technique,
+        DenseTechnique::BitplaneStaged as i32
+    );
+}
