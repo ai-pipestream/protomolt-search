@@ -5748,6 +5748,10 @@ enum DenseCoverage {
   // The output ranks a candidate set. Rescoring that set at FP32 never
   // upgrades it.
   DENSE_COVERAGE_CANDIDATE_SET = 2;
+  // The plan is exhaustive, but its route returns no per-shard receipt
+  // (composite fusion), so the coordinator cannot certify that every
+  // admitted row was scored.
+  DENSE_COVERAGE_UNCERTIFIED = 3;
 }
 
 // Why the selection stopped, separate from what it covered.

@@ -313,14 +313,17 @@ routing and refuse a non-default value.
 Every successful selection containing a dense leaf returns
 `QueryResponse.dense_execution` with the requested and resolved modes, the
 requested, selection and output precisions (never `UNSPECIFIED` on success),
-`coverage` (`EXHAUSTIVE_CERTIFIED` or `CANDIDATE_SET`), `termination`
+`coverage` (`EXHAUSTIVE_CERTIFIED`, `CANDIDATE_SET`, or `UNCERTIFIED` for an
+exhaustive plan whose route returns no per-shard receipt), `termination`
 (`EXHAUSTED`, `CONVERGED`, `BUDGET_STOPPED`), every technique that ran with
 the parts it ran on, the actual filter strategy, the built-in `preset`,
 `policy_qualified` (false for a preset), `fallback_reason`, the provider kind,
 quality contract and scoring fingerprint. The coordinator validates what the
-shards report against the plan: a part that walked or stopped early under an
-exhaustive plan, or an FP32 row scan that fetched fewer rows than the fleet
-holds, is an error, never a weaker certificate. FP32 rescoring of a pool never
+shards report against the plan, shard by shard: a consulted shard that did not
+itself report an unwalked, finished selection (and, on a graph provider,
+enumeration of every part) under an exhaustive plan, or an FP32 row scan that
+did not run dry one row past the rows the fleet held at preflight, is an
+error, never a weaker certificate. FP32 rescoring of a pool never
 certifies exhaustive coverage. Two plans never share a kernel call merely
 because their masks match. Mixed provider kinds, scoring spaces, precisions,
 dimensions, quality contracts, or completion capabilities across shards fail
@@ -329,8 +332,15 @@ physical counters, never the mode, precision or coverage.
 
 Composite fusion consumes provider-native dense scores and does not yet
 return per-part receipts, so a composite dense leaf serves a provider's own
-exhaustive scan or a `BALANCED` walk; FP32 precision on a quantized provider,
-pinned enumeration and `FAST` are served on a single dense leaf. Recursive
+exhaustive scan (reported `UNCERTIFIED`) or a `BALANCED` walk (reported
+`CANDIDATE_SET`); FP32 precision on a quantized provider, pinned enumeration
+and `FAST` are served on a single dense leaf. On a graph provider, whose
+exhaustive technique is pinned enumeration, `EXHAUSTIVE` and `AUTO` composites
+therefore refuse. Only `CASCADE` fusion runs its vector leg through the dense
+fan-out that carries a plan's controls; the fused modes (`GLOBAL_RANK`,
+`SCORE_BLEND`, `DECOMPOSED`) run each shard's own dense search, so a plan that
+names a routing, staged selection or enumeration refuses there rather than
+being disclosed for controls the shards never ran. Recursive
 boolean dense clauses take `EXHAUSTIVE` or `AUTO`, with `FP32` precision
 scoring the original rows. Dense boosts score a fixed pool with
 provider-native candidate scoring and leave mode, precision and routing unset.

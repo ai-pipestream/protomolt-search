@@ -114,16 +114,26 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     Ok(Routed::Done(Box::new(answer)))
 }
 
-/// The composite's dense receipt. Fused legs return no per-shard evidence,
-/// so the plan is published without a coverage certificate rather than with
-/// one no shard reported.
+/// The composite's dense receipt. Fused legs return no per-shard evidence:
+/// an approximate plan still ranks a candidate set, and an exhaustive one
+/// says it is uncertified rather than borrowing a certificate no shard
+/// reported. Both statements survive redaction.
 fn composite_receipt(
     dense: super::prepare_dense::DensePlan,
 ) -> Option<crate::pb::DenseExecutionOutcome> {
+    use crate::pb::{DenseCoverage, DenseTermination};
     let mut outcome = dense.execution?;
+    let approximate = dense.plan.as_ref().is_some_and(|plan| plan.approximate());
+    let (coverage, termination) = if approximate {
+        (DenseCoverage::CandidateSet, DenseTermination::Converged)
+    } else {
+        (DenseCoverage::Uncertified, DenseTermination::Unspecified)
+    };
+    outcome.coverage = coverage as i32;
+    outcome.termination = termination as i32;
     outcome
         .planner_reason
-        .push_str("; composite fusion returns no per-shard receipt, so coverage is not certified");
+        .push_str("; composite fusion returns no per-shard receipt");
     Some(outcome)
 }
 

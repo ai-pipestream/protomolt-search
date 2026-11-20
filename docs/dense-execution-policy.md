@@ -43,7 +43,10 @@ incarnation in shard order, read with a version-only `TermStats` from the
 primaries. A shard advances its epoch on every write, delete, replacement
 and published rebuild or compaction, and draws a new incarnation when it
 reopens, so recall measured on one corpus state never qualifies another,
-even at the same row count.
+even at the same row count. This fails closed by design: a corpus taking
+writes, or a fleet whose shards restarted, runs AUTO exhaustively until the
+policy is measured again, and a primary whose version cannot be read is a
+drift too.
 
 ## How AUTO resolves
 

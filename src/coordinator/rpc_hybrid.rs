@@ -39,8 +39,8 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let filters = self.hybrid_rpc_filters(&req, k)?;
-        self.hybrid_dense_plan(&req).await?;
         let legs = hybrid_rpc_legs(&req, k)?;
+        self.hybrid_dense_plan(&req, legs.fusion_mode).await?;
         let (mut hits, mut cascade_hits, mut debug) = match legs.fusion_mode {
             FusionMode::Cascade | FusionMode::Unspecified => {
                 let (cascade_hits, debug) = self
@@ -87,14 +87,29 @@ impl CoordinatorServiceImpl {
 
     /// The vector leg's dense controls run only as a resolved plan. Fused
     /// legs return no per-shard receipt, so a plan that must certify
-    /// enumeration of every admitted row is refused here.
-    async fn hybrid_dense_plan(&self, req: &HybridSearchRequest) -> Result<(), Status> {
+    /// enumeration of every admitted row is refused here. Only CASCADE runs
+    /// its vector leg through the dense fan-out; the fused modes' shard legs
+    /// carry no dense controls, so naming any there is refused rather than
+    /// dropped.
+    async fn hybrid_dense_plan(
+        &self,
+        req: &HybridSearchRequest,
+        fusion: FusionMode,
+    ) -> Result<(), Status> {
         let controls = dense_execution::DirectControls {
             enumerate_all: req.enumerate_all,
             filter_strategy: req.filter_strategy,
             patience: req.patience_hops.is_some(),
         };
-        match self.direct_dense_plan(controls, req.vector.len()).await? {
+        let plan = self.direct_dense_plan(controls, req.vector.len()).await?;
+        let cascade = matches!(fusion, FusionMode::Cascade | FusionMode::Unspecified);
+        match plan {
+            Some(_) if !cascade => Err(Status::failed_precondition(format!(
+                "{} fusion runs each shard's own dense search and carries no dense \
+                 controls; filter_strategy and enumerate_all are served by CASCADE fusion \
+                 or a single dense leaf",
+                fusion.as_str_name()
+            ))),
             Some(plan) if !plan.approximate() => Err(Status::failed_precondition(
                 "HybridSearch cannot certify enumeration of every admitted row: its vector \
                  leg returns no per-shard receipt",

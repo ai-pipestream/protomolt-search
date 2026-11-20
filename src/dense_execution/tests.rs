@@ -184,7 +184,7 @@ fn shards(consulted: u32, unwalked: u32, enumerated: u32) -> crate::pb::DenseSel
 fn evidence() -> Evidence {
     Evidence {
         shards: Some(shards(2, 2, 0)),
-        requested: 100,
+        requested: 101,
         returned: 10,
         rows: 100,
         ..Default::default()
@@ -248,6 +248,14 @@ fn exhaustive_receipts_certify_only_without_walks_or_early_stops() {
         ..evidence()
     };
     assert!(stamp(&p, &short, &mut planned_outcome(&p)).is_err());
+    let filled = Evidence {
+        returned: 101,
+        ..evidence()
+    };
+    assert!(
+        stamp(&p, &filled, &mut planned_outcome(&p)).is_err(),
+        "a scan that filled its depth may have missed appended rows"
+    );
     let mut outcome = planned_outcome(&p);
     stamp(&p, &evidence(), &mut outcome).unwrap();
     assert_eq!(outcome.techniques.len(), 2, "mixed techniques stay listed");

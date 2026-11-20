@@ -93,7 +93,12 @@ impl DenseExecutionPolicy {
             let mut file = std::fs::File::create(&temporary)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
-            std::fs::rename(&temporary, path)
+            std::fs::rename(&temporary, path)?;
+            // The rename is durable only once the directory entry is.
+            match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                Some(dir) => std::fs::File::open(dir)?.sync_all(),
+                None => Ok(()),
+            }
         };
         write().map_err(|error| format!("write dense execution policy {}: {error}", path.display()))
     }

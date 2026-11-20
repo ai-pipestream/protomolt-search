@@ -127,7 +127,14 @@ impl CoordinatorServiceImpl {
         caps: &ProviderCaps,
         key: DenseRequestKey<'_>,
     ) -> Result<PolicyDecision, Status> {
-        let live = facts.live_identity(self.dense_corpus_version().await?);
+        let version = match self.dense_corpus_version().await {
+            Ok(version) => version,
+            Err(error) => {
+                let why = format!("corpus_version could not be read: {}", error.message());
+                return drifted(request, caps, why);
+            }
+        };
+        let live = facts.live_identity(version);
         if let Err(drift) = policy.verify_identity(&live) {
             return drifted(request, caps, drift);
         }

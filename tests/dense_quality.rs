@@ -112,7 +112,7 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
 impl Fixture {
     fn coordinator(&self) -> CoordinatorServiceImpl {
         CoordinatorServiceImpl::new(self.addrs.clone())
-            .with_max_k(ROWS as u32)
+            .with_max_k(ROWS as u32 + 1)
             .with_topology_generation(GENERATION)
     }
 

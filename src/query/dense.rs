@@ -103,10 +103,11 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> Result<SearchRequest
     })
 }
 
-/// An FP32 row scan fetches every row the fleet holds from the quantized
-/// scan, so the FP32 order covers the whole admitted set.
+/// An FP32 row scan fetches one row more than the fleet held at preflight
+/// from the quantized scan, so a scan that runs dry proves the FP32 order
+/// covers the whole admitted set, and a row appended since cannot hide.
 fn row_scan_depth(run: &Run<'_>) -> Result<u32, Status> {
-    let rows = run.dense.rows.max(u64::from(run.depths.fetch_k));
+    let rows = (run.dense.rows + 1).max(u64::from(run.depths.fetch_k));
     let max_k = run.base.coordinator.max_k();
     u32::try_from(rows)
         .ok()

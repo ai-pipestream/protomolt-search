@@ -107,10 +107,10 @@ fn exhaustive_receipt(
             evidence.enumerated() + shards.tail_parts,
         )]),
         Route::Fp32AllRows => {
-            if evidence.requested < evidence.rows {
+            if evidence.requested <= evidence.rows || evidence.returned >= evidence.requested {
                 return Err(contradiction(
                     route,
-                    "the row scan fetched fewer rows than the fleet holds",
+                    "the row scan did not run dry past every row the fleet holds",
                 ));
             }
             counts(&[

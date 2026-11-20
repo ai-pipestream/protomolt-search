@@ -125,10 +125,9 @@ async fn reranked_query(coordinator: &CoordinatorServiceImpl, vector: &[f32]) ->
             selection: Some(SelectionQuery {
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: vector.to_vec(),
-                        ..Default::default()
-                    })),
+                    query: Some(search_query::Query::Dense(DenseQuery::exhaustive(
+                        vector.to_vec(),
+                    ))),
                 })),
             }),
             ..Default::default()
