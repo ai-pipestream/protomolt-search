@@ -25,6 +25,7 @@ pub(super) struct PolicyKnobs {
     /// `DenseFilterStrategy` and whole-set enumeration for the shards.
     pub(super) filter_strategy: i32,
     pub(super) enumerate_all: bool,
+    pub(super) staged_selection: bool,
 }
 
 impl PolicyKnobs {
@@ -46,6 +47,8 @@ impl PolicyKnobs {
             patience_hops: patience.map(|(_, hops)| hops),
             filter_strategy: plan.filter_strategy as i32,
             enumerate_all: plan.route == Route::EnumerateAll,
+            staged_selection: plan.route == Route::Staged
+                || plan.pool_selection == crate::pb::DenseTechnique::BitplaneStaged,
         }
     }
 }

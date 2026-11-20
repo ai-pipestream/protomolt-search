@@ -58,7 +58,7 @@ fn enums(point: &DensePolicyPoint) -> Result<(), String> {
         _ => return Err(format!("mode {} is not BALANCED or FAST", point.mode)),
     }
     match Technique::try_from(point.technique) {
-        Ok(Technique::HnswWalk) => {}
+        Ok(Technique::HnswWalk | Technique::BitplaneStaged) => {}
         _ => {
             return Err(format!(
                 "technique {} is not an approximate technique",

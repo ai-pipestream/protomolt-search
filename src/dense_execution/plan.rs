@@ -63,6 +63,8 @@ pub(crate) struct ProviderCaps {
     pub(crate) walks: bool,
     /// The provider can pin enumeration of a mask.
     pub(crate) enumerates: bool,
+    /// Every shard can select by staged top-k over owned bit planes.
+    pub(crate) staged: bool,
     pub(crate) patience: bool,
     /// The provider streams candidates, which a settle window needs.
     pub(crate) candidate_stream: bool,
@@ -84,6 +86,8 @@ pub(crate) enum Route {
     Fp32AllRows,
     /// A graph walk under a built-in preset or a measured point.
     Walk,
+    /// Staged top-k over quantized bit planes.
+    Staged,
     /// A quantized candidate pool rescored in FP32.
     Fp32Pool,
 }
@@ -102,6 +106,13 @@ pub(crate) const HNSW_BALANCED: Preset = Preset {
     name: "hnsw-balanced-v1",
     patience: None,
     default_strategy: Strategy::EnumerateSmall,
+};
+
+/// BALANCED on owned bit planes: the provider's staged top-k.
+pub(crate) const STAGED_BALANCED: Preset = Preset {
+    name: "bitplane-balanced-v1",
+    patience: None,
+    default_strategy: Strategy::Default,
 };
 
 /// FAST on a graph: beam k, patience 0.99 over 15 hops, SPEED routing.
@@ -131,7 +142,7 @@ pub(crate) struct ResolvedDensePlan {
 
 impl ResolvedDensePlan {
     pub(crate) fn approximate(&self) -> bool {
-        matches!(self.route, Route::Walk | Route::Fp32Pool)
+        matches!(self.route, Route::Walk | Route::Staged | Route::Fp32Pool)
     }
 }
 
@@ -243,8 +254,8 @@ pub(super) fn bind(
     }
 }
 
-/// BALANCED: the graph preset, an FP32 pool over a traversal or a quantized
-/// scan, or the disclosed same-precision exhaustive technique.
+/// BALANCED: the graph preset, staged bit-plane selection, an FP32 pool
+/// over either, or the disclosed same-precision exhaustive technique.
 fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, DenseError> {
     if caps.walks {
         let mut choice = if output == caps.native {
@@ -266,6 +277,26 @@ fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, DenseError
         choice.preset = Some(HNSW_BALANCED);
         return Ok(choice);
     }
+    if caps.exhaustive_scan && caps.staged {
+        let mut choice = if output == Precision::Fp32 {
+            Choice::new(
+                Mode::Balanced,
+                Route::Fp32Pool,
+                Precision::Quantized,
+                "BALANCED rescored a staged bit-plane candidate pool in FP32",
+            )
+        } else {
+            Choice::new(
+                Mode::Balanced,
+                Route::Staged,
+                Precision::Quantized,
+                "BALANCED selected by staged top-k over bit planes",
+            )
+        };
+        choice.pool = DenseTechnique::BitplaneStaged;
+        choice.preset = Some(STAGED_BALANCED);
+        return Ok(choice);
+    }
     if caps.exhaustive_scan && output == Precision::Fp32 {
         let mut choice = Choice::new(
             Mode::Balanced,
@@ -273,7 +304,7 @@ fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, DenseError
             Precision::Quantized,
             "BALANCED rescored a quantized candidate pool in FP32",
         );
-        choice.fallback = "staged bit-plane selection is not enabled on this provider; an \
+        choice.fallback = "staged bit-plane selection is not available on every shard; an \
             exhaustive quantized scan selected the pool"
             .to_string();
         return Ok(choice);

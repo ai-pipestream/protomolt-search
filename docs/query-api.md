@@ -287,8 +287,10 @@ precision they are ranked; the two are independent.
   and never merely walk the graph.
 - `BALANCED` runs the provider's balanced technique under a versioned
   built-in preset (`hnsw-balanced-v1`: the request's depth as the beam,
-  `ENUMERATE_SMALL` routing). A provider without one runs its exhaustive
-  technique at the same precision and says so in `fallback_reason`.
+  `ENUMERATE_SMALL` routing; `bitplane-balanced-v1`: staged top-k on an
+  owned TurboVec image that advertises `staged_top_k`). A provider without
+  one runs its exhaustive technique at the same precision and says so in
+  `fallback_reason`.
 - `FAST` runs a distinct speed preset (`hnsw-fast-v1`: patience 0.99 over 15
   hops, `SPEED` routing) and refuses where the provider has none. It is never
   replaced by another mode.

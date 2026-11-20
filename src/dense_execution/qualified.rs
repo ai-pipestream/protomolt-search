@@ -20,6 +20,9 @@ fn check_capabilities(point: &DensePolicyPoint, caps: &ProviderCaps) -> Result<(
     };
     match DenseTechnique::try_from(point.technique) {
         Ok(DenseTechnique::HnswWalk) if !caps.walks => return refuse("a graph walk"),
+        Ok(DenseTechnique::BitplaneStaged) if !caps.staged => {
+            return refuse("staged bit-plane selection")
+        }
         _ => {}
     }
     if point.enumerate_max_rows.is_some() && !caps.enumerates {
@@ -50,10 +53,11 @@ pub(crate) fn qualified(
     let mode = Mode::try_from(point.mode).unwrap_or(Mode::Balanced);
     let output = Precision::try_from(point.output_precision).unwrap_or(caps.native);
     let selection = caps.native;
-    let route = if output == selection {
-        Route::Walk
-    } else {
-        Route::Fp32Pool
+    let staged = point.technique == DenseTechnique::BitplaneStaged as i32;
+    let route = match (output == selection, staged) {
+        (false, _) => Route::Fp32Pool,
+        (true, true) => Route::Staged,
+        (true, false) => Route::Walk,
     };
     let mut choice = Choice::new(
         mode,
@@ -68,7 +72,11 @@ pub(crate) fn qualified(
             point.measured_recall_ppm
         ),
     );
-    choice.pool = DenseTechnique::HnswWalk;
+    choice.pool = if staged {
+        DenseTechnique::BitplaneStaged
+    } else {
+        DenseTechnique::HnswWalk
+    };
     let strategy = Strategy::try_from(point.filter_strategy).unwrap_or(Strategy::Default);
     Ok(bind(request, output, strategy, choice, true))
 }

@@ -151,6 +151,7 @@ fn bitmap_filters(req: &crate::pb::FilterBitmapRequest) -> RequestFilters {
         enumerate_max_rows: None,
         filter_strategy: 0,
         enumerate_all: false,
+        staged_selection: false,
         patience_saturation_ppm: None,
         patience_hops: None,
         finish_settle_us: None,

@@ -118,7 +118,54 @@ struct EmbeddedTurboVec {
     index: TurboQuantIndex,
 }
 
+/// Rows at which turbovec searches an owned image through its bit-plane
+/// cache, on a host whose kernels read it.
+const STAGED_MIN_ROWS: usize = 32_768;
+
+/// Whether this host's turbovec kernels read the bit-plane layout.
+fn host_reads_bit_planes() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx512vbmi")
+            && std::arch::is_x86_feature_detected!("avx512vnni")
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
 impl EmbeddedTurboVec {
+    fn capabilities(&self) -> Vec<VectorCapability> {
+        let mut capabilities = vec![
+            VectorCapability::BatchQuery,
+            VectorCapability::CandidateStream,
+            VectorCapability::LiveBoundInput,
+            VectorCapability::DenseMask,
+            VectorCapability::CandidateRescore,
+            VectorCapability::Append,
+            VectorCapability::Flush,
+            VectorCapability::SnapshotInstall,
+            VectorCapability::RawVectorRebuild,
+            VectorCapability::ExhaustiveCompletion,
+        ];
+        if self.staged_eligible() {
+            capabilities.push(VectorCapability::StagedTopK);
+        }
+        capabilities
+    }
+
+    /// An owned image of at least [`STAGED_MIN_ROWS`] rows on a host whose
+    /// kernels read bit planes is searched in stages unless exhaustive
+    /// search is required; a mapped or smaller image is always exhaustive.
+    fn staged_eligible(&self) -> bool {
+        !self.index.is_mapped() && self.index.len() >= STAGED_MIN_ROWS && host_reads_bit_planes()
+    }
+
     fn payload(&self) -> ConfigPayload {
         let (shift, scale) = match self.index.calibration_state() {
             CalibrationState::Calibrated => (
@@ -140,12 +187,12 @@ impl EmbeddedTurboVec {
         options: VectorSearchOptions<'_>,
         allow: Option<&'a [bool]>,
     ) -> SearchOptions<'a> {
-        // This provider advertises `ExhaustiveQuantized`: every top-k
-        // is the whole-index scan's, bit for bit. On a bit-plane cache
-        // (32,768+ rows on aarch64 or AVX-512 VBMI + VNNI hosts) turbovec
-        // would otherwise search in stages, with an approximate id set
-        // that also depends on the caller's thread count.
-        let mut native = SearchOptions::new().with_exhaustive(true);
+        // This provider advertises `ExhaustiveQuantized`: unless a plan asks
+        // for staged selection, every top-k is the whole-index scan's, bit
+        // for bit. On a bit-plane cache (32,768+ rows on aarch64 or AVX-512
+        // VBMI + VNNI hosts) turbovec otherwise searches in stages, with an
+        // approximate id set that also depends on the caller's thread count.
+        let mut native = SearchOptions::new().with_exhaustive(!options.staged);
         if let Some(allow) = allow {
             native = native.with_mask(allow);
         }
@@ -262,18 +309,7 @@ impl VectorProvider for EmbeddedTurboVec {
                 .as_slice(),
             ),
             quality_contract: QualityContract::ExhaustiveQuantized,
-            capabilities: vec![
-                VectorCapability::BatchQuery,
-                VectorCapability::CandidateStream,
-                VectorCapability::LiveBoundInput,
-                VectorCapability::DenseMask,
-                VectorCapability::CandidateRescore,
-                VectorCapability::Append,
-                VectorCapability::Flush,
-                VectorCapability::SnapshotInstall,
-                VectorCapability::RawVectorRebuild,
-                VectorCapability::ExhaustiveCompletion,
-            ],
+            capabilities: self.capabilities(),
         }
     }
 

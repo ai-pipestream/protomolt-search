@@ -100,6 +100,7 @@ impl CoordinatorServiceImpl {
             enumerate_all: req.enumerate_all,
             filter_strategy: req.filter_strategy,
             patience: req.patience_hops.is_some(),
+            staged: req.staged_selection,
         };
         let plan = self.direct_dense_plan(controls, req.vector.len()).await?;
         let cascade = matches!(fusion, FusionMode::Cascade | FusionMode::Unspecified);
@@ -128,6 +129,7 @@ impl CoordinatorServiceImpl {
         filters.enumerate_max_rows = req.enumerate_max_rows;
         filters.filter_strategy = req.filter_strategy;
         filters.enumerate_all = req.enumerate_all;
+        filters.staged_selection = req.staged_selection;
         filters.patience_saturation_ppm = req.patience_saturation_ppm;
         filters.patience_hops = req.patience_hops;
         filters.finish_settle_us = req.finish_settle_us;

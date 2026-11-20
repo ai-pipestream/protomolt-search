@@ -112,10 +112,13 @@ pub fn chunked_topk_batch_observed(
             );
         }
     }
-    if !index
-        .descriptor()
-        .capabilities
-        .contains(&VectorCapability::ExhaustiveCompletion)
+    // Staged selection is the provider's whole-index search; the chunk
+    // scan would make every chunk exhaustive.
+    if queries.iter().any(|q| q.controls.staged)
+        || !index
+            .descriptor()
+            .capabilities
+            .contains(&VectorCapability::ExhaustiveCompletion)
     {
         return searched_batch(index, queries, external_floor, publish_floor, observe);
     }
@@ -327,6 +330,7 @@ fn searched_topk(
     options.allow = query.allow;
     options.enumerate_max_rows = query.enumerate_max_rows;
     options.filter_routing = query.controls.filter_routing;
+    options.staged = query.controls.staged;
     if query.controls.enumerate_all {
         // Pinned enumeration scores every admitted row; an unfiltered query
         // admits them all.

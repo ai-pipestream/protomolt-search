@@ -1541,6 +1541,9 @@ message StartShardSearch {
   // Score every admitted row: providers that choose a filter regime pin
   // enumeration over the whole admitted set, including an unfiltered one.
   bool enumerate_all = 19;
+  // Select by staged top-k over owned bit planes on a provider that
+  // advertises `staged_top_k`; every other provider refuses it.
+  bool staged_selection = 20;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1759,6 +1762,9 @@ message StartStreamSearch {
   // As `StartShardSearch.filter_strategy` and `enumerate_all`.
   DenseFilterStrategy filter_strategy = 20;
   bool enumerate_all = 21;
+  // Select by staged top-k over owned bit planes on a provider that
+  // advertises `staged_top_k`; every other provider refuses it.
+  bool staged_selection = 22;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -2332,6 +2338,9 @@ message SearchRequest {
   // coverage set it; a request naming dense selection controls always
   // gets it.
   bool report_dense_evidence = 20;
+  // Select by staged top-k over owned bit planes on a provider that
+  // advertises `staged_top_k`; every other provider refuses it.
+  bool staged_selection = 21;
 }
 
 // Client-facing search response.
@@ -4871,6 +4880,9 @@ message HybridSearchRequest {
   // vector leg.
   DenseFilterStrategy filter_strategy = 22;
   bool enumerate_all = 23;
+  // Select by staged top-k over owned bit planes on a provider that
+  // advertises `staged_top_k`; every other provider refuses it.
+  bool staged_selection = 24;
 }
 
 // Profile of one hybrid query; populated only when the request set

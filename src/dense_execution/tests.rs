@@ -12,6 +12,7 @@ fn turbovec() -> ProviderCaps {
         exhaustive_scan: true,
         walks: false,
         enumerates: false,
+        staged: false,
         patience: false,
         candidate_stream: true,
         floor_pruning: false,
@@ -26,6 +27,7 @@ fn hnsw() -> ProviderCaps {
         exhaustive_scan: false,
         walks: true,
         enumerates: true,
+        staged: false,
         patience: true,
         candidate_stream: true,
         floor_pruning: true,
@@ -144,6 +146,7 @@ fn quantized_walker_matrix() {
         exhaustive_scan: false,
         walks: true,
         enumerates: false,
+        staged: false,
         patience: false,
         candidate_stream: true,
         floor_pruning: false,
@@ -295,6 +298,30 @@ fn approximate_receipts_never_certify_and_report_termination() {
     );
 }
 
+#[test]
+fn staged_bit_planes_serve_balanced_without_certifying() {
+    let caps = ProviderCaps {
+        staged: true,
+        ..turbovec()
+    };
+    let p = plan(Mode::Balanced, Request::Auto, &caps).unwrap();
+    assert_eq!((p.route, p.resolved_mode), (Route::Staged, Mode::Balanced));
+    assert!(p.fallback_reason.is_empty());
+    let mut outcome = planned_outcome(&p);
+    stamp(&p, &evidence(), &mut outcome).unwrap();
+    assert_eq!(outcome.coverage, DenseCoverage::CandidateSet as i32);
+    assert_eq!(
+        outcome.techniques[0].technique,
+        DenseTechnique::BitplaneStaged as i32
+    );
+    assert_eq!(outcome.preset, "bitplane-balanced-v1");
+    let p = plan(Mode::Balanced, Request::Fp32, &caps).unwrap();
+    assert_eq!(
+        (p.route, p.pool_selection),
+        (Route::Fp32Pool, DenseTechnique::BitplaneStaged)
+    );
+}
+
 fn measured(technique: DenseTechnique, output: Precision) -> crate::pb::DensePolicyPoint {
     crate::pb::DensePolicyPoint {
         k: 10,
@@ -314,18 +341,30 @@ fn measured(technique: DenseTechnique, output: Precision) -> crate::pb::DensePol
 
 #[test]
 fn qualified_points_bind_their_technique_and_refuse_unserved_regimes() {
+    let caps = ProviderCaps {
+        staged: true,
+        ..turbovec()
+    };
     let auto = request(Mode::Auto, Request::Auto);
+    let point = measured(DenseTechnique::BitplaneStaged, Precision::Quantized);
+    let p = super::qualified(auto, &caps, &point).unwrap();
+    assert_eq!((p.route, p.resolved_mode), (Route::Staged, Mode::Balanced));
+    assert!(p.policy_qualified);
+    assert_eq!(p.filter_strategy, Strategy::Speed);
+    assert!(planned_outcome(&p).policy_qualified);
+    let fp32 = measured(DenseTechnique::BitplaneStaged, Precision::Fp32);
+    let p = super::qualified(request(Mode::Auto, Request::Fp32), &caps, &fp32).unwrap();
+    assert_eq!(p.route, Route::Fp32Pool);
+    let walk = measured(DenseTechnique::HnswWalk, Precision::Quantized);
+    assert!(super::qualified(auto, &caps, &walk).is_err());
+    let unstaged = turbovec();
+    assert!(super::qualified(auto, &unstaged, &point).is_err());
     let mut graph = measured(DenseTechnique::HnswWalk, Precision::Fp32);
     graph.selection_precision = Precision::Fp32 as i32;
     graph.patience_saturation_ppm = Some(990_000);
     graph.patience_hops = Some(15);
     let p = super::qualified(auto, &hnsw(), &graph).unwrap();
     assert_eq!((p.route, p.preset), (Route::Walk, None));
-    assert!(p.policy_qualified);
-    assert_eq!(p.filter_strategy, Strategy::Speed);
-    assert!(planned_outcome(&p).policy_qualified);
-    let walk = measured(DenseTechnique::HnswWalk, Precision::Quantized);
-    assert!(super::qualified(auto, &turbovec(), &walk).is_err());
     let mut no_patience = hnsw();
     no_patience.patience = false;
     assert!(super::qualified(auto, &no_patience, &graph).is_err());

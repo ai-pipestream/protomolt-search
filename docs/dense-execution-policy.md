@@ -26,7 +26,7 @@ Loading is strict and fails the coordinator by name:
   `dimensions` and `measured_queries` are positive; `target_recall_ppm` is
   in `1..=1000000`.
 - Every point names `mode` (`BALANCED` or `FAST`), `technique`
-  (`HNSW_WALK`), `selection_precision` and
+  (`HNSW_WALK` or `BITPLANE_STAGED`), `selection_precision` and
   `output_precision` (`FP32` or `QUANTIZED`), the measured
   `filter_strategy` (`SPEED` or `ENUMERATE_SMALL`) and `shape` (`UNARY` or
   `STREAMING`), a positive `k` at most `candidates`, `candidates` at most
@@ -67,7 +67,7 @@ drift too.
    `BALANCED`. Nothing is interpolated; evidence never transfers across a
    changed precision, routing or shape.
 4. The live provider must serve every regime the point was measured under
-   (a graph walk, an enumerate threshold,
+   (a graph walk, staged bit-plane selection, an enumerate threshold,
    patience, the selection precision); otherwise the request is refused.
 5. The plan runs at the point's depth and controls, with
    `policy_qualified = true`, `policy_id`, `policy_fingerprint`,
@@ -79,3 +79,13 @@ drift too.
 A request without a qualifying point runs the exhaustive technique (a
 quantized scan, an FP32 sidecar scan, or pinned enumeration) and discloses
 the reason; on a provider without an exhaustive technique it refuses.
+
+## Staged bit-plane selection
+
+An owned embedded TurboVec image of at least 32,768 rows on a host whose
+kernels read bit planes (aarch64, or x86-64 with AVX-512 VBMI and VNNI)
+advertises `staged_top_k`. `BALANCED` there selects by staged top-k
+(`BITPLANE_STAGED`, preset `bitplane-balanced-v1`) instead of disclosing an
+exhaustive fallback, and an FP32 `BALANCED` leaf rescores the staged pool.
+Staged selection is a unary technique: a streaming coordinator does not
+offer it, and a node refuses it on the streaming route.

@@ -6,8 +6,9 @@ use crate::dense_execution::{DenseRequest, ProviderCaps, ResolvedDensePlan};
 use crate::dense_policy::{DenseExecutionPolicy, Qualification, Qualified};
 
 impl DenseProviderFacts {
-    /// The executable capabilities the fleet proved.
-    fn caps(&self) -> ProviderCaps {
+    /// The executable capabilities the fleet proved. Staged selection is a
+    /// unary technique, so a streaming coordinator does not offer it.
+    fn caps(&self, streaming: bool) -> ProviderCaps {
         ProviderCaps {
             provider: self.provider.clone(),
             native: if self.bits_per_dimension == 32 {
@@ -18,6 +19,7 @@ impl DenseProviderFacts {
             exhaustive_scan: self.exact_available(),
             walks: self.configured_ann(),
             enumerates: self.enumerates,
+            staged: self.staged && !streaming,
             patience: self.supports_patience,
             candidate_stream: self.candidate_stream,
             floor_pruning: self.floor_pruning,
@@ -73,7 +75,7 @@ impl CoordinatorServiceImpl {
                 facts.dimensions
             )));
         }
-        let caps = facts.caps();
+        let caps = facts.caps(self.stream_search);
         let decision = match (&self.dense_execution_policy, request.mode) {
             (Some(policy), crate::pb::DenseExecutionMode::Auto) => {
                 self.decide_auto(policy, request, &facts, &caps, key)

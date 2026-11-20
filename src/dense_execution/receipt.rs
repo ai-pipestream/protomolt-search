@@ -118,7 +118,7 @@ fn exhaustive_receipt(
                 (DenseTechnique::Fp32Scan, shards.parts),
             ])
         }
-        Route::Walk | Route::Fp32Pool => {
+        Route::Walk | Route::Staged | Route::Fp32Pool => {
             return Err(contradiction(route, "an approximate route cannot certify"))
         }
     };
@@ -140,6 +140,10 @@ fn approximate_receipt(
     if route == Route::Fp32Pool && pool_selection == DenseTechnique::QuantizedScan {
         let techniques = counts(&[(DenseTechnique::QuantizedScan, parts)]);
         return (techniques, Coverage::CandidateSet, Termination::Exhausted);
+    }
+    if route == Route::Staged || pool_selection == DenseTechnique::BitplaneStaged {
+        let techniques = counts(&[(DenseTechnique::BitplaneStaged, parts)]);
+        return (techniques, Coverage::CandidateSet, Termination::Converged);
     }
     let walked = match evidence.regimes {
         Some(_) => evidence.walks(),

@@ -15,6 +15,8 @@ pub(super) struct DenseProviderFacts {
     pub(super) dimensions: u32,
     /// 32 for providers that score original FP32 rows.
     pub(super) bits_per_dimension: u32,
+    /// Every shard can select by staged top-k over owned bit planes.
+    pub(super) staged: bool,
     pub(super) rows: u64,
     pub(super) generation: u64,
 }
@@ -34,6 +36,7 @@ impl DenseProviderFacts {
             floor_pruning: false,
             dimensions: identity.dimensions,
             bits_per_dimension: 0,
+            staged: false,
             rows: identity.rows,
             generation: identity.topology_generation,
         }
@@ -66,6 +69,7 @@ struct ShardFactsFold {
     floor_pruning: bool,
     dimensions: Option<u32>,
     bits_per_dimension: Option<u32>,
+    staged: bool,
     rows: u64,
 }
 
@@ -84,6 +88,7 @@ impl ShardFactsFold {
             floor_pruning: true,
             dimensions: None,
             bits_per_dimension: None,
+            staged: true,
             rows: 0,
         }
     }
@@ -97,6 +102,7 @@ impl ShardFactsFold {
             == crate::pb::VectorQualityContract::ExhaustiveNativeScore
             && advertises(&descriptor, "exhaustive_completion");
         self.enumerates &= advertises(&descriptor, "mask_enumeration");
+        self.staged &= advertises(&descriptor, "staged_top_k");
         self.supports_patience &= advertises(&descriptor, "patience_early_stop");
         self.candidate_stream &= advertises(&descriptor, "candidate_stream");
         self.floor_pruning &= advertises(&descriptor, "floor_pruning");
@@ -148,6 +154,7 @@ impl ShardFactsFold {
             floor_pruning: self.floor_pruning && configured,
             dimensions: self.dimensions.unwrap_or_default(),
             bits_per_dimension: self.bits_per_dimension.unwrap_or_default(),
+            staged: self.staged && configured,
             rows: self.rows,
             generation,
         }

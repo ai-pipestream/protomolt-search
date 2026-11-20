@@ -130,6 +130,7 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
             filter_strategy: 0,
             enumerate_all: false,
             report_dense_evidence: false,
+            staged_selection: false,
         })
         .await?
         .into_inner();

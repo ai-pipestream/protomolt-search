@@ -14,6 +14,8 @@ pub(crate) struct DirectControls {
     pub(crate) filter_strategy: i32,
     /// Patience early stop was requested: a speed technique with a budget.
     pub(crate) patience: bool,
+    /// Staged top-k over owned bit planes: the BALANCED staged technique.
+    pub(crate) staged: bool,
 }
 
 impl DirectControls {
@@ -22,6 +24,9 @@ impl DirectControls {
         let strategy = Strategy::try_from(self.filter_strategy).map_err(|_| {
             DenseError::Invalid(format!("unknown filter_strategy {}", self.filter_strategy))
         })?;
+        if self.staged {
+            return self.staged_request(strategy);
+        }
         let mode = match (self.enumerate_all, strategy) {
             (false, Strategy::Default) => return Ok(None),
             (true, Strategy::Default) => Mode::Exhaustive,
@@ -50,6 +55,27 @@ impl DirectControls {
             },
         };
         Ok(Some((request, route)))
+    }
+
+    /// Staged selection is its own BALANCED technique: it cannot be pinned
+    /// to enumeration, routed or budgeted.
+    fn staged_request(
+        self,
+        strategy: Strategy,
+    ) -> Result<Option<(DenseRequest, Route)>, DenseError> {
+        if self.enumerate_all || self.patience || strategy != Strategy::Default {
+            return Err(DenseError::Invalid(
+                "staged_selection is the BALANCED staged technique; it takes no \
+                 enumerate_all, filter_strategy or patience"
+                    .to_string(),
+            ));
+        }
+        let request = DenseRequest {
+            mode: Mode::Balanced,
+            precision: crate::pb::DensePrecisionRequest::Auto,
+            filter_strategy: Strategy::Default,
+        };
+        Ok(Some((request, Route::Staged)))
     }
 }
 
