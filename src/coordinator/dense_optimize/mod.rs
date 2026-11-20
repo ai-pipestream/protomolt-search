@@ -106,6 +106,22 @@ fn techniques(caps: &crate::dense_execution::ProviderCaps) -> Vec<Technique> {
     out
 }
 
+/// The native exhaustive technique a direct Search truth runs: pinned
+/// enumeration on a graph provider, the provider's own scan otherwise.
+fn exhaustive_technique(caps: &crate::dense_execution::ProviderCaps) -> Technique {
+    let enumerates = caps.walks && caps.enumerates;
+    Technique {
+        mode: Mode::Exhaustive,
+        technique: if enumerates {
+            DenseTechnique::Fp32Scan
+        } else {
+            DenseTechnique::QuantizedScan
+        },
+        strategy: Strategy::Default,
+        patience: None,
+    }
+}
+
 /// The output precisions a fleet's points are measured at: the native one,
 /// and FP32 too on a quantized provider, whose FP32 pool is a distinct
 /// technique AUTO serves.
@@ -211,14 +227,17 @@ impl CoordinatorServiceImpl {
         deadline: Instant,
         sweep: &mut Sweep,
     ) -> Result<bool, Status> {
+        // A native cell and its truth both run as direct Search plans, an
+        // FP32 cell and its truth both as Query plans, so each side of a
+        // speed comparison pays the same route.
+        let native = request_precision(fleet.profile.caps.native) == precision;
         let truth = Cell {
             k,
             depth: k,
             mode: Mode::Exhaustive,
             precision,
-            search: None,
+            search: native.then_some(exhaustive_technique(&fleet.profile.caps)),
         };
-        let native = request_precision(fleet.profile.caps.native) == precision;
         let Some(exhaustive) = run(self, queries, truth, deadline).await? else {
             return Ok(false);
         };

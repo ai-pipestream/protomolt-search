@@ -119,17 +119,18 @@ the CLI) measures the fleet it runs on and produces the policy:
 - **Sweep.** For each `k` band (default 10, 100, 1,000 and 10,000; the
   requested bands are deduplicated, and none fitting the corpus and
   `--max-k` is `INVALID_ARGUMENT`) the exhaustive technique runs every
-  sample query through the Query route as an explicit `EXHAUSTIVE` plan,
-  giving the truth and the exhaustive latency; its receipt must certify
-  exhaustive coverage. Each approximate technique the fleet serves (an HNSW
-  `BALANCED` walk, an HNSW `FAST` walk with patience, TurboVec staged
-  bit-plane selection) then runs at depths `k`, `2k`, `4k` and `8k` as a
-  direct `Search` whose controls the coordinator resolves to that
-  technique's plan or refuses, at the depth a qualified AUTO plan later
-  walks. On a quantized provider the cells are measured again at FP32
-  through `BALANCED` Query pools, whose receipt must show no fallback,
-  wherever the fleet can certify the FP32 truth. A cell records the worst
-  sample query's recall and both techniques' p50/p99 latency and QPS.
+  sample query, giving the truth and the exhaustive latency. Each
+  approximate technique the fleet serves (an HNSW `BALANCED` walk, an HNSW
+  `FAST` walk with patience, TurboVec staged bit-plane selection) then runs
+  at depths `k`, `2k`, `4k` and `8k`. Both sides of a comparison take the
+  same route: native cells and their truth run as direct `Search` plans,
+  whose controls the coordinator resolves to that technique or refuses, and
+  whose truth must show every consulted shard unwalked; on a quantized
+  provider, FP32 cells and their truth run as `BALANCED` and `EXHAUSTIVE`
+  Query plans, wherever the fleet can certify the FP32 truth. A cell records
+  the worst sample query's recall and both techniques' p50/p99 latency and
+  QPS. Per-request AUTO overhead (the version probe and the selectivity
+  measurement) is not part of either timing.
 - **Bound.** `max_runtime_ms` is required and bounds every query, not only
   the gaps between them: a query still running at the bound is abandoned,
   cells unfinished at the bound are not written, and the response says the

@@ -134,6 +134,12 @@ async fn auto_serves_a_measured_staged_point() {
         output_precision: DenseScorePrecision::Quantized as i32,
         filter_strategy: DenseFilterStrategy::Speed as i32,
         shape: DenseExecutionShape::Unary as i32,
+        approximate_p50_us: 100,
+        approximate_p99_us: 200,
+        exhaustive_p50_us: 1_000,
+        exhaustive_p99_us: 2_000,
+        approximate_qps: 10_000.0,
+        exhaustive_qps: 1_000.0,
         ..Default::default()
     };
     let document = DenseExecutionPolicyDocument {
@@ -143,6 +149,10 @@ async fn auto_serves_a_measured_staged_point() {
         provider_backend: served.provider_backend,
         scoring_fingerprint: served.scoring_fingerprint,
         corpus_version: coordinator.dense_corpus_version().await.unwrap(),
+        hardware_fingerprint: pipestream_search::dense_policy::host_fingerprint(
+            &pipestream_search::dense_policy::local_host_profile(),
+        ),
+        host: Some(pipestream_search::dense_policy::local_host_profile()),
         corpus_rows: 40_000,
         dimensions: DIM as u32,
         measured_queries: 8,

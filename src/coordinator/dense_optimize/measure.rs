@@ -1,10 +1,11 @@
 //! Timing one technique over the sample queries through the routes
-//! requests take, each as a resolved plan whose evidence is checked. The
-//! exhaustive truth and FP32 pools run as Query plans, and the truth's
-//! receipt must certify exhaustive coverage. A native approximate cell runs
-//! as a direct Search at its candidate depth, the depth a qualified AUTO
-//! plan later walks, whose controls the coordinator resolves to that very
-//! technique or refuses.
+//! requests take, each side of a comparison on the same one and each as a
+//! resolved plan whose evidence is checked. Native cells and their truth run
+//! as direct Search plans at the cell's depth, the depth a qualified AUTO
+//! plan later walks, and the truth must show every consulted shard
+//! unwalked (pinned enumeration is also verified by its plan). FP32 cells
+//! and their truth run as Query plans, and the truth's receipt must certify
+//! exhaustive coverage.
 
 use std::time::{Duration, Instant};
 
@@ -131,11 +132,28 @@ fn search_request(cell: &Cell, technique: &Technique, vector: &[f32]) -> SearchR
         k: cell.depth,
         vector: vector.to_vec(),
         filter_strategy: technique.strategy as i32,
+        enumerate_all: technique.technique == crate::pb::DenseTechnique::Fp32Scan,
         staged_selection: technique.technique == crate::pb::DenseTechnique::BitplaneStaged,
         patience_saturation_ppm: technique.patience.map(|(ppm, _)| ppm),
         patience_hops: technique.patience.map(|(_, hops)| hops),
+        report_dense_evidence: true,
         ..Default::default()
     }
+}
+
+/// A direct Search truth must prove its coverage shard by shard: pinned
+/// enumeration is verified by its plan, and a provider's own scan must show
+/// every consulted shard unwalked.
+fn check_search_truth(cell: &Cell, response: &crate::pb::SearchResponse) -> Result<(), Status> {
+    let evidence = response.dense_evidence.unwrap_or_default();
+    if cell.mode != Mode::Exhaustive || evidence.shards_unwalked == evidence.shards_consulted {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "optimize dense policy: the exhaustive truth k={} was not unwalked on every shard \
+         ({} of {})",
+        cell.k, evidence.shards_unwalked, evidence.shards_consulted
+    )))
 }
 
 /// One sample query of one cell: its top-`k` ids, the receipt checked.
@@ -150,6 +168,7 @@ async fn one(
         let response = SearchService::search(coordinator, request)
             .await?
             .into_inner();
+        check_search_truth(cell, &response)?;
         return Ok(response
             .hits
             .iter()
