@@ -30,3 +30,4 @@ fn build(n: usize, dim: usize) -> VectorIndex {
 mod collapsed;
 mod filters;
 mod scan;
+mod staged;

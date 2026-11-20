@@ -112,15 +112,22 @@ pub fn chunked_topk_batch_observed(
             );
         }
     }
-    // Staged selection is the provider's whole-index search; the chunk
-    // scan would make every chunk exhaustive.
-    if queries.iter().any(|q| q.controls.staged)
-        || !index
-            .descriptor()
-            .capabilities
-            .contains(&VectorCapability::ExhaustiveCompletion)
+    if !index
+        .descriptor()
+        .capabilities
+        .contains(&VectorCapability::ExhaustiveCompletion)
     {
         return searched_batch(index, queries, external_floor, publish_floor, observe);
+    }
+    if queries.iter().any(|q| q.controls.staged) {
+        return partitioned_batch(
+            index,
+            queries,
+            chunk_blocks,
+            external_floor,
+            publish_floor,
+            observe,
+        );
     }
     let chunk_size = chunk_blocks.max(1) * BLOCK_VECTORS;
     let row_bytes = index_row_bytes(index);
@@ -154,6 +161,51 @@ pub fn chunked_topk_batch_observed(
         start = end;
     }
     state.finish()
+}
+
+/// A batch mixing staged selection with chunk-scanned queries. Staged
+/// selection is the provider's whole-index search, so the staged queries run
+/// it alone; the rest keep the chunk scan with their own tie and floor
+/// rules, and every result returns to its query's position.
+fn partitioned_batch(
+    index: &VectorIndex,
+    queries: &[BatchQuery<'_>],
+    chunk_blocks: usize,
+    external_floor: &mut dyn FnMut(usize) -> Option<f32>,
+    publish_floor: &mut dyn FnMut(usize, f32) -> bool,
+    observe: &mut dyn FnMut(ScanPass),
+) -> Vec<(Vec<ChunkHit>, ScanStats)> {
+    let (staged, scanned): (Vec<usize>, Vec<usize>) =
+        (0..queries.len()).partition(|&i| queries[i].controls.staged);
+    let pick = |positions: &[usize]| -> Vec<BatchQuery<'_>> {
+        positions.iter().map(|&i| queries[i]).collect()
+    };
+    let searched = searched_batch(
+        index,
+        &pick(&staged),
+        &mut |q| external_floor(staged[q]),
+        &mut |q, floor| publish_floor(staged[q], floor),
+        observe,
+    );
+    let chunked = chunked_topk_batch_observed(
+        index,
+        &pick(&scanned),
+        chunk_blocks,
+        &mut |q| external_floor(scanned[q]),
+        &mut |q, floor| publish_floor(scanned[q], floor),
+        observe,
+    );
+    let mut out: Vec<Option<(Vec<ChunkHit>, ScanStats)>> = queries.iter().map(|_| None).collect();
+    for (&position, result) in staged
+        .iter()
+        .zip(searched)
+        .chain(scanned.iter().zip(chunked))
+    {
+        out[position] = Some(result);
+    }
+    out.into_iter()
+        .map(|result| result.expect("every query has exactly one result"))
+        .collect()
 }
 
 /// A non-scanning provider: one whole-index search per query, its k-th
