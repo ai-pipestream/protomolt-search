@@ -214,6 +214,18 @@ which the node's lease renewal reports in a bounded window
     turbovec_documents_added_total
     turbovec_vectors_added_total
 
+### Dense policy
+
+    turbovec_dense_policy_drift_total        AUTO queries whose installed dense
+                                             policy no longer matched the live
+                                             fleet, so they ran the exhaustive
+                                             technique
+
+A rising count means the policy must be measured again: a write, a
+tombstone, a compaction, a reopen or a changed score space moved the live
+identity away from the one the policy was measured on
+([dense execution policy](dense-execution-policy.md)).
+
 ### Per-shard gauges
 
 Labeled by `slot_offset` (the shard's name in the global id space):

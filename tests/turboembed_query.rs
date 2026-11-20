@@ -248,52 +248,47 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
     //    exact vector is queried, the synthesized one-pass CEL filter gates the entire selection
     //    so only Doc 0 survives!
     let doc3_vec = corpus_vecs[3 * DIM..4 * DIM].to_vec();
-    let comp_resp =
-        SearchService::query(
-            &coord,
-            Request::new(QueryRequest {
-                k: 10,
-                selection_k: 10,
-                selection: Some(SelectionQuery {
-                    node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-                        operator: SelectionOperator::Or as i32,
-                        clauses: vec![
-                            SelectionQuery {
-                                node: Some(selection_query::Node::Search(SearchQuery {
-                                    id: "vec".into(),
-                                    query: Some(search_query::Query::Dense(DenseQuery {
-                                        vector: doc3_vec.clone(),
-                                        execution_mode:
-                                            pipestream_search::pb::DenseExecutionMode::Exhaustive
-                                                as i32,
-                                        ..Default::default()
-                                    })),
+    let comp_resp = SearchService::query(
+        &coord,
+        Request::new(QueryRequest {
+            k: 10,
+            selection_k: 10,
+            selection: Some(SelectionQuery {
+                node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
+                    operator: SelectionOperator::Or as i32,
+                    clauses: vec![
+                        SelectionQuery {
+                            node: Some(selection_query::Node::Search(SearchQuery {
+                                id: "vec".into(),
+                                query: Some(search_query::Query::Dense(DenseQuery::exhaustive(
+                                    doc3_vec.clone(),
+                                ))),
+                            })),
+                        },
+                        SelectionQuery {
+                            node: Some(selection_query::Node::Search(SearchQuery {
+                                id: "lex".into(),
+                                query: Some(search_query::Query::Lexical(LexicalQuery {
+                                    text: "lithium batteries $5000 25 kg in 2024".into(),
+                                    analysis: Some(body_spec()),
+                                    ..Default::default()
                                 })),
-                            },
-                            SelectionQuery {
-                                node: Some(selection_query::Node::Search(SearchQuery {
-                                    id: "lex".into(),
-                                    query: Some(search_query::Query::Lexical(LexicalQuery {
-                                        text: "lithium batteries $5000 25 kg in 2024".into(),
-                                        analysis: Some(body_spec()),
-                                        ..Default::default()
-                                    })),
-                                })),
-                            },
-                        ],
-                        scoring: Some(SelectionScoreStrategy {
-                            strategy: Some(selection_score_strategy::Strategy::Rrf(
-                                RrfScore::default(),
-                            )),
-                        }),
-                    })),
-                }),
-                ..Default::default()
+                            })),
+                        },
+                    ],
+                    scoring: Some(SelectionScoreStrategy {
+                        strategy: Some(
+                            selection_score_strategy::Strategy::Rrf(RrfScore::default()),
+                        ),
+                    }),
+                })),
             }),
-        )
-        .await
-        .unwrap()
-        .into_inner();
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
     assert_eq!(
         comp_resp.hits.iter().map(|h| h.doc_id).collect::<Vec<_>>(),
         vec![0]
@@ -315,12 +310,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
             selection: Some(SelectionQuery {
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: doc3_vec,
-                        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
-                            as i32,
-                        ..Default::default()
-                    })),
+                    query: Some(search_query::Query::Dense(DenseQuery::exhaustive(doc3_vec))),
                 })),
             }),
             ..Default::default()

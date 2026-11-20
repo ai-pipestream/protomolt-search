@@ -2,8 +2,8 @@
 
 use super::*;
 
-#[tokio::test]
-async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() {
+/// One node serving the fake ANN provider, and that provider's fingerprint.
+fn fake_ann_node() -> (Arc<crate::node::NodeServiceImpl>, String) {
     let node = node(0, false);
     let fingerprint = {
         let mut guard = crate::node::write_shard(&node.state);
@@ -12,7 +12,11 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
         guard.index = Some(crate::harness::fake_ann::fake_ann_index(index));
         fingerprint
     };
-    let point = |band: u32, candidates: u32, recall: u32| crate::pb::DensePolicyPoint {
+    (node, fingerprint)
+}
+
+fn view_point(band: u32, candidates: u32, recall: u32) -> crate::pb::DensePolicyPoint {
+    crate::pb::DensePolicyPoint {
         k: 1,
         filter_selectivity_ppm_min: band,
         filter_selectivity_ppm_max: band,
@@ -25,7 +29,14 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
         filter_strategy: crate::pb::DenseFilterStrategy::Speed as i32,
         shape: crate::pb::DenseExecutionShape::Unary as i32,
         ..Default::default()
-    };
+    }
+}
+
+/// The fake ANN node behind a coordinator holding a policy bound to the
+/// node's live corpus version.
+async fn view_owner() -> (CoordinatorServiceImpl, Arc<crate::node::NodeServiceImpl>) {
+    let (node, fingerprint) = fake_ann_node();
+    let unbound = CoordinatorServiceImpl::with_local_nodes(vec![node.clone()]);
     let policy = crate::dense_policy::DenseExecutionPolicy::from_document(
         crate::pb::DenseExecutionPolicyDocument {
             format_version: crate::dense_policy::FORMAT_VERSION,
@@ -33,24 +44,33 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
             embedding_model: "test".into(),
             provider_backend: "fake-ann".into(),
             scoring_fingerprint: fingerprint,
+            corpus_version: unbound.dense_corpus_version().await.unwrap(),
             corpus_generation: 0,
             corpus_rows: 2,
             dimensions: 16,
             measured_queries: 20,
             target_recall_ppm: 950_000,
-            points: vec![point(1_000_000, 1, 990_000), point(500_000, 2, 980_000)],
+            points: vec![
+                view_point(1_000_000, 1, 990_000),
+                view_point(500_000, 2, 980_000),
+            ],
         },
     )
     .unwrap();
-    let owner =
-        CoordinatorServiceImpl::with_local_nodes(vec![node]).with_dense_execution_policy(policy);
-    let key = DenseRequestKey {
-        k: 1,
-        candidate_depth: 0,
-        filters: None,
-    };
+    (unbound.with_dense_execution_policy(policy), node)
+}
+
+const VIEW_KEY: DenseRequestKey<'static> = DenseRequestKey {
+    k: 1,
+    candidate_depth: 0,
+    filters: None,
+};
+
+#[tokio::test]
+async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() {
+    let (owner, _node) = view_owner().await;
     let unrestricted = owner
-        .resolve_dense_execution(auto(), 16, key)
+        .resolve_dense_execution(auto(), 16, VIEW_KEY)
         .await
         .unwrap()
         .outcome;
@@ -62,7 +82,7 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
         .for_vector_field("semantic")
         .unwrap();
     let restricted = reader
-        .resolve_dense_execution(auto(), 16, key)
+        .resolve_dense_execution(auto(), 16, VIEW_KEY)
         .await
         .unwrap()
         .outcome;
@@ -77,22 +97,37 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
         980_000
     );
     // An explicit depth from the unfiltered point cannot borrow its evidence.
+    let borrowed = DenseRequestKey {
+        candidate_depth: 1,
+        ..VIEW_KEY
+    };
+    let refused = reader.resolve_dense_execution(auto(), 16, borrowed).await;
     assert_eq!(
-        reader
-            .resolve_dense_execution(
-                auto(),
-                16,
-                DenseRequestKey {
-                    candidate_depth: 1,
-                    ..key
-                }
-            )
-            .await
-            .err()
-            .unwrap()
-            .code(),
+        refused.err().unwrap().code(),
         tonic::Code::FailedPrecondition
     );
+}
+
+/// A tombstone keeps the row count but moves the shard's statistics
+/// version: the policy measured before it no longer qualifies AUTO. The
+/// drift is counted, and a provider without an exhaustive technique to fall
+/// back to refuses by naming it.
+#[tokio::test]
+async fn auto_fails_closed_when_a_write_moves_the_corpus_version() {
+    let (owner, node) = view_owner().await;
+    let before = owner.dense_corpus_version().await.unwrap();
+    node.delete_documents(Request::new(DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    assert_ne!(owner.dense_corpus_version().await.unwrap(), before);
+    let drifts = crate::metrics::dense_policy_drift_total();
+    let refused = owner.resolve_dense_execution(auto(), 16, VIEW_KEY).await;
+    let message = refused.err().unwrap().message().to_string();
+    assert!(message.contains("corpus_version"), "{message}");
+    assert!(crate::metrics::dense_policy_drift_total() > drifts);
 }
 
 fn auto() -> crate::dense_execution::DenseRequest {

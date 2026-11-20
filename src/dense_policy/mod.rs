@@ -41,6 +41,10 @@ pub const MAX_FINISH_SETTLE_US: u32 = 60_000_000;
 pub struct LiveIdentity {
     pub provider_backend: String,
     pub scoring_fingerprint: String,
+    /// Every shard's mutation state ([`corpus_version`]): a write, a
+    /// tombstone, a replacement or a rebuild moves it even at the same
+    /// row count.
+    pub corpus_version: String,
     pub corpus_generation: u64,
     pub corpus_rows: u64,
     pub dimensions: u32,
@@ -109,6 +113,7 @@ impl DenseExecutionPolicy {
                 &doc.scoring_fingerprint,
                 &live.scoring_fingerprint,
             ),
+            ("corpus_version", &doc.corpus_version, &live.corpus_version),
         ];
         for (name, expected, actual) in strings {
             if expected != actual {
@@ -165,6 +170,28 @@ impl DenseExecutionPolicy {
     pub fn document(&self) -> &DenseExecutionPolicyDocument {
         &self.document
     }
+}
+
+/// The corpus version of a fleet: SHA-256 over every shard's statistics
+/// epoch and incarnation, in shard order. A shard advances its epoch on
+/// every write, delete, replacement and published rebuild, and draws a new
+/// incarnation when it reopens, so evidence measured on one state never
+/// certifies another.
+pub fn corpus_version<'a>(shards: impl IntoIterator<Item = (u64, &'a [u8])>) -> String {
+    let mut bytes = b"protomolt-dense-corpus-version-v1\0".to_vec();
+    for (epoch, incarnation) in shards {
+        bytes.extend_from_slice(&epoch.to_le_bytes());
+        bytes.extend_from_slice(&(incarnation.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(incarnation);
+    }
+    crate::sha256::hex_digest(&bytes)
+}
+
+fn is_corpus_version(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Filter selectivity in parts per million: `admitted` rows of `rows`,

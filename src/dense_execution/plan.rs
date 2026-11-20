@@ -1,6 +1,6 @@
 //! Request validation and the provider matrix that resolves one dense plan.
 
-use tonic::Status;
+use super::DenseError;
 
 use crate::pb::{
     DenseExecutionMode as Mode, DenseFilterStrategy as Strategy, DensePrecisionRequest, DenseQuery,
@@ -17,8 +17,8 @@ pub(crate) struct DenseRequest {
 
 /// Refuse a missing or unknown mode, an unknown precision or routing, and
 /// routing named where the planner owns it.
-pub(crate) fn parse_request(query: &DenseQuery) -> Result<DenseRequest, Status> {
-    let refuse = |why: String| Status::invalid_argument(format!("dense query: {why}"));
+pub(crate) fn parse_request(query: &DenseQuery) -> Result<DenseRequest, DenseError> {
+    let refuse = |why: String| DenseError::Invalid(format!("dense query: {why}"));
     let mode = match Mode::try_from(query.execution_mode) {
         Ok(Mode::Unspecified) => {
             return Err(refuse(
@@ -64,6 +64,10 @@ pub(crate) struct ProviderCaps {
     /// The provider can pin enumeration of a mask.
     pub(crate) enumerates: bool,
     pub(crate) patience: bool,
+    /// The provider streams candidates, which a settle window needs.
+    pub(crate) candidate_stream: bool,
+    /// Graph walks prune against a shared score floor.
+    pub(crate) floor_pruning: bool,
     /// Physical rows across the fleet: the depth an FP32 row scan fetches.
     pub(crate) rows: u64,
 }
@@ -134,14 +138,14 @@ impl ResolvedDensePlan {
 pub(crate) fn output_precision(
     request: &DenseRequest,
     caps: &ProviderCaps,
-) -> Result<Precision, Status> {
+) -> Result<Precision, DenseError> {
     match request.precision {
         DensePrecisionRequest::Auto => Ok(caps.native),
         DensePrecisionRequest::Fp32 => Ok(Precision::Fp32),
         DensePrecisionRequest::Quantized if caps.native == Precision::Quantized => {
             Ok(Precision::Quantized)
         }
-        DensePrecisionRequest::Quantized => Err(Status::failed_precondition(format!(
+        DensePrecisionRequest::Quantized => Err(DenseError::Unservable(format!(
             "QUANTIZED precision was required, but provider {} scores original FP32 rows \
              and has no quantized score space",
             caps.provider
@@ -179,7 +183,7 @@ impl Choice {
 pub(crate) fn resolve(
     request: DenseRequest,
     caps: &ProviderCaps,
-) -> Result<ResolvedDensePlan, Status> {
+) -> Result<ResolvedDensePlan, DenseError> {
     let output = output_precision(&request, caps)?;
     let choice = match request.mode {
         Mode::Exhaustive => {
@@ -204,8 +208,8 @@ pub(crate) fn resolve(
         Mode::Balanced => balanced(caps, output)?,
         Mode::Fast => fast(caps, output)?,
         Mode::Unspecified => {
-            return Err(Status::invalid_argument(
-                "dense query: execution_mode is required",
+            return Err(DenseError::Invalid(
+                "dense query: execution_mode is required".to_string(),
             ))
         }
     };
@@ -241,7 +245,7 @@ pub(super) fn bind(
 
 /// BALANCED: the graph preset, an FP32 pool over a traversal or a quantized
 /// scan, or the disclosed same-precision exhaustive technique.
-fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, Status> {
+fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, DenseError> {
     if caps.walks {
         let mut choice = if output == caps.native {
             Choice::new(
@@ -290,16 +294,16 @@ fn balanced(caps: &ProviderCaps, output: Precision) -> Result<Choice, Status> {
 }
 
 /// FAST: the graph's speed preset, never a substitute.
-fn fast(caps: &ProviderCaps, output: Precision) -> Result<Choice, Status> {
+fn fast(caps: &ProviderCaps, output: Precision) -> Result<Choice, DenseError> {
     if !(caps.walks && caps.patience) {
-        return Err(Status::failed_precondition(format!(
+        return Err(DenseError::Unservable(format!(
             "FAST needs a speed-oriented technique with a work budget; provider {} has \
              none, and FAST is never substituted by another mode",
             caps.provider
         )));
     }
     if output != caps.native {
-        return Err(Status::failed_precondition(format!(
+        return Err(DenseError::Unservable(format!(
             "FAST on provider {} scores at its native precision only",
             caps.provider
         )));
@@ -315,7 +319,7 @@ fn fast(caps: &ProviderCaps, output: Precision) -> Result<Choice, Status> {
 }
 
 /// The exhaustive technique at `output` precision, or a refusal.
-fn exhaustive(caps: &ProviderCaps, output: Precision) -> Result<(Route, Precision), Status> {
+fn exhaustive(caps: &ProviderCaps, output: Precision) -> Result<(Route, Precision), DenseError> {
     match (caps.native, output) {
         (Precision::Fp32, Precision::Fp32) if caps.walks && caps.enumerates => {
             Ok((Route::EnumerateAll, Precision::Fp32))
@@ -326,7 +330,7 @@ fn exhaustive(caps: &ProviderCaps, output: Precision) -> Result<(Route, Precisio
         (Precision::Quantized, Precision::Fp32) if caps.exhaustive_scan => {
             Ok((Route::Fp32AllRows, Precision::Fp32))
         }
-        _ => Err(Status::failed_precondition(format!(
+        _ => Err(DenseError::Unservable(format!(
             "provider {} cannot score every admitted row at {} precision",
             caps.provider,
             output.as_str_name()

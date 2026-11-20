@@ -1655,27 +1655,23 @@ fn dense_clause(id: &str, vector: &[f32]) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
-            query: Some(search_query::Query::Dense(DenseQuery {
-                vector: vector.to_vec(),
-                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-                ..Default::default()
-            })),
+            query: Some(search_query::Query::Dense(DenseQuery::exhaustive(
+                vector.to_vec(),
+            ))),
         })),
     }
 }
 
-/// A dense clause scored from the original vectors (`ExactVectorRescore`):
-/// a BALANCED pool, or under EXHAUSTIVE every admitted row.
+/// A dense clause scored from the original FP32 rows under `mode`.
 fn fp32_clause(id: &str, vector: &[f32], mode: DenseExecutionMode) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
-            query: Some(search_query::Query::Dense(DenseQuery {
-                vector: vector.to_vec(),
-                execution_mode: mode as i32,
-                precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
-                ..Default::default()
-            })),
+            query: Some(search_query::Query::Dense(DenseQuery::planned(
+                vector.to_vec(),
+                mode,
+                pipestream_search::pb::DensePrecisionRequest::Fp32,
+            ))),
         })),
     }
 }

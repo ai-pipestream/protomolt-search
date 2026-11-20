@@ -164,12 +164,10 @@ async fn ann_with_tail_stats(
             selection: Some(SelectionQuery {
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: vector.to_vec(),
-                        execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
-                        filter_strategy: pipestream_search::pb::DenseFilterStrategy::Speed as i32,
-                        ..Default::default()
-                    })),
+                    query: Some(search_query::Query::Dense(DenseQuery::balanced(
+                        vector.to_vec(),
+                        DenseFilterStrategy::Speed,
+                    ))),
                 })),
             }),
             ..Default::default()
@@ -909,14 +907,10 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
                     SelectionQuery {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "vec".into(),
-                            query: Some(search_query::Query::Dense(DenseQuery {
-                                vector: q_vec.to_vec(),
-                                execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced
-                                    as i32,
-                                filter_strategy: pipestream_search::pb::DenseFilterStrategy::Speed
-                                    as i32,
-                                ..Default::default()
-                            })),
+                            query: Some(search_query::Query::Dense(DenseQuery::balanced(
+                                q_vec.to_vec(),
+                                DenseFilterStrategy::Speed,
+                            ))),
                         })),
                     },
                     SelectionQuery {
@@ -1030,14 +1024,10 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
                     selection: Some(SelectionQuery {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "vec".into(),
-                            query: Some(search_query::Query::Dense(DenseQuery {
-                                vector: reader_probe.clone(),
-                                execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced
-                                    as i32,
-                                filter_strategy: pipestream_search::pb::DenseFilterStrategy::Speed
-                                    as i32,
-                                ..Default::default()
-                            })),
+                            query: Some(search_query::Query::Dense(DenseQuery::balanced(
+                                reader_probe.clone(),
+                                DenseFilterStrategy::Speed,
+                            ))),
                         })),
                     }),
                     ..Default::default()
@@ -1394,16 +1384,12 @@ async fn locality_reordering_round_trips_seal_compaction_collapse_and_column_fil
                                 selection: Some(SelectionQuery {
                                     node: Some(selection_query::Node::Search(SearchQuery {
                                         id: "vec".into(),
-                                        query: Some(search_query::Query::Dense(DenseQuery {
-                                            vector: qv.clone(),
-                                            execution_mode:
-                                                pipestream_search::pb::DenseExecutionMode::Balanced
-                                                    as i32,
-                                            filter_strategy:
-                                                pipestream_search::pb::DenseFilterStrategy::Speed
-                                                    as i32,
-                                            ..Default::default()
-                                        })),
+                                        query: Some(search_query::Query::Dense(
+                                            DenseQuery::balanced(
+                                                qv.clone(),
+                                                DenseFilterStrategy::Speed,
+                                            ),
+                                        )),
                                     })),
                                 }),
                                 ..Default::default()
@@ -1438,16 +1424,10 @@ async fn locality_reordering_round_trips_seal_compaction_collapse_and_column_fil
                                                     SearchQuery {
                                                         id: "vec".into(),
                                                         query: Some(search_query::Query::Dense(
-                                                            DenseQuery {
-                                                                vector: qv.clone(),
-                                                                execution_mode:
-                                                                    DenseExecutionMode::Balanced
-                                                                        as i32,
-                                                                filter_strategy:
-                                                                    DenseFilterStrategy::Speed
-                                                                        as i32,
-                                                                ..Default::default()
-                                                            },
+                                                            DenseQuery::balanced(
+                                                                qv.clone(),
+                                                                DenseFilterStrategy::Speed,
+                                                            ),
                                                         )),
                                                     },
                                                 )),
@@ -1523,16 +1503,12 @@ async fn locality_reordering_round_trips_seal_compaction_collapse_and_column_fil
                                 selection: Some(SelectionQuery {
                                     node: Some(selection_query::Node::Search(SearchQuery {
                                         id: "vec".into(),
-                                        query: Some(search_query::Query::Dense(DenseQuery {
-                                            vector: qv.clone(),
-                                            execution_mode:
-                                                pipestream_search::pb::DenseExecutionMode::Balanced
-                                                    as i32,
-                                            filter_strategy:
-                                                pipestream_search::pb::DenseFilterStrategy::Speed
-                                                    as i32,
-                                            ..Default::default()
-                                        })),
+                                        query: Some(search_query::Query::Dense(
+                                            DenseQuery::balanced(
+                                                qv.clone(),
+                                                DenseFilterStrategy::Speed,
+                                            ),
+                                        )),
                                     })),
                                 }),
                                 collapse: Some(CollapseSpec {

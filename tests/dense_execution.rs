@@ -145,7 +145,7 @@ fn load_policy(tag: &str, bytes: &[u8]) -> Result<DenseExecutionPolicy, String> 
 }
 
 /// A version-2 document for the fake ANN fixture: k=3 walked at depth 5.
-fn fake_policy(fingerprint: &str, generation: u64) -> Vec<u8> {
+fn fake_policy(fingerprint: &str, generation: u64, corpus_version: String) -> Vec<u8> {
     use prost::Message;
     DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
@@ -154,6 +154,7 @@ fn fake_policy(fingerprint: &str, generation: u64) -> Vec<u8> {
         provider_backend: fake_ann::BACKEND_KIND.into(),
         scoring_fingerprint: fingerprint.into(),
         corpus_generation: generation,
+        corpus_version,
         corpus_rows: N_DOCS as u64,
         dimensions: DIM as u32,
         measured_queries: 16,
@@ -389,7 +390,9 @@ async fn auto_approximates_only_through_a_bound_version_two_policy() {
     let v1 = b"format_version = 1\npolicy_id = \"court-ann-v1\"\n";
     assert!(load_policy("v1", v1).unwrap_err().contains("version-2"));
     let leaf = || dense_leaf(&fixture.query_vector, Mode::Auto, Precision::Auto);
-    let stale = load_policy("stale", &fake_policy(&fixture.fingerprint, GENERATION + 1)).unwrap();
+    let version = fixture.coordinator.dense_corpus_version().await.unwrap();
+    let policy = |generation| fake_policy(&fixture.fingerprint, generation, version.clone());
+    let stale = load_policy("stale", &policy(GENERATION + 1)).unwrap();
     let err = query(
         &fixture
             .coordinator
@@ -405,7 +408,7 @@ async fn auto_approximates_only_through_a_bound_version_two_policy() {
         "{}",
         err.message()
     );
-    let bound = load_policy("bound", &fake_policy(&fixture.fingerprint, GENERATION)).unwrap();
+    let bound = load_policy("bound", &policy(GENERATION)).unwrap();
     let coordinator = fixture
         .coordinator
         .clone()

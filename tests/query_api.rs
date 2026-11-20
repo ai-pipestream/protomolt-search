@@ -14,10 +14,10 @@ use pipestream_search::pb::{
     selection_score_strategy, AddDocumentsRequest, AddVectorsRequest, AggregateOp,
     AggregateRequest, Aggregation, Bm25SearchRequest, BooleanQuery, BoostQuery, BoostRescore,
     CascadeScore, CollapseSpec, CompositeScorer, CompositeSearchStrategy, DecomposedScore,
-    DeleteDocumentsRequest, DenseExecutionMode, DenseQualityPolicy, DenseQuery, DocLineage,
-    FacetValue, FilterQuery, FlushRequest, FusionMode, HealthRequest, HybridLegOptions,
-    HybridSearchRequest, IntegerValue, LexicalQuery, QueryRequest, QueryResponse, QuerySort,
-    QueryStreamCompletion, QueryStreamPhase, QueryStreamRequest, QueryStreamResponse,
+    DeleteDocumentsRequest, DenseCoverage as Coverage, DenseExecutionMode, DenseQualityPolicy,
+    DenseQuery, DocLineage, FacetValue, FilterQuery, FlushRequest, FusionMode, HealthRequest,
+    HybridLegOptions, HybridSearchRequest, IntegerValue, LexicalQuery, QueryRequest, QueryResponse,
+    QuerySort, QueryStreamCompletion, QueryStreamPhase, QueryStreamRequest, QueryStreamResponse,
     QueryStreamRevision, RrfScore, ScoreOp, ScoreStage, SearchQuery, SearchRequest,
     SelectionOperator, SelectionQuery, SelectionScoreStrategy, VectorQualityContract,
 };
@@ -401,11 +401,9 @@ fn dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
-            query: Some(search_query::Query::Dense(DenseQuery {
-                vector: vector.to_vec(),
-                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-                ..Default::default()
-            })),
+            query: Some(search_query::Query::Dense(DenseQuery::exhaustive(
+                vector.to_vec(),
+            ))),
         })),
     }
 }
@@ -414,12 +412,11 @@ fn fp32_dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
-            query: Some(search_query::Query::Dense(DenseQuery {
-                vector: vector.to_vec(),
-                execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
-                precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
-                ..Default::default()
-            })),
+            query: Some(search_query::Query::Dense(DenseQuery::planned(
+                vector.to_vec(),
+                DenseExecutionMode::Balanced,
+                pipestream_search::pb::DensePrecisionRequest::Fp32,
+            ))),
         })),
     }
 }
@@ -606,10 +603,7 @@ async fn single_leaves_execute_their_ordinary_routes() {
         VectorQualityContract::try_from(execution.quality_contract).unwrap(),
         VectorQualityContract::ExhaustiveNativeScore
     );
-    assert_eq!(
-        execution.coverage,
-        pipestream_search::pb::DenseCoverage::ExhaustiveCertified as i32
-    );
+    assert_eq!(execution.coverage, Coverage::ExhaustiveCertified as i32);
     assert!(!execution.scoring_fingerprint.is_empty());
 }
 
@@ -656,10 +650,7 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
         let outcome = response.dense_execution.unwrap();
         assert_eq!(outcome.requested_mode, requested as i32);
         assert_eq!(outcome.resolved_mode, DenseExecutionMode::Exhaustive as i32);
-        assert_eq!(
-            outcome.coverage,
-            pipestream_search::pb::DenseCoverage::ExhaustiveCertified as i32
-        );
+        assert_eq!(outcome.coverage, Coverage::ExhaustiveCertified as i32);
         assert!(!outcome.planner_reason.is_empty());
     }
 
@@ -668,11 +659,7 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
         .unwrap_err();
     assert_eq!(fast.code(), tonic::Code::FailedPrecondition);
     assert!(fast.message().contains("FAST"), "{}", fast.message());
-    assert!(
-        fast.message().contains("never substituted"),
-        "{}",
-        fast.message()
-    );
+    assert!(fast.message().contains("never substituted"));
 
     let mut unknown = run(DenseExecutionMode::Exhaustive);
     let Some(selection_query::Node::Search(leaf)) =

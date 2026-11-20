@@ -428,12 +428,9 @@ async fn public_queries_carry_identity_through_scoring_sorting_boosts_and_member
                     k: DOCS,
                     selection: Some(selection(SearchQuery {
                         id: "dense".into(),
-                        query: Some(search_query::Query::Dense(DenseQuery {
-                            vector: fixture.vector.clone(),
-                            execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
-                                as i32,
-                            ..Default::default()
-                        })),
+                        query: Some(search_query::Query::Dense(DenseQuery::exhaustive(
+                            fixture.vector.clone(),
+                        ))),
                     })),
                     boosts: vec![BoostQuery {
                         query: Some(lexical(spec.clone())),

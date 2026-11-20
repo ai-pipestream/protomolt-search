@@ -10,6 +10,8 @@ pub(super) struct DenseProviderFacts {
     pub(super) exhaustive: bool,
     pub(super) enumerates: bool,
     pub(super) supports_patience: bool,
+    pub(super) candidate_stream: bool,
+    pub(super) floor_pruning: bool,
     pub(super) dimensions: u32,
     /// 32 for providers that score original FP32 rows.
     pub(super) bits_per_dimension: u32,
@@ -28,6 +30,8 @@ impl DenseProviderFacts {
             exhaustive: true,
             enumerates: false,
             supports_patience: false,
+            candidate_stream: false,
+            floor_pruning: false,
             dimensions: identity.dimensions,
             bits_per_dimension: 0,
             rows: identity.rows,
@@ -58,6 +62,8 @@ struct ShardFactsFold {
     exhaustive: Option<bool>,
     enumerates: bool,
     supports_patience: bool,
+    candidate_stream: bool,
+    floor_pruning: bool,
     dimensions: Option<u32>,
     bits_per_dimension: Option<u32>,
     rows: u64,
@@ -74,6 +80,8 @@ impl ShardFactsFold {
             exhaustive: None,
             enumerates: true,
             supports_patience: true,
+            candidate_stream: true,
+            floor_pruning: true,
             dimensions: None,
             bits_per_dimension: None,
             rows: 0,
@@ -90,6 +98,8 @@ impl ShardFactsFold {
             && advertises(&descriptor, "exhaustive_completion");
         self.enumerates &= advertises(&descriptor, "mask_enumeration");
         self.supports_patience &= advertises(&descriptor, "patience_early_stop");
+        self.candidate_stream &= advertises(&descriptor, "candidate_stream");
+        self.floor_pruning &= advertises(&descriptor, "floor_pruning");
 
         hold_uniform(
             &mut self.provider,
@@ -134,6 +144,8 @@ impl ShardFactsFold {
             exhaustive: self.exhaustive.unwrap_or(false),
             enumerates: self.enumerates && configured,
             supports_patience: self.supports_patience && configured,
+            candidate_stream: self.candidate_stream && configured,
+            floor_pruning: self.floor_pruning && configured,
             dimensions: self.dimensions.unwrap_or_default(),
             bits_per_dimension: self.bits_per_dimension.unwrap_or_default(),
             rows: self.rows,

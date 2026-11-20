@@ -98,6 +98,7 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> Result<SearchRequest
         floor_greediness_ppm: knobs.floor_greediness_ppm,
         floor_clamp_min: knobs.floor_clamp_min,
         include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
+        report_dense_evidence: true,
         ..Default::default()
     })
 }
@@ -131,9 +132,7 @@ fn stamp_receipt(
     };
     let evidence = crate::dense_execution::Evidence {
         regimes: response.filter_regimes,
-        parts: response
-            .segments_total
-            .saturating_sub(response.segments_skipped),
+        shards: response.dense_evidence,
         tail_enumerated_rows: response.tail_enumerated_rows,
         patience_stopped: response.patience_stopped,
         shards_finished_early: response.shards_finished_early,
@@ -142,7 +141,7 @@ fn stamp_receipt(
         returned: response.hits.len() as u64,
         rows: run.dense.rows,
     };
-    crate::dense_execution::stamp(plan, &evidence, outcome)
+    Ok(crate::dense_execution::stamp(plan, &evidence, outcome)?)
 }
 
 fn rerank_sources(

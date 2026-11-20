@@ -253,6 +253,7 @@ async fn exhaustive_enumerates_every_row_and_matches_the_fp32_oracle() {
 /// BALANCED walk point per `(k, depth)` at the unfiltered band.
 fn graph_policy(
     fingerprint: &str,
+    corpus_version: String,
     rows: usize,
     k: u32,
     depth: u32,
@@ -281,6 +282,7 @@ fn graph_policy(
         provider_backend: HNSW.into(),
         scoring_fingerprint: fingerprint.into(),
         corpus_generation: GENERATION,
+        corpus_version,
         corpus_rows: rows as u64,
         dimensions: DIM as u32,
         measured_queries: 16,
@@ -311,20 +313,22 @@ async fn auto_qualifies_the_graph_only_through_its_own_fingerprint() {
     .scoring_fingerprint;
     assert_ne!(other, own);
     let auto = || dense_request(&fixture.query_vector, 5, DenseExecutionMode::Auto);
+    let version = fixture.coordinator.dense_corpus_version().await.unwrap();
+    let policy = |fp: &str| graph_policy(fp, version.clone(), N_DOCS, 5, 10, None);
     let coordinator = fixture
         .coordinator
         .clone()
-        .with_dense_execution_policy(graph_policy(&other, N_DOCS, 5, 10, None));
-    let error = query(&coordinator, auto()).await.unwrap_err();
-    assert!(
-        error.message().contains("scoring_fingerprint"),
-        "{}",
-        error.message()
-    );
+        .with_dense_execution_policy(policy(&other));
+    let drifts = pipestream_search::metrics::dense_policy_drift_total();
+    let drifted = query(&coordinator, auto()).await.unwrap();
+    let drifted = drifted.dense_execution.unwrap();
+    assert_eq!(drifted.resolved_mode, DenseExecutionMode::Exhaustive as i32);
+    assert!(drifted.fallback_reason.contains("scoring_fingerprint"));
+    assert!(pipestream_search::metrics::dense_policy_drift_total() > drifts);
     let coordinator = fixture
         .coordinator
         .clone()
-        .with_dense_execution_policy(graph_policy(&own, N_DOCS, 5, 10, None));
+        .with_dense_execution_policy(policy(&own));
     let response = query(&coordinator, auto()).await.unwrap();
     assert_eq!(response.hits.len(), 5);
     let outcome = response.dense_execution.unwrap();
@@ -357,7 +361,11 @@ async fn a_policy_point_serves_patience_on_both_shapes_and_reports_stopped_walks
     let (_fixture, addrs) = start_filtered_fixture().await;
     let fingerprint = graph_index().descriptor().scoring_fingerprint;
     let rows = FILTERED_SHARD_DOCS * SHARDS;
-    let policy = graph_policy(&fingerprint, rows, K, DEPTH, Some((900_000, 3)));
+    let version = CoordinatorServiceImpl::new(addrs.clone())
+        .dense_corpus_version()
+        .await
+        .unwrap();
+    let policy = graph_policy(&fingerprint, version, rows, K, DEPTH, Some((900_000, 3)));
     let query_vector = unit_vectors(1, DIM, 0x4A5E_0095);
     for streaming in [false, true] {
         let coordinator = CoordinatorServiceImpl::new(addrs.clone())

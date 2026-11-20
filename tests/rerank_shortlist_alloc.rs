@@ -193,12 +193,9 @@ fn composite_query(q_vec: &[f32], highlight: bool) -> QueryRequest {
                     SelectionQuery {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "vec".into(),
-                            query: Some(search_query::Query::Dense(DenseQuery {
-                                vector: q_vec.to_vec(),
-                                execution_mode:
-                                    pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-                                ..Default::default()
-                            })),
+                            query: Some(search_query::Query::Dense(DenseQuery::exhaustive(
+                                q_vec.to_vec(),
+                            ))),
                         })),
                     },
                     SelectionQuery {

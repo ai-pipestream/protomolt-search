@@ -1,9 +1,8 @@
 //! AUTO through measured evidence: the technique a qualifying policy point
 //! measured, served under the controls it was measured with.
 
-use tonic::Status;
-
 use super::plan::{bind, Choice, DenseRequest, ProviderCaps, ResolvedDensePlan, Route};
+use super::DenseError;
 use crate::pb::{
     DenseExecutionMode as Mode, DenseFilterStrategy as Strategy, DensePolicyPoint,
     DenseScorePrecision as Precision, DenseTechnique,
@@ -11,9 +10,9 @@ use crate::pb::{
 
 /// The live provider must serve every regime the point was measured under;
 /// evidence never transfers to a technique it did not measure.
-fn check_capabilities(point: &DensePolicyPoint, caps: &ProviderCaps) -> Result<(), Status> {
+fn check_capabilities(point: &DensePolicyPoint, caps: &ProviderCaps) -> Result<(), DenseError> {
     let refuse = |what: &str| {
-        Err(Status::failed_precondition(format!(
+        Err(DenseError::Unservable(format!(
             "the qualifying policy point k={} depth {} was measured with {what}, which \
              provider {} cannot serve",
             point.k, point.candidates, caps.provider
@@ -29,6 +28,12 @@ fn check_capabilities(point: &DensePolicyPoint, caps: &ProviderCaps) -> Result<(
     if point.patience_hops.is_some() && !caps.patience {
         return refuse("patience early stopping");
     }
+    if point.finish_settle_us.is_some() && !caps.candidate_stream {
+        return refuse("a stream settle window");
+    }
+    if point.floor_greediness_ppm.is_some() && !caps.floor_pruning {
+        return refuse("shared floor pruning");
+    }
     if point.selection_precision != caps.native as i32 {
         return refuse("another selection precision");
     }
@@ -40,7 +45,7 @@ pub(crate) fn qualified(
     request: DenseRequest,
     caps: &ProviderCaps,
     point: &DensePolicyPoint,
-) -> Result<ResolvedDensePlan, Status> {
+) -> Result<ResolvedDensePlan, DenseError> {
     check_capabilities(point, caps)?;
     let mode = Mode::try_from(point.mode).unwrap_or(Mode::Balanced);
     let output = Precision::try_from(point.output_precision).unwrap_or(caps.native);

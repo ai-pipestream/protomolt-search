@@ -1,20 +1,20 @@
 //! The execution receipt: what the searched parts proved, validated against
 //! the plan that asked for it.
 
-use tonic::Status;
-
 use super::plan::{ResolvedDensePlan, Route};
+use super::DenseError;
 use crate::pb::{
-    DenseCoverage as Coverage, DenseExecutionOutcome, DenseFilterRegimes, DenseTechnique,
-    DenseTechniqueCount, DenseTermination as Termination,
+    DenseCoverage as Coverage, DenseExecutionOutcome, DenseFilterRegimes, DenseSelectionEvidence,
+    DenseTechnique, DenseTechniqueCount, DenseTermination as Termination,
 };
 
 /// What the shards reported for one dense selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Evidence {
     pub(crate) regimes: Option<DenseFilterRegimes>,
-    /// Searched segments (sealed parts plus tails) across the fleet.
-    pub(crate) parts: u32,
+    /// Per-shard counts; absent when no route reported them, which never
+    /// certifies anything.
+    pub(crate) shards: Option<DenseSelectionEvidence>,
     pub(crate) tail_enumerated_rows: u64,
     pub(crate) patience_stopped: u32,
     pub(crate) shards_finished_early: u32,
@@ -31,13 +31,17 @@ impl Evidence {
         self.regimes.map_or(0, |r| r.filter_aware + r.plain)
     }
 
+    fn enumerated(&self) -> u32 {
+        self.regimes.map_or(0, |r| r.enumerate)
+    }
+
     fn early_stops(&self) -> u32 {
         self.patience_stopped + self.shards_finished_early + self.shards_floor_pruned
     }
 }
 
-fn contradiction(route: Route, why: &str) -> Status {
-    Status::internal(format!(
+fn contradiction(route: Route, why: &str) -> DenseError {
+    DenseError::Contradiction(format!(
         "dense execution receipt contradicts its {route:?} plan: {why}"
     ))
 }
@@ -53,27 +57,55 @@ fn counts(entries: &[(DenseTechnique, u32)]) -> Vec<DenseTechniqueCount> {
         .collect()
 }
 
-/// Exhaustive routes certify only when no part walked or stopped early.
-fn exhaustive_receipt(
-    route: Route,
-    evidence: &Evidence,
-) -> Result<(Vec<DenseTechniqueCount>, Coverage, Termination), Status> {
+/// Every consulted shard must have reported, by itself, the coverage the
+/// route certifies. Fleet-wide sums cannot show that one shard walked while
+/// the others enumerated.
+fn every_shard(route: Route, evidence: &Evidence) -> Result<DenseSelectionEvidence, DenseError> {
+    let shards = evidence
+        .shards
+        .ok_or_else(|| contradiction(route, "no per-shard evidence was reported"))?;
     if evidence.walks() > 0 || evidence.early_stops() > 0 {
         return Err(contradiction(
             route,
             "a part walked a graph or stopped early",
         ));
     }
-    let parts = evidence.parts.max(1);
+    if shards.shards_unwalked != shards.shards_consulted {
+        return Err(contradiction(
+            route,
+            &format!(
+                "{} of {} consulted shards did not report an unwalked, finished selection",
+                shards.shards_consulted - shards.shards_unwalked.min(shards.shards_consulted),
+                shards.shards_consulted
+            ),
+        ));
+    }
+    let enumerating = matches!(route, Route::EnumerateAll);
+    if enumerating && shards.shards_enumerated != shards.shards_consulted {
+        return Err(contradiction(
+            route,
+            &format!(
+                "{} of {} consulted shards did not report enumerating every part",
+                shards.shards_consulted - shards.shards_enumerated.min(shards.shards_consulted),
+                shards.shards_consulted
+            ),
+        ));
+    }
+    Ok(shards)
+}
+
+/// Exhaustive routes certify only when every consulted shard proved it.
+fn exhaustive_receipt(
+    route: Route,
+    evidence: &Evidence,
+) -> Result<(Vec<DenseTechniqueCount>, Coverage, Termination), DenseError> {
+    let shards = every_shard(route, evidence)?;
     let techniques = match route {
-        Route::NativeScan => counts(&[(DenseTechnique::QuantizedScan, parts)]),
-        Route::EnumerateAll => {
-            let enumerated = evidence.regimes.map_or(0, |r| r.enumerate);
-            if evidence.returned > 0 && enumerated == 0 {
-                return Err(contradiction(route, "no part reported enumeration"));
-            }
-            counts(&[(DenseTechnique::Fp32Scan, enumerated.max(1))])
-        }
+        Route::NativeScan => counts(&[(DenseTechnique::QuantizedScan, shards.parts)]),
+        Route::EnumerateAll => counts(&[(
+            DenseTechnique::Fp32Scan,
+            evidence.enumerated() + shards.tail_parts,
+        )]),
         Route::Fp32AllRows => {
             if evidence.requested < evidence.rows {
                 return Err(contradiction(
@@ -82,11 +114,13 @@ fn exhaustive_receipt(
                 ));
             }
             counts(&[
-                (DenseTechnique::QuantizedScan, parts),
-                (DenseTechnique::Fp32Scan, parts),
+                (DenseTechnique::QuantizedScan, shards.parts),
+                (DenseTechnique::Fp32Scan, shards.parts),
             ])
         }
-        Route::Walk | Route::Fp32Pool => unreachable!("approximate routes"),
+        Route::Walk | Route::Fp32Pool => {
+            return Err(contradiction(route, "an approximate route cannot certify"))
+        }
     };
     Ok((
         techniques,
@@ -95,26 +129,26 @@ fn exhaustive_receipt(
     ))
 }
 
-/// Approximate routes report a candidate set and why they stopped.
+/// Approximate routes report a candidate set and why they stopped. Part
+/// counts come from the shards' reports and are never invented.
 fn approximate_receipt(
     route: Route,
     pool_selection: DenseTechnique,
     evidence: &Evidence,
 ) -> (Vec<DenseTechniqueCount>, Coverage, Termination) {
-    let parts = evidence.parts.max(1);
+    let parts = evidence.shards.map_or(0, |s| s.parts);
     if route == Route::Fp32Pool && pool_selection == DenseTechnique::QuantizedScan {
         let techniques = counts(&[(DenseTechnique::QuantizedScan, parts)]);
         return (techniques, Coverage::CandidateSet, Termination::Exhausted);
     }
-    let enumerated = evidence.regimes.map_or(0, |r| r.enumerate);
     let walked = match evidence.regimes {
         Some(_) => evidence.walks(),
         None => parts,
     };
-    let tail = u32::from(evidence.tail_enumerated_rows > 0);
+    let tails = evidence.shards.map_or(0, |s| s.tail_parts);
     let techniques = counts(&[
         (DenseTechnique::HnswWalk, walked),
-        (DenseTechnique::Fp32Scan, enumerated + tail),
+        (DenseTechnique::Fp32Scan, evidence.enumerated() + tails),
     ]);
     let termination = if evidence.patience_stopped + evidence.shards_finished_early > 0 {
         Termination::BudgetStopped
@@ -130,7 +164,7 @@ pub(crate) fn stamp(
     plan: &ResolvedDensePlan,
     evidence: &Evidence,
     outcome: &mut DenseExecutionOutcome,
-) -> Result<(), Status> {
+) -> Result<(), DenseError> {
     let (techniques, coverage, termination) = if plan.approximate() {
         approximate_receipt(plan.route, plan.pool_selection, evidence)
     } else {
@@ -144,6 +178,15 @@ pub(crate) fn stamp(
     outcome.patience_stopped = evidence.patience_stopped;
     outcome.shards_finished_early = evidence.shards_finished_early;
     outcome.shards_floor_pruned = evidence.shards_floor_pruned;
+    Ok(())
+}
+
+/// Validate the shards' evidence against the plan without publishing an
+/// outcome: the check a direct Search or HybridSearch runs.
+pub(crate) fn verify(plan: &ResolvedDensePlan, evidence: &Evidence) -> Result<(), DenseError> {
+    if !plan.approximate() {
+        exhaustive_receipt(plan.route, evidence)?;
+    }
     Ok(())
 }
 

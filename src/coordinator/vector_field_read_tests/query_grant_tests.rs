@@ -167,8 +167,8 @@ fn assert_execution_details_redacted(reply: &QueryResponse) {
     if let Some(execution) = &reply.dense_execution {
         assert!(execution.planner_reason.is_empty());
         assert_ne!(
-            execution.coverage,
-            crate::pb::DenseCoverage::Unspecified as i32
+            execution.resolved_mode,
+            DenseExecutionMode::Unspecified as i32
         );
         assert_eq!(
             execution.evidence_scope,

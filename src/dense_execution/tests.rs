@@ -13,6 +13,8 @@ fn turbovec() -> ProviderCaps {
         walks: false,
         enumerates: false,
         patience: false,
+        candidate_stream: true,
+        floor_pruning: false,
         rows: 100,
     }
 }
@@ -25,6 +27,8 @@ fn hnsw() -> ProviderCaps {
         walks: true,
         enumerates: true,
         patience: true,
+        candidate_stream: true,
+        floor_pruning: true,
         rows: 100,
     }
 }
@@ -41,7 +45,7 @@ fn plan(
     mode: Mode,
     precision: Request,
     caps: &ProviderCaps,
-) -> Result<ResolvedDensePlan, tonic::Status> {
+) -> Result<ResolvedDensePlan, DenseError> {
     resolve(request(mode, precision), caps)
 }
 
@@ -141,6 +145,8 @@ fn quantized_walker_matrix() {
         walks: true,
         enumerates: false,
         patience: false,
+        candidate_stream: true,
+        floor_pruning: false,
         rows: 100,
     };
     assert!(plan(Mode::Exhaustive, Request::Auto, &caps).is_err());
@@ -165,9 +171,19 @@ fn quantized_walker_matrix() {
     );
 }
 
+fn shards(consulted: u32, unwalked: u32, enumerated: u32) -> crate::pb::DenseSelectionEvidence {
+    crate::pb::DenseSelectionEvidence {
+        shards_consulted: consulted,
+        shards_unwalked: unwalked,
+        shards_enumerated: enumerated,
+        parts: consulted,
+        ..Default::default()
+    }
+}
+
 fn evidence() -> Evidence {
     Evidence {
-        parts: 2,
+        shards: Some(shards(2, 2, 0)),
         requested: 100,
         returned: 10,
         rows: 100,
@@ -189,6 +205,11 @@ fn exhaustive_receipts_certify_only_without_walks_or_early_stops() {
         enumerate: 2,
         ..Default::default()
     });
+    assert!(
+        stamp(&p, &e, &mut outcome).is_err(),
+        "summed regimes cannot stand in for each shard's own report"
+    );
+    e.shards = Some(shards(2, 2, 2));
     stamp(&p, &e, &mut outcome).unwrap();
     assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
     assert_eq!(outcome.termination, DenseTermination::Exhausted as i32);
@@ -213,6 +234,11 @@ fn exhaustive_receipts_certify_only_without_walks_or_early_stops() {
             }),
             ..e
         },
+        Evidence {
+            shards: Some(shards(2, 1, 1)),
+            ..e
+        },
+        Evidence { shards: None, ..e },
     ] {
         assert!(stamp(&p, &bad, &mut planned_outcome(&p)).is_err());
     }
@@ -295,4 +321,23 @@ fn qualified_points_bind_their_technique_and_refuse_unserved_regimes() {
     let mut no_patience = hnsw();
     no_patience.patience = false;
     assert!(super::qualified(auto, &no_patience, &graph).is_err());
+}
+
+#[test]
+fn receipts_never_invent_parts() {
+    let p = plan(Mode::Exhaustive, Request::Auto, &turbovec()).unwrap();
+    let mut outcome = planned_outcome(&p);
+    let empty = Evidence {
+        shards: Some(shards(0, 0, 0)),
+        returned: 0,
+        ..evidence()
+    };
+    stamp(&p, &empty, &mut outcome).unwrap();
+    assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+    assert!(outcome.techniques.is_empty(), "no consulted part, no count");
+    let p = plan(Mode::Balanced, Request::Auto, &hnsw()).unwrap();
+    let mut outcome = planned_outcome(&p);
+    stamp(&p, &Evidence::default(), &mut outcome).unwrap();
+    assert!(outcome.techniques.is_empty());
+    assert_eq!(outcome.coverage, DenseCoverage::CandidateSet as i32);
 }

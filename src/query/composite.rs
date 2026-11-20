@@ -105,7 +105,7 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
         Answer::Paged(response) => *response,
     };
-    answer.dense_execution = composite_receipt(run.dense)?;
+    answer.dense_execution = composite_receipt(run.dense);
     if let Some(bound) = &run.one_pass {
         answer
             .synonym_expansions
@@ -114,21 +114,17 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     Ok(Routed::Done(Box::new(answer)))
 }
 
-/// The composite's dense receipt. Only plans whose receipt the provider fixes
-/// reach a composite (`prepare_dense::fp32_pool`), so the plan alone states it.
+/// The composite's dense receipt. Fused legs return no per-shard evidence,
+/// so the plan is published without a coverage certificate rather than with
+/// one no shard reported.
 fn composite_receipt(
     dense: super::prepare_dense::DensePlan,
-) -> Result<Option<crate::pb::DenseExecutionOutcome>, Status> {
-    let (Some(mut outcome), Some(plan)) = (dense.execution, dense.plan) else {
-        return Ok(None);
-    };
-    let evidence = crate::dense_execution::Evidence {
-        requested: dense.rows,
-        rows: dense.rows,
-        ..Default::default()
-    };
-    crate::dense_execution::stamp(&plan, &evidence, &mut outcome)?;
-    Ok(Some(outcome))
+) -> Option<crate::pb::DenseExecutionOutcome> {
+    let mut outcome = dense.execution?;
+    outcome
+        .planner_reason
+        .push_str("; composite fusion returns no per-shard receipt, so coverage is not certified");
+    Some(outcome)
 }
 
 /// The route request. The selection phase runs selection_k deep; the

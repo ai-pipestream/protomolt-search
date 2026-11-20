@@ -65,11 +65,7 @@ fn dense_query(vector: Vec<f32>) -> QueryRequest {
         selection: Some(SelectionQuery {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "dense".into(),
-                query: Some(search_query::Query::Dense(DenseQuery {
-                    vector,
-                    execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-                    ..Default::default()
-                })),
+                query: Some(search_query::Query::Dense(DenseQuery::exhaustive(vector))),
             })),
         }),
         ..Default::default()

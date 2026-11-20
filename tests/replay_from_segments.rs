@@ -17,7 +17,8 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     selection_query, AddDocumentsRequest, AddVectorsRequest, AggregateOp, AggregateRequest,
-    Aggregation, DeleteDocumentsRequest, DenseQuery, DocumentField, FacetValue, FilterQuery,
+    Aggregation, DeleteDocumentsRequest, DenseExecutionMode as Mode,
+    DensePrecisionRequest as Precision, DenseQuery, DocumentField, FacetValue, FilterQuery,
     FlushRequest, IntegerValue, LexicalQuery, MapIntegerEntry, MapUnsignedIntegerEntry,
     NumericValue, PhraseMatch, QueryRequest, QueryResponse, SearchQuery, SelectionQuery,
 };
@@ -359,21 +360,12 @@ fn lexical(text: &str, phrase: Option<u32>) -> SelectionQuery {
 }
 
 fn dense(q: usize, fp32: bool) -> SelectionQuery {
+    let vector = corpus()[q * DIM..(q + 1) * DIM].to_vec();
     search(
         "v",
-        pipestream_search::pb::search_query::Query::Dense(DenseQuery {
-            vector: corpus()[q * DIM..(q + 1) * DIM].to_vec(),
-            execution_mode: if fp32 {
-                pipestream_search::pb::DenseExecutionMode::Balanced as i32
-            } else {
-                pipestream_search::pb::DenseExecutionMode::Exhaustive as i32
-            },
-            precision: if fp32 {
-                pipestream_search::pb::DensePrecisionRequest::Fp32 as i32
-            } else {
-                pipestream_search::pb::DensePrecisionRequest::Auto as i32
-            },
-            ..Default::default()
+        pipestream_search::pb::search_query::Query::Dense(match fp32 {
+            true => DenseQuery::planned(vector, Mode::Balanced, Precision::Fp32),
+            false => DenseQuery::exhaustive(vector),
         }),
     )
 }
@@ -507,19 +499,13 @@ fn same_documents(a: &[(&str, QueryResponse)], b: &[(&str, QueryResponse)], what
             );
             assert_eq!(p, q, "{what}: {name}: document {} differs", p.0);
         }
-        let mut rx = x.clone();
-        let mut ry = y.clone();
-        rx.hits.clear();
-        ry.hits.clear();
-        rx.next_cursor.clear();
-        ry.next_cursor.clear();
-        // Parts per technique count the physical segments, which differ
-        // between the transplanted and the re-analyzed layouts.
+        let (mut rx, mut ry) = (x.clone(), y.clone());
         for r in [&mut rx, &mut ry] {
-            if let Some(execution) = r.dense_execution.as_mut() {
-                for technique in &mut execution.techniques {
-                    technique.parts = 0;
-                }
+            r.hits.clear();
+            r.next_cursor.clear();
+            // Part counts follow the physical segments, which the two layouts differ in.
+            if let Some(e) = r.dense_execution.as_mut() {
+                e.techniques.iter_mut().for_each(|t| t.parts = 0);
             }
         }
         assert_eq!(rx, ry, "{what}: {name} differs outside the hits");

@@ -393,17 +393,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             collapse_parents: false,
             geo_filters: Vec::new(),
             filter: r#"court == "scotus""#.to_string(),
-            enumerate_max_rows: None,
-            patience_saturation_ppm: None,
-            patience_hops: None,
-            finish_settle_us: None,
-            finish_deadline_us: None,
-            floor_prune: None,
-            floor_greediness_ppm: None,
-            floor_clamp_min: None,
-            include_rerank_candidate: false,
-            filter_strategy: 0,
-            enumerate_all: false,
+            ..Default::default()
         }),
     )
     .await
@@ -420,17 +410,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             collapse_parents: false,
             geo_filters: Vec::new(),
             filter: r#"court == "scotus""#.to_string(),
-            enumerate_max_rows: None,
-            patience_saturation_ppm: None,
-            patience_hops: None,
-            finish_settle_us: None,
-            finish_deadline_us: None,
-            floor_prune: None,
-            floor_greediness_ppm: None,
-            floor_clamp_min: None,
-            include_rerank_candidate: false,
-            filter_strategy: 0,
-            enumerate_all: false,
+            ..Default::default()
         }),
     )
     .await
@@ -457,17 +437,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             collapse_parents: false,
             geo_filters: Vec::new(),
             filter: r#"court == "scotus""#.to_string(),
-            enumerate_max_rows: None,
-            patience_saturation_ppm: None,
-            patience_hops: None,
-            finish_settle_us: None,
-            finish_deadline_us: None,
-            floor_prune: None,
-            floor_greediness_ppm: None,
-            floor_clamp_min: None,
-            include_rerank_candidate: false,
-            filter_strategy: 0,
-            enumerate_all: false,
+            ..Default::default()
         }),
     )
     .await

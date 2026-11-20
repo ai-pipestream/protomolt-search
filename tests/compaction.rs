@@ -738,11 +738,7 @@ async fn shard_health(addr: &str) -> pipestream_search::pb::HealthResponse {
 }
 
 fn dense_cursor_query(probe: Vec<f32>, cursor: String) -> QueryRequest {
-    let dense = search_query::Query::Dense(DenseQuery {
-        vector: probe,
-        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-        ..Default::default()
-    });
+    let dense = search_query::Query::Dense(DenseQuery::exhaustive(probe));
     let node = selection_query::Node::Search(SearchQuery {
         id: "dense".into(),
         query: Some(dense),

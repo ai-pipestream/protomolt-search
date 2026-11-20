@@ -19,14 +19,17 @@ impl DenseProviderFacts {
             walks: self.configured_ann(),
             enumerates: self.enumerates,
             patience: self.supports_patience,
+            candidate_stream: self.candidate_stream,
+            floor_pruning: self.floor_pruning,
             rows: self.rows,
         }
     }
 
-    fn live_identity(&self) -> crate::dense_policy::LiveIdentity {
+    fn live_identity(&self, corpus_version: String) -> crate::dense_policy::LiveIdentity {
         crate::dense_policy::LiveIdentity {
             provider_backend: self.provider.clone(),
             scoring_fingerprint: self.scoring_fingerprint.clone(),
+            corpus_version,
             corpus_generation: self.generation,
             corpus_rows: self.rows,
             dimensions: self.dimensions,
@@ -96,9 +99,26 @@ impl CoordinatorServiceImpl {
         })
     }
 
-    /// AUTO consults the policy: identity first (a mismatch is an error),
-    /// then the exact request key at the live selectivity. Without a
-    /// qualifying point AUTO runs the exhaustive technique and says why.
+    /// The live corpus version every shard's own statistics version proves,
+    /// read fresh from the primaries.
+    pub async fn dense_corpus_version(&self) -> Result<String, Status> {
+        let versions = self.read_query_versions(false).await?;
+        let incarnations: Vec<(u64, Vec<u8>)> = versions
+            .iter()
+            .map(|(_, claim)| (claim.epoch, claim.incarnation()))
+            .collect();
+        Ok(crate::dense_policy::corpus_version(
+            incarnations
+                .iter()
+                .map(|(epoch, incarnation)| (*epoch, incarnation.as_slice())),
+        ))
+    }
+
+    /// AUTO consults the policy: identity first, then the exact request key
+    /// at the live selectivity. A policy whose identity drifted from the
+    /// live fleet fails closed: AUTO runs the exhaustive technique, names
+    /// the drifted field, and counts the drift. Without a qualifying point
+    /// AUTO runs the exhaustive technique and says why.
     async fn decide_auto(
         &self,
         policy: &DenseExecutionPolicy,
@@ -107,9 +127,10 @@ impl CoordinatorServiceImpl {
         caps: &ProviderCaps,
         key: DenseRequestKey<'_>,
     ) -> Result<PolicyDecision, Status> {
-        policy
-            .verify_identity(&facts.live_identity())
-            .map_err(Status::failed_precondition)?;
+        let live = facts.live_identity(self.dense_corpus_version().await?);
+        if let Err(drift) = policy.verify_identity(&live) {
+            return drifted(request, caps, drift);
+        }
         let selectivity_ppm = self
             .dense_filter_selectivity(key.filters, facts.rows)
             .await?;
@@ -143,6 +164,26 @@ impl CoordinatorServiceImpl {
             }
         }
     }
+}
+
+/// A drifted policy never qualifies: the exhaustive technique runs, the
+/// reason is disclosed, and the drift is counted and logged.
+fn drifted(
+    request: DenseRequest,
+    caps: &ProviderCaps,
+    drift: String,
+) -> Result<PolicyDecision, Status> {
+    crate::metrics::count_dense_policy_drift();
+    eprintln!("warning: dense policy drift: {drift}; AUTO runs the exhaustive technique");
+    let mut plan = crate::dense_execution::resolve(request, caps).map_err(|error| {
+        Status::failed_precondition(format!("{drift}, and the fallback refused: {error}"))
+    })?;
+    plan.fallback_reason = format!("{drift}; AUTO ran the exhaustive technique");
+    Ok(PolicyDecision {
+        plan,
+        qualified: None,
+        selectivity_ppm: 0,
+    })
 }
 
 /// The measured evidence behind a qualified AUTO plan.

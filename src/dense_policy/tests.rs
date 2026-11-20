@@ -30,6 +30,7 @@ fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDocument {
         embedding_model: "test".into(),
         provider_backend: "hnsw".into(),
         scoring_fingerprint: "fp".into(),
+        corpus_version: VERSION.into(),
         corpus_generation: 3,
         corpus_rows: 1000,
         dimensions: 16,
@@ -38,6 +39,8 @@ fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDocument {
         points,
     }
 }
+
+const VERSION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn key(k: u32, depth: u32, selectivity: u32) -> RequestKey {
     RequestKey {
@@ -96,10 +99,26 @@ fn malformed_documents_refuse_by_name() {
             Box::new(|d| d.points[0].patience_hops = Some(3)),
             "patience",
         ),
+        (Box::new(|d| d.points.push(d.points[0])), "overlap"),
         (
-            Box::new(|d| d.points.push(d.points[0])),
-            "duplicate point key",
+            Box::new(|d| {
+                let mut narrower = d.points[0];
+                narrower.filter_selectivity_ppm_max = 600_000;
+                d.points.push(narrower)
+            }),
+            "overlap",
         ),
+        (Box::new(|d| d.points[0].candidates = 1001), "corpus_rows"),
+        (
+            Box::new(|d| d.points[0].measured_recall_ppm = 0),
+            "measured_recall_ppm",
+        ),
+        (
+            Box::new(|d| d.points[0].enumerate_max_rows = Some(1001)),
+            "enumerate_max_rows",
+        ),
+        (Box::new(|d| d.policy_id = " graph-v2".into()), "whitespace"),
+        (Box::new(|d| d.corpus_version.clear()), "corpus_version"),
     ];
     for (mutate, needle) in cases {
         let mut doc = document(vec![point(10, 40, 990_000)]);
@@ -116,6 +135,7 @@ fn identity_mismatches_name_the_field() {
     let live = LiveIdentity {
         provider_backend: "hnsw".into(),
         scoring_fingerprint: "fp".into(),
+        corpus_version: VERSION.into(),
         corpus_generation: 3,
         corpus_rows: 1000,
         dimensions: 16,
@@ -133,6 +153,10 @@ fn identity_mismatches_name_the_field() {
         (
             Box::new(|l: &mut LiveIdentity| l.scoring_fingerprint = "x".into()),
             "scoring_fingerprint",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| l.corpus_version = "f".repeat(64)),
+            "corpus_version",
         ),
     ] {
         let mut changed = live.clone();
@@ -191,4 +215,30 @@ fn selectivity_is_floored_and_whole_when_unfiltered() {
     assert_eq!(selectivity_ppm(1, 10_000_000), 1);
     assert_eq!(selectivity_ppm(0, 10), 0);
     assert_eq!(selectivity_ppm(10, 10), UNFILTERED_PPM);
+}
+
+#[test]
+fn disjoint_bands_and_distinct_depths_coexist() {
+    let mut low = point(10, 40, 990_000);
+    low.filter_selectivity_ppm_min = 1;
+    low.filter_selectivity_ppm_max = 499_999;
+    let deeper = point(10, 80, 995_000);
+    DenseExecutionPolicy::from_document(document(vec![point(10, 40, 990_000), low, deeper]))
+        .unwrap();
+}
+
+#[test]
+fn corpus_versions_bind_every_shard_epoch_and_incarnation() {
+    let a = [7u8; 32];
+    let b = [8u8; 32];
+    let base = corpus_version([(3, &a[..]), (5, &b[..])]);
+    assert!(is_corpus_version(&base));
+    for other in [
+        corpus_version([(4, &a[..]), (5, &b[..])]),
+        corpus_version([(3, &b[..]), (5, &b[..])]),
+        corpus_version([(5, &b[..]), (3, &a[..])]),
+        corpus_version([(3, &a[..])]),
+    ] {
+        assert_ne!(other, base);
+    }
 }

@@ -39,6 +39,7 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let filters = self.hybrid_rpc_filters(&req, k)?;
+        self.hybrid_dense_plan(&req).await?;
         let legs = hybrid_rpc_legs(&req, k)?;
         let (mut hits, mut cascade_hits, mut debug) = match legs.fusion_mode {
             FusionMode::Cascade | FusionMode::Unspecified => {
@@ -82,6 +83,24 @@ impl CoordinatorServiceImpl {
             cascade_hits,
             debug,
         })
+    }
+
+    /// The vector leg's dense controls run only as a resolved plan. Fused
+    /// legs return no per-shard receipt, so a plan that must certify
+    /// enumeration of every admitted row is refused here.
+    async fn hybrid_dense_plan(&self, req: &HybridSearchRequest) -> Result<(), Status> {
+        let controls = dense_execution::DirectControls {
+            enumerate_all: req.enumerate_all,
+            filter_strategy: req.filter_strategy,
+            patience: req.patience_hops.is_some(),
+        };
+        match self.direct_dense_plan(controls, req.vector.len()).await? {
+            Some(plan) if !plan.approximate() => Err(Status::failed_precondition(
+                "HybridSearch cannot certify enumeration of every admitted row: its vector \
+                 leg returns no per-shard receipt",
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn hybrid_rpc_filters(

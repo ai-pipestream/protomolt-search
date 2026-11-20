@@ -183,11 +183,7 @@ fn dense() -> SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "v".to_string(),
             query: Some(pipestream_search::pb::search_query::Query::Dense(
-                DenseQuery {
-                    vector: corpus()[..DIM].to_vec(),
-                    execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-                    ..Default::default()
-                },
+                DenseQuery::exhaustive(corpus()[..DIM].to_vec()),
             )),
         })),
     }

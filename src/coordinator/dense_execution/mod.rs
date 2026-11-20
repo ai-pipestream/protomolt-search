@@ -2,11 +2,16 @@
 
 use super::*;
 
+mod direct;
+mod evidence;
 mod exact;
 mod fleet;
 mod provider;
 mod quality;
 mod resolve;
+
+pub(crate) use direct::{verify_search, DirectControls};
+pub(in crate::coordinator) use evidence::{stream_evidence, unary_evidence};
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,
@@ -80,6 +85,17 @@ fn hold_uniform<T: PartialEq>(
         None => {
             *held = Some(actual);
             Ok(())
+        }
+    }
+}
+
+impl From<crate::dense_execution::DenseError> for Status {
+    fn from(error: crate::dense_execution::DenseError) -> Self {
+        use crate::dense_execution::DenseError;
+        match error {
+            DenseError::Invalid(why) => Status::invalid_argument(why),
+            DenseError::Unservable(why) => Status::failed_precondition(why),
+            DenseError::Contradiction(why) => Status::internal(why),
         }
     }
 }

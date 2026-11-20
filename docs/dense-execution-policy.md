@@ -21,24 +21,39 @@ Loading is strict and fails the coordinator by name:
 
 - `format_version` must be `2`; the version-1 TOML schema is not read.
 - `policy_id`, `embedding_model`, `provider_backend` and
-  `scoring_fingerprint` are non-empty; `corpus_rows`, `dimensions` and
-  `measured_queries` are positive; `target_recall_ppm` is in
-  `1..=1000000`.
+  `scoring_fingerprint` are non-empty and carry no surrounding whitespace;
+  `corpus_version` is a 64-digit lowercase hex digest; `corpus_rows`,
+  `dimensions` and `measured_queries` are positive; `target_recall_ppm` is
+  in `1..=1000000`.
 - Every point names `mode` (`BALANCED` or `FAST`), `technique`
   (`HNSW_WALK`), `selection_precision` and
   `output_precision` (`FP32` or `QUANTIZED`), the measured
   `filter_strategy` (`SPEED` or `ENUMERATE_SMALL`) and `shape` (`UNARY` or
-  `STREAMING`), a positive `k` at most `candidates`, a selectivity band
-  inside `1..=1000000` ppm, and `measured_recall_ppm`.
+  `STREAMING`), a positive `k` at most `candidates`, `candidates` at most
+  `corpus_rows`, a selectivity band inside `1..=1000000` ppm, and a
+  `measured_recall_ppm` in `1..=1000000`.
 - Control pairs are set together (`patience_saturation_ppm` with
   `patience_hops`; `floor_greediness_ppm` with `floor_clamp_min`), within
-  range, and no two points share one exact key.
+  range; `enumerate_max_rows` is in `1..=corpus_rows`. Two points with the
+  same `k`, depth, mode, output precision and shape must have disjoint
+  selectivity bands.
+
+`corpus_version` is SHA-256 over every shard's statistics epoch and
+incarnation in shard order, read with a version-only `TermStats` from the
+primaries. A shard advances its epoch on every write, delete, replacement
+and published rebuild or compaction, and draws a new incarnation when it
+reopens, so recall measured on one corpus state never qualifies another,
+even at the same row count.
 
 ## How AUTO resolves
 
 1. The policy's identity (provider kind, scoring fingerprint, corpus
-   generation and row count, dimensions) must equal the live fleet's. A
-   mismatch is an error naming the field, never a silent fallback.
+   version, corpus generation and row count, dimensions) must equal the
+   live fleet's. A policy that drifted from the fleet fails closed: AUTO
+   runs the exhaustive technique, names the drifted field in
+   `fallback_reason`, logs a warning and increments
+   `turbovec_dense_policy_drift_total`. A provider without an exhaustive
+   technique refuses, naming the drift.
 2. The coordinator measures the live filter selectivity of the request's
    filters under the caller's authority view (1,000,000 ppm unfiltered).
 3. A point qualifies when its `k`, selectivity band, output precision and

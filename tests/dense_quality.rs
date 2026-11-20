@@ -18,6 +18,7 @@ use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
+use pipestream_search::pb::DenseCoverage as Coverage;
 use pipestream_search::pb::{
     search_query, selection_query, AddVectorsRequest, DeleteDocumentsRequest, DenseExecutionMode,
     DensePrecisionRequest, DenseQualityPolicy, DenseQuery, FlushRequest, HealthRequest,
@@ -184,10 +185,20 @@ fn dense_leaf(
                 execution_mode: execution as i32,
                 precision: precision as i32,
                 quality,
-                filter_strategy: 0,
+                ..Default::default()
             })),
         })),
     }
+}
+
+/// A BALANCED leaf rescoring its quantized pool in FP32.
+fn pool_leaf(vector: &[f32]) -> SelectionQuery {
+    dense_leaf(
+        vector,
+        DenseExecutionMode::Balanced,
+        DensePrecisionRequest::Fp32,
+        None,
+    )
 }
 
 fn request(k: u32, selection_k: u32, selection: SelectionQuery) -> QueryRequest {
@@ -253,14 +264,7 @@ async fn recall_ppm(
     k: u32,
     selection_k: u32,
 ) -> u32 {
-    let leaf = || {
-        dense_leaf(
-            vector,
-            DenseExecutionMode::Balanced,
-            DensePrecisionRequest::Fp32,
-            None,
-        )
-    };
+    let leaf = || pool_leaf(vector);
     let truth = query(coordinator, request(k, ROWS as u32, leaf()))
         .await
         .unwrap();
@@ -461,12 +465,7 @@ async fn the_distributed_measurement_equals_the_single_shard_measurement() {
     let two_auto = two.coordinator().with_dense_quality_profile(two_profile);
     let one_auto = one.coordinator().with_dense_quality_profile(one_profile);
     for q in 0..QUERIES {
-        let leaf = dense_leaf(
-            two.query(q),
-            DenseExecutionMode::Balanced,
-            DensePrecisionRequest::Fp32,
-            None,
-        );
+        let leaf = pool_leaf(two.query(q));
         let a = query(&two_auto, request(K, 0, leaf.clone())).await.unwrap();
         let b = query(&one_auto, request(K, 0, leaf)).await.unwrap();
         assert_eq!(hit_bits(&a), hit_bits(&b));
@@ -508,21 +507,9 @@ async fn auto_with_fp32_rerank_resolves_the_depth_through_the_profile_default() 
     let mut auto_hits = Vec::new();
     for q in 0..QUERIES {
         let vector = fixture.query(q);
-        let auto = query(
-            &coordinator,
-            request(
-                K,
-                0,
-                dense_leaf(
-                    vector,
-                    DenseExecutionMode::Balanced,
-                    DensePrecisionRequest::Fp32,
-                    None,
-                ),
-            ),
-        )
-        .await
-        .unwrap();
+        let auto = query(&coordinator, request(K, 0, pool_leaf(vector)))
+            .await
+            .unwrap();
         let explicit = query(
             &coordinator,
             request(
@@ -540,16 +527,7 @@ async fn auto_with_fp32_rerank_resolves_the_depth_through_the_profile_default() 
         .unwrap();
         let at_depth = query(
             &coordinator,
-            request(
-                K,
-                point.candidates,
-                dense_leaf(
-                    vector,
-                    DenseExecutionMode::Balanced,
-                    DensePrecisionRequest::Fp32,
-                    None,
-                ),
-            ),
+            request(K, point.candidates, pool_leaf(vector)),
         )
         .await
         .unwrap();
@@ -577,10 +555,7 @@ async fn auto_with_fp32_rerank_resolves_the_depth_through_the_profile_default() 
             DenseExecutionMode::Balanced as i32
         );
         assert_eq!(execution.resolved_mode, DenseExecutionMode::Balanced as i32);
-        assert_eq!(
-            execution.coverage,
-            pipestream_search::pb::DenseCoverage::CandidateSet as i32
-        );
+        assert_eq!(execution.coverage, Coverage::CandidateSet as i32);
         let expected_reason = format!(
             "FP32 pool depth selection_k={} resolved through quality profile \"held-out-4096\" \
              default_target_recall_ppm={DEFAULT_TARGET}",
@@ -624,23 +599,34 @@ async fn auto_with_fp32_rerank_resolves_the_depth_through_the_profile_default() 
         .coordinator()
         .with_dense_quality_profile(DenseQualityProfile::load(&path).unwrap());
     for (q, before) in auto_hits.iter().enumerate() {
-        let after = query(
-            &reopened,
-            request(
-                K,
-                0,
-                dense_leaf(
-                    fixture.query(q),
-                    DenseExecutionMode::Balanced,
-                    DensePrecisionRequest::Fp32,
-                    None,
-                ),
-            ),
-        )
-        .await
-        .unwrap();
+        let after = query(&reopened, request(K, 0, pool_leaf(fixture.query(q))))
+            .await
+            .unwrap();
         assert_eq!(&hit_bits(&after), before);
         assert_eq!(after.dense_quality.unwrap().selection_k, point.candidates);
+    }
+}
+
+/// EXHAUSTIVE and AUTO at FP32 score every row from the FP32 sidecar: the
+/// full-depth pool is the oracle, and no profile is consulted.
+async fn assert_fp32_scans_every_row(coordinator: &CoordinatorServiceImpl, vector: &[f32]) {
+    let oracle = query(coordinator, request(K, ROWS as u32, pool_leaf(vector)))
+        .await
+        .unwrap();
+    for mode in [DenseExecutionMode::Exhaustive, DenseExecutionMode::Auto] {
+        let leaf = dense_leaf(vector, mode, DensePrecisionRequest::Fp32, None);
+        let response = query(coordinator, request(K, 0, leaf)).await.unwrap();
+        assert_eq!(hit_bits(&response), hit_bits(&oracle), "{mode:?}");
+        assert!(response.dense_quality.is_none(), "{mode:?}");
+        assert_eq!(response.executed, "search:fp32_scan");
+        assert_eq!(response.profile.as_ref().unwrap().rerank_rows, ROWS as u64);
+        let execution = response.dense_execution.unwrap();
+        let exhaustive = DenseExecutionMode::Exhaustive as i32;
+        assert_eq!(execution.resolved_mode, exhaustive);
+        assert_eq!(execution.coverage, Coverage::ExhaustiveCertified as i32);
+        let fp32 = pipestream_search::pb::DenseScorePrecision::Fp32 as i32;
+        assert_eq!(execution.output_precision, fp32);
+        assert!(!execution.planner_reason.contains("quality profile"));
     }
 }
 
@@ -656,21 +642,9 @@ async fn exhaustive_fp32_scans_every_row_and_named_depths_keep_their_pool() {
     .await;
     let coordinator = fixture.coordinator().with_dense_quality_profile(loaded);
     let vector = fixture.query(0);
-    let explicit_k = query(
-        &coordinator,
-        request(
-            K,
-            K,
-            dense_leaf(
-                vector,
-                DenseExecutionMode::Balanced,
-                DensePrecisionRequest::Fp32,
-                None,
-            ),
-        ),
-    )
-    .await
-    .unwrap();
+    let explicit_k = query(&coordinator, request(K, K, pool_leaf(vector)))
+        .await
+        .unwrap();
     assert!(explicit_k.dense_quality.is_none());
     assert_eq!(
         explicit_k.profile.as_ref().unwrap().rerank_rows,
@@ -693,71 +667,13 @@ async fn exhaustive_fp32_scans_every_row_and_named_depths_keep_their_pool() {
     .unwrap_err();
     assert_eq!(missing.code(), tonic::Code::InvalidArgument);
 
-    // EXHAUSTIVE and AUTO at FP32 score every row from the FP32 sidecar:
-    // the full-depth pool is the oracle, and no profile is consulted.
-    let oracle = query(
-        &coordinator,
-        request(
-            K,
-            ROWS as u32,
-            dense_leaf(
-                vector,
-                DenseExecutionMode::Balanced,
-                DensePrecisionRequest::Fp32,
-                None,
-            ),
-        ),
-    )
-    .await
-    .unwrap();
-    for mode in [DenseExecutionMode::Exhaustive, DenseExecutionMode::Auto] {
-        let response = query(
-            &coordinator,
-            request(
-                K,
-                0,
-                dense_leaf(vector, mode, DensePrecisionRequest::Fp32, None),
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(hit_bits(&response), hit_bits(&oracle), "{mode:?}");
-        assert!(response.dense_quality.is_none(), "{mode:?}");
-        assert_eq!(response.executed, "search:fp32_scan");
-        assert_eq!(response.profile.as_ref().unwrap().rerank_rows, ROWS as u64);
-        let execution = response.dense_execution.unwrap();
-        assert_eq!(
-            execution.resolved_mode,
-            DenseExecutionMode::Exhaustive as i32
-        );
-        assert_eq!(
-            execution.coverage,
-            pipestream_search::pb::DenseCoverage::ExhaustiveCertified as i32
-        );
-        assert_eq!(
-            execution.output_precision,
-            pipestream_search::pb::DenseScorePrecision::Fp32 as i32
-        );
-        assert!(!execution.planner_reason.contains("quality profile"));
-    }
+    assert_fp32_scans_every_row(&coordinator, vector).await;
 
     // A named selection_k is the caller's depth, not the profile's; native
     // scoring never consults the profile.
-    let named = query(
-        &coordinator,
-        request(
-            K,
-            40,
-            dense_leaf(
-                vector,
-                DenseExecutionMode::Balanced,
-                DensePrecisionRequest::Fp32,
-                None,
-            ),
-        ),
-    )
-    .await
-    .unwrap();
+    let named = query(&coordinator, request(K, 40, pool_leaf(vector)))
+        .await
+        .unwrap();
     assert!(named.dense_quality.is_none());
     assert_eq!(named.profile.as_ref().unwrap().rerank_rows, 40);
     let native = query(
@@ -794,18 +710,7 @@ async fn balanced_fp32_pools_stay_at_k_without_a_default_and_refuse_on_drift() {
     )
     .await;
     let vector = fixture.query(0);
-    let auto = || {
-        request(
-            K,
-            0,
-            dense_leaf(
-                vector,
-                DenseExecutionMode::Balanced,
-                DensePrecisionRequest::Fp32,
-                None,
-            ),
-        )
-    };
+    let auto = || request(K, 0, pool_leaf(vector));
 
     // No profile at all: the pool stays at k.
     let at_k = query(&fixture.coordinator(), auto()).await.unwrap();
@@ -911,21 +816,9 @@ async fn balanced_fp32_pools_stay_at_k_without_a_default_and_refuse_on_drift() {
         "{}",
         err.message()
     );
-    let err = query(
-        &coordinator,
-        request(
-            0,
-            0,
-            dense_leaf(
-                vector,
-                DenseExecutionMode::Balanced,
-                DensePrecisionRequest::Fp32,
-                None,
-            ),
-        ),
-    )
-    .await
-    .unwrap_err();
+    let err = query(&coordinator, request(0, 0, pool_leaf(vector)))
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
     assert!(
         err.message().contains("requires explicit k"),
@@ -1040,21 +933,9 @@ async fn the_measurement_refuses_shapes_it_cannot_certify() {
         "{error}"
     );
     let serving = fixture.coordinator().with_dense_quality_profile(loaded);
-    let err = query(
-        &serving,
-        request(
-            K,
-            0,
-            dense_leaf(
-                fixture.query(0),
-                DenseExecutionMode::Balanced,
-                DensePrecisionRequest::Fp32,
-                None,
-            ),
-        ),
-    )
-    .await
-    .unwrap_err();
+    let err = query(&serving, request(K, 0, pool_leaf(fixture.query(0))))
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert!(
         err.message().contains("compact and remeasure"),

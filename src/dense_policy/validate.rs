@@ -22,9 +22,17 @@ pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String>
         ("provider_backend", &doc.provider_backend),
         ("scoring_fingerprint", &doc.scoring_fingerprint),
     ] {
-        if value.is_empty() {
-            return Err(format!("{name} is empty"));
+        if value.trim().is_empty() || value.trim() != value.as_str() {
+            return Err(format!(
+                "{name} {value:?} is empty or has surrounding whitespace"
+            ));
         }
+    }
+    if !super::is_corpus_version(&doc.corpus_version) {
+        return Err(format!(
+            "corpus_version {:?} is not a 64-digit lowercase hex digest",
+            doc.corpus_version
+        ));
     }
     if doc.dimensions == 0 || doc.corpus_rows == 0 || doc.measured_queries == 0 {
         return Err("dimensions, corpus_rows and measured_queries must be positive".into());
@@ -41,7 +49,7 @@ pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String>
     for (index, point) in doc.points.iter().enumerate() {
         self::point(point, doc.corpus_rows).map_err(|why| format!("point {index}: {why}"))?;
     }
-    duplicates(&doc.points)
+    overlaps(&doc.points)
 }
 
 fn enums(point: &DensePolicyPoint) -> Result<(), String> {
@@ -84,9 +92,10 @@ fn enums(point: &DensePolicyPoint) -> Result<(), String> {
 
 fn point(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
     enums(point)?;
-    if point.k == 0 || point.candidates < point.k {
+    if point.k == 0 || point.candidates < point.k || u64::from(point.candidates) > corpus_rows {
         return Err(format!(
-            "k {} must be positive and at most candidates {}",
+            "k {} must be positive and at most candidates {}, which are at most corpus_rows \
+             {corpus_rows}",
             point.k, point.candidates
         ));
     }
@@ -98,9 +107,9 @@ fn point(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
             band.end()
         ));
     }
-    if point.measured_recall_ppm > UNFILTERED_PPM {
+    if !(1..=UNFILTERED_PPM).contains(&point.measured_recall_ppm) {
         return Err(format!(
-            "measured_recall_ppm {} exceeds 1000000",
+            "measured_recall_ppm {} is outside 1..=1000000",
             point.measured_recall_ppm
         ));
     }
@@ -108,6 +117,14 @@ fn point(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
 }
 
 fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
+    if point
+        .enumerate_max_rows
+        .is_some_and(|rows| rows == 0 || u64::from(rows) > corpus_rows)
+    {
+        return Err(format!(
+            "enumerate_max_rows is outside 1..={corpus_rows}, the rows a mask can admit"
+        ));
+    }
     match (point.patience_saturation_ppm, point.patience_hops) {
         (Some(ppm), Some(hops)) if (1..=UNFILTERED_PPM).contains(&ppm) && hops >= 1 => {}
         (None, None) => {}
@@ -130,23 +147,28 @@ fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
     }
 }
 
-/// Two points with one exact key would make the evidence ambiguous.
-fn duplicates(points: &[DensePolicyPoint]) -> Result<(), String> {
-    let key = |p: &DensePolicyPoint| {
-        (
-            p.k,
-            p.candidates,
-            p.filter_selectivity_ppm_min,
-            p.filter_selectivity_ppm_max,
-            p.mode,
-            p.output_precision,
-            p.shape,
-        )
-    };
-    let mut keys: Vec<_> = points.iter().map(key).collect();
-    keys.sort_unstable();
-    match keys.windows(2).find(|pair| pair[0] == pair[1]) {
-        Some(pair) => Err(format!("duplicate point key {:?}", pair[0])),
-        None => Ok(()),
+/// Two points measured at one depth for one request shape must not claim
+/// overlapping selectivity: a live selectivity inside both bands would make
+/// the evidence ambiguous.
+fn overlaps(points: &[DensePolicyPoint]) -> Result<(), String> {
+    let key = |p: &DensePolicyPoint| (p.k, p.candidates, p.mode, p.output_precision, p.shape);
+    for (index, a) in points.iter().enumerate() {
+        for b in &points[index + 1..] {
+            if key(a) == key(b)
+                && a.filter_selectivity_ppm_min <= b.filter_selectivity_ppm_max
+                && b.filter_selectivity_ppm_min <= a.filter_selectivity_ppm_max
+            {
+                return Err(format!(
+                    "points k={} candidates={} overlap on selectivity {}..={} and {}..={} ppm",
+                    a.k,
+                    a.candidates,
+                    a.filter_selectivity_ppm_min,
+                    a.filter_selectivity_ppm_max,
+                    b.filter_selectivity_ppm_min,
+                    b.filter_selectivity_ppm_max
+                ));
+            }
+        }
     }
+    Ok(())
 }

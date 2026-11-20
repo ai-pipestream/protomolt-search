@@ -109,16 +109,35 @@ impl CoordinatorServiceImpl {
         let filters = search_filters(&req, k)?;
         let _ = self.resolve_finish_windows(&filters)?;
         self.check_vector_scan(&filters, req.collapse_parents)?;
-        // Refuse mixed provider kinds or scoring fingerprints before fan-out.
-        if !self.has_clustered_vectors() {
+        // A plan's preflight proves one provider identity; a plain search
+        // refuses mixed provider kinds or scoring fingerprints here.
+        let plan = self
+            .direct_dense_plan(search_controls(&req), req.vector.len())
+            .await?;
+        if plan.is_none() && !self.has_clustered_vectors() {
             self.fleet_vector_identity(true).await?;
         }
+        let mut response = self.search_dispatch(request_id, &req, k, &filters).await?;
+        if let Some(plan) = &plan {
+            dense_execution::verify_search(plan, response.get_ref())?;
+        } else if !req.report_dense_evidence {
+            response.get_mut().dense_evidence = None;
+        }
+        Ok(response)
+    }
 
+    async fn search_dispatch(
+        &self,
+        request_id: String,
+        req: &SearchRequest,
+        k: u32,
+        filters: &RequestFilters,
+    ) -> Result<Response<SearchResponse>, Status> {
         #[cfg(feature = "net")]
         if self.clustered_vectors.is_some() {
-            return self.search_clustered(request_id, &req, k, &filters).await;
+            return self.search_clustered(request_id, req, k, filters).await;
         }
-        self.search_shards(request_id, &req, k, &filters).await
+        self.search_shards(request_id, req, k, filters).await
     }
 
     #[cfg(feature = "net")]
@@ -145,6 +164,7 @@ impl CoordinatorServiceImpl {
                 hits: collapsed.hits,
                 groups: collapsed.groups,
                 chunk_floor: collapsed.chunk_floor,
+                dense_evidence: Some(clustered_evidence()),
             }));
         }
         let result = self
@@ -173,6 +193,7 @@ impl CoordinatorServiceImpl {
             hits,
             groups: Vec::new(),
             chunk_floor: 0.0,
+            dense_evidence: Some(clustered_evidence()),
         }))
     }
 
@@ -208,6 +229,7 @@ impl CoordinatorServiceImpl {
                     hits: doc.hits,
                     groups: doc.groups,
                     chunk_floor: doc.chunk_floor,
+                    dense_evidence: Some(dense_execution::stream_evidence(&doc.summaries)),
                 }));
             }
             self.fanout_search_collapse(&request_id, &req.vector, k, filters)
@@ -228,12 +250,21 @@ impl CoordinatorServiceImpl {
                 hits: streamed.hits,
                 groups: Vec::new(),
                 chunk_floor: 0.0,
+                dense_evidence: Some(dense_execution::stream_evidence(&streamed.summaries)),
             }));
         } else {
             self.fanout_search(&request_id, &req.vector, k, false, filters)
                 .await?
         };
         Ok(Response::new(unary_search_response(request_id, result)))
+    }
+}
+
+fn search_controls(req: &SearchRequest) -> dense_execution::DirectControls {
+    dense_execution::DirectControls {
+        enumerate_all: req.enumerate_all,
+        filter_strategy: req.filter_strategy,
+        patience: req.patience_hops.is_some(),
     }
 }
 
@@ -291,10 +322,26 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         shards_floor_pruned,
         segments_total,
         segments_skipped,
+        dense_evidence: Some(dense_execution::unary_evidence(
+            &result.shard_stats,
+            &result.shard_hits,
+        )),
         request_id,
         hits: result.hits,
         groups: Vec::new(),
         chunk_floor: 0.0,
+    }
+}
+
+/// The clustered backend is one provider whose contract is an exhaustive
+/// native scan; it reports no per-shard regimes, so it is one unwalked part.
+#[cfg(feature = "net")]
+fn clustered_evidence() -> crate::pb::DenseSelectionEvidence {
+    crate::pb::DenseSelectionEvidence {
+        shards_consulted: 1,
+        shards_unwalked: 1,
+        parts: 1,
+        ..Default::default()
     }
 }
 

@@ -1961,6 +1961,29 @@ message DenseFilterRegimes {
   uint32 budget_handoffs = 4;
 }
 
+// What the consulted shards proved about one dense selection, counted by
+// the coordinator from each shard's own report. A plan's coverage
+// certificate is checked shard by shard against these counts, never against
+// fleet-wide sums alone.
+message DenseSelectionEvidence {
+  // Shards that answered the selection. A shard its segment summaries ruled
+  // out entirely is not consulted.
+  uint32 shards_consulted = 1;
+  // Consulted shards on which no part walked a graph and nothing stopped
+  // early, was pruned against a floor, or was left unfinished.
+  uint32 shards_unwalked = 2;
+  // Unwalked shards on which every searched part scored its admitted rows
+  // by enumeration, or that returned no row.
+  uint32 shards_enumerated = 3;
+  // Consulted shards that scored an unlinked part (a heap tail or a segment
+  // too small for a graph) by enumeration.
+  uint32 tail_parts = 4;
+  // Parts searched across the consulted shards: every sealed segment its
+  // summary did not rule out, or the shard's one image when it keeps no
+  // segment catalog.
+  uint32 parts = 5;
+}
+
 enum VectorScoreDirection {
   VECTOR_SCORE_DIRECTION_UNSPECIFIED = 0;
   VECTOR_SCORE_DIRECTION_HIGHER_IS_BETTER = 1;
@@ -2304,6 +2327,11 @@ message SearchRequest {
   // Score every admitted row: providers that choose a filter regime pin
   // enumeration over the whole admitted set, including an unfiltered one.
   bool enumerate_all = 19;
+  // Report per-shard dense execution evidence in
+  // `SearchResponse.dense_evidence`. Routes that certify a dense plan's
+  // coverage set it; a request naming dense selection controls always
+  // gets it.
+  bool report_dense_evidence = 20;
 }
 
 // Client-facing search response.
@@ -2347,6 +2375,10 @@ message SearchResponse {
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (`FLOOR_PRUNED`; #72).
   uint32 shards_floor_pruned = 11;
+  // Per-shard execution evidence for the selection, counted from every
+  // consulted shard's own report. Present when the request set
+  // `report_dense_evidence` or named dense selection controls.
+  DenseSelectionEvidence dense_evidence = 12;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -6238,6 +6270,11 @@ message DenseExecutionPolicyDocument {
   // The recall a point must have measured for AUTO to select it.
   uint32 target_recall_ppm = 10;
   repeated DensePolicyPoint points = 11;
+  // SHA-256 over every shard's statistics epoch and incarnation when the
+  // points were measured, as lowercase hex. Any write, tombstone,
+  // replacement, compaction or reopen moves it, so recall measured on one
+  // corpus state never qualifies another.
+  string corpus_version = 12;
 }
 
 // Public streaming query controls. The query itself is byte-for-byte the
