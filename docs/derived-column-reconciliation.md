@@ -17,11 +17,11 @@ branch:
 | Allocation | Integer-map branch | Main cea2c63 |
 |---|---|---|
 | AddDocumentsRequest tag 27 | repeated MapIntegerEntry map_integers | string derived_fingerprint |
-| ValueExpr tag 16 | typed_map | stable_key_hash |
+| ValueExpr tag 16 | map (every map plane) | stable_key_hash |
 | Column-table kind 15 | exact signed integer map | derived-column declaration |
 
 The feature branch now reconciles these allocations: map document tags 27/28,
-typed-map expression tag 16 and map kinds 15/16 remain intact. Derived fields
+map expression tag 16 and map kinds 15/16 remain intact. Derived fields
 move to tags 29 and 17, and the declaration uses kind 17. Main's old images
 and WAL records have explicit disk compatibility readers; see
 [the combined compatibility contract](derived-columns.md#compatibility-with-the-parallel-integer-map-branch).
@@ -128,18 +128,16 @@ Shared files extend beyond the original note's list: `src/values.rs`,
 reshard metadata, `src/schema_report.rs`, and index-definition reporting.
 FetchValues needs no new protocol for ordinary stored derived columns.
 
-The earlier feature checkpoints already allocate `ValueExpr.typed_map` at tag
-16, `FilterExpr.typed_map_number` at 15 and `typed_map_has_key` at 16, plus
+The feature checkpoints allocate `ValueExpr.map` at tag 16,
+`FilterExpr.map_number` at 15 and `map_has_key` at 16, plus
 ColumnFamily MAP_I64/MAP_U64 at 9/10 and the corresponding map query
 representations at 9/10. Calendar/hash additions must not reuse those numbers
 even while this feature branch is separate from main.
 
 The map-order increment adds `QuerySort.map`, `CollapseSpec.map` and
 `BrowseSort.map` at tag 3, and `BrowseShardResponse.sort_contract_version` at
-16. The empty-node type fix also adds
-`FetchValuesResponse.typed_map_contract_version` at tag 11, checked on every
-child of a typed-map fetch, and resolves empty fetches against configured
-families. Preserve these selectors and per-child checks during reconciliation.
+16. Empty fetches resolve against configured families. Preserve these
+selectors and per-child checks during reconciliation.
 The route table is unchanged. The existing map operators and column families
 remain under `ai.protomolt.search.v1`.
 
@@ -147,13 +145,11 @@ Declaration/persistence can start independently. Reconcile against the current
 feature checkpoint before changing the shared evaluator, and keep the fleet
 proof after the source contract, durability checks and backfill verification.
 
-The following scoring increment allocates `ScoreStage.typed_map_op` at tag 10,
-reusing MapScoreOperation for f64/i64/u64 inputs. Preserve its distinction from
-the legacy f64-only selectors and its double conversion at score evaluation.
+Score stages select an f64/i64/u64 map entry through `ScoreStage.map_key`
+presence at tag 11. Preserve its double conversion at score evaluation.
 This changes no routes, value-expression tags, storage formats or recovery
 metadata.
 
-The integer-map range increment reserves `RangeFacetField.typed_map` at tag 6,
-reusing MapRangeFacet for exact f64/i64/u64 map bucket counts. It is exclusive
-with the legacy f64-only map selector and key/edge fields. Keep this allocation
-when reconciling the proto; no routes or storage metadata change.
+Range facets select an f64/i64/u64 map entry through `RangeFacetField.map_key`
+presence at tag 7, with exact FilterBound edges at tag 8. Keep these
+allocations when reconciling the proto; no routes or storage metadata change.

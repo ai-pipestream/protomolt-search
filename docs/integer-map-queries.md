@@ -3,36 +3,27 @@
 Status: implemented on `feat/integer-map-storage-2026-09` for filters, key
 presence, typed value expressions, materialization and expression-based
 aggregates. [Direct map sorting/collapse](integer-map-order.md) is also
-implemented, as are [bounded score stages](score-functions.md#signed-and-unsigned-map-scoring-2026-09-07)
-with explicit double conversion and [exact range facets](range-facets.md#integer-map-entries-2026-09-07).
+implemented, as are [bounded score stages](score-functions.md#map-input)
+with explicit double conversion and [exact range facets](range-facets.md#map-entries).
 Column statistics remain unfinished. See
 [map projection](map-projection.md) and [storage](integer-map-storage.md).
 
 ## Protobuf operators and older nodes
 
-FilterExpr has `typed_map_number` at tag 15 and `typed_map_has_key` at tag 16.
-ValueExpr has `typed_map` at tag 16. The numeric predicate reuses
-MapNumberPredicate and its typed FilterBound values; the value read reuses
-MapRead. Column names and literal string keys identify entries, including the
-empty key. Integer-keyed source maps use their canonical string keys.
+FilterExpr has `map_number` at tag 15 and `map_has_key` at tag 16.
+ValueExpr has `map` at tag 16. The numeric predicate is MapNumberPredicate
+with exact FilterBound values; the value read is MapRead. Column names and
+literal string keys identify entries, including the empty key. Integer-keyed
+source maps use their canonical string keys.
 
-These operators include signed and unsigned map planes. The original
-FilterExpr `map_number` continues to resolve only floating maps; `map_has_key`
-continues to resolve string and floating maps. The original ValueExpr `map`
-retains its string/float scope. Existing protobuf field and enum numbers are
-unchanged.
-
-New CEL compilation emits the typed operators for numeric map comparisons,
-map-key presence and map value reads, including string/float reads. An older
-protobuf decoder sees an unset expression, which query validation rejects.
-This prevents a mixed cluster from treating an integer-map column on an older
-node as unknown and silently omitting its rows while another node answers.
-Map queries emitted by the new compiler therefore require updated node and
-relay decoders; legacy protobuf operators remain usable for their original
-families. Candidate fetches also require the typed-map response acknowledgement
-described in [map order](integer-map-order.md#exact-ordering-and-composition),
-including from empty nodes that previously skipped expression validation.
-These checks use request/response contracts, not health probes.
+These operators cover every map plane: `map_number` resolves f64, i64 and u64
+maps, `map_has_key` tests key presence across the string and numeric planes,
+and `map` reads string, f64, i64 and u64 entries, its exact type set by the
+column. CEL compiles numeric map comparisons, map-key presence and map value
+reads to these operators. An older protobuf decoder sees an unset expression,
+which query validation rejects, so a mixed cluster cannot treat an
+integer-map column on an older node as unknown and silently omit its rows
+while another node answers.
 
 ## Exact values and missing entries
 

@@ -102,19 +102,18 @@ number, which is the whole point of the kinded table.
   counts retain it. No NaN sentinel exists in map pairs; non-finite numeric
   values are refused at ingest.
 - Empty keys are literal keys in ordinary `AddDocuments` map entries.
-  Dedicated map predicates, explicit map score/range inputs and `MapRead`
-  distinguish them from plain columns. Legacy selectors retain their meaning;
-  use the explicit map forms to select an empty key.
+  Map predicates, `map_key` presence on score stages, range facets and
+  string predicates, and `MapRead` distinguish them from plain columns.
 - **Counting**: `MapFacetField { column, key }` entries ride the same
   count-then-rank pass as plain facets — resolve (column, key) to a
   shard-local key ordinal once, then one binary search per matched
   document. Counts are additive; roots and relays validate each response's
   column and key before merging, then sort count-desc, value-asc. Map entries
   follow plain entries in `facets`, with `FacetFieldCounts.map_key` present
-  even for an empty key. The legacy `key` also echoes the key.
-- **Scoring**: `ScoreStage.map_op` selects a map-numeric entry, including an
-  empty key; bounds use that key's min/max. Legacy operations with a nonempty
-  `ScoreStage.key` still select a map entry. See [score input](score-functions.md).
+  even for an empty key.
+- **Scoring**: `ScoreStage.map_key` presence selects a map-numeric entry,
+  including an empty key; bounds use that key's min/max. See
+  [score input](score-functions.md).
 - **The typo rule goes down to the key.** A shard lacking the column or
   the key answers known=false and contributes nothing (its documents
   genuinely hold no entries — exact, not degraded). A (column, key)
@@ -162,54 +161,28 @@ checks, test/example compilation, formatting and vendored-proto checks passed.
 Descriptor comparison confirms byte-identical protobuf wire declarations to
 `483be73`. This is local validation; no fleet rollout was performed.
 
-### Explicit map string selectors (2026-09-06)
+### Map string selectors
 
-`FilterExpr.map_string_range` (tag 13) and `map_string_prefix` (tag 14)
-carry explicit map context. Their key is literal, including the empty string.
-The node resolves an optional key: no key selects a plain column; a present
-empty key selects the map dictionary's empty key. CEL emits these variants
-for empty-key ordering and prefixes. Existing scalar and nonempty map CEL
-predicates retain their previous wire encoding; callers may also use the new
-variants for nonempty map keys.
-
-Before this change, `meta[''] >= 'm'` and `meta[''].startsWith('m')` lost
-map context in CEL compilation. Node and placement evaluation then read a plain
-column named `meta`. A regression with opposite scalar and map values reproduced
-the incorrect placement decision. Evaluation now reads the map, and placement
-cannot exclude or remove these leaves using same-named scalar bounds. Leaf order
-for knowledge checks and field-use authorization includes both new variants.
-
-An older protobuf filter schema sees an unknown oneof variant. Its required
-expression validation must reject the unset node, including inside a connective,
-so the compiled filter cannot silently acquire scalar semantics. The public CEL
-text endpoint needs an updated server to compile this meaning correctly; the new
-wire contract does not change an older server's compiler. These variants also
-work through current relays without a special translation.
+`StringRangePredicate.map_key` and `StringPrefixPredicate.map_key` carry map
+context. Their key is literal, including the empty string. The node resolves
+the optional key: absent selects a plain facet column; a present empty key
+selects the map dictionary's empty key. CEL sets `map_key` for every map
+ordering and prefix predicate, so `meta[''] >= 'm'` and
+`meta[''].startsWith('m')` read the map, never a plain column named `meta`.
+Placement cannot exclude or remove these leaves using same-named scalar
+bounds, and leaf order for knowledge checks and field-use authorization
+includes the map key.
 
 Tests cover heap and mapped dictionaries, absent keys and empty values, Kleene
 negation, direct and two-level relay queries over gRPC, placement evaluation and
-pruning, field-use denial before statistics, and decoding against the preceding
-12-variant filter descriptor. The descriptor comparison permits only these two
-additive fields. Empty-key ingestion was gated at that checkpoint; the count
-contract below completes the ordinary ingestion path.
+pruning, and field-use denial before statistics.
 
-Combined validation against main `66094fc` passed 507 library tests, 723
-integration tests across 124 targets, 12 embedded tests and two IVF tests
-(1,244 total; one existing live OpenNLP test ignored). All five mobile Rust
-checks, test/example compilation, formatting and vendored-proto checks passed.
-Descriptor comparison confirms exactly the two additive filter variants, with
-all preceding wire declarations unchanged. This is local validation with two
-build jobs and four test threads; no fleet rollout was performed.
+### Map score input
 
-### Explicit map score input (2026-09-06)
-
-Score stages now use a protobuf operation oneof with an explicit map operation
-that preserves a literal empty key. Scoring, bounds, column knowledge, fetched
-signals and explanations carry that distinction through current relays.
-[Score input](score-functions.md#explicit-map-input-2026-09-06) describes the
-contract, generated-client migration and old-peer refusal. Existing operation
-wire encodings remain identical. The subsequent count contract below enables
-empty-key ingestion through the ordinary column API.
+A score stage with `map_key` present reads that entry of an f64, i64 or u64
+map column, preserving a literal empty key. Scoring, bounds, column
+knowledge, fetched signals and explanations carry that distinction through
+relays. [Score input](score-functions.md#map-input) describes the contract.
 
 ### Explicit map counts and ingestion (2026-09-06)
 
@@ -219,23 +192,19 @@ omitted entry. Duplicate keys, unknown columns and non-finite values still
 refuse before mutation. The subsequent [descriptor projection](map-projection.md)
 increment connects supported protobuf map values to these columns.
 
-`RangeFacetField.map` carries `MapRangeFacet { key, edges, typed_edges }` with
-a literal key, including empty. Keep the outer legacy key and edge lists
-empty; mixed forms refuse. The same half-open, exact typed-edge rules apply
-inside the map input. An older decoder drops this new field and leaves an
-invalid empty edge list, so it cannot reinterpret the request as a plain range.
-See [range facets](range-facets.md#explicit-map-input-2026-09-06).
+`RangeFacetField.map_key` selects a map entry with a literal key, including
+empty. The same half-open, exact edge rules apply as for a plain column.
+See [range facets](range-facets.md#map-input).
 
 `FacetFieldCounts.map_key` and `RangeFacetCounts.map_key` retain map context
 with protobuf presence. Nodes echo them on known and unknown map responses;
 plain responses omit them. Roots and relays reject a different column/key,
 missing context for empty-key counts, unknown responses carrying counts, and
-count overflow. Explicit map ranges require this context for every key;
-legacy nonempty-key requests can still accept an older response's key echo.
+count overflow. Map ranges require this context for every key.
 Range merges also validate every interval edge before adding counts.
 
-`tests/map_count_presence.rs` covers typed intervals and boundaries, old-decoder
-refusal, ambiguous inputs, forged response identity and overflow.
+`tests/map_count_presence.rs` covers exact intervals and boundaries, invalid
+inputs, forged response identity and overflow.
 `tests/map_value_presence.rs` covers named and empty keys, missing entries,
 string and numeric projections, facet and range counts, and Aggregate count,
 sum and mean through direct and two-level relay gRPC queries. It exercises
@@ -247,15 +216,6 @@ Automatic WAL replay on node open is not implemented: an interrupted bulk
 build refuses to open. This remains a durability/recovery integration gap.
 Storage encodings are unchanged. Deploy matching servers for empty-key queries;
 older ingestion servers may still refuse empty keys.
-
-Validation against main `46099c7` passed 507 library tests, 732 integration
-tests across 126 targets, 12 embedded tests and two IVF tests (1,253 total;
-one existing live OpenNLP test ignored). All five Android/iOS Rust target
-checks, test/example compilation, formatting and vendored-proto checks passed.
-Descriptor comparison permits only `RangeFacetField.map`, `MapRangeFacet`,
-and the optional `map_key` fields on the two count responses; preceding wire
-declarations are unchanged. This is local validation with two build jobs and
-four test threads. No fleet deployment was performed.
 
 ### Remaining map work
 

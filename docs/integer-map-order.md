@@ -65,12 +65,10 @@ nodes from dropping an unknown map selector and contributing a silent omission.
 Legacy scalar sorts do not require the new acknowledgement.
 
 A valid public map selector has an empty legacy `column`. Older public Query
-decoders reject that missing column. Collapse fetches use the typed value
-operator and require `FetchValuesResponse.typed_map_contract_version` at tag 11
-to be at least 1 on every node or relay. Earlier empty nodes could bypass
-expression validation and return unknown types; the acknowledgement rejects
-that shortcut. Empty fetches now resolve against configured families, and
-collapse checks agreed types even without candidate rows. Floating map keys
+decoders reject that missing column. Collapse fetches read the key with the
+`map` value operator. Empty fetches resolve against configured families, so
+an empty node cannot bypass expression validation and return unknown types,
+and collapse checks agreed types even without candidate rows. Floating map keys
 refuse as group identities even when no rows qualify. No route number or
 existing field number changes, and the mapped-plan fingerprint is unchanged.
 

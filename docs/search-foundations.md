@@ -510,18 +510,16 @@ shape, permission and document-lifecycle work is still incomplete.
 
 ## Exact range-facet checkpoint (2026-09-05)
 
-Range facets now preserve each stored value's numeric domain. `typed_edges`
-accepts signed, unsigned and finite double bounds, with exact mixed-domain
+Range facets now preserve each stored value's numeric domain. Exact
+FilterBound `edges` accept signed, unsigned and finite double bounds, with exact mixed-domain
 ordering and fixed half-open intervals. This includes the full signed and
 unsigned domains: the exclusive upper limits 2^63 and 2^64 are exactly
 representable doubles. Empty/unset, exclusive, nonfinite, duplicate or
 out-of-order edges refuse before a match set is read.
 
-Legacy double edges also compare exactly against integers. Previously,
-`i64::MAX` rounded up to 2^63 and disappeared from a bucket ending there;
-the value now remains below the edge. Typed responses echo authoritative
-`typed_from` and `typed_to` bounds alongside the old display doubles. A typed
-integer interval can have coincident display doubles without being empty.
+Double edges also compare exactly against integers: `i64::MAX` stays below
+the edge 2^63. Each bucket echoes its exact `from` and `to` bounds, so adjacent
+integer edges above 2^53 stay distinct.
 
 One interval implementation now serves node counting and both root and relay
 merges. Every child must echo the requested column, key and interval list;
@@ -549,10 +547,9 @@ Validation: 430 library tests, 542 integration tests across 95 targets, and
 test ignored. The full suite needed no retries. All five Android/iOS Rust
 target checks passed, with the three existing relay dead-code warnings.
 Tests/examples compilation, formatting, vendored-proto byte identity and
-whitespace checks passed. Descriptor comparison against `6622053` confirms
-only `RangeFacetField.typed_edges` (4) and `RangeBucket.typed_from` (4) /
-`typed_to` (5) were added; existing declarations are unchanged. This is a
-feature-branch checkpoint, with no main merge or fleet operation.
+whitespace checks passed. This is a feature-branch checkpoint, with no main merge or fleet operation;
+the request and bucket bounds are now `RangeFacetField.edges` (8) and
+`RangeBucket.from`/`to` (6/7).
 
 
 ## Unsigned scoring checkpoint (2026-09-05)

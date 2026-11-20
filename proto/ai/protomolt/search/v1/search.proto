@@ -1271,6 +1271,8 @@ message CompactShardResponse {
   // catalog without a WAL): the post-cutoff rows the catch-up sealed
   // into the live catalog, which the cutover carried over.
   uint64 tail_records_applied = 4;
+  reserved 5;
+  reserved "locked_tail_records";
   // Wall time the cutover held the shard's write lock, in milliseconds:
   // the WAL fence, the marker, the renames, and the state swap.
   uint64 write_lock_ms = 6;
