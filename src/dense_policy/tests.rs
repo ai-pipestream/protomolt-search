@@ -81,6 +81,52 @@ fn round_trips_through_bytes_and_fingerprints_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The document's bytes with `suffix` appended inside its first point.
+fn with_point_suffix(doc: &DenseExecutionPolicyDocument, suffix: &[u8]) -> Vec<u8> {
+    const POINTS_TAG: u8 = (11 << 3) | 2;
+    let point = doc.points[0].encode_to_vec();
+    let mut framed = vec![POINTS_TAG, point.len() as u8];
+    framed.extend_from_slice(&point);
+    let bytes = doc.encode_to_vec();
+    let at = bytes
+        .windows(framed.len())
+        .position(|window| window == framed)
+        .unwrap();
+    let mut out = bytes[..at].to_vec();
+    out.extend_from_slice(&[POINTS_TAG, (point.len() + suffix.len()) as u8]);
+    out.extend_from_slice(&point);
+    out.extend_from_slice(suffix);
+    out.extend_from_slice(&bytes[at + framed.len()..]);
+    out
+}
+
+#[test]
+fn bytes_this_version_does_not_write_are_refused() {
+    let doc = document(vec![point(10, 40, 990_000)]);
+    let canonical = doc.encode_to_vec();
+    // Varint fields at the tags a point's removed controls used:
+    // finish_settle_us = 250, floor_greediness_ppm = 1, floor_clamp_min = 8.
+    let removed: [&[u8]; 3] = [&[0x48, 0xFA, 0x01], &[0x50, 0x01], &[0x58, 0x08]];
+    let unknown_trailer = [canonical.as_slice(), &[0xF8, 0x06, 0x01]].concat();
+    let repeated_scalar = [canonical.as_slice(), &[0x08, 0x02]].concat();
+    let mut cases: Vec<Vec<u8>> = removed
+        .iter()
+        .map(|suffix| with_point_suffix(&doc, suffix))
+        .collect();
+    cases.extend([unknown_trailer, repeated_scalar]);
+    for bytes in cases {
+        // The protobuf decoder alone accepts every one and yields the
+        // document without the extra field.
+        assert_eq!(
+            DenseExecutionPolicyDocument::decode(bytes.as_slice()).unwrap(),
+            doc
+        );
+        let refused = DenseExecutionPolicy::decode(&bytes).unwrap_err();
+        assert!(refused.contains("does not write"), "{refused}");
+    }
+    assert!(DenseExecutionPolicy::decode(&canonical).is_ok());
+}
+
 /// One way to break a valid document.
 type Mutation = Box<dyn Fn(&mut DenseExecutionPolicyDocument)>;
 
@@ -123,6 +169,7 @@ fn malformed_staged_and_shape_cases() -> Vec<(Mutation, &'static str)> {
                 d.points[0].technique = Technique::BitplaneStaged as i32;
                 d.points[0].filter_strategy = Strategy::Default as i32;
                 d.points[0].enumerate_max_rows = None;
+                d.points[0].selection_precision = Precision::Quantized as i32;
                 d.points[0].patience_saturation_ppm = Some(990_000);
                 d.points[0].patience_hops = Some(10);
             }),
@@ -133,10 +180,9 @@ fn malformed_staged_and_shape_cases() -> Vec<(Mutation, &'static str)> {
                 d.points[0].technique = Technique::BitplaneStaged as i32;
                 d.points[0].filter_strategy = Strategy::Default as i32;
                 d.points[0].enumerate_max_rows = None;
-                d.points[0].floor_greediness_ppm = Some(950_000);
-                d.points[0].floor_clamp_min = Some(8);
+                d.points[0].selection_precision = Precision::Fp32 as i32;
             }),
-            "BITPLANE_STAGED point must not set",
+            "BITPLANE_STAGED selects on QUANTIZED scores",
         ),
     ]
 }

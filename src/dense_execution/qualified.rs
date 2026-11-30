@@ -35,11 +35,6 @@ fn check_capabilities(
     if point.patience_hops.is_some() && !caps.patience {
         return refuse("patience early stopping");
     }
-    if (point.floor_greediness_ppm.is_some() || point.floor_clamp_min.is_some())
-        && !caps.floor_pruning
-    {
-        return refuse("shared-floor pruning");
-    }
     if point.selection_precision != caps.native as i32 {
         return refuse("another selection precision");
     }
@@ -64,9 +59,7 @@ pub(crate) fn qualified(
     if staged
         && (strategy != Strategy::Default
             || point.enumerate_max_rows.is_some()
-            || point.patience_hops.is_some()
-            || point.floor_greediness_ppm.is_some()
-            || point.floor_clamp_min.is_some())
+            || point.patience_hops.is_some())
     {
         return Err(DenseExecutionError::InvalidRequest(
             "BITPLANE_STAGED policy point must use DEFAULT filter_strategy without graph controls"

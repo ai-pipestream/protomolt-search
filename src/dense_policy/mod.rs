@@ -67,12 +67,20 @@ impl DenseExecutionPolicy {
     }
 
     /// Decode and validate the binary document; the fingerprint is that of
-    /// these exact bytes.
+    /// these exact bytes. The bytes must be exactly what this version writes
+    /// for the document: a field it does not define (one a removed control
+    /// used, say) would otherwise be dropped and the rest served without it.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let document = DenseExecutionPolicyDocument::decode(bytes).map_err(|error| {
             format!("not a version-{FORMAT_VERSION} binary protobuf policy document: {error}")
         })?;
         validate::document(&document)?;
+        if document.encode_to_vec() != bytes {
+            return Err(format!(
+                "the document carries a field or an encoding version {FORMAT_VERSION} does not \
+                 write; a policy is read only as this version saved it"
+            ));
+        }
         Ok(Self {
             document,
             fingerprint: turbo_sha256::sha256(bytes).to_hex(),

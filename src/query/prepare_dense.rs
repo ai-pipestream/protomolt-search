@@ -18,9 +18,6 @@ pub(super) struct PolicyKnobs {
     pub(super) enumerate_max_rows: Option<u32>,
     pub(super) patience_saturation_ppm: Option<u32>,
     pub(super) patience_hops: Option<u32>,
-    pub(super) floor_prune: Option<bool>,
-    pub(super) floor_greediness_ppm: Option<u32>,
-    pub(super) floor_clamp_min: Option<u32>,
     /// `DenseFilterStrategy` and whole-set enumeration for the shards.
     pub(super) filter_strategy: i32,
     pub(super) enumerate_all: bool,
@@ -38,9 +35,6 @@ impl PolicyKnobs {
         };
         PolicyKnobs {
             enumerate_max_rows: point.and_then(|p| p.enumerate_max_rows),
-            floor_prune: point.and_then(|p| p.floor_greediness_ppm.map(|_| true)),
-            floor_greediness_ppm: point.and_then(|p| p.floor_greediness_ppm),
-            floor_clamp_min: point.and_then(|p| p.floor_clamp_min),
             patience_saturation_ppm: patience.map(|(ppm, _)| ppm),
             patience_hops: patience.map(|(_, hops)| hops),
             filter_strategy: plan.filter_strategy as i32,
@@ -75,6 +69,13 @@ pub(super) struct DensePlan {
 impl DensePlan {
     pub(super) fn route(&self) -> Option<Route> {
         self.plan.as_ref().map(|plan| plan.route)
+    }
+
+    /// Whether the request left the dense mode to the planner.
+    pub(super) fn auto_requested(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| plan.request.mode == crate::pb::DenseExecutionMode::Auto)
     }
 }
 

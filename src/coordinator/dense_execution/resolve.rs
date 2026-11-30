@@ -239,6 +239,9 @@ impl CoordinatorServiceImpl {
         if let Err(drift) = policy.verify_identity(&facts.live_identity()) {
             return auto_drift_fallback(request, caps, drift, 0);
         }
+        if let Some(reason) = self.unmeasured_route(key, streaming)? {
+            return unqualified(request, caps, reason.to_string(), 0);
+        }
         let selectivity_ppm = self
             .dense_filter_selectivity(key.filters, facts.rows)
             .await?;
@@ -271,17 +274,54 @@ impl CoordinatorServiceImpl {
                 }
             }
             Qualification::Unqualified(reason) => {
-                let mut plan =
-                    crate::dense_execution::resolve(request, caps).map_err(dense_status)?;
-                plan.fallback_reason = reason;
-                Ok(PolicyDecision {
-                    plan,
-                    qualified: None,
-                    selectivity_ppm,
-                })
+                unqualified(request, caps, reason, selectivity_ppm)
             }
         }
     }
+
+    /// Why no measured point describes this route, when none can. A finish
+    /// window ends a stream on a timer, so the rows it returns are not the
+    /// rows a point measured; a decomposed composite opens its walk under a
+    /// floor seeded from the lexical leg, which no point measures.
+    fn unmeasured_route(
+        &self,
+        key: DenseRequestKey<'_>,
+        streaming: bool,
+    ) -> Result<Option<&'static str>, Status> {
+        if key.route_mode == DenseRouteMode::CompositeDecomposed {
+            return Ok(Some(
+                "a decomposed composite seeds its dense walk from the lexical leg's floor; no \
+                 policy point measures that walk",
+            ));
+        }
+        if !streaming {
+            return Ok(None);
+        }
+        let no_request_windows = RequestFilters::default();
+        let (settle, deadline) =
+            self.resolve_finish_windows(key.filters.unwrap_or(&no_request_windows))?;
+        Ok((settle.is_some() || deadline.is_some()).then_some(
+            "a finish window (finish_settle_us or finish_deadline_us, on the request or the \
+             server) ends this stream on a timer; a measured point is not served under one",
+        ))
+    }
+}
+
+/// The plan of an AUTO request no point qualified: the exhaustive plan,
+/// carrying why.
+fn unqualified(
+    request: DenseRequest,
+    caps: &ProviderCaps,
+    reason: String,
+    selectivity_ppm: u32,
+) -> Result<PolicyDecision, Status> {
+    let mut plan = crate::dense_execution::resolve(request, caps).map_err(dense_status)?;
+    plan.fallback_reason = reason;
+    Ok(PolicyDecision {
+        plan,
+        qualified: None,
+        selectivity_ppm,
+    })
 }
 
 fn auto_drift_fallback(
