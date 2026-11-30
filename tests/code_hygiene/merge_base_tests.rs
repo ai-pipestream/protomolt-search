@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::merge_base::{changed_rust_files, compare_with_base, moved_docs, named_revision};
+use crate::merge_base::{
+    changed_rust_files, compare_with_base, git_command, moved_docs, named_revision,
+};
 
 const DOC: &str = "/// Compute both raw legs for a hybrid query.\n";
 const OWNER: &str = "fn compute_legs() {}\n\nfn tail() -> usize {\n    7\n}\n";
@@ -42,9 +44,7 @@ impl Repo {
             "-c",
             "user.email=test@example.invalid",
         ];
-        let run = Command::new("git")
-            .arg("-C")
-            .arg(&self.dir)
+        let run = git_command(&self.dir)
             .args(identity)
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
@@ -250,6 +250,40 @@ fn outside_a_checkout_there_is_nothing_to_compare_unless_it_is_required() {
     plain.write(".git", "gitdir: /nonexistent\n");
     let broken = compare_with_base(&plain.dir, None, false);
     assert!(broken.is_err_and(|why| why.contains("not a usable git checkout")));
+}
+
+/// Under `git rebase -x` and in the hooks of a linked worktree `GIT_DIR`
+/// names the developer's repository. Two of the tests above run again with
+/// that set, and the repository it names must come out as it went in.
+#[test]
+fn a_git_dir_of_the_caller_is_neither_read_nor_written() {
+    let caller = Repo::new("caller");
+    caller.write("src/caller.rs", "fn caller() {}\n");
+    caller.commit("second");
+    let state = || {
+        [
+            caller.git(&["rev-list", "--count", "--all"]),
+            caller.git(&["config", "core.bare"]),
+            caller.git(&["status", "--porcelain"]),
+        ]
+    };
+    let before = state();
+    let rerun = [
+        "merge_base_tests::a_branch_is_compared_with_its_fork_from_main_down_to_the_working_tree",
+        "merge_base_tests::outside_a_checkout_there_is_nothing_to_compare_unless_it_is_required",
+    ];
+    let run = Command::new(std::env::current_exe().expect("the path of this test binary"))
+        .args(rerun)
+        .arg("--exact")
+        .env("GIT_DIR", caller.dir.join(".git"))
+        .output()
+        .expect("run this test binary again");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(state(), before, "the tests changed the caller's repository");
+    assert!(
+        run.status.success() && stdout.contains("2 passed"),
+        "{stdout}"
+    );
 }
 
 #[test]

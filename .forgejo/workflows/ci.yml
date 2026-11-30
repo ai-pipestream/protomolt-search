@@ -112,7 +112,9 @@ jobs:
       - name: Product tests
         env:
           CODE_HYGIENE_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
-        run: cargo test --locked --no-fail-fast --lib --bins --tests
+        run: |
+          echo "merge-base rustdoc rule compares with: ${CODE_HYGIENE_BASE:-the merge base with main, or the parent of HEAD on main}"
+          cargo test --locked --no-fail-fast --lib --bins --tests
 
       - name: Doc tests
         run: cargo test --locked --no-fail-fast --doc

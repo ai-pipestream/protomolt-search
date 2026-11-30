@@ -137,10 +137,10 @@ pub(crate) fn changed_rust_files(listing: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Stdout of `git -C root args`; an error carries what git printed. The
-/// four variables a git hook sets to point git at its own repository are not
-/// passed on.
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+/// `git -C root`, without the four variables that point git at another
+/// repository. git sets them for the commands of `rebase -x` and for hooks in
+/// a linked worktree, and with them `-C` no longer chooses the repository.
+pub(crate) fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     for var in [
         "GIT_DIR",
@@ -150,7 +150,14 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     ] {
         command.env_remove(var);
     }
-    let command = command.arg("-C").arg(root).args(args);
+    command.arg("-C").arg(root);
+    command
+}
+
+/// Stdout of `git -C root args`; an error carries what git printed.
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = git_command(root);
+    let command = command.args(args);
     let output = command
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
