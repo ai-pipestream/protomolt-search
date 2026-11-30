@@ -171,11 +171,12 @@ produces the policy:
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
   exact-vector sidecars are available, reranked `FP32`), the coordinator runs
   an untimed exhaustive warm-up `Query` before timing `k` bands (default 10,
-  100, 1,000 and 10,000 within `max_k.min(corpus_rows)`). Each truth cell
+  100, 1,000 and 10,000 within `max_k.min(corpus_rows)`; a `k` the request
+  names above that limit is refused, not dropped). Each truth cell
   verifies `ExhaustiveCertified` coverage without fallback; each candidate
   technique is measured at depths `k`, `2k`, `4k` and `8k`, verifying zero
-  fallback and recording the bound `filter_strategy` from the execution
-  receipt. Native approximate cells invoke in-process `SearchService::query`
+  fallback, checking the receipt's output precision against the pass, and
+  recording the bound `filter_strategy` from the execution receipt. Native approximate cells invoke in-process `SearchService::query`
   at `k = depth`, matching the per-shard candidate fetch (`fetch_k = depth`)
   that served `AUTO` dispatches for `policy_depth = depth` while scoring top-`k`
   recall in `O(k)` via pre-indexed ground-truth ID sets.
@@ -189,6 +190,17 @@ produces the policy:
   `--stream-finish-settle-us` or `--stream-finish-deadline-us` refuses to
   measure: a walk a timer cuts has no repeatable recall, and `AUTO` serves no
   point under one.
+- **No hedged replicas.** A coordinator with a replica configured and a
+  non-zero `hedge_delay_ms` refuses to measure, before the sweep and again at
+  its end: the fleet profile covers primaries only, and which copy answers a
+  hedged shard is a timer's call. Set `hedge_delay_ms` to 0 for the sweep. A
+  replica that takes over after its primary fails mid-sweep is not detected.
+- **Latency is one pass.** Each cell is timed once, sequentially, over the
+  sample queries on a live fleet. `AUTO` serves a point only when its
+  `approximate_p50_us` is below its `exhaustive_p50_us`, with no margin and no
+  minimum sample count, so two sweeps of one fleet can disagree on which
+  near-tie points serve. Recall on a served point does not depend on that
+  timing; which technique answers does.
 - **Bound & Recheck.** `max_runtime_ms` bounds fleet discovery, warm-up, every
   in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
   that reaches `max_runtime_ms` before finishing every cell never installs a

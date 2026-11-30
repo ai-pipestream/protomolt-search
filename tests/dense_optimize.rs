@@ -10,10 +10,11 @@ mod staged;
 #[path = "dense_optimize/startup.rs"]
 mod startup;
 
+use common::policy::assert_auto_follows;
 use common::{start_node, unit_vectors};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::coordinator::{CoordinatorServiceImpl, FanoutLimits};
 use pipestream_search::dense_policy::{
-    fleet_fingerprint, local_host_profile, DenseExecutionPolicy, Qualification, RequestKey,
+    fleet_fingerprint, local_host_profile, DenseExecutionPolicy, RequestKey,
 };
 use pipestream_search::harness::start_relay;
 use pipestream_search::hnsw::HNSW;
@@ -104,16 +105,13 @@ pub(crate) fn auto_query(k: u32, dim: usize, precision: DensePrecisionRequest) -
     }
 }
 
-fn expected(policy: &DenseExecutionPolicy, k: u32, shape: DenseExecutionShape) -> Option<u32> {
-    match policy.qualify(RequestKey {
+fn unary_key(k: u32) -> RequestKey {
+    RequestKey {
         k,
         candidate_depth: 0,
         filter_selectivity_ppm: 1_000_000,
         output_precision: DenseScorePrecision::Fp32,
-        shape,
-    }) {
-        Qualification::Qualified(hit) => Some(hit.point.candidates),
-        Qualification::Unqualified(_) => None,
+        shape: DenseExecutionShape::Unary,
     }
 }
 
@@ -174,12 +172,10 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
         }));
     let installed = DenseExecutionPolicy::load(&path).unwrap();
     assert_eq!(installed.fingerprint(), response.policy_fingerprint);
+    assert_eq!(installed.policy_id(), "graph-optimized");
     for k in [10, 100] {
         let out = run_auto(&coordinator, k).await;
-        match expected(&installed, k, DenseExecutionShape::Unary) {
-            Some(depth) => assert!(out.policy_qualified && out.candidate_depth == depth),
-            None => assert_eq!(out.resolved_mode, Mode::Exhaustive as i32),
-        }
+        assert_auto_follows(&installed, unary_key(k), &out);
     }
 
     // A stream a finish window ends on a timer is never measured.
@@ -192,6 +188,23 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
             .unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition);
     assert!(refused.message().contains("finish window"), "{refused}");
+
+    // A hedge races a replica nobody profiled against its primary.
+    let hedged = CoordinatorServiceImpl::new(addrs.clone())
+        .with_replicas(vec![Some(addrs[1].clone()), None])
+        .with_limits(FanoutLimits {
+            hedge_delay: Some(std::time::Duration::from_millis(50)),
+            ..Default::default()
+        });
+    let refused =
+        SearchService::optimize_dense_policy(&hedged, Request::new(optimize_request(false)))
+            .await
+            .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        refused.message().contains("hedges to replicas"),
+        "{refused}"
+    );
 
     let streaming = CoordinatorServiceImpl::new(addrs).with_stream_search(true);
     let stream_doc =

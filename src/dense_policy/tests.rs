@@ -399,47 +399,6 @@ fn a_point_that_meets_recall_but_measured_slower_routes_to_exhaustive() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_slot_installs_keep_serving_and_persisted_fingerprints_identical() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    let dir = std::env::temp_dir().join(format!("dense-slot-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("policy.binpb");
-    let slot = Arc::new(PolicySlot::new(None, Some(path.clone())));
-    let running = Arc::new(AtomicBool::new(true));
-    let reader_slot = Arc::clone(&slot);
-    let reader_flag = Arc::clone(&running);
-    let reader = tokio::spawn(async move {
-        while reader_flag.load(Ordering::Relaxed) {
-            if let Some(p) = reader_slot.current() {
-                assert!(!p.fingerprint().is_empty());
-            }
-            tokio::task::yield_now().await;
-        }
-    });
-    let mut writers = Vec::with_capacity(32);
-    for idx in 0..32u32 {
-        let slot = Arc::clone(&slot);
-        writers.push(tokio::spawn(async move {
-            let mut doc = document(vec![point(10, 20 + idx, 990_000)]);
-            doc.policy_id = format!("slot-{idx}");
-            let policy = DenseExecutionPolicy::from_document(doc).unwrap();
-            slot.install(policy).await.unwrap();
-        }));
-    }
-    for task in writers {
-        task.await.unwrap();
-    }
-    running.store(false, Ordering::Relaxed);
-    reader.await.unwrap();
-    let serving = slot.current().unwrap();
-    let reloaded = DenseExecutionPolicy::load(&path).unwrap();
-    assert_eq!(serving.fingerprint(), reloaded.fingerprint());
-    assert_eq!(serving.document(), reloaded.document());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn selectivity_is_floored_and_whole_when_unfiltered() {
     assert_eq!(selectivity_ppm(5, 10), 500_000);

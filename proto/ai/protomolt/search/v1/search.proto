@@ -6357,7 +6357,7 @@ message OptimizeDensePolicyRequest {
   // The recall a measured point must reach for AUTO to select it.
   uint32 target_recall_ppm = 4;
   // k bands to measure. Empty: 10, 100, 1000 and 10000 that fit the corpus
-  // and the coordinator's max_k.
+  // and the coordinator's max_k. A k named here above either is refused.
   repeated uint32 k = 5;
   // Sample queries, concatenated at the fleet's dimension; at least one.
   repeated float query_vectors = 6;

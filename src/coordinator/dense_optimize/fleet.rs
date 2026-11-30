@@ -15,9 +15,25 @@ fn normalized_hosts(hosts: &[DenseHostProfile]) -> Vec<DenseHostProfile> {
 }
 
 impl CoordinatorServiceImpl {
+    /// Refuse while a hedge delay races a replica against its primary. The
+    /// fleet profile covers primaries only and which copy answers first is a
+    /// timer's call, so a hedged sweep would time hosts nobody profiled. The
+    /// delay is a live knob, which is why the sweep's end asks again.
+    fn refuse_hedged_replicas(&self) -> Result<(), Status> {
+        if self.knobs.hedge_delay().is_some() && self.replica_addrs.iter().any(Option::is_some) {
+            return Err(Status::failed_precondition(
+                "optimize dense policy: this coordinator hedges to replicas (hedge_delay_ms \
+                 with a replica configured); a replica is not profiled and answers on a \
+                 timer, so set hedge_delay_ms to 0 for the sweep",
+            ));
+        }
+        Ok(())
+    }
+
     /// Discover and validate the live fleet's capabilities, identity, and
     /// homogeneous shard hardware profiles.
     pub(super) async fn optimize_fleet(&self) -> Result<Fleet, Status> {
+        self.refuse_hedged_replicas()?;
         if self.clustered_quality_identity().await?.is_some() {
             return Err(Status::failed_precondition(
                 "optimize dense policy measures shard providers; a clustered backend serves \
@@ -88,6 +104,7 @@ impl CoordinatorServiceImpl {
                 "optimize dense policy: corpus mutated during sweep; retry on quiescent corpus",
             ));
         }
+        self.refuse_hedged_replicas()?;
         let post_hosts = normalized_hosts(&post.hosts);
         let hosts_unchanged = post.hosts.iter().all(crate::dense_policy::is_profiled_host)
             && post_hosts == expected.hosts

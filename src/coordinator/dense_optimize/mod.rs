@@ -81,18 +81,25 @@ fn validate(req: &OptimizeDensePolicyRequest) -> Result<(), Status> {
     Ok(())
 }
 
+/// The k bands a sweep measures. A k the caller named is measured or the
+/// call is refused; only the default ladder is trimmed to what fits.
 fn resolve_ks(req_ks: &[u32], limit: u64) -> Result<Vec<u32>, Status> {
-    let mut raw = if req_ks.is_empty() {
-        DEFAULT_KS.to_vec()
+    if let Some(over) = req_ks.iter().find(|&&k| u64::from(k) > limit) {
+        return Err(refuse(format!(
+            "requested k {over} exceeds {limit}, the smaller of max_k and the corpus rows"
+        )));
+    }
+    let mut ks: Vec<u32> = if req_ks.is_empty() {
+        let fits = |k: &u32| u64::from(*k) <= limit;
+        DEFAULT_KS.into_iter().filter(fits).collect()
     } else {
         req_ks.to_vec()
     };
-    raw.sort_unstable();
-    raw.dedup();
-    let ks: Vec<u32> = raw.into_iter().filter(|&k| u64::from(k) <= limit).collect();
+    ks.sort_unstable();
+    ks.dedup();
     if ks.is_empty() {
         return Err(refuse(format!(
-            "every requested k {req_ks:?} exceeds max_k/corpus_rows limit {limit}"
+            "no default k of {DEFAULT_KS:?} fits {limit}, the smaller of max_k and the corpus rows"
         )));
     }
     Ok(ks)

@@ -64,6 +64,20 @@ impl CallGate {
     }
 }
 
+/// Wait for `sweep` to park on its armed gate. A sweep that ends without
+/// reaching the gate fails the test here; waiting on the gate alone would
+/// hang it.
+async fn parked<T: std::fmt::Debug>(
+    entered: oneshot::Receiver<()>,
+    sweep: &mut tokio::task::JoinHandle<T>,
+) {
+    tokio::select! {
+        biased;
+        gate = entered => gate.expect("the armed gate went away"),
+        ended = sweep => panic!("the sweep ended before it reached its gate: {ended:?}"),
+    }
+}
+
 #[derive(Clone)]
 struct InterceptedNode {
     node: NodeServiceImpl,
@@ -227,10 +241,10 @@ async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_n
     partial.k = vec![10];
     partial.query_vectors = unit_vectors(1, DIM, 0x0971_0043);
     partial.max_runtime_ms = 5_000;
-    let one_cell = tokio::spawn(async move {
+    let mut one_cell = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c1, Request::new(partial)).await
     });
-    entered_after_one.await.unwrap();
+    parked(entered_after_one, &mut one_cell).await;
     tokio::time::advance(Duration::from_millis(4_800)).await;
     let err = one_cell
         .await
@@ -250,10 +264,10 @@ async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_n
     let c0 = coordinator.clone();
     let mut short = optimize_request(false);
     short.max_runtime_ms = 60;
-    let zero_cell = tokio::spawn(async move {
+    let mut zero_cell = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c0, Request::new(short)).await
     });
-    entered_zero.await.unwrap();
+    parked(entered_zero, &mut zero_cell).await;
     tokio::time::advance(Duration::from_millis(70)).await;
     let err = zero_cell.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Code::DeadlineExceeded);
@@ -287,12 +301,15 @@ async fn single_flight_and_mid_sweep_corpus_mutation_abort_without_installing() 
     let coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()])
         .with_dense_execution_policy_at(path.clone(), None);
 
+    // A named k that cannot be measured refuses the call; the k that fits
+    // beside it is not measured alone.
     let mut bad_k = optimize_request(false);
-    bad_k.k = vec![99_999];
+    bad_k.k = vec![10, 99_999];
     let err = SearchService::optimize_dense_policy(&coordinator, Request::new(bad_k))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("requested k 99999"), "{err}");
 
     let (entered, release) = shard.term_gate.arm(3);
     let c1 = coordinator.clone();
@@ -300,10 +317,10 @@ async fn single_flight_and_mid_sweep_corpus_mutation_abort_without_installing() 
     slow_req.k = vec![10];
     slow_req.query_vectors = unit_vectors(1, DIM, 0x0971_0055);
     let slow_clone = slow_req.clone();
-    let first = tokio::spawn(async move {
+    let mut first = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c1, Request::new(slow_clone)).await
     });
-    entered.await.unwrap();
+    parked(entered, &mut first).await;
 
     let second = SearchService::optimize_dense_policy(&coordinator, Request::new(slow_req))
         .await
@@ -338,11 +355,11 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
     let mut req = optimize_request(true);
     req.k = vec![10];
     req.query_vectors = unit_vectors(1, DIM, 0x0971_00AA);
-    let in_flight =
+    let mut in_flight =
         tokio::spawn(
             async move { SearchService::optimize_dense_policy(&c1, Request::new(req)).await },
         );
-    entered.await.unwrap();
+    parked(entered, &mut in_flight).await;
     let mut drifted_host = local_host_profile();
     drifted_host.logical_cores += 8;
     *shard.host_override.lock().unwrap() = Some(drifted_host);
@@ -371,6 +388,50 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
         Code::Internal,
         "sweep RPC failure must propagate directly without post-sweep ABORTED masking it"
     );
+    let _ = std::fs::remove_dir_all(dir);
+    shard.handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it_searches() {
+    let shard = start_controlled_shard(0x0971_00C1).await;
+    let dir = std::env::temp_dir().join(format!("dense-opt-hedge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("policy.binpb");
+    // A replica without a hedge delay only takes over when its primary
+    // fails, so the sweep starts.
+    let coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()])
+        .with_replicas(vec![Some(shard.addr.clone())])
+        .with_dense_execution_policy_at(path.clone(), None);
+
+    let (entered, release) = shard.search_gate.arm(2);
+    let c1 = coordinator.clone();
+    let mut req = optimize_request(true);
+    req.k = vec![10];
+    req.query_vectors = unit_vectors(1, DIM, 0x0971_00C2);
+    let mut in_flight =
+        tokio::spawn(
+            async move { SearchService::optimize_dense_policy(&c1, Request::new(req)).await },
+        );
+    parked(entered, &mut in_flight).await;
+    coordinator.knobs().set("hedge_delay_ms", "50").unwrap();
+    let _ = release.send(());
+
+    let err = in_flight.await.unwrap().unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err}");
+    assert!(err.message().contains("hedges to replicas"), "{err}");
+    assert!(!path.exists(), "a hedged sweep must never install");
+
+    let searches = shard.search_gate.calls.load(Ordering::SeqCst);
+    let mut next = optimize_request(false);
+    next.k = vec![10];
+    let err = SearchService::optimize_dense_policy(&coordinator, Request::new(next))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err}");
+    assert!(err.message().contains("hedges to replicas"), "{err}");
+    assert_eq!(shard.search_gate.calls.load(Ordering::SeqCst), searches);
     let _ = std::fs::remove_dir_all(dir);
     shard.handle.abort();
 }

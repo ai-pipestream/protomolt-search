@@ -151,6 +151,13 @@ fn verify_cell_receipt(
             spec.mode, spec.technique, outcome.fallback_reason
         )));
     }
+    if outcome.output_precision != spec.output_precision as i32 {
+        return Err(Status::internal(format!(
+            "optimize dense policy: cell {:?} answered at output precision {} where the sweep \
+             records {:?}",
+            spec.mode, outcome.output_precision, spec.output_precision
+        )));
+    }
     if spec.mode == Mode::Exhaustive {
         if outcome.coverage != DenseCoverage::ExhaustiveCertified as i32 {
             return Err(Status::internal(format!(
@@ -374,6 +381,7 @@ mod tests {
         };
         let mut staged_ok = DenseExecutionOutcome {
             resolved_mode: Mode::Balanced as i32,
+            output_precision: DenseScorePrecision::Fp32 as i32,
             filter_strategy: DenseFilterStrategy::Default as i32,
             techniques: vec![DenseTechniqueCount {
                 technique: DenseTechnique::BitplaneStaged as i32,
@@ -399,6 +407,7 @@ mod tests {
         };
         let downgraded_walk = DenseExecutionOutcome {
             resolved_mode: Mode::Balanced as i32,
+            output_precision: DenseScorePrecision::Fp32 as i32,
             filter_strategy: DenseFilterStrategy::Speed as i32,
             techniques: vec![DenseTechniqueCount {
                 technique: DenseTechnique::HnswWalk as i32,
@@ -410,5 +419,12 @@ mod tests {
             verify_cell_receipt(&walk_spec, Some(&downgraded_walk)).unwrap(),
             DenseFilterStrategy::Speed
         );
+        let quantized_answer = DenseExecutionOutcome {
+            output_precision: DenseScorePrecision::Quantized as i32,
+            ..downgraded_walk
+        };
+        let err = verify_cell_receipt(&walk_spec, Some(&quantized_answer)).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Internal);
+        assert!(err.message().contains("output precision"), "{err}");
     }
 }

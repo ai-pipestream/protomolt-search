@@ -2,17 +2,18 @@
 //! `Query(AUTO)` verification and non-exhaustive ANN baseline refusal.
 
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::dense_policy::DenseExecutionPolicy;
+use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
 use pipestream_search::harness::{fake_ann, fit_calibration, seeded_index, start_node};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    DenseExecutionMode as Mode, DenseExecutionPolicyDocument, DenseFilterStrategy,
-    DensePrecisionRequest, DenseScorePrecision, DenseTechnique, OptimizeDensePolicyRequest,
+    DenseExecutionMode as Mode, DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest,
+    DenseScorePrecision, DenseTechnique, OptimizeDensePolicyRequest,
 };
 use tonic::Request;
 
 use super::{auto_query, send_vectors, unit_vectors};
+use crate::common::policy::{assert_auto_follows, with_staged_faster};
 
 async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl, dim: usize) {
     for prec in [
@@ -38,23 +39,6 @@ async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl, dim: usize) {
             outcome.techniques
         );
     }
-}
-
-/// The measured document with every point's latencies replaced by a fixed
-/// pair in which only the staged technique beats the exhaustive scan. The
-/// fake staged index is no faster than its own exhaustive scan, and which of
-/// two equal scans a host times as quicker is not something a test may rest
-/// on.
-fn with_staged_faster(mut doc: DenseExecutionPolicyDocument) -> DenseExecutionPolicy {
-    for point in &mut doc.points {
-        let staged = point.technique == DenseTechnique::BitplaneStaged as i32;
-        let (approximate, exhaustive) = if staged { (1, 2) } else { (2, 1) };
-        point.approximate_p50_us = approximate;
-        point.approximate_p99_us = approximate;
-        point.exhaustive_p50_us = exhaustive;
-        point.exhaustive_p99_us = exhaustive;
-    }
-    DenseExecutionPolicy::from_document(doc).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -95,10 +79,35 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
                 && p.measured_recall_ppm >= 500_000
         }));
     }
-    assert_eq!(
-        DenseExecutionPolicy::load(&path).unwrap().fingerprint(),
-        resp.policy_fingerprint
-    );
+    let installed = DenseExecutionPolicy::load(&path).unwrap();
+    assert_eq!(installed.fingerprint(), resp.policy_fingerprint);
+    assert_eq!(installed.policy_id(), "fake-staged-opt");
+    // The coordinator that installed the policy answers from it. Whether a
+    // point serves there is the measured latencies' call; the fixed latencies
+    // below then pin the staged points serving.
+    for (request, output) in [
+        (
+            DensePrecisionRequest::Quantized,
+            DenseScorePrecision::Quantized,
+        ),
+        (DensePrecisionRequest::Fp32, DenseScorePrecision::Fp32),
+    ] {
+        let outcome = coordinator
+            .query(Request::new(auto_query(10, TV_DIM, request)))
+            .await
+            .unwrap()
+            .into_inner()
+            .dense_execution
+            .unwrap();
+        let key = RequestKey {
+            k: 10,
+            candidate_depth: 0,
+            filter_selectivity_ppm: 1_000_000,
+            output_precision: output,
+            shape: DenseExecutionShape::Unary,
+        };
+        assert_auto_follows(&installed, key, &outcome);
+    }
     let serving = CoordinatorServiceImpl::new(vec![addr])
         .with_dense_execution_policy(with_staged_faster(doc));
     assert_staged_auto_serves(&serving, TV_DIM).await;

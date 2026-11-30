@@ -6,16 +6,19 @@ mod common;
 
 use std::time::Instant;
 
+use common::policy::{assert_auto_follows, with_staged_faster};
 use common::{start_node, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
 use pipestream_search::harness::{fit_calibration, seeded_index};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, selection_query, AddVectorsRequest, DenseExecutionMode as Mode,
-    DenseFilterStrategy, DensePrecisionRequest, DenseQuery, DenseScorePrecision, DenseTechnique,
-    OptimizeDensePolicyRequest, QueryRequest, SearchQuery, SelectionQuery,
+    DenseExecutionOutcome, DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest,
+    DenseQuery, DenseScorePrecision, DenseTechnique, OptimizeDensePolicyRequest, QueryRequest,
+    SearchQuery, SelectionQuery,
 };
 use tonic::Request;
 
@@ -57,34 +60,64 @@ async fn send_vectors(addr: &str, vectors: Vec<f32>) {
         .unwrap();
 }
 
-async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl) {
-    for prec in [
-        DensePrecisionRequest::Quantized,
-        DensePrecisionRequest::Fp32,
-    ] {
-        let req = QueryRequest {
-            k: 10,
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Search(SearchQuery {
-                    id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: unit_vectors(1, TV_DIM, 0x0971_0003),
-                        execution_mode: Mode::Auto as i32,
-                        precision: prec as i32,
-                        ..Default::default()
-                    })),
+async fn run_auto(
+    coord: &CoordinatorServiceImpl,
+    precision: DensePrecisionRequest,
+) -> DenseExecutionOutcome {
+    let req = QueryRequest {
+        k: 10,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Search(SearchQuery {
+                id: "vec".into(),
+                query: Some(search_query::Query::Dense(DenseQuery {
+                    vector: unit_vectors(1, TV_DIM, 0x0971_0003),
+                    execution_mode: Mode::Auto as i32,
+                    precision: precision as i32,
+                    ..Default::default()
                 })),
-            }),
-            ..Default::default()
+            })),
+        }),
+        ..Default::default()
+    };
+    coord
+        .query(Request::new(req))
+        .await
+        .unwrap()
+        .into_inner()
+        .dense_execution
+        .unwrap()
+}
+
+const PRECISIONS: [(DensePrecisionRequest, DenseScorePrecision); 2] = [
+    (
+        DensePrecisionRequest::Quantized,
+        DenseScorePrecision::Quantized,
+    ),
+    (DensePrecisionRequest::Fp32, DenseScorePrecision::Fp32),
+];
+
+/// `AUTO` on the coordinator that installed `installed` does what that
+/// policy says at both precisions.
+async fn assert_installed_policy_answers(
+    coord: &CoordinatorServiceImpl,
+    installed: &DenseExecutionPolicy,
+) {
+    for (request, output) in PRECISIONS {
+        let key = RequestKey {
+            k: 10,
+            candidate_depth: 0,
+            filter_selectivity_ppm: 1_000_000,
+            output_precision: output,
+            shape: DenseExecutionShape::Unary,
         };
-        let outcome = coord
-            .query(Request::new(req))
-            .await
-            .unwrap()
-            .into_inner()
-            .dense_execution
-            .unwrap();
-        assert!(outcome.policy_qualified, "precision={prec:?}: {outcome:?}");
+        assert_auto_follows(installed, key, &run_auto(coord, request).await);
+    }
+}
+
+async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl) {
+    for (request, _) in PRECISIONS {
+        let outcome = run_auto(coord, request).await;
+        assert!(outcome.policy_qualified, "{request:?}: {outcome:?}");
         assert_eq!(outcome.resolved_mode, Mode::Balanced as i32);
         assert_eq!(outcome.filter_strategy, DenseFilterStrategy::Default as i32);
         assert!(
@@ -92,7 +125,7 @@ async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl) {
                 .techniques
                 .iter()
                 .any(|t| t.technique == DenseTechnique::BitplaneStaged as i32),
-            "precision={prec:?} techniques={:?}",
+            "{request:?} techniques={:?}",
             outcome.techniques
         );
     }
@@ -111,8 +144,8 @@ async fn run_staged_turbovec_optimize() {
     let dir = std::env::temp_dir().join(format!("dense-opt-tv-staged-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("policy.binpb");
-    let coordinator =
-        CoordinatorServiceImpl::new(vec![addr]).with_dense_execution_policy_at(path.clone(), None);
+    let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
+        .with_dense_execution_policy_at(path.clone(), None);
     let req = OptimizeDensePolicyRequest {
         policy_id: "tv-opt".into(),
         embedding_model: "test".into(),
@@ -134,9 +167,19 @@ async fn run_staged_turbovec_optimize() {
             p.output_precision == out_prec as i32
                 && p.technique == DenseTechnique::BitplaneStaged as i32
                 && p.filter_strategy == DenseFilterStrategy::Default as i32
+                && p.measured_recall_ppm >= 500_000
         }));
     }
-    assert_staged_auto_serves(&coordinator).await;
+    let installed = DenseExecutionPolicy::load(&path).unwrap();
+    assert_eq!(installed.fingerprint(), resp.policy_fingerprint);
+    assert_eq!(installed.policy_id(), "tv-opt");
+    assert_installed_policy_answers(&coordinator, &installed).await;
+    // Whether the engine's staged scan timed faster than its exhaustive scan
+    // on this host decided the answers above. The staged points themselves
+    // serve once their latencies are fixed.
+    let serving = CoordinatorServiceImpl::new(vec![addr])
+        .with_dense_execution_policy(with_staged_faster(doc));
+    assert_staged_auto_serves(&serving).await;
     let _ = std::fs::remove_dir_all(dir);
     handle.abort();
 }

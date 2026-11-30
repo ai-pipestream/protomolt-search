@@ -14495,7 +14495,7 @@ export type OptimizeDensePolicyRequest = Message<"ai.protomolt.search.v1.Optimiz
 
   /**
    * k bands to measure. Empty: 10, 100, 1000 and 10000 that fit the corpus
-   * and the coordinator's max_k.
+   * and the coordinator's max_k. A k named here above either is refused.
    *
    * @generated from field: repeated uint32 k = 5;
    */
