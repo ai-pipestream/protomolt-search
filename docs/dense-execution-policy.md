@@ -193,10 +193,12 @@ produces the policy:
   measure: a walk a timer cuts has no repeatable recall, and `AUTO` serves no
   point under one.
 - **No hedged replicas.** A coordinator with a replica configured and a
-  non-zero `hedge_delay_ms` refuses to measure, before the sweep, before each
-  measured query and again at the sweep's end: the fleet profile covers
-  primaries only, and which copy answers a hedged shard is a timer's call. Set `hedge_delay_ms` to 0 for the sweep. A
-  replica that takes over after its primary fails mid-sweep is not detected.
+  non-zero `hedge_delay_ms` refuses to measure (`FAILED_PRECONDITION`): the
+  fleet profile covers primaries only, and which copy answers a hedged shard
+  is a timer's call. Set `hedge_delay_ms` to 0 for the sweep. The knob is
+  live, so every measured query and the sweep's end ask again, and a delay
+  switched on mid-sweep ends it with `ABORTED`. A replica that takes over
+  after its primary fails mid-sweep is not detected.
 - **Latency is one pass.** Each cell is timed once, sequentially, over the
   sample queries on a live fleet. `AUTO` serves a point only when its
   `approximate_p50_us` is below its `exhaustive_p50_us`, with no margin and no

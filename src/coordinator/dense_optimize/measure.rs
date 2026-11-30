@@ -256,7 +256,7 @@ pub(super) async fn run(
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        coordinator.refuse_hedged_replicas()?;
+        coordinator.abort_if_hedged()?;
         let request = build_query_request(vector, spec);
         let started = std::time::Instant::now();
         let rpc = SearchService::query(coordinator, Request::new(request));
