@@ -12,6 +12,9 @@
 //! 4. Zero new `docs/*.md` inline comment breadcrumbs, diff-narration or
 //!    war-story comment phrases, or retired research-dump references, and
 //!    zero `#<digits>` issue breadcrumbs.
+//! 5. Zero spliced rustdoc: no `///` block fused from two comments, attached
+//!    to the item above its owner, or cut off from its item by a blank line
+//!    (`code_hygiene/splice.rs`).
 //!
 //! Modules above the default ceilings on the stabilization baseline are listed
 //! in `code_hygiene/ratchet.rs` keyed by top-level module path (`src/foo.rs`
@@ -26,12 +29,20 @@ mod attrs;
 mod lexer;
 #[path = "code_hygiene/ratchet.rs"]
 mod ratchet;
+#[path = "code_hygiene/rustdoc.rs"]
+mod rustdoc;
 #[path = "code_hygiene/scan.rs"]
 mod scan;
+#[path = "code_hygiene/seam_tests.rs"]
+mod seam_tests;
 #[path = "code_hygiene/sig.rs"]
 mod sig;
 #[path = "code_hygiene/slop.rs"]
 mod slop;
+#[path = "code_hygiene/splice.rs"]
+mod splice;
+#[path = "code_hygiene/splice_tests.rs"]
+mod splice_tests;
 #[path = "code_hygiene/synthetic_tests.rs"]
 mod synthetic_tests;
 
@@ -251,6 +262,16 @@ fn retired_research_dump_references_do_not_grow() {
     assert!(
         failures.is_empty(),
         "retired research-dump reference failures:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+#[test]
+fn rustdoc_blocks_stay_with_their_items() {
+    let failures = &workspace_scan().rustdoc_splices;
+    assert!(
+        failures.is_empty(),
+        "spliced rustdoc failures:\n  {}",
         failures.join("\n  ")
     );
 }
