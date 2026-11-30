@@ -2,7 +2,13 @@
 //! named point of its transaction until the test releases it, so a test
 //! orders "the write is in flight" against another event without a
 //! wall-clock sleep.
-use std::sync::{Condvar, Mutex};
+//!
+//! As with the snapshot gates, the caller's handle is separate from the
+//! write's side: dropping the handle (a test that panicked while the write
+//! was parked) unblocks the write at once, and the write then fails by
+//! name instead of committing.
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tonic::Status;
@@ -12,65 +18,78 @@ use tonic::Status;
 /// that may proceed.
 const RELEASE_CEILING: Duration = Duration::from_secs(60);
 
-/// Armed with `arm_precommit_gate`: the next write parks inside its
-/// transaction, after every table write and before its final admission
-/// check, until [`release`](Self::release).
+/// The caller's handle, armed with `arm_precommit_gate`: the next write
+/// parks inside its transaction, after every table write and before its
+/// final admission check, until [`release`](Self::release).
 pub struct WriteGate {
+    reached: tokio::sync::watch::Receiver<bool>,
+    release: Mutex<Option<mpsc::Sender<()>>>,
+}
+
+/// The write's side of a [`WriteGate`].
+pub(crate) struct WritePause {
     reached: tokio::sync::watch::Sender<bool>,
-    released: Mutex<bool>,
-    changed: Condvar,
+    wait: mpsc::Receiver<()>,
 }
 
 impl WriteGate {
-    pub(crate) fn new() -> Self {
-        Self {
-            reached: tokio::sync::watch::Sender::new(false),
-            released: Mutex::new(false),
-            changed: Condvar::new(),
-        }
+    pub(crate) fn pair() -> (Arc<Self>, WritePause) {
+        let (reached_tx, reached_rx) = tokio::sync::watch::channel(false);
+        let (release, wait) = mpsc::channel();
+        (
+            Arc::new(Self {
+                reached: reached_rx,
+                release: Mutex::new(Some(release)),
+            }),
+            WritePause {
+                reached: reached_tx,
+                wait,
+            },
+        )
     }
 
-    /// Resolves once a write is parked at the gate.
+    /// Resolves once the write is parked at the gate.
     pub async fn reached(&self) {
-        let mut receiver = self.reached.subscribe();
-        // The sender lives in `self`, so the channel cannot close while
-        // this borrow is held.
+        let mut receiver = self.reached.clone();
+        // A write side dropped unparked closes the channel; the waiter
+        // then returns, and the caller's next step reports the write.
         let _ = receiver.wait_for(|reached| *reached).await;
-    }
-
-    /// Whether a write is parked at the gate now or has passed it.
-    pub fn is_reached(&self) -> bool {
-        *self.reached.borrow()
     }
 
     /// Let the parked write continue. Releasing before the write arrives
     /// lets it pass without parking.
     pub fn release(&self) {
-        let mut released = self.released.lock().unwrap_or_else(|e| e.into_inner());
-        *released = true;
-        self.changed.notify_all();
+        let sender = self
+            .release
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(sender) = sender {
+            // The write side may already be gone; nothing waits then.
+            let _ = sender.send(());
+        }
     }
+}
 
+impl WritePause {
     /// Park the calling write until release. A gate not released within
-    /// the ceiling fails the write by name, leaving no durable change.
-    pub(crate) fn park(&self) -> Result<(), Status> {
+    /// the ceiling, or whose handle was dropped unreleased, fails the
+    /// write by name, leaving no durable change.
+    pub(crate) fn park(self) -> Result<(), Status> {
         self.park_within(RELEASE_CEILING)
     }
 
-    fn park_within(&self, ceiling: Duration) -> Result<(), Status> {
+    fn park_within(self, ceiling: Duration) -> Result<(), Status> {
         self.reached.send_replace(true);
-        let released = self.released.lock().unwrap_or_else(|e| e.into_inner());
-        let (released, _) = self
-            .changed
-            .wait_timeout_while(released, ceiling, |released| !*released)
-            .unwrap_or_else(|e| e.into_inner());
-        if *released {
-            Ok(())
-        } else {
-            Err(Status::deadline_exceeded(format!(
+        match self.wait.recv_timeout(ceiling) {
+            Ok(()) => Ok(()),
+            Err(RecvTimeoutError::Disconnected) => Err(Status::aborted(
+                "fault injection: the write gate was dropped without a release",
+            )),
+            Err(RecvTimeoutError::Timeout) => Err(Status::deadline_exceeded(format!(
                 "fault injection: the write gate was not released within {} ms",
                 ceiling.as_millis()
-            )))
+            ))),
         }
     }
 }
@@ -78,42 +97,56 @@ impl WriteGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_parked_write_waits_for_its_release() {
-        let gate = Arc::new(WriteGate::new());
-        assert!(!gate.is_reached());
+    async fn a_parked_write_returns_only_after_its_release() {
+        let (gate, pause) = WriteGate::pair();
+        let released = Arc::new(AtomicBool::new(false));
         let parked = {
-            let gate = Arc::clone(&gate);
-            std::thread::spawn(move || gate.park())
+            let released = Arc::clone(&released);
+            std::thread::spawn(move || {
+                let result = pause.park();
+                (result, released.load(Ordering::SeqCst))
+            })
         };
         gate.reached().await;
-        assert!(gate.is_reached());
-        assert!(!parked.is_finished(), "the write passed an unreleased gate");
+        released.store(true, Ordering::SeqCst);
         gate.release();
-        parked
-            .join()
-            .unwrap()
-            .expect("a released gate lets the write on");
+        let (result, released_first) = parked.join().unwrap();
+        result.expect("a released gate lets the write on");
+        assert!(released_first, "the write passed the gate before release");
     }
 
     #[test]
     fn a_gate_released_first_lets_the_write_pass() {
-        let gate = WriteGate::new();
+        let (gate, pause) = WriteGate::pair();
         gate.release();
-        gate.park_within(Duration::from_millis(1))
+        pause
+            .park_within(Duration::from_millis(1))
             .expect("an already released gate does not park");
-        assert!(gate.is_reached());
     }
 
     #[test]
     fn a_gate_never_released_fails_the_write_by_name() {
-        let gate = WriteGate::new();
-        let refused = gate
+        let (_gate, pause) = WriteGate::pair();
+        let refused = pause
             .park_within(Duration::from_millis(20))
             .expect_err("an unreleased gate let the write on");
         assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
         assert!(refused.message().contains("not released"), "{refused}");
+    }
+
+    #[test]
+    fn a_dropped_gate_unblocks_the_write_and_fails_it_by_name() {
+        let (gate, pause) = WriteGate::pair();
+        let parked = std::thread::spawn(move || pause.park_within(RELEASE_CEILING));
+        drop(gate);
+        let refused = parked
+            .join()
+            .unwrap()
+            .expect_err("a dropped gate let the write on");
+        assert_eq!(refused.code(), tonic::Code::Aborted);
+        assert!(refused.message().contains("dropped"), "{refused}");
     }
 }

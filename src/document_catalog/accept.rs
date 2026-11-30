@@ -138,8 +138,8 @@ impl DocumentCatalog {
     /// gate is released: the ordered form of the precommit pause.
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn arm_precommit_gate(&self) -> std::sync::Arc<super::WriteGate> {
-        let gate = std::sync::Arc::new(super::WriteGate::new());
-        *self.precommit_gate.lock().unwrap() = Some(std::sync::Arc::clone(&gate));
+        let (gate, pause) = super::WriteGate::pair();
+        *self.precommit_gate.lock().unwrap() = Some(pause);
         gate
     }
 
@@ -215,9 +215,9 @@ impl DocumentCatalog {
         }
         #[cfg(any(test, feature = "fault-injection"))]
         {
-            let gate = self.precommit_gate.lock().unwrap().take();
-            if let Some(gate) = gate {
-                gate.park()?;
+            let pause = self.precommit_gate.lock().unwrap().take();
+            if let Some(pause) = pause {
+                pause.park()?;
             }
         }
         if let Some(fence) = fence {

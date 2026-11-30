@@ -10,22 +10,24 @@
 //! (docs/raft-migration-exercise.md).
 #![cfg(all(feature = "raft", feature = "tls", feature = "fault-injection"))]
 
+#[path = "control_raft_migration/cold.rs"]
+mod cold;
 mod control_adversarial;
 #[path = "control_raft_migration/inflight.rs"]
 mod inflight;
+#[path = "control_raft_migration/leader_loss.rs"]
+mod leader_loss;
+#[path = "control_raft_migration/replace.rs"]
+mod replace;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use control_adversarial::{kit, raft_kit};
 use pipestream_search::authorization::{AccessPermit, Authorizer, PolicyAuthority};
-use pipestream_search::config::{load_shard_map, RaftManagedCatalog};
+use pipestream_search::config::load_shard_map;
 use pipestream_search::coordinator::TopologyRoute;
-use pipestream_search::document_catalog::{
-    Acceptance, AccessControlledCatalog, ActiveManagedCatalog,
-};
-use pipestream_search::document_write_service::hosted::recover_catalogs;
+use pipestream_search::document_catalog::{AccessControlledCatalog, ActiveManagedCatalog};
 use pipestream_search::pb::storage::control_configuration::Placement;
 use pipestream_search::pb::storage::{
     ConfirmSourceOwnerReady, ControlInstallState, ControlRoute, ControlRouteTable,
@@ -35,14 +37,15 @@ use pipestream_search::pb::{
     accept_document_request::Mutation, AcceptDocumentRequest, AccessAction, AccessPolicy,
     ProtobufSource,
 };
-use pipestream_search::raft::RaftHost;
 use pipestream_search::relay::MapSource;
 use pipestream_search::source_authority::AuthorityMapSource;
 use raft_kit::Voters;
-use tonic::Code;
 
+use cold::restart_from_cold;
 use control_adversarial::kit::scratch::scratch_path;
-use inflight::{with_write_parked, write_through, Judged};
+use inflight::{freeze_leases, write_through};
+use leader_loss::lose_the_leader_with_a_write_in_flight;
+use replace::replace_a_lost_member;
 
 const FLEET_MAP: &str = include_str!("fixtures/fleet/root-map-v10.toml");
 const WORKFLOW: &[u8] = b"migration-owner";
@@ -289,6 +292,56 @@ fn assert_fleet_map(voters: &Voters, node: u64, routes: &[TopologyRoute], genera
     assert_eq!(placement.config().nodes.len(), 2, "node {node}: two leaves");
 }
 
+/// Step 1: the fleet's map installed through the leader with its
+/// placement tree and one code per route, then published on every voter.
+async fn install_fleet_map(
+    cluster: &mut Voters,
+    leader: u64,
+    routes: &[TopologyRoute],
+    tree: &pipestream_search::placement::PlacementTreeConfig,
+    generation: u64,
+) {
+    let mut configuration = kit::configuration();
+    configuration.placement = Some(Placement::Tree(tree.to_proto()));
+    configuration.route_codes = routes
+        .iter()
+        .map(|route| PlacementRouteCode {
+            has_placement: true,
+            placement: route.placement.unwrap() as u64,
+        })
+        .collect();
+    let control_routes = routes
+        .iter()
+        .map(|route| {
+            let (hash_lo, hash_hi) = route.hash_range.unwrap();
+            ControlRoute {
+                addr: route.addr.clone(),
+                replica: route.replica.clone(),
+                hash_lo,
+                hash_hi,
+            }
+        })
+        .collect();
+    let state = ControlInstallState {
+        topology: Some(ControlRouteTable {
+            generation,
+            routes: control_routes,
+        }),
+        configuration: Some(configuration),
+        ..kit::install_state(0)
+    };
+    install(cluster, leader, state).await;
+    mark("install committed");
+    let applied = raft_kit::durable_position(cluster.host(leader));
+    for node in cluster.nodes() {
+        cluster.wait_applied(node, applied).await;
+        assert_fleet_map(cluster, node, routes, generation);
+    }
+    mark("every voter publishes the fleet map with its tree and codes");
+}
+
+/// Every member's leases run on a frozen clock ([`inflight`]), so no step
+/// depends on a write finishing inside a real-time lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_fleet_map_installs_into_a_group_that_survives_the_exercise() {
     mark("start");
@@ -299,50 +352,16 @@ async fn the_fleet_map_installs_into_a_group_that_survives_the_exercise() {
         config.admission_lease_ms = 500;
         config
     };
+    let lease = Duration::from_millis(config.admission_lease_ms);
 
-    // 1. A group of three, and the fleet's map installed through the leader
-    //    with its placement tree and one code per route.
+    // 1. A group of three, its leases frozen, and the fleet's map.
     let (routes, tree, generation) = fleet_routes();
     assert_eq!(routes.len(), 7, "seven fleet routes");
     let mut cluster = raft_kit::three_voters_with("migration", &policy(), &config).await;
+    freeze_leases(&cluster);
     let leader = cluster.leader().await;
     mark(&format!("three voters bootstrapped, leader {leader}"));
-    let mut configuration = kit::configuration();
-    configuration.placement = Some(Placement::Tree(tree.to_proto()));
-    configuration.route_codes = routes
-        .iter()
-        .map(|route| PlacementRouteCode {
-            has_placement: true,
-            placement: route.placement.unwrap() as u64,
-        })
-        .collect();
-    let state = ControlInstallState {
-        topology: Some(ControlRouteTable {
-            generation,
-            routes: routes
-                .iter()
-                .map(|route| {
-                    let (hash_lo, hash_hi) = route.hash_range.unwrap();
-                    ControlRoute {
-                        addr: route.addr.clone(),
-                        replica: route.replica.clone(),
-                        hash_lo,
-                        hash_hi,
-                    }
-                })
-                .collect(),
-        }),
-        configuration: Some(configuration),
-        ..kit::install_state(0)
-    };
-    install(&mut cluster, leader, state).await;
-    mark("install committed");
-    let applied = raft_kit::durable_position(cluster.host(leader));
-    for node in cluster.nodes() {
-        cluster.wait_applied(node, applied).await;
-        assert_fleet_map(&cluster, node, &routes, generation);
-    }
-    mark("every voter publishes the fleet map with its tree and codes");
+    install_fleet_map(&mut cluster, leader, &routes, &tree, generation).await;
 
     // 2. An owner on the group and a write through the leader and through
     //    a member that does not lead.
@@ -350,291 +369,35 @@ async fn the_fleet_map_installs_into_a_group_that_survives_the_exercise() {
     let catalog = bridge_active(&mut cluster, leader, &catalog_dir).await;
     let follower = *cluster.nodes().iter().find(|n| **n != leader).unwrap();
     let request = catalog_write(b"doc-leader", b"op-leader");
-    let (receipt, judged) = write_through(&cluster, leader, &catalog, &request).await;
+    let receipt = write_through(&cluster, leader, &catalog, &request).await;
     assert_eq!(receipt.version, 1);
-    mark(&format!("write admitted on the leader, judged {judged:?}"));
     let request = catalog_write(b"doc-follower", b"op-follower");
-    let (receipt, judged) = write_through(&cluster, follower, &catalog, &request).await;
+    let receipt = write_through(&cluster, follower, &catalog, &request).await;
     assert_eq!(receipt.accepted_sequence, 3);
-    mark(&format!(
-        "write admitted on a follower under a forwarded lease, judged {judged:?}"
-    ));
+    mark("writes admitted on the leader and on a follower under a forwarded lease");
 
-    // 3. The leader is lost with a write in flight: the write is parked
-    //    inside its transaction, the leader is cut off while it is parked,
-    //    the survivors elect, and the write is durable at sequence 4. The
-    //    lease runs on the real clock, so whether the commit is judged
-    //    inside it depends on the host; either judgement is correct, and
-    //    after healing the exact retry replays the same receipt through
-    //    the old leader under a forwarded lease, which also settles a
-    //    write judged after its lease lapsed (inflight.rs).
-    let others: Vec<u64> = cluster
-        .nodes()
-        .into_iter()
-        .filter(|n| *n != leader)
-        .collect();
+    // 3. The leader is lost with a write parked longer than its lease.
     let catalog = Arc::new(catalog);
-    let inflight = catalog_write(b"doc-inflight", b"op-inflight");
-    let old_leader = Arc::new(cluster.take(leader));
-    let accepted = with_write_parked(
-        Arc::clone(&old_leader),
-        Arc::clone(&catalog),
-        inflight.clone(),
-        || {
-            old_leader.isolate(others.iter().copied());
-            for other in &others {
-                cluster.host(*other).isolate([leader]);
-            }
-        },
+    let stall = lease + Duration::from_millis(100);
+    let (others, successor) =
+        lose_the_leader_with_a_write_in_flight(&mut cluster, leader, &catalog, stall).await;
+
+    // 4. A lost member replaced from a prepared directory.
+    let lost = *others.iter().find(|n| **n != successor).unwrap();
+    let fresh = replace_a_lost_member(&mut cluster, successor, lost, (&routes, generation)).await;
+
+    // 5. Cold restart. The activated handle keeps the old leader's store
+    //    open; it is dropped before the members go down and recovered
+    //    afterwards through the function the binary uses at start.
+    drop(catalog);
+    let catalog_path = catalog_dir.path().join("catalog.redb");
+    restart_from_cold(
+        &mut cluster,
+        (lost, fresh.path()),
+        &catalog_path,
+        (&routes, generation),
     )
     .await;
-    let judged = inflight::judged(&accepted);
-    let inflight_receipt = accepted.receipt().clone();
-    assert_eq!(inflight_receipt.accepted_sequence, 4);
-    let successor = cluster.leader_other_than(leader).await;
-    mark(&format!(
-        "leader {leader} cut off with a write in flight; the write is durable, judged {judged:?}; successor {successor}"
-    ));
-    old_leader.heal();
-    for other in &others {
-        cluster.host(*other).heal();
-    }
-    let position = raft_kit::durable_position(cluster.host(successor));
-    old_leader
-        .wait(Some(Duration::from_secs(30)))
-        .applied_index_at_least(Some(position), "healed")
-        .await
-        .unwrap();
-    // Applied catch-up alone does not mean the healed member knows the
-    // leader yet; the replay below forwards to the successor, so wait
-    // for that awareness instead of racing the successor's heartbeat.
-    // Waiting for the successor specifically (not any leader) keeps the
-    // forwarded-lease property the replay asserts.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if old_leader.believed_leader() == Some(successor) {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the healed old leader never learned the successor"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // The forwarded lease answers with the successor's committed position
-    // and gives the healed member the rest of the lease interval (500 ms
-    // here) to apply it. `position` was read once, right after the heal;
-    // the successor can commit past it while its replication to the
-    // healed member is still on the library's retry cadence for a member
-    // that was unreachable, a fixed 500 ms. The replay must not race that
-    // cadence: wait until the healed member holds everything in the
-    // successor's log, reading the target again until it stands still.
-    let mut target = cluster.host(successor).metrics().borrow().last_log_index;
-    loop {
-        old_leader
-            .wait(Some(Duration::from_secs(30)))
-            .applied_index_at_least(target, "healed to the successor's last log")
-            .await
-            .unwrap();
-        let again = cluster.host(successor).metrics().borrow().last_log_index;
-        if again == target {
-            break;
-        }
-        target = again;
-    }
-    let replay = old_leader
-        .with_admission("alice", |admission| catalog.accept(admission, &inflight))
-        .await
-        .unwrap();
-    assert_eq!(
-        replay,
-        Acceptance::Accepted(pipestream_search::pb::DocumentWriteReceipt {
-            replayed: true,
-            ..inflight_receipt
-        })
-    );
-    let old_leader = Arc::try_unwrap(old_leader)
-        .ok()
-        .expect("the parked task released the host");
-    cluster.insert(leader, old_leader);
-    mark(&format!(
-        "healed: the in-flight write replays through the old leader under a forwarded lease{}",
-        match judged {
-            Judged::InsideTheLease => "",
-            Judged::AfterTheLeaseLapsed => ", which settled it",
-        }
-    ));
-
-    // 4. A member is lost and replaced from a prepared directory while the
-    //    leader's published image has changed bytes: the first seed is
-    //    rejected by name, the leader rebuilds, the second seed installs,
-    //    and the member is a voter again.
-    let lost = *others.iter().find(|n| **n != successor).unwrap();
-    cluster.host(successor).remove_member(lost).await.unwrap();
-    let lost_host = cluster.take(lost);
-    lost_host.shutdown().await.unwrap();
-    mark(&format!("member {lost} removed and its process gone"));
-    let successor_dir = cluster.member_dir(successor);
-    let before = cluster
-        .host(successor)
-        .last_snapshot_build()
-        .map(|b| b.generation);
-    cluster.host(successor).trigger_snapshot().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if cluster
-                .host(successor)
-                .last_snapshot_build()
-                .map(|b| b.generation)
-                > before
-                && cluster.host(successor).verify_published_image().is_ok()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the successor published an image");
-    let (image, _) = raft_kit::published_pair(&successor_dir).unwrap();
-    let published = raft_kit::published_generation(&successor_dir).unwrap();
-    let image_path = raft_kit::generation_dir(&successor_dir, published).join("image.redb");
-    let mut bytes = std::fs::read(&image_path).unwrap();
-    assert_eq!(bytes, image);
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0xff;
-    std::fs::write(&image_path, &bytes).unwrap();
-    let fresh = kit::TestDir::new("migration-replacement");
-    RaftHost::prepare_member(
-        fresh.path(),
-        &cluster.group,
-        lost,
-        &policy(),
-        &kit::limits(),
-    )
-    .unwrap();
-    let replacement = RaftHost::start_member(
-        fresh.path(),
-        &cluster.group,
-        lost,
-        &cluster.config,
-        raft_kit::transport(lost, &cluster.directory, "127.0.0.1:0".parse().unwrap()),
-    )
-    .await
-    .unwrap();
-    let addr = replacement.advertised_addr().unwrap().to_string();
-    let rejected = tokio::time::timeout(
-        Duration::from_secs(20),
-        cluster.host(successor).add_learner(lost, &addr),
-    )
-    .await
-    .expect("the leader answers inside 20 s")
-    .expect_err("an image with changed bytes was installed");
-    assert_eq!(rejected.code(), Code::DataLoss, "{rejected}");
-    mark("the changed image is rejected at the replacement by name");
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if cluster
-                .host(successor)
-                .last_snapshot_build()
-                .map(|b| b.generation)
-                > Some(published)
-                && cluster.host(successor).verify_published_image().is_ok()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("the leader rebuilt its image");
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        cluster.host(successor).add_learner(lost, &addr),
-    )
-    .await
-    .expect("the join answers inside 30 s")
-    .expect("the replacement is seeded from the fresh image");
-    cluster
-        .host(successor)
-        .promote(BTreeSet::from([lost]))
-        .await
-        .unwrap();
-    cluster.insert(lost, replacement);
-    cluster
-        .host(successor)
-        .wait(Some(Duration::from_secs(30)))
-        .voter_ids(
-            cluster.nodes().into_iter().collect::<Vec<_>>(),
-            "three voters again",
-        )
-        .await
-        .unwrap();
-    let applied = raft_kit::durable_position(cluster.host(successor));
-    cluster.wait_applied(lost, applied).await;
-    assert_fleet_map(&cluster, lost, &routes, generation);
-    mark(&format!("member {lost} replaced from a prepared directory, seeded from the rebuilt image, a voter again, publishing the fleet map"));
-
-    // 5. Cold restart: every member down, every member up on its directory,
-    //    a leader elected, the map unchanged, a write admitted anywhere.
-    let mut addrs = std::collections::BTreeMap::new();
-    let mut dirs = std::collections::BTreeMap::new();
-    for node in cluster.nodes() {
-        addrs.insert(node, cluster.host(node).listen_addr().unwrap());
-        dirs.insert(
-            node,
-            if node == lost {
-                fresh.path().to_path_buf()
-            } else {
-                cluster.member_dir(node)
-            },
-        );
-    }
-    // The activated handle keeps the old leader's store open; it is
-    // dropped before the members go down and recovered afterwards through
-    // the function the binary uses at start.
-    let catalog_path = catalog_dir.path().join("catalog.redb");
-    drop(catalog);
-    for node in cluster.nodes() {
-        cluster.take(node).shutdown().await.unwrap();
-    }
-    mark("every member down");
-    for (node, addr) in &addrs {
-        let host = RaftHost::start_member(
-            &dirs[node],
-            &cluster.group,
-            *node,
-            &cluster.config,
-            raft_kit::transport(*node, &cluster.directory, *addr),
-        )
-        .await
-        .unwrap();
-        cluster.insert(*node, host);
-    }
-    let leader = cluster.leader().await;
-    mark(&format!("every member up from cold, leader {leader}"));
-    let applied = raft_kit::durable_position(cluster.host(leader));
-    for node in cluster.nodes() {
-        cluster.wait_applied(node, applied).await;
-        assert_fleet_map(&cluster, node, &routes, generation);
-    }
-    let any = *cluster.nodes().iter().find(|n| **n != leader).unwrap();
-    let recovered = recover_catalogs(
-        cluster.host(any),
-        "alice",
-        &[RaftManagedCatalog {
-            collection: kit::COLLECTION.into(),
-            path: catalog_path.clone(),
-        }],
-    )
-    .unwrap();
-    let catalog = Arc::clone(&recovered[0]);
-    let request = catalog_write(b"doc-after-cold", b"op-after-cold");
-    let (receipt, judged) = write_through(&cluster, any, &catalog, &request).await;
-    assert_eq!(receipt.accepted_sequence, 5);
-    mark(&format!(
-        "a write admitted through member {any} after the cold restart, judged {judged:?}"
-    ));
 
     cluster.shutdown().await;
     mark("done");

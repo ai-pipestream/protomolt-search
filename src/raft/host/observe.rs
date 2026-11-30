@@ -164,6 +164,16 @@ impl RaftHost {
         gate
     }
 
+    /// Put every lease this host grants from now on onto a frozen clock
+    /// that only the returned handle moves. The vote hold stays on the
+    /// real clock, so elections are unaffected.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_lease_clock(&self) -> Arc<crate::source_authority::LeaseClock> {
+        let clock = Arc::new(crate::source_authority::LeaseClock::frozen());
+        *self.lease_clock.lock().unwrap() = Some(Arc::clone(&clock));
+        clock
+    }
+
     /// Arm a pause in the next snapshot build, once its generation
     /// directory is in place and before it publishes.
     #[cfg(any(test, feature = "fault-injection"))]

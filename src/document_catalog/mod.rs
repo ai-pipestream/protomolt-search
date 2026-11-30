@@ -182,7 +182,7 @@ pub struct DocumentCatalog {
     // Fault injection: a gate at the same point that parks the write
     // until the test releases it.
     #[cfg(any(test, feature = "fault-injection"))]
-    precommit_gate: std::sync::Mutex<Option<std::sync::Arc<WriteGate>>>,
+    precommit_gate: std::sync::Mutex<Option<write_gate::WritePause>>,
     // Fault injection: a pause after the write's commit returned durable
     // and before its outcome is judged against the lease.
     #[cfg(any(test, feature = "fault-injection"))]

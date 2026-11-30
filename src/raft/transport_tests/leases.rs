@@ -18,7 +18,7 @@ async fn a_grant_paused_after_the_barrier_is_refused_once_its_interval_elapsed()
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
-                let lease = *admission.lease().unwrap();
+                let lease = admission.lease().unwrap().clone();
                 admission
                     .authorize("books", AccessAction::Ingest)
                     .map(|_| lease)
