@@ -70,6 +70,8 @@ impl DenseExecutionPolicy {
     /// these exact bytes. The bytes must be exactly what this version writes
     /// for the document: a field it does not define (one a removed control
     /// used, say) would otherwise be dropped and the rest served without it.
+    /// A document another encoder wrote differently (explicit defaults,
+    /// fields out of tag order) is refused too; `save` writes the form read.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let document = DenseExecutionPolicyDocument::decode(bytes).map_err(|error| {
             format!("not a version-{FORMAT_VERSION} binary protobuf policy document: {error}")

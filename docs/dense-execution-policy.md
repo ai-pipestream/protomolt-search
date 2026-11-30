@@ -34,8 +34,9 @@ fails startup by name:
   `output_precision` (`FP32` or `QUANTIZED`), `filter_strategy` (`SPEED` or
   `ENUMERATE_SMALL` on `HNSW_WALK`; `DEFAULT` on `BITPLANE_STAGED`), and
   `shape` (`UNARY` or `STREAMING`, with `BITPLANE_STAGED` restricted to
-  `UNARY` and to `QUANTIZED` selection), plus `1 <= k <= candidates <= corpus_rows`, a selectivity band
-  inside `1..=1000000` ppm, and `measured_recall_ppm` in `1..=1000000`.
+  `UNARY` and to `QUANTIZED` selection), plus
+  `1 <= k <= candidates <= corpus_rows`, a selectivity band inside
+  `1..=1000000` ppm, and `measured_recall_ppm` in `1..=1000000`.
 - Filtered `HNSW_WALK` points under `ENUMERATE_SMALL` pin
   `enumerate_max_rows <= corpus_rows`; unfiltered points leave
   `enumerate_max_rows` unset, and `BITPLANE_STAGED` points forbid
@@ -87,7 +88,9 @@ fails startup by name:
    interpolated across keys, precisions, routings, or shapes. A single-leaf
    `AUTO` request that names a `selection_k` no point serves (none measured
    it, or the policy drifted) is answered exhaustively like any other
-   unqualified request; the exhaustive answer has no candidate depth.
+   unqualified request; the exhaustive answer has no candidate depth. Without
+   a policy installed there is nothing for the depth to select, and naming it
+   is refused as on any other mode.
 5. **Live capability drift.** The live fleet must advertise every capability
    the qualifying point requires (`walks`, `staged_top_k`, `mask_enumeration`,
    `patience_early_stop`, matching native selection precision, and shard-local `FP32` sidecars for quantized `FP32`

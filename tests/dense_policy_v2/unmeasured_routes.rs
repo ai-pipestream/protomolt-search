@@ -91,13 +91,17 @@ async fn a_named_depth_falls_back_exhaustively_when_no_point_serves_it() {
     assert_exhaustive_because(&drifted, "corpus_generation");
     assert!(dense_policy_drift_total() > before);
 
-    // A caller that fixed the mode itself still may not name a depth
-    // nothing uses.
+    // A depth nothing can use is still refused: on a mode the caller fixed,
+    // and on AUTO without a policy to select a point from.
     let mut balanced = dense_request(&qvec, 5, DenseExecutionMode::Balanced);
     balanced.selection_k = 24;
-    let refused = bound(&live, 24)
-        .query(Request::new(balanced))
-        .await
-        .unwrap_err();
-    assert!(refused.message().contains("silent no-op"), "{refused}");
+    let mut no_policy = dense_request(&qvec, 5, DenseExecutionMode::Auto);
+    no_policy.selection_k = 24;
+    for (coordinator, request) in [
+        (bound(&live, 24), balanced),
+        (fleet.coordinator.clone(), no_policy),
+    ] {
+        let refused = coordinator.query(Request::new(request)).await.unwrap_err();
+        assert!(refused.message().contains("silent no-op"), "{refused}");
+    }
 }
