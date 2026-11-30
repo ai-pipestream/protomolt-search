@@ -1,5 +1,6 @@
 use super::*;
 
+mod compaction_proof_tests;
 mod publication_tests;
 mod retained_tests;
 mod row_update_tests;

@@ -21,20 +21,32 @@ fn disagreeing_keys() -> [String; 2] {
     [first, second]
 }
 
-/// The routed corpus plus one parent whose chunks disagree on their
-/// key; returns the shard's WAL generation.
+/// The routed corpus plus one parent whose two chunks disagree on their
+/// key and sit in different WAL buckets, so no single bucket shows the
+/// disagreement; returns the shard's WAL generation.
 async fn seed_disagreeing_parent(dir: &Path) -> PathBuf {
     let path = dir.join("shard.tv");
     let (addr, handle) = common::start_empty_node(config(&path)).await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     ingest_corpus(&mut client, true).await;
-    for key in disagreeing_keys() {
-        let text = format!("split opinion under {key} court");
-        append(&mut client, text, Some(parent_id(SPLIT_PARENT)), Some(key)).await;
+    let wal_bucket = |id: u64| reshard::bucket_of(id, config(&path).wal_buckets as usize);
+    let [first_key, second_key] = disagreeing_keys();
+    let first = append_split_chunk(&mut client, first_key).await;
+    let mut last = first;
+    while wal_bucket(last + 1) == wal_bucket(first) {
+        let text = format!("filler row {last} court");
+        last = append(&mut client, text, None, Some(format!("{last}-filler"))).await;
     }
+    let second = append_split_chunk(&mut client, second_key).await;
+    assert_ne!(wal_bucket(first), wal_bucket(second));
     client.flush(FlushRequest {}).await.unwrap();
     handle.abort();
     reshard::resolve_gen(&pipestream_search::wal::wal_dir(&path)).unwrap()
+}
+
+async fn append_split_chunk(client: &mut NodeServiceClient<Channel>, key: String) -> u64 {
+    let text = format!("split opinion under {key} court");
+    append(client, text, Some(parent_id(SPLIT_PARENT)), Some(key)).await
 }
 
 fn image_parents(image: &reshard::ChildImage) -> Vec<u64> {
@@ -107,9 +119,12 @@ async fn a_segmented_split_keeps_parents_whole_across_wal_buckets() {
     for (parent, shards) in &homes {
         assert_eq!(shards.len(), 1, "parent {parent} split over {shards:?}");
     }
-    assert!(
-        segments_of.values().any(|&segments| segments > 1),
-        "no parent's chunks crossed a WAL bucket: {segments_of:?}"
+    // Only the scan over every bucket sees this parent's two keys: each
+    // of its chunks is alone in its bucket, where its key looks agreed.
+    assert_eq!(
+        segments_of[&parent_id(SPLIT_PARENT)],
+        2,
+        "the disagreeing parent's chunks share a WAL bucket: {segments_of:?}"
     );
     for p in 0..PARENTS {
         let home = *homes[&parent_id(p)].first().unwrap();
