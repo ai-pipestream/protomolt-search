@@ -50,13 +50,27 @@ fn parent_id(p: u64) -> u64 {
     1_000_000 + p
 }
 
-/// Append one document, under `key` when the row was routed by it.
+/// The stable key parent `p`'s source document routes by. The number
+/// leads so the keys differ early: the routing hash's top bits barely
+/// move with a key's last bytes, and keys that differ only there would
+/// put every parent on one child.
+fn opinion_key(p: u64) -> String {
+    format!("{p}-opinion")
+}
+
+/// The stable key of unparented row `row`.
+fn lone_key(row: u64) -> String {
+    format!("{row}-lone")
+}
+
+/// Append one document, under `key` when the row was routed by it;
+/// returns the id the shard gave it.
 async fn append(
     client: &mut NodeServiceClient<Channel>,
     text: String,
     lineage: Option<u64>,
     key: Option<String>,
-) {
+) -> u64 {
     let doc = AddDocumentsRequest {
         text,
         analysis: Some(body_spec()),
@@ -75,7 +89,8 @@ async fn append(
             tonic::metadata::MetadataValue::from_bytes(&encoded),
         );
     }
-    client.add_documents(request).await.unwrap();
+    let added = client.add_documents(request).await.unwrap();
+    added.into_inner().first_id
 }
 
 /// Every parent's chunks, interleaved with unparented rows so a parent's
@@ -92,11 +107,11 @@ async fn ingest_corpus(client: &mut NodeServiceClient<Channel>, routed: bool) {
         .await
         .unwrap();
     for row in 0..LONE_ROWS {
-        let key = routed.then(|| format!("lone-{row}"));
+        let key = routed.then(|| lone_key(row));
         append(client, format!("lone row {row} court"), None, key).await;
         if row < PARENTS * CHUNKS {
             let p = row % PARENTS;
-            let key = routed.then(|| format!("opinion-{p}"));
+            let key = routed.then(|| opinion_key(p));
             let text = format!("opinion {p} chunk {row} court");
             append(client, text, Some(parent_id(p)), key).await;
         }
@@ -108,18 +123,20 @@ fn catalog(index_path: &Path) -> OpenedSegmentSet {
     OpenedSegmentSet::open(segments_root(index_path)).unwrap()
 }
 
+/// The lineage parent of every live row of one sealed image;
+/// `u64::MAX` for a row that names none.
+fn reader_parents(reader: &Bm25Reader) -> Vec<u64> {
+    (0..reader.next_doc_id())
+        .filter(|&row| Bm25Index::text(reader, row).is_some())
+        .map(|row| reader.lineage(row).map_or(u64::MAX, |l| l.parent_id))
+        .collect()
+}
+
 /// The lineage parent of every row a catalog holds, by part.
 fn parents_of(set: &OpenedSegmentSet) -> Vec<u64> {
-    let mut parents = Vec::new();
-    for part in 0..set.len() {
-        let reader: &Bm25Reader = set.bm25(part);
-        for row in 0..reader.next_doc_id() {
-            if Bm25Index::text(reader, row).is_some() {
-                parents.push(reader.lineage(row).map_or(u64::MAX, |l| l.parent_id));
-            }
-        }
-    }
-    parents
+    (0..set.len())
+        .flat_map(|part| reader_parents(set.bm25(part)))
+        .collect()
 }
 
 /// One batch the reshard analyzer receives.
@@ -166,12 +183,24 @@ fn assert_parents_whole(output: &reshard::ReshardOutput) {
     for (parent, children) in &homes {
         assert_eq!(children.len(), 1, "parent {parent} split over {children:?}");
     }
+    let parent_children: BTreeSet<&usize> = homes.values().flatten().collect();
+    assert!(
+        parent_children.len() > 1,
+        "one child holding every parent keeps them whole by accident"
+    );
     // Unparented rows route by their own stable key when keyed (the
-    // online hash space), by id only when unkeyed; either way each one
-    // is its own group, so no spread shape is asserted for them.
-    let _ = &lone_children;
+    // online hash space) and by id when unkeyed; either way each one is
+    // its own group, so they spread instead of following a parent.
+    assert!(
+        lone_children.len() > 1,
+        "lone rows sit in {lone_children:?}"
+    );
 }
 
+#[path = "parents_colocated/compaction_keeps_no_more.rs"]
+mod compaction_keeps_no_more;
+#[path = "parents_colocated/keyed_split_paths.rs"]
+mod keyed_split_paths;
 #[path = "parents_colocated/per_segment_proof.rs"]
 mod per_segment_proof;
 #[path = "parents_colocated/post_reshard.rs"]

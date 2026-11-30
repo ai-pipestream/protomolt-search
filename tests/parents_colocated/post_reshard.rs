@@ -41,7 +41,7 @@ async fn post_reshard_keyed_appends_land_on_the_resharded_home() {
     for p in 0..PARENTS {
         assert_eq!(
             homes[&parent_id(p)],
-            online_child(&output, &format!("opinion-{p}")),
+            online_child(&output, &opinion_key(p)),
             "parent {p} would scatter on its next keyed append"
         );
     }
@@ -55,7 +55,7 @@ async fn post_reshard_keyed_appends_land_on_the_resharded_home() {
         &mut client,
         "opinion 0 late chunk court".into(),
         Some(parent_id(0)),
-        Some("opinion-0".into()),
+        Some(opinion_key(0)),
     )
     .await;
     client.flush(FlushRequest {}).await.unwrap();
