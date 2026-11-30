@@ -6275,10 +6275,11 @@ message DensePolicyPoint {
   // measured under and is served under. Set together or absent together.
   optional uint32 patience_saturation_ppm = 7;
   optional uint32 patience_hops = 8;
-  // Optional shared-floor pruning clamp parameters the point was measured
-  // under and is served under. Set together or absent together.
-  optional uint32 floor_greediness_ppm = 10;
-  optional uint32 floor_clamp_min = 11;
+  // A point carries no finish window and no shared-floor clamp: both make
+  // the rows a walk returns depend on when another shard answered, which
+  // one measured recall cannot describe.
+  reserved 9, 10, 11;
+  reserved "finish_settle_us", "floor_greediness_ppm", "floor_clamp_min";
   // BALANCED or FAST: the approximate mode the point measured.
   DenseExecutionMode mode = 12;
   // The approximate technique: HNSW_WALK or BITPLANE_STAGED.

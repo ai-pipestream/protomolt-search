@@ -56,7 +56,7 @@ pub(super) struct PoolUse {
 pub(super) fn plan_depths(
     base: &Base<'_>,
     dense: &mut DensePlan,
-    selection_k: u32,
+    mut selection_k: u32,
     uses: PoolUse,
 ) -> Result<(Option<Cursor>, Depths), Status> {
     let (req, shape) = (base.req, &base.plan.shape);
@@ -77,10 +77,16 @@ pub(super) fn plan_depths(
         && !dense.fp32_pool
         && dense.policy_depth.is_none();
     if !pooled && dense.policy_depth.is_none() && selection_k != req.k {
-        return Err(refuse(
-            "selection_k differs from k but nothing on a single-leaf shape uses the \
-             extra depth; naming it would be a silent no-op",
-        ));
+        // AUTO names selection_k to ask for the point measured at that
+        // depth. With no point qualifying, the exhaustive answer it falls
+        // back to has no candidate depth, and the receipt says why.
+        if !dense.auto_requested() {
+            return Err(refuse(
+                "selection_k differs from k but nothing on a single-leaf shape uses the \
+                 extra depth; naming it would be a silent no-op",
+            ));
+        }
+        selection_k = req.k;
     }
     let cursor = Cursor::from_request(req)?;
     let pool = pooled.then_some(selection_k);

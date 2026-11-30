@@ -133,12 +133,7 @@ fn qualified_points_bind_their_technique_and_refuse_unserved_regimes() {
     no_patience.patience = false;
     assert!(qualified(auto, &no_patience, &graph).is_err());
     graph.shape = DenseExecutionShape::Streaming as i32;
-    graph.floor_greediness_ppm = Some(950_000);
-    graph.floor_clamp_min = Some(8);
     assert!(qualified(auto, &hnsw(), &graph).is_ok());
-    let mut no_floor = hnsw();
-    no_floor.floor_pruning = false;
-    assert!(qualified(auto, &no_floor, &graph).is_err());
 }
 
 #[test]

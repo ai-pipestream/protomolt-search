@@ -424,3 +424,5 @@ mod composite_shapes;
 mod selectivity_bitmaps;
 #[path = "dense_policy_v2/staged_drift.rs"]
 mod staged_drift;
+#[path = "dense_policy_v2/unmeasured_routes.rs"]
+mod unmeasured_routes;

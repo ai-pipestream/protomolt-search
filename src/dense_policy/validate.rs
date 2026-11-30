@@ -122,6 +122,11 @@ fn enums(point: &DensePolicyPoint) -> Result<(), String> {
     if technique == Technique::BitplaneStaged && shape == Shape::Streaming {
         return Err("BITPLANE_STAGED points are UNARY-only and cannot declare STREAMING".into());
     }
+    if technique == Technique::BitplaneStaged
+        && point.selection_precision != Precision::Quantized as i32
+    {
+        return Err("BITPLANE_STAGED selects on QUANTIZED scores, not FP32".into());
+    }
     Ok(())
 }
 
@@ -184,14 +189,9 @@ fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
     if point.technique == Technique::BitplaneStaged as i32
         && (point.enumerate_max_rows.is_some()
             || point.patience_saturation_ppm.is_some()
-            || point.patience_hops.is_some()
-            || point.floor_greediness_ppm.is_some()
-            || point.floor_clamp_min.is_some())
+            || point.patience_hops.is_some())
     {
-        return Err(
-            "BITPLANE_STAGED point must not set enumerate_max_rows, patience, or floor controls"
-                .into(),
-        );
+        return Err("BITPLANE_STAGED point must not set enumerate_max_rows or patience".into());
     }
     let unfiltered = point.filter_selectivity_ppm_min == UNFILTERED_PPM
         && point.filter_selectivity_ppm_max == UNFILTERED_PPM;
@@ -213,16 +213,9 @@ fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
         _ => {}
     }
     match (point.patience_saturation_ppm, point.patience_hops) {
-        (Some(ppm), Some(hops)) if (1..=UNFILTERED_PPM).contains(&ppm) && hops >= 1 => {}
-        (None, None) => {}
-        _ => return Err("patience_saturation_ppm and patience_hops are set together".into()),
-    }
-    match (point.floor_greediness_ppm, point.floor_clamp_min) {
-        (Some(ppm), Some(clamp)) if ppm <= UNFILTERED_PPM && u64::from(clamp) <= corpus_rows => {
-            Ok(())
-        }
+        (Some(ppm), Some(hops)) if (1..=UNFILTERED_PPM).contains(&ppm) && hops >= 1 => Ok(()),
         (None, None) => Ok(()),
-        _ => Err("floor_greediness_ppm and floor_clamp_min are set together and in range".into()),
+        _ => Err("patience_saturation_ppm and patience_hops are set together".into()),
     }
 }
 

@@ -306,7 +306,7 @@ async fn auto_outcome(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_streaming_point_qualifies_streaming_routes_only() {
+async fn a_streaming_point_qualifies_single_leaf_streams_only() {
     let fleet = start_hnsw_fleet(2, 64, 0x4A5E_8101, false).await;
     let live = fleet.coordinator.live_dense_identity().await.unwrap();
     let policy = streaming_walk_policy(&live, 5, 24);
@@ -328,24 +328,36 @@ async fn a_streaming_point_qualifies_streaming_routes_only() {
             .with_stream_search(stream)
             .with_dense_execution_policy(policy.clone());
         // A decomposed composite streams its dense leg whatever the
-        // coordinator's own transport is.
-        let mut streamed = vec![auto_outcome(&coordinator, decomposed()).await];
+        // coordinator's own transport is, under a floor the lexical leg
+        // seeds: not the walk a single-leaf stream measured.
+        let composite = auto_outcome(&coordinator, decomposed()).await;
         let single_out = auto_outcome(&coordinator, single()).await;
+        let mut exhaustive = vec![(composite, "decomposed composite")];
         if stream {
-            streamed.push(single_out);
-        } else {
-            assert!(!single_out.policy_qualified);
+            assert!(
+                single_out.policy_qualified,
+                "{}",
+                single_out.fallback_reason
+            );
             assert_eq!(
                 single_out.resolved_mode,
-                DenseExecutionMode::Exhaustive as i32
+                DenseExecutionMode::Balanced as i32
             );
+            assert_eq!(single_out.candidate_depth, 24);
+            assert_eq!(single_out.policy_id, "hnsw-stream-walk-v2");
+            assert!(single_out.fallback_reason.is_empty());
+        } else {
+            exhaustive.push((single_out, "measured no point"));
         }
-        for out in streamed {
-            assert!(out.policy_qualified, "stream={stream}");
-            assert_eq!(out.resolved_mode, DenseExecutionMode::Balanced as i32);
-            assert_eq!(out.candidate_depth, 24);
-            assert_eq!(out.techniques[0].technique, DenseTechnique::HnswWalk as i32);
-            assert!(out.fallback_reason.is_empty(), "{}", out.fallback_reason);
+        for (out, reason) in exhaustive {
+            assert!(!out.policy_qualified, "stream={stream}");
+            assert_eq!(out.resolved_mode, DenseExecutionMode::Exhaustive as i32);
+            assert!(out.policy_point.is_none());
+            assert!(
+                out.fallback_reason.contains(reason),
+                "stream={stream}: {}",
+                out.fallback_reason
+            );
         }
     }
 }

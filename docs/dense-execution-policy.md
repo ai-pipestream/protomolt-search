@@ -26,6 +26,9 @@ fails startup too: a coordinator told to serve a policy never starts without
 one.
 
 - `format_version` must be `2`; the version-1 TOML schema is refused at load.
+- The file is exactly the bytes this version writes for the document. A file
+  carrying any other field (a control an earlier build put on a point, say)
+  is refused, never loaded with that field dropped.
 - `policy_id`, `embedding_model`, `provider_backend`,
   `scoring_fingerprint`, `corpus_fingerprint` and `hardware_fingerprint`
   are non-empty (after trimming); `corpus_rows`, `dimensions`,
@@ -38,8 +41,9 @@ one.
   `output_precision` (`FP32` or `QUANTIZED`), `filter_strategy` (`SPEED` or
   `ENUMERATE_SMALL` on `HNSW_WALK`; `DEFAULT` on `BITPLANE_STAGED`), and
   `shape` (`UNARY` or `STREAMING`, with `BITPLANE_STAGED` restricted to
-  `UNARY`), plus `1 <= k <= candidates <= corpus_rows`, a selectivity band
-  inside `1..=1000000` ppm, `measured_recall_ppm` in `1..=1000000`, and both
+  `UNARY` and to `QUANTIZED` selection), plus
+  `1 <= k <= candidates <= corpus_rows`, a selectivity band inside
+  `1..=1000000` ppm, `measured_recall_ppm` in `1..=1000000`, and both
   techniques' measured latency (`approximate_p50_us`/`p99_us`,
   `exhaustive_p50_us`/`p99_us`) and positive finite sequential QPS.
   `approximate_qps` and `exhaustive_qps` record sequential single-query rates
@@ -48,12 +52,14 @@ one.
 - Filtered `HNSW_WALK` points under `ENUMERATE_SMALL` pin
   `enumerate_max_rows <= corpus_rows`; unfiltered points leave
   `enumerate_max_rows` unset, and `BITPLANE_STAGED` points forbid
-  `enumerate_max_rows`, patience, and shared-floor controls. A point carries
-  no finish window: no point's recall depends on a timer. Control pairs are set
-  together (`patience_saturation_ppm` with `patience_hops`;
-  `floor_greediness_ppm` with `floor_clamp_min`) within range, no two points
-  share an exact measurement cell, and distinct selectivity bands for the same
+  `enumerate_max_rows` and patience. `patience_saturation_ppm` and
+  `patience_hops` are set together, within range. No two points share an
+  exact measurement cell, and distinct selectivity bands for the same
   `(k, output_precision, shape)` do not overlap.
+- A point carries no finish window and no shared-floor clamp
+  (`finish_settle_us`, `floor_greediness_ppm` and `floor_clamp_min` are not
+  fields of a point). Both make the rows a walk returns depend on when
+  another shard answered, which one measured recall cannot describe.
 
 ## How AUTO resolves
 
@@ -76,39 +82,58 @@ one.
    `turbovec_dense_policy_drift_total`, and writing a warning to stderr via
    `eprintln!` until `OptimizeDensePolicy` re-measures the live fleet (refusing
    only when the provider has no exhaustive technique).
-2. **Compact bitmap selectivity.** On filtered or `document_visibility`-scoped
+2. **Routes no point measures.** Two routes never qualify a point; `AUTO`
+   answers them exhaustively and names the cause in `fallback_reason`:
+   - a stream with a finish window in force, from the request
+     (`finish_settle_us`, `finish_deadline_us`) or the server
+     (`--stream-finish-settle-us`, `--stream-finish-deadline-us`), because the
+     window ends the walk on a timer;
+   - a `DECOMPOSED` composite, because its dense walk opens under a floor the
+     lexical leg seeds, which is not the walk a single-leaf stream measured.
+3. **Compact bitmap selectivity.** On filtered or `document_visibility`-scoped
    requests, the coordinator counts `|filter ∩ vectors|` directly over
    validated per-shard compact wire bitmaps (word-by-word popcount and
    disjoint-interval bitwise AND) without materializing document ID sets
    (`1,000,000` ppm when unfiltered and unrestricted).
-3. **Exact-key qualification.** A point qualifies when its `k`, selectivity
+4. **Exact-key qualification.** A point qualifies when its `k`, selectivity
    band, output precision, and execution shape (`STREAMING` on single-leaf
-   `--stream-search`/finish-window scans and `DECOMPOSED` composite scans;
-   `UNARY` on single-leaf unary scans and `RRF`/`SCORE_BLEND`/`CASCADE`
-   composite leg rounds) match the request, any explicit `selection_k` equals
-   `candidates`, `measured_recall_ppm >= target_recall_ppm`, **and** its
-   approximate technique measured faster than the exhaustive one
+   `--stream-search` scans; `UNARY` on single-leaf unary scans and
+   `RRF`/`SCORE_BLEND`/`CASCADE` composite leg rounds) match the request, any
+   explicit `selection_k` equals `candidates`,
+   `measured_recall_ppm >= target_recall_ppm`, **and** its approximate
+   technique measured faster than the exhaustive one
    (`approximate_p50_us < exhaustive_p50_us`). Among qualifying points the
    fastest p50 wins, then fewest `candidates`, then `FAST` before `BALANCED`.
    Nothing is interpolated across keys, precisions, routings, shapes, or
-   hardware.
-4. **Live capability drift.** The live fleet must advertise every capability
+   hardware. A single-leaf `AUTO` request that names a `selection_k` no point
+   serves (none measured it, or the policy drifted) is answered exhaustively
+   like any other unqualified request; the exhaustive answer has no candidate
+   depth.
+5. **Live capability drift.** The live fleet must advertise every capability
    the qualifying point requires (`walks`, `staged_top_k`, `mask_enumeration`,
-   `patience_early_stop`, `candidate_stream`, `floor_pruning`, matching native
-   selection precision, and shard-local `FP32` sidecars for quantized `FP32`
+   `patience_early_stop`, matching native selection precision, and shard-local `FP32` sidecars for quantized `FP32`
    pools). If a required capability is no longer available (for example after
    moving to a host without bit-plane SIMD, reopening as a mapped image,
    shrinking below `32,768` rows, or disabling bit planes via environment
    gates), `AUTO` fails closed to `EXHAUSTIVE`, increments
    `turbovec_dense_policy_drift_total`, logs a warning to stderr (`eprintln!`),
    and names the lost capability in `fallback_reason`.
-5. **Qualified execution & provenance.** A live-capable qualifying point runs
+6. **Qualified execution & provenance.** A live-capable qualifying point runs
    at its measured `candidates` depth and controls with
    `policy_qualified = true`, `policy_id`, `policy_fingerprint`,
    `policy_point`, `filter_selectivity_ppm`, and
    `evidence_scope = SELECTIVITY_BAND_BENCHMARK`. Coverage stays
    `CANDIDATE_SET`; recall evidence applies to dense candidates at `k`, never
    to a document aggregate.
+
+The floor the shards share (`share_floors`, on by default) does not steer a
+qualified walk without patience: pruning inside the walk runs only when a
+request asks for it (`floor_prune`), and no point can. A point with patience
+on more than one shard keeps one dependence on timing. Once a shared floor is
+live, patience starts counting only after the walk has scored its ascent gate
+of rows, so the hop at which the walk stops can follow when the first floor
+arrived, and `measured_recall_ppm` is then the recall of the measurement run
+rather than of every run.
 
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,
 `staged = false`); `AUTO` there serves single-leaf `FP32` exhaustively from
