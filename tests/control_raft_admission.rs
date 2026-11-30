@@ -403,10 +403,7 @@ async fn paused_grant_resumed_within_interval_is_granted() {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
-                let lease = admission
-                    .lease()
-                    .expect("a raft admission carries its lease")
-                    .clone();
+                let lease = admission.lease().cloned().expect("a raft lease");
                 admission
                     .authorize(kit::COLLECTION, AccessAction::Ingest)
                     .map(|_| lease)
@@ -445,7 +442,7 @@ async fn paused_grant_resumed_within_interval_is_granted() {
     // The granted admission authorizes now and refuses by name once the
     // interval has run out: expiry is scheduled from the anchor, on time.
     host.with_admission("alice", |admission| {
-        let lease = admission.lease().expect("lease").clone();
+        let lease = admission.lease().cloned().expect("lease");
         admission
             .authorize(kit::COLLECTION, AccessAction::Ingest)
             .expect("the granted admission authorizes");
@@ -489,10 +486,7 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
-                let lease = admission
-                    .lease()
-                    .expect("a raft admission carries its lease")
-                    .clone();
+                let lease = admission.lease().cloned().expect("a raft lease");
                 admission
                     .authorize(kit::COLLECTION, AccessAction::Ingest)
                     .map(|_| lease)
