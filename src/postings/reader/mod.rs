@@ -199,12 +199,6 @@ impl Bm25Reader {
         self.n_slots() as u32
     }
 
-    /// Verify EVERY recorded section CRC against the mapped bytes —
-    /// including the big lazily-paged blobs open skips — and return
-    /// `(sections, bytes)` verified. Reads the whole file. A mismatch
-    /// is an error naming the section; a pre-v8 file is an error
-    /// saying there is nothing to verify, so "unverifiable" can never
-    /// be mistaken for "verified".
     /// The names of the v8 integrity sections, in file order (empty
     /// for a pre-v8 file, which has no table).
     pub fn integrity_section_names(&self) -> Vec<String> {
@@ -224,6 +218,12 @@ impl Bm25Reader {
             .unwrap_or_default()
     }
 
+    /// Verify EVERY recorded section CRC against the mapped bytes —
+    /// including the big lazily-paged blobs open skips — and return
+    /// `(sections, bytes)` verified. Reads the whole file. A mismatch
+    /// is an error naming the section; a pre-v8 file is an error
+    /// saying there is nothing to verify, so "unverifiable" can never
+    /// be mistaken for "verified".
     pub fn verify_integrity(&self) -> io::Result<(usize, u64)> {
         let Some(table) = &self.integrity else {
             return Err(io::Error::new(

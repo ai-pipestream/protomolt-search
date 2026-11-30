@@ -3,6 +3,12 @@
 use super::pareto_frontier;
 use crate::postings::{BLOCK, LEVEL1_FACTOR};
 
+/// Zero-copy cursor over one term's doc run and skip run in one file: the
+/// block-max surface. Level-0 impact records (one per 128-posting block)
+/// are read straight from the map, and `advance_shallow` first leaps whole
+/// level-1 groups (32 blocks = 4096 postings) by their `last_doc_id`, then
+/// skips level-0 blocks the same way, never decoding doc-run entries it
+/// passes.
 pub struct FileImpacts<'a> {
     map: &'a [u8],
     doc_run_off: usize,
