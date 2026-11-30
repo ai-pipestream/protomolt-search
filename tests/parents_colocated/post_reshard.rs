@@ -122,9 +122,7 @@ async fn a_single_chunk_at_its_parent_id_routes_by_key_not_bucket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn vectors_only_split_seals_no_colocation_proof() {
-    let dir = tempdir("vectors-only");
+async fn seed_aligned_parent_gen(dir: &std::path::Path) -> PathBuf {
     let path = dir.join("shard.tv");
     let (addr, handle) = common::start_empty_node(config(&path)).await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
@@ -179,8 +177,14 @@ async fn vectors_only_split_seals_no_colocation_proof() {
     );
     client.flush(FlushRequest {}).await.unwrap();
     handle.abort();
+    reshard::resolve_gen(&pipestream_search::wal::wal_dir(&path)).unwrap()
+}
 
-    let gen = reshard::resolve_gen(&pipestream_search::wal::wal_dir(&path)).unwrap();
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vectors_only_split_seals_no_colocation_proof() {
+    let dir = tempdir("vectors-only");
+    let gen = seed_aligned_parent_gen(&dir).await;
+
     let out_dir = dir.join("split");
     let request = reshard::SplitRequest::new(std::slice::from_ref(&gen), 4, &out_dir)
         .slot_stride(1_000)
@@ -199,5 +203,24 @@ async fn vectors_only_split_seals_no_colocation_proof() {
         }
     }
     assert!(sealed_any, "the split sealed at least one vector segment");
+
+    let merge_dir = dir.join("merge");
+    let merged = reshard::merge(
+        std::slice::from_ref(&gen),
+        &merge_dir,
+        None,
+        true,
+        None,
+        &mut native_analyzer,
+    )
+    .unwrap();
+    assert_eq!(merged.children.len(), 1);
+    assert!(
+        !merged.children[0].parents_colocated,
+        "a vectors-only merge child cannot claim lineage proof it never replayed"
+    );
+    let merged_set = catalog(&merged.children[0].vector_path);
+    assert!(!merged_set.is_empty());
+    assert!(!merged_set.parents_colocated());
     let _ = std::fs::remove_dir_all(&dir);
 }
