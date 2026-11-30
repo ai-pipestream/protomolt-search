@@ -1,7 +1,6 @@
 //! Pre-sweep fleet discovery and post-sweep corpus/hardware stability checks.
 
-use std::time::Instant;
-
+use tokio::time::Instant;
 use tonic::Status;
 
 use super::Fleet;
@@ -68,16 +67,13 @@ impl CoordinatorServiceImpl {
                 "optimize dense policy: post-sweep verification exceeded max_runtime_ms",
             ));
         }
-        let post = tokio::time::timeout_at(
-            tokio::time::Instant::from_std(deadline),
-            self.dense_fleet_profile(),
-        )
-        .await
-        .map_err(|_| {
-            Status::deadline_exceeded(
-                "optimize dense policy: post-sweep verification exceeded max_runtime_ms",
-            )
-        })??;
+        let post = tokio::time::timeout_at(deadline, self.dense_fleet_profile())
+            .await
+            .map_err(|_| {
+                Status::deadline_exceeded(
+                    "optimize dense policy: post-sweep verification exceeded max_runtime_ms",
+                )
+            })??;
         if post.identity != expected.identity {
             return Err(Status::aborted(
                 "optimize dense policy: corpus mutated during sweep; retry on quiescent corpus",

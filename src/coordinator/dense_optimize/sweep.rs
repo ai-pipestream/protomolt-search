@@ -1,7 +1,6 @@
 //! Candidate-depth ladder sweeps across native and pooled FP32 precisions.
 
-use std::time::Instant;
-
+use tokio::time::Instant;
 use tonic::Status;
 
 use super::measure::{run, warmup, CellSpec, Run, TruthBaseline};

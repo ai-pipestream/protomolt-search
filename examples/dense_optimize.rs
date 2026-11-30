@@ -88,20 +88,23 @@ async fn main() -> Result<(), Error> {
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
     let response = client.optimize_dense_policy(request).await?.into_inner();
+    if response.truncated {
+        return Err(format!(
+            "optimize dense policy truncated after {} cells in {} ms; \
+             refusing to write partial policy",
+            response.cells_measured, response.elapsed_ms
+        )
+        .into());
+    }
     let document = response
         .policy
         .ok_or("the coordinator returned no policy")?;
     let policy = DenseExecutionPolicy::from_document(document)?;
     policy.save(std::path::Path::new(&out))?;
     println!(
-        "optimize: {} cells in {} ms{}; policy {} ({} points, fingerprint {}){}",
+        "optimize: {} cells in {} ms; policy {} ({} points, fingerprint {}){}",
         response.cells_measured,
         response.elapsed_ms,
-        if response.truncated {
-            " (runtime bound reached)"
-        } else {
-            ""
-        },
         out,
         policy.points().len(),
         policy.fingerprint(),

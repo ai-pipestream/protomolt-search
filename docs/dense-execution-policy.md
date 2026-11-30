@@ -158,11 +158,13 @@ produces the policy:
   below `1,000,000` ppm, `AUTO` finds no matching selectivity band and fails
   safe to `EXHAUSTIVE`.
 - **Bound & Recheck.** `max_runtime_ms` bounds fleet discovery, warm-up, every
-  in-flight `Query` RPC, cell scoring, and post-sweep verification; incomplete
-  cells are discarded and `truncated = true` is reported. After a successful
-  sweep, `LiveIdentity` and normalized shard `DenseHostProfile`s are
-  re-verified within the deadline and abort with `ABORTED` if concurrent
-  mutations or hardware changes occurred mid-sweep.
+  in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
+  that reaches `max_runtime_ms` before finishing every cell never installs a
+  policy (even when `install = true`) and fails with `DEADLINE_EXCEEDED` naming
+  how many cells finished. After a complete sweep, `LiveIdentity` and
+  normalized shard `DenseHostProfile`s are re-verified within the deadline and
+  abort with `ABORTED` if concurrent mutations or hardware changes occurred
+  mid-sweep.
 - **Install.** With `install`, `PolicySlot::install` serializes persistence
   under an async mutex, writes and fsyncs the policy on the blocking pool
   without holding the serving `RwLock` write guard, and swaps the serving `Arc`

@@ -3,8 +3,9 @@
 //! against each response's `DenseExecutionOutcome` receipt.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
 use tonic::{Request, Status};
 
 use crate::coordinator::CoordinatorServiceImpl;
@@ -218,8 +219,7 @@ pub(super) async fn warmup(
     };
     let request = build_query_request(vector, &spec);
     let rpc = SearchService::query(coordinator, Request::new(request));
-    let Ok(result) = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), rpc).await
-    else {
+    let Ok(result) = tokio::time::timeout_at(deadline, rpc).await else {
         return Ok(false);
     };
     let response = result?.into_inner();
@@ -238,15 +238,14 @@ pub(super) async fn run(
     let mut ids = Vec::with_capacity(queries.len());
     let mut latencies = Vec::with_capacity(queries.len());
     let mut bound_strategy = None;
-    let tokio_deadline = tokio::time::Instant::from_std(deadline);
     for vector in queries {
         if Instant::now() >= deadline {
             return Ok(None);
         }
         let request = build_query_request(vector, spec);
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let rpc = SearchService::query(coordinator, Request::new(request));
-        let Ok(result) = tokio::time::timeout_at(tokio_deadline, rpc).await else {
+        let Ok(result) = tokio::time::timeout_at(deadline, rpc).await else {
             return Ok(None);
         };
         let response = result?.into_inner();
@@ -350,7 +349,7 @@ mod tests {
             latencies: vec![Duration::from_micros(50); QUERIES],
             filter_strategy: DenseFilterStrategy::Speed,
         };
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let baseline = TruthBaseline::from_run(&truth_large, K);
         let ppm = cand_large.min_recall_ppm(&baseline, K);
         assert_eq!(ppm, 975_000);

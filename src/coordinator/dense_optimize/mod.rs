@@ -7,8 +7,9 @@ mod fleet;
 mod measure;
 mod sweep;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
 use tonic::Status;
 
 use super::CoordinatorServiceImpl;
@@ -119,16 +120,13 @@ impl CoordinatorServiceImpl {
         let budget = Duration::from_millis(u64::from(req.max_runtime_ms));
         let deadline = started + budget;
         let sweep_deadline = deadline - (budget / 10).min(MAX_VERIFY_RESERVE);
-        let fleet = tokio::time::timeout_at(
-            tokio::time::Instant::from_std(sweep_deadline),
-            self.optimize_fleet(),
-        )
-        .await
-        .map_err(|_| {
-            Status::deadline_exceeded(
-                "optimize dense policy: fleet discovery exceeded max_runtime_ms",
-            )
-        })??;
+        let fleet = tokio::time::timeout_at(sweep_deadline, self.optimize_fleet())
+            .await
+            .map_err(|_| {
+                Status::deadline_exceeded(
+                    "optimize dense policy: fleet discovery exceeded max_runtime_ms",
+                )
+            })??;
         if sweep::techniques(&fleet.caps).is_empty() {
             return Err(Status::failed_precondition(format!(
                 "provider {} serves no approximate technique to measure",
@@ -151,7 +149,7 @@ impl CoordinatorServiceImpl {
         let ks = resolve_ks(&req.k, limit)?;
         let queries: Vec<Vec<f32>> = req.query_vectors.chunks(dim).map(<[f32]>::to_vec).collect();
         let sweep = self.sweep(&fleet, &queries, &ks, sweep_deadline).await?;
-        if !sweep.points.is_empty() {
+        if !sweep.truncated && !sweep.points.is_empty() {
             self.verify_unchanged_fleet(&fleet, deadline).await?;
         }
         self.finish_optimize(req, fleet, sweep, started).await
@@ -164,12 +162,13 @@ impl CoordinatorServiceImpl {
         sweep: Sweep,
         started: Instant,
     ) -> Result<OptimizeDensePolicyResponse, Status> {
+        if sweep.truncated {
+            return Err(Status::deadline_exceeded(format!(
+                "optimize dense policy: sweep exceeded max_runtime_ms after {} finished cells;                  partial policy was not installed",
+                sweep.cells
+            )));
+        }
         if sweep.points.is_empty() {
-            if sweep.truncated {
-                return Err(Status::deadline_exceeded(
-                    "optimize dense policy: no cell completed within max_runtime_ms",
-                ));
-            }
             return Err(Status::failed_precondition(
                 "optimize dense policy: all measured cells had zero worst-query recall",
             ));
