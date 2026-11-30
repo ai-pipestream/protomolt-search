@@ -45,9 +45,9 @@ is strict and fails startup by name:
   concurrent multi-client saturation throughput.
 - Filtered `HNSW_WALK` points under `ENUMERATE_SMALL` pin
   `enumerate_max_rows <= corpus_rows`; unfiltered points leave
-  `enumerate_max_rows` unset, `UNARY` points forbid `finish_settle_us`, and
-  `BITPLANE_STAGED` points forbid `enumerate_max_rows`, patience,
-  `finish_settle_us`, and shared-floor controls. Control pairs are set
+  `enumerate_max_rows` unset, and `BITPLANE_STAGED` points forbid
+  `enumerate_max_rows`, patience, and shared-floor controls. A point carries
+  no finish window: no point's recall depends on a timer. Control pairs are set
   together (`patience_saturation_ppm` with `patience_hops`;
   `floor_greediness_ppm` with `floor_clamp_min`) within range, no two points
   share an exact measurement cell, and distinct selectivity bands for the same

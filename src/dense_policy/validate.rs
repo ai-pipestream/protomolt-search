@@ -6,7 +6,7 @@ use crate::pb::{
     DenseTechnique as Technique,
 };
 
-use super::{FORMAT_VERSION, MAX_FINISH_SETTLE_US, UNFILTERED_PPM};
+use super::{FORMAT_VERSION, UNFILTERED_PPM};
 
 /// Refuse anything but a complete, unambiguous version-2 document.
 pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
@@ -185,18 +185,13 @@ fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
         && (point.enumerate_max_rows.is_some()
             || point.patience_saturation_ppm.is_some()
             || point.patience_hops.is_some()
-            || point.finish_settle_us.is_some()
             || point.floor_greediness_ppm.is_some()
             || point.floor_clamp_min.is_some())
     {
         return Err(
-            "BITPLANE_STAGED point must not set enumerate_max_rows, patience, finish_settle_us, \
-             or floor controls"
+            "BITPLANE_STAGED point must not set enumerate_max_rows, patience, or floor controls"
                 .into(),
         );
-    }
-    if point.shape == Shape::Unary as i32 && point.finish_settle_us.is_some() {
-        return Err("UNARY point must not set finish_settle_us".into());
     }
     let unfiltered = point.filter_selectivity_ppm_min == UNFILTERED_PPM
         && point.filter_selectivity_ppm_max == UNFILTERED_PPM;
@@ -221,14 +216,6 @@ fn controls(point: &DensePolicyPoint, corpus_rows: u64) -> Result<(), String> {
         (Some(ppm), Some(hops)) if (1..=UNFILTERED_PPM).contains(&ppm) && hops >= 1 => {}
         (None, None) => {}
         _ => return Err("patience_saturation_ppm and patience_hops are set together".into()),
-    }
-    if point
-        .finish_settle_us
-        .is_some_and(|us| !(1..=MAX_FINISH_SETTLE_US).contains(&us))
-    {
-        return Err(format!(
-            "finish_settle_us is outside 1..={MAX_FINISH_SETTLE_US}"
-        ));
     }
     match (point.floor_greediness_ppm, point.floor_clamp_min) {
         (Some(ppm), Some(clamp)) if ppm <= UNFILTERED_PPM && u64::from(clamp) <= corpus_rows => {
