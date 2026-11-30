@@ -101,17 +101,15 @@ impl CoordinatorServiceImpl {
         if self.node_addrs.is_empty() {
             return Ok(None);
         }
-        let mut probes = Vec::with_capacity(self.node_addrs.len());
+        // The set aborts whatever is still probing when the request ends.
+        let mut probes = tokio::task::JoinSet::new();
         for addr in &self.node_addrs {
             let mut client = self.node_client(addr)?;
-            probes.push(tokio::spawn(async move {
-                client.health(HealthRequest {}).await
-            }));
+            probes.spawn(async move { client.health(HealthRequest {}).await });
         }
         let mut exact_rows = 0u64;
-        for probe in probes {
+        while let Some(probe) = probes.join_next().await {
             let health = probe
-                .await
                 .map_err(|error| {
                     Status::internal(format!("FP32 sidecar preflight failed: {error}"))
                 })??
