@@ -21,6 +21,10 @@ use turbovec_grpc::{
     CoordinatorService, Index, IndexStore, NodeTable, ShardConfig, TurboVecService,
 };
 
+#[path = "common/dir.rs"]
+mod dir;
+use dir::tempdir;
+
 const DIM: usize = 64;
 const K: usize = 100;
 const QUERY_COUNT: usize = 3;
@@ -157,9 +161,11 @@ async fn node_unary_ranking(
         .collect()
 }
 
-/// TurboVec records the layout it searches in the image it writes and exposes it nowhere
-/// else. A host without the plane kernels keeps the sequential layout at any size, and
-/// every comparison in this file would still agree without running a plane path.
+/// TurboVec exposes its layout only through the image it writes, whose header records
+/// the layout a load of that image would build. For an index filled once and prepared,
+/// as every index here is, that is the layout its searches run on. A host without the
+/// plane kernels keeps the sequential layout at any size, and every comparison in this
+/// file would still agree without running a plane path.
 fn assert_bit_plane_layout(image: &[u8], what: &str) {
     assert_eq!(
         &image[..IMAGE_PREFIX.len()],
@@ -169,17 +175,16 @@ fn assert_bit_plane_layout(image: &[u8], what: &str) {
     assert_eq!(
         image[IMAGE_LAYOUT_OFFSET], LAYOUT_BIT_PLANES,
         "{what}: this host keeps the sequential layout, so no bit-plane path would run; \
-         the layout needs AVX-512 F, BW, VBMI and VNNI on x86_64 or dotprod on aarch64, \
-         and no TURBOVEC switch turning it off"
+         the layout needs AVX-512 F, BW, VBMI and VNNI on x86_64, or aarch64 with \
+         dotprod at 4 bits, and no TURBOVEC switch turning it off"
     );
 }
 
 fn embedded_image(index: &VectorIndex, tag: &str) -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("planes-{}-{tag}.tv", std::process::id()));
+    let dir = tempdir(tag);
+    let path = dir.join("index.tv");
     index.write(&path).unwrap();
-    let image = std::fs::read(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    image
+    std::fs::read(&path).unwrap()
 }
 
 /// The rows that hold a copy of query `query`, in ascending order.
