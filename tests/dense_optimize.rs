@@ -1,11 +1,14 @@
 //! End-to-end verification for `OptimizeDensePolicy` sweeps, atomic installs,
-//! hardware fingerprints, relays, staged bit-plane routing, and runtime guards.
+//! hardware fingerprints, relays, staged bit-plane routing, runtime guards, and
+//! startup against the policy path.
 
 mod common;
 #[path = "dense_optimize/guards.rs"]
 mod guards;
 #[path = "dense_optimize/staged.rs"]
 mod staged;
+#[path = "dense_optimize/startup.rs"]
+mod startup;
 
 use common::{start_node, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
@@ -148,7 +151,7 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
             .await
             .unwrap()
             .into_inner();
-    assert!(response.installed && !response.truncated && response.cells_measured >= 2);
+    assert!(response.installed && response.cells_measured >= 2);
     let document = response.policy.unwrap();
     assert_eq!(
         document.hardware_fingerprint,

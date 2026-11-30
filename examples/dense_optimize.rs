@@ -1,8 +1,9 @@
 //! Run `OptimizeDensePolicy` against a live coordinator: the coordinator
 //! measures its fleet's dense techniques on its own hardware and returns the
 //! version-2 policy, which this tool writes to `--out`; `--install` also has
-//! the coordinator write it to its `--dense-execution-policy` path and serve
-//! it. Supply a representative held-out sample (at least 64 queries is
+//! the coordinator replace the file at its `--dense-execution-policy` path and
+//! serve it. A sweep that reaches `--max-runtime-ms` fails and writes nothing.
+//! Supply a representative held-out sample (at least 64 queries is
 //! recommended, as each cell qualifies on worst-query recall).
 //!
 //! ```text
@@ -88,14 +89,6 @@ async fn main() -> Result<(), Error> {
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
     let response = client.optimize_dense_policy(request).await?.into_inner();
-    if response.truncated {
-        return Err(format!(
-            "optimize dense policy truncated after {} cells in {} ms; \
-             refusing to write partial policy",
-            response.cells_measured, response.elapsed_ms
-        )
-        .into());
-    }
     let document = response
         .policy
         .ok_or("the coordinator returned no policy")?;

@@ -127,7 +127,7 @@ async fn run_staged_turbovec_optimize() {
         .await
         .unwrap()
         .into_inner();
-    assert!(resp.installed && !resp.truncated);
+    assert!(resp.installed);
     let doc = resp.policy.unwrap();
     for out_prec in [DenseScorePrecision::Quantized, DenseScorePrecision::Fp32] {
         assert!(doc.points.iter().any(|p| {

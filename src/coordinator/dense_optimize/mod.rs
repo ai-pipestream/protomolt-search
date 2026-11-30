@@ -31,7 +31,7 @@ pub(super) struct CandidateTechnique {
     pub(super) patience: Option<(u32, u32)>,
 }
 
-/// Completed measurement cells and whether the runtime budget truncated the sweep.
+/// Completed measurement cells and whether the runtime bound ended the sweep early.
 pub(super) struct Sweep {
     pub(super) points: Vec<DensePolicyPoint>,
     pub(super) cells: u32,
@@ -162,10 +162,15 @@ impl CoordinatorServiceImpl {
         sweep: Sweep,
         started: Instant,
     ) -> Result<OptimizeDensePolicyResponse, Status> {
+        // Which cells finish before the bound depends on the clock, so part
+        // of a sweep is never a policy.
         if sweep.truncated {
             return Err(Status::deadline_exceeded(format!(
-                "optimize dense policy: sweep exceeded max_runtime_ms after {} finished cells;                  partial policy was not installed",
-                sweep.cells
+                "optimize dense policy: max_runtime_ms was reached before the sweep finished \
+                 (cells finished: {}, qualifying points: {}); no policy was returned or \
+                 installed",
+                sweep.cells,
+                sweep.points.len()
             )));
         }
         if sweep.points.is_empty() {
@@ -212,7 +217,6 @@ impl CoordinatorServiceImpl {
             policy_fingerprint: fingerprint,
             elapsed_ms: started.elapsed().as_millis() as u64,
             cells_measured: sweep.cells,
-            truncated: sweep.truncated,
             installed: req.install,
         })
     }

@@ -171,7 +171,7 @@ async fn fake_staged_optimize_installs_and_serves_auto_at_quantized_and_fp32_pre
         .await
         .unwrap()
         .into_inner();
-    assert!(resp.installed && !resp.truncated);
+    assert!(resp.installed);
     let doc = resp.policy.unwrap();
     for out_prec in [DenseScorePrecision::Quantized, DenseScorePrecision::Fp32] {
         assert!(doc.points.iter().any(|p| {

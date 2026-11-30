@@ -234,7 +234,7 @@ async fn max_runtime_ms_deadline_cancels_in_flight_search_and_truncated_sweep_ne
         .expect_err("truncated sweep must never return Ok or install partial policy");
     assert_eq!(err.code(), Code::DeadlineExceeded, "{err}");
     assert!(
-        err.message().contains("1"),
+        err.message().contains("cells finished: 1,"),
         "error must name finished cell count: {err}"
     );
     assert!(
@@ -253,7 +253,7 @@ async fn max_runtime_ms_deadline_cancels_in_flight_search_and_truncated_sweep_ne
     tokio::time::advance(Duration::from_millis(70)).await;
     let err = zero_cell.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Code::DeadlineExceeded);
-    assert!(err.message().contains("0"), "{err}");
+    assert!(err.message().contains("cells finished: 0,"), "{err}");
 
     tokio::time::resume();
     let auto = coordinator

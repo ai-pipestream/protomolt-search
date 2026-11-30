@@ -6360,8 +6360,9 @@ message OptimizeDensePolicyRequest {
   repeated uint32 k = 5;
   // Sample queries, concatenated at the fleet's dimension; at least one.
   repeated float query_vectors = 6;
-  // Required bound on the sweep's wall time; cells unfinished when it is
-  // reached are not written.
+  // Required bound on the sweep's wall time. A sweep that reaches it fails
+  // with DEADLINE_EXCEEDED naming how many cells finished: no policy is
+  // returned or installed from part of a sweep.
   uint32 max_runtime_ms = 7;
   // Write the policy to the coordinator's configured policy path and serve
   // it immediately; refused without a configured path.
@@ -6374,8 +6375,6 @@ message OptimizeDensePolicyResponse {
   uint64 elapsed_ms = 3;
   // (k, depth, technique) cells measured for every sample query.
   uint32 cells_measured = 4;
-  // The runtime bound ended the sweep early.
-  bool truncated = 5;
   bool installed = 6;
 }
 

@@ -304,8 +304,9 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Serve the policy loaded from `path` (or none yet), and install what
-    /// `OptimizeDensePolicy` measures there.
+    /// Serve `policy` and install what `OptimizeDensePolicy` measures at
+    /// `path`. The server binary always passes the policy it loaded from
+    /// `path`; `None` is an embedding caller's empty slot.
     pub fn with_dense_execution_policy_at(
         mut self,
         path: std::path::PathBuf,

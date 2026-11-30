@@ -21,7 +21,9 @@ fingerprinted by SHA-256 of its bytes and persisted atomically via
 `rename`, and a mandatory parent-directory `sync_all`. Across the dense v2
 upgrade, `format_version` is `2` and requires the full v2 field set
 (coordinators, relays, nodes, and policy artifacts upgrade together). Loading
-is strict and fails startup by name:
+is strict and fails startup by name. A configured path with no file there
+fails startup too: a coordinator told to serve a policy never starts without
+one.
 
 - `format_version` must be `2`; the version-1 TOML schema is refused at load.
 - `policy_id`, `embedding_model`, `provider_backend`,
@@ -168,4 +170,9 @@ produces the policy:
 - **Install.** With `install`, `PolicySlot::install` serializes persistence
   under an async mutex, writes and fsyncs the policy on the blocking pool
   without holding the serving `RwLock` write guard, and swaps the serving `Arc`
-  atomically.
+  atomically. `install` replaces the file at the coordinator's
+  `--dense-execution-policy` path, which exists because startup required it.
+- **First policy.** Run the coordinator without `--dense-execution-policy`,
+  run `dense_optimize --out=<path>` without `--install`, then restart the
+  coordinator with `--dense-execution-policy=<path>`. A coordinator restart
+  does not change the shards' identity, so the policy still matches.
