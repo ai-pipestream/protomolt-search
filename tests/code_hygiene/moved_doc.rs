@@ -16,12 +16,20 @@
 //! inserted item or an inserted `impl`, `use` or statement makes no
 //! difference.
 //!
+//! A place where the block stands does not count when the item holding it
+//! held the same block at the base (its own unchanged doc), or when the owner
+//! keeps part of the block and the item holding the rest is not new on the
+//! branch: that is a fused block being taken apart.
+//!
 //! It does not see:
 //!
-//! - a file that is new on the branch, or a splice older than the merge base
-//!   (the rules of `splice.rs` read those);
-//! - an item whose name, keyword or enclosing scope header changed along with
-//!   the splice, or whose block had a line reworded;
+//! - a file that is new on the branch, which includes a rename git does not
+//!   pair up, or a splice older than the merge base (the rules of `splice.rs`
+//!   read those);
+//! - an item whose name or keyword changed along with the splice, or whose
+//!   enclosing `impl`, `mod`, `trait` or `fn` had an identifier of its header
+//!   changed (an attribute or a `where` clause counts);
+//! - a block that had a line reworded, or has no letter in it;
 //! - an owner that received new doc text of its own, or a block now below
 //!   its former owner or in another scope, which is how a deliberate
 //!   hand-over of a block to another item reads;
@@ -29,7 +37,11 @@
 //!   the block's lines;
 //! - a block that moved to another file, or was left behind by an item that
 //!   was deleted;
-//! - docs on fields and variants, `/** */` blocks and `#[doc]` attributes.
+//! - docs on `impl` blocks, `use` lines, macro calls, fields and variants,
+//!   `/** */` blocks and `#[doc]` attributes.
+//!
+//! A block handed on purpose to a new item placed above its old owner, which
+//! is left without a doc, reads exactly like a splice and is reported.
 
 use std::collections::BTreeMap;
 
@@ -41,10 +53,11 @@ type Id<'a> = (&'a str, &'a str, &'a str);
 pub(crate) fn find_moved_docs(rel: &str, base: &str, head: &str) -> Vec<String> {
     let base = outline(base);
     let head = outline(head);
+    let base_items = by_id(&base.items);
     let mut head_items = by_id(&head.items);
     let mut out = Vec::new();
-    for (id, owners) in by_id(&base.items) {
-        let Some(free) = head_items.get_mut(&id) else {
+    for (id, owners) in &base_items {
+        let Some(free) = head_items.get_mut(id) else {
             continue;
         };
         let mut lost = Vec::new();
@@ -54,7 +67,9 @@ pub(crate) fn find_moved_docs(rel: &str, base: &str, head: &str) -> Vec<String> 
                 continue;
             }
             match free.iter().position(|now| holds(&now.doc, &block)) {
-                Some(kept) => drop(free.remove(kept)),
+                Some(kept) => {
+                    free.remove(kept);
+                }
                 None => lost.push(block),
             }
         }
@@ -64,10 +79,15 @@ pub(crate) fn find_moved_docs(rel: &str, base: &str, head: &str) -> Vec<String> 
             };
             let owner = free.remove(bare);
             let stands = runs(&head, id.0, &block);
-            let taken = stands
-                .iter()
-                .map(|&line| (line, holder(&head, line)))
-                .find(|(line, holder)| *line < owner.line && holder.is_none_or(|h| id_of(h) != id));
+            let keeps_part = !owner.doc.is_empty();
+            let taken = stands.iter().find_map(|&line| {
+                let holder = holder(&head, line);
+                let at_base = holder.and_then(|item| base_items.get(&id_of(item)));
+                let counts = at_base.is_none_or(|olds| {
+                    !keeps_part && !olds.iter().any(|old| holds(&old.doc, &block))
+                });
+                (line < owner.line && counts).then_some((line, holder))
+            });
             if let (Some(taken), true) = (taken, stands.len() >= runs(&base, id.0, &block).len()) {
                 out.push((owner.line, describe(rel, owner, &block, taken)));
             }
@@ -143,15 +163,18 @@ fn describe(
     } else {
         "only part of it"
     };
-    let place = match holder {
-        Some(item) => format!("on `{}`", item.name),
-        None => "above no named item".to_string(),
+    let (place, subject) = match holder {
+        Some(item) => (format!("on `{}`", item.name), format!("`{}`", item.name)),
+        None => (
+            "above no named item".to_string(),
+            "the code under it".to_string(),
+        ),
     };
     let opening = block.iter().find(|line| line.contains(char::is_alphabetic));
     format!(
         "{rel}:{}: `{name}` had the rustdoc block {:?} at the merge base and has {kept} now, \
-         while the block stands at line {line}, {place}; put it back on `{name}`, or if it was \
-         handed over on purpose, write `{name}` a doc of its own",
+         while the block stands at line {line}, {place}; move it back to `{name}`. It stays \
+         where it is only if it now describes {subject}, and then `{name}` needs its own doc",
         owner.line,
         opening.copied().unwrap_or_default()
     )

@@ -58,6 +58,8 @@ fn an_item_inserted_under_a_block_is_reported_in_every_layout() {
             "has no doc now",
             "stands at line 1, on ",
             thief,
+            "move it back to `compute_legs`",
+            "only if it now describes `",
         ];
         assert_one(&base(), &head, line, &needles);
     }
@@ -72,7 +74,8 @@ fn an_inserted_impl_use_or_macro_call_is_reported() {
     ] {
         let head = format!("{FIRST}{SECOND}{inserted}{OWNER}");
         let line = 3 + inserted.matches('\n').count();
-        assert_one(&base(), &head, line, &["line 1, above no named item"]);
+        let needles = ["line 1, above no named item", "describes the code under it"];
+        assert_one(&base(), &head, line, &needles);
     }
 }
 
@@ -117,6 +120,12 @@ fn the_owner_is_told_apart_from_items_of_the_same_name() {
         lane("windows", "fn spliced() {}\n")
     );
     assert_one(&twins, &spliced, 7, &["`read` had", "line 4, on `spliced`"]);
+
+    let both = format!("{0}{0}", lane("unix", "fn spliced() {}\n"));
+    let found = find_moved_docs("src/demo.rs", &twins, &both);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found[0].starts_with("src/demo.rs:4: `read` had"));
+    assert!(found[1].starts_with("src/demo.rs:8: `read` had"));
 
     let bare_twin = format!("{}#[cfg(windows)]\nfn read() {{}}\n", lane("unix", ""));
     let copy = "/// Reads one lane.\nfn copy() {}\n#[cfg(windows)]";
@@ -202,6 +211,57 @@ fn putting_a_spliced_block_back_on_its_owner_is_clean() {
     let spliced = format!("{FIRST}{SECOND}const SPLICED: usize = 1;\n\n{OWNER}");
     let repaired = format!("const SPLICED: usize = 1;\n\n{}", base());
     assert_clean(&spliced, &repaired);
+}
+
+#[test]
+fn taking_a_fused_block_apart_is_clean_whichever_way_its_parts_go() {
+    let fused = "/// Does y.\n/// Does x.\nfn x() {}\n";
+    let y_above = format!("fn y() {{}}\n\n{fused}");
+    let apart = "/// Does y.\nfn y() {}\n\n/// Does x.\nfn x() {}\n";
+    assert_clean(&y_above, apart);
+
+    let y_below = format!("{fused}fn y() {{}}\n");
+    assert_clean(&y_below, apart);
+    assert_clean(&y_below, "/// Does x.\nfn x() {}\n/// Does y.\nfn y() {}\n");
+
+    let new_in_the_middle = "/// Does y.\nfn new() {}\n/// Does x.\nfn x() {}\nfn y() {}\n";
+    assert_one(&y_below, new_in_the_middle, 4, &["only part of it"]);
+}
+
+#[test]
+fn an_unchanged_doc_of_another_item_is_not_taken_for_the_lost_block() {
+    let id = "/// Returns the id.\n";
+    let both = format!("{id}fn a() {{}}\n{id}fn b() {{}}\n");
+    let moved_below = format!("{id}fn a() {{}}\nfn b() {{}}\n{id}fn c() {{}}\n");
+    assert_clean(&both, &moved_below);
+
+    let spliced = format!("{id}fn a() {{}}\n{id}fn c() {{}}\nfn b() {{}}\n");
+    assert_one(&both, &spliced, 5, &["`b` had", "line 3, on `c`"]);
+
+    let dropped_under_a_renamed_twin = format!("{id}fn a2() {{}}\nfn b() {{}}\n");
+    assert_clean(&both, &dropped_under_a_renamed_twin);
+}
+
+#[test]
+fn an_existing_item_moved_under_a_block_is_reported() {
+    let before = format!("fn old() {{}}\n\n{}", base());
+    let moved = format!("{FIRST}{SECOND}fn old() {{}}\n\n{OWNER}");
+    assert_one(&before, &moved, 5, &["line 1, on `old`"]);
+}
+
+#[test]
+fn the_holder_and_the_quoted_line_are_the_ones_the_block_points_at() {
+    let ruled = format!("///\n{FIRST}{OWNER}");
+    let spliced = format!("///\n{FIRST}mod compute_legs {{}}\n{OWNER}");
+    let needles = ["\"Compute both raw legs", "line 1, on `compute_legs`"];
+    assert_one(&ruled, &spliced, 4, &needles);
+
+    let after_another = format!("/// A.\nfn a() {{}}\n{}", base());
+    let under_its_doc = format!("/// A.\n{FIRST}{SECOND}fn spliced() {{}}\n{OWNER}");
+    assert_one(&after_another, &under_its_doc, 5, &["line 2, on `spliced`"]);
+
+    let owner_rewritten = format!("{FIRST}fn spliced() {{}}\n{SECOND}/// And more.\n{OWNER}");
+    assert_clean(&base(), &owner_rewritten);
 }
 
 #[test]

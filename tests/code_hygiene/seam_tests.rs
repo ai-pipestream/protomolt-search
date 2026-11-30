@@ -188,6 +188,19 @@ mod tests {
 impl<T> Shard<T> {
     fn close() {}
 }
+impl Lanes for [(Shard<u8>, u16); 4] {
+    fn lanes(pad: [u8; 2]) {
+        const WIDTH: usize = 2;
+    }
+}
+fn run() {
+    spawn(move || {
+        let lane = 1;
+        fn inner() {
+            const DEEP: u8 = 0;
+        }
+    });
+}
 ";
     let parsed = outline(src);
     let paths: Vec<&str> = parsed.items.iter().map(|item| &*item.path).collect();
@@ -200,10 +213,18 @@ impl<T> Shard<T> {
             "/ cfg test mod tests/ impl Shard u8",
             "/ cfg test mod tests",
             "/ impl T Shard T",
+            "/ impl Lanes for Shard u8 u16",
+            "/ impl Lanes for Shard u8 u16/ fn lanes pad u8",
+            "",
+            "/ fn run/ spawn move",
+            "/ fn run/ spawn move/ fn inner",
         ]
     );
     let keywords: Vec<&str> = parsed.items.iter().map(|item| item.keyword).collect();
-    assert_eq!(keywords, ["fn", "fn", "mod", "const", "fn", "fn"]);
+    let kinds = [
+        "fn", "fn", "mod", "const", "fn", "fn", "fn", "const", "fn", "fn", "const",
+    ];
+    assert_eq!(keywords, kinds);
     let docs: Vec<(&str, usize)> = parsed
         .docs
         .iter()

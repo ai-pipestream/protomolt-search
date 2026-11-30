@@ -105,8 +105,9 @@ jobs:
       # Every test binary reports, so one failure no longer hides the rest.
       # Examples are compile-checked below rather than linked here.
       # On a push to main the code_hygiene merge-base rule compares with the
-      # commit before the push; on a pull request or a manual run the variable
-      # is empty and it compares with the merge base with main.
+      # commit before the push; after a force push that commit is gone and the
+      # rule fails. On a pull request or a manual run the variable is empty:
+      # a branch compares with its merge base with main, main with its parent.
       - name: Product tests
         env:
           CODE_HYGIENE_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}

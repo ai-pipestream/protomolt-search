@@ -26,9 +26,11 @@ pub(crate) struct Item<'a> {
     pub(crate) name: &'a str,
     /// The item keyword: `fn`, `struct`, `macro_rules` and so on.
     pub(crate) keyword: &'a str,
-    /// The identifiers of every enclosing scope header (`impl Shard`,
-    /// `mod tests`), outermost first. Line numbers and token positions play
-    /// no part, so the same item has the same path in two revisions.
+    /// The identifiers in the header of every enclosing scope (`impl Shard`,
+    /// `cfg test mod tests`), outermost first, attributes included. Literals
+    /// and punctuation are left out, so headers that differ only there share
+    /// a path. Line numbers and token positions play no part, so the same
+    /// item has the same path in two revisions.
     pub(crate) path: Rc<str>,
     /// Line of the item keyword.
     pub(crate) line: usize,
@@ -105,6 +107,9 @@ struct Walk<'a> {
     paths: Vec<Rc<str>>,
     /// Token index where the statement being walked starts.
     statement: usize,
+    /// Parentheses and brackets open since then: a `;` inside them, as in
+    /// `[u8; 4]`, does not end the statement.
+    nesting: usize,
     pending: Pending<'a>,
     /// Whether an item may start at the current token.
     item_position: bool,
@@ -125,6 +130,7 @@ pub(crate) fn outline(src: &str) -> Outline<'_> {
         scopes: vec![0],
         paths: vec![Rc::from("")],
         statement: 0,
+        nesting: 0,
         pending: Pending::default(),
         item_position: true,
         items: Vec::new(),
@@ -185,8 +191,17 @@ impl<'a> Walk<'a> {
             TokenKind::Punct(b';') => self.item_position = true,
             _ => self.item_position = false,
         }
-        if self.item_position {
-            self.statement = i + 1;
+        match tok.kind {
+            TokenKind::Open(Delim::Paren | Delim::Bracket) => self.nesting += 1,
+            TokenKind::Close(Delim::Paren | Delim::Bracket) => {
+                self.nesting = self.nesting.saturating_sub(1);
+            }
+            TokenKind::Punct(b';') if self.nesting > 0 => {}
+            _ if self.item_position => {
+                self.statement = i + 1;
+                self.nesting = 0;
+            }
+            _ => {}
         }
         i + 1
     }

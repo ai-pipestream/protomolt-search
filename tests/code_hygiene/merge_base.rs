@@ -3,13 +3,17 @@
 //!
 //! The working tree is compared with the merge base of `HEAD` and the main
 //! branch: `origin/main`, or `main` when the clone has no such remote branch,
-//! or the revision named by [`BASE_ENV`]. When `HEAD` is itself on the main
-//! branch the base is its first parent, so a build of `main` checks the last
-//! commit; CI names the commit before the push in [`BASE_ENV`] to check all of
-//! a push. Inside a git checkout a base that cannot be found fails the test:
-//! a shallow clone must be deepened, not waved through. Outside one (a source
-//! archive) there is nothing to compare and the test passes with a note,
-//! unless `CI` is set.
+//! or the revision named by [`BASE_ENV`]. When `HEAD` is an ancestor of that
+//! branch (a build of `main`, a branch without a commit of its own) the base
+//! is the first parent of `HEAD`, so the last commit is checked. CI names the
+//! commit before a push to `main` in [`BASE_ENV`] to check all of the push.
+//!
+//! Inside a git checkout a base that cannot be found fails the test: a
+//! shallow clone must be deepened, not waved through, and a named revision
+//! that is not in the clone (the old tip after a force push) is an error.
+//! Outside a checkout (a source archive) there is nothing to compare and the
+//! test passes with a note, unless `CI` is set. A package unpacked inside
+//! some other git repository counts as a checkout of that repository.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,6 +37,13 @@ pub(crate) struct Comparison {
     pub(crate) files: Vec<Changed>,
 }
 
+/// The revision a [`BASE_ENV`] value names. CI leaves the variable empty
+/// outside a push, and a push that creates a branch names the all-zero
+/// commit: neither names one.
+pub(crate) fn named_revision(value: &str) -> Option<&str> {
+    Some(value).filter(|rev| !rev.trim_matches('0').is_empty())
+}
+
 /// The files under [`ROOTS`] that differ from the base, or `None` when `root`
 /// is not in a git checkout and the comparison is not `required`.
 pub(crate) fn compare_with_base(
@@ -41,15 +52,11 @@ pub(crate) fn compare_with_base(
     required: bool,
 ) -> Result<Option<Comparison>, String> {
     let inside = git_line(root, &["rev-parse", "--is-inside-work-tree"]);
-    if !matches!(&inside, Ok(Some(answer)) if answer == "true") {
+    if inside.as_deref() != Ok("true") {
         if required || root.join(".git").exists() {
-            let why = inside
-                .err()
-                .unwrap_or_else(|| "git finds no work tree".into());
-            return Err(format!(
-                "{} is not a usable git checkout: {why}",
-                root.display()
-            ));
+            let why = inside.err().unwrap_or_else(|| "no work tree".into());
+            let root = root.display();
+            return Err(format!("{root} is not a usable git checkout: {why}"));
         }
         return Ok(None);
     }
@@ -64,11 +71,10 @@ pub(crate) fn compare_with_base(
         "--",
     ];
     diff.extend(ROOTS);
-    let listing = git(root, &diff)?.ok_or("git diff against the base failed")?;
+    let listing = git(root, &diff)?;
     let mut files = Vec::new();
     for (old, path) in changed_rust_files(&listing) {
-        let base_src = git(root, &["show", &format!("{base}:./{old}")])?
-            .ok_or_else(|| format!("{old} is not readable at {base}"))?;
+        let base_src = git(root, &["show", &format!("{base}:./{old}")])?;
         files.push(Changed { path, base_src });
     }
     Ok(Some(Comparison { base, files }))
@@ -77,27 +83,25 @@ pub(crate) fn compare_with_base(
 fn base_commit(root: &Path, given: Option<&str>) -> Result<String, String> {
     let commit = |rev: &str| {
         let commit = format!("{rev}^{{commit}}");
-        git_line(root, &["rev-parse", "--verify", "--quiet", &commit])
+        git_line(root, &["rev-parse", "--verify", "--quiet", &commit]).ok()
     };
-    let head = commit("HEAD")?.ok_or("HEAD is not a commit")?;
+    let head = commit("HEAD").ok_or("HEAD is not a commit")?;
     let main = match given {
         Some(rev) => {
-            commit(rev)?.ok_or_else(|| format!("{BASE_ENV}={rev} is not a commit in this clone"))?
+            commit(rev).ok_or_else(|| format!("{BASE_ENV}={rev} is not a commit in this clone"))?
         }
         None => {
-            let found = MAIN_BRANCHES
-                .iter()
-                .find_map(|rev| commit(rev).ok().flatten());
+            let found = MAIN_BRANCHES.iter().find_map(|rev| commit(rev));
             found.ok_or("this clone has neither origin/main nor main; fetch the main branch")?
         }
     };
-    let fork = git_line(root, &["merge-base", &head, &main])?
-        .ok_or("HEAD and the main branch share no commit in this clone; fetch the full history")?;
+    let fork = git_line(root, &["merge-base", &head, &main]).map_err(|_| {
+        "HEAD and the main branch share no commit in this clone; fetch the full history"
+    })?;
     if fork != head {
         return Ok(fork);
     }
-    let parent = commit("HEAD^")?;
-    Ok(parent.ok_or(
+    Ok(commit("HEAD^").ok_or(
         "HEAD is on the main branch and its parent is not in this clone; fetch more history",
     )?)
 }
@@ -133,33 +137,40 @@ pub(crate) fn changed_rust_files(listing: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Stdout of `git -C root args`, or `None` when git exits non-zero.
-fn git(root: &Path, args: &[&str]) -> Result<Option<String>, String> {
-    let run = Command::new("git").arg("-C").arg(root).args(args).output();
-    let output = run.map_err(|e| format!("cannot run git: {e}"))?;
-    if !output.status.success() {
-        return Ok(None);
+/// Stdout of `git -C root args`; an error carries what git printed. The
+/// variables that point git at another repository are not passed on.
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("git");
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
+        command.env_remove(var);
     }
-    let text = String::from_utf8(output.stdout);
-    Ok(Some(text.map_err(|e| {
-        format!("git {} printed non-UTF-8 text: {e}", args.join(" "))
-    })?))
+    let command = command.arg("-C").arg(root).args(args);
+    let output = command
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    let name = args.first().copied().unwrap_or_default();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git {name} failed: {}", stderr.trim()));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("git {name} printed non-UTF-8 text: {e}"))
 }
 
 /// [`git`] for a command that prints one line.
-fn git_line(root: &Path, args: &[&str]) -> Result<Option<String>, String> {
-    Ok(git(root, args)?.map(|out| out.trim_end().to_string()))
+fn git_line(root: &Path, args: &[&str]) -> Result<String, String> {
+    Ok(git(root, args)?.trim_end().to_string())
 }
 
 #[test]
 fn rustdoc_blocks_stay_on_the_items_they_documented_at_the_merge_base() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // CI leaves the variable empty outside a push, and a push that creates a
-    // branch names the all-zero commit: both mean no revision was named.
     let given = std::env::var(BASE_ENV).ok();
-    let given = given
-        .as_deref()
-        .filter(|rev| !rev.trim_matches('0').is_empty());
+    let given = given.as_deref().and_then(named_revision);
     let required = std::env::var_os("CI").is_some();
     let comparison = match compare_with_base(&root, given, required) {
         Ok(Some(comparison)) => comparison,

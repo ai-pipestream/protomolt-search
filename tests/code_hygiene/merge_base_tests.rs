@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::merge_base::{changed_rust_files, compare_with_base, moved_docs};
+use crate::merge_base::{changed_rust_files, compare_with_base, moved_docs, named_revision};
 
 const DOC: &str = "/// Compute both raw legs for a hybrid query.\n";
 const OWNER: &str = "fn compute_legs() {}\n\nfn tail() -> usize {\n    7\n}\n";
@@ -132,8 +132,16 @@ fn on_main_the_base_is_the_first_parent_or_the_named_revision() {
     assert_eq!(base, first);
     assert_eq!(paths, ["src/legs.rs", "src/other.rs"]);
 
-    let unknown = compare_with_base(&repo.dir, Some("no-such-revision"), false);
-    assert!(unknown.is_err_and(|why| why.contains("CODE_HYGIENE_BASE=no-such-revision")));
+    for not_a_commit in ["no-such-revision", "HEAD^{tree}"] {
+        let named = compare_with_base(&repo.dir, Some(not_a_commit), false);
+        let wanted = format!("CODE_HYGIENE_BASE={not_a_commit} is not a commit");
+        assert!(named.is_err_and(|why| why.contains(&wanted)));
+    }
+
+    assert_eq!(named_revision("main"), Some("main"));
+    assert_eq!(named_revision("0a0"), Some("0a0"));
+    assert_eq!(named_revision(""), None);
+    assert_eq!(named_revision(&"0".repeat(40)), None);
 }
 
 #[test]
@@ -154,13 +162,12 @@ fn a_renamed_file_is_compared_with_its_old_path() {
 #[test]
 fn a_package_below_the_top_of_its_checkout_is_compared_by_its_own_paths() {
     let repo = Repo::new("nested");
-    repo.write("pkg/src/legs.rs", &format!("{DOC}{OWNER}"));
+    let doc = "/// Walk the legs of the package.\n";
+    repo.write("pkg/src/legs.rs", &format!("{doc}{OWNER}"));
     repo.commit("a package in a subdirectory");
     repo.git(&["checkout", "-q", "-b", "topic"]);
-    repo.write(
-        "pkg/src/legs.rs",
-        &format!("{DOC}const SPLICED: usize = 1;\n{OWNER}"),
-    );
+    let spliced = format!("{doc}const SPLICED: usize = 1;\n{OWNER}");
+    repo.write("pkg/src/legs.rs", &spliced);
     repo.splice();
     repo.commit("splice both");
     let package = repo.dir.join("pkg");
@@ -210,8 +217,16 @@ fn a_checkout_without_the_history_fails_instead_of_passing() {
         "origin",
         "main:refs/remotes/origin/main",
     ]);
-    let (_, paths) = changed_paths(&shallow.dir, None);
+    let (fork, paths) = changed_paths(&shallow.dir, None);
     assert_eq!(paths, ["src/legs.rs"]);
+
+    // A local `main` left behind does not replace the remote branch.
+    shallow.git(&["checkout", "-q", "-b", "next", "origin/main"]);
+    shallow.write("src/other.rs", "fn other() {}\nfn next() {}\n");
+    shallow.commit("next");
+    shallow.git(&["branch", "main", &fork]);
+    let (base, _) = changed_paths(&shallow.dir, None);
+    assert_eq!(base, shallow.git(&["rev-parse", "origin/main"]));
 }
 
 #[test]

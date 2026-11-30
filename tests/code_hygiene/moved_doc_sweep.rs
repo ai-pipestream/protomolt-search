@@ -40,7 +40,7 @@ const ONE_SITE_IN: u64 = 40;
 
 fn chosen(rel: &str, name: &str) -> bool {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in rel.bytes().chain([b':']).chain(name.bytes()) {
+    for byte in rel.bytes().chain(*b":").chain(name.bytes()) {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
     (hash >> 16).is_multiple_of(ONE_SITE_IN)
