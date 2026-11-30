@@ -32,6 +32,8 @@ mod fp32_and_barriers;
 mod parts_and_composites;
 #[path = "dense_execution_v2/relay_and_clustered.rs"]
 mod relay_and_clustered;
+#[path = "dense_execution_v2/sidecar_rows.rs"]
+mod sidecar_rows;
 
 pub(crate) const DIM: usize = 32;
 
