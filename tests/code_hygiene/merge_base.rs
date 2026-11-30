@@ -138,7 +138,8 @@ pub(crate) fn changed_rust_files(listing: &str) -> Vec<(String, String)> {
 }
 
 /// Stdout of `git -C root args`; an error carries what git printed. The
-/// variables that point git at another repository are not passed on.
+/// four variables a git hook sets to point git at its own repository are not
+/// passed on.
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     for var in [

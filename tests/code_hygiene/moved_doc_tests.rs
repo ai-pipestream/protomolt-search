@@ -240,6 +240,11 @@ fn an_unchanged_doc_of_another_item_is_not_taken_for_the_lost_block() {
 
     let dropped_under_a_renamed_twin = format!("{id}fn a2() {{}}\nfn b() {{}}\n");
     assert_clean(&both, &dropped_under_a_renamed_twin);
+
+    let method = |inserted: &str| format!("impl S {{\n{id}{inserted}fn b() {{}}\n}}\n");
+    let same_name_outside = format!("{id}fn a() {{}}\n{}", method(""));
+    let spliced_inside = format!("{id}fn a() {{}}\n{}", method("fn a() {}\n"));
+    assert_one(&same_name_outside, &spliced_inside, 6, &["line 4, on `a`"]);
 }
 
 #[test]

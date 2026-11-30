@@ -168,9 +168,8 @@ fn first_sentence_ends_at_a_terminator_followed_by_space() {
     assert_eq!(first_sentence("No terminator"), "No terminator");
 }
 
-#[test]
-fn items_and_doc_lines_carry_the_headers_of_their_scopes() {
-    let src = "\
+/// A file whose items sit in impls, modules, bodies, closures and a macro call.
+const SCOPED: &str = "\
 /// Top.
 fn top() {}
 impl<T> Shard<T> {
@@ -201,8 +200,15 @@ fn run() {
         }
     });
 }
+thread_local!(static SLOT: u8 = 0);
+mod after {
+    fn last() {}
+}
 ";
-    let parsed = outline(src);
+
+#[test]
+fn items_and_doc_lines_carry_the_headers_of_their_scopes() {
+    let parsed = outline(SCOPED);
     let paths: Vec<&str> = parsed.items.iter().map(|item| &*item.path).collect();
     assert_eq!(
         paths,
@@ -218,11 +224,13 @@ fn run() {
             "",
             "/ fn run/ spawn move",
             "/ fn run/ spawn move/ fn inner",
+            "",
+            "/ mod after",
         ]
     );
     let keywords: Vec<&str> = parsed.items.iter().map(|item| item.keyword).collect();
     let kinds = [
-        "fn", "fn", "mod", "const", "fn", "fn", "fn", "const", "fn", "fn", "const",
+        "fn", "fn", "mod", "const", "fn", "fn", "fn", "const", "fn", "fn", "const", "mod", "fn",
     ];
     assert_eq!(keywords, kinds);
     let docs: Vec<(&str, usize)> = parsed

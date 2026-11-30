@@ -106,8 +106,9 @@ jobs:
       # Examples are compile-checked below rather than linked here.
       # On a push to main the code_hygiene merge-base rule compares with the
       # commit before the push; after a force push that commit is gone and the
-      # rule fails. On a pull request or a manual run the variable is empty:
-      # a branch compares with its merge base with main, main with its parent.
+      # rule fails until the next push or a manual run. On a pull request or a
+      # manual run the variable is empty: a branch compares with its merge
+      # base with main, main with its parent.
       - name: Product tests
         env:
           CODE_HYGIENE_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}

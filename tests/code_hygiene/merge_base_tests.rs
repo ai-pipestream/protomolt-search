@@ -239,6 +239,14 @@ fn outside_a_checkout_there_is_nothing_to_compare_unless_it_is_required() {
     let required = compare_with_base(&plain.dir, None, true);
     assert!(required.is_err_and(|why| why.contains("not a usable git checkout")));
 
+    let bare = Repo::empty("bare");
+    bare.git(&["init", "-q", "--bare"]);
+    assert!(matches!(
+        compare_with_base(&bare.dir, None, false),
+        Ok(None)
+    ));
+    assert!(compare_with_base(&bare.dir, None, true).is_err());
+
     plain.write(".git", "gitdir: /nonexistent\n");
     let broken = compare_with_base(&plain.dir, None, false);
     assert!(broken.is_err_and(|why| why.contains("not a usable git checkout")));

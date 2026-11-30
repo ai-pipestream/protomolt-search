@@ -34,14 +34,16 @@
 //!   its former owner or in another scope, which is how a deliberate
 //!   hand-over of a block to another item reads;
 //! - a documented item inserted into the middle of a block, which separates
-//!   the block's lines;
+//!   the block's lines, or an item that already existed moved there;
 //! - a block that moved to another file, or was left behind by an item that
 //!   was deleted;
 //! - docs on `impl` blocks, `use` lines, macro calls, fields and variants,
 //!   `/** */` blocks and `#[doc]` attributes.
 //!
-//! A block handed on purpose to a new item placed above its old owner, which
-//! is left without a doc, reads exactly like a splice and is reported.
+//! Two edits read exactly like a splice and are reported: a block handed on
+//! purpose to another item above its old owner, which is left without a doc,
+//! and a fused block taken apart on a branch that also renames the item
+//! receiving its upper part.
 
 use std::collections::BTreeMap;
 
