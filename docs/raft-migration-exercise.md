@@ -42,6 +42,9 @@ evidence; the run of 2026-09-11, on the earlier import path, is in
 next to it. In order:
 
 1. **Three voters bootstrapped** over loopback mTLS (the kit's group).
+   Every member's admission leases run on a frozen fault-injection lease
+   clock that only the test moves (again after the replacement and the
+   cold restart), so no step depends on how fast the host is.
 2. **Install.** The fleet's routes, its placement tree and one code per
    route, at generation 10, in one `ControlInstallCommand` through
    `propose_install`, a committed entry.
@@ -51,11 +54,12 @@ next to it. In order:
 4. **An owner and two writes.** A managed source prepared, bound,
    confirmed and activated on the group; one write through the leader and
    one through a member that does not lead, under a forwarded lease.
-5. **Leader lost with a write in flight.** A write paused inside its
-   transaction on the leader; the leader cut from both peers; the
-   survivors elect; the write commits inside its lease; the links healed;
-   the exact retry replays through the old leader under a lease forwarded
-   from the successor.
+5. **Leader lost with a write in flight.** A write parked inside its
+   transaction on the leader for longer than its lease; the leader cut
+   from both peers while it is parked; the survivors elect; the write
+   commits and is judged inside its lease on the frozen lease clock; the
+   links healed; the exact retry replays through the old leader under a
+   lease forwarded from the successor.
 6. **A member lost and replaced while the image is corrupt.** A voter
    removed and its process stopped; the successor's published image given
    changed bytes; the member prepared on a fresh directory and added: the
@@ -78,6 +82,14 @@ a return to the file map is an operator decision made with it in hand, not a
 rollback the software performs.
 
 ## What the exercise does not prove
+
+- Real-time lease judgement. The exercise runs on a test-controlled lease
+  clock, so it never judges a write against the real clock; a write
+  parked as long as step 5's would be refused in production. Lease expiry
+  on the real clock is proven in the admission suites
+  (`tests/control_raft_admission.rs`, `src/raft/tests/admission.rs`,
+  `src/raft/transport_tests/leases.rs`). The vote hold that keeps a
+  lease safe across an election stays on the real clock here.
 
 - Durability across power loss on the fleet's filesystems: the fault tests
   exercise process interruption, not simulated power loss.

@@ -84,16 +84,11 @@ impl RaftHost {
     /// anchor, so moving the value to a blocking worker consumes the
     /// interval without extending it.
     pub async fn lease(&self, principal: &str) -> Result<LeasedAdmission, Status> {
-        // The vote hold is judged on the real clock even when a test
-        // controls the lease's own clock: it guards real elections.
-        let hold_anchor = std::time::Instant::now();
         let lease = self.new_lease();
         match tokio::time::timeout(self.read_timeout, self.raft.ensure_linearizable()).await {
             Ok(Ok(_)) => {}
             Ok(Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(forward)))) => {
-                return self
-                    .forwarded_lease(principal, (lease, hold_anchor), forward)
-                    .await;
+                return self.forwarded_lease(principal, lease, forward).await;
             }
             Ok(Err(e)) => {
                 return Err(reasons::reason(
@@ -111,7 +106,7 @@ impl RaftHost {
                 ))
             }
         }
-        self.hold.extend(hold_anchor);
+        self.hold.extend(lease.real_anchor());
         self.pass_grant_gate().await;
         let store = self.store()?;
         Ok(LeasedAdmission::new(store, principal, lease))
@@ -139,7 +134,7 @@ impl RaftHost {
     pub(super) async fn forwarded_lease(
         &self,
         principal: &str,
-        (lease, hold_anchor): (AdmissionLease, std::time::Instant),
+        lease: AdmissionLease,
         forward: openraft::error::ForwardToLeader<NodeId, BasicNode>,
     ) -> Result<LeasedAdmission, Status> {
         let (Some(leader), Some(node)) = (forward.leader_id, forward.leader_node.as_ref()) else {
@@ -152,7 +147,7 @@ impl RaftHost {
         };
         #[cfg(not(feature = "tls"))]
         {
-            let _ = (principal, lease, hold_anchor, node);
+            let _ = (principal, lease, node);
             return Err(reasons::reason(
                 Status::unavailable(format!(
                     "not the leader; leader is Some({leader}), and this build has no transport to forward the lease"
@@ -189,7 +184,7 @@ impl RaftHost {
                         )
                     })?;
             }
-            self.hold.extend(hold_anchor);
+            self.hold.extend(lease.real_anchor());
             self.pass_grant_gate().await;
             let store = self.store()?;
             Ok(LeasedAdmission::new(store, principal, lease))

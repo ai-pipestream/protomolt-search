@@ -31,7 +31,7 @@ async fn a_grant_paused_after_the_barrier_is_refused_once_its_interval_elapsed()
     tokio::time::sleep(Duration::from_millis(20)).await;
     gate.release();
     let lease = task.await.unwrap().unwrap();
-    assert!(lease.anchor >= before && lease.anchor <= paused_at);
+    assert!(lease.anchor() >= before && lease.anchor() <= paused_at);
     assert!(lease.deadline() <= paused_at + Duration::from_millis(config().admission_lease_ms));
 
     // The same pause, held while the survivors elect a successor and
@@ -206,6 +206,34 @@ async fn a_leader_withholds_its_vote_for_a_lease_it_forwarded() {
     assert_eq!(
         cluster.host(leader).metrics().borrow().state,
         openraft::ServerState::Leader
+    );
+    cluster.shutdown().await;
+}
+
+/// A lease forwarded from a member that does not lead is anchored on that
+/// member's armed lease clock: real time past the interval leaves it
+/// fresh, and moving the clock to the deadline refuses it by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forwarded_lease_runs_on_the_followers_armed_clock() {
+    let cluster = three_voters("forwarded-lease-clock").await;
+    let leader = cluster.leader().await;
+    let follower = [1, 2, 3].into_iter().find(|n| *n != leader).unwrap();
+    let clock = cluster.host(follower).arm_lease_clock();
+    let ttl = Duration::from_millis(config().admission_lease_ms);
+    let refused = cluster
+        .host(follower)
+        .with_admission("alice", |admission| {
+            std::thread::sleep(ttl + Duration::from_millis(50));
+            admission.check_fresh()?;
+            clock.advance(ttl);
+            Ok(admission.check_fresh().expect_err("fresh at its deadline"))
+        })
+        .await
+        .expect("a forwarded lease on the armed clock outlives real time");
+    assert_reason(
+        &refused,
+        Code::FailedPrecondition,
+        super::super::reasons::LEASE_INTERVAL_ELAPSED,
     );
     cluster.shutdown().await;
 }

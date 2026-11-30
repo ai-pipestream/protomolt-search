@@ -49,7 +49,7 @@ pub async fn lose_the_leader_with_a_write_in_flight(
     assert_eq!(receipt.accepted_sequence, 4);
     let successor = cluster.leader_other_than(leader).await;
     mark(&format!(
-        "leader {leader} cut off with a write parked {} ms; the write committed inside its lease; successor {successor}",
+        "leader {leader} cut off with a write parked {} ms; the write committed inside its lease on the frozen lease clock; successor {successor}",
         stall.as_millis()
     ));
     old_leader.heal();

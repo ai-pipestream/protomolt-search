@@ -12,12 +12,12 @@ use super::*;
 /// suspend the monotonic clock does not count.
 #[derive(Clone, Debug)]
 pub struct AdmissionLease {
-    pub anchor: std::time::Instant,
-    pub anchor_wall: std::time::SystemTime,
-    pub ttl: std::time::Duration,
+    anchor: std::time::Instant,
+    anchor_wall: std::time::SystemTime,
+    ttl: std::time::Duration,
     // Fault injection: the clock the lease is anchored on and judged
     // against; the real clocks when absent.
-    #[cfg(any(test, feature = "fault-injection"))]
+    #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
     clock: Option<std::sync::Arc<super::LeaseClock>>,
 }
 
@@ -73,7 +73,7 @@ impl AdmissionLease {
             anchor,
             anchor_wall,
             ttl,
-            #[cfg(any(test, feature = "fault-injection"))]
+            #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
             clock: None,
         }
     }
@@ -95,11 +95,34 @@ impl AdmissionLease {
 
     /// Now, on the clocks this lease is judged against.
     fn now(&self) -> (std::time::Instant, std::time::SystemTime) {
-        #[cfg(any(test, feature = "fault-injection"))]
+        #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
         if let Some(clock) = &self.clock {
             return clock.now();
         }
         (std::time::Instant::now(), std::time::SystemTime::now())
+    }
+
+    /// The instant the interval starts from, on the lease's own clock.
+    pub fn anchor(&self) -> std::time::Instant {
+        self.anchor
+    }
+
+    /// The interval's length.
+    pub fn ttl(&self) -> std::time::Duration {
+        self.ttl
+    }
+
+    /// The anchor on the real monotonic clock: the anchor itself, or, on
+    /// an armed lease clock, now. The vote hold is judged on the real
+    /// clock, and a hold anchored at or after the lease's own anchor ends
+    /// no earlier than the lease.
+    #[cfg(feature = "raft")]
+    pub(crate) fn real_anchor(&self) -> std::time::Instant {
+        #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+        if self.clock.is_some() {
+            return std::time::Instant::now();
+        }
+        self.anchor
     }
 
     pub fn deadline(&self) -> std::time::Instant {
