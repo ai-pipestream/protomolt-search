@@ -6,7 +6,7 @@ mod tests;
 /// Selectivity of a request without a filter: the whole corpus.
 pub const UNFILTERED_PPM: u32 = 1_000_000;
 
-/// Upper bound on `finish_settle_us` in a policy point (60 seconds).
+/// Upper bound on a request's or the server's `finish_settle_us` (60 seconds).
 pub const MAX_FINISH_SETTLE_US: u32 = 60_000_000;
 
 /// Filter selectivity in parts per million: `admitted` rows of `rows`,
