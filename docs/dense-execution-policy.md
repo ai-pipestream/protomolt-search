@@ -108,7 +108,8 @@ one.
    hardware. A single-leaf `AUTO` request that names a `selection_k` no point
    serves (none measured it, or the policy drifted) is answered exhaustively
    like any other unqualified request; the exhaustive answer has no candidate
-   depth.
+   depth. Without a policy installed there is nothing for the depth to select,
+   and naming it is refused as on any other mode.
 5. **Live capability drift.** The live fleet must advertise every capability
    the qualifying point requires (`walks`, `staged_top_k`, `mask_enumeration`,
    `patience_early_stop`, matching native selection precision, and shard-local `FP32` sidecars for quantized `FP32`

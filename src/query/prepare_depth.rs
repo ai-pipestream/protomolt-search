@@ -77,10 +77,10 @@ pub(super) fn plan_depths(
         && !dense.fp32_pool
         && dense.policy_depth.is_none();
     if !pooled && dense.policy_depth.is_none() && selection_k != req.k {
-        // AUTO names selection_k to ask for the point measured at that
-        // depth. With no point qualifying, the exhaustive answer it falls
-        // back to has no candidate depth, and the receipt says why.
-        if !dense.auto_requested() {
+        // AUTO names selection_k to ask a policy for the point measured at
+        // that depth. When the policy qualified none, the exhaustive answer
+        // it falls back to has no candidate depth, and the receipt says why.
+        if !dense.auto_fell_back() {
             return Err(refuse(
                 "selection_k differs from k but nothing on a single-leaf shape uses the \
                  extra depth; naming it would be a silent no-op",

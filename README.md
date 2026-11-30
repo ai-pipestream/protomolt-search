@@ -1459,7 +1459,10 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   (`turbovec_dense_policy_drift_total`). Owned `embedded-turbovec` images with
   `>= 32,768` rows and supported `2`-/`4`-bit geometry advertise
   `staged_top_k` (`bitplane-balanced-v1`), intersected across relay children
-  and partitioned cleanly inside coalesced shard batches. See
+  and partitioned cleanly inside coalesced shard batches. `DensePolicyPoint`
+  reserves tags `9..=11` (`finish_settle_us`, `floor_greediness_ppm`,
+  `floor_clamp_min`): a point, and the `policy_point` a receipt echoes, no
+  longer carries a finish window or a shared-floor clamp. See
   [Dense execution policy](docs/dense-execution-policy.md).
 - **2026-11-20 — Dense execution v2 modes, precision, and receipts
   (simultaneous upgrade).** `DenseExecutionMode` reserves tags `1..=3`

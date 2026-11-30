@@ -71,11 +71,13 @@ impl DensePlan {
         self.plan.as_ref().map(|plan| plan.route)
     }
 
-    /// Whether the request left the dense mode to the planner.
-    pub(super) fn auto_requested(&self) -> bool {
-        self.plan
-            .as_ref()
-            .is_some_and(|plan| plan.request.mode == crate::pb::DenseExecutionMode::Auto)
+    /// Whether a policy was consulted for an AUTO request and qualified no
+    /// point; the plan then carries the reason.
+    pub(super) fn auto_fell_back(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| {
+            plan.request.mode == crate::pb::DenseExecutionMode::Auto
+                && !plan.fallback_reason.is_empty()
+        })
     }
 }
 
