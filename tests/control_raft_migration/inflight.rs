@@ -130,7 +130,9 @@ pub async fn with_write_parked(
     let mut task = tokio::spawn(async move {
         with_lease(&host, |admission| catalog.accept(admission, &request)).await
     });
-    tokio::time::timeout(EVENT_CEILING, async {
+    // Longer than the lease's own retry ceiling, so a lease that never
+    // comes fails as "no lease for alice", inside the task.
+    tokio::time::timeout(EVENT_CEILING * 2, async {
         tokio::select! {
             () = gate.reached() => {}
             finished = &mut task => {

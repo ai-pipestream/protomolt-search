@@ -118,7 +118,7 @@ impl AdmissionLease {
     /// no earlier than the lease.
     #[cfg(feature = "raft")]
     pub(crate) fn real_anchor(&self) -> std::time::Instant {
-        #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+        #[cfg(any(test, feature = "fault-injection"))]
         if self.clock.is_some() {
             return std::time::Instant::now();
         }

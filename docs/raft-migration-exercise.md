@@ -76,7 +76,8 @@ next to it. In order:
    directory, a leader elected, the map unchanged on every member, the
    managed source recovered through the binary's own recovery function on
    a member that does not lead, and a write admitted there.
-The full run takes under five seconds.
+The full run takes about five to six seconds, 600 ms of it the deliberate
+stall in step 5.
 
 ## The rollback rule
 
@@ -94,8 +95,9 @@ rollback the software performs.
   parked as long as step 5's would be refused in production. Lease expiry
   on the real clock is proven in the admission suites
   (`tests/control_raft_admission.rs`, `src/raft/tests/admission.rs`,
-  `src/raft/transport_tests/leases.rs`). The vote hold that keeps a
-  lease safe across an election stays on the real clock here.
+  `src/raft/transport_tests/leases.rs`). The vote hold stays on the
+  real clock, so elections behave as in production; on the frozen clock
+  it does not cover the lease, which outlives it by design.
 
 - Durability across power loss on the fleet's filesystems: the fault tests
   exercise process interruption, not simulated power loss.

@@ -325,7 +325,8 @@ async fn a_member_without_a_transport_refuses_membership_changes_by_name() {
 /// On an armed lease clock a lease ages only when the test moves the
 /// clock: real time past the interval leaves it fresh, a move to the
 /// deadline refuses it by name, and a lease taken after the move starts
-/// fresh on the moved clock.
+/// fresh on the moved clock. The vote hold stays on the real clock,
+/// anchored at the grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_armed_lease_clock_alone_decides_lease_expiry() {
     use std::time::Duration;
@@ -345,7 +346,15 @@ async fn an_armed_lease_clock_alone_decides_lease_expiry() {
     bootstrap_application_is_ready(&host).await;
     let clock = host.arm_lease_clock();
     let ttl = Duration::from_millis(config().admission_lease_ms);
+    // The vote hold is anchored on the real clock at the grant, not at the
+    // frozen clock's base: real time past the hold window since arming
+    // must not leave the new lease unheld.
+    std::thread::sleep(Duration::from_millis(config().election_timeout_max_ms + 50));
     let leased = host.lease("alice").await.unwrap();
+    assert!(
+        host.test_application_lease_held(),
+        "a lease on the armed clock holds this node's vote on the real clock"
+    );
     std::thread::sleep(ttl + Duration::from_millis(50));
     let admission = leased
         .admission()
