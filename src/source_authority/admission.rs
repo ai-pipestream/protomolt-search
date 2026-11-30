@@ -79,7 +79,7 @@ impl AdmissionLease {
     }
 
     /// A lease of `ttl` anchored now on `clock`, and judged against it.
-    #[cfg(any(test, feature = "fault-injection"))]
+    #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
     pub(crate) fn on_clock(
         clock: std::sync::Arc<super::LeaseClock>,
         ttl: std::time::Duration,

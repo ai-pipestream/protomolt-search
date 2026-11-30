@@ -15,6 +15,7 @@ pub struct LeaseClock {
 }
 
 impl LeaseClock {
+    #[cfg(feature = "raft")]
     pub(crate) fn frozen() -> Self {
         Self {
             base: Instant::now(),
