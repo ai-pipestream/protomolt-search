@@ -252,11 +252,12 @@ fn outside_a_checkout_there_is_nothing_to_compare_unless_it_is_required() {
     assert!(broken.is_err_and(|why| why.contains("not a usable git checkout")));
 }
 
-/// Under `git rebase -x` and in the hooks of a linked worktree `GIT_DIR`
-/// names the developer's repository. Two of the tests above run again with
-/// that set, and the repository it names must come out as it went in.
+/// Under `git rebase -x` and in the hooks of a linked worktree git names the
+/// developer's repository, work tree, index and object store in four
+/// variables. Two of the tests above run again with all four set, and the
+/// repository they name must come out as it went in.
 #[test]
-fn a_git_dir_of_the_caller_is_neither_read_nor_written() {
+fn the_git_variables_of_the_caller_are_neither_read_nor_written() {
     let caller = Repo::new("caller");
     caller.write("src/caller.rs", "fn caller() {}\n");
     caller.commit("second");
@@ -265,6 +266,8 @@ fn a_git_dir_of_the_caller_is_neither_read_nor_written() {
             caller.git(&["rev-list", "--count", "--all"]),
             caller.git(&["config", "core.bare"]),
             caller.git(&["status", "--porcelain"]),
+            caller.git(&["ls-files", "--stage"]),
+            caller.git(&["count-objects"]),
         ]
     };
     let before = state();
@@ -272,10 +275,14 @@ fn a_git_dir_of_the_caller_is_neither_read_nor_written() {
         "merge_base_tests::a_branch_is_compared_with_its_fork_from_main_down_to_the_working_tree",
         "merge_base_tests::outside_a_checkout_there_is_nothing_to_compare_unless_it_is_required",
     ];
+    let git_dir = caller.dir.join(".git");
     let run = Command::new(std::env::current_exe().expect("the path of this test binary"))
         .args(rerun)
         .arg("--exact")
-        .env("GIT_DIR", caller.dir.join(".git"))
+        .env("GIT_DIR", &git_dir)
+        .env("GIT_WORK_TREE", &caller.dir)
+        .env("GIT_INDEX_FILE", git_dir.join("index"))
+        .env("GIT_OBJECT_DIRECTORY", git_dir.join("objects"))
         .output()
         .expect("run this test binary again");
     let stdout = String::from_utf8_lossy(&run.stdout);
