@@ -1,0 +1,213 @@
+//! Unit tests feeding two revisions of synthetic Rust to the merge-base rule.
+//!
+//! The rule is shown reporting every layout of an inserted item and staying
+//! silent on the edits that keep a block with its item or remove it.
+
+use crate::moved_doc::find_moved_docs;
+
+const FIRST: &str = "/// Compute both raw legs for a hybrid query.\n";
+const SECOND: &str = "/// Returns the vector leg first.\n";
+const OWNER: &str = "fn compute_legs() {}\n";
+
+fn base() -> String {
+    format!("{FIRST}{SECOND}{OWNER}")
+}
+
+fn assert_clean(base: &str, head: &str) {
+    let found = find_moved_docs("src/demo.rs", base, head);
+    assert!(found.is_empty(), "unexpected findings: {found:#?}");
+}
+
+fn assert_one(base: &str, head: &str, line: usize, needles: &[&str]) {
+    let found = find_moved_docs("src/demo.rs", base, head);
+    assert_eq!(found.len(), 1, "expected one finding: {found:#?}");
+    let prefix = format!("src/demo.rs:{line}: ");
+    assert!(found[0].starts_with(&prefix), "wrong line: {}", found[0]);
+    for needle in needles {
+        assert!(
+            found[0].contains(needle),
+            "missing {needle:?}: {}",
+            found[0]
+        );
+    }
+}
+
+#[test]
+fn an_item_inserted_under_a_block_is_reported_in_every_layout() {
+    let layouts = [
+        ("const SPLICED: usize = 1;\n", "`SPLICED`"),
+        ("const SPLICED: usize = 1;\n\n", "`SPLICED`"),
+        ("fn spliced() {}\n\n", "`spliced`"),
+        (
+            "/// The spliced one.\nconst SPLICED: usize = 1;\n",
+            "`SPLICED`",
+        ),
+        (
+            "/// The spliced one.\nconst SPLICED: usize = 1;\n\n",
+            "`SPLICED`",
+        ),
+        ("/// Does it.\nfn spliced() {}\n", "`spliced`"),
+        ("/// Does it.\nfn spliced() {}\n\n", "`spliced`"),
+        ("fn one() {}\n\nfn two() {}\n\n", "`one`"),
+    ];
+    for (inserted, thief) in layouts {
+        let head = format!("{FIRST}{SECOND}{inserted}{OWNER}");
+        let line = 3 + inserted.matches('\n').count();
+        let needles = [
+            "`compute_legs` had the rustdoc block \"Compute both raw legs",
+            "has no doc now",
+            "stands at line 1, on ",
+            thief,
+        ];
+        assert_one(&base(), &head, line, &needles);
+    }
+}
+
+#[test]
+fn an_inserted_impl_use_or_macro_call_is_reported() {
+    for inserted in [
+        "impl Node {}\n\n",
+        "use std::fmt;\n",
+        "thread_local!(static SLOT: u8 = 0);\n\n",
+    ] {
+        let head = format!("{FIRST}{SECOND}{inserted}{OWNER}");
+        let line = 3 + inserted.matches('\n').count();
+        assert_one(&base(), &head, line, &["line 1, above no named item"]);
+    }
+}
+
+#[test]
+fn an_item_inserted_into_the_middle_of_a_block_is_reported() {
+    let head = format!("{FIRST}fn spliced() {{}}\n{SECOND}{OWNER}");
+    let needles = ["has only part of it now", "line 1, on `spliced`"];
+    assert_one(&base(), &head, 4, &needles);
+
+    let padded = format!("{}  \n{SECOND}fn spliced() {{}}\n{OWNER}", FIRST.trim_end());
+    assert_one(&base(), &padded, 4, &["has no doc now"]);
+    assert_one(&padded.replace("fn spliced() {}\n", ""), &padded, 4, &[]);
+}
+
+#[test]
+fn the_owner_is_told_apart_from_items_of_the_same_name() {
+    let method = |side: &str, inserted: &str| {
+        format!(
+            "impl {side} {{\n    /// Opens the {side} side.\n{inserted}    fn open() {{}}\n}}\n"
+        )
+    };
+    let two_impls = format!("{}{}", method("A", ""), method("B", ""));
+    let spliced = format!(
+        "{}{}",
+        method("A", ""),
+        method("B", "    fn spliced() {}\n\n")
+    );
+    assert_one(
+        &two_impls,
+        &spliced,
+        9,
+        &["\"Opens the B side.\"", "line 6"],
+    );
+
+    let lane = |cfg: &str, inserted: &str| {
+        format!("/// Reads one lane.\n{inserted}#[cfg({cfg})]\nfn read() {{}}\n")
+    };
+    let twins = format!("{}{}", lane("unix", ""), lane("windows", ""));
+    let spliced = format!(
+        "{}{}",
+        lane("unix", ""),
+        lane("windows", "fn spliced() {}\n")
+    );
+    assert_one(&twins, &spliced, 7, &["`read` had", "line 4, on `spliced`"]);
+
+    let bare_twin = format!("{}#[cfg(windows)]\nfn read() {{}}\n", lane("unix", ""));
+    let copy = "/// Reads one lane.\nfn copy() {}\n#[cfg(windows)]";
+    assert_clean(&bare_twin, &bare_twin.replace("#[cfg(windows)]", copy));
+}
+
+#[test]
+fn an_item_is_not_taken_for_one_of_another_kind_and_findings_come_in_line_order() {
+    let module = format!("{FIRST}mod legs {{}}\nfn legs() {{}}\n");
+    let module_replaced = format!("{FIRST}fn other() {{}}\nfn legs() {{}}\n");
+    assert_clean(&module, &module_replaced);
+
+    let gap = "\n".repeat(8);
+    let three = format!(
+        "/// Zeta.\nfn zeta() {{}}\n{gap}/// Alpha.\nfn alpha() {{}}\n/// Mid.\nfn mid() {{}}\n"
+    );
+    let all_spliced = three
+        .replace("fn zeta", "fn one() {}\nfn zeta")
+        .replace("fn alpha", "fn two() {}\nfn alpha")
+        .replace("fn mid", "fn three() {}\nfn mid");
+    let found = find_moved_docs("src/demo.rs", &three, &all_spliced);
+    let owners: Vec<&str> = found
+        .iter()
+        .map(|finding| &finding[..finding.find(" had").unwrap_or(0)])
+        .collect();
+    let in_line_order = [
+        "src/demo.rs:3: `zeta`",
+        "src/demo.rs:14: `alpha`",
+        "src/demo.rs:17: `mid`",
+    ];
+    assert_eq!(owners, in_line_order);
+}
+
+#[test]
+fn a_block_that_stays_with_its_item_is_clean() {
+    let reworded = format!("/// Compute the two raw legs of a hybrid query.\n{SECOND}{OWNER}");
+    assert_clean(&base(), &reworded);
+
+    let padded = format!("/// Compute both raw legs for a hybrid query.  \n{SECOND}{OWNER}");
+    assert_clean(&base(), &padded);
+
+    let neighbor = "/// The other one.\nfn other() {}\n";
+    let moved_together = format!("{neighbor}\n{}", base());
+    assert_clean(&format!("{}\n{neighbor}", base()), &moved_together);
+
+    let into_a_module = format!("mod legs {{\n{}}}\n", base());
+    assert_clean(&base(), &into_a_module);
+
+    let renamed = format!("{FIRST}{SECOND}fn compute_both_legs() {{}}\n");
+    assert_clean(&base(), &renamed);
+
+    let attribute_added = format!("{FIRST}{SECOND}#[inline]\n// Hot.\n{OWNER}");
+    assert_clean(&base(), &attribute_added);
+
+    let item_added_elsewhere = format!("fn spliced() {{}}\n\n{}fn tail() {{}}\n", base());
+    assert_clean(&base(), &item_added_elsewhere);
+}
+
+#[test]
+fn a_block_that_is_removed_or_handed_over_is_clean() {
+    assert_clean(&base(), "fn unrelated() {}\n");
+    assert_clean(&base(), OWNER);
+
+    let copied = format!("{FIRST}{SECOND}fn copy() {{}}\n\n{}", base());
+    assert_clean(&base(), &copied);
+
+    let handed_down = format!("{OWNER}\n{FIRST}{SECOND}fn inner() {{}}\n");
+    assert_clean(&base(), &handed_down);
+
+    let into_another_scope = format!("impl Node {{\n{FIRST}{SECOND}fn inner() {{}}\n}}\n{OWNER}");
+    assert_clean(&base(), &into_another_scope);
+
+    let owner_redocumented = format!("{FIRST}{SECOND}fn inner() {{}}\n\n/// Wraps it.\n{OWNER}");
+    assert_clean(&base(), &owner_redocumented);
+
+    let twin = format!("{FIRST}{SECOND}fn twin() {{}}\n\n{}", base());
+    let dropped_below_its_twin = format!("{FIRST}{SECOND}fn twin() {{}}\n\n{OWNER}");
+    assert_clean(&twin, &dropped_below_its_twin);
+}
+
+#[test]
+fn putting_a_spliced_block_back_on_its_owner_is_clean() {
+    let spliced = format!("{FIRST}{SECOND}const SPLICED: usize = 1;\n\n{OWNER}");
+    let repaired = format!("const SPLICED: usize = 1;\n\n{}", base());
+    assert_clean(&spliced, &repaired);
+}
+
+#[test]
+fn a_block_without_a_letter_is_not_tracked() {
+    let ruled = format!("/// ----\n{OWNER}");
+    let spliced = format!("/// ----\nconst SPLICED: usize = 1;\n{OWNER}");
+    assert_clean(&ruled, &spliced);
+    assert_clean("", &spliced);
+}
