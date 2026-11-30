@@ -9,7 +9,7 @@ use pipestream_search::pb::DocumentWriteReceipt;
 use pipestream_search::raft::RaftHost;
 
 use super::control_adversarial::raft_kit::{self, Voters};
-use super::inflight::{accepted_receipt, with_write_parked};
+use super::inflight::{accepted_receipt, with_lease, with_write_parked};
 use super::{catalog_write, mark};
 
 /// The write is parked inside its transaction and held there for longer
@@ -57,10 +57,11 @@ pub async fn lose_the_leader_with_a_write_in_flight(
         cluster.host(*other).heal();
     }
     catch_up_to_the_successor(cluster, &old_leader, successor).await;
-    let replay = old_leader
-        .with_admission("alice", |admission| catalog.accept(admission, &inflight))
-        .await
-        .unwrap();
+    let replay = with_lease(&old_leader, |admission| {
+        catalog.accept(admission, &inflight)
+    })
+    .await
+    .unwrap();
     assert_eq!(
         replay,
         Acceptance::Accepted(DocumentWriteReceipt {

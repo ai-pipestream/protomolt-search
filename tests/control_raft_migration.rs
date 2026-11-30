@@ -43,7 +43,7 @@ use raft_kit::Voters;
 
 use cold::restart_from_cold;
 use control_adversarial::kit::scratch::scratch_path;
-use inflight::{freeze_leases, write_through};
+use inflight::{freeze_leases, with_lease, write_through};
 use leader_loss::lose_the_leader_with_a_write_in_flight;
 use replace::replace_a_lost_member;
 
@@ -156,13 +156,11 @@ async fn bridge_active(
     voters.revision += 1;
     let preparation = decision.owner.clone().unwrap();
     let store = voters.host(leader).store().unwrap();
-    let managed = voters
-        .host(leader)
-        .with_admission("alice", |admission| {
-            catalog.bind_prepared_owner(admission, &store, &preparation, 1 << 20)
-        })
-        .await
-        .unwrap();
+    let managed = with_lease(voters.host(leader), |admission| {
+        catalog.bind_prepared_owner(admission, &store, &preparation, 1 << 20)
+    })
+    .await
+    .unwrap();
     let verified = managed.completion().unwrap();
     let confirm = confirm_command(&authority, voters.revision, verified.completion().clone());
     let confirmed = voters
@@ -188,9 +186,7 @@ async fn bridge_active(
         .unwrap();
     assert_eq!(activated.code, 0, "{}", activated.message);
     voters.revision += 1;
-    voters
-        .host(leader)
-        .with_admission("alice", |admission| managed.activate(admission))
+    with_lease(voters.host(leader), |admission| managed.activate(admission))
         .await
         .unwrap()
 }

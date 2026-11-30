@@ -13,7 +13,12 @@ use std::time::Duration;
 
 use pipestream_search::document_catalog::{Acceptance, ActiveManagedCatalog};
 use pipestream_search::pb::{AcceptDocumentRequest, DocumentWriteReceipt};
+use pipestream_search::raft::reasons::{
+    reason_of, LEASE_LEADER_UNREACHABLE, LEASE_NO_LINEARIZABLE_READ,
+};
 use pipestream_search::raft::RaftHost;
+use pipestream_search::source_authority::{LeasedAdmission, SourceAdmission};
+use tonic::Status;
 
 use super::control_adversarial::raft_kit::Voters;
 
@@ -29,6 +34,46 @@ pub fn freeze_leases(voters: &Voters) {
     }
 }
 
+/// Pause between lease attempts refused for want of a timely quorum.
+const LEASE_RETRY: Duration = Duration::from_millis(50);
+
+/// A lease for alice on `host`. A lease read that collected no quorum in
+/// time (`lease.no_linearizable_read`, or `lease.leader_unreachable` on
+/// a forwarded lease) admitted nothing, and is a refusal the caller may
+/// retry: on an oversubscribed host the read's heartbeat round trips can
+/// miss the read timeout. It is retried until [`EVENT_CEILING`]; every
+/// other refusal, and a quorum still missing at the ceiling, fails by
+/// name.
+pub async fn lease(host: &RaftHost) -> LeasedAdmission {
+    let deadline = tokio::time::Instant::now() + EVENT_CEILING;
+    loop {
+        match host.lease("alice").await {
+            Ok(leased) => return leased,
+            Err(refused) if quorum_missed(&refused) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(LEASE_RETRY).await;
+            }
+            Err(refused) => panic!("no lease for alice: {refused}"),
+        }
+    }
+}
+
+fn quorum_missed(refused: &Status) -> bool {
+    matches!(
+        reason_of(refused),
+        Some(LEASE_NO_LINEARIZABLE_READ | LEASE_LEADER_UNREACHABLE)
+    )
+}
+
+/// Run `work` under a lease from [`lease`].
+pub async fn with_lease<T>(
+    host: &RaftHost,
+    work: impl FnOnce(&SourceAdmission<'_>) -> Result<T, Status>,
+) -> Result<T, Status> {
+    let leased = lease(host).await;
+    let admission = leased.admission()?;
+    work(&admission)
+}
+
 /// One write through `node`, required `Accepted`.
 pub async fn write_through(
     voters: &Voters,
@@ -36,11 +81,11 @@ pub async fn write_through(
     catalog: &ActiveManagedCatalog,
     request: &AcceptDocumentRequest,
 ) -> DocumentWriteReceipt {
-    let accepted = voters
-        .host(node)
-        .with_admission("alice", |admission| catalog.accept(admission, request))
-        .await
-        .expect("the write is admitted");
+    let accepted = with_lease(voters.host(node), |admission| {
+        catalog.accept(admission, request)
+    })
+    .await
+    .expect("the write is admitted");
     accepted_receipt(accepted)
 }
 
@@ -70,8 +115,7 @@ pub async fn with_write_parked(
 ) -> Acceptance {
     let gate = catalog.arm_precommit_gate();
     let mut task = tokio::spawn(async move {
-        host.with_admission("alice", |admission| catalog.accept(admission, &request))
-            .await
+        with_lease(&host, |admission| catalog.accept(admission, &request)).await
     });
     tokio::time::timeout(EVENT_CEILING, async {
         tokio::select! {
