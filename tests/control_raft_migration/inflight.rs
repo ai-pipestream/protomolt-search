@@ -8,6 +8,7 @@
 //! admission suites. Events the test orders against a write in flight are
 //! ordered with the catalog's precommit gate, not with sleeps.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use pipestream_search::source_authority::{LeasedAdmission, SourceAdmission};
 use tonic::Status;
 
 use super::control_adversarial::raft_kit::Voters;
+use super::mark;
 
 /// Bound on waits for an event the test itself causes. Reaching it is a
 /// failure by name, never a slow pass.
@@ -37,6 +39,15 @@ pub fn freeze_leases(voters: &Voters) {
 /// Pause between lease attempts refused for want of a timely quorum.
 const LEASE_RETRY: Duration = Duration::from_millis(50);
 
+/// Lease attempts retried in this run, printed with the run's evidence:
+/// an unloaded run reports 0, so a lease that is always refused once and
+/// then granted shows up as a count instead of passing silently.
+static LEASE_RETRIES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn lease_retries() -> usize {
+    LEASE_RETRIES.load(Ordering::SeqCst)
+}
+
 /// A lease for alice on `host`. A lease read that collected no quorum in
 /// time (`lease.no_linearizable_read`, or `lease.leader_unreachable` on
 /// a forwarded lease) admitted nothing, and is a refusal the caller may
@@ -50,6 +61,8 @@ pub async fn lease(host: &RaftHost) -> LeasedAdmission {
         match host.lease("alice").await {
             Ok(leased) => return leased,
             Err(refused) if quorum_missed(&refused) && tokio::time::Instant::now() < deadline => {
+                let retry = LEASE_RETRIES.fetch_add(1, Ordering::SeqCst) + 1;
+                mark(&format!("lease retry {retry}: {}", refused.message()));
                 tokio::time::sleep(LEASE_RETRY).await;
             }
             Err(refused) => panic!("no lease for alice: {refused}"),

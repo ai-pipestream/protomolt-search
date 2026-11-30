@@ -396,5 +396,8 @@ async fn the_fleet_map_installs_into_a_group_that_survives_the_exercise() {
     .await;
 
     cluster.shutdown().await;
-    mark("done");
+    mark(&format!(
+        "done; {} lease attempts retried for want of a timely quorum",
+        inflight::lease_retries()
+    ));
 }
