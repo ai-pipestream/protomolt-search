@@ -90,6 +90,9 @@ pub fn toy_stem(word: &str) -> String {
     w
 }
 
+/// Shared log of `(query_text, candidate_texts)` pairs received by `RerankAndHighlight`.
+pub type RerankCallLog = Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
+
 /// Deterministic mock implementation of `turbo.result.v1.AnalysisService`.
 pub struct MockAnalysis {
     /// Whether this mock advertises NER/geo layers in `Capabilities`.
@@ -113,7 +116,7 @@ pub struct MockAnalysis {
     /// call takes one unit of, in the lane its `x-turbo-priority` names.
     pub lanes: Option<Arc<PriorityLanes>>,
     /// Recorded `(query_text, candidate_texts)` pairs received by `RerankAndHighlight`.
-    pub rerank_log: Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>,
+    pub rerank_log: RerankCallLog,
 }
 
 impl Default for MockAnalysis {
@@ -280,7 +283,7 @@ pub async fn start_mock_analysis_without_dual_identity() -> (
 pub async fn start_mock_analysis_recording_rerank() -> (
     String,
     JoinHandle<Result<(), TransportError>>,
-    Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>,
+    RerankCallLog,
 ) {
     let rerank_log = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (address, handle) = start_mock(MockAnalysis {
