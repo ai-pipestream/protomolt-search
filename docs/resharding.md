@@ -215,8 +215,9 @@ parents. Compaction sees one shard, so it never restores a proof a sealed
 segment lost: a rebuild from the log carries `true` only when the replayed
 rows prove it and every sealed segment it replaces held it, and a rebuild from
 sealed segments carries the input set's. Rows that never sealed are judged by
-the replay alone, so a raw lineage row deleted before its tail sealed leaves
-no mark. A snapshot restore keeps every segment's bit.
+the replay alone: a raw lineage row deleted and compacted away before its tail
+seals leaves no mark, and once that tail seals its segment keeps `false`. A
+snapshot restore keeps every segment's bit.
 `NodeServiceImpl::parents_colocated` reports whether every sealed segment, the
 frozen part and the tail of a shard carry it. Correctness never depends on the
 bit: a coordinator may skip parent completion only when every consulted shard
