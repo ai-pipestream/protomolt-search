@@ -110,7 +110,6 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
         staged_selection: knobs.staged_selection,
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
-        finish_settle_us: knobs.finish_settle_us,
         floor_prune: knobs.floor_prune,
         floor_greediness_ppm: knobs.floor_greediness_ppm,
         floor_clamp_min: knobs.floor_clamp_min,

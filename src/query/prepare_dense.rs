@@ -18,7 +18,6 @@ pub(super) struct PolicyKnobs {
     pub(super) enumerate_max_rows: Option<u32>,
     pub(super) patience_saturation_ppm: Option<u32>,
     pub(super) patience_hops: Option<u32>,
-    pub(super) finish_settle_us: Option<u32>,
     pub(super) floor_prune: Option<bool>,
     pub(super) floor_greediness_ppm: Option<u32>,
     pub(super) floor_clamp_min: Option<u32>,
@@ -39,7 +38,6 @@ impl PolicyKnobs {
         };
         PolicyKnobs {
             enumerate_max_rows: point.and_then(|p| p.enumerate_max_rows),
-            finish_settle_us: point.and_then(|p| p.finish_settle_us),
             floor_prune: point.and_then(|p| p.floor_greediness_ppm.map(|_| true)),
             floor_greediness_ppm: point.and_then(|p| p.floor_greediness_ppm),
             floor_clamp_min: point.and_then(|p| p.floor_clamp_min),
@@ -168,12 +166,6 @@ pub(super) fn fp32_pool(shape: &Shape<'_>, dense: &DensePlan) -> Result<bool, St
                 return Err(refuse(
                     "FP32 precision on a quantized provider is served on a single dense \
                      selection only; composite fusion consumes provider-native dense scores",
-                ));
-            }
-            if dense.knobs.finish_settle_us.is_some() {
-                return Err(refuse(
-                    "composite fusion does not drive settle-finish timers and cannot serve \
-                     finish_settle_us",
                 ));
             }
             Ok(false)

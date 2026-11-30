@@ -88,10 +88,10 @@ fn unary_staged_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutio
     .unwrap()
 }
 
-fn streaming_settle_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutionPolicy {
+fn streaming_walk_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutionPolicy {
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
-        policy_id: "hnsw-stream-settle-v2".into(),
+        policy_id: "hnsw-stream-walk-v2".into(),
         embedding_model: "test-embed".into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
@@ -108,7 +108,6 @@ fn streaming_settle_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExec
             filter_selectivity_ppm_max: 1_000_000,
             candidates: depth,
             measured_recall_ppm: 990_000,
-            finish_settle_us: Some(250),
             mode: DenseExecutionMode::Balanced as i32,
             technique: DenseTechnique::HnswWalk as i32,
             selection_precision: DenseScorePrecision::Fp32 as i32,
@@ -274,28 +273,31 @@ async fn composite_and_hybrid_routes_classify_decomposed_streaming_and_unary_leg
     }
 }
 
+/// AUTO's outcome for one request against the streaming-walk policy.
+async fn auto_outcome(
+    coordinator: &CoordinatorServiceImpl,
+    request: QueryRequest,
+) -> pipestream_search::pb::DenseExecutionOutcome {
+    let resp = run_query(coordinator, request).await;
+    assert!(!resp.hits.is_empty());
+    resp.dense_execution.unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn decomposed_composite_auto_falls_back_cleanly_when_streaming_point_sets_finish_settle() {
+async fn a_streaming_point_qualifies_streaming_routes_only() {
     let fleet = start_hnsw_fleet(2, 64, 0x4A5E_8101, false).await;
     let live = fleet.coordinator.live_dense_identity().await.unwrap();
-    let policy = streaming_settle_policy(&live, 5, 24);
+    let policy = streaming_walk_policy(&live, 5, 24);
     let qvec = unit_vectors(1, DIM, 0x4A5E_8102);
-
-    let single_stream = fleet
-        .coordinator
-        .clone()
-        .with_stream_search(true)
-        .with_dense_execution_policy(policy.clone());
-    let single_out = run_query(
-        &single_stream,
-        dense_request(&qvec, 5, DenseExecutionMode::Auto),
-    )
-    .await
-    .dense_execution
-    .unwrap();
-    assert!(single_out.policy_qualified);
-    assert_eq!(single_out.candidate_depth, 24);
-    assert_eq!(single_out.policy_point.unwrap().finish_settle_us, Some(250));
+    let decomposed = || {
+        composite_request(
+            &qvec,
+            5,
+            DenseExecutionMode::Auto,
+            strat::Strategy::Decomposed(DecomposedScore::default()),
+        )
+    };
+    let single = || dense_request(&qvec, 5, DenseExecutionMode::Auto);
 
     for stream in [false, true] {
         let coordinator = fleet
@@ -303,27 +305,25 @@ async fn decomposed_composite_auto_falls_back_cleanly_when_streaming_point_sets_
             .clone()
             .with_stream_search(stream)
             .with_dense_execution_policy(policy.clone());
-        let before = dense_policy_drift_total();
-        let resp = run_query(
-            &coordinator,
-            composite_request(
-                &qvec,
-                5,
-                DenseExecutionMode::Auto,
-                strat::Strategy::Decomposed(DecomposedScore::default()),
-            ),
-        )
-        .await;
-        assert!(!resp.hits.is_empty());
-        let out = resp.dense_execution.unwrap();
-        assert_eq!(out.resolved_mode, DenseExecutionMode::Exhaustive as i32);
-        assert!(!out.policy_qualified);
-        assert_eq!(out.techniques[0].technique, DenseTechnique::Fp32Scan as i32);
-        assert!(
-            out.fallback_reason.contains("candidate streaming"),
-            "{}",
-            out.fallback_reason
-        );
-        assert!(dense_policy_drift_total() > before, "stream={stream}");
+        // A decomposed composite streams its dense leg whatever the
+        // coordinator's own transport is.
+        let mut streamed = vec![auto_outcome(&coordinator, decomposed()).await];
+        let single_out = auto_outcome(&coordinator, single()).await;
+        if stream {
+            streamed.push(single_out);
+        } else {
+            assert!(!single_out.policy_qualified);
+            assert_eq!(
+                single_out.resolved_mode,
+                DenseExecutionMode::Exhaustive as i32
+            );
+        }
+        for out in streamed {
+            assert!(out.policy_qualified, "stream={stream}");
+            assert_eq!(out.resolved_mode, DenseExecutionMode::Balanced as i32);
+            assert_eq!(out.candidate_depth, 24);
+            assert_eq!(out.techniques[0].technique, DenseTechnique::HnswWalk as i32);
+            assert!(out.fallback_reason.is_empty(), "{}", out.fallback_reason);
+        }
     }
 }

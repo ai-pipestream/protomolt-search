@@ -35,9 +35,6 @@ fn check_capabilities(
     if point.patience_hops.is_some() && !caps.patience {
         return refuse("patience early stopping");
     }
-    if point.finish_settle_us.is_some() && !caps.candidate_stream {
-        return refuse("candidate streaming");
-    }
     if (point.floor_greediness_ppm.is_some() || point.floor_clamp_min.is_some())
         && !caps.floor_pruning
     {
@@ -68,20 +65,12 @@ pub(crate) fn qualified(
         && (strategy != Strategy::Default
             || point.enumerate_max_rows.is_some()
             || point.patience_hops.is_some()
-            || point.finish_settle_us.is_some()
             || point.floor_greediness_ppm.is_some()
             || point.floor_clamp_min.is_some())
     {
         return Err(DenseExecutionError::InvalidRequest(
             "BITPLANE_STAGED policy point must use DEFAULT filter_strategy without graph controls"
                 .to_string(),
-        ));
-    }
-    if point.shape == crate::pb::DenseExecutionShape::Unary as i32
-        && point.finish_settle_us.is_some()
-    {
-        return Err(DenseExecutionError::InvalidRequest(
-            "UNARY policy point must not set finish_settle_us".to_string(),
         ));
     }
     check_capabilities(point, caps)?;

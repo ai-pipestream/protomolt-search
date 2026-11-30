@@ -138,10 +138,6 @@ fn malformed_staged_and_shape_cases() -> Vec<(Mutation, &'static str)> {
             }),
             "BITPLANE_STAGED point must not set",
         ),
-        (
-            Box::new(|d| d.points[0].finish_settle_us = Some(250)),
-            "UNARY point must not set finish_settle_us",
-        ),
     ]
 }
 
