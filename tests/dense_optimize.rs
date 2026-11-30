@@ -182,6 +182,17 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
         }
     }
 
+    // A stream a finish window ends on a timer is never measured.
+    let windowed = CoordinatorServiceImpl::new(addrs.clone())
+        .with_stream_search(true)
+        .with_stream_finish_deadline(Some(std::time::Duration::from_secs(30)));
+    let refused =
+        SearchService::optimize_dense_policy(&windowed, Request::new(optimize_request(false)))
+            .await
+            .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(refused.message().contains("finish window"), "{refused}");
+
     let streaming = CoordinatorServiceImpl::new(addrs).with_stream_search(true);
     let stream_doc =
         SearchService::optimize_dense_policy(&streaming, Request::new(optimize_request(false)))

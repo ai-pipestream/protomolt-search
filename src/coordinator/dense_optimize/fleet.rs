@@ -47,6 +47,15 @@ impl CoordinatorServiceImpl {
         } else {
             DenseExecutionShape::Unary
         };
+        if shape == DenseExecutionShape::Streaming
+            && (self.stream_finish_settle.is_some() || self.stream_finish_deadline.is_some())
+        {
+            return Err(Status::failed_precondition(
+                "optimize dense policy: this coordinator ends its streams on a finish window \
+                 (stream_finish_settle_us or stream_finish_deadline_us); a walk a timer cuts \
+                 cannot be measured, and AUTO serves no point under one",
+            ));
+        }
         Ok(Fleet {
             caps: profile.caps,
             identity: profile.identity,

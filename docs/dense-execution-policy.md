@@ -184,6 +184,10 @@ produces the policy:
   `document_visibility` (or caller filters) where live visible selectivity is
   below `1,000,000` ppm, `AUTO` finds no matching selectivity band and fails
   safe to `EXHAUSTIVE`.
+- **No finish windows.** A streaming coordinator configured with
+  `--stream-finish-settle-us` or `--stream-finish-deadline-us` refuses to
+  measure: a walk a timer cuts has no repeatable recall, and `AUTO` serves no
+  point under one.
 - **Bound & Recheck.** `max_runtime_ms` bounds fleet discovery, warm-up, every
   in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
   that reaches `max_runtime_ms` before finishing every cell never installs a
