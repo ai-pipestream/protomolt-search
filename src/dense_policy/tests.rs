@@ -6,7 +6,7 @@ use crate::pb::{
     DenseScorePrecision as Precision, DenseTechnique as Technique,
 };
 
-fn point(k: u32, candidates: u32, recall: u32) -> DensePolicyPoint {
+pub(super) fn point(k: u32, candidates: u32, recall: u32) -> DensePolicyPoint {
     DensePolicyPoint {
         k,
         filter_selectivity_ppm_min: 500_000,
@@ -30,7 +30,7 @@ fn point(k: u32, candidates: u32, recall: u32) -> DensePolicyPoint {
     }
 }
 
-fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDocument {
+pub(super) fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDocument {
     let hosts = vec![local_host_profile()];
     DenseExecutionPolicyDocument {
         format_version: FORMAT_VERSION,

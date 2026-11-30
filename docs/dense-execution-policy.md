@@ -200,7 +200,9 @@ produces the policy:
 - **Install.** With `install`, `PolicySlot::install` serializes persistence
   under an async mutex, writes and fsyncs the policy on the blocking pool
   without holding the serving `RwLock` write guard, and swaps the serving `Arc`
-  atomically. `install` replaces the file at the coordinator's
+  atomically. The save and the swap run in a task of their own, so a caller
+  that disconnects mid-install cannot leave the file ahead of the serving
+  policy. `install` replaces the file at the coordinator's
   `--dense-execution-policy` path, which exists because startup required it.
 - **First policy.** Run the coordinator without `--dense-execution-policy`,
   run `dense_optimize --out=<path>` without `--install`, then restart the

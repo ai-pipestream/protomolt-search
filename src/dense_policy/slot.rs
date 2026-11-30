@@ -47,17 +47,66 @@ impl PolicySlot {
     /// Persist `policy` to the slot's file on the blocking pool under an async
     /// install mutex, then swap the serving `Arc` under a short `RwLock` write
     /// guard so disk and memory stay ordered without blocking `AUTO` readers.
-    pub async fn install(&self, policy: DenseExecutionPolicy) -> Result<(), String> {
+    /// The save and the swap run in a task of their own: a caller that goes
+    /// away mid-install cannot leave the file ahead of the serving policy.
+    pub async fn install(self: &Arc<Self>, policy: DenseExecutionPolicy) -> Result<(), String> {
         let path = self.path.clone().ok_or(
             "this coordinator has no --dense-execution-policy path to install a policy to",
         )?;
-        let _install_guard = self.install_lock.lock().await;
-        let policy = Arc::new(policy);
-        let to_save = Arc::clone(&policy);
-        tokio::task::spawn_blocking(move || to_save.save(&path))
-            .await
-            .map_err(|error| format!("join dense execution policy save task: {error}"))??;
-        *self.current.write().expect("dense policy slot poisoned") = Some(policy);
-        Ok(())
+        let slot = Arc::clone(self);
+        tokio::spawn(async move {
+            let _install_guard = slot.install_lock.lock().await;
+            let policy = Arc::new(policy);
+            let to_save = Arc::clone(&policy);
+            tokio::task::spawn_blocking(move || to_save.save(&path))
+                .await
+                .map_err(|error| format!("join dense execution policy save task: {error}"))??;
+            *slot.current.write().expect("dense policy slot poisoned") = Some(policy);
+            Ok(())
+        })
+        .await
+        .map_err(|error| format!("join dense execution policy install task: {error}"))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use super::super::tests::{document, point};
+    use super::{DenseExecutionPolicy, PolicySlot};
+
+    #[tokio::test]
+    async fn an_install_whose_caller_went_away_still_serves_what_it_saved() {
+        let dir = std::env::temp_dir().join(format!("dense-slot-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.binpb");
+        let slot = Arc::new(PolicySlot::new(None, Some(path.clone())));
+        let policy =
+            DenseExecutionPolicy::from_document(document(vec![point(10, 40, 990_000)])).unwrap();
+        let fingerprint = policy.fingerprint().to_string();
+
+        // Start the install, then drop the caller before it finishes.
+        let mut install = Box::pin(slot.install(policy));
+        let first = std::future::poll_fn(|cx| Poll::Ready(install.as_mut().poll(cx))).await;
+        assert!(first.is_pending());
+        drop(install);
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while slot.current().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the abandoned install never swapped the serving policy");
+        assert_eq!(slot.current().unwrap().fingerprint(), fingerprint);
+        assert_eq!(
+            DenseExecutionPolicy::load(&path).unwrap().fingerprint(),
+            fingerprint
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
