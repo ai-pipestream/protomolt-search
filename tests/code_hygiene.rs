@@ -12,9 +12,10 @@
 //! 4. Zero new `docs/*.md` inline comment breadcrumbs, diff-narration or
 //!    war-story comment phrases, or retired research-dump references, and
 //!    zero `#<digits>` issue breadcrumbs.
-//! 5. Zero spliced rustdoc: no `///` block fused from two comments, attached
-//!    to the item above its owner, or cut off from its item by a blank line
-//!    (`code_hygiene/splice.rs`).
+//! 5. No spliced rustdoc that the rules of `code_hygiene/splice.rs` detect: a
+//!    `///` block fused from two comments, attached to the item above its
+//!    owner, or cut off from its item by a blank line. The rules read text
+//!    and layout, so a pass does not prove every block sits on its item.
 //!
 //! Modules above the default ceilings on the stabilization baseline are listed
 //! in `code_hygiene/ratchet.rs` keyed by top-level module path (`src/foo.rs`
