@@ -34,6 +34,7 @@ impl SegmentCatalog {
         let current = self.snapshot();
         let wanted: BTreeSet<&str> = input_ids.iter().map(String::as_str).collect();
         let expected_rows = compaction_input_rows(&current, &wanted, &sources)?;
+        let sources = keep_input_colocation(&current, &wanted, sources);
         let outputs = self.stage_compaction_outputs(sources, expected_rows)?;
         let mut manifest = current
             .published_manifest()
@@ -246,6 +247,26 @@ fn compaction_input_rows(
         return Err("compaction outputs do not share one generation".into());
     }
     Ok(expected_rows)
+}
+
+/// A compaction sees one shard, so it cannot prove a colocation its
+/// inputs did not hold: an output keeps its own claim only when every
+/// input it replaces carried the proof.
+fn keep_input_colocation<'a>(
+    current: &OpenedSegmentSet,
+    wanted: &BTreeSet<&str>,
+    mut sources: Vec<SegmentSource<'a>>,
+) -> Vec<SegmentSource<'a>> {
+    let held = current
+        .manifest
+        .segments
+        .iter()
+        .filter(|segment| wanted.contains(segment.segment_id.as_str()))
+        .all(|segment| segment.parents_colocated);
+    for source in &mut sources {
+        source.parents_colocated &= held;
+    }
+    sources
 }
 
 fn stage_compacted_segment_live_docs(

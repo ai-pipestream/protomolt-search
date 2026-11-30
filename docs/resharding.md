@@ -211,12 +211,14 @@ stable routing key (routed ingest places every chunk of a source document by
 that document's key); a raw lineage row proves nothing, and the tail it joins
 seals into a segment that carries `false`. A reshard child carries `true`
 only when all of its rows prove it and no other child holds rows of its
-parents; compaction keeps the proof (from the replayed rows, or the input
-set's when it rebuilds from sealed segments); a snapshot restore keeps every
-segment's bit. `NodeServiceImpl::parents_colocated` reports whether every
-sealed segment, the frozen part and the tail of a shard carry it. Correctness
-never depends on the bit: a coordinator may skip parent completion only when
-every consulted shard reports it.
+parents. Compaction sees one shard, so it keeps the proof and never restores
+it: a rebuild from the log carries `true` only when the replayed rows prove it
+and the segments it replaces all held it, and a rebuild from sealed segments
+carries the input set's. A snapshot restore keeps every segment's bit.
+`NodeServiceImpl::parents_colocated` reports whether every sealed segment, the
+frozen part and the tail of a shard carry it. Correctness never depends on the
+bit: a coordinator may skip parent completion only when every consulted shard
+reports it.
 
 ## Compaction
 
