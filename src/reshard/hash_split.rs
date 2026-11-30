@@ -6,7 +6,7 @@ use super::child_build::{finish_child, ChildSlot};
 use super::child_catalog::sealed;
 use super::merge_inputs::load_merge_manifests;
 use super::parent_routing::{
-    clear_scattered, logs_hold_foreign_parents, parent_child, parent_routes, scattered_parents,
+    clear_scattered, logs_hold_lineage_rows, parent_child, parent_routes, scattered_parents,
 };
 use super::replay::{read_gens_binding, replay_buckets, Replay};
 use super::split_inputs::{
@@ -117,7 +117,7 @@ pub fn split_logs_with(
     let bucket_count = inputs.manifest.bucket_count as usize;
     let cheap = n <= bucket_count && bucket_count.is_multiple_of(n);
     let mut children = if cheap
-        && !logs_hold_foreign_parents(request.gens, &inputs.manifest, request.vectors_only)?
+        && !logs_hold_lineage_rows(request.gens, &inputs.manifest, request.vectors_only)?
     {
         split_bucket_ranges(request, &inputs, analyze)?
     } else {

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use crate::wal::WalManifest;
 
-use super::replay::{replay_buckets, replay_buckets_documents, Replay};
+use super::replay::{replay_buckets_documents, Replay};
 use super::{bucket_of, ChildImage};
 
 /// Whose rows a document row travels with. The two cases are different
@@ -153,7 +153,7 @@ pub(super) fn clear_scattered(children: &mut [ChildImage], scattered: &[bool]) {
 /// document's id space, so even a row whose parent id equals its own
 /// positional id counts: its keyed siblings route by the parent's key
 /// hash, never by that coincidence.
-pub(super) fn logs_hold_foreign_parents(
+pub(super) fn logs_hold_lineage_rows(
     gens: &[PathBuf],
     manifest: &WalManifest,
     vectors_only: bool,
@@ -167,13 +167,9 @@ pub(super) fn logs_hold_foreign_parents(
     for bucket in 0..manifest.bucket_count {
         let mut replay = Replay::default();
         for gen in gens {
-            if vectors_only {
-                replay_buckets(gen, bucket..bucket + 1, count, dim, true, &mut replay)?;
-            } else {
-                // Lineage lives on documents; do not decode the
-                // generation's FP32 vector rows just to read it.
-                replay_buckets_documents(gen, bucket..bucket + 1, count, dim, &mut replay)?;
-            }
+            // Lineage lives on documents; do not decode the generation's
+            // FP32 vector rows just to read it.
+            replay_buckets_documents(gen, bucket..bucket + 1, count, dim, &mut replay)?;
         }
         replay.compact();
         if parent_routes(&replay)
