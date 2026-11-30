@@ -178,6 +178,27 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
         assert_auto_follows(&installed, unary_key(k), &out);
     }
 
+    let streaming = CoordinatorServiceImpl::new(addrs).with_stream_search(true);
+    let stream_doc =
+        SearchService::optimize_dense_policy(&streaming, Request::new(optimize_request(false)))
+            .await
+            .unwrap()
+            .into_inner()
+            .policy
+            .unwrap();
+    assert!(stream_doc
+        .points
+        .iter()
+        .all(|p| p.shape == DenseExecutionShape::Streaming as i32));
+    let _ = std::fs::remove_dir_all(dir);
+    for h in handles {
+        h.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn optimize_refuses_a_fleet_whose_answers_a_timer_decides() {
+    let (addrs, handles) = graph_fleet().await;
     // A stream a finish window ends on a timer is never measured.
     let windowed = CoordinatorServiceImpl::new(addrs.clone())
         .with_stream_search(true)
@@ -205,20 +226,6 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
         refused.message().contains("hedges to replicas"),
         "{refused}"
     );
-
-    let streaming = CoordinatorServiceImpl::new(addrs).with_stream_search(true);
-    let stream_doc =
-        SearchService::optimize_dense_policy(&streaming, Request::new(optimize_request(false)))
-            .await
-            .unwrap()
-            .into_inner()
-            .policy
-            .unwrap();
-    assert!(stream_doc
-        .points
-        .iter()
-        .all(|p| p.shape == DenseExecutionShape::Streaming as i32));
-    let _ = std::fs::remove_dir_all(dir);
     for h in handles {
         h.abort();
     }

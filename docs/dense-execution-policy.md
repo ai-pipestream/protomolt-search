@@ -175,11 +175,13 @@ produces the policy:
   names above that limit is refused, not dropped). Each truth cell
   verifies `ExhaustiveCertified` coverage without fallback; each candidate
   technique is measured at depths `k`, `2k`, `4k` and `8k`, verifying zero
-  fallback, checking the receipt's output precision against the pass, and
-  recording the bound `filter_strategy` from the execution receipt. Native approximate cells invoke in-process `SearchService::query`
-  at `k = depth`, matching the per-shard candidate fetch (`fetch_k = depth`)
-  that served `AUTO` dispatches for `policy_depth = depth` while scoring top-`k`
-  recall in `O(k)` via pre-indexed ground-truth ID sets.
+  fallback, checking the receipt's output precision and candidate depth
+  against the cell, and recording the bound `filter_strategy` from the
+  execution receipt. Native approximate cells invoke in-process
+  `SearchService::query` at `k = depth`, matching the per-shard candidate
+  fetch (`fetch_k = depth`) that served `AUTO` dispatches for
+  `policy_depth = depth` while scoring top-`k` recall in `O(k)` via
+  pre-indexed ground-truth ID sets.
 - **Unfiltered Selectivity Scope.** `OptimizeDensePolicy` measures unfiltered
   queries and records `filter_selectivity_ppm_min = filter_selectivity_ppm_max
   = 1_000_000`. On coordinators configured with restrictive
@@ -191,16 +193,17 @@ produces the policy:
   measure: a walk a timer cuts has no repeatable recall, and `AUTO` serves no
   point under one.
 - **No hedged replicas.** A coordinator with a replica configured and a
-  non-zero `hedge_delay_ms` refuses to measure, before the sweep and again at
-  its end: the fleet profile covers primaries only, and which copy answers a
-  hedged shard is a timer's call. Set `hedge_delay_ms` to 0 for the sweep. A
+  non-zero `hedge_delay_ms` refuses to measure, before the sweep, before each
+  measured query and again at the sweep's end: the fleet profile covers
+  primaries only, and which copy answers a hedged shard is a timer's call. Set `hedge_delay_ms` to 0 for the sweep. A
   replica that takes over after its primary fails mid-sweep is not detected.
 - **Latency is one pass.** Each cell is timed once, sequentially, over the
   sample queries on a live fleet. `AUTO` serves a point only when its
   `approximate_p50_us` is below its `exhaustive_p50_us`, with no margin and no
   minimum sample count, so two sweeps of one fleet can disagree on which
-  near-tie points serve. Recall on a served point does not depend on that
-  timing; which technique answers does.
+  near-tie points serve. Timing never changes a point's measured recall, but
+  it picks which qualifying point answers: the technique and the depth, each
+  at its own measured recall at or above the target.
 - **Bound & Recheck.** `max_runtime_ms` bounds fleet discovery, warm-up, every
   in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
   that reaches `max_runtime_ms` before finishing every cell never installs a

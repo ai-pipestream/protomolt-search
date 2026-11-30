@@ -18,8 +18,9 @@ impl CoordinatorServiceImpl {
     /// Refuse while a hedge delay races a replica against its primary. The
     /// fleet profile covers primaries only and which copy answers first is a
     /// timer's call, so a hedged sweep would time hosts nobody profiled. The
-    /// delay is a live knob, which is why the sweep's end asks again.
-    fn refuse_hedged_replicas(&self) -> Result<(), Status> {
+    /// delay is a live knob, which is why every measured query and the
+    /// sweep's end ask again.
+    pub(super) fn refuse_hedged_replicas(&self) -> Result<(), Status> {
         if self.knobs.hedge_delay().is_some() && self.replica_addrs.iter().any(Option::is_some) {
             return Err(Status::failed_precondition(
                 "optimize dense policy: this coordinator hedges to replicas (hedge_delay_ms \

@@ -177,6 +177,13 @@ fn verify_cell_receipt(
             spec.mode, outcome.resolved_mode, spec.technique
         )));
     }
+    if outcome.candidate_depth != spec.depth {
+        return Err(Status::internal(format!(
+            "optimize dense policy: cell {:?} fetched candidate depth {} where the sweep \
+             records {}",
+            spec.technique, outcome.candidate_depth, spec.depth
+        )));
+    }
     let strategy = DenseFilterStrategy::try_from(outcome.filter_strategy).map_err(|_| {
         Status::internal(format!(
             "optimize dense policy: unknown filter_strategy {} on receipt",
@@ -249,6 +256,7 @@ pub(super) async fn run(
         if Instant::now() >= deadline {
             return Ok(None);
         }
+        coordinator.refuse_hedged_replicas()?;
         let request = build_query_request(vector, spec);
         let started = std::time::Instant::now();
         let rpc = SearchService::query(coordinator, Request::new(request));
@@ -381,6 +389,7 @@ mod tests {
         };
         let mut staged_ok = DenseExecutionOutcome {
             resolved_mode: Mode::Balanced as i32,
+            candidate_depth: 20,
             output_precision: DenseScorePrecision::Fp32 as i32,
             filter_strategy: DenseFilterStrategy::Default as i32,
             techniques: vec![DenseTechniqueCount {
@@ -407,6 +416,7 @@ mod tests {
         };
         let downgraded_walk = DenseExecutionOutcome {
             resolved_mode: Mode::Balanced as i32,
+            candidate_depth: 20,
             output_precision: DenseScorePrecision::Fp32 as i32,
             filter_strategy: DenseFilterStrategy::Speed as i32,
             techniques: vec![DenseTechniqueCount {
@@ -419,6 +429,13 @@ mod tests {
             verify_cell_receipt(&walk_spec, Some(&downgraded_walk)).unwrap(),
             DenseFilterStrategy::Speed
         );
+        let shallow_walk = DenseExecutionOutcome {
+            candidate_depth: 10,
+            ..downgraded_walk.clone()
+        };
+        let err = verify_cell_receipt(&walk_spec, Some(&shallow_walk)).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Internal);
+        assert!(err.message().contains("candidate depth 10"), "{err}");
         let quantized_answer = DenseExecutionOutcome {
             output_precision: DenseScorePrecision::Quantized as i32,
             ..downgraded_walk

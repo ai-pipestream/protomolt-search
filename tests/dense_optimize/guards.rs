@@ -422,8 +422,10 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     assert_eq!(err.code(), Code::FailedPrecondition, "{err}");
     assert!(err.message().contains("hedges to replicas"), "{err}");
     assert!(!path.exists(), "a hedged sweep must never install");
-
+    // The parked search was the sweep's second; no third one ran hedged.
     let searches = shard.search_gate.calls.load(Ordering::SeqCst);
+    assert_eq!(searches, 2);
+
     let mut next = optimize_request(false);
     next.k = vec![10];
     let err = SearchService::optimize_dense_policy(&coordinator, Request::new(next))
