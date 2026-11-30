@@ -114,7 +114,13 @@ fn clustered_ranking(response: CollectionSearchResponse) -> Ranking {
         .collect()
 }
 
-async fn node_unary_ranking(address: &str, index_id: &str, queries: &[f32], k: usize) -> Ranking {
+async fn node_unary_ranking(
+    address: &str,
+    index_id: &str,
+    queries: &[f32],
+    k: usize,
+    allowlist: Vec<u64>,
+) -> Ranking {
     let mut client = TurboVecQueryClient::connect(address.to_string())
         .await
         .unwrap();
@@ -123,7 +129,7 @@ async fn node_unary_ranking(address: &str, index_id: &str, queries: &[f32], k: u
             index_id: index_id.to_string(),
             queries: queries.to_vec(),
             k: k as u32,
-            allowlist: Vec::new(),
+            allowlist,
         })
         .await
         .unwrap()
@@ -234,6 +240,7 @@ async fn assert_unfiltered_and_node(cluster: &PlanesCluster, queries: &[f32], bi
         &cluster.shard_zero_id,
         queries,
         K,
+        Vec::new(),
     )
     .await;
     assert_eq!(
@@ -266,14 +273,42 @@ async fn assert_unfiltered_and_node(cluster: &PlanesCluster, queries: &[f32], bi
     );
 }
 
-async fn assert_filtered_surfaces(cluster: &PlanesCluster, queries: &[f32], bit_width: usize) {
+async fn assert_label_filtered_surfaces(
+    cluster: &PlanesCluster,
+    queries: &[f32],
+    bit_width: usize,
+) {
     let admitted: Vec<u64> = (0..240).map(|step| (step * 273) as u64).collect();
     let mut allow_mask = vec![false; TOTAL_ROWS];
     for &label in &admitted {
         allow_mask[label as usize] = true;
     }
-    let expected_labels = embedded_ranking(&cluster.embedded, queries, K, Some(&allow_mask));
-    let local_labels = clustered_ranking(
+    let shard_slots: Vec<u64> = admitted
+        .iter()
+        .copied()
+        .filter(|&slot| (slot as usize) < SHARD_ZERO_ROWS)
+        .collect();
+    let shard_expected = embedded_ranking(
+        &cluster.shard_zero_embedded,
+        queries,
+        K,
+        Some(&allow_mask[..SHARD_ZERO_ROWS]),
+    );
+    let shard_actual = node_unary_ranking(
+        &cluster.shard_zero_address,
+        &cluster.shard_zero_id,
+        queries,
+        K,
+        shard_slots,
+    )
+    .await;
+    assert_eq!(
+        shard_actual, shard_expected,
+        "bit_width {bit_width} node unary label list"
+    );
+
+    let expected = embedded_ranking(&cluster.embedded, queries, K, Some(&allow_mask));
+    let local = clustered_ranking(
         cluster
             .in_process
             .search(
@@ -286,7 +321,7 @@ async fn assert_filtered_surfaces(cluster: &PlanesCluster, queries: &[f32], bit_
             .await
             .unwrap(),
     );
-    let remote_labels = clustered_ranking(
+    let remote = clustered_ranking(
         cluster
             .external
             .search(
@@ -299,15 +334,15 @@ async fn assert_filtered_surfaces(cluster: &PlanesCluster, queries: &[f32], bit_
             .await
             .unwrap(),
     );
-    assert_eq!(
-        local_labels, expected_labels,
-        "bit_width {bit_width} label list"
-    );
-    assert_eq!(
-        remote_labels, expected_labels,
-        "bit_width {bit_width} remote label list"
-    );
+    assert_eq!(local, expected, "bit_width {bit_width} label list");
+    assert_eq!(remote, expected, "bit_width {bit_width} remote label list");
+}
 
+async fn assert_bitmap_filtered_surfaces(
+    cluster: &PlanesCluster,
+    queries: &[f32],
+    bit_width: usize,
+) {
     let product_cuts = [0, 20_113, 47_999, TOTAL_ROWS];
     let bitmaps: Vec<LabelBitmap> = product_cuts
         .windows(2)
@@ -318,8 +353,31 @@ async fn assert_filtered_surfaces(cluster: &PlanesCluster, queries: &[f32], bit_
         .iter_mut()
         .step_by(3)
         .for_each(|admitted| *admitted = true);
-    let expected_bitmaps = embedded_ranking(&cluster.embedded, queries, K, Some(&bitmap_mask));
-    let local_bitmaps = clustered_ranking(
+    let shard_slots: Vec<u64> = (0..SHARD_ZERO_ROWS)
+        .filter(|&slot| bitmap_mask[slot])
+        .map(|slot| slot as u64)
+        .collect();
+    let shard_expected = embedded_ranking(
+        &cluster.shard_zero_embedded,
+        queries,
+        K,
+        Some(&bitmap_mask[..SHARD_ZERO_ROWS]),
+    );
+    let shard_actual = node_unary_ranking(
+        &cluster.shard_zero_address,
+        &cluster.shard_zero_id,
+        queries,
+        K,
+        shard_slots,
+    )
+    .await;
+    assert_eq!(
+        shard_actual, shard_expected,
+        "bit_width {bit_width} node unary bitmaps"
+    );
+
+    let expected = embedded_ranking(&cluster.embedded, queries, K, Some(&bitmap_mask));
+    let local = clustered_ranking(
         cluster
             .in_process
             .search(
@@ -332,7 +390,7 @@ async fn assert_filtered_surfaces(cluster: &PlanesCluster, queries: &[f32], bit_
             .await
             .unwrap(),
     );
-    let remote_bitmaps = clustered_ranking(
+    let remote = clustered_ranking(
         cluster
             .external
             .search(
@@ -345,14 +403,8 @@ async fn assert_filtered_surfaces(cluster: &PlanesCluster, queries: &[f32], bit_
             .await
             .unwrap(),
     );
-    assert_eq!(
-        local_bitmaps, expected_bitmaps,
-        "bit_width {bit_width} bitmaps"
-    );
-    assert_eq!(
-        remote_bitmaps, expected_bitmaps,
-        "bit_width {bit_width} remote bitmaps"
-    );
+    assert_eq!(local, expected, "bit_width {bit_width} bitmaps");
+    assert_eq!(remote, expected, "bit_width {bit_width} remote bitmaps");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -362,6 +414,7 @@ async fn bit_plane_shards_agree_across_embedded_node_and_clustered_transports() 
     for bit_width in [4, 2] {
         let cluster = build_planes_cluster(&corpus, bit_width).await;
         assert_unfiltered_and_node(&cluster, &queries, bit_width).await;
-        assert_filtered_surfaces(&cluster, &queries, bit_width).await;
+        assert_label_filtered_surfaces(&cluster, &queries, bit_width).await;
+        assert_bitmap_filtered_surfaces(&cluster, &queries, bit_width).await;
     }
 }
