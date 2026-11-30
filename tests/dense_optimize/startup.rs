@@ -2,7 +2,8 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 
@@ -23,27 +24,33 @@ fn a_missing_policy_file_fails_coordinator_startup_by_name() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn pipestream-search");
-    // A coordinator that starts serving never exits by itself; bound the
-    // wait so that outcome fails here instead of hanging the suite.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        match child.try_wait().unwrap() {
-            Some(status) => break status,
-            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the coordinator kept running without its policy file");
+    // A coordinator that starts serving never exits by itself. Reading its
+    // stderr to the end blocks until it does, so a watchdog kills it at the
+    // bound and that outcome fails here instead of hanging the suite.
+    let mut errors = child.stderr.take().unwrap();
+    let child = Arc::new(Mutex::new(child));
+    let (exited, watch) = mpsc::channel::<()>();
+    let watchdog = {
+        let child = Arc::clone(&child);
+        std::thread::spawn(move || {
+            let overran = matches!(
+                watch.recv_timeout(Duration::from_secs(30)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            if overran {
+                let _ = child.lock().unwrap().kill();
             }
-        }
+            overran
+        })
     };
     let mut stderr = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    errors.read_to_string(&mut stderr).unwrap();
+    drop(exited);
+    assert!(
+        !watchdog.join().unwrap(),
+        "the coordinator kept running without its policy file"
+    );
+    let status = child.lock().unwrap().wait().unwrap();
     assert!(!status.success(), "{stderr}");
     assert!(
         stderr.contains("read dense execution policy") && stderr.contains(path.to_str().unwrap()),

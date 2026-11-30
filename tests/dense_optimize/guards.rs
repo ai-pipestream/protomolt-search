@@ -203,7 +203,7 @@ async fn start_controlled_shard(seed: u64) -> ControlledShard {
 }
 
 #[tokio::test]
-async fn max_runtime_ms_deadline_cancels_in_flight_search_and_truncated_sweep_never_installs() {
+async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_never_installs() {
     let shard = start_controlled_shard(0x0971_0041).await;
     let dir = std::env::temp_dir().join(format!("dense-opt-trunc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -212,6 +212,10 @@ async fn max_runtime_ms_deadline_cancels_in_flight_search_and_truncated_sweep_ne
     let coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()])
         .with_dense_execution_policy_at(path.clone(), None);
 
+    // The clock is paused over real loopback gRPC. That holds because the
+    // shard search runs under `spawn_blocking`, which keeps tokio from
+    // auto-advancing a paused clock; a fixture that waited on its own thread
+    // or channel would let the clock jump straight to the deadline.
     tokio::time::pause();
 
     // For 1 sample query at k=[10]: call 1 = warmup, call 2 = truth, call 3 = cell 1
