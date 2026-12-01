@@ -28,6 +28,8 @@ mod completion;
 mod contract;
 mod control;
 mod execute;
+#[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+mod lease_clock;
 mod lifecycle;
 mod map_feed;
 mod raft_host;
@@ -45,6 +47,8 @@ pub use capacity::{
 };
 use completion::OwnerAdmission;
 pub use completion::VerifiedOwnerCompletion;
+#[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+pub use lease_clock::LeaseClock;
 pub use map_feed::MapConsumer;
 #[cfg(feature = "net")]
 pub use relay_map::AuthorityMapSource;

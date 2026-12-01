@@ -169,6 +169,8 @@ pub struct RaftHost {
     #[cfg(any(test, feature = "fault-injection"))]
     grant_gate: std::sync::Mutex<Option<Arc<GrantGate>>>,
     #[cfg(any(test, feature = "fault-injection"))]
+    lease_clock: std::sync::Mutex<Option<Arc<crate::source_authority::LeaseClock>>>,
+    #[cfg(any(test, feature = "fault-injection"))]
     snapshot_gates: Arc<super::state_machine::SnapshotGates>,
     #[cfg(any(test, feature = "fault-injection"))]
     install_fault: super::state_machine::InstallFault,
