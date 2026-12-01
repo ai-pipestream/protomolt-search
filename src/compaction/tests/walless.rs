@@ -133,13 +133,9 @@ fn unpublished_outputs(index_path: &Path) -> Vec<String> {
     left
 }
 
-/// A document whose vector has not landed when the catch-up seals: the run
-/// refuses naming the counts and takes its staged outputs with it, and the
-/// same request runs once the vector has landed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() {
-    let (index_path, node) = walless_fixture("half-row", 120);
-    segment_staging_hook::install(index_path.clone(), |node| {
+/// Install a hook at `point` that appends a document without its vector.
+fn hold_a_half_written_row_at(point: segment_staging_hook::Point, index_path: &Path) {
+    segment_staging_hook::install_at(point, index_path.to_path_buf(), |node| {
         let spec = body_spec();
         let text = "late arrival common".to_string();
         let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
@@ -159,6 +155,14 @@ async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() 
             .map(|_| ())
             .map_err(|status| status.message().to_string())
     });
+}
+
+/// A document whose vector has not landed when a seal after staging looks
+/// at the tail: the run refuses naming the counts and takes its staged
+/// outputs with it, and the same request runs once the vector has landed.
+async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
+    let (index_path, node) = walless_fixture(name, 120);
+    hold_a_half_written_row_at(point, &index_path);
     let status = compact_by_num(&node).await.unwrap_err();
     assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
     assert!(
@@ -168,6 +172,7 @@ async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() 
         "{status}"
     );
     assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+    assert!(default_work_dir(&index_path).join("build").is_dir());
     assert_eq!(served_texts(&node).len(), 121);
 
     let vector = crate::pb::AddVectorsRequest {
@@ -188,6 +193,19 @@ async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() 
     assert_eq!(texts.len(), 121);
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() {
+    a_half_written_row_at(segment_staging_hook::Point::Staged, "half-row-catch-up").await;
+}
+
+/// The cutover holds the mutation gate, so only a write that bypasses it
+/// (the hook writes under the shard lock alone) can land between its check
+/// for documents awaiting vectors and its tail seal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_written_row_at_the_cutover_seal_refuses_and_leaves_nothing_staged() {
+    a_half_written_row_at(segment_staging_hook::Point::CutoverSeal, "half-row-cutover").await;
 }
 
 fn derived_declaration(name: &str) -> Arc<crate::derived::Declaration> {

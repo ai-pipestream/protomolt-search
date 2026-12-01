@@ -11,7 +11,7 @@ use crate::segments::{SegmentCatalog, SegmentMetadata, SegmentSetManifest};
 use crate::vector::VectorIndex;
 
 #[cfg(test)]
-use super::segment_staging_hook;
+use super::segment_staging_hook::{self, Point};
 use super::shadow::{
     open_segmented_vectors, stage_compacted_images, verify_compacted_vector_descriptor,
     StageImagesSpec,
@@ -93,7 +93,7 @@ impl NodeServiceImpl {
         let staged = self.stage_segment_outputs(pre, &build)?;
         let root = crate::node::segments_root(&pre.index_path);
         #[cfg(test)]
-        if let Err(error) = segment_staging_hook::run(self, &pre.index_path) {
+        if let Err(error) = segment_staging_hook::run(Point::Staged, self, &pre.index_path) {
             crate::segments::remove_segment_dirs(&root, &staged);
             return Err(Status::internal(format!(
                 "segment compaction staging hook: {error}"
@@ -252,6 +252,12 @@ impl NodeServiceImpl {
                 ));
             }
             attempt += 1;
+            #[cfg(test)]
+            if let Err(error) = segment_staging_hook::run(Point::CutoverSeal, self, &pre.index_path)
+            {
+                crate::segments::remove_segment_dirs(root, staged);
+                return Err(Status::internal(format!("segment cutover hook: {error}")));
+            }
             self.seal_tail_beside_staged(root, staged)?;
             let _seal = self.seal_lock.lock().expect("seal lock poisoned");
             {

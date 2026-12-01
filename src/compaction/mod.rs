@@ -295,29 +295,55 @@ impl NodeServiceImpl {
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
     //! A test seam in the from-segments compaction: called on the
-    //! compaction thread once the outputs are staged, before the tail
-    //! catch-up, so a test can write through the node exactly then (or
-    //! fail the build there). Keyed by index path; one-shot.
+    //! compaction thread at a [`Point`] of the run, so a test can write
+    //! through the node exactly then (or fail the run there). Keyed by
+    //! point and index path; one-shot.
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
+    /// Where in the run the hook fires.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) enum Point {
+        /// Once the outputs are staged, before the tail catch-up.
+        Staged,
+        /// In the cutover, under the mutation gate, after the check for
+        /// documents awaiting vectors and before the cutover's tail seal.
+        CutoverSeal,
+    }
+
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;
-    static HOOKS: std::sync::Mutex<BTreeMap<PathBuf, Hook>> =
+    static HOOKS: std::sync::Mutex<BTreeMap<(Point, PathBuf), Hook>> =
         std::sync::Mutex::new(BTreeMap::new());
 
+    /// Install a hook at [`Point::Staged`].
     pub(crate) fn install(
+        index_path: PathBuf,
+        hook: impl FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send + 'static,
+    ) {
+        install_at(Point::Staged, index_path, hook);
+    }
+
+    pub(crate) fn install_at(
+        point: Point,
         index_path: PathBuf,
         hook: impl FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send + 'static,
     ) {
         assert!(HOOKS
             .lock()
             .unwrap()
-            .insert(index_path, Box::new(hook))
+            .insert((point, index_path), Box::new(hook))
             .is_none());
     }
 
-    pub(super) fn run(node: &super::NodeServiceImpl, index_path: &Path) -> Result<(), String> {
-        let hook = HOOKS.lock().unwrap().remove(index_path);
+    pub(super) fn run(
+        point: Point,
+        node: &super::NodeServiceImpl,
+        index_path: &Path,
+    ) -> Result<(), String> {
+        let hook = HOOKS
+            .lock()
+            .unwrap()
+            .remove(&(point, index_path.to_path_buf()));
         match hook {
             Some(hook) => hook(node),
             None => Ok(()),
