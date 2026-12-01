@@ -2,7 +2,10 @@
 //! refuses: it never leaves a Stage-1 score among tier scores, and the
 //! shard layout (in-process, remote, behind a relay) never moves a score.
 
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
 use super::*;
+use crate::tap::{Tap, PATIENCE};
 use common::{fit_calibration, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::{serve_node, start_relay};
@@ -65,7 +68,7 @@ fn query() -> Vec<f32> {
 /// score bits.
 async fn rescored(coordinator: &CoordinatorServiceImpl) -> Vec<(u64, u32)> {
     let rows = coordinator
-        .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
+        .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32, 0)
         .await
         .unwrap();
     assert!(
@@ -148,7 +151,7 @@ async fn a_candidate_without_a_live_tier_row_refuses_by_id_local_or_remote() {
     unknown.push((99, STAGE1));
     for (_, coordinator) in &layouts {
         let refused = coordinator
-            .rescore_matryoshka_shortlist(&unknown, &query(), FULL_DIM as u32)
+            .rescore_matryoshka_shortlist(&unknown, &query(), FULL_DIM as u32, 0)
             .await
             .unwrap_err();
         refuses(99, refused);
@@ -162,10 +165,75 @@ async fn a_candidate_without_a_live_tier_row_refuses_by_id_local_or_remote() {
         .unwrap();
     for (_, coordinator) in &layouts {
         let refused = coordinator
-            .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
+            .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32, 0)
             .await
             .unwrap_err();
         refuses(3, refused);
     }
+    server.abort();
+}
+
+/// Microseconds since the epoch, `offset_us` from now.
+fn deadline_us(offset_us: i64) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    (now.as_micros() as i64 + offset_us) as u64
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_bounds_every_shard_call_direct_or_through_a_relay() {
+    let held = Tap::held("RescoreMatryoshka");
+    let node = (*shard(0, ROWS).await).clone();
+    let service = NodeServiceImpl::into_server(node, pipestream_search::MAX_MESSAGE_BYTES);
+    let (address, server) = serve(held.wrap(service)).await;
+    let (relay_addr, _relay, relay_server) = start_relay(vec![address.clone()]).await;
+    let layouts = [
+        ("direct", CoordinatorServiceImpl::new(vec![address])),
+        ("relayed", CoordinatorServiceImpl::new(vec![relay_addr])),
+    ];
+    for (layout, coordinator) in &layouts {
+        let expired = coordinator
+            .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32, deadline_us(-1))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            expired.code(),
+            Code::DeadlineExceeded,
+            "{layout}: {expired:?}"
+        );
+        assert_eq!(
+            held.calls().arrived,
+            0,
+            "{layout}: an expired deadline asks no shard"
+        );
+    }
+    for (asked, (layout, coordinator)) in layouts.iter().enumerate() {
+        let started = Instant::now();
+        let refused = coordinator
+            .rescore_matryoshka_shortlist(
+                &shortlist(),
+                &query(),
+                FULL_DIM as u32,
+                deadline_us(300_000),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Code::DeadlineExceeded,
+            "{layout}: {refused:?}"
+        );
+        assert!(
+            started.elapsed() < PATIENCE,
+            "{layout} waited out the held shard"
+        );
+        held.until("the bounded call", |calls| calls.arrived > asked)
+            .await;
+        assert!(
+            held.grpc_timeouts()[asked].is_some(),
+            "{layout}: the shard call carried no deadline"
+        );
+    }
+    held.release();
+    relay_server.abort();
     server.abort();
 }

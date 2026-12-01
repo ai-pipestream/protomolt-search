@@ -1,5 +1,6 @@
 //! A tap on one route of a served gRPC service: it keeps the request
-//! bytes of every call to that route and what each was answered, counts
+//! bytes and `grpc-timeout` of every call to that route and what each
+//! was answered, counts
 //! the calls that arrived, were answered, or were dropped before an
 //! answer, and can hold them all at the door until the test opens it.
 //! A tap can also be told to refuse the route itself.
@@ -33,6 +34,7 @@ pub struct Calls {
 pub struct Tap {
     route: &'static str,
     requests: Mutex<Vec<Bytes>>,
+    timeouts: Mutex<Vec<Option<String>>>,
     answers: Mutex<Vec<Option<Status>>>,
     refusal: Mutex<Option<Status>>,
     calls: watch::Sender<Calls>,
@@ -54,6 +56,7 @@ impl Tap {
         Arc::new(Self {
             route,
             requests: Mutex::new(Vec::new()),
+            timeouts: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
             refusal: Mutex::new(None),
             calls: watch::Sender::new(Calls::default()),
@@ -74,6 +77,11 @@ impl Tap {
     /// reply, the status for a refusal.
     pub fn answers(&self) -> Vec<Option<Status>> {
         self.answers.lock().unwrap().clone()
+    }
+
+    /// Each call's `grpc-timeout` header, in arrival order.
+    pub fn grpc_timeouts(&self) -> Vec<Option<String>> {
+        self.timeouts.lock().unwrap().clone()
     }
 
     pub fn calls(&self) -> Calls {
@@ -172,6 +180,12 @@ where
             let (parts, body) = request.into_parts();
             let frame = body.collect().await.expect("request body").to_bytes();
             tap.requests.lock().unwrap().push(frame.clone());
+            let timeout = parts.headers.get("grpc-timeout");
+            let timeout = timeout.and_then(|value| value.to_str().ok());
+            tap.timeouts
+                .lock()
+                .unwrap()
+                .push(timeout.map(str::to_owned));
             let mut flight = InFlight {
                 tap: Arc::clone(&tap),
                 answered: false,

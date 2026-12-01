@@ -1,4 +1,4 @@
-//! Embedding backend checks and bounded SPLADE fan-out.
+//! Embedding backend checks and bounded SPLADE and Matryoshka fan-outs.
 
 use std::collections::BTreeMap;
 
@@ -47,12 +47,18 @@ impl CoordinatorServiceImpl {
     /// the same node computation, so the layout never changes a score.
     /// Every candidate is scored in the tier's space or the call refuses
     /// by name: a Stage-1 score is never ranked among tier scores.
+    /// `finish_deadline_us` (`0` = unbounded) bounds the call: each shard
+    /// call carries the time left, and a deadline that passes refuses
+    /// DEADLINE_EXCEEDED. The RPC applies no visibility and no read-version
+    /// pin, so a caller passes only ids its request may see.
     pub async fn rescore_matryoshka_shortlist(
         &self,
         candidates: &[(u64, f32)],
         query: &[f32],
         target_dim: u32,
+        finish_deadline_us: u64,
     ) -> Result<Vec<(u64, f32)>, Status> {
+        let remaining = crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?;
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
@@ -66,14 +72,21 @@ impl CoordinatorServiceImpl {
         let mut asked = Vec::with_capacity(coordinator.node_addrs.len());
         for (shard, addr) in coordinator.node_addrs.iter().enumerate() {
             let mut link = coordinator.node_client(addr)?;
-            let request = Request::new(request.clone());
+            let mut request = Request::new(request.clone());
+            if let Some(remaining) =
+                crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?
+            {
+                request.set_timeout(remaining);
+            }
             let task = tasks.spawn(async move {
                 let reply = link.rescore_matryoshka(request).await;
                 (shard, reply.map(tonic::Response::into_inner))
             });
             asked.push((shard, task.id()));
         }
-        let replies = Self::replies_in_shard_order("Matryoshka rescoring", tasks, &asked).await?;
+        let run = Self::replies_in_shard_order("Matryoshka rescoring", tasks, &asked);
+        let replies =
+            within_deadline("Matryoshka rescoring", finish_deadline_us, remaining, run).await?;
         let tier_scores: HashMap<u64, f32> = replies
             .into_values()
             .flat_map(|reply| reply.scores)
@@ -144,18 +157,7 @@ impl CoordinatorServiceImpl {
             filter_cel,
             finish_deadline_us,
         });
-        let result = match remaining {
-            Some(remaining) => tokio::time::timeout(remaining, run)
-                .await
-                .map_err(|_| Status::deadline_exceeded("SPLADE query deadline expired"))?,
-            None => run.await,
-        };
-        if matches!(&result, Err(status) if status.code() == tonic::Code::Cancelled)
-            && crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us).is_err()
-        {
-            return Err(Status::deadline_exceeded("SPLADE query deadline expired"));
-        }
-        result
+        within_deadline("SPLADE query", finish_deadline_us, remaining, run).await
     }
 
     /// Score under one read version per shard. A caller that already
@@ -293,6 +295,30 @@ impl CoordinatorServiceImpl {
         }
         Ok((tasks, asked))
     }
+}
+
+/// `run` bounded by the `remaining` time before `finish_deadline_us`:
+/// a run that outlasts it, or one a shard server cut short at that
+/// deadline (it answers CANCELLED), refuses DEADLINE_EXCEEDED.
+async fn within_deadline<T>(
+    what: &str,
+    finish_deadline_us: u64,
+    remaining: Option<std::time::Duration>,
+    run: impl std::future::Future<Output = Result<T, Status>>,
+) -> Result<T, Status> {
+    let expired = || Status::deadline_exceeded(format!("{what} deadline expired"));
+    let result = match remaining {
+        Some(remaining) => tokio::time::timeout(remaining, run)
+            .await
+            .map_err(|_| expired())?,
+        None => run.await,
+    };
+    if matches!(&result, Err(status) if status.code() == tonic::Code::Cancelled)
+        && crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us).is_err()
+    {
+        return Err(expired());
+    }
+    result
 }
 
 #[cfg(test)]
