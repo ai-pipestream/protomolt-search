@@ -579,6 +579,7 @@ async fn matryoshka_active_tier_indexes_compact_prefix_and_rescores_higher_tier_
     full_query[8] = 0.8660254;
     let rescored = coord
         .rescore_matryoshka_shortlist(&[(0, 0.5), (1, 0.4)], &full_query, 16)
+        .await
         .unwrap();
     assert_eq!(rescored.len(), 2);
     assert_eq!(

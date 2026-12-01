@@ -1,9 +1,11 @@
 //! The Matryoshka tier rescore ranks a shortlist in one score space or
-//! refuses: it never leaves a Stage-1 score among tier scores.
+//! refuses: it never leaves a Stage-1 score among tier scores, and the
+//! shard layout (in-process, remote, behind a relay) never moves a score.
 
 use super::*;
 use common::{fit_calibration, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::harness::{serve_node, start_relay};
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::{AddVectorsRequest, DeleteDocumentsRequest};
@@ -59,52 +61,98 @@ fn query() -> Vec<f32> {
     corpus()[2 * FULL_DIM..3 * FULL_DIM].to_vec()
 }
 
-#[tokio::test]
-async fn three_shards_rescore_a_shortlist_bit_for_bit_as_one_shard_does() {
-    let one = CoordinatorServiceImpl::with_local_nodes(vec![shard(0, ROWS).await]);
-    let three = CoordinatorServiceImpl::with_local_nodes(vec![
-        shard(0, 2).await,
-        shard(2, 3).await,
-        shard(5, 1).await,
-    ]);
-    let expected = one
+/// The whole shortlist rescored through `coordinator`, as ids and
+/// score bits.
+async fn rescored(coordinator: &CoordinatorServiceImpl) -> Vec<(u64, u32)> {
+    let rows = coordinator
         .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
+        .await
         .unwrap();
-    let actual = three
-        .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
-        .unwrap();
-    assert_eq!(expected.len(), ROWS);
-    assert_eq!(expected[0].0, 2, "the query is row 2's own vector");
-    let bits = |rows: &[(u64, f32)]| -> Vec<(u64, u32)> {
-        rows.iter()
-            .map(|&(id, score)| (id, score.to_bits()))
-            .collect()
-    };
-    assert_eq!(bits(&actual), bits(&expected));
     assert!(
-        actual.iter().all(|&(_, score)| score.abs() <= 1.0001),
-        "a Stage-1 score survived the rescore: {actual:?}"
+        rows.iter().all(|&(_, score)| score.abs() <= 1.0001),
+        "a Stage-1 score survived the rescore: {rows:?}"
     );
+    rows.into_iter()
+        .map(|(id, score)| (id, score.to_bits()))
+        .collect()
+}
+
+/// The corpus split over three shards.
+async fn three_shards() -> Vec<Arc<NodeServiceImpl>> {
+    let mut nodes = Vec::new();
+    for (slot_offset, rows) in [(0, 2), (2, 3), (5, 1)] {
+        nodes.push(shard(slot_offset, rows).await);
+    }
+    nodes
 }
 
 #[tokio::test]
-async fn a_candidate_without_a_live_tier_row_refuses_by_id() {
+async fn three_shards_rescore_a_shortlist_bit_for_bit_as_one_shard_does() {
+    let one = CoordinatorServiceImpl::with_local_nodes(vec![shard(0, ROWS).await]);
+    let three = CoordinatorServiceImpl::with_local_nodes(three_shards().await);
+    let expected = rescored(&one).await;
+    assert_eq!(expected.len(), ROWS);
+    assert_eq!(expected[0].0, 2, "the query is row 2's own vector");
+    assert_eq!(rescored(&three).await, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_and_relayed_shards_rescore_bit_for_bit_as_in_process_shards_do() {
+    let nodes = three_shards().await;
+    let mut addrs = Vec::new();
+    let mut servers = Vec::new();
+    for node in &nodes {
+        let (addr, server) = serve_node((**node).clone()).await;
+        addrs.push(addr);
+        servers.push(server);
+    }
+    let (relay_addr, _relay, relay_server) = start_relay(addrs[..2].to_vec()).await;
+    let expected = rescored(&CoordinatorServiceImpl::with_local_nodes(nodes)).await;
+    assert_eq!(expected.len(), ROWS);
+    assert_eq!(expected[0].0, 2, "the query is row 2's own vector");
+    let remote = CoordinatorServiceImpl::new(addrs.clone());
+    assert_eq!(rescored(&remote).await, expected, "three remote shards");
+    let relayed = CoordinatorServiceImpl::new(vec![relay_addr, addrs[2].clone()]);
+    assert_eq!(
+        rescored(&relayed).await,
+        expected,
+        "two shards behind a relay"
+    );
+    relay_server.abort();
+    for server in servers {
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_candidate_without_a_live_tier_row_refuses_by_id_local_or_remote() {
     let node = shard(0, ROWS).await;
-    let coordinator = CoordinatorServiceImpl::with_local_nodes(vec![Arc::clone(&node)]);
+    let (address, server) = serve_node((*node).clone()).await;
+    let layouts = [
+        (
+            "local",
+            CoordinatorServiceImpl::with_local_nodes(vec![Arc::clone(&node)]),
+        ),
+        ("remote", CoordinatorServiceImpl::new(vec![address])),
+    ];
+    let refuses = |missing: u64, refused: tonic::Status| {
+        assert_eq!(refused.code(), Code::FailedPrecondition);
+        let expected = format!("candidate {missing} has no live tier-16 row");
+        assert!(
+            refused.message().contains(&expected),
+            "{}",
+            refused.message()
+        );
+    };
     let mut unknown = shortlist();
     unknown.push((99, STAGE1));
-    let refused = coordinator
-        .rescore_matryoshka_shortlist(&unknown, &query(), FULL_DIM as u32)
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(
-        refused
-            .message()
-            .contains("candidate 99 has no live tier-16 row"),
-        "{}",
-        refused.message()
-    );
-
+    for (_, coordinator) in &layouts {
+        let refused = coordinator
+            .rescore_matryoshka_shortlist(&unknown, &query(), FULL_DIM as u32)
+            .await
+            .unwrap_err();
+        refuses(99, refused);
+    }
     NodeLink::local(node)
         .delete_documents(DeleteDocumentsRequest {
             doc_ids: vec![3],
@@ -112,34 +160,12 @@ async fn a_candidate_without_a_live_tier_row_refuses_by_id() {
         })
         .await
         .unwrap();
-    let refused = coordinator
-        .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(
-        refused
-            .message()
-            .contains("candidate 3 has no live tier-16 row"),
-        "{}",
-        refused.message()
-    );
-}
-
-#[tokio::test]
-async fn a_remote_shard_refuses_the_tier_rescore_instead_of_being_skipped() {
-    let (address, server) =
-        pipestream_search::harness::serve_node((*shard(2, 4).await).clone()).await;
-    let remote_only = CoordinatorServiceImpl::new(vec![address.clone()]);
-    let refused = remote_only
-        .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(
-        refused
-            .message()
-            .contains(&format!("shard 0 at {address} is remote")),
-        "{}",
-        refused.message()
-    );
+    for (_, coordinator) in &layouts {
+        let refused = coordinator
+            .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32)
+            .await
+            .unwrap_err();
+        refuses(3, refused);
+    }
     server.abort();
 }

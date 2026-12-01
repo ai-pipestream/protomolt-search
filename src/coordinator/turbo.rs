@@ -15,7 +15,10 @@ struct SpladeFanout<'a> {
     finish_deadline_us: u64,
 }
 
-type SpladeReply = (usize, Result<crate::pb::ScoreSpladeResponse, Status>);
+/// One shard's answer, by shard index.
+type ShardReply<T> = (usize, Result<T, Status>);
+
+type SpladeReply = ShardReply<crate::pb::ScoreSpladeResponse>;
 
 /// The shards asked, in ascending order, each with the task asking it.
 type AskedShards = Vec<(usize, tokio::task::Id)>;
@@ -39,10 +42,12 @@ impl CoordinatorServiceImpl {
     }
 
     /// Rescore a Stage-1 `(doc_id, score)` shortlist against a higher-dimensional
-    /// Matryoshka tier, returning it re-sorted by the tier score. Every
-    /// candidate is scored in the tier's space or the call refuses by name:
-    /// a Stage-1 score is never ranked among tier scores.
-    pub fn rescore_matryoshka_shortlist(
+    /// Matryoshka tier, asking every shard at once, in-process or remote,
+    /// and return it re-sorted by the tier score. Every shard scores with
+    /// the same node computation, so the layout never changes a score.
+    /// Every candidate is scored in the tier's space or the call refuses
+    /// by name: a Stage-1 score is never ranked among tier scores.
+    pub async fn rescore_matryoshka_shortlist(
         &self,
         candidates: &[(u64, f32)],
         query: &[f32],
@@ -52,27 +57,28 @@ impl CoordinatorServiceImpl {
             return Ok(Vec::new());
         }
         let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
-        let candidate_ids: Vec<u64> = candidates.iter().map(|&(id, _)| id).collect();
-        // Every shard is resolved before any is scored, so a layout with a
-        // remote shard refuses without scoring the shards before it.
-        let mut nodes = Vec::with_capacity(coordinator.node_addrs.len());
-        for addr in &coordinator.node_addrs {
-            match coordinator.node_client(addr)? {
-                crate::link::NodeLink::Local(node) => nodes.push(node),
-                #[cfg(feature = "net")]
-                crate::link::NodeLink::Remote(_) => {
-                    return Err(Status::failed_precondition(format!(
-                        "Matryoshka rescoring reads retained tiers from in-process shards \
-                         only, and shard {} at {addr} is remote",
-                        nodes.len()
-                    )));
-                }
-            }
+        let request = crate::pb::RescoreMatryoshkaRequest {
+            tier_dim: target_dim,
+            query: query.to_vec(),
+            doc_ids: candidates.iter().map(|&(id, _)| id).collect(),
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut asked = Vec::with_capacity(coordinator.node_addrs.len());
+        for (shard, addr) in coordinator.node_addrs.iter().enumerate() {
+            let mut link = coordinator.node_client(addr)?;
+            let request = Request::new(request.clone());
+            let task = tasks.spawn(async move {
+                let reply = link.rescore_matryoshka(request).await;
+                (shard, reply.map(tonic::Response::into_inner))
+            });
+            asked.push((shard, task.id()));
         }
-        let mut tier_scores: HashMap<u64, f32> = HashMap::with_capacity(candidates.len());
-        for node in nodes {
-            tier_scores.extend(node.rescore_matryoshka_tier(target_dim, query, &candidate_ids)?);
-        }
+        let replies = Self::replies_in_shard_order("Matryoshka rescoring", tasks, &asked).await?;
+        let tier_scores: HashMap<u64, f32> = replies
+            .into_values()
+            .flat_map(|reply| reply.scores)
+            .map(|scored| (scored.doc_id, scored.score))
+            .collect();
         let mut rescored = Vec::with_capacity(candidates.len());
         for &(id, _) in candidates {
             let Some(&score) = tier_scores.get(&id) else {
@@ -176,7 +182,7 @@ impl CoordinatorServiceImpl {
         let mut known = Self::filter_known(&filters, mask.as_ref());
         let (tasks, asked) = self.spawn_splade_shards(&query, &filters, mask.as_ref(), &claims)?;
         let mut merged: Vec<(u64, f32)> = Vec::new();
-        for (shard, reply) in Self::splade_replies(tasks, &asked).await? {
+        for (shard, reply) in Self::replies_in_shard_order("SPLADE scoring", tasks, &asked).await? {
             if StatsClaim::required(reply.stats_epoch, &reply.stats_incarnation)? != claims[shard] {
                 return Err(Status::failed_precondition(
                     "query data changed during SPLADE scoring; restart the query",
@@ -195,10 +201,11 @@ impl CoordinatorServiceImpl {
     /// once every asked shard below it has replied: it is the lowest
     /// refusing shard's whichever shard answered first, and a shard above
     /// it that never answers cannot hold it back.
-    async fn splade_replies(
-        mut tasks: tokio::task::JoinSet<SpladeReply>,
+    async fn replies_in_shard_order<T: Send + 'static>(
+        what: &str,
+        mut tasks: tokio::task::JoinSet<ShardReply<T>>,
         asked: &[(usize, tokio::task::Id)],
-    ) -> Result<BTreeMap<usize, crate::pb::ScoreSpladeResponse>, Status> {
+    ) -> Result<BTreeMap<usize, T>, Status> {
         let mut answers = BTreeMap::new();
         while let Some(joined) = tasks.join_next_with_id().await {
             let (shard, answer) = match joined {
@@ -207,16 +214,16 @@ impl CoordinatorServiceImpl {
                 // place in shard order like any other refusal.
                 Err(died) => {
                     let Some(&(shard, _)) = asked.iter().find(|(_, id)| *id == died.id()) else {
-                        return Err(Status::internal(
-                            "a SPLADE task no shard was asked by ended",
-                        ));
+                        return Err(Status::internal(format!(
+                            "{what}: a task no shard was asked by ended"
+                        )));
                     };
                     let how = if died.is_panic() {
                         "panicked"
                     } else {
                         "was cancelled"
                     };
-                    let refusal = format!("SPLADE scoring on shard {shard} {how}");
+                    let refusal = format!("{what} on shard {shard} {how}");
                     (shard, Err(Status::internal(refusal)))
                 }
             };
@@ -317,7 +324,7 @@ mod tests {
         for (shard, how) in ends.into_iter().enumerate() {
             asked.push((shard, tasks.spawn(end(shard, how)).id()));
         }
-        CoordinatorServiceImpl::splade_replies(tasks, &asked)
+        CoordinatorServiceImpl::replies_in_shard_order("SPLADE scoring", tasks, &asked)
             .await
             .map(|replies| replies.len())
     }
