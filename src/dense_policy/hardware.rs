@@ -1,6 +1,6 @@
 //! The hardware capability profile a policy's speed evidence was measured on.
 
-use std::io::Read;
+use std::io::{BufRead, Read};
 
 use prost::Message;
 
@@ -46,16 +46,20 @@ fn simd_features() -> Vec<String> {
     features.into_iter().map(str::to_string).collect()
 }
 
-/// Extract a CPU model identifier from `/proc/cpuinfo` text across both x86
+/// Extract a CPU model identifier from `/proc/cpuinfo` lines across both x86
 /// (`model name`) and mainline ARM64 Linux (`CPU implementer` / `CPU part`).
-fn parse_cpuinfo_model(text: &str) -> Option<String> {
-    let mut implementer = None;
-    let mut arch = None;
-    let mut variant = None;
-    let mut part = None;
-    let mut revision = None;
-    for line in text.lines() {
-        let Some((raw_key, raw_val)) = line.split_once(':') else {
+/// Each field's first value counts.
+fn parse_cpuinfo_model<L: AsRef<str>>(lines: impl IntoIterator<Item = L>) -> Option<String> {
+    const ARM_FIELDS: [&str; 5] = [
+        "CPU implementer",
+        "CPU architecture",
+        "CPU variant",
+        "CPU part",
+        "CPU revision",
+    ];
+    let mut arm: [Option<String>; 5] = Default::default();
+    for line in lines {
+        let Some((raw_key, raw_val)) = line.as_ref().split_once(':') else {
             continue;
         };
         let key = raw_key.trim();
@@ -66,35 +70,33 @@ fn parse_cpuinfo_model(text: &str) -> Option<String> {
         if key.eq_ignore_ascii_case("model name") {
             return Some(val.to_string());
         }
-        match key {
-            "CPU implementer" if implementer.is_none() => implementer = Some(val),
-            "CPU architecture" if arch.is_none() => arch = Some(val),
-            "CPU variant" if variant.is_none() => variant = Some(val),
-            "CPU part" if part.is_none() => part = Some(val),
-            "CPU revision" if revision.is_none() => revision = Some(val),
-            _ => {}
+        if let Some(slot) = ARM_FIELDS.iter().position(|field| *field == key) {
+            arm[slot].get_or_insert_with(|| val.to_string());
         }
     }
-    if implementer.is_some() || part.is_some() {
-        return Some(format!(
-            "arm64-impl={}-arch={}-var={}-part={}-rev={}",
-            implementer.unwrap_or("unknown"),
-            arch.unwrap_or("unknown"),
-            variant.unwrap_or("unknown"),
-            part.unwrap_or("unknown"),
-            revision.unwrap_or("unknown"),
-        ));
+    let [implementer, arch, variant, part, revision] = arm;
+    if implementer.is_none() && part.is_none() {
+        return None;
     }
-    None
+    let field = |value: Option<String>| value.unwrap_or_else(|| "unknown".into());
+    Some(format!(
+        "arm64-impl={}-arch={}-var={}-part={}-rev={}",
+        field(implementer),
+        field(arch),
+        field(variant),
+        field(part),
+        field(revision),
+    ))
 }
 
+/// Read `/proc/cpuinfo` line by line: on a many-core host the file runs to
+/// hundreds of kilobytes, and the model is in its first processor's block.
 fn cpu_model() -> String {
     std::fs::File::open("/proc/cpuinfo")
         .ok()
         .and_then(|file| {
-            let mut text = String::new();
-            file.take(64 * 1024).read_to_string(&mut text).ok()?;
-            parse_cpuinfo_model(&text)
+            let lines = std::io::BufReader::new(file.take(64 * 1024)).lines();
+            parse_cpuinfo_model(lines.map_while(Result::ok))
         })
         .unwrap_or_else(|| std::env::consts::ARCH.to_string())
 }
@@ -208,17 +210,17 @@ mod tests {
     fn cpuinfo_parser_handles_x86_model_name_and_arm64_implementer_part_fields() {
         let x86 = "processor\t: 0\nmodel name\t: AMD EPYC 9654 96-Core Processor\n";
         assert_eq!(
-            parse_cpuinfo_model(x86).as_deref(),
+            parse_cpuinfo_model(x86.lines()).as_deref(),
             Some("AMD EPYC 9654 96-Core Processor")
         );
         let arm = "processor\t: 0\nBogoMIPS\t: 108.00\nCPU implementer\t: 0x41\n\
                    CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0xd0b\nCPU revision\t: 1\n";
-        let cortex_a76 = parse_cpuinfo_model(arm).unwrap();
+        let cortex_a76 = parse_cpuinfo_model(arm.lines()).unwrap();
         assert_eq!(
             cortex_a76,
             "arm64-impl=0x41-arch=8-var=0x0-part=0xd0b-rev=1"
         );
         let arm_other = arm.replace("0xd0b", "0xd40");
-        assert_ne!(parse_cpuinfo_model(&arm_other).unwrap(), cortex_a76);
+        assert_ne!(parse_cpuinfo_model(arm_other.lines()).unwrap(), cortex_a76);
     }
 }
