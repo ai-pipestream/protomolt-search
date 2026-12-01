@@ -169,6 +169,18 @@ impl NodeServiceImpl {
         Ok(())
     }
 
+    /// [`Self::seal_cutoff_tail`] once the outputs are staged: a seal that
+    /// fails takes the staged outputs with it, so the refused run leaves
+    /// none for the next one to trip over.
+    fn seal_tail_beside_staged(
+        &self,
+        root: &std::path::Path,
+        staged: &[SegmentMetadata],
+    ) -> Result<u64, Status> {
+        self.seal_cutoff_tail()
+            .inspect_err(|_| crate::segments::remove_segment_dirs(root, staged))
+    }
+
     /// Seal whatever arrived after the cutoff until one pass finds the tail
     /// empty; returns the number of passes.
     fn catch_up_segment_tail(
@@ -192,7 +204,7 @@ impl NodeServiceImpl {
                      tail empty"
                 )));
             }
-            let sealed = self.seal_cutoff_tail()?;
+            let sealed = self.seal_tail_beside_staged(root, staged)?;
             if sealed == 0 {
                 break;
             }
@@ -240,7 +252,7 @@ impl NodeServiceImpl {
                 ));
             }
             attempt += 1;
-            self.seal_cutoff_tail()?;
+            self.seal_tail_beside_staged(root, staged)?;
             let _seal = self.seal_lock.lock().expect("seal lock poisoned");
             {
                 let guard = crate::node::read_shard(&self.state);

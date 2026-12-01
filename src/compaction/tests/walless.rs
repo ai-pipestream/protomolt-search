@@ -119,6 +119,77 @@ async fn an_interrupted_walless_build_leaves_the_serving_catalog_untouched() {
     std::fs::remove_dir_all(clean_path.parent().unwrap()).unwrap();
 }
 
+/// The catalog's `cmp-*` directories the manifest does not publish.
+fn unpublished_outputs(index_path: &Path) -> Vec<String> {
+    let root = crate::node::segments_root(index_path);
+    let manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+    let mut left: Vec<String> = std::fs::read_dir(root.join("segments"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("cmp-"))
+        .filter(|name| manifest.segments.iter().all(|s| &s.segment_id != name))
+        .collect();
+    left.sort();
+    left
+}
+
+/// A document whose vector has not landed when the catch-up seals: the run
+/// refuses naming the counts and takes its staged outputs with it, and the
+/// same request runs once the vector has landed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() {
+    let (index_path, node) = walless_fixture("half-row", 120);
+    segment_staging_hook::install(index_path.clone(), |node| {
+        let spec = body_spec();
+        let text = "late arrival common".to_string();
+        let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
+        let mut guard = crate::node::write_shard(&node.state);
+        let doc = AddDocumentsRequest {
+            text,
+            analysis: Some(spec),
+            ..Default::default()
+        };
+        let document = crate::node::MaterializedDocument {
+            doc,
+            analyzed,
+            vector: None,
+            stable_routing_key: None,
+        };
+        node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
+            .map(|_| ())
+            .map_err(|status| status.message().to_string())
+    });
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+    assert!(
+        status
+            .message()
+            .contains("the tail has 1 documents and 0 vectors"),
+        "{status}"
+    );
+    assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+    assert_eq!(served_texts(&node).len(), 121);
+
+    let vector = crate::pb::AddVectorsRequest {
+        vectors: crate::harness::unit_vectors(1, 64, 99),
+        dim: 64,
+        materialized_rows: Vec::new(),
+    };
+    node.apply_batch_locked(&mut crate::node::write_shard(&node.state), vector, None)
+        .unwrap();
+    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+    let response = compact_by_num(&node).await.unwrap();
+    assert_eq!((response.rows_before, response.rows_after), (121, 121));
+    let texts = served_texts(&node);
+    assert_eq!(
+        texts.iter().filter(|t| *t == "late arrival common").count(),
+        1
+    );
+    assert_eq!(texts.len(), 121);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
 fn derived_declaration(name: &str) -> Arc<crate::derived::Declaration> {
     use crate::pb::{DerivedColumn, DerivedColumns, DerivedDisclosure, MaterializeKind};
     Arc::new(

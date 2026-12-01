@@ -6,7 +6,6 @@
 
 use super::*;
 use pipestream_search::compaction::default_work_dir;
-use std::collections::BTreeSet;
 
 /// The seeded corpus.
 const N: usize = 3_000;
@@ -74,29 +73,12 @@ fn is_half_written_row(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::FailedPrecondition && (one_behind || awaited)
 }
 
-/// What the refusals ask for before a retry: the work directory and the
-/// staged outputs a refused run left unpublished are removed.
-fn clear_refused_run(index_path: &Path) {
-    let _ = std::fs::remove_dir_all(default_work_dir(index_path));
-    let published: BTreeSet<String> = read_manifest(index_path)
-        .segments
-        .into_iter()
-        .map(|segment| segment.segment_id)
-        .collect();
-    for entry in std::fs::read_dir(segments_root(index_path).join("segments")).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("cmp-") && !published.contains(&name) {
-            std::fs::remove_dir_all(entry.path()).unwrap();
-        }
-    }
-}
-
 /// Compact while a batch of rows lands beside the build, until a run
 /// completes. Each batch starts once its run has pinned the cutoff, so its
 /// rows are later writes; a run whose seal meets one of them half written
-/// refuses by name and the next run takes a fresh batch. Returns the
-/// response and the rows appended in all.
+/// refuses by name and leaves its work directory, which is removed as the
+/// next request would ask, and the next run takes a fresh batch. Returns
+/// the response and the rows appended in all.
 async fn compact_beside_writes(addr: &str, index_path: &Path) -> (CompactShardResponse, usize) {
     let mut node = client(addr).await;
     for attempt in 0..ATTEMPTS {
@@ -110,7 +92,9 @@ async fn compact_beside_writes(addr: &str, index_path: &Path) -> (CompactShardRe
         }
         match run.await.unwrap() {
             Ok(response) => return (response, first + BATCH - N),
-            Err(status) if is_half_written_row(&status) => clear_refused_run(index_path),
+            Err(status) if is_half_written_row(&status) => {
+                std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
+            }
             Err(status) => panic!("compaction beside live writes: {status}"),
         }
     }
