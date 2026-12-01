@@ -44,8 +44,17 @@ const LEASE_RETRY: Duration = Duration::from_millis(50);
 /// then granted shows up as a count instead of passing silently.
 static LEASE_RETRIES: AtomicUsize = AtomicUsize::new(0);
 
+/// The part of [`LEASE_RETRIES`] refused with `lease.read_position_behind`:
+/// counted apart, because a step that first waits for the member to
+/// catch up must see none.
+static BEHIND_RETRIES: AtomicUsize = AtomicUsize::new(0);
+
 pub fn lease_retries() -> usize {
     LEASE_RETRIES.load(Ordering::SeqCst)
+}
+
+pub fn behind_retries() -> usize {
+    BEHIND_RETRIES.load(Ordering::SeqCst)
 }
 
 /// A lease for alice on `host`. A lease read that collected no quorum in
@@ -64,6 +73,9 @@ pub async fn lease(host: &RaftHost) -> LeasedAdmission {
             Ok(leased) => return leased,
             Err(refused) if host_too_slow(&refused) && tokio::time::Instant::now() < deadline => {
                 let retry = LEASE_RETRIES.fetch_add(1, Ordering::SeqCst) + 1;
+                if reason_of(&refused) == Some(LEASE_READ_POSITION_BEHIND) {
+                    BEHIND_RETRIES.fetch_add(1, Ordering::SeqCst);
+                }
                 mark(&format!("lease retry {retry}: {}", refused.message()));
                 tokio::time::sleep(LEASE_RETRY).await;
             }

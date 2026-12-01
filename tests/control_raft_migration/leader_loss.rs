@@ -9,7 +9,7 @@ use pipestream_search::pb::DocumentWriteReceipt;
 use pipestream_search::raft::RaftHost;
 
 use super::control_adversarial::raft_kit::{self, Voters};
-use super::inflight::{accepted_receipt, with_lease, with_write_parked};
+use super::inflight::{accepted_receipt, behind_retries, with_lease, with_write_parked};
 use super::{catalog_write, mark};
 
 /// The write is parked inside its transaction and held there for longer
@@ -57,6 +57,8 @@ pub async fn lose_the_leader_with_a_write_in_flight(
         cluster.host(*other).heal();
     }
     catch_up_to_the_successor(cluster, &old_leader, successor).await;
+    let term = old_leader.metrics().borrow().current_term;
+    let behind = behind_retries();
     let replay = with_lease(&old_leader, |admission| {
         catalog.accept(admission, &inflight)
     })
@@ -71,11 +73,22 @@ pub async fn lose_the_leader_with_a_write_in_flight(
     );
     // The replay's lease was forwarded: the member it went through
     // followed the successor before the replay (the catch-up above) and
-    // still does after it.
+    // still does after it, in the same term.
     assert_eq!(
-        old_leader.believed_leader(),
-        Some(successor),
-        "the member the replay went through does not follow the successor"
+        (
+            old_leader.believed_leader(),
+            old_leader.metrics().borrow().current_term
+        ),
+        (Some(successor), term),
+        "the member the replay went through did not follow the successor throughout"
+    );
+    // The catch-up above is what lets the forwarded lease grant at once:
+    // a replay that had to wait for the member to apply the leader's
+    // read position means the catch-up no longer covers it.
+    assert_eq!(
+        behind_retries(),
+        behind,
+        "the replay's forwarded lease found the healed member behind the leader's read position"
     );
     let old_leader = Arc::try_unwrap(old_leader)
         .ok()
