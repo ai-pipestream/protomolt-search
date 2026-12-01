@@ -47,7 +47,11 @@ jobs:
     if: ${{ github.server_url != 'https://github.com' }}
     runs-on: ubuntu-latest
     steps:
+      # Full history: tests/code_hygiene compares rustdoc with the merge base
+      # with main and fails, by design, in a clone too shallow to hold it.
       - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       # The self-hosted runners map ubuntu-latest to the rokkon-ci image:
       # root, no sudo, gcc and make but no rustup, protoc, or pkg-config.
@@ -100,8 +104,17 @@ jobs:
 
       # Every test binary reports, so one failure no longer hides the rest.
       # Examples are compile-checked below rather than linked here.
+      # On a push to main the code_hygiene merge-base rule compares with the
+      # commit before the push; after a force push that commit is gone and the
+      # rule fails until the next push or a manual run. On a pull request or a
+      # manual run the variable is empty: a branch compares with its merge
+      # base with main, main with its parent.
       - name: Product tests
-        run: cargo test --locked --no-fail-fast --lib --bins --tests
+        env:
+          CODE_HYGIENE_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          echo "merge-base rustdoc rule compares with: ${CODE_HYGIENE_BASE:-the merge base with main, or the parent of HEAD on main}"
+          cargo test --locked --no-fail-fast --lib --bins --tests
 
       - name: Doc tests
         run: cargo test --locked --no-fail-fast --doc
