@@ -74,6 +74,7 @@ impl CoordinatorServiceImpl {
             hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
             hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
             rerank_candidates: HashMap::new(),
+            shards_skipped: scan.skipped,
         })
     }
 }

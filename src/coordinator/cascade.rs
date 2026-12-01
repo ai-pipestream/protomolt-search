@@ -106,6 +106,7 @@ impl CoordinatorServiceImpl {
                     hedges_fired: 0,
                     hedge_wins: 0,
                     rerank_candidates: HashMap::new(),
+                    shards_skipped: Vec::new(),
                 },
                 clustered_scan_execution(rows),
             ));
@@ -120,13 +121,7 @@ impl CoordinatorServiceImpl {
                 input.filters(),
             )
             .await?;
-        let refs: Vec<(usize, Option<&ShardScanStats>)> = result
-            .shard_hits
-            .iter()
-            .zip(&result.shard_stats)
-            .map(|((shard, _), stats)| (*shard as usize, stats.as_ref()))
-            .collect();
-        let exec = self.evidence_from_shard_stats(&refs, 0);
+        let exec = self.evidence_from_shard_stats(&result.consulted_stats(), 0);
         Ok((result, exec))
     }
 
