@@ -6,6 +6,12 @@
 //! declares it, and the lines that bound it. Fields, variants, `impl` blocks
 //! and statements are not items: a doc block above one is dropped. Only `///`
 //! lines count as docs; `/** */` blocks and `#[doc]` attributes do not.
+//!
+//! An [`Outline`] also keeps every `///` line of the file in order, attached
+//! or not. Items and lines carry the headers of the scopes around them, so
+//! two revisions of a file can be compared item by item.
+
+use std::rc::Rc;
 
 use crate::analyzer::build_matching_close;
 use crate::lexer::{lex, Delim, Token, TokenKind};
@@ -18,6 +24,14 @@ pub(crate) struct DocLine<'a> {
 
 pub(crate) struct Item<'a> {
     pub(crate) name: &'a str,
+    /// The item keyword: `fn`, `struct`, `macro_rules` and so on.
+    pub(crate) keyword: &'a str,
+    /// The identifiers in the header of every enclosing scope (`impl Shard`,
+    /// `cfg test mod tests`), outermost first, attributes included. Literals
+    /// and punctuation are left out, so headers that differ only there share
+    /// a path. Line numbers and token positions play no part, so the same
+    /// item has the same path in two revisions.
+    pub(crate) path: Rc<str>,
     /// Line of the item keyword.
     pub(crate) line: usize,
     /// Token index just past the brace that opens the declaring scope; `0` at file level.
@@ -77,10 +91,25 @@ fn outer_doc_text(comment: &str) -> Option<&str> {
     Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
+/// The named items of a file and all its `///` lines.
+pub(crate) struct Outline<'a> {
+    pub(crate) items: Vec<Item<'a>>,
+    /// Every `///` line in file order, whatever it is attached to, with the
+    /// path of the scope it stands in.
+    pub(crate) docs: Vec<(Rc<str>, DocLine<'a>)>,
+}
+
 struct Walk<'a> {
     tokens: Vec<Token<'a>>,
     closes: Vec<Option<usize>>,
     scopes: Vec<usize>,
+    /// The path of each open scope, parallel to `scopes`.
+    paths: Vec<Rc<str>>,
+    /// Token index where the statement being walked starts.
+    statement: usize,
+    /// Parentheses and brackets open since then: a `;` inside them, as in
+    /// `[u8; 4]`, does not end the statement.
+    nesting: usize,
     pending: Pending<'a>,
     /// Whether an item may start at the current token.
     item_position: bool,
@@ -88,12 +117,20 @@ struct Walk<'a> {
 }
 
 pub(crate) fn items(src: &str) -> Vec<Item<'_>> {
+    outline(src).items
+}
+
+pub(crate) fn outline(src: &str) -> Outline<'_> {
     let tokens = lex(src);
     let closes = build_matching_close(&tokens);
+    let mut docs = Vec::new();
     let mut walk = Walk {
         tokens,
         closes,
         scopes: vec![0],
+        paths: vec![Rc::from("")],
+        statement: 0,
+        nesting: 0,
         pending: Pending::default(),
         item_position: true,
         items: Vec::new(),
@@ -103,12 +140,19 @@ pub(crate) fn items(src: &str) -> Vec<Item<'_>> {
         let tok = walk.tokens[i];
         if let TokenKind::Comment(text) = tok.kind {
             walk.pending.comment(text, tok.line);
+            if let Some(text) = outer_doc_text(text) {
+                let line = tok.line;
+                docs.push((walk.path(), DocLine { line, text }));
+            }
             i += 1;
         } else {
             i = walk.step(i);
         }
     }
-    walk.items
+    Outline {
+        items: walk.items,
+        docs,
+    }
 }
 
 impl<'a> Walk<'a> {
@@ -121,9 +165,11 @@ impl<'a> Walk<'a> {
                 self.pending.extend(tok.line, last);
                 return after;
             }
-            if let Some((name, name_idx)) = self.item_name(i) {
+            if let (TokenKind::Ident(keyword), Some((name, name_idx))) =
+                (tok.kind, self.item_name(i))
+            {
                 self.pending.extend(tok.line, tok.line);
-                self.push_item(name, tok, name_idx);
+                self.push_item(keyword, tok.line, name, name_idx);
                 self.item_position = false;
                 return name_idx + 1;
             }
@@ -131,19 +177,51 @@ impl<'a> Walk<'a> {
         self.pending = Pending::default();
         match tok.kind {
             TokenKind::Open(Delim::Brace) => {
+                self.paths.push(self.scope_path(i));
                 self.scopes.push(i + 1);
                 self.item_position = true;
             }
             TokenKind::Close(Delim::Brace) => {
                 if self.scopes.len() > 1 {
                     self.scopes.pop();
+                    self.paths.pop();
                 }
                 self.item_position = true;
             }
             TokenKind::Punct(b';') => self.item_position = true,
             _ => self.item_position = false,
         }
+        match tok.kind {
+            TokenKind::Open(Delim::Paren | Delim::Bracket) => self.nesting += 1,
+            TokenKind::Close(Delim::Paren | Delim::Bracket) => {
+                self.nesting = self.nesting.saturating_sub(1);
+            }
+            TokenKind::Punct(b';') if self.nesting > 0 => {}
+            _ if self.item_position => {
+                self.statement = i + 1;
+                self.nesting = 0;
+            }
+            _ => {}
+        }
         i + 1
+    }
+
+    /// The path of the scope whose brace opens at `open`: the enclosing path
+    /// plus the identifiers of the statement that the brace ends.
+    fn scope_path(&self, open: usize) -> Rc<str> {
+        let mut path = format!("{}/", self.path());
+        for tok in &self.tokens[self.statement..open] {
+            if let TokenKind::Ident(word) = tok.kind {
+                path.push(' ');
+                path.push_str(word);
+            }
+        }
+        path.into()
+    }
+
+    /// The path of the innermost open scope.
+    fn path(&self) -> Rc<str> {
+        Rc::clone(self.paths.last().expect("the file scope stays open"))
     }
 
     fn kind(&self, i: usize) -> Option<TokenKind<'a>> {
@@ -198,17 +276,19 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn push_item(&mut self, name: &'a str, keyword: Token<'a>, name_idx: usize) {
-        let value_item = matches!(keyword.kind, TokenKind::Ident("const" | "static" | "type"));
+    fn push_item(&mut self, keyword: &'a str, line: usize, name: &'a str, name_idx: usize) {
+        let value_item = matches!(keyword, "const" | "static" | "type");
         let end_line = self.tokens[self.item_end(name_idx + 1, value_item)].line;
         let pending = std::mem::take(&mut self.pending);
         self.items.push(Item {
             name,
-            line: keyword.line,
+            keyword,
+            path: self.path(),
+            line,
             scope: *self.scopes.last().unwrap_or(&0),
             doc: pending.doc,
             gap_line: pending.gap_line,
-            head_line: pending.head_line.unwrap_or(keyword.line),
+            head_line: pending.head_line.unwrap_or(line),
             end_line,
         });
     }

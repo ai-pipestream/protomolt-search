@@ -11,7 +11,7 @@ use crate::ratchet::{DEFAULT_FN_LINES, DEFAULT_MAX_PARAMS, DEFAULT_TEST_FN_LINES
 use crate::slop::count_ai_slop_mentions;
 use crate::splice::find_splices;
 
-const ROOTS: &[&str] = &["src", "crates"];
+pub(crate) const ROOTS: &[&str] = &["src", "crates"];
 
 #[derive(Default)]
 pub(crate) struct ModuleSummary {

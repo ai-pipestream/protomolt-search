@@ -42,6 +42,9 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
 - `tests/code_hygiene.rs` enforces function and documentation hygiene. New/modified
   functions, including tests, stay <=80 lines and <=7 parameters. Existing test
   allowances are not permission to exceed these working limits.
+  Its merge-base rustdoc rule runs `git` and needs the history back to the branch's
+  fork from `main`. In a shallow clone it fails until that history is fetched
+  (`git fetch --unshallow origin`, then `git fetch origin main`).
 - Add no lint suppressions, compatibility shims, format ladders, environment aliases,
   or copied mode variants. Refactor repeated behavior into cohesive helpers.
 - Keep comments concise and explain why. No issue-number or `docs/*.md` breadcrumbs,
