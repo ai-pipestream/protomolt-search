@@ -1,7 +1,8 @@
 //! The online run: rows land through the public RPCs while a from-segments
 //! compaction builds. A row here is two calls (`AddDocuments`, then
-//! `AddVectors`), and every seal of the run refuses a tail caught between
-//! them, so the runs below follow that answer instead of racing it.
+//! `AddVectors`), and the compaction's own seals (the cutoff, each catch-up
+//! pass, the cutover) refuse a tail caught between them, so the runs below
+//! follow that answer instead of racing it.
 
 use super::*;
 use pipestream_search::compaction::default_work_dir;
@@ -40,20 +41,37 @@ fn start_compaction(addr: &str) -> Run {
 }
 
 /// Wait until the run has pinned its cutoff: the build directory appears
-/// only after the cutoff seal. A run that ends first ends the wait.
-async fn cutoff_pinned(index_path: &Path, run: &Run) {
+/// only after the cutoff seal. A run that ends first ends the wait, and
+/// the answer is whether the directory was seen.
+async fn cutoff_pinned(index_path: &Path, run: &Run) -> bool {
     let build = default_work_dir(index_path).join("build");
-    while !build.exists() && !run.is_finished() {
+    loop {
+        if build.exists() {
+            return true;
+        }
+        if run.is_finished() {
+            return false;
+        }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 
-/// The by-name answer of a seal that met documents ahead of their vectors.
+/// The `(documents, vectors)` a count refusal names: "the tail has D
+/// documents and V vectors; ...".
+fn named_counts(message: &str) -> Option<(u64, u64)> {
+    let rest = message.strip_prefix("the tail has ")?;
+    let (documents, rest) = rest.split_once(" documents and ")?;
+    let (vectors, _) = rest.split_once(" vectors")?;
+    Some((documents.parse().ok()?, vectors.parse().ok()?))
+}
+
+/// The by-name answer of a seal that met exactly one row whose vector
+/// has not landed. Any other refusal is not this one.
 fn is_half_written_row(status: &tonic::Status) -> bool {
     let message = status.message();
-    let counts = message.starts_with("the tail has ") && message.contains(" documents and ");
+    let one_behind = named_counts(message).is_some_and(|(d, v)| d == v + 1);
     let awaited = message.contains("documents whose vectors have not arrived");
-    status.code() == tonic::Code::FailedPrecondition && (counts || awaited)
+    status.code() == tonic::Code::FailedPrecondition && (one_behind || awaited)
 }
 
 /// What the refusals ask for before a retry: the work directory and the
@@ -83,7 +101,8 @@ async fn compact_beside_writes(addr: &str, index_path: &Path) -> (CompactShardRe
     let mut node = client(addr).await;
     for attempt in 0..ATTEMPTS {
         let run = start_compaction(addr);
-        cutoff_pinned(index_path, &run).await;
+        let pinned = cutoff_pinned(index_path, &run).await;
+        assert!(pinned, "run {attempt} ended before its cutoff was seen");
         let first = N + attempt * BATCH;
         for i in first..first + BATCH {
             add_document(&mut node, i).await;

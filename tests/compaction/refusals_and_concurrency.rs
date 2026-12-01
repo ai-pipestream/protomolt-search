@@ -143,7 +143,7 @@ async fn slow_shard(
     (addr, handle, index_path)
 }
 
-/// A two-call append caught between its calls holds the cut: the
+/// A two-call append caught between its calls stops the cut: the
 /// compaction refuses at once naming the counts, and the same call runs
 /// once the vector has landed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

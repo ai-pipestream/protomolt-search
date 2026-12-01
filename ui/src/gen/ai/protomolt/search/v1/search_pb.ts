@@ -22260,7 +22260,9 @@ export const NodeService: GenService<{
    * is already running, or the work directory is not empty. A row caught
    * between AddDocuments and AddVectors also refuses by name
    * (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
-   * boundary, so send the vectors and call again.
+   * boundary, and a shard without a WAL needs one at every later seal of
+   * the run too. docs/mutations.md, "A row caught between its two calls",
+   * says what each case answers and what the caller does next.
    *
    * @generated from rpc ai.protomolt.search.v1.NodeService.CompactShard
    */
