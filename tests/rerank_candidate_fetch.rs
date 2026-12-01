@@ -72,25 +72,21 @@ async fn remote_fallback_preserves_local_sentences_lineage_order_and_tombstones(
     .await
     .unwrap();
     for coord in [&local, &remote] {
-        refuses_by_id(coord, 999, &[(101, 2.0), (999, 0.0)]).await;
-        refuses_by_id(coord, 100, &[(101, 2.0), (100, 1.0)]).await;
+        leaves_out(coord, &[(101, 2.0), (999, 0.0)]).await;
+        leaves_out(coord, &[(101, 2.0), (100, 1.0)]).await;
     }
     server.abort();
     let _ = server.await;
 }
 
-/// A shortlist naming `absent`, a row no shard holds or a tombstoned
-/// one, is refused by that id, never answered with an empty passage.
-async fn refuses_by_id(coord: &CoordinatorServiceImpl, absent: u64, shortlist: &[(u64, f64)]) {
-    let refused = coord.fetch_rerank_candidates(shortlist).await.unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(
-        refused
-            .message()
-            .starts_with(&format!("rerank candidate {absent} has no stored text")),
-        "{}",
-        refused.message()
-    );
+/// A shortlist naming row 101 and a row no shard holds or a tombstoned
+/// one comes back with row 101 alone: the other has no passage to rerank
+/// and is never answered with an empty one.
+async fn leaves_out(coord: &CoordinatorServiceImpl, shortlist: &[(u64, f64)]) {
+    let fetched = coord.fetch_rerank_candidates(shortlist).await.unwrap();
+    let ids: Vec<_> = fetched.iter().map(|c| (c.doc_id, c.prior_score)).collect();
+    assert_eq!(ids, [shortlist[0]], "{shortlist:?}");
+    assert!(!fetched[0].text.is_empty());
 }
 
 #[tokio::test]
@@ -276,14 +272,12 @@ async fn unrouted_fallback_merges_candidates_across_multiple_remote_shards() {
     assert_eq!(rows[1].doc_id, 100);
     assert_eq!(rows[1].lineage_span_start, 10);
     assert_eq!(rows[1].sentence_spans.len(), 2);
-    let refused = coordinator
-        .fetch_rerank_candidates(&[(200, 4.0), (100, 2.0), (404, 1.0)])
+    let rows = coordinator
+        .fetch_rerank_candidates(&[(200, 4.0), (404, 3.0), (100, 2.0)])
         .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(refused
-        .message()
-        .starts_with("rerank candidate 404 has no stored text"));
+        .unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| row.doc_id).collect();
+    assert_eq!(ids, [200, 100], "row 404 is stored nowhere and is left out");
 
     srv0.abort();
     srv1.abort();

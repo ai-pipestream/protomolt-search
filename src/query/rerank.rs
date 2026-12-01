@@ -7,9 +7,7 @@ use tonic::Status;
 use super::run::Base;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::{QueryHit, QuerySignal, RerankCandidatePayload};
-use crate::turbo_bridge::rerank::{
-    missing_candidate_text, RerankCandidate, RerankSpec, RerankedHit,
-};
+use crate::turbo_bridge::rerank::{RerankCandidate, RerankSpec, RerankedHit};
 
 /// Inline candidate payloads and shard ownership for the Stage-1 hits
 /// that fall within the configured reranker's shortlist window.
@@ -122,14 +120,25 @@ async fn apply_turbo_rerank(
         .map(|h| (h.doc_id, f64::from(h.score)))
         .collect();
     let fallback = fetch_missing(base, sources, &hits[..limit], &shortlist_pairs).await?;
-    let candidates = shortlist_candidates(&shortlist_pairs, &sources.inline, &fallback)?;
-    let reranked = crate::turbo_bridge::rerank::rerank_and_highlight_shortlist(
+    let (positions, candidates) =
+        shortlist_candidates(&shortlist_pairs, &sources.inline, &fallback);
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut reranked = crate::turbo_bridge::rerank::rerank_and_highlight_shortlist(
         spec,
         query_text,
         &candidates,
         base.finish_deadline_us,
     )
     .await?;
+    // The reranker numbers its inputs; reorder numbers shortlist hits.
+    for item in &mut reranked {
+        item.input_index = positions
+            .get(item.input_index)
+            .copied()
+            .unwrap_or(usize::MAX);
+    }
     reorder(hits, limit, reranked);
     Ok(())
 }
@@ -185,15 +194,20 @@ fn resolve_owners(
     resolved_owners
 }
 
-/// One reranker input per shortlist hit, in shortlist order: the inline
-/// payload, else the fetched candidate. A hit with neither refuses by id.
+/// The reranker's inputs in shortlist order, each with its shortlist
+/// position: the inline payload, else the fetched candidate. A hit with
+/// no stored text has neither and is left out, so it is never scored
+/// against an empty passage and keeps its Stage-1 score behind the
+/// reranked hits. Whether a hit has text depends only on what is stored,
+/// so the same data always leaves out the same hits.
 fn shortlist_candidates(
     shortlist_pairs: &[(u64, f64)],
     inline_candidates: &HashMap<u64, RerankCandidatePayload>,
     fallback: &HashMap<u64, RerankCandidate>,
-) -> Result<Vec<RerankCandidate>, Status> {
+) -> (Vec<usize>, Vec<RerankCandidate>) {
+    let mut positions = Vec::with_capacity(shortlist_pairs.len());
     let mut candidates = Vec::with_capacity(shortlist_pairs.len());
-    for &(doc_id, prior_score) in shortlist_pairs {
+    for (position, &(doc_id, prior_score)) in shortlist_pairs.iter().enumerate() {
         let inline = inline_candidates
             .get(&doc_id)
             .filter(|inline| !inline.text.is_empty());
@@ -212,15 +226,17 @@ fn shortlist_candidates(
         } else if let Some(fetched) = fallback.get(&doc_id) {
             candidates.push(fetched.clone());
         } else {
-            return Err(missing_candidate_text(doc_id));
+            continue;
         }
+        positions.push(position);
     }
-    Ok(candidates)
+    (positions, candidates)
 }
 
 /// Put the reranked shortlist first, in the reranker's order with its
-/// score, snippets and signal; then any shortlist hit it did not
-/// return; then the hits past the shortlist, untouched.
+/// score, snippets and signal; then any shortlist hit it did not return,
+/// such as one with no stored text, in Stage-1 order with its Stage-1
+/// score; then the hits past the shortlist, untouched.
 fn reorder(hits: &mut Vec<QueryHit>, limit: usize, reranked: Vec<RerankedHit>) {
     let mut reordered = Vec::with_capacity(hits.len());
     let mut old_shortlist: Vec<Option<QueryHit>> = hits.drain(..limit).map(Some).collect();
@@ -319,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shortlisted_id_without_a_passage_refuses_by_id() {
+    fn a_shortlisted_id_without_a_passage_is_left_out_of_the_reranker() {
         let inline = HashMap::from([(1, payload(1)), (2, RerankCandidatePayload::default())]);
         let fetched = RerankCandidate {
             doc_id: 3,
@@ -329,23 +345,13 @@ mod tests {
             lineage_span_start: 0,
         };
         let fallback = HashMap::from([(3, fetched)]);
-        let built = shortlist_candidates(&[(3, 2.0), (1, 1.0)], &inline, &fallback).unwrap();
+        let shortlist = [(3, 2.0), (2, 1.5), (1, 1.0), (4, 0.5)];
+        let (positions, built) = shortlist_candidates(&shortlist, &inline, &fallback);
+        assert_eq!(positions, [0, 2]);
         let texts: Vec<_> = built
             .iter()
             .map(|c| (c.doc_id, c.prior_score, &c.text[..]))
             .collect();
         assert_eq!(texts, [(3, 2.0, "passage-3"), (1, 1.0, "passage-1")]);
-        for missing in [2, 4] {
-            let refused =
-                shortlist_candidates(&[(1, 1.0), (missing, 0.5)], &inline, &fallback).unwrap_err();
-            assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-            assert!(
-                refused
-                    .message()
-                    .starts_with(&format!("rerank candidate {missing} has no stored text")),
-                "{}",
-                refused.message()
-            );
-        }
     }
 }

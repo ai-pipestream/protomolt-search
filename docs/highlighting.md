@@ -156,6 +156,10 @@ That reranker reads a single dense selection's own `DenseQuery.query_text`.
 A dense request without that text is refused with `INVALID_ARGUMENT`
 when it asks for highlight; otherwise it keeps its dense order and is
 not reranked.
+A shortlisted hit with no stored text (a vector row with no document,
+or one deleted after selection) is never sent to the reranker: it
+follows the reranked hits in Stage-1 order with its Stage-1 score, no
+`turbo_rerank` signal and no snippets.
 
 ### Multi-field
 

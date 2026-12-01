@@ -4,11 +4,12 @@ use tonic::{Request, Status};
 
 use super::CoordinatorServiceImpl;
 use crate::pb::GetDocumentsRequest;
-use crate::turbo_bridge::rerank::{missing_candidate_text, RerankCandidate};
+use crate::turbo_bridge::rerank::RerankCandidate;
 
 impl CoordinatorServiceImpl {
     /// Fetch stored text, sentence spans, and lineage in shortlist order.
-    /// A shortlisted document no shard returns text for refuses by id.
+    /// A shortlisted document no shard returns text for (never stored,
+    /// deleted, or empty) is left out: it has no passage to rerank.
     pub async fn fetch_rerank_candidates(
         &self,
         hit_scores: &[(u64, f64)],
@@ -103,7 +104,7 @@ impl CoordinatorServiceImpl {
             responses.insert(shard, response?);
         }
 
-        assemble_rerank_candidates(hit_scores, responses)
+        Ok(assemble_rerank_candidates(hit_scores, responses))
     }
 }
 
@@ -135,12 +136,13 @@ fn rerank_fetch_plan(
     per_shard
 }
 
-/// One candidate per shortlist entry, in shortlist order. An entry no
-/// shard returned text for refuses by id; it is never given an empty text.
+/// One candidate per shortlist entry that has stored text, in shortlist
+/// order. An entry no shard returned text for is left out; it is never
+/// given an empty text.
 fn assemble_rerank_candidates(
     hit_scores: &[(u64, f64)],
     responses: BTreeMap<usize, Vec<crate::pb::StoredDocument>>,
-) -> Result<Vec<RerankCandidate>, Status> {
+) -> Vec<RerankCandidate> {
     let mut docs_by_id = HashMap::with_capacity(hit_scores.len());
     for (_shard, documents) in responses {
         for doc in documents {
@@ -149,12 +151,9 @@ fn assemble_rerank_candidates(
     }
     hit_scores
         .iter()
-        .map(|&(doc_id, prior_score)| {
-            let doc = docs_by_id
-                .get(&doc_id)
-                .filter(|doc| !doc.text.is_empty())
-                .ok_or_else(|| missing_candidate_text(doc_id))?;
-            Ok(RerankCandidate {
+        .filter_map(|&(doc_id, prior_score)| {
+            let doc = docs_by_id.get(&doc_id).filter(|doc| !doc.text.is_empty())?;
+            Some(RerankCandidate {
                 doc_id,
                 prior_score,
                 text: doc.text.clone(),
@@ -183,27 +182,18 @@ mod tests {
     }
 
     #[test]
-    fn a_row_without_stored_text_refuses_by_id_and_is_never_an_empty_passage() {
-        let responses = || {
-            BTreeMap::from([
-                (0, vec![stored(10, "ten"), stored(11, "")]),
-                (1, vec![stored(20, "twenty")]),
-            ])
-        };
-        let built = assemble_rerank_candidates(&[(20, 2.0), (10, 1.0)], responses()).unwrap();
-        let texts: Vec<_> = built.iter().map(|c| (c.doc_id, &c.text[..])).collect();
-        assert_eq!(texts, [(20, "twenty"), (10, "ten")]);
-        for missing in [11, 12] {
-            let refused =
-                assemble_rerank_candidates(&[(10, 1.0), (missing, 0.5)], responses()).unwrap_err();
-            assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-            assert!(
-                refused
-                    .message()
-                    .starts_with(&format!("rerank candidate {missing} has no stored text")),
-                "{}",
-                refused.message()
-            );
-        }
+    fn a_row_without_stored_text_is_left_out_and_never_an_empty_passage() {
+        let responses = BTreeMap::from([
+            (0, vec![stored(10, "ten"), stored(11, "")]),
+            (1, vec![stored(20, "twenty")]),
+        ]);
+        // 11 is stored with empty text; 12 is stored nowhere.
+        let shortlist = [(20, 3.0), (11, 2.0), (12, 1.5), (10, 1.0)];
+        let built = assemble_rerank_candidates(&shortlist, responses);
+        let texts: Vec<_> = built
+            .iter()
+            .map(|c| (c.doc_id, c.prior_score, &c.text[..]))
+            .collect();
+        assert_eq!(texts, [(20, 3.0, "twenty"), (10, 1.0, "ten")]);
     }
 }

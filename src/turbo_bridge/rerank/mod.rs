@@ -135,12 +135,13 @@ pub struct RerankCandidate {
     pub lineage_span_start: u32,
 }
 
-/// The refusal for a shortlisted document that has no text to rerank: a
-/// reranker scored against an empty passage would rank it by nothing.
-pub(crate) fn missing_candidate_text(doc_id: u64) -> Status {
+/// The refusal for a candidate handed over with an empty passage: a
+/// reranker scored against it would rank it by nothing. A query leaves
+/// such a hit out of its shortlist instead.
+fn missing_candidate_text(doc_id: u64) -> Status {
     Status::failed_precondition(format!(
-        "rerank candidate {doc_id} has no stored text: it was deleted after selection, \
-         or the reranked field is not stored"
+        "rerank candidate {doc_id} has no stored text; leave it out of the shortlist \
+         instead of sending an empty passage"
     ))
 }
 

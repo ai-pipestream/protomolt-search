@@ -136,6 +136,11 @@ impl Fixture {
 
     /// A dense query for document 0's own vector.
     fn dense(&self, request_id: &str, query_text: &str) -> QueryRequest {
+        self.dense_near(0, request_id, query_text)
+    }
+
+    /// A dense query for row `row`'s own vector.
+    fn dense_near(&self, row: usize, request_id: &str, query_text: &str) -> QueryRequest {
         QueryRequest {
             request_id: request_id.into(),
             k: 8,
@@ -144,7 +149,7 @@ impl Fixture {
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: self.vectors[..DIM].to_vec(),
+                        vector: self.vectors[row * DIM..(row + 1) * DIM].to_vec(),
                         query_text: query_text.into(),
                         ..Default::default()
                     })),
@@ -254,33 +259,47 @@ async fn a_dense_request_without_text_skips_the_reranker_or_refuses_highlight() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shortlisted_row_without_text_refuses_before_any_reranker_sees_it() {
+async fn a_shortlisted_row_without_text_keeps_its_stage1_place_behind_the_reranked_hits() {
     let fixture = Fixture::start(1).await;
     let textless = DOCS.len() as u64;
     let remote = fixture.reranking();
     let deterministic = fixture.plain.clone().with_rerank_spec(deterministic_spec());
-    let plain = query(&fixture.plain, fixture.dense("r", QUERY_TEXT))
-        .await
-        .unwrap();
-    assert!(
-        plain.hits.iter().any(|hit| hit.doc_id == textless),
-        "the textless row is in the shortlist: {:?}",
-        ranking(&plain)
-    );
-    for coordinator in [&remote, &deterministic] {
-        let refused = query(coordinator, fixture.dense("r", QUERY_TEXT))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code(), Code::FailedPrecondition);
-        assert!(
-            refused
-                .message()
-                .starts_with(&format!("rerank candidate {textless} has no stored text")),
-            "{}",
-            refused.message()
+    // Asked for the textless row's own vector, so Stage 1 puts it first
+    // and the reranked hits stand behind it in the shortlist.
+    let ask = || fixture.dense_near(DOCS.len(), "r", QUERY_TEXT);
+    let plain = query(&fixture.plain, ask()).await.unwrap();
+    assert_eq!(plain.hits[0].doc_id, textless, "{:?}", ranking(&plain));
+    let stage1 = plain.hits[0].score;
+    for (label, coordinator) in [("remote", &remote), ("deterministic", &deterministic)] {
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            let response = query(coordinator, ask()).await.unwrap();
+            assert_eq!(response.executed, "search:turbo_rerank", "{label}");
+            let (reranked, rest) = response.hits.split_at(DOCS.len());
+            assert_eq!(reranked[0].doc_id, 1, "{label}");
+            for hit in reranked {
+                assert_ne!(hit.doc_id, textless, "{label}");
+                assert!(hit.signals.iter().any(|s| s.id == "turbo_rerank"));
+            }
+            let [skipped] = rest else {
+                panic!("{label}: one hit after the reranked ones: {rest:?}");
+            };
+            assert_eq!(skipped.doc_id, textless, "{label}");
+            assert_eq!(skipped.score.to_bits(), stage1.to_bits(), "{label}");
+            assert!(skipped.signals.iter().all(|s| s.id != "turbo_rerank"));
+            answers.push(ranking(&response));
+        }
+        assert_eq!(
+            answers[0], answers[1],
+            "{label}: the same data, the same answer"
         );
     }
-    assert_eq!(fixture.reranker.calls().arrived, 0);
+    let sent = fixture.sent();
+    assert_eq!(sent.len(), 2, "only the remote backend calls the mock");
+    for request in &sent {
+        assert_eq!(request.candidates.len(), DOCS.len());
+        assert!(request.candidates.iter().all(|c| !c.text.is_empty()));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
