@@ -201,30 +201,32 @@ async fn a_shard_that_moves_after_the_pin_refuses_the_whole_answer() {
         "{}",
         refused.message()
     );
-    // The moved shard itself refused the version it was asked under; the
-    // shards that stayed put answered.
-    for (shard, answers) in fleet.shards.iter().map(|s| s.calls.answers()).enumerate() {
-        let [answer] = &answers[..] else {
-            panic!("shard {shard} answered once: {answers:?}");
-        };
-        match (shard, answer) {
-            (1, Some(stale)) => {
-                assert_eq!(stale.code(), Code::FailedPrecondition);
-                assert!(
-                    stale.message().starts_with("stale stats epoch"),
-                    "{}",
-                    stale.message()
-                );
-            }
-            (1, None) => panic!("the moved shard answered a version it no longer holds"),
-            (_, answer) => assert!(answer.is_none(), "shard {shard}: {answer:?}"),
-        }
-    }
+    // The moved shard itself refused the version it was asked under, and
+    // the shard below it replied. The shard above it replied or was
+    // dropped unanswered: the refusal does not wait for it.
+    let answers: Vec<_> = fleet.shards.iter().map(|s| s.calls.answers()).collect();
+    assert!(matches!(&answers[0][..], [None]), "{:?}", answers[0]);
+    let [Some(stale)] = &answers[1][..] else {
+        panic!("the moved shard answered a version it no longer holds: {answers:?}");
+    };
+    assert_eq!(stale.code(), Code::FailedPrecondition);
+    assert!(
+        stale.message().starts_with("stale stats epoch"),
+        "{}",
+        stale.message()
+    );
+    assert!(answers[2].iter().all(Option::is_none), "{:?}", answers[2]);
 }
+
+/// How many times each answer order is played. The test decides which
+/// shard answers first, not which answer the coordinator reads first, so
+/// one round can let a coordinator that returns the first refusal it
+/// reads through; these many do not.
+const ROUNDS: usize = 12;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_refusal_returned_is_the_lowest_shards_whichever_answers_first() {
-    for first in [0, 2] {
+    for round in 0..ROUNDS {
         let fleet = Fleet::start().await;
         let scoring = fleet.score_until_every_shard_is_asked(4).await;
         for refusing in [0, 2] {
@@ -232,19 +234,25 @@ async fn the_refusal_returned_is_the_lowest_shards_whichever_answers_first() {
                 .calls
                 .refuse_with(Status::data_loss(format!("shard {refusing} refuses")));
         }
-        let early = &fleet.shards[first].calls;
-        early.release();
-        early
-            .until("its refusal sent", |calls| calls.answered == 1)
-            .await;
-        fleet.release();
+        // Shard 1 never answers: the lowest refusal does not wait for it.
+        for answering in [[0, 2], [2, 0]][round % 2] {
+            let calls = &fleet.shards[answering].calls;
+            calls.release();
+            calls
+                .until("its refusal sent", |calls| calls.answered == 1)
+                .await;
+        }
         let refused = finished(scoring).await.unwrap_err();
         assert_eq!(refused.code(), Code::DataLoss, "{}", refused.message());
         assert!(
             refused.message().contains("shard 0 refuses"),
-            "shard {first} answered first: {}",
+            "round {round}: {}",
             refused.message()
         );
+        fleet.shards[1]
+            .calls
+            .until("its unanswered call dropped", |calls| calls.dropped == 1)
+            .await;
     }
 }
 

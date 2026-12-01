@@ -171,18 +171,9 @@ impl CoordinatorServiceImpl {
         let filters = RequestFilters::compile(&[], query.filter_cel)?;
         let mask = self.shard_mask(filters.tree.as_ref());
         let mut known = Self::filter_known(&filters, mask.as_ref());
-        let mut tasks = self.spawn_splade_shards(&query, &filters, mask.as_ref(), &claims)?;
-        // Every shard answers before any answer is read, so a refusal is
-        // the lowest refusing shard's, whichever shard answered first.
-        let mut replies = BTreeMap::new();
-        while let Some(joined) = tasks.join_next().await {
-            let (shard, reply) = joined
-                .map_err(|err| Status::internal(format!("SPLADE shard task failed: {err}")))?;
-            replies.insert(shard, reply);
-        }
+        let (tasks, asked) = self.spawn_splade_shards(&query, &filters, mask.as_ref(), &claims)?;
         let mut merged: Vec<(u64, f32)> = Vec::new();
-        for (shard, reply) in replies {
-            let reply = reply?;
+        for (shard, reply) in Self::splade_replies(tasks, &asked).await? {
             if StatsClaim::required(reply.stats_epoch, &reply.stats_incarnation)? != claims[shard] {
                 return Err(Status::failed_precondition(
                     "query data changed during SPLADE scoring; restart the query",
@@ -197,16 +188,44 @@ impl CoordinatorServiceImpl {
         Ok(merged)
     }
 
+    /// Every asked shard's reply, in shard order. A refusal is returned
+    /// once every asked shard below it has replied: it is the lowest
+    /// refusing shard's whichever shard answered first, and a shard above
+    /// it that never answers cannot hold it back.
+    async fn splade_replies(
+        mut tasks: tokio::task::JoinSet<SpladeReply>,
+        asked: &[usize],
+    ) -> Result<BTreeMap<usize, crate::pb::ScoreSpladeResponse>, Status> {
+        let mut answers = BTreeMap::new();
+        while let Some(joined) = tasks.join_next().await {
+            let (shard, answer) = joined
+                .map_err(|err| Status::internal(format!("SPLADE shard task failed: {err}")))?;
+            answers.insert(shard, answer);
+            for shard in asked {
+                match answers.get(shard) {
+                    Some(Err(refusal)) => return Err(refusal.clone()),
+                    Some(Ok(_)) => {}
+                    None => break,
+                }
+            }
+        }
+        answers
+            .into_iter()
+            .map(|(shard, answer)| Ok((shard, answer?)))
+            .collect()
+    }
+
     /// One ScoreSplade call per unmasked shard, all in flight together and
-    /// each naming the read version its shard is pinned to. Dropping the
-    /// returned set aborts the calls that have not answered.
+    /// each naming the read version its shard is pinned to, with the
+    /// shards asked in ascending order. Dropping the returned set aborts
+    /// the calls that have not answered.
     fn spawn_splade_shards(
         &self,
         query: &SpladeFanout<'_>,
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
         claims: &[StatsClaim],
-    ) -> Result<tokio::task::JoinSet<SpladeReply>, Status> {
+    ) -> Result<(tokio::task::JoinSet<SpladeReply>, Vec<usize>), Status> {
         let wire_weights: Vec<crate::pb::SpladeTermWeight> = query
             .query_weights
             .iter()
@@ -216,6 +235,7 @@ impl CoordinatorServiceImpl {
             })
             .collect();
         let mut tasks = tokio::task::JoinSet::new();
+        let mut asked = Vec::with_capacity(self.node_addrs.len());
         for (shard, addr) in self.node_addrs.iter().enumerate() {
             if mask.is_some_and(|m| m.skipped[shard]) {
                 continue;
@@ -242,7 +262,8 @@ impl CoordinatorServiceImpl {
                 let reply = link.score_splade(request).await;
                 (shard, reply.map(tonic::Response::into_inner))
             });
+            asked.push(shard);
         }
-        Ok(tasks)
+        Ok((tasks, asked))
     }
 }
