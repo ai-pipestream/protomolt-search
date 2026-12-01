@@ -3,11 +3,6 @@
 use super::{pareto_frontier, FileImpacts};
 use crate::postings::LEVEL1_FACTOR;
 
-/// block-max surface. Level-0 impact records (one
-/// per 128-posting block) are read straight from the map, and
-/// `advance_shallow` first leaps whole level-1 groups (32 blocks = 4096
-/// postings) by their `last_doc_id`, then skips level-0 blocks the same
-/// way, never decoding doc-run entries it passes.
 /// The block-max cursor the scorer drives (`src/bm25.rs`): one file's
 /// skip runs, or a chain of them across the sealed segments of a
 /// segmented shard. A chain presents the

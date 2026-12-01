@@ -109,8 +109,9 @@ impl<'a> RolePaths<'a> {
     }
 }
 
-/// Check policy structure without claiming descriptor/type compatibility.
-/// The planner additionally resolves every path and validates its declared type.
+/// Validate the policy structure of a definition without claiming
+/// descriptor/type compatibility. The planner additionally resolves every
+/// path and validates its declared type.
 pub(crate) fn validate_definition(definition: &IndexDefinition) -> Result<(), Status> {
     let mut previous: Option<&[u32]> = None;
     let mut roles = RolePaths::default();

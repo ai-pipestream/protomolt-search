@@ -34,6 +34,7 @@ impl crate::pb::FilterBound {
     pub fn uint(value: u64) -> Self {
         Self::inclusive(Value::Uint(value))
     }
+    /// A bound that includes `value`.
     fn inclusive(value: Value) -> Self {
         Self {
             value: Some(value),

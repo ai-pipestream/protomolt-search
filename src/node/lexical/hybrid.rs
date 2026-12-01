@@ -56,6 +56,7 @@ pub(in crate::node) struct LegResults {
 }
 
 impl NodeServiceImpl {
+    /// Compute both raw legs for a hybrid query against one shard generation.
     pub(in crate::node) fn compute_legs(&self, req: LegCompute<'_>) -> Result<LegResults, Status> {
         let guard = read_shard(&self.state);
         if !req.terms.is_empty() {
