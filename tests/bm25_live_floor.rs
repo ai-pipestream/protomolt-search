@@ -180,9 +180,10 @@ fn assert_live_floor_for_k(
     assert_seeded_live_hooks(reader, terms, stats, params, k, &reference);
 }
 
-#[test]
-fn live_floor_matches_the_seeded_contract_exactly() {
-    let dir = test_dir("contract");
+/// The contract corpus, saved and reopened so its terms have a block-max
+/// surface, with the scratch directory that holds it.
+fn open_reader(name: &str) -> (PathBuf, Bm25Reader) {
+    let dir = test_dir(name);
     let vocab: Vec<String> = (0..10).map(|i| format!("t{i}")).collect();
     let mut rng = Lcg::new(0xF10_0D5);
     let store = build_store(&mut rng, 3000, &vocab);
@@ -190,7 +191,20 @@ fn live_floor_matches_the_seeded_contract_exactly() {
     store.save(&path).unwrap();
     let reader = Bm25Reader::open(&path).unwrap();
     assert!(reader.has_impacts("t0"), "no block-max surface, no test");
+    (dir, reader)
+}
 
+fn stats_for(reader: &Bm25Reader, terms: &[String]) -> CorpusStats {
+    CorpusStats {
+        doc_count: Bm25Index::doc_count(reader),
+        total_doc_length: reader.total_doc_length(),
+        dfs: terms.iter().map(|t| Bm25Index::df(reader, t)).collect(),
+    }
+}
+
+#[test]
+fn live_floor_matches_the_seeded_contract_exactly() {
+    let (dir, reader) = open_reader("contract");
     let params = Bm25Params::default();
     let queries: Vec<Vec<String>> = vec![
         vec!["t0".into()],
@@ -198,14 +212,36 @@ fn live_floor_matches_the_seeded_contract_exactly() {
         vec!["t0".into(), "t5".into(), "t6".into(), "t9".into()],
     ];
     for terms in &queries {
-        let stats = CorpusStats {
-            doc_count: Bm25Index::doc_count(&reader),
-            total_doc_length: reader.total_doc_length(),
-            dfs: terms.iter().map(|t| Bm25Index::df(&reader, t)).collect(),
-        };
+        let stats = stats_for(&reader, terms);
         for k in [1usize, 10, 100] {
             assert_live_floor_for_k(&reader, terms, &stats, params, k);
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An infinite floor, which is what a stopped stream's hook answers, ends the
+/// scan at the poll that returns it: the hook is not polled again, and a
+/// scan polls before every document it scores.
+#[test]
+fn an_infinite_floor_from_the_hook_ends_the_scan_at_that_poll() {
+    let (dir, reader) = open_reader("stop");
+    let terms = vec!["t0".to_string()];
+    let stats = stats_for(&reader, &terms);
+    let polls_and_hits = |stop_at: usize| {
+        let mut polls = 0usize;
+        let mut hook = |_seed: Option<f32>| {
+            polls += 1;
+            (polls >= stop_at).then_some(f32::INFINITY)
+        };
+        let params = Bm25Params::default();
+        let floor = f64::NEG_INFINITY;
+        let hits = run_live(&reader, &terms, &stats, params, 10, floor, &mut hook);
+        (polls, hits.len())
+    };
+    let (full, _) = polls_and_hits(usize::MAX);
+    assert!(full > 8, "the unstopped scan polls past the stop: {full}");
+    assert_eq!(polls_and_hits(1), (1, 0), "stopped before any score");
+    assert_eq!(polls_and_hits(8).0, 8, "no poll follows the stop");
     let _ = std::fs::remove_dir_all(&dir);
 }

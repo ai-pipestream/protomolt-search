@@ -1,6 +1,7 @@
 //! Cancellation of the streaming BM25 scan without a race: what the pump does
-//! with the request leg, what the scan certifies for a cancel flag it is
-//! handed, and a whole stream whose `Stop` is read while the scan is held open.
+//! with the request leg, what the scan's hook answers and what the scan
+//! certifies for a cancel flag it is handed, and a whole stream whose `Stop`
+//! is read while the scan is held open.
 
 use super::*;
 use crate::pb::{FloorUpdate, StopBm25Query, TermStatsRequest};
@@ -131,12 +132,34 @@ async fn an_uncancelled_scan_certifies_its_response() {
     assert_eq!(done.candidates_emitted, 2);
 }
 
+/// What the scan's hook answers at a poll, and the cancel flag it leaves
+/// behind, with the flag and the response leg as given.
+fn hook_poll(cancelled: bool, leg_open: bool) -> (Option<f32>, bool) {
+    let (tx, rx) = mpsc::channel(1);
+    let _leg = leg_open.then_some(rx);
+    let (_floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
+    let flag = Arc::new(AtomicBool::new(cancelled));
+    let mut hook = floor_hook(&shard(3), tx, Arc::clone(&flag), floor_rx);
+    (hook(None), flag.load(AtomicOrdering::Acquire))
+}
+
+/// A stopped stream, like one whose client is gone, floors its scan at
+/// infinity, which ends a block-max scan at the poll that reads it.
+#[test]
+fn the_hook_floors_a_stopped_scan_at_infinity() {
+    assert_eq!(hook_poll(true, true), (Some(f32::INFINITY), true));
+    assert_eq!(hook_poll(false, false), (Some(f32::INFINITY), true));
+    assert_eq!(hook_poll(false, true), (None, false));
+}
+
 /// Matching rows for three candidate batches. Over a one-slot response leg
-/// the scan cannot send the third until the test has taken the second.
+/// the scan cannot send the third until the test has taken the second. A
+/// building shard has no block-max surface, so its scan never polls the hook
+/// and emits every batch however early the flag is raised.
 const THREE_BATCHES: u32 = 11_000;
 
-/// Bounds a wait that a correct pump ends at once, so a broken one fails the
-/// test instead of hanging it.
+/// Bounds a wait that a correct handler ends at once, so a broken one fails
+/// the test instead of hanging it.
 const PUMP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The whole handler, with `Stop` read while the scan is provably unfinished:
@@ -151,7 +174,9 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
     let stream = tokio::spawn(run_query_stream(service, ReceiverStream::new(inbound), tx));
 
     // The first batch shows the scan is under way, and its third is still unsent.
-    let first = rx.recv().await.expect("first batch").unwrap().payload;
+    let first = tokio::time::timeout(PUMP_WAIT, rx.recv()).await;
+    let first = first.expect("the scan started").expect("first batch");
+    let first = first.unwrap().payload;
     assert!(matches!(first, Some(Outbound::CandidateBatch(_))));
     leg.send(frame(Inbound::Stop(StopBm25Query {})))
         .await
@@ -161,7 +186,8 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
         .await
         .expect("the pump read Stop");
 
-    let (done, later_batches) = terminal(&mut rx).await;
+    let rest = tokio::time::timeout(PUMP_WAIT, terminal(&mut rx)).await;
+    let (done, later_batches) = rest.expect("the scan ended");
     assert_eq!(
         later_batches, 2,
         "the scan was held open by its third batch"
