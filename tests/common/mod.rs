@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod fanout;
 pub mod files;
 pub mod mock;
+pub mod policy;
 
 pub fn protobuf_source(text: &str, key: &str) -> pipestream_search::pb::ProtobufSource {
     let mut payload = Vec::new();
