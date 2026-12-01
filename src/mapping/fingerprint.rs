@@ -183,8 +183,8 @@ fn write_str(hasher: &mut turbo_sha256::Sha256, text: &str) {
     hasher.update(text.as_bytes());
 }
 
-/// Every enum in the set, by fully qualified name, as number -> value
-/// name — the exact identity a facet stores.
+/// Every enum in the set, top-level or nested in a message, by fully
+/// qualified name, with the file that declares it.
 fn collect_enum_descriptors(
     set: &FileDescriptorSet,
 ) -> HashMap<
@@ -230,6 +230,8 @@ fn collect_enum_descriptors(
     out
 }
 
+/// Every enum in the set, by fully qualified name, as number -> value
+/// name — the exact identity a facet stores.
 pub(super) fn collect_enum_values(
     set: &FileDescriptorSet,
 ) -> HashMap<String, HashMap<i64, String>> {

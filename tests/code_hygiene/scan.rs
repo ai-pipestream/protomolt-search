@@ -9,8 +9,9 @@ use crate::analyzer::{analyze_source, FileReport, FnRecord};
 use crate::lexer::{lex, Delim, TokenKind};
 use crate::ratchet::{DEFAULT_FN_LINES, DEFAULT_MAX_PARAMS, DEFAULT_TEST_FN_LINES};
 use crate::slop::count_ai_slop_mentions;
+use crate::splice::find_splices;
 
-const ROOTS: &[&str] = &["src", "crates"];
+pub(crate) const ROOTS: &[&str] = &["src", "crates"];
 
 #[derive(Default)]
 pub(crate) struct ModuleSummary {
@@ -30,6 +31,7 @@ pub(crate) struct ModuleSummary {
 pub(crate) struct WorkspaceScan {
     pub(crate) modules: BTreeMap<String, ModuleSummary>,
     pub(crate) rust_ai_slop_hits: Vec<String>,
+    pub(crate) rustdoc_splices: Vec<String>,
 }
 
 pub(crate) fn workspace_scan() -> &'static WorkspaceScan {
@@ -48,17 +50,20 @@ fn run_workspace_scan() -> WorkspaceScan {
 
     let mut modules: BTreeMap<String, ModuleSummary> = BTreeMap::new();
     let mut rust_ai_slop_hits = Vec::new();
+    let mut rustdoc_splices = Vec::new();
     for path in &files {
         let rel = relative_path(&root, path);
         let src = read_utf8(path);
         let report = analyze_source(&rel, &src);
         record_ai_slop_in_rust(&rel, &src, &report, &mut rust_ai_slop_hits);
+        rustdoc_splices.extend(find_splices(&rel, &src));
         let key = module_key(&rel);
         fold_file_into_module(&rel, report, modules.entry(key).or_default());
     }
     WorkspaceScan {
         modules,
         rust_ai_slop_hits,
+        rustdoc_splices,
     }
 }
 

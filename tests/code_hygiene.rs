@@ -12,6 +12,14 @@
 //! 4. Zero new `docs/*.md` inline comment breadcrumbs, diff-narration or
 //!    war-story comment phrases, or retired research-dump references, and
 //!    zero `#<digits>` issue breadcrumbs.
+//! 5. No spliced rustdoc that the rules of `code_hygiene/splice.rs` detect: a
+//!    `///` block fused from two comments, attached to the item above its
+//!    owner, or cut off from its item by a blank line. The rules read text
+//!    and layout, so a pass does not prove every block sits on its item.
+//! 6. No `///` block that `code_hygiene/moved_doc.rs` finds cut off from the
+//!    item it documented at the merge base with `main`, by an item put between
+//!    them. `code_hygiene/merge_base.rs` names the base and what happens
+//!    without one. A file new on the branch has no base and is left to 5.
 //!
 //! Modules above the default ceilings on the stabilization baseline are listed
 //! in `code_hygiene/ratchet.rs` keyed by top-level module path (`src/foo.rs`
@@ -24,14 +32,32 @@ mod analyzer;
 mod attrs;
 #[path = "code_hygiene/lexer.rs"]
 mod lexer;
+#[path = "code_hygiene/merge_base.rs"]
+mod merge_base;
+#[path = "code_hygiene/merge_base_tests.rs"]
+mod merge_base_tests;
+#[path = "code_hygiene/moved_doc.rs"]
+mod moved_doc;
+#[path = "code_hygiene/moved_doc_sweep.rs"]
+mod moved_doc_sweep;
+#[path = "code_hygiene/moved_doc_tests.rs"]
+mod moved_doc_tests;
 #[path = "code_hygiene/ratchet.rs"]
 mod ratchet;
+#[path = "code_hygiene/rustdoc.rs"]
+mod rustdoc;
 #[path = "code_hygiene/scan.rs"]
 mod scan;
+#[path = "code_hygiene/seam_tests.rs"]
+mod seam_tests;
 #[path = "code_hygiene/sig.rs"]
 mod sig;
 #[path = "code_hygiene/slop.rs"]
 mod slop;
+#[path = "code_hygiene/splice.rs"]
+mod splice;
+#[path = "code_hygiene/splice_tests.rs"]
+mod splice_tests;
 #[path = "code_hygiene/synthetic_tests.rs"]
 mod synthetic_tests;
 
@@ -251,6 +277,16 @@ fn retired_research_dump_references_do_not_grow() {
     assert!(
         failures.is_empty(),
         "retired research-dump reference failures:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+#[test]
+fn rustdoc_blocks_stay_with_their_items() {
+    let failures = &workspace_scan().rustdoc_splices;
+    assert!(
+        failures.is_empty(),
+        "spliced rustdoc failures:\n  {}",
         failures.join("\n  ")
     );
 }
