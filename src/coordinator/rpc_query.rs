@@ -228,13 +228,7 @@ impl CoordinatorServiceImpl {
             )
             .await?
         };
-        let refs: Vec<(usize, Option<&ShardScanStats>)> = result
-            .shard_hits
-            .iter()
-            .zip(&result.shard_stats)
-            .map(|((shard, _), stats)| (*shard as usize, stats.as_ref()))
-            .collect();
-        let exec = self.evidence_from_shard_stats(&refs, rows);
+        let exec = self.evidence_from_shard_stats(&result.consulted_stats(), rows);
         Ok((unary_search_response(request_id, result), exec))
     }
 
