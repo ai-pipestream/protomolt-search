@@ -6,7 +6,7 @@ use tonic::{Request, Status};
 use super::pool::{answer_pool, Answer, Routed};
 use super::rerank::{turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
-use super::run::Run;
+use super::run::{Base, Run};
 use super::selection::dense_score_mode;
 use crate::pb::search_service_server::SearchService;
 use crate::pb::{
@@ -59,9 +59,11 @@ pub(super) async fn execute_dense(
         }
         "search"
     };
-    let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
-    if turbo_rerank(&base, &base.req.request_id, &sources, &mut hits).await? {
-        route = "search:turbo_rerank";
+    if let Some(text) = stage2_text(&base, query) {
+        let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
+        if turbo_rerank(&base, text, &sources, &mut hits).await? {
+            route = "search:turbo_rerank";
+        }
     }
     let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
@@ -86,9 +88,17 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
         floor_prune: knobs.floor_prune,
         floor_greediness_ppm: knobs.floor_greediness_ppm,
         floor_clamp_min: knobs.floor_clamp_min,
-        include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
+        include_rerank_candidate: stage2_text(&run.base, query).is_some(),
         ..Default::default()
     }
+}
+
+/// The text the Stage-2 reranker reads for this leaf: the request's own
+/// `query_text`. None when no reranker is configured or the request
+/// carries only the vector, and the hits then keep their dense order.
+fn stage2_text<'a>(base: &Base<'_>, query: &'a DenseQuery) -> Option<&'a str> {
+    base.coordinator.rerank_spec()?;
+    Some(query.query_text.as_str()).filter(|text| !text.trim().is_empty())
 }
 
 /// The regime the shards answered the filter in is theirs to report.

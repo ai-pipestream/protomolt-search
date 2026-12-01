@@ -1,9 +1,11 @@
 //! Embedding backend checks and bounded SPLADE fan-out.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// SPLADE inputs after top-k range and deadline admission.
-pub(super) struct SpladeFanout<'a> {
+struct SpladeFanout<'a> {
     field: &'a str,
     query_weights: &'a [(String, f32)],
     query_l1_slack: f32,
@@ -12,6 +14,8 @@ pub(super) struct SpladeFanout<'a> {
     filter_cel: &'a str,
     finish_deadline_us: u64,
 }
+
+type SpladeReply = (usize, Result<crate::pb::ScoreSpladeResponse, Status>);
 
 impl CoordinatorServiceImpl {
     /// Verify a remote `turbo-kserve` endpoint against an expected index-generation handshake.
@@ -32,7 +36,9 @@ impl CoordinatorServiceImpl {
     }
 
     /// Rescore a Stage-1 `(doc_id, score)` shortlist against a higher-dimensional
-    /// Matryoshka tier stored on local shards, returning the re-sorted shortlist.
+    /// Matryoshka tier, returning it re-sorted by the tier score. Every
+    /// candidate is scored in the tier's space or the call refuses by name:
+    /// a Stage-1 score is never ranked among tier scores.
     pub fn rescore_matryoshka_shortlist(
         &self,
         candidates: &[(u64, f32)],
@@ -44,28 +50,36 @@ impl CoordinatorServiceImpl {
         }
         let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
         let candidate_ids: Vec<u64> = candidates.iter().map(|&(id, _)| id).collect();
-        let mut rescored: Vec<(u64, f32)> = candidates.to_vec();
-        for addr in &coordinator.node_addrs {
+        let mut tier_scores: HashMap<u64, f32> = HashMap::with_capacity(candidates.len());
+        for (shard, addr) in coordinator.node_addrs.iter().enumerate() {
             match coordinator.node_client(addr)? {
-                crate::link::NodeLink::Local(node) => {
-                    let updated =
-                        node.rescore_matryoshka_tier(target_dim, query, &candidate_ids)?;
-                    for (gid, new_score) in updated {
-                        if let Some(slot) = rescored.iter_mut().find(|(id, _)| *id == gid) {
-                            slot.1 = new_score;
-                        }
-                    }
-                }
+                crate::link::NodeLink::Local(node) => tier_scores
+                    .extend(node.rescore_matryoshka_tier(target_dim, query, &candidate_ids)?),
                 #[cfg(feature = "net")]
-                crate::link::NodeLink::Remote(_) => {}
+                crate::link::NodeLink::Remote(_) => {
+                    return Err(Status::failed_precondition(format!(
+                        "Matryoshka rescoring reads retained tiers from in-process shards \
+                         only, and shard {shard} at {addr} is remote"
+                    )));
+                }
             }
+        }
+        let mut rescored = Vec::with_capacity(candidates.len());
+        for &(id, _) in candidates {
+            let Some(&score) = tier_scores.get(&id) else {
+                return Err(Status::failed_precondition(format!(
+                    "Matryoshka rescore candidate {id} has no live tier-{target_dim} row on any shard"
+                )));
+            };
+            rescored.push((id, score));
         }
         rescored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Ok(rescored)
     }
 
-    /// Fan out quantized SPLADE 128-doc Block-Max scoring across all unmasked
-    /// local and remote shards with CEL filter admission and running top-k floor propagation.
+    /// Score quantized SPLADE 128-doc Block-Max postings on every unmasked
+    /// shard at once, with CEL filter admission, each shard held to one
+    /// pinned read version.
     pub async fn score_splade(
         &self,
         field: &str,
@@ -88,7 +102,12 @@ impl CoordinatorServiceImpl {
         filter_cel: &str,
         finish_deadline_us: u64,
     ) -> Result<Vec<(u64, f32)>, Status> {
-        let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
+        // A caller that holds pinned read versions also holds the shard
+        // list they were read from; only an unpinned call takes the map's.
+        let coordinator = match self.query_read_versions {
+            Some(_) => self.clone(),
+            None => self.request_snapshot().unwrap_or_else(|| self.clone()),
+        };
         let max_k = coordinator.knobs.max_k();
         if k > max_k as usize {
             return Err(Status::invalid_argument(format!(
@@ -101,7 +120,7 @@ impl CoordinatorServiceImpl {
         if k == 0 || query_weights.is_empty() {
             return Ok(Vec::new());
         }
-        let run = coordinator.score_splade_inner(SpladeFanout {
+        let run = coordinator.score_splade_pinned(SpladeFanout {
             field,
             query_weights,
             query_l1_slack,
@@ -124,67 +143,92 @@ impl CoordinatorServiceImpl {
         result
     }
 
-    pub(super) async fn score_splade_inner(
+    /// Score under one read version per shard. A caller that already
+    /// holds a pinned set scores under it; otherwise the versions are
+    /// read here and read again after the fan-out, and a shard that
+    /// moved in between refuses the answer.
+    async fn score_splade_pinned(
         &self,
         query: SpladeFanout<'_>,
     ) -> Result<Vec<(u64, f32)>, Status> {
-        let SpladeFanout {
-            field,
-            query_weights,
-            query_l1_slack,
-            k,
-            wire_k,
-            filter_cel,
-            finish_deadline_us,
-        } = query;
-        let filters = RequestFilters::compile(&[], filter_cel)?;
+        let Some(claims) = self.query_read_versions.clone() else {
+            let (pinned, reads) = self.pin_read_versions().await?;
+            let result = Box::pin(pinned.score_splade_pinned(query)).await;
+            pinned.validate_read_versions(&reads).await?;
+            return result;
+        };
+        let filters = RequestFilters::compile(&[], query.filter_cel)?;
         let mask = self.shard_mask(filters.tree.as_ref());
-        let trees = self.shard_filter_trees(&filters, mask.as_ref());
         let mut known = Self::filter_known(&filters, mask.as_ref());
-        let wire_weights: Vec<crate::pb::SpladeTermWeight> = query_weights
+        let mut tasks = self.spawn_splade_shards(&query, &filters, mask.as_ref(), &claims)?;
+        let mut replies = BTreeMap::new();
+        while let Some(joined) = tasks.join_next().await {
+            let (shard, reply) = joined
+                .map_err(|err| Status::internal(format!("SPLADE shard task failed: {err}")))?;
+            replies.insert(shard, reply?);
+        }
+        let mut merged: Vec<(u64, f32)> = Vec::new();
+        for (shard, reply) in replies {
+            if StatsClaim::required(reply.stats_epoch, &reply.stats_incarnation)? != claims[shard] {
+                return Err(Status::failed_precondition(
+                    "query data changed during SPLADE scoring; restart the query",
+                ));
+            }
+            known.merge_shard(shard, &[], &reply.filter_columns_known)?;
+            merged.extend(reply.hits.into_iter().map(|hit| (hit.doc_id, hit.score)));
+        }
+        known.refuse_unknown(&filters)?;
+        merged.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        merged.truncate(query.k);
+        Ok(merged)
+    }
+
+    /// One ScoreSplade call per unmasked shard, all in flight together and
+    /// each naming the read version its shard is pinned to. Dropping the
+    /// returned set aborts the calls that have not answered.
+    fn spawn_splade_shards(
+        &self,
+        query: &SpladeFanout<'_>,
+        filters: &RequestFilters,
+        mask: Option<&crate::placement::ShardMask>,
+        claims: &[StatsClaim],
+    ) -> Result<tokio::task::JoinSet<SpladeReply>, Status> {
+        let wire_weights: Vec<crate::pb::SpladeTermWeight> = query
+            .query_weights
             .iter()
             .map(|(term, weight)| crate::pb::SpladeTermWeight {
                 term: term.clone(),
                 weight: *weight,
             })
             .collect();
-        let mut merged: Vec<(u64, f32)> = Vec::new();
-        let mut running_floor: f32 = 0.0;
+        let mut tasks = tokio::task::JoinSet::new();
         for (shard, addr) in self.node_addrs.iter().enumerate() {
-            if mask.as_ref().is_some_and(|m| m.skipped[shard]) {
+            if mask.is_some_and(|m| m.skipped[shard]) {
                 continue;
             }
+            let claim = claims[shard];
             let mut link = self.node_client(addr)?;
             let mut request = Request::new(crate::pb::ScoreSpladeRequest {
-                field: field.to_string(),
+                field: query.field.to_string(),
                 query_weights: wire_weights.clone(),
-                query_l1_slack,
-                k: wire_k,
-                filter: trees[shard].clone(),
-                initial_floor: running_floor,
+                query_l1_slack: query.query_l1_slack,
+                k: query.wire_k,
+                filter: Self::shard_filter_tree(filters, mask, shard),
+                initial_floor: 0.0,
                 visibility: self.document_visibility.clone(),
-                expected_stats_epoch: 0,
-                expected_stats_incarnation: Vec::new(),
+                expected_stats_epoch: claim.epoch,
+                expected_stats_incarnation: claim.incarnation(),
             });
             if let Some(remaining) =
-                crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?
+                crate::turbo_bridge::remaining_deadline_duration(query.finish_deadline_us)?
             {
                 request.set_timeout(remaining);
             }
-            let resp = link.score_splade(request).await?.into_inner();
-            known.merge_shard(shard, &[], &resp.filter_columns_known)?;
-            for hit in resp.hits {
-                merged.push((hit.doc_id, hit.score));
-            }
-            merged.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            if merged.len() > k {
-                merged.truncate(k);
-            }
-            if merged.len() == k {
-                running_floor = running_floor.max(merged[k - 1].1);
-            }
+            tasks.spawn(async move {
+                let reply = link.score_splade(request).await;
+                (shard, reply.map(tonic::Response::into_inner))
+            });
         }
-        known.refuse_unknown(&filters)?;
-        Ok(merged)
+        Ok(tasks)
     }
 }

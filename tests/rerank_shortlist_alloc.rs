@@ -26,6 +26,8 @@ use tonic::Request;
 const DIM: usize = 32;
 const CORPUS_DOCS: usize = 48;
 const LARGE_PAYLOAD_THRESHOLD: usize = 64 * 1024;
+/// The text a reranked dense request carries for the Stage-2 reranker.
+const RERANK_TEXT: &str = "constitutional appellate jurisdiction maritime appeals";
 
 struct LargeAllocCounter;
 
@@ -149,6 +151,11 @@ fn dense_query(q_vec: &[f32], fp32_rerank: bool, reranked: bool) -> QueryRequest
                     } else {
                         0
                     },
+                    query_text: if reranked {
+                        RERANK_TEXT.into()
+                    } else {
+                        String::new()
+                    },
                     ..Default::default()
                 })),
             })),
@@ -197,7 +204,7 @@ fn composite_query(q_vec: &[f32], highlight: bool) -> QueryRequest {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "lex".into(),
                             query: Some(search_query::Query::Lexical(LexicalQuery {
-                                text: "maintenance record".into(),
+                                text: format!("maintenance record {RERANK_TEXT}"),
                                 analysis: Some(body_spec()),
                                 ..Default::default()
                             })),
@@ -232,8 +239,6 @@ fn calibrated_spec(shortlist_size: usize) -> RerankSpec {
     spec.highlight_top_k = 4;
     spec.max_snippets_per_candidate = 2;
     spec.compose_parent_lineage_offsets = true;
-    spec.query_text_override =
-        Some("constitutional appellate jurisdiction maritime appeals".into());
     spec
 }
 

@@ -7,7 +7,9 @@ use tonic::Status;
 use super::run::Base;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::{QueryHit, QuerySignal, RerankCandidatePayload};
-use crate::turbo_bridge::rerank::{RerankCandidate, RerankSpec, RerankedHit};
+use crate::turbo_bridge::rerank::{
+    missing_candidate_text, RerankCandidate, RerankSpec, RerankedHit,
+};
 
 /// Inline candidate payloads and shard ownership for the Stage-1 hits
 /// that fall within the configured reranker's shortlist window.
@@ -86,19 +88,18 @@ impl RerankSources {
 }
 
 /// Run the coordinator's reranker, when one is configured, over the
-/// pool's shortlist. The query text is the spec's override, else
-/// `fallback_text`. Returns whether a reranker is configured, which is
-/// what the `executed` echo reports.
+/// pool's shortlist against the request's own `query_text`. Returns
+/// whether a reranker is configured, which is what the `executed` echo
+/// reports.
 pub(super) async fn turbo_rerank(
     base: &Base<'_>,
-    fallback_text: &str,
+    query_text: &str,
     sources: &RerankSources,
     hits: &mut Vec<QueryHit>,
 ) -> Result<bool, Status> {
     let Some(spec) = base.coordinator.rerank_spec() else {
         return Ok(false);
     };
-    let query_text = spec.query_text_override.as_deref().unwrap_or(fallback_text);
     apply_turbo_rerank(base, spec, query_text, sources, hits).await?;
     Ok(true)
 }
@@ -121,7 +122,7 @@ async fn apply_turbo_rerank(
         .map(|h| (h.doc_id, f64::from(h.score)))
         .collect();
     let fallback = fetch_missing(base, sources, &hits[..limit], &shortlist_pairs).await?;
-    let candidates = shortlist_candidates(&shortlist_pairs, &sources.inline, &fallback);
+    let candidates = shortlist_candidates(&shortlist_pairs, &sources.inline, &fallback)?;
     let reranked = crate::turbo_bridge::rerank::rerank_and_highlight_shortlist(
         spec,
         query_text,
@@ -185,12 +186,12 @@ fn resolve_owners(
 }
 
 /// One reranker input per shortlist hit, in shortlist order: the inline
-/// payload, else the fetched candidate, else an empty text.
+/// payload, else the fetched candidate. A hit with neither refuses by id.
 fn shortlist_candidates(
     shortlist_pairs: &[(u64, f64)],
     inline_candidates: &HashMap<u64, RerankCandidatePayload>,
     fallback: &HashMap<u64, RerankCandidate>,
-) -> Vec<RerankCandidate> {
+) -> Result<Vec<RerankCandidate>, Status> {
     let mut candidates = Vec::with_capacity(shortlist_pairs.len());
     for &(doc_id, prior_score) in shortlist_pairs {
         if let Some(inline) = inline_candidates.get(&doc_id) {
@@ -208,16 +209,10 @@ fn shortlist_candidates(
         } else if let Some(fetched) = fallback.get(&doc_id) {
             candidates.push(fetched.clone());
         } else {
-            candidates.push(RerankCandidate {
-                doc_id,
-                prior_score,
-                text: String::new(),
-                sentence_spans: Vec::new(),
-                lineage_span_start: 0,
-            });
+            return Err(missing_candidate_text(doc_id));
         }
     }
-    candidates
+    Ok(candidates)
 }
 
 /// Put the reranked shortlist first, in the reranker's order with its

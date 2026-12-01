@@ -152,6 +152,10 @@ selection refuses by name **unless** Stage-2 calibrated
 `RerankAndHighlight` (`CoordinatorServiceImpl::with_rerank_spec`, `#105`)
 is installed on the coordinator, which attributes source-projected
 semantic snippets (`QueryHit.snippets`) over dense and hybrid shortlists.
+That reranker reads a single dense selection's own `DenseQuery.query_text`.
+A dense request without that text is refused with `INVALID_ARGUMENT`
+when it asks for highlight; otherwise it keeps its dense order and is
+not reranked.
 
 ### Multi-field
 

@@ -4,10 +4,11 @@ use tonic::{Request, Status};
 
 use super::CoordinatorServiceImpl;
 use crate::pb::GetDocumentsRequest;
-use crate::turbo_bridge::rerank::RerankCandidate;
+use crate::turbo_bridge::rerank::{missing_candidate_text, RerankCandidate};
 
 impl CoordinatorServiceImpl {
     /// Fetch stored text, sentence spans, and lineage in shortlist order.
+    /// A shortlisted document no shard returns text for refuses by id.
     pub async fn fetch_rerank_candidates(
         &self,
         hit_scores: &[(u64, f64)],
@@ -102,7 +103,7 @@ impl CoordinatorServiceImpl {
             responses.insert(shard, response?);
         }
 
-        Ok(assemble_rerank_candidates(hit_scores, responses))
+        assemble_rerank_candidates(hit_scores, responses)
     }
 }
 
@@ -134,10 +135,12 @@ fn rerank_fetch_plan(
     per_shard
 }
 
+/// One candidate per shortlist entry, in shortlist order. An entry no
+/// shard returned text for refuses by id; it is never given an empty text.
 fn assemble_rerank_candidates(
     hit_scores: &[(u64, f64)],
     responses: BTreeMap<usize, Vec<crate::pb::StoredDocument>>,
-) -> Vec<RerankCandidate> {
+) -> Result<Vec<RerankCandidate>, Status> {
     let mut docs_by_id = HashMap::with_capacity(hit_scores.len());
     for (_shard, documents) in responses {
         for doc in documents {
@@ -147,21 +150,21 @@ fn assemble_rerank_candidates(
     hit_scores
         .iter()
         .map(|&(doc_id, prior_score)| {
-            let doc = docs_by_id.get(&doc_id);
-            RerankCandidate {
+            let doc = docs_by_id
+                .get(&doc_id)
+                .filter(|doc| !doc.text.is_empty())
+                .ok_or_else(|| missing_candidate_text(doc_id))?;
+            Ok(RerankCandidate {
                 doc_id,
                 prior_score,
-                text: doc.map_or_else(String::new, |doc| doc.text.clone()),
-                sentence_spans: doc.map_or_else(Vec::new, |doc| {
-                    doc.sentence_spans
-                        .iter()
-                        .map(|span| (span.start, span.end))
-                        .collect()
-                }),
-                lineage_span_start: doc
-                    .and_then(|doc| doc.lineage.as_ref())
-                    .map_or(0, |l| l.span_start),
-            }
+                text: doc.text.clone(),
+                sentence_spans: doc
+                    .sentence_spans
+                    .iter()
+                    .map(|span| (span.start, span.end))
+                    .collect(),
+                lineage_span_start: doc.lineage.as_ref().map_or(0, |l| l.span_start),
+            })
         })
         .collect()
 }

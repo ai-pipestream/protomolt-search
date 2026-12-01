@@ -372,7 +372,6 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         platt_intercept: -0.5,
     });
     rerank_spec.compose_parent_lineage_offsets = true;
-    rerank_spec.query_text_override = Some("lithium battery energy density".to_string());
 
     let coord = CoordinatorServiceImpl::new(vec![addr])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
@@ -390,6 +389,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                     id: "v".to_string(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         vector: vecs[0..DIM].to_vec(),
+                        query_text: "lithium battery energy density".to_string(),
                         ..Default::default()
                     })),
                 })),
@@ -471,6 +471,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                 id: "v".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     vector: vecs[0..DIM].to_vec(),
+                    query_text: "lithium battery energy density".to_string(),
                     ..Default::default()
                 })),
             })),

@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// What both the dense request and the composite's lexical leg ask for.
+const RERANK_TEXT: &str = "constitutional appellate jurisdiction maritime appeals";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_lineage_offsets() {
     let (mock_addr, mock_handle) = start_mock_analysis().await;
@@ -144,8 +147,6 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
         spec.highlight_top_k = 4;
         spec.max_snippets_per_candidate = 2;
         spec.compose_parent_lineage_offsets = true;
-        spec.query_text_override =
-            Some("constitutional appellate jurisdiction maritime appeals".into());
 
         let rerank_coord = base_coord.clone().with_rerank_spec(spec);
 
@@ -164,6 +165,7 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                         id: "vec".into(),
                         query: Some(search_query::Query::Dense(DenseQuery {
                             vector: q_vec.clone(),
+                            query_text: RERANK_TEXT.into(),
                             ..Default::default()
                         })),
                     })),
@@ -234,7 +236,7 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                                 node: Some(selection_query::Node::Search(SearchQuery {
                                     id: "lex".into(),
                                     query: Some(search_query::Query::Lexical(LexicalQuery {
-                                        text: "boiler inspection".into(),
+                                        text: RERANK_TEXT.into(),
                                         analysis: Some(body_spec()),
                                         ..Default::default()
                                     })),
