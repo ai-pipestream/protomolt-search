@@ -1,7 +1,7 @@
 //! Unit tests for the building blocks of the spliced-rustdoc detector: item
 //! extraction, seams, sentences and word matching.
 
-use crate::rustdoc::items;
+use crate::rustdoc::{items, outline};
 use crate::splice::{first_sentence, same_word, seams, words};
 
 /// The seam indices of the doc block on the first item of `src`.
@@ -166,4 +166,84 @@ fn first_sentence_ends_at_a_terminator_followed_by_space() {
     );
     assert_eq!(first_sentence("Ends (quoted.) Next."), "Ends (quoted.");
     assert_eq!(first_sentence("No terminator"), "No terminator");
+}
+
+/// A file whose items sit in impls, modules, bodies, closures and a macro call.
+const SCOPED: &str = "\
+/// Top.
+fn top() {}
+impl<T> Shard<T> {
+    /// Opens.
+    fn open() {}
+}
+#[cfg(test)]
+mod tests {
+    impl Shard<u8> {
+        /// Field doc.
+        const N: u8 = 0;
+    }
+    fn open() {}
+}
+impl<T> Shard<T> {
+    fn close() {}
+}
+impl Lanes for [(Shard<u8>, u16); 4] {
+    fn lanes(pad: [u8; 2]) {
+        const WIDTH: usize = 2;
+    }
+}
+fn run() {
+    spawn(move || {
+        let lane = 1;
+        fn inner() {
+            const DEEP: u8 = 0;
+        }
+    });
+}
+thread_local!(static SLOT: u8 = 0);
+mod after {
+    fn last() {}
+}
+";
+
+#[test]
+fn items_and_doc_lines_carry_the_headers_of_their_scopes() {
+    let parsed = outline(SCOPED);
+    let paths: Vec<&str> = parsed.items.iter().map(|item| &*item.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "",
+            "/ impl T Shard T",
+            "",
+            "/ cfg test mod tests/ impl Shard u8",
+            "/ cfg test mod tests",
+            "/ impl T Shard T",
+            "/ impl Lanes for Shard u8 u16",
+            "/ impl Lanes for Shard u8 u16/ fn lanes pad u8",
+            "",
+            "/ fn run/ spawn move",
+            "/ fn run/ spawn move/ fn inner",
+            "",
+            "/ mod after",
+        ]
+    );
+    let keywords: Vec<&str> = parsed.items.iter().map(|item| item.keyword).collect();
+    let kinds = [
+        "fn", "fn", "mod", "const", "fn", "fn", "fn", "const", "fn", "fn", "const", "mod", "fn",
+    ];
+    assert_eq!(keywords, kinds);
+    let docs: Vec<(&str, usize)> = parsed
+        .docs
+        .iter()
+        .map(|(path, doc)| (&**path, doc.line))
+        .collect();
+    assert_eq!(
+        docs,
+        [
+            ("", 1),
+            ("/ impl T Shard T", 4),
+            ("/ cfg test mod tests/ impl Shard u8", 10),
+        ]
+    );
 }
