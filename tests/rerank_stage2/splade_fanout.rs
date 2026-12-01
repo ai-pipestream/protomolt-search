@@ -235,11 +235,16 @@ async fn the_refusal_returned_is_the_lowest_shards_whichever_answers_first() {
                 .refuse_with(Status::data_loss(format!("shard {refusing} refuses")));
         }
         // Shard 1 never answers: the lowest refusal does not wait for it.
-        for answering in [[0, 2], [2, 0]][round % 2] {
+        // Once shard 0 has refused, the coordinator may drop the call to
+        // shard 2 before shard 2 answers it.
+        for (step, answering) in [[0, 2], [2, 0]][round % 2].into_iter().enumerate() {
             let calls = &fleet.shards[answering].calls;
             calls.release();
+            let after_shard_0 = step == 1 && answering == 2;
             calls
-                .until("its refusal sent", |calls| calls.answered == 1)
+                .until("its refusal sent", |calls| {
+                    calls.answered == 1 || (after_shard_0 && calls.dropped == 1)
+                })
                 .await;
         }
         let refused = finished(scoring).await.unwrap_err();

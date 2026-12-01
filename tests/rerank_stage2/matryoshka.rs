@@ -179,18 +179,80 @@ fn deadline_us(offset_us: i64) -> u64 {
     (now.as_micros() as i64 + offset_us) as u64
 }
 
+/// One shard serving the whole corpus with its Matryoshka rescore held
+/// at the door, asked directly and through a relay.
+struct HeldShard {
+    held: Arc<Tap>,
+    layouts: [(&'static str, CoordinatorServiceImpl); 2],
+    servers: [ServerTask; 2],
+    _relay: pipestream_search::relay::RelayService,
+}
+
+impl HeldShard {
+    async fn start() -> Self {
+        let held = Tap::held("RescoreMatryoshka");
+        let node = (*shard(0, ROWS).await).clone();
+        let service = NodeServiceImpl::into_server(node, pipestream_search::MAX_MESSAGE_BYTES);
+        let (address, server) = serve(held.wrap(service)).await;
+        let (relay_addr, relay, relay_server) = start_relay(vec![address.clone()]).await;
+        let layouts = [
+            ("direct", CoordinatorServiceImpl::new(vec![address])),
+            ("relayed", CoordinatorServiceImpl::new(vec![relay_addr])),
+        ];
+        Self {
+            held,
+            layouts,
+            servers: [server, relay_server],
+            _relay: relay,
+        }
+    }
+}
+
+impl Drop for HeldShard {
+    fn drop(&mut self) {
+        self.held.release();
+        for server in &self.servers {
+            server.abort();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_deadline_bounds_every_shard_call_direct_or_through_a_relay() {
-    let held = Tap::held("RescoreMatryoshka");
-    let node = (*shard(0, ROWS).await).clone();
-    let service = NodeServiceImpl::into_server(node, pipestream_search::MAX_MESSAGE_BYTES);
-    let (address, server) = serve(held.wrap(service)).await;
-    let (relay_addr, _relay, relay_server) = start_relay(vec![address.clone()]).await;
-    let layouts = [
-        ("direct", CoordinatorServiceImpl::new(vec![address])),
-        ("relayed", CoordinatorServiceImpl::new(vec![relay_addr])),
-    ];
-    for (layout, coordinator) in &layouts {
+async fn each_shard_call_carries_the_time_left_direct_or_through_a_relay() {
+    let fleet = HeldShard::start().await;
+    let mut pending = Vec::new();
+    for (asked, (layout, coordinator)) in fleet.layouts.iter().enumerate() {
+        let coordinator = coordinator.clone();
+        pending.push(tokio::spawn(async move {
+            coordinator
+                .rescore_matryoshka_shortlist(
+                    &shortlist(),
+                    &query(),
+                    FULL_DIM as u32,
+                    deadline_us(60_000_000),
+                )
+                .await
+        }));
+        fleet
+            .held
+            .until("the bounded call", |calls| calls.arrived > asked)
+            .await;
+        assert!(
+            fleet.held.grpc_timeouts()[asked].is_some(),
+            "{layout}: the shard call carried no deadline"
+        );
+    }
+    fleet.held.release();
+    for (call, (layout, _)) in pending.into_iter().zip(&fleet.layouts) {
+        let rows = tokio::time::timeout(PATIENCE, call).await.unwrap().unwrap();
+        assert_eq!(rows.unwrap().len(), ROWS, "{layout}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passed_deadline_refuses_as_deadline_exceeded_direct_or_through_a_relay() {
+    let fleet = HeldShard::start().await;
+    for (layout, coordinator) in &fleet.layouts {
         let expired = coordinator
             .rescore_matryoshka_shortlist(&shortlist(), &query(), FULL_DIM as u32, deadline_us(-1))
             .await
@@ -200,13 +262,13 @@ async fn a_deadline_bounds_every_shard_call_direct_or_through_a_relay() {
             Code::DeadlineExceeded,
             "{layout}: {expired:?}"
         );
-        assert_eq!(
-            held.calls().arrived,
-            0,
-            "{layout}: an expired deadline asks no shard"
-        );
     }
-    for (asked, (layout, coordinator)) in layouts.iter().enumerate() {
+    assert_eq!(
+        fleet.held.calls().arrived,
+        0,
+        "an expired deadline asks no shard"
+    );
+    for (layout, coordinator) in &fleet.layouts {
         let started = Instant::now();
         let refused = coordinator
             .rescore_matryoshka_shortlist(
@@ -226,14 +288,5 @@ async fn a_deadline_bounds_every_shard_call_direct_or_through_a_relay() {
             started.elapsed() < PATIENCE,
             "{layout} waited out the held shard"
         );
-        held.until("the bounded call", |calls| calls.arrived > asked)
-            .await;
-        assert!(
-            held.grpc_timeouts()[asked].is_some(),
-            "{layout}: the shard call carried no deadline"
-        );
     }
-    held.release();
-    relay_server.abort();
-    server.abort();
 }
