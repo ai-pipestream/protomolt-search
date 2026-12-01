@@ -194,7 +194,10 @@ fn shortlist_candidates(
 ) -> Result<Vec<RerankCandidate>, Status> {
     let mut candidates = Vec::with_capacity(shortlist_pairs.len());
     for &(doc_id, prior_score) in shortlist_pairs {
-        if let Some(inline) = inline_candidates.get(&doc_id) {
+        let inline = inline_candidates
+            .get(&doc_id)
+            .filter(|inline| !inline.text.is_empty());
+        if let Some(inline) = inline {
             candidates.push(RerankCandidate {
                 doc_id,
                 prior_score,
@@ -312,6 +315,37 @@ mod tests {
         for doc_id in 4..32 {
             assert!(!sources.inline.contains_key(&doc_id));
             assert!(!sources.owners.contains_key(&doc_id));
+        }
+    }
+
+    #[test]
+    fn a_shortlisted_id_without_a_passage_refuses_by_id() {
+        let inline = HashMap::from([(1, payload(1)), (2, RerankCandidatePayload::default())]);
+        let fetched = RerankCandidate {
+            doc_id: 3,
+            prior_score: 2.0,
+            text: "passage-3".into(),
+            sentence_spans: Vec::new(),
+            lineage_span_start: 0,
+        };
+        let fallback = HashMap::from([(3, fetched)]);
+        let built = shortlist_candidates(&[(3, 2.0), (1, 1.0)], &inline, &fallback).unwrap();
+        let texts: Vec<_> = built
+            .iter()
+            .map(|c| (c.doc_id, c.prior_score, &c.text[..]))
+            .collect();
+        assert_eq!(texts, [(3, 2.0, "passage-3"), (1, 1.0, "passage-1")]);
+        for missing in [2, 4] {
+            let refused =
+                shortlist_candidates(&[(1, 1.0), (missing, 0.5)], &inline, &fallback).unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+            assert!(
+                refused
+                    .message()
+                    .starts_with(&format!("rerank candidate {missing} has no stored text")),
+                "{}",
+                refused.message()
+            );
         }
     }
 }

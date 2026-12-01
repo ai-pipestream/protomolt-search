@@ -17,6 +17,9 @@ struct SpladeFanout<'a> {
 
 type SpladeReply = (usize, Result<crate::pb::ScoreSpladeResponse, Status>);
 
+/// The shards asked, in ascending order, each with the task asking it.
+type AskedShards = Vec<(usize, tokio::task::Id)>;
+
 impl CoordinatorServiceImpl {
     /// Verify a remote `turbo-kserve` endpoint against an expected index-generation handshake.
     #[cfg(feature = "net")]
@@ -194,14 +197,31 @@ impl CoordinatorServiceImpl {
     /// it that never answers cannot hold it back.
     async fn splade_replies(
         mut tasks: tokio::task::JoinSet<SpladeReply>,
-        asked: &[usize],
+        asked: &[(usize, tokio::task::Id)],
     ) -> Result<BTreeMap<usize, crate::pb::ScoreSpladeResponse>, Status> {
         let mut answers = BTreeMap::new();
-        while let Some(joined) = tasks.join_next().await {
-            let (shard, answer) = joined
-                .map_err(|err| Status::internal(format!("SPLADE shard task failed: {err}")))?;
+        while let Some(joined) = tasks.join_next_with_id().await {
+            let (shard, answer) = match joined {
+                Ok((_, reply)) => reply,
+                // A task that died is its shard's refusal, so it takes its
+                // place in shard order like any other refusal.
+                Err(died) => {
+                    let Some(&(shard, _)) = asked.iter().find(|(_, id)| *id == died.id()) else {
+                        return Err(Status::internal(
+                            "a SPLADE task no shard was asked by ended",
+                        ));
+                    };
+                    let how = if died.is_panic() {
+                        "panicked"
+                    } else {
+                        "was cancelled"
+                    };
+                    let refusal = format!("SPLADE scoring on shard {shard} {how}");
+                    (shard, Err(Status::internal(refusal)))
+                }
+            };
             answers.insert(shard, answer);
-            for shard in asked {
+            for (shard, _) in asked {
                 match answers.get(shard) {
                     Some(Err(refusal)) => return Err(refusal.clone()),
                     Some(Ok(_)) => {}
@@ -225,7 +245,7 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
         claims: &[StatsClaim],
-    ) -> Result<(tokio::task::JoinSet<SpladeReply>, Vec<usize>), Status> {
+    ) -> Result<(tokio::task::JoinSet<SpladeReply>, AskedShards), Status> {
         let wire_weights: Vec<crate::pb::SpladeTermWeight> = query
             .query_weights
             .iter()
@@ -258,12 +278,62 @@ impl CoordinatorServiceImpl {
             {
                 request.set_timeout(remaining);
             }
-            tasks.spawn(async move {
+            let task = tasks.spawn(async move {
                 let reply = link.score_splade(request).await;
                 (shard, reply.map(tonic::Response::into_inner))
             });
-            asked.push(shard);
+            asked.push((shard, task.id()));
         }
         Ok((tasks, asked))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One shard task's end: a reply, a refusal, or a panic.
+    #[derive(Clone, Copy)]
+    enum End {
+        Replies,
+        Refuses,
+        Panics,
+    }
+
+    async fn end(shard: usize, how: End) -> SpladeReply {
+        match how {
+            End::Replies => (shard, Ok(crate::pb::ScoreSpladeResponse::default())),
+            End::Refuses => (
+                shard,
+                Err(Status::data_loss(format!("shard {shard} refuses"))),
+            ),
+            End::Panics => panic!("the shard {shard} task dies"),
+        }
+    }
+
+    async fn replies(ends: [End; 3]) -> Result<usize, Status> {
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut asked = Vec::new();
+        for (shard, how) in ends.into_iter().enumerate() {
+            asked.push((shard, tasks.spawn(end(shard, how)).id()));
+        }
+        CoordinatorServiceImpl::splade_replies(tasks, &asked)
+            .await
+            .map(|replies| replies.len())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_dead_shard_task_is_that_shards_refusal_in_shard_order() {
+        use End::*;
+        // Many rounds, so the tasks end in different orders.
+        for _ in 0..64 {
+            let lowest = replies([Refuses, Panics, Refuses]).await.unwrap_err();
+            assert_eq!(lowest.code(), tonic::Code::DataLoss, "{}", lowest.message());
+            assert_eq!(lowest.message(), "shard 0 refuses");
+            let died = replies([Replies, Panics, Refuses]).await.unwrap_err();
+            assert_eq!(died.code(), tonic::Code::Internal, "{}", died.message());
+            assert_eq!(died.message(), "SPLADE scoring on shard 1 panicked");
+            assert_eq!(replies([Replies, Replies, Replies]).await.unwrap(), 3);
+        }
     }
 }

@@ -168,3 +168,42 @@ fn assemble_rerank_candidates(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::StoredDocument;
+
+    fn stored(doc_id: u64, text: &str) -> StoredDocument {
+        StoredDocument {
+            doc_id,
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_row_without_stored_text_refuses_by_id_and_is_never_an_empty_passage() {
+        let responses = || {
+            BTreeMap::from([
+                (0, vec![stored(10, "ten"), stored(11, "")]),
+                (1, vec![stored(20, "twenty")]),
+            ])
+        };
+        let built = assemble_rerank_candidates(&[(20, 2.0), (10, 1.0)], responses()).unwrap();
+        let texts: Vec<_> = built.iter().map(|c| (c.doc_id, &c.text[..])).collect();
+        assert_eq!(texts, [(20, "twenty"), (10, "ten")]);
+        for missing in [11, 12] {
+            let refused =
+                assemble_rerank_candidates(&[(10, 1.0), (missing, 0.5)], responses()).unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+            assert!(
+                refused
+                    .message()
+                    .starts_with(&format!("rerank candidate {missing} has no stored text")),
+                "{}",
+                refused.message()
+            );
+        }
+    }
+}
