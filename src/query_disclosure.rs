@@ -131,9 +131,12 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         enumerate_max_rows,
         patience_saturation_ppm: _,
         patience_hops: _,
-        finish_settle_us: _,
-        floor_greediness_ppm: _,
-        floor_clamp_min: _,
+        mode: _,
+        technique: _,
+        selection_precision: _,
+        output_precision: _,
+        filter_strategy: _,
+        shape: _,
     }) = policy_point
     {
         *filter_selectivity_ppm_min = 0;
@@ -213,9 +216,7 @@ mod tests {
                 enumerate_max_rows: Some(4096),
                 patience_saturation_ppm: Some(990_000),
                 patience_hops: Some(15),
-                finish_settle_us: Some(250),
-                floor_greediness_ppm: Some(500_000),
-                floor_clamp_min: Some(8),
+                ..Default::default()
             }),
             filter_selectivity_ppm: 500_000,
             candidate_depth: 100,
@@ -295,9 +296,6 @@ mod tests {
                 measured_recall_ppm: 980_000,
                 patience_saturation_ppm: Some(990_000),
                 patience_hops: Some(15),
-                finish_settle_us: Some(250),
-                floor_greediness_ppm: Some(500_000),
-                floor_clamp_min: Some(8),
                 ..Default::default()
             })
         );
