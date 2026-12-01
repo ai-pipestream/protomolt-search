@@ -9,17 +9,19 @@ mod tests;
 
 type StreamTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
 
+/// The request leg of one stream; in service it is tonic's decoder.
+trait RequestLeg: Stream<Item = Result<Bm25QueryStreamRequest, Status>> + Unpin {}
+
+impl<S: Stream<Item = Result<Bm25QueryStreamRequest, Status>> + Unpin> RequestLeg for S {}
+
 /// Protocol: the first message must be Start. A violation is answered on
 /// `tx` and yields `None`.
-async fn await_start(
-    inbound: &mut Streaming<Bm25QueryStreamRequest>,
-    tx: &StreamTx,
-) -> Option<Bm25QueryRequest> {
-    match inbound.message().await {
-        Ok(Some(Bm25QueryStreamRequest {
+async fn await_start(inbound: &mut impl RequestLeg, tx: &StreamTx) -> Option<Bm25QueryRequest> {
+    match inbound.next().await {
+        Some(Ok(Bm25QueryStreamRequest {
             payload: Some(bm25_query_stream_request::Payload::Start(req)),
         })) => Some(req),
-        Ok(_) => {
+        Some(Ok(_)) | None => {
             let _ = tx
                 .send(Err(Status::invalid_argument(
                     "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
@@ -27,7 +29,7 @@ async fn await_start(
                 .await;
             None
         }
-        Err(e) => {
+        Some(Err(e)) => {
             let _ = tx.send(Err(e)).await;
             None
         }
@@ -39,7 +41,7 @@ async fn await_start(
 /// monotone maxes, so only raises are stored — exactly the SearchShard pump.
 /// `Stop` raises the cancel flag and ends the pump, so nothing after it counts.
 async fn pump_floors(
-    mut inbound: impl Stream<Item = Result<Bm25QueryStreamRequest, Status>> + Unpin,
+    mut inbound: impl RequestLeg,
     floor_tx: watch::Sender<f32>,
     pump_cancelled: Arc<AtomicBool>,
 ) {
@@ -175,8 +177,8 @@ fn scan_candidates(
 
 /// Run the scan on the blocking pool and send its terminal certificate. The
 /// scan certifies completion, and its response rides along, only when it
-/// returned without `cancelled` set. The pump sets that flag concurrently, so a
-/// `Stop` the pump reads after the scan has returned changes nothing.
+/// finds `cancelled` clear after its last candidate is sent. The pump sets
+/// that flag concurrently, so a `Stop` the pump reads later changes nothing.
 async fn scan_and_certify(
     service: NodeServiceImpl,
     req: Bm25QueryRequest,
@@ -218,7 +220,7 @@ async fn scan_and_certify(
 
 async fn run_query_stream(
     service: NodeServiceImpl,
-    mut inbound: Streaming<Bm25QueryStreamRequest>,
+    mut inbound: impl RequestLeg + Send + 'static,
     tx: StreamTx,
 ) {
     let Some(req) = await_start(&mut inbound, &tx).await else {
