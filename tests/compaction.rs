@@ -5,7 +5,9 @@
 //! Pinned here:
 //!
 //! - Writes are not frozen: a concurrent task appends, deletes, and
-//!   replaces through the public RPCs for the whole compaction; its
+//!   replaces through the public RPCs from the cut to the end of the
+//!   compaction (a row caught between its two calls at the cut refuses
+//!   by name); its
 //!   calls complete in a small fraction of the compaction's wall time,
 //!   and the tail applied its records (`tail_records_applied > 0`).
 //! - The write-lock hold is bounded (< 500 ms on this fixture) and
