@@ -93,13 +93,25 @@ fn host_too_slow(refused: &Status) -> bool {
     )
 }
 
-/// Run `work` under a lease from [`lease`].
+/// Run `work` under a lease from [`lease`]. The lease must be on the
+/// frozen clock: nothing moves that clock in the exercise, so its whole
+/// interval remains, exactly. A lease on the real clock has already lost
+/// some of it, and is a member [`freeze_leases`] missed.
 pub async fn with_lease<T>(
     host: &RaftHost,
     work: impl FnOnce(&SourceAdmission<'_>) -> Result<T, Status>,
 ) -> Result<T, Status> {
     let leased = lease(host).await;
     let admission = leased.admission()?;
+    let granted = admission
+        .lease()
+        .expect("a hosted admission carries its lease");
+    assert_eq!(
+        granted.remaining(),
+        granted.ttl(),
+        "member {} granted a lease that is not on the frozen lease clock",
+        host.node_id()
+    );
     work(&admission)
 }
 
@@ -150,7 +162,9 @@ pub async fn with_write_parked(
     // comes fails as "no lease for alice", inside the task.
     tokio::time::timeout(EVENT_CEILING * 2, async {
         tokio::select! {
-            () = gate.reached() => {}
+            parked = gate.reached() => {
+                assert!(parked, "the write took the gate and went on without parking")
+            }
             finished = &mut task => {
                 panic!("the write finished before it parked: {finished:?}")
             }
@@ -160,6 +174,12 @@ pub async fn with_write_parked(
     .expect("the write parks inside its transaction");
     tokio::time::sleep(stall).await;
     cut();
+    // A parked write cannot finish before its release; one that has
+    // finished was never held, and the cut did not happen in flight.
+    assert!(
+        !task.is_finished(),
+        "the write finished while it should have been parked"
+    );
     gate.release();
     tokio::time::timeout(EVENT_CEILING, task)
         .await

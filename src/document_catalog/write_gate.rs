@@ -48,12 +48,13 @@ impl WriteGate {
         )
     }
 
-    /// Resolves once the write is parked at the gate.
-    pub async fn reached(&self) {
+    /// Resolves once the write is parked at the gate (`true`), or once
+    /// the write's side was dropped without parking (`false`): a write
+    /// that took the gate and went on without waiting for its release.
+    pub async fn reached(&self) -> bool {
         let mut receiver = self.reached.clone();
-        // A write side dropped unparked closes the channel; the waiter
-        // then returns, and the caller's next step reports the write.
-        let _ = receiver.wait_for(|reached| *reached).await;
+        let parked = receiver.wait_for(|reached| *reached).await.is_ok();
+        parked
     }
 
     /// Let the parked write continue. Releasing before the write arrives
@@ -110,12 +111,19 @@ mod tests {
                 (result, released.load(Ordering::SeqCst))
             })
         };
-        gate.reached().await;
+        assert!(gate.reached().await, "the write did not park");
         released.store(true, Ordering::SeqCst);
         gate.release();
         let (result, released_first) = parked.join().unwrap();
         result.expect("a released gate lets the write on");
         assert!(released_first, "the write passed the gate before release");
+    }
+
+    #[tokio::test]
+    async fn a_write_side_dropped_unparked_is_not_reported_parked() {
+        let (gate, pause) = WriteGate::pair();
+        drop(pause);
+        assert!(!gate.reached().await, "a dropped write side read as parked");
     }
 
     #[test]

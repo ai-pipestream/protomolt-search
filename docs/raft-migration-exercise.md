@@ -44,7 +44,10 @@ next to it. In order:
 1. **Three voters bootstrapped** over loopback mTLS (the kit's group).
    Every member's admission leases run on a frozen fault-injection lease
    clock that only the test moves (again after the replacement and the
-   cold restart), so no step depends on how fast the host is.
+   cold restart; every lease the exercise takes is checked to be on it),
+   so no lease judgement depends on how fast the host is. Real-time
+   bounds remain on elections, reads and catch-up waits; a slow host can
+   make those fail by name, not pass.
    A lease refused because its linearizable read collected no quorum in
    time (`lease.no_linearizable_read`, or `lease.leader_unreachable` when
    forwarded), or because the forwarding member had not applied the
@@ -64,8 +67,9 @@ next to it. In order:
    one through a member that does not lead, under a forwarded lease.
 5. **Leader lost with a write in flight.** A write parked inside its
    transaction on the leader for longer than its lease; the leader cut
-   from both peers while it is parked; the survivors elect; the write
-   commits and is judged inside its lease on the frozen lease clock; the
+   from both peers while it is parked (the run fails if the write did not
+   stay parked until then); the write released, committed and judged
+   inside its lease on the frozen lease clock; the survivors elect; the
    links healed; the exact retry replays through the old leader under a
    lease forwarded from the successor.
 6. **A member lost and replaced while the image is corrupt.** A voter
@@ -98,8 +102,10 @@ rollback the software performs.
   on the real clock is proven in the admission suites
   (`tests/control_raft_admission.rs`, `src/raft/tests/admission.rs`,
   `src/raft/transport_tests/leases.rs`). The vote hold stays on the
-  real clock, so elections behave as in production; on the frozen clock
-  it does not cover the lease, which outlives it by design.
+  real clock, anchored at the grant rather than before the read barrier,
+  so it lasts slightly longer than in production (by the barrier's
+  duration); on the frozen clock it does not cover the lease, which
+  outlives it by design.
 
 - Durability across power loss on the fleet's filesystems: the fault tests
   exercise process interruption, not simulated power loss.

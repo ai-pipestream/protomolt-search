@@ -173,7 +173,8 @@ impl RaftHost {
 
     /// Put every lease this host grants from now on onto a frozen clock
     /// that only the returned handle moves. The vote hold stays on the
-    /// real clock, so elections are unaffected.
+    /// real clock, anchored at the grant: never shorter than in
+    /// production, longer by the read barrier's duration.
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn arm_lease_clock(&self) -> Arc<crate::source_authority::LeaseClock> {
         let clock = Arc::new(crate::source_authority::LeaseClock::frozen());

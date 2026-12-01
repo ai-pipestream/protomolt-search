@@ -220,6 +220,7 @@ async fn a_forwarded_lease_runs_on_the_followers_armed_clock() {
     let follower = [1, 2, 3].into_iter().find(|n| *n != leader).unwrap();
     let clock = cluster.host(follower).arm_lease_clock();
     let ttl = Duration::from_millis(config().admission_lease_ms);
+    let term = cluster.host(follower).metrics().borrow().current_term;
     let refused = cluster
         .host(follower)
         .with_admission("alice", |admission| {
@@ -230,6 +231,14 @@ async fn a_forwarded_lease_runs_on_the_followers_armed_clock() {
         })
         .await
         .expect("a forwarded lease on the armed clock outlives real time");
+    // The lease was forwarded: the member followed the same leader, in
+    // the same term, before and after it.
+    let metrics = cluster.host(follower).metrics().borrow().clone();
+    assert_eq!(
+        (metrics.state, metrics.current_leader, metrics.current_term),
+        (openraft::ServerState::Follower, Some(leader), term),
+        "the lease was not taken by a follower of {leader}"
+    );
     assert_reason(
         &refused,
         Code::FailedPrecondition,
