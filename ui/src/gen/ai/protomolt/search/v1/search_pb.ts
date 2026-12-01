@@ -8623,8 +8623,11 @@ export type Bm25QueryStreamRequest = Message<"ai.protomolt.search.v1.Bm25QuerySt
     case: "floorUpdate";
   } | {
     /**
-     * Authoritative cancellation. A stopped shard may emit one terminal
-     * completion with completed=false, but its response is never usable.
+     * Authoritative cancellation. A shard that reads it before its scan
+     * ends terminates with completed=false and no response. Nothing orders
+     * it against the end of the scan, so a shard that reads it later still
+     * certifies completed=true: the sender must discard whatever the
+     * stream delivers after its Stop.
      *
      * @generated from field: ai.protomolt.search.v1.StopBm25Query stop = 3;
      */
@@ -8684,8 +8687,9 @@ export const Bm25CandidateBatchSchema: GenMessage<Bm25CandidateBatch> = /*@__PUR
 export type Bm25StreamCompletion = Message<"ai.protomolt.search.v1.Bm25StreamCompletion"> & {
   /**
    * True only when the entire shard was searched under the monotone floor
-   * contract. False after Stop or local cancellation. A coordinator must
-   * reject the whole query unless every configured shard says true.
+   * contract. False when the shard read Stop, or cancelled locally, before
+   * its scan ended. A coordinator must reject the whole query unless every
+   * configured shard says true.
    *
    * @generated from field: bool completed = 1;
    */

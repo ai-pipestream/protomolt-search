@@ -297,16 +297,17 @@ certificate accounting, and `tests/multi_field_wire.rs` applies the same gate
 to fused multi-field scoring.
 
 `Stop` cancels a scan that is still running: the shard reads it on the request
-leg while the scan runs on its own thread, and a scan that sees the cancel flag
-ends in `completed=false` with no response. Nothing orders a `Stop` against the
-end of the scan, so a shard whose scan had already returned still certifies
-`completed=true`. A sender must therefore drop whatever a leg delivers after it
-sent `Stop`, as the coordinator and the relay do; it cannot wait for
-`completed=false` as an acknowledgement. The unit tests beside
-`src/node/rpc/lexical/query_stream.rs` pin both halves, the request leg raising
-the flag and the certificate for a flag already raised, and
-`bm25_stream_stop_ends_in_one_consistent_certificate` pins that either answer
-ends the stream in one certificate that carries a response only when complete.
+leg while the scan runs on its own thread, and a scan that finds the cancel
+flag raised when it ends terminates in `completed=false` with no response.
+Nothing orders a `Stop` against the end of the scan, so a shard that reads it
+only after its scan has ended still certifies `completed=true`. A sender must
+therefore drop whatever a leg delivers after it sent `Stop`, as the coordinator
+and the relay do; it cannot wait for `completed=false` as an acknowledgement.
+The unit tests beside `src/node/rpc/lexical/query_stream.rs` pin this without
+the race: the request leg raising the flag, the certificate for a flag already
+raised, and a whole stream whose `Stop` is read while a one-slot response leg
+holds the scan open. `bm25_stream_stop_ends_in_a_consistent_certificate` pins
+over gRPC that either answer carries a response only when complete.
 
 The candidate protocol is the default (`bm25_stream = true`). Operators can
 force the legacy unary route with `--bm25-stream=false` or
