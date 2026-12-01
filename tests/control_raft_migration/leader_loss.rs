@@ -57,6 +57,20 @@ pub async fn lose_the_leader_with_a_write_in_flight(
         cluster.host(*other).heal();
     }
     catch_up_to_the_successor(cluster, &old_leader, successor).await;
+    // The replay's forwarded lease must find the member already holding
+    // everything in the successor's log, so it grants without waiting on
+    // the real-time apply bound. Asserted here directly: a member that is
+    // behind would otherwise be absorbed silently by that wait.
+    let applied = old_leader
+        .metrics()
+        .borrow()
+        .last_applied
+        .map(|id| id.index);
+    let successor_last = cluster.host(successor).metrics().borrow().last_log_index;
+    assert!(
+        applied >= successor_last,
+        "the healed member had applied {applied:?} of the successor's {successor_last:?} before the replay"
+    );
     let term = old_leader.metrics().borrow().current_term;
     let behind = behind_retries();
     let replay = with_lease(&old_leader, |admission| {
