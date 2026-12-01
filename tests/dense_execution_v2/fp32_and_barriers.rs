@@ -274,6 +274,7 @@ fn build_gap_catalog(
                 bm25_path: &bm25,
                 live_docs_path: &live,
                 partition_column: None,
+                parents_colocated: false,
             })
             .unwrap();
     }
