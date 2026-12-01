@@ -66,7 +66,7 @@ pub(crate) fn analyze_source(rel_path: &str, src: &str) -> FileReport {
     report
 }
 
-fn build_matching_close(tokens: &[Token<'_>]) -> Vec<Option<usize>> {
+pub(crate) fn build_matching_close(tokens: &[Token<'_>]) -> Vec<Option<usize>> {
     let mut out = vec![None; tokens.len()];
     let mut stack: Vec<(Delim, usize)> = Vec::new();
     for (idx, tok) in tokens.iter().enumerate() {
