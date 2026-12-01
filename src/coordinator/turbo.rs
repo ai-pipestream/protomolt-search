@@ -50,19 +50,25 @@ impl CoordinatorServiceImpl {
         }
         let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
         let candidate_ids: Vec<u64> = candidates.iter().map(|&(id, _)| id).collect();
-        let mut tier_scores: HashMap<u64, f32> = HashMap::with_capacity(candidates.len());
-        for (shard, addr) in coordinator.node_addrs.iter().enumerate() {
+        // Every shard is resolved before any is scored, so a layout with a
+        // remote shard refuses without scoring the shards before it.
+        let mut nodes = Vec::with_capacity(coordinator.node_addrs.len());
+        for addr in &coordinator.node_addrs {
             match coordinator.node_client(addr)? {
-                crate::link::NodeLink::Local(node) => tier_scores
-                    .extend(node.rescore_matryoshka_tier(target_dim, query, &candidate_ids)?),
+                crate::link::NodeLink::Local(node) => nodes.push(node),
                 #[cfg(feature = "net")]
                 crate::link::NodeLink::Remote(_) => {
                     return Err(Status::failed_precondition(format!(
                         "Matryoshka rescoring reads retained tiers from in-process shards \
-                         only, and shard {shard} at {addr} is remote"
+                         only, and shard {} at {addr} is remote",
+                        nodes.len()
                     )));
                 }
             }
+        }
+        let mut tier_scores: HashMap<u64, f32> = HashMap::with_capacity(candidates.len());
+        for node in nodes {
+            tier_scores.extend(node.rescore_matryoshka_tier(target_dim, query, &candidate_ids)?);
         }
         let mut rescored = Vec::with_capacity(candidates.len());
         for &(id, _) in candidates {
@@ -157,18 +163,26 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         };
+        if claims.len() != self.node_addrs.len() {
+            return Err(Status::failed_precondition(
+                "SPLADE scoring needs the complete statistics read set",
+            ));
+        }
         let filters = RequestFilters::compile(&[], query.filter_cel)?;
         let mask = self.shard_mask(filters.tree.as_ref());
         let mut known = Self::filter_known(&filters, mask.as_ref());
         let mut tasks = self.spawn_splade_shards(&query, &filters, mask.as_ref(), &claims)?;
+        // Every shard answers before any answer is read, so a refusal is
+        // the lowest refusing shard's, whichever shard answered first.
         let mut replies = BTreeMap::new();
         while let Some(joined) = tasks.join_next().await {
             let (shard, reply) = joined
                 .map_err(|err| Status::internal(format!("SPLADE shard task failed: {err}")))?;
-            replies.insert(shard, reply?);
+            replies.insert(shard, reply);
         }
         let mut merged: Vec<(u64, f32)> = Vec::new();
         for (shard, reply) in replies {
+            let reply = reply?;
             if StatsClaim::required(reply.stats_epoch, &reply.stats_incarnation)? != claims[shard] {
                 return Err(Status::failed_precondition(
                     "query data changed during SPLADE scoring; restart the query",

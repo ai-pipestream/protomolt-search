@@ -3,11 +3,10 @@
 //! to, and a caller that goes away takes its shard calls with it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use super::*;
 use crate::scratch::{scratch_path, ScratchPath};
-use crate::tap::Tap;
+use crate::tap::{Tap, PATIENCE};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
@@ -20,7 +19,6 @@ use tonic::{Code, Status};
 /// tie at the top and rows 2 and 101 tie at 7.
 const WEIGHTS: [[u16; 3]; 3] = [[9, 4, 7], [8, 7, 2], [6, 9, 1]];
 const SHARD_SPAN: u64 = 100;
-const PATIENCE: Duration = Duration::from_secs(20);
 
 struct Shard {
     node: NodeServiceImpl,
@@ -203,6 +201,51 @@ async fn a_shard_that_moves_after_the_pin_refuses_the_whole_answer() {
         "{}",
         refused.message()
     );
+    // The moved shard itself refused the version it was asked under; the
+    // shards that stayed put answered.
+    for (shard, answers) in fleet.shards.iter().map(|s| s.calls.answers()).enumerate() {
+        let [answer] = &answers[..] else {
+            panic!("shard {shard} answered once: {answers:?}");
+        };
+        match (shard, answer) {
+            (1, Some(stale)) => {
+                assert_eq!(stale.code(), Code::FailedPrecondition);
+                assert!(
+                    stale.message().starts_with("stale stats epoch"),
+                    "{}",
+                    stale.message()
+                );
+            }
+            (1, None) => panic!("the moved shard answered a version it no longer holds"),
+            (_, answer) => assert!(answer.is_none(), "shard {shard}: {answer:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_refusal_returned_is_the_lowest_shards_whichever_answers_first() {
+    for first in [0, 2] {
+        let fleet = Fleet::start().await;
+        let scoring = fleet.score_until_every_shard_is_asked(4).await;
+        for refusing in [0, 2] {
+            fleet.shards[refusing]
+                .calls
+                .refuse_with(Status::data_loss(format!("shard {refusing} refuses")));
+        }
+        let early = &fleet.shards[first].calls;
+        early.release();
+        early
+            .until("its refusal sent", |calls| calls.answered == 1)
+            .await;
+        fleet.release();
+        let refused = finished(scoring).await.unwrap_err();
+        assert_eq!(refused.code(), Code::DataLoss, "{}", refused.message());
+        assert!(
+            refused.message().contains("shard 0 refuses"),
+            "shard {first} answered first: {}",
+            refused.message()
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

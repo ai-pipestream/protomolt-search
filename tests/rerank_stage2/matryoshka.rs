@@ -127,7 +127,6 @@ async fn a_candidate_without_a_live_tier_row_refuses_by_id() {
 
 #[tokio::test]
 async fn a_remote_shard_refuses_the_tier_rescore_instead_of_being_skipped() {
-    let local = shard(0, 2).await;
     let (address, server) =
         pipestream_search::harness::serve_node((*shard(2, 4).await).clone()).await;
     let remote_only = CoordinatorServiceImpl::new(vec![address.clone()]);
@@ -142,6 +141,5 @@ async fn a_remote_shard_refuses_the_tier_rescore_instead_of_being_skipped() {
         "{}",
         refused.message()
     );
-    drop(local);
     server.abort();
 }

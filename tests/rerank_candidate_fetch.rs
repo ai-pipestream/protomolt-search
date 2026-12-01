@@ -71,26 +71,26 @@ async fn remote_fallback_preserves_local_sentences_lineage_order_and_tombstones(
     })
     .await
     .unwrap();
-    // A row no shard holds and a tombstoned row are refused by id, never
-    // answered with an empty passage.
     for coord in [&local, &remote] {
-        for (absent, shortlist) in [
-            (999, [(101, 2.0), (999, 0.0)]),
-            (100, [(101, 2.0), (100, 1.0)]),
-        ] {
-            let refused = coord.fetch_rerank_candidates(&shortlist).await.unwrap_err();
-            assert_eq!(refused.code(), Code::FailedPrecondition);
-            assert!(
-                refused
-                    .message()
-                    .starts_with(&format!("rerank candidate {absent} has no stored text")),
-                "{}",
-                refused.message()
-            );
-        }
+        refuses_by_id(coord, 999, &[(101, 2.0), (999, 0.0)]).await;
+        refuses_by_id(coord, 100, &[(101, 2.0), (100, 1.0)]).await;
     }
     server.abort();
     let _ = server.await;
+}
+
+/// A shortlist naming `absent`, a row no shard holds or a tombstoned
+/// one, is refused by that id, never answered with an empty passage.
+async fn refuses_by_id(coord: &CoordinatorServiceImpl, absent: u64, shortlist: &[(u64, f64)]) {
+    let refused = coord.fetch_rerank_candidates(shortlist).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        refused
+            .message()
+            .starts_with(&format!("rerank candidate {absent} has no stored text")),
+        "{}",
+        refused.message()
+    );
 }
 
 #[tokio::test]
@@ -281,7 +281,9 @@ async fn unrouted_fallback_merges_candidates_across_multiple_remote_shards() {
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(refused.message().contains("rerank candidate 404"));
+    assert!(refused
+        .message()
+        .starts_with("rerank candidate 404 has no stored text"));
 
     srv0.abort();
     srv1.abort();
