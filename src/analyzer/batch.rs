@@ -15,6 +15,7 @@ pub async fn analyze_batch(
     analyze_batch_streams(addr, docs, 1).await
 }
 
+/// One batch session's key (spec and layers) and the input indices it serves.
 type SessionGroup<'a> = ((Option<&'a AnalysisSpec>, SessionLayers), Vec<usize>);
 
 /// [`analyze_batch`] striped across `streams` concurrent [`AnalyzeStream`]s per `(spec, layers)`.

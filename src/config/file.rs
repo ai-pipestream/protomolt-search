@@ -20,6 +20,7 @@ pub(super) struct FileCollection {
     pub(super) control_state: Option<String>,
 }
 
+/// Raw TOML file shape; every field optional (file < env < CLI).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct FileConfig {
