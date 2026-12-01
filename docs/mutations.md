@@ -62,7 +62,8 @@ The shape is the live reshard's, in one process:
    boundary: a tail whose documents and vectors counts differ (AddVectors
    has not caught up with AddDocuments) would build a bucket with more
    documents than vectors, which a segment refuses to seal, so the
-   preflight refuses at once naming the counts.
+   preflight refuses at once naming the counts ("A row caught between its
+   two calls" below).
 2. **Build.** `reshard::compact_log` replays the generation through the
    cutoff with its deletes and replacements applied and writes the dense
    all-live image under the work directory (`<index>.compact/` by default;
@@ -148,7 +149,30 @@ staged segment; a work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
-closing flush has not run; a tail still mid-row at the cutover.
+closing flush has not run; a tail caught mid-row.
+
+### A row caught between its two calls
+
+A row appended as `AddDocuments` then `AddVectors` leaves the tail with more
+documents than vectors until the second call lands. Compaction never waits
+for it. What it answers depends on where the run is:
+
+- **At the cut, on both paths:** `FAILED_PRECONDITION` naming the tail's
+  counts, before anything is built or staged. The same request runs once the
+  vectors have landed.
+- **Past the cut, with a WAL:** nothing refuses. The log tail carries the
+  pair, the closing flush leaves a half-written row in the tail for the next
+  flush, and a pair that straddles the cutover is answered as "Costs" below
+  describes.
+- **Past the cut, without a WAL** (the from-segments path): the tail is
+  caught up by sealing it and a seal refuses a half-written row, so each
+  catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
+  counts or the missing vectors. The live shard keeps every row. A run
+  refused there leaves its work directory and, when a catch-up seal refused,
+  its staged outputs; the next request refuses both by name until they are
+  removed. A writer that appends in two calls has to be at a row boundary
+  whenever such a run seals; mapped ingest appends both legs under one lock
+  and is never caught.
 
 ### Why the log is rewritten
 

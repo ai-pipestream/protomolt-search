@@ -22257,7 +22257,10 @@ export const NodeService: GenService<{
    * re-analyzes every live document - so clients set a deadline in
    * minutes, not seconds. Refuses by name when the shard has no WAL, the
    * log carries legacy unclocked records, a compaction or bulk BM25 build
-   * is already running, or the work directory is not empty.
+   * is already running, or the work directory is not empty. A row caught
+   * between AddDocuments and AddVectors also refuses by name
+   * (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
+   * boundary, so send the vectors and call again.
    *
    * @generated from rpc ai.protomolt.search.v1.NodeService.CompactShard
    */
