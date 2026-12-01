@@ -200,6 +200,8 @@ fn with_tuning(
         coordinator = coordinator.with_synonyms(table);
     }
     if let Some(path) = dataset.dense_execution_policy {
+        // A coordinator told to serve a policy never starts without one: a
+        // missing file refuses like an unreadable one.
         let policy = pipestream_search::dense_policy::DenseExecutionPolicy::load(path)?;
         eprintln!(
             "dense execution policy: {} ({}, {} measured queries, {} points)",
@@ -208,7 +210,7 @@ fn with_tuning(
             policy.measured_queries(),
             policy.points().len()
         );
-        coordinator = coordinator.with_dense_execution_policy(policy);
+        coordinator = coordinator.with_dense_execution_policy_at(path.to_path_buf(), Some(policy));
     }
     Ok(coordinator)
 }
