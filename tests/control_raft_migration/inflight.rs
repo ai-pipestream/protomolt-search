@@ -15,7 +15,7 @@ use std::time::Duration;
 use pipestream_search::document_catalog::{Acceptance, ActiveManagedCatalog};
 use pipestream_search::pb::{AcceptDocumentRequest, DocumentWriteReceipt};
 use pipestream_search::raft::reasons::{
-    reason_of, LEASE_LEADER_UNREACHABLE, LEASE_NO_LINEARIZABLE_READ,
+    reason_of, LEASE_LEADER_UNREACHABLE, LEASE_NO_LINEARIZABLE_READ, LEASE_READ_POSITION_BEHIND,
 };
 use pipestream_search::raft::RaftHost;
 use pipestream_search::source_authority::{LeasedAdmission, SourceAdmission};
@@ -36,7 +36,7 @@ pub fn freeze_leases(voters: &Voters) {
     }
 }
 
-/// Pause between lease attempts refused for want of a timely quorum.
+/// Pause between lease attempts refused because the host was too slow.
 const LEASE_RETRY: Duration = Duration::from_millis(50);
 
 /// Lease attempts retried in this run, printed with the run's evidence:
@@ -50,17 +50,19 @@ pub fn lease_retries() -> usize {
 
 /// A lease for alice on `host`. A lease read that collected no quorum in
 /// time (`lease.no_linearizable_read`, or `lease.leader_unreachable` on
-/// a forwarded lease) admitted nothing, and is a refusal the caller may
-/// retry: on an oversubscribed host the read's heartbeat round trips can
-/// miss the read timeout. It is retried until [`EVENT_CEILING`]; every
-/// other refusal, and a quorum still missing at the ceiling, fails by
-/// name.
+/// a forwarded lease), and a forwarded lease whose member had not applied
+/// the leader's read position inside the interval
+/// (`lease.read_position_behind`), admitted nothing, and is a refusal the
+/// caller may retry: on an oversubscribed host the read's heartbeat round
+/// trips can miss the read timeout, and the member's apply can miss the
+/// interval. It is retried until [`EVENT_CEILING`]; every other refusal,
+/// and one of these still standing at the ceiling, fails by name.
 pub async fn lease(host: &RaftHost) -> LeasedAdmission {
     let deadline = tokio::time::Instant::now() + EVENT_CEILING;
     loop {
         match host.lease("alice").await {
             Ok(leased) => return leased,
-            Err(refused) if quorum_missed(&refused) && tokio::time::Instant::now() < deadline => {
+            Err(refused) if host_too_slow(&refused) && tokio::time::Instant::now() < deadline => {
                 let retry = LEASE_RETRIES.fetch_add(1, Ordering::SeqCst) + 1;
                 mark(&format!("lease retry {retry}: {}", refused.message()));
                 tokio::time::sleep(LEASE_RETRY).await;
@@ -70,10 +72,12 @@ pub async fn lease(host: &RaftHost) -> LeasedAdmission {
     }
 }
 
-fn quorum_missed(refused: &Status) -> bool {
+/// The refusals that say only that a round trip or an apply did not
+/// finish in time, and that admit nothing.
+fn host_too_slow(refused: &Status) -> bool {
     matches!(
         reason_of(refused),
-        Some(LEASE_NO_LINEARIZABLE_READ | LEASE_LEADER_UNREACHABLE)
+        Some(LEASE_NO_LINEARIZABLE_READ | LEASE_LEADER_UNREACHABLE | LEASE_READ_POSITION_BEHIND)
     )
 }
 

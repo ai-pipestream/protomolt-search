@@ -347,13 +347,16 @@ async fn an_armed_lease_clock_alone_decides_lease_expiry() {
     let clock = host.arm_lease_clock();
     let ttl = Duration::from_millis(config().admission_lease_ms);
     // The vote hold is anchored on the real clock at the grant, not at the
-    // frozen clock's base: real time past the hold window since arming
-    // must not leave the new lease unheld.
+    // frozen clock's base. The grant is taken more than a hold window
+    // after arming, so a hold anchored at the base would already be over
+    // at `before_grant`, and one anchored at the grant covers it however
+    // late this thread is scheduled afterwards.
     std::thread::sleep(Duration::from_millis(config().election_timeout_max_ms + 50));
+    let before_grant = std::time::Instant::now();
     let leased = host.lease("alice").await.unwrap();
     assert!(
-        host.test_application_lease_held(),
-        "a lease on the armed clock holds this node's vote on the real clock"
+        host.test_application_lease_held_at(before_grant),
+        "a lease on the armed clock anchors this node's vote hold at its grant, on the real clock"
     );
     std::thread::sleep(ttl + Duration::from_millis(50));
     let admission = leased

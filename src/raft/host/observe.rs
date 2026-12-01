@@ -53,6 +53,13 @@ impl RaftHost {
         self.hold.holds(std::time::Instant::now())
     }
 
+    /// Whether the vote hold is anchored at or after `instant`: an
+    /// interval anchored there would still be open.
+    #[cfg(test)]
+    pub(crate) fn test_application_lease_held_at(&self, instant: std::time::Instant) -> bool {
+        self.hold.holds(instant)
+    }
+
     /// Wait for a metrics condition (state, applied index, snapshot).
     pub fn wait(
         &self,

@@ -47,10 +47,12 @@ next to it. In order:
    cold restart), so no step depends on how fast the host is.
    A lease refused because its linearizable read collected no quorum in
    time (`lease.no_linearizable_read`, or `lease.leader_unreachable` when
-   forwarded) admitted nothing; the exercise retries it every 50 ms for up
-   to 30 s and fails by name after that or on any other refusal. Each
-   retry prints a line, and the final line gives the count: an unloaded
-   run reports 0.
+   forwarded), or because the forwarding member had not applied the
+   leader's read position inside the interval
+   (`lease.read_position_behind`), admitted nothing; the exercise retries
+   it every 50 ms for up to 30 s and fails by name after that or on any
+   other refusal. Each retry prints a line, and the final line gives the
+   count: an unloaded run reports 0.
 2. **Install.** The fleet's routes, its placement tree and one code per
    route, at generation 10, in one `ControlInstallCommand` through
    `propose_install`, a committed entry.

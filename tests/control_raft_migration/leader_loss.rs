@@ -69,6 +69,14 @@ pub async fn lose_the_leader_with_a_write_in_flight(
             ..receipt
         })
     );
+    // The replay's lease was forwarded: the member it went through
+    // followed the successor before the replay (the catch-up above) and
+    // still does after it.
+    assert_eq!(
+        old_leader.believed_leader(),
+        Some(successor),
+        "the member the replay went through does not follow the successor"
+    );
     let old_leader = Arc::try_unwrap(old_leader)
         .ok()
         .expect("the parked task released the host");
