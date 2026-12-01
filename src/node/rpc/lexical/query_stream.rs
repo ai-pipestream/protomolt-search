@@ -1,6 +1,11 @@
 //! Streaming BM25 query: candidate batches, floor exchange, and completion.
 
 use crate::node::*;
+use tokio_stream::{Stream, StreamExt};
+
+#[cfg(test)]
+#[path = "query_stream_tests.rs"]
+mod tests;
 
 type StreamTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
 
@@ -29,43 +34,42 @@ async fn await_start(
     }
 }
 
-/// Floor updates arrive on the same stream; a pump task folds them into a
+/// Floor updates arrive on the same stream; this pump folds them into a
 /// watch cell the blocking scan polls each loop iteration. Updates are
 /// monotone maxes, so only raises are stored — exactly the SearchShard pump.
-fn spawn_floor_pump(
-    mut inbound: Streaming<Bm25QueryStreamRequest>,
+/// `Stop` raises the cancel flag and ends the pump, so nothing after it counts.
+async fn pump_floors(
+    mut inbound: impl Stream<Item = Result<Bm25QueryStreamRequest, Status>> + Unpin,
     floor_tx: watch::Sender<f32>,
     pump_cancelled: Arc<AtomicBool>,
 ) {
-    tokio::spawn(async move {
-        loop {
-            match inbound.message().await {
-                Ok(Some(Bm25QueryStreamRequest {
-                    payload: Some(bm25_query_stream_request::Payload::FloorUpdate(u)),
-                })) => {
-                    floor_tx.send_if_modified(|cur| {
-                        if !u.floor.is_nan() && u.floor > *cur {
-                            *cur = u.floor;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                }
-                Ok(Some(Bm25QueryStreamRequest {
-                    payload: Some(bm25_query_stream_request::Payload::Stop(_)),
-                })) => {
-                    pump_cancelled.store(true, AtomicOrdering::Release);
-                    break;
-                }
-                // Duplicate Start or empty payload: ignore.
-                Ok(Some(_)) => {}
-                // Client closed or the stream broke: stop pumping;
-                // the scan finishes on its own either way.
-                Ok(None) | Err(_) => break,
+    loop {
+        match inbound.next().await {
+            Some(Ok(Bm25QueryStreamRequest {
+                payload: Some(bm25_query_stream_request::Payload::FloorUpdate(u)),
+            })) => {
+                floor_tx.send_if_modified(|cur| {
+                    if !u.floor.is_nan() && u.floor > *cur {
+                        *cur = u.floor;
+                        true
+                    } else {
+                        false
+                    }
+                });
             }
+            Some(Ok(Bm25QueryStreamRequest {
+                payload: Some(bm25_query_stream_request::Payload::Stop(_)),
+            })) => {
+                pump_cancelled.store(true, AtomicOrdering::Release);
+                break;
+            }
+            // Duplicate Start or empty payload: ignore.
+            Some(Ok(_)) => {}
+            // Client closed or the stream broke: stop pumping;
+            // the scan finishes on its own either way.
+            None | Some(Err(_)) => break,
         }
-    });
+    }
 }
 
 /// The scorer-side hook: publish strict raises of the running k-th best
@@ -169,23 +173,22 @@ fn scan_candidates(
     (response, completed, emitted)
 }
 
-async fn run_query_stream(
+/// Run the scan on the blocking pool and send its terminal certificate. The
+/// scan certifies completion, and its response rides along, only when it
+/// returned without `cancelled` set. The pump sets that flag concurrently, so a
+/// `Stop` the pump reads after the scan has returned changes nothing.
+async fn scan_and_certify(
     service: NodeServiceImpl,
-    mut inbound: Streaming<Bm25QueryStreamRequest>,
+    req: Bm25QueryRequest,
     tx: StreamTx,
+    cancelled: Arc<AtomicBool>,
+    floor_rx: watch::Receiver<f32>,
 ) {
-    let Some(req) = await_start(&mut inbound, &tx).await else {
-        return;
-    };
-    let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
-    let cancelled = Arc::new(AtomicBool::new(false));
-    spawn_floor_pump(inbound, floor_tx, Arc::clone(&cancelled));
     let hook = floor_hook(&service, tx.clone(), Arc::clone(&cancelled), floor_rx);
     let scoring_fingerprint = bm25_scoring_fingerprint(&req);
     let candidate_tx = tx.clone();
-    let scan_cancelled = Arc::clone(&cancelled);
     let outcome = tokio::task::spawn_blocking(move || {
-        scan_candidates(&service, req, hook, &candidate_tx, &scan_cancelled)
+        scan_candidates(&service, req, hook, &candidate_tx, &cancelled)
     })
     .await
     .unwrap_or_else(|e| {
@@ -211,6 +214,20 @@ async fn run_query_stream(
         }
         (Err(e), _, _) => tx.send(Err(e)).await,
     };
+}
+
+async fn run_query_stream(
+    service: NodeServiceImpl,
+    mut inbound: Streaming<Bm25QueryStreamRequest>,
+    tx: StreamTx,
+) {
+    let Some(req) = await_start(&mut inbound, &tx).await else {
+        return;
+    };
+    let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    tokio::spawn(pump_floors(inbound, floor_tx, Arc::clone(&cancelled)));
+    scan_and_certify(service, req, tx, cancelled, floor_rx).await;
 }
 
 impl NodeServiceImpl {
