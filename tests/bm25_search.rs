@@ -816,8 +816,11 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
     mock.abort();
 }
 
+/// A client cannot order its `Stop` against the end of the shard's scan, so
+/// either certificate is a legal answer here. Whichever it gets, the stream
+/// ends in one certificate that carries a response only if it is complete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bm25_stream_stop_is_an_incomplete_certificate() {
+async fn bm25_stream_stop_ends_in_one_consistent_certificate() {
     let (analysis, mock) = start_mock_analysis().await;
     let (addrs, handles) = start_doc_shards(&analysis).await;
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
@@ -859,13 +862,16 @@ async fn bm25_stream_stop_is_an_incomplete_certificate() {
             .message()
             .await
             .unwrap()
-            .expect("incomplete completion");
+            .expect("terminal completion");
         if let Some(bm25_query_stream_response::Payload::Completion(completion)) = event.payload {
             break completion;
         }
     };
-    assert!(!completion.completed);
-    assert!(completion.response.is_none());
+    assert_eq!(completion.response.is_some(), completion.completed);
+    assert!(
+        stream.message().await.unwrap().is_none(),
+        "nothing follows the certificate"
+    );
 
     for handle in handles {
         handle.abort();

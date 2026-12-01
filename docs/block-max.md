@@ -293,9 +293,20 @@ every configured shard certifies a complete scan in the same score space.
 `tests/bm25_search.rs::bm25_stream_relay_matches_unary_exactly` pins exact
 streamed-versus-unary fleet results,
 `bm25_stream_candidates_end_in_a_scoring_certificate` pins candidate and
-certificate accounting, and `bm25_stream_stop_is_an_incomplete_certificate`
-pins cancellation semantics. `tests/multi_field_wire.rs` applies the same gate
+certificate accounting, and `tests/multi_field_wire.rs` applies the same gate
 to fused multi-field scoring.
+
+`Stop` cancels a scan that is still running: the shard reads it on the request
+leg while the scan runs on its own thread, and a scan that sees the cancel flag
+ends in `completed=false` with no response. Nothing orders a `Stop` against the
+end of the scan, so a shard whose scan had already returned still certifies
+`completed=true`. A sender must therefore drop whatever a leg delivers after it
+sent `Stop`, as the coordinator and the relay do; it cannot wait for
+`completed=false` as an acknowledgement. The unit tests beside
+`src/node/rpc/lexical/query_stream.rs` pin both halves, the request leg raising
+the flag and the certificate for a flag already raised, and
+`bm25_stream_stop_ends_in_one_consistent_certificate` pins that either answer
+ends the stream in one certificate that carries a response only when complete.
 
 The candidate protocol is the default (`bm25_stream = true`). Operators can
 force the legacy unary route with `--bm25-stream=false` or
