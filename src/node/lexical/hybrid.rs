@@ -40,6 +40,7 @@ pub(in crate::node) struct LegQuery<'a> {
 }
 
 impl NodeServiceImpl {
+    /// Compute both raw legs for a hybrid query against one shard generation.
     pub(in crate::node) fn compute_legs(
         &self,
         query: LegQuery<'_>,

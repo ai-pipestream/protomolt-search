@@ -95,7 +95,7 @@ active-tier float bits. Replication negotiates
 `HealthResponse.multi_res_vector_version >= 1` before sending them. Ordinary
 vector batches leave this field empty. The WAL publishes format 9 before
 appending retained records; this reader continues accepting prior WAL formats.
-Retained segment catalogs use format 5, and repository snapshots carrying
+Retained segment catalogs use format 6, and repository snapshots carrying
 retention use format 2, so older readers refuse them. Streamed snapshots append
 the retained payload after the live bitmap and carry its bounded declaration
 in the manifest. The `.bm25` column layout and vector-provider image formats
