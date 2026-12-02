@@ -12,6 +12,7 @@ pub(crate) struct StreamOpen<'a> {
     collapse_parents: bool,
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
+    inline_identities: bool,
 }
 
 impl<'a> StreamOpen<'a> {
@@ -43,7 +44,20 @@ impl<'a> StreamOpen<'a> {
             collapse_parents,
             filters,
             identity_limits,
+            inline_identities: false,
         })
+    }
+
+    /// Ask every shard to attach each row's identity to the batch that
+    /// carries the row, so a row is whole the moment it arrives.
+    pub(crate) fn with_inline_identities(mut self) -> Result<Self, Status> {
+        if self.collapse_parents {
+            return Err(Status::invalid_argument(
+                "collapse streams do not carry inline identities",
+            ));
+        }
+        self.inline_identities = true;
+        Ok(self)
     }
 
     fn start(
@@ -52,6 +66,7 @@ impl<'a> StreamOpen<'a> {
         floor_token: u64,
         filter: Option<crate::pb::FilterExpr>,
         floor_share_ppm: Option<u32>,
+        allow_partial_results: bool,
     ) -> StreamSearchRequest {
         let filters = self.filters;
         StreamSearchRequest {
@@ -75,6 +90,8 @@ impl<'a> StreamOpen<'a> {
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
                 include_rerank_candidate: filters.include_rerank_candidate,
+                inline_identities: self.inline_identities,
+                allow_partial_results,
             })),
         }
     }
@@ -111,7 +128,7 @@ impl CoordinatorServiceImpl {
         &self,
         query: StreamOpen<'_>,
     ) -> Result<StreamFanout, Status> {
-        if query.identity_limits.is_none() {
+        if query.identity_limits.is_none() && !query.inline_identities {
             return self.open_stream_fanout(
                 query.request_id,
                 query.vector,
@@ -131,17 +148,21 @@ impl CoordinatorServiceImpl {
         }
         self.check_vector_scan(query.filters, query.collapse_parents)?;
         let admission = self.vector_read_barrier()?;
+        let terms = self.fanout_terms();
+        let receipt_by = terms.deadline();
         let udp_socket = self.floor_socket().cloned();
         let (merged_tx, merged_rx) = mpsc::channel(4 * n_nodes);
         let mut floor_txs = Vec::with_capacity(n_nodes);
         let mut udp_lanes = Vec::with_capacity(n_nodes);
         let mut readers = tokio::task::JoinSet::new();
+        let mut reader_aborts = Vec::with_capacity(n_nodes);
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
         let floor_shares = self.shard_floor_share_ppms(query.filters, mask.as_ref());
         for shard in 0..n_nodes {
-            if mask.as_ref().is_some_and(|m| m.skipped[shard]) {
+            if mask.as_ref().is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
                 floor_txs.push(None);
                 udp_lanes.push(None);
+                reader_aborts.push(None);
                 continue;
             }
             let client = self.node_client(&self.node_addrs[shard])?;
@@ -159,26 +180,28 @@ impl CoordinatorServiceImpl {
                         lane.map_or(0, |(token, _)| token),
                         Self::shard_filter_tree(query.filters, mask.as_ref(), shard),
                         floor_shares.get(shard).copied().flatten(),
+                        terms.allows_partial(),
                     ),
                 )
                 .expect("fresh channel accepts the Start message");
             floor_txs.push(Some(req_tx));
             udp_lanes.push(lane);
-            readers.spawn(
-                StreamReader {
-                    shard,
-                    client,
-                    requests: req_rx,
-                    merged: merged_tx.clone(),
-                    admission: admission.clone(),
-                    deadline: self.limits().shard_deadline.filter(|_| admission.is_some()),
-                }
-                .run(),
-            );
+            let reader = StreamReader {
+                shard,
+                client,
+                requests: req_rx,
+                merged: merged_tx.clone(),
+                admission: admission.clone(),
+                terms: terms.clone(),
+                receipt_by,
+            };
+            reader_aborts.push(Some(readers.spawn(reader.run())));
         }
         Ok(StreamFanout {
-            scoped: admission.is_some(),
+            admission,
+            receipt_by,
             readers,
+            reader_aborts,
             merged_rx,
             floor_txs,
             udp_lanes,

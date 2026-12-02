@@ -1,20 +1,25 @@
-//! Request-owned, best-effort shard capability discovery.
+//! Request-owned shard capability discovery.
 use super::CoordinatorServiceImpl;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::task::JoinSet;
+use tonic::Status;
 
-/// Bound per-shard best-effort capability discovery so a transport-hung sibling
-/// cannot stall healthy stream fanout indefinitely, while staying above short
-/// request-level deadline envelopes.
-const CAPABILITY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// What one shard's capability probe found.
+enum Probed {
+    Backend(String, crate::pb::GetVectorBackendResponse),
+    /// The shard refused or failed the probe. Its fan-out call reports why.
+    Unknown,
+    /// Neither the shard nor its replica answered within the shard timeout.
+    Silent(String),
+}
 
 /// Dropping the owner aborts outstanding RPCs. Relay request owners also
 /// explicitly drain them before publishing a terminal result.
 pub(crate) struct ShardVectorRowProbe {
-    tasks: JoinSet<Option<(String, crate::pb::GetVectorBackendResponse)>>,
+    tasks: JoinSet<Probed>,
     observed: Vec<(String, u64)>,
+    silent: Vec<String>,
     cache: Arc<Mutex<HashMap<String, u64>>>,
 }
 
@@ -23,10 +28,12 @@ impl ShardVectorRowProbe {
     /// interrupted by a map notification that leaves the revision unchanged.
     pub(crate) async fn wait(&mut self) {
         while let Some(result) = self.tasks.join_next().await {
-            if let Ok(Some((addr, backend))) = result {
-                if backend.descriptor.is_some() {
+            match result {
+                Ok(Probed::Backend(addr, backend)) if backend.descriptor.is_some() => {
                     self.observed.push((addr, backend.num_vectors));
                 }
+                Ok(Probed::Silent(addr)) => self.silent.push(addr),
+                Ok(Probed::Backend(..) | Probed::Unknown) | Err(_) => {}
             }
         }
         if !self.observed.is_empty() {
@@ -46,40 +53,110 @@ impl ShardVectorRowProbe {
     }
 }
 
+/// Ask a shard, and its replica beside it, for the vector backend. The
+/// only clock is the fan-out's own deadline: how long a shard takes to
+/// answer never changes what the fan-out is told about it.
+async fn probe_backend(
+    addr: String,
+    primary: crate::link::NodeLink,
+    replica: Option<crate::link::NodeLink>,
+    deadline: tokio::time::Instant,
+) -> Probed {
+    let ask = |mut link: crate::link::NodeLink| async move {
+        link.get_vector_backend(crate::pb::GetVectorBackendRequest {})
+            .await
+            .ok()
+            .map(tonic::Response::into_inner)
+    };
+    let answer = async {
+        let Some(replica) = replica else {
+            return ask(primary).await;
+        };
+        let (first, second) = (ask(primary), ask(replica));
+        tokio::pin!(first, second);
+        tokio::select! {
+            found = &mut first => match found {
+                Some(backend) => Some(backend),
+                None => second.await,
+            },
+            found = &mut second => match found {
+                Some(backend) => Some(backend),
+                None => first.await,
+            },
+        }
+    };
+    match tokio::time::timeout_at(deadline, answer).await {
+        Ok(Some(backend)) => Probed::Backend(addr, backend),
+        Ok(None) => Probed::Unknown,
+        Err(_) => Probed::Silent(addr),
+    }
+}
+
 impl CoordinatorServiceImpl {
     pub(crate) fn shard_vector_row_probe(&self) -> ShardVectorRowProbe {
         let mut probe = ShardVectorRowProbe {
             tasks: JoinSet::new(),
             observed: Vec::new(),
+            silent: Vec::new(),
             cache: Arc::clone(&self.shard_vector_rows),
         };
         if self.has_clustered_vectors() || self.node_addrs.is_empty() {
             return probe;
         }
-        let uncached: Vec<String> = {
+        let uncached: Vec<usize> = {
             let cache = probe.cache.lock().expect("shard vector row cache poisoned");
-            self.node_addrs
-                .iter()
-                .filter(|addr| cache.get(*addr).copied().unwrap_or(0) == 0)
-                .cloned()
+            (0..self.node_addrs.len())
+                .filter(|shard| cache.get(&self.node_addrs[*shard]).copied().unwrap_or(0) == 0)
                 .collect()
         };
-        for addr in uncached {
-            let Ok(mut client) = self.node_client(&addr) else {
+        let deadline = self.fanout_deadline();
+        for shard in uncached {
+            let addr = self.node_addrs[shard].clone();
+            let Ok(client) = self.node_client(&addr) else {
                 continue;
             };
-            probe.tasks.spawn(async move {
-                tokio::time::timeout(
-                    CAPABILITY_PROBE_TIMEOUT,
-                    client.get_vector_backend(crate::pb::GetVectorBackendRequest {}),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|resp| (addr, resp.into_inner()))
-            });
+            let replica = self
+                .replica_addrs
+                .get(shard)
+                .and_then(Option::as_deref)
+                .and_then(|replica| self.node_client(replica).ok());
+            probe
+                .tasks
+                .spawn(probe_backend(addr, client, replica, deadline));
         }
         probe
+    }
+
+    /// Refresh the per-shard row counts the floor shares are computed from.
+    /// A shard that refuses or fails the probe is left to its fan-out call,
+    /// which reports the failure as its own.
+    pub(crate) async fn ensure_shard_vector_rows(&self) -> Result<(), Status> {
+        let started = std::time::Instant::now();
+        let mut probe = self.shard_vector_row_probe();
+        probe.wait().await;
+        self.settle_silent_shards(&probe, started.elapsed())
+    }
+
+    /// A shard that stayed silent for the whole shard timeout of its probe
+    /// has timed out: the request goes on without it when it may, and
+    /// fails otherwise.
+    pub(crate) fn settle_silent_shards(
+        &self,
+        probe: &ShardVectorRowProbe,
+        waited: std::time::Duration,
+    ) -> Result<(), Status> {
+        for addr in &probe.silent {
+            let Some(shard) = self.node_addrs.iter().position(|node| node == addr) else {
+                continue;
+            };
+            let error = Status::deadline_exceeded(format!(
+                "shard {shard} did not report its vector backend within the shard timeout"
+            ));
+            if !self.lose_shard(shard, crate::pb::QueryStage::Dense, &error, waited) {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -93,17 +170,18 @@ mod tests {
         let mut probe = ShardVectorRowProbe {
             tasks: JoinSet::new(),
             observed: Vec::new(),
+            silent: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
         };
         probe.tasks.spawn(async {
-            Some((
+            Probed::Backend(
                 "http://127.0.0.1:1".into(),
                 crate::pb::GetVectorBackendResponse {
                     descriptor: Some(Default::default()),
                     num_vectors: 42,
                     ..Default::default()
                 },
-            ))
+            )
         });
         probe.tasks.spawn(std::future::pending());
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -142,17 +220,18 @@ mod tests {
         let mut probe = ShardVectorRowProbe {
             tasks: JoinSet::new(),
             observed: Vec::new(),
+            silent: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
         };
         let completed = probe.tasks.spawn(async {
-            Some((
+            Probed::Backend(
                 "http://127.0.0.1:1".into(),
                 crate::pb::GetVectorBackendResponse {
                     descriptor: Some(Default::default()),
                     num_vectors: 42,
                     ..Default::default()
                 },
-            ))
+            )
         });
         probe.tasks.spawn(std::future::pending());
         tokio::time::timeout(std::time::Duration::from_secs(2), async {

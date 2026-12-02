@@ -8,5 +8,5 @@ mod open;
 mod reader;
 mod signals;
 
-pub(crate) use fanout::StreamFanout;
+pub(crate) use fanout::{closed_after_summary, shard_failure, Inbound, StreamFanout};
 pub(crate) use open::StreamOpen;

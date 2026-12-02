@@ -1,10 +1,12 @@
 //! Shared streaming lifecycle with separate row and parent collectors.
 
 mod collect;
+mod finish;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
 use super::*;
+use crate::pb::QueryStatus;
 
 #[derive(Clone, Copy)]
 pub(super) struct StreamQuery<'a> {
@@ -53,14 +55,22 @@ impl StreamCollector {
         if collapse {
             Self::Parents(ParentCollector::new(k))
         } else {
-            Self::Rows(RowCollector::new(k))
+            Self::Rows(RowCollector::new(k, true))
         }
     }
 
-    fn batch(&mut self, shard: usize, bytes: &[u8], k: u32) -> Result<BatchUpdate, Status> {
+    fn batch(
+        &mut self,
+        shard: usize,
+        batch: &crate::pb::StreamSearchBatch,
+        k: u32,
+    ) -> Result<BatchUpdate, Status> {
         match self {
-            Self::Rows(rows) => rows.batch(shard, bytes, k),
-            Self::Parents(parents) => parents.batch(shard, bytes, k),
+            Self::Rows(rows) => rows.batch(shard, batch, k),
+            Self::Parents(_) if !batch.identities.is_empty() => Err(Status::internal(format!(
+                "shard {shard} sent identities on a collapse stream"
+            ))),
+            Self::Parents(parents) => parents.batch(shard, &batch.hits, k),
         }
     }
 
@@ -75,40 +85,67 @@ impl StreamCollector {
     }
 }
 
+/// The summary that stands in for a shard with no certificate of its own:
+/// SUCCESS for one the filter ruled out, WARN for one the query went on
+/// without although the answer keeps rows of it, FAILED for one with no
+/// row in the answer.
+fn stand_in_summary(status: QueryStatus) -> StreamSearchSummary {
+    StreamSearchSummary {
+        status: status as i32,
+        end_reason: if status == QueryStatus::Success {
+            0
+        } else {
+            crate::pb::StreamEndReason::Abandoned as i32
+        },
+        ..Default::default()
+    }
+}
+
 struct StreamCompletion {
     summaries: Vec<Option<StreamSearchSummary>>,
     terminal: Vec<Option<StreamSearchSummary>>,
+    /// Shards this fan-out went on without: the error each was given up
+    /// for, and how long it had been given.
+    lost: Vec<Option<(Status, Duration)>>,
+    /// Shards the fan-out asked.
+    asked: Vec<bool>,
     remaining: usize,
     last_floor: f32,
     floors_sent: u64,
 }
 
 impl StreamCompletion {
-    fn new(n_nodes: usize, skipped: Option<&[bool]>, initial_floor: Option<f32>) -> Self {
+    /// `left_out` says why a shard is not asked: the filter ruled it out
+    /// (SUCCESS), or the request already goes on without it (FAILED).
+    fn new(
+        n_nodes: usize,
+        left_out: impl Fn(usize) -> Option<QueryStatus>,
+        initial_floor: Option<f32>,
+    ) -> Self {
         let mut summaries = vec![None; n_nodes];
-        let mut remaining = n_nodes;
+        let mut asked = vec![true; n_nodes];
         for (shard, summary) in summaries.iter_mut().enumerate() {
-            if skipped.is_some_and(|mask| mask[shard]) {
-                *summary = Some(StreamSearchSummary {
-                    completed: true,
-                    ..Default::default()
-                });
-                remaining -= 1;
+            if let Some(status) = left_out(shard) {
+                *summary = Some(stand_in_summary(status));
+                asked[shard] = false;
             }
         }
         Self {
             terminal: summaries.clone(),
             summaries,
-            remaining,
+            lost: vec![None; n_nodes],
+            remaining: asked.iter().filter(|asked| **asked).count(),
+            asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
             floors_sent: 0,
         }
     }
 
-    /// The certificates a shard's stream may still follow: a collapsed
-    /// stream ends at its summary, a row stream at its identity exchange.
-    fn open_shards(&self, collapse: bool) -> &[Option<StreamSearchSummary>] {
-        if collapse {
+    /// The certificates a shard's stream may still follow: a stream that
+    /// ends at its summary, or a row stream that ends at its identity
+    /// exchange.
+    fn open_shards(&self, ends_at_summary: bool) -> &[Option<StreamSearchSummary>] {
+        if ends_at_summary {
             &self.summaries
         } else {
             &self.terminal
@@ -135,11 +172,33 @@ impl StreamCompletion {
         self.remaining -= 1;
     }
 
-    fn finish(self, mut result: StreamRunResult) -> StreamRunResult {
+    /// Whether the shard is still expected to finish its scan.
+    fn scanning(&self, shard: usize) -> bool {
+        self.summaries[shard].is_none() && self.lost[shard].is_none()
+    }
+
+    /// Go on without a shard whose scan had not finished.
+    fn lose(&mut self, shard: usize, error: Status, elapsed: Duration) {
+        self.lost[shard] = Some((error, elapsed));
+        self.remaining -= 1;
+    }
+
+    /// `rows_kept` counts, per shard, the rows the answer keeps from a
+    /// shard the fan-out went on without.
+    fn finish(self, mut result: StreamRunResult, rows_kept: &[usize]) -> StreamRunResult {
         result.summaries = self
             .summaries
             .into_iter()
-            .map(|s| s.expect("all summaries arrived"))
+            .zip(rows_kept)
+            .map(|(summary, kept)| {
+                summary.unwrap_or_else(|| {
+                    stand_in_summary(if *kept == 0 {
+                        QueryStatus::Failed
+                    } else {
+                        QueryStatus::Warn
+                    })
+                })
+            })
             .collect();
         result.shards_floor_pruned = count_shards_floor_pruned(&result.summaries);
         result.floors_sent = self.floors_sent;
@@ -155,27 +214,37 @@ struct StreamRun<'a> {
     known: FilterKnown,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     scoring_fingerprint: Option<String>,
+    started: std::time::Instant,
 }
 
 impl StreamQuery<'_> {
-    fn identity_limits(&self) -> Option<crate::pb::StreamIdentityLimits> {
-        (!self.collapse).then_some(crate::pb::StreamIdentityLimits {
-            max_rows: self.k,
-            max_response_bytes: 32 * 1024 * 1024,
-            timeout_ms: 60_000,
-        })
+    /// A row stream resolves its rows' rerank candidates after the scan,
+    /// in an exchange of its own. Identities travel with the rows.
+    fn identity_limits(&self, timeout_ms: u32) -> Option<crate::pb::StreamIdentityLimits> {
+        (!self.collapse && self.filters.include_rerank_candidate).then_some(
+            crate::pb::StreamIdentityLimits {
+                max_rows: self.k,
+                max_response_bytes: 32 * 1024 * 1024,
+                timeout_ms,
+            },
+        )
     }
 
-    fn open_context(&self) -> Result<StreamOpen<'_>, Status> {
-        StreamOpen::new(
+    fn open_context(&self, timeout_ms: u32) -> Result<StreamOpen<'_>, Status> {
+        let open = StreamOpen::new(
             self.request_id,
             self.vector,
             self.initial_floor,
             Some(self.k),
             self.collapse,
             self.filters,
-            self.identity_limits(),
-        )
+            self.identity_limits(timeout_ms),
+        )?;
+        if self.collapse {
+            Ok(open)
+        } else {
+            open.with_inline_identities()
+        }
     }
 }
 
@@ -195,25 +264,32 @@ impl CoordinatorServiceImpl {
         if query.k == 0 {
             return Ok(StreamRunResult::empty());
         }
-        let open = query.open_context()?;
-        self.ensure_shard_vector_rows().await;
+        self.ensure_shard_vector_rows().await?;
+        let timeout_ms = self.identity_timeout_ms();
+        let open = query.open_context(timeout_ms)?;
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
         let known = Self::filter_known(query.filters, mask.as_ref());
-        let fanout = self.open_stream_context(open)?;
-        let collector = StreamCollector::new(query.k, query.collapse);
         let completion = StreamCompletion::new(
             self.node_addrs.len(),
-            mask.as_ref().map(|mask| mask.skipped.as_slice()),
+            |shard| {
+                if mask.as_ref().is_some_and(|mask| mask.skipped[shard]) {
+                    Some(QueryStatus::Success)
+                } else {
+                    self.shard_lost(shard).then_some(QueryStatus::Failed)
+                }
+            },
             query.initial_floor,
         );
+        let fanout = self.open_stream_context(open)?;
         let mut run = StreamRun {
             query,
             fanout,
-            collector,
+            collector: StreamCollector::new(query.k, query.collapse),
             completion,
             known,
-            identity_limits: query.identity_limits(),
+            identity_limits: query.identity_limits(timeout_ms),
             scoring_fingerprint: None,
+            started: std::time::Instant::now(),
         };
         run.collect(self).await?;
         run.finish(self).await
@@ -238,3 +314,6 @@ impl CoordinatorServiceImpl {
 #[cfg(test)]
 #[path = "stream_run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod kept_row_tests;

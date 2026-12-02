@@ -1,6 +1,7 @@
 //! Shared flat and fused BM25 fan-out and certified winner reduction.
 
 use super::*;
+use crate::pb::QueryStage;
 
 struct PreparedRound<'a> {
     request: Bm25QueryRequest,
@@ -148,7 +149,27 @@ impl CoordinatorServiceImpl {
             .await?;
         Ok(((result.0, result.1, result.2), result.5))
     }
+    /// Score one round on every shard the request still asks, under the
+    /// statistics the round was prepared with. A shard that fails is left
+    /// out when the request goes on without it; the statistics stay as
+    /// they were read.
     async fn execute_bm25_round(&self, round: PreparedRound<'_>) -> Result<AggregatedHits, Status> {
+        let mask = self.shard_mask(round.request.filter.as_ref());
+        loop {
+            if let Some(hits) = self.bm25_round_pass(&round, mask.as_ref()).await? {
+                return Ok(hits);
+            }
+        }
+    }
+
+    /// One pass of the scoring round. None when the pass must run again:
+    /// the shards of a streamed pass prune against one shared floor, and a
+    /// shard that fails raised it with rows the answer cannot keep.
+    async fn bm25_round_pass(
+        &self,
+        round: &PreparedRound<'_>,
+        mask: Option<&crate::placement::ShardMask>,
+    ) -> Result<Option<AggregatedHits>, Status> {
         let stream_enabled = self.bm25_stream && round.phrase.is_none();
         let relay = stream_enabled
             .then(|| {
@@ -167,20 +188,37 @@ impl CoordinatorServiceImpl {
                 progress: self.query_progress.clone(),
             }))
         });
-        let mask = self.shard_mask(round.request.filter.as_ref());
-        let mut tasks = self.spawn_bm25_round(&round, mask.as_ref(), relay, stream_heap.clone())?;
-        let mut responses = Vec::new();
+        let mut tasks = self.spawn_bm25_round(round, mask, relay, stream_heap.clone())?;
+        let mut replies = Vec::new();
         while let Some(joined) = tasks.join_next().await {
-            responses.push(
-                joined.map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))??,
-            );
+            let (shard, elapsed, reply) =
+                joined.map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))?;
+            match reply {
+                Ok(reply) => replies.push((elapsed, reply)),
+                Err(error) if self.lose_shard(shard, QueryStage::Lexical, &error, elapsed) => {
+                    if stream_enabled {
+                        return Ok(None);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
-        responses.sort_by_key(|response| response.shard);
+        if replies.is_empty() {
+            self.require_an_answer()?;
+        }
+        replies.sort_by_key(|(_, reply)| reply.shard);
         let mut merged = super::lexical_reduce::RoundMerge::new(&round.request, round.flat);
-        for response in responses {
-            merged.accept(response)?;
+        for (elapsed, reply) in replies {
+            self.shard_answered(ShardReport {
+                shard: reply.shard as usize,
+                stage: QueryStage::Lexical,
+                by_replica: false,
+                rows: reply.response.hits.len() as u64,
+                elapsed,
+            });
+            merged.accept(reply)?;
         }
-        merged.validate_columns(mask.as_ref())?;
+        merged.validate_columns(mask)?;
         let summaries = merged.summaries()?;
         self.publish_bm25_snapshot(stream_heap.as_ref(), merged.fingerprint());
         let t_query = round.timing.map(|t| t.timing.started.elapsed());
@@ -190,14 +228,14 @@ impl CoordinatorServiceImpl {
         let prune = merged.prune();
         let hits = finish_bm25_hits(merged.into_hits(), stream_heap, round.request.k)?;
         trace_fused_timing(round.timing, t_query);
-        Ok((
+        Ok(Some((
             hits,
             summaries.0,
             summaries.1,
             summaries.2,
             summaries.3,
             prune,
-        ))
+        )))
     }
 
     fn spawn_bm25_round(
@@ -206,10 +244,10 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
         relay: Option<FloorRelay>,
         heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
-    ) -> Result<tokio::task::JoinSet<Result<Bm25Reply, Status>>, Status> {
+    ) -> Result<tokio::task::JoinSet<RoundTask>, Status> {
         let mut tasks = tokio::task::JoinSet::new();
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            if mask.is_some_and(|m| m.skipped[shard]) {
+            if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
             let mut request = round.request.clone();
@@ -229,7 +267,7 @@ impl CoordinatorServiceImpl {
                 client: self.node_client(node)?,
                 relay: relay.clone(),
                 heap: heap.clone(),
-                deadline: self.limits.shard_deadline,
+                deadline: self.fanout_deadline(),
             };
             tasks.spawn(transport.run());
         }
@@ -255,6 +293,8 @@ impl CoordinatorServiceImpl {
 }
 
 type FloorRelay = (Arc<watch::Sender<f32>>, watch::Receiver<f32>);
+/// A shard's index, how long it was given, and its reply.
+type RoundTask = (usize, Duration, Result<Bm25Reply, Status>);
 struct ShardRound {
     shard: u32,
     request: Bm25QueryRequest,
@@ -262,13 +302,27 @@ struct ShardRound {
     client: crate::link::NodeLink,
     relay: Option<FloorRelay>,
     heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
-    deadline: Option<Duration>,
+    deadline: tokio::time::Instant,
 }
 
 impl ShardRound {
-    async fn run(mut self) -> Result<Bm25Reply, Status> {
-        let started = std::time::Instant::now();
-        let (response, fingerprint) = if let Some((tx, rx)) = self.relay {
+    async fn run(self) -> RoundTask {
+        let (shard, started) = (self.shard, std::time::Instant::now());
+        let answer = self.answer().await;
+        let elapsed = started.elapsed();
+        let reply = answer.map(|(response, fingerprint)| Bm25Reply {
+            shard,
+            response,
+            fingerprint,
+            millis: elapsed.as_secs_f64() * 1000.0,
+        });
+        (shard as usize, elapsed, reply)
+    }
+
+    /// The shard's certified response and, from a streamed round, its
+    /// scoring fingerprint.
+    async fn answer(mut self) -> Result<(Bm25QueryResponse, Option<String>), Status> {
+        if let Some((tx, rx)) = self.relay {
             let run = stream_bm25_shard(
                 self.shard,
                 self.request.k as usize,
@@ -278,30 +332,27 @@ impl ShardRound {
                 rx,
                 self.heap.expect("relay has heap"),
             );
-            let result = match self.deadline {
-                Some(limit) => tokio::time::timeout(limit, run).await.map_err(|_| {
+            let result = tokio::time::timeout_at(self.deadline, run)
+                .await
+                .map_err(|_| {
                     Status::deadline_exceeded(format!(
-                        "BM25 shard {} exceeded its {}ms deadline",
-                        self.shard,
-                        limit.as_millis()
+                        "BM25 shard {} exceeded the shard timeout",
+                        self.shard
                     ))
-                })?,
-                None => run.await,
-            }?;
-            (result.response, Some(result.scoring_fingerprint))
-        } else {
-            let response = match self.phrase {
-                Some(request) => self.client.bm25_phrase_query(request).await,
-                None => self.client.bm25_query(self.request).await,
-            }?;
-            (response.into_inner(), None)
-        };
-        Ok(Bm25Reply {
-            shard: self.shard,
-            response,
-            fingerprint,
-            millis: started.elapsed().as_secs_f64() * 1000.0,
-        })
+                })??;
+            return Ok((result.response, Some(result.scoring_fingerprint)));
+        }
+        let response = match self.phrase {
+            Some(request) => {
+                let call = self.client.bm25_phrase_query(request);
+                answer_by(self.deadline, "BM25 phrase query", call).await
+            }
+            None => {
+                let call = self.client.bm25_query(self.request);
+                answer_by(self.deadline, "BM25 query", call).await
+            }
+        }?;
+        Ok((response, None))
     }
 }
 

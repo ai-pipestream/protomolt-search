@@ -1,0 +1,246 @@
+//! The status vocabulary of a query: how a failed shard call maps to an
+//! issue reason, which reasons may leave a partial answer standing, and the
+//! helpers every producer of a status uses.
+
+use tonic::{Code, Status};
+
+use crate::pb::{
+    QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus, ShardQueryStats,
+};
+
+/// The longest safety timeout a request may ask for, and the longest wait a
+/// node accepts for one exchange of a stream.
+pub const MAX_TIMEOUT_MS: u32 = 3_600_000;
+
+/// What a request's scope found: the status of its answer and why.
+pub struct QueryOutcome {
+    pub status: QueryStatus,
+    pub coverage: QueryCoverage,
+    pub issues: Vec<QueryIssue>,
+    pub shard_stats: Vec<ShardQueryStats>,
+}
+
+impl QueryOutcome {
+    /// Withhold what the outcome says about the fleet behind the answer.
+    /// The status, the shard counts and each issue's reason, stage and
+    /// shard index stay.
+    pub fn withhold_execution_details(&mut self) {
+        self.issues.iter_mut().for_each(redact_issue);
+        self.shard_stats.clear();
+    }
+}
+
+macro_rules! carries_outcome {
+    ($($response:ty),* $(,)?) => {$(
+        impl $response {
+            /// State how complete this answer is.
+            pub(crate) fn set_outcome(&mut self, outcome: QueryOutcome) {
+                self.status = outcome.status as i32;
+                self.coverage = Some(outcome.coverage);
+                self.issues = outcome.issues;
+                self.shard_stats = outcome.shard_stats;
+            }
+        }
+    )*};
+}
+
+carries_outcome!(
+    crate::pb::SearchResponse,
+    crate::pb::Bm25SearchResponse,
+    crate::pb::HybridSearchResponse,
+    crate::pb::QueryResponse,
+);
+
+/// The reason a failed shard call is reported under.
+pub fn shard_reason(status: &Status) -> QueryIssueReason {
+    match status.code() {
+        Code::Unavailable => QueryIssueReason::ShardUnavailable,
+        Code::DeadlineExceeded => QueryIssueReason::ShardTimeout,
+        Code::ResourceExhausted => QueryIssueReason::ResourceExhausted,
+        Code::Cancelled => QueryIssueReason::Cancelled,
+        Code::InvalidArgument
+        | Code::OutOfRange
+        | Code::Unimplemented
+        | Code::NotFound
+        | Code::AlreadyExists => QueryIssueReason::InvalidRequest,
+        Code::PermissionDenied | Code::Unauthenticated => QueryIssueReason::Unauthorized,
+        Code::Ok
+        | Code::Unknown
+        | Code::Internal
+        | Code::DataLoss
+        | Code::FailedPrecondition
+        | Code::Aborted => QueryIssueReason::IntegrityError,
+    }
+}
+
+/// The reason a failed optional stage is reported under: the shard reasons,
+/// with a timeout and an unreachable stage named as the stage's.
+pub fn stage_reason(status: &Status) -> QueryIssueReason {
+    match shard_reason(status) {
+        QueryIssueReason::ShardTimeout => QueryIssueReason::StageTimeout,
+        QueryIssueReason::ShardUnavailable => QueryIssueReason::StageUnavailable,
+        other => other,
+    }
+}
+
+/// Whether an answer may stand without the shard or stage a reason names.
+/// Every other reason fails the query whatever the request allows.
+pub fn may_degrade(reason: QueryIssueReason) -> bool {
+    matches!(
+        reason,
+        QueryIssueReason::ShardTimeout
+            | QueryIssueReason::ShardUnavailable
+            | QueryIssueReason::ReplicaFailover
+            | QueryIssueReason::StageTimeout
+            | QueryIssueReason::StageUnavailable
+            | QueryIssueReason::MissingCandidate
+            | QueryIssueReason::ResourceExhausted
+    )
+}
+
+/// The issue a failed query reports on a stream's terminal message.
+pub fn failure_issue(status: &Status) -> QueryIssue {
+    QueryIssue {
+        reason: shard_reason(status) as i32,
+        stage: QueryStage::Unspecified as i32,
+        shard: None,
+        target: String::new(),
+        detail: String::new(),
+        rows_retained: 0,
+    }
+}
+
+/// One shard that answered in full, as a node reports itself.
+pub fn one_complete_shard() -> QueryCoverage {
+    QueryCoverage {
+        shards_planned: 1,
+        shards_complete: 1,
+        shards_partial: 0,
+        shards_missing: 0,
+        timed_out: false,
+    }
+}
+
+/// The certificate of a scan: SUCCESS when it ran to its own end, WARN when
+/// it was stopped and its rows are only what it had emitted.
+pub fn scan_status(certified: bool) -> QueryStatus {
+    if certified {
+        QueryStatus::Success
+    } else {
+        QueryStatus::Warn
+    }
+}
+
+/// Withhold what an issue says about the fleet behind the answer. The
+/// reason, the stage and the shard index stay.
+pub fn redact_issue(issue: &mut QueryIssue) {
+    let QueryIssue {
+        reason: _,
+        stage: _,
+        shard: _,
+        target,
+        detail,
+        rows_retained,
+    } = issue;
+    target.clear();
+    detail.clear();
+    *rows_retained = 0;
+}
+
+impl crate::pb::StreamSearchSummary {
+    /// Whether the shard certified its whole scan.
+    pub fn certified(&self) -> bool {
+        self.status == QueryStatus::Success as i32
+    }
+}
+
+impl crate::pb::Bm25StreamCompletion {
+    /// Whether the shard certified its whole scan.
+    pub fn certified(&self) -> bool {
+        self.status == QueryStatus::Success as i32
+    }
+}
+
+impl crate::pb::QueryStreamCompletion {
+    /// Whether the completion carries a usable response, complete or partial.
+    pub fn answered(&self) -> bool {
+        self.status == QueryStatus::Success as i32 || self.status == QueryStatus::Warn as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_listed_shard_codes_may_leave_a_partial_answer() {
+        let degradable = [
+            (Code::Unavailable, QueryIssueReason::ShardUnavailable),
+            (Code::DeadlineExceeded, QueryIssueReason::ShardTimeout),
+            (Code::ResourceExhausted, QueryIssueReason::ResourceExhausted),
+        ];
+        for (code, reason) in degradable {
+            let status = Status::new(code, "shard");
+            assert_eq!(shard_reason(&status), reason);
+            assert!(may_degrade(reason), "{code:?}");
+        }
+        let fatal = [
+            (Code::Cancelled, QueryIssueReason::Cancelled),
+            (Code::InvalidArgument, QueryIssueReason::InvalidRequest),
+            (Code::OutOfRange, QueryIssueReason::InvalidRequest),
+            (Code::Unimplemented, QueryIssueReason::InvalidRequest),
+            (Code::NotFound, QueryIssueReason::InvalidRequest),
+            (Code::AlreadyExists, QueryIssueReason::InvalidRequest),
+            (Code::PermissionDenied, QueryIssueReason::Unauthorized),
+            (Code::Unauthenticated, QueryIssueReason::Unauthorized),
+            (Code::Unknown, QueryIssueReason::IntegrityError),
+            (Code::Internal, QueryIssueReason::IntegrityError),
+            (Code::DataLoss, QueryIssueReason::IntegrityError),
+            (Code::FailedPrecondition, QueryIssueReason::IntegrityError),
+            (Code::Aborted, QueryIssueReason::IntegrityError),
+        ];
+        for (code, reason) in fatal {
+            let status = Status::new(code, "shard");
+            assert_eq!(shard_reason(&status), reason);
+            assert!(!may_degrade(reason), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_stage_names_its_own_timeout_and_absence() {
+        assert_eq!(
+            stage_reason(&Status::deadline_exceeded("rerank")),
+            QueryIssueReason::StageTimeout
+        );
+        assert_eq!(
+            stage_reason(&Status::unavailable("rerank")),
+            QueryIssueReason::StageUnavailable
+        );
+        assert_eq!(
+            stage_reason(&Status::data_loss("rerank")),
+            QueryIssueReason::IntegrityError
+        );
+    }
+
+    #[test]
+    fn redaction_keeps_the_reason_stage_and_shard_of_an_issue() {
+        let mut issue = QueryIssue {
+            reason: QueryIssueReason::ShardTimeout as i32,
+            stage: QueryStage::Dense as i32,
+            shard: Some(3),
+            target: "http://10.0.0.7:7000".into(),
+            detail: "SECRET provider text".into(),
+            rows_retained: 41,
+        };
+        redact_issue(&mut issue);
+        assert_eq!(
+            issue,
+            QueryIssue {
+                reason: QueryIssueReason::ShardTimeout as i32,
+                stage: QueryStage::Dense as i32,
+                shard: Some(3),
+                ..Default::default()
+            }
+        );
+    }
+}

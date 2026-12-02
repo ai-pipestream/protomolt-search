@@ -93,7 +93,7 @@ impl DecomposedRun<'_> {
         coordinator: &CoordinatorServiceImpl,
         initial_floor: Option<f32>,
     ) -> Result<(), Status> {
-        coordinator.ensure_shard_vector_rows().await;
+        coordinator.ensure_shard_vector_rows().await?;
         let input = self.round.query().input();
         let limits =
             input
@@ -102,7 +102,7 @@ impl DecomposedRun<'_> {
                 .then_some(crate::pb::StreamIdentityLimits {
                     max_rows: input.k(),
                     max_response_bytes: 32 * 1024 * 1024,
-                    timeout_ms: 60_000,
+                    timeout_ms: coordinator.identity_timeout_ms(),
                 });
         let mut fanout = coordinator.open_stream_context(StreamOpen::new(
             input.request_id(),
@@ -117,15 +117,18 @@ impl DecomposedRun<'_> {
         for (shard, summary) in self.summaries.iter_mut().enumerate() {
             if self.mask.as_ref().is_some_and(|mask| mask.skipped[shard]) {
                 *summary = Some(StreamSearchSummary {
-                    completed: true,
+                    status: crate::pb::QueryStatus::Success as i32,
                     ..Default::default()
                 });
                 remaining -= 1;
             }
         }
         let terminal = self.summaries.clone();
+        fanout.admitted().await;
+        let deadline = coordinator.fanout_deadline();
         while remaining > 0 {
-            let (shard, message) = match fanout.next_message(&self.summaries).await {
+            let next = fanout.next_message_by(deadline, &self.summaries);
+            let (shard, message) = match next.await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => continue,
                 Err(error) => return fanout.cancel_with(error).await,
@@ -187,7 +190,7 @@ impl DecomposedRun<'_> {
             Some(_) => return Err(Status::internal("unexpected identity exchange on stream")),
             None => return Ok(false),
         };
-        if !summary.completed {
+        if !summary.certified() {
             return Err(Status::internal(format!(
                 "shard {shard} stopped before completing its scan"
             )));

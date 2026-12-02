@@ -19,7 +19,7 @@ use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
     query_stream_response, search_query, selection_query, selection_score_strategy,
     AddDocumentsRequest, AddVectorsRequest, ClusterHealthRequest, DenseQuery, DocLineage,
-    FacetValue, FilterQuery, HealthRequest, IntegerValue, LexicalQuery, QueryRequest,
+    FacetValue, FilterQuery, HealthRequest, IntegerValue, LexicalQuery, QueryRequest, QueryStatus,
     QueryStreamPhase, QueryStreamRequest, RrfScore, SearchQuery, SearchRequest, SelectionOperator,
     SelectionQuery, SelectionScoreStrategy,
 };
@@ -715,6 +715,7 @@ fn protomolt_query(workload: &Workload, request_id: String) -> QueryRequest {
             0
         },
         selection: Some(selection),
+        query_timeout_ms: Some(30_000),
         ..Default::default()
     }
 }
@@ -750,7 +751,6 @@ async fn one_protomolt(
             .query_stream(QueryStreamRequest {
                 collection: String::new(),
                 query: Some(request),
-                timeout_ms: 30_000,
             })
             .await?
             .into_inner();
@@ -777,13 +777,13 @@ async fn one_protomolt(
             .as_ref()
             .map(|response| response.hits.iter().map(|hit| hit.doc_id).collect())
             .unwrap_or_default();
-        if first.is_none() && done.completed {
-            first = Some(started.elapsed());
-        }
-        if !done.completed {
+        if done.status != QueryStatus::Success as i32 {
             return Err(format!("QueryStream incomplete: {}", done.error_message).into());
         }
-        Ok((done.completed, ids))
+        if first.is_none() {
+            first = Some(started.elapsed());
+        }
+        Ok((true, ids))
     }
     .await;
     let latency = started.elapsed();

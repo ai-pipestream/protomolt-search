@@ -267,7 +267,10 @@ async fn exact_integer_maps_require_separate_use_and_disclosure_grants() {
                     assert!(revision.hits.is_empty())
                 }
                 query_stream_response::Payload::Completion(end) => {
-                    assert!(!end.completed);
+                    assert_eq!(
+                        end.status,
+                        pipestream_search::pb::QueryStatus::Failed as i32
+                    );
                     assert_eq!(end.error_code, Code::PermissionDenied as u32);
                     assert!(end.response.is_none());
                     completed = true;
@@ -335,7 +338,12 @@ async fn exact_integer_maps_require_separate_use_and_disclosure_grants() {
                     }
                 }
                 query_stream_response::Payload::Completion(end) => {
-                    assert_eq!(end.completed, succeeds);
+                    let expected = if succeeds {
+                        QueryStatus::Success
+                    } else {
+                        QueryStatus::Failed
+                    };
+                    assert_eq!(end.status, expected as i32);
                     if succeeds {
                         assert_eq!(
                             end.response.unwrap().hits[0].projected[0].value,

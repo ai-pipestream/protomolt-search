@@ -16,9 +16,15 @@ impl CoordinatorServiceImpl {
                 ))
                 .await;
             }
-            self.execute_hybrid_rpc(request.into_inner())
-                .await
-                .map(Response::new)
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
+            let req = request.into_inner();
+            let asks = request_policy::RequestAsks::from(&req);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let mut response = scoped.execute_hybrid_rpc(req).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
+                Ok(Response::new(response))
+            })
+            .await
         })
         .await
     }
@@ -81,6 +87,7 @@ impl CoordinatorServiceImpl {
             hits,
             cascade_hits,
             debug,
+            ..Default::default()
         })
     }
 

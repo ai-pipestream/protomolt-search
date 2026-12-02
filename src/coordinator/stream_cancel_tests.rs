@@ -6,6 +6,30 @@ mod topology;
 
 type ShardReplies = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
 
+type MergedLane = mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type UdpLane = ((u64, std::net::SocketAddr), Arc<std::net::UdpSocket>);
+
+/// A one-shard fan-out with no read barrier and no response reader.
+fn fanout_over(
+    merged_rx: MergedLane,
+    request_tx: mpsc::Sender<StreamSearchRequest>,
+    udp: Option<UdpLane>,
+) -> StreamFanout {
+    let (lane, udp_socket) = udp.unzip();
+    StreamFanout {
+        admission: None,
+        receipt_by: tokio::time::Instant::now(),
+        readers: tokio::task::JoinSet::new(),
+        reader_aborts: vec![None],
+        merged_rx,
+        floor_txs: vec![Some(request_tx)],
+        udp_lanes: vec![lane],
+        udp_socket,
+        udp_key: None,
+        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+    }
+}
+
 fn identity_fanout() -> (
     StreamFanout,
     ShardReplies,
@@ -13,20 +37,7 @@ fn identity_fanout() -> (
 ) {
     let (tx, rx) = mpsc::channel(8);
     let (request_tx, request_rx) = mpsc::channel(1);
-    (
-        StreamFanout {
-            scoped: false,
-            readers: tokio::task::JoinSet::new(),
-            merged_rx: rx,
-            floor_txs: vec![Some(request_tx)],
-            udp_lanes: vec![None],
-            udp_socket: None,
-            udp_key: None,
-            udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-        },
-        tx,
-        request_rx,
-    )
+    (fanout_over(rx, request_tx, None), tx, request_rx)
 }
 
 /// One child per lane: answer the identity request with one row and the
@@ -85,8 +96,9 @@ async fn identity_budget_applies_to_the_combined_reply_from_multiple_children() 
     let (second_tx, second) = mpsc::channel(1);
     fanout.floor_txs.push(Some(second_tx));
     fanout.udp_lanes.push(None);
+    fanout.reader_aborts.push(None);
     let scan = StreamSearchSummary {
-        completed: true,
+        status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,
         ..Default::default()
     };
@@ -152,7 +164,7 @@ async fn identity_timeout_is_bounded_even_when_the_request_lane_is_full() {
         timeout_ms: 10,
     };
     let scan = StreamSearchSummary {
-        completed: true,
+        status: crate::pb::QueryStatus::Success as i32,
         ..Default::default()
     };
     let result = tokio::time::timeout(
@@ -172,7 +184,7 @@ async fn identity_timeout_is_bounded_even_when_the_request_lane_is_full() {
 #[tokio::test]
 async fn identity_exchange_rejects_wrong_ids_missing_or_changed_certificates_and_early_close() {
     let scan = StreamSearchSummary {
-        completed: true,
+        status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,
         ..Default::default()
     };
@@ -274,16 +286,7 @@ async fn cancellation_uses_typed_udp_then_authoritative_grpc_stop() {
     let (request_tx, mut request_rx) = mpsc::channel(1);
     let (_merged_tx, merged_rx) = mpsc::channel(1);
     let token = 0x0A11_CE11_u64;
-    let mut fanout = StreamFanout {
-        scoped: false,
-        readers: tokio::task::JoinSet::new(),
-        merged_rx,
-        floor_txs: vec![Some(request_tx)],
-        udp_lanes: vec![Some((token, target))],
-        udp_socket: Some(udp_tx),
-        udp_key: None,
-        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let mut fanout = fanout_over(merged_rx, request_tx, Some(((token, target), udp_tx)));
 
     fanout.cancel().await;
 
@@ -319,16 +322,11 @@ async fn dropping_an_unfinished_fanout_still_stops_both_lanes() {
     let (request_tx, mut request_rx) = mpsc::channel(1);
     let (_merged_tx, merged_rx) = mpsc::channel(1);
     let token = 0x0D09_CE11_u64;
-    drop(StreamFanout {
-        scoped: false,
-        readers: tokio::task::JoinSet::new(),
+    drop(fanout_over(
         merged_rx,
-        floor_txs: vec![Some(request_tx)],
-        udp_lanes: vec![Some((token, target))],
-        udp_socket: Some(udp_tx),
-        udp_key: None,
-        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    });
+        request_tx,
+        Some(((token, target), udp_tx)),
+    ));
 
     let request = tokio::time::timeout(Duration::from_secs(1), request_rx.recv())
         .await

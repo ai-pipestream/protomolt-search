@@ -165,7 +165,9 @@ fn maturity_knobs_parse_with_safe_defaults() {
     let node = ["--role=node", "--demo-vectors=10"];
     let defaults = parse(&args(&node)).unwrap();
     assert_eq!(defaults.floor_delta, 0.0);
-    assert_eq!(defaults.shard_deadline_ms, 0);
+    assert_eq!(defaults.shard_timeout_ms, 120_000);
+    assert_eq!(defaults.query_timeout_ms, 120_000);
+    assert!(defaults.allow_partial_results);
     assert_eq!(defaults.hedge_delay_ms, 0);
     assert!(defaults.replica_addrs.is_empty());
     assert_eq!(defaults.rerank_parallel, 0);
@@ -177,7 +179,9 @@ fn maturity_knobs_parse_with_safe_defaults() {
         &node,
         &[
             "--floor-delta=0.005",
-            "--shard-deadline-ms=1500",
+            "--shard-timeout-ms=1500",
+            "--query-timeout-ms=3600000",
+            "--allow-partial-results=false",
             "--hedge-delay-ms=200",
             "--rerank-parallel=8",
             "--max-rerank-mib=32",
@@ -185,12 +189,16 @@ fn maturity_knobs_parse_with_safe_defaults() {
     ))
     .unwrap();
     assert_eq!(cfg.floor_delta, 0.005);
-    assert_eq!(cfg.shard_deadline_ms, 1500);
+    assert_eq!(cfg.shard_timeout_ms, 1500);
+    assert_eq!(cfg.query_timeout_ms, 3_600_000);
+    assert!(!cfg.allow_partial_results);
     assert_eq!(cfg.hedge_delay_ms, 200);
     assert_eq!(cfg.rerank_parallel, 8);
     assert_eq!(cfg.max_rerank_bytes, 32 * 1024 * 1024);
     for refused in [
         "--floor-delta=-0.1",
+        "--shard-timeout-ms=0",
+        "--query-timeout-ms=3600001",
         "--rerank-parallel=65",
         "--max-k=0",
         "--signal-batch=0",

@@ -1,11 +1,37 @@
 //! Collector and stream completion invariants.
 
 use super::*;
+use crate::pb::StreamSearchBatch;
 
 fn row_bytes(rows: &[(u64, f32)]) -> Vec<u8> {
     rows.iter()
         .flat_map(|(id, score)| id.to_le_bytes().into_iter().chain(score.to_le_bytes()))
         .collect()
+}
+
+fn row_batch(rows: &[(u64, f32)]) -> StreamSearchBatch {
+    StreamSearchBatch {
+        hits: row_bytes(rows),
+        identities: Vec::new(),
+    }
+}
+
+fn identity(key: &[u8]) -> crate::pb::DocumentIdentity {
+    crate::pb::DocumentIdentity {
+        document_key: key.to_vec(),
+        version: 1,
+        chunk_ordinal: None,
+    }
+}
+
+/// A batch that carries one identity per row; an empty key is a row
+/// without one.
+fn identified_batch(rows: &[(u64, f32, &[u8])]) -> StreamSearchBatch {
+    let scored: Vec<(u64, f32)> = rows.iter().map(|(id, score, _)| (*id, *score)).collect();
+    StreamSearchBatch {
+        hits: row_bytes(&scored),
+        identities: rows.iter().map(|(_, _, key)| identity(key)).collect(),
+    }
 }
 
 fn parent_bytes(rows: &[(u64, f32, u64)]) -> Vec<u8> {
@@ -21,17 +47,18 @@ fn parent_bytes(rows: &[(u64, f32, u64)]) -> Vec<u8> {
 
 #[test]
 fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
-    let mut rows = RowCollector::new(2);
+    let mut rows = RowCollector::new(2, false);
     let update = rows
-        .batch(1, &row_bytes(&[(8, -2.0), (9, -3.0)]), 2)
+        .batch(1, &row_batch(&[(8, -2.0), (9, -3.0)]), 2)
         .unwrap();
     assert!(update.full);
     assert_eq!(update.kth, Some(-3.0));
-    rows.batch(0, &row_bytes(&[(4, -3.0)]), 2).unwrap();
+    rows.batch(0, &row_batch(&[(4, -3.0)]), 2).unwrap();
     // A duplicate cannot rewrite the score or evict a different row.
-    let duplicate = rows.batch(0, &row_bytes(&[(4, 100.0)]), 2).unwrap();
+    let duplicate = rows.batch(0, &row_batch(&[(4, 100.0)]), 2).unwrap();
     assert_eq!(duplicate.kth, Some(-3.0));
-    let hits = rows.finish();
+    let (hits, identities) = rows.finish();
+    assert!(identities.is_empty());
     assert_eq!(
         hits.iter()
             .map(|h| (h.shard, h.vector_id, h.score))
@@ -42,14 +69,114 @@ fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
 
 #[test]
 fn repeated_copies_of_one_row_neither_fill_the_heap_nor_publish_a_floor() {
-    let mut rows = RowCollector::new(4);
-    let spam = rows.batch(0, &row_bytes(&[(42, 100.0); 8]), 4).unwrap();
+    let mut rows = RowCollector::new(4, false);
+    let spam = rows.batch(0, &row_batch(&[(42, 100.0); 8]), 4).unwrap();
     assert!(!spam.full);
     assert_eq!(spam.kth, None);
-    let mut completion = StreamCompletion::new(2, None, None);
+    let mut completion = StreamCompletion::new(2, |_| None, None);
     assert!(completion.batch(spam).is_none());
     assert_eq!(completion.floors_sent, 0);
-    assert_eq!(rows.finish().len(), 1);
+    assert_eq!(rows.finish().0.len(), 1);
+}
+
+#[test]
+fn a_held_row_keeps_the_identity_it_arrived_with_and_a_dropped_row_gives_it_up() {
+    let mut rows = RowCollector::new(2, true);
+    let first = identified_batch(&[(8, 0.5, b"doc-8"), (9, 0.4, b""), (7, 0.3, b"doc-7")]);
+    rows.batch(1, &first, 2).unwrap();
+    // A better row from another shard evicts row 9, the worst one held.
+    rows.batch(0, &identified_batch(&[(3, 0.9, b"doc-3")]), 2)
+        .unwrap();
+    let (hits, identities) = rows.finish();
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.shard, h.vector_id))
+            .collect::<Vec<_>>(),
+        vec![(0, 3), (1, 8)]
+    );
+    assert_eq!(identities.len(), 2, "only held rows keep an identity");
+    assert_eq!(identities[&(0, 3)], Some(identity(b"doc-3")));
+    assert_eq!(identities[&(1, 8)], Some(identity(b"doc-8")));
+}
+
+#[test]
+fn a_row_without_an_imported_identity_is_held_as_having_none() {
+    let mut rows = RowCollector::new(2, true);
+    rows.batch(0, &identified_batch(&[(5, 0.5, b"")]), 2)
+        .unwrap();
+    let (_, identities) = rows.finish();
+    assert_eq!(identities[&(0, 5)], None);
+}
+
+#[test]
+fn a_batch_must_carry_one_identity_per_row_exactly_when_the_stream_asked_for_them() {
+    let mut inline = RowCollector::new(2, true);
+    let refused = |result: Result<BatchUpdate, Status>| result.err().expect("the batch is refused");
+    let error = refused(inline.batch(0, &row_batch(&[(1, 0.5)]), 2));
+    assert_eq!(error.code(), tonic::Code::Internal);
+    assert_eq!(
+        error.message(),
+        "shard 0 sent 0 identities with a batch that requires 1"
+    );
+    let mut plain = RowCollector::new(2, false);
+    let unasked = identified_batch(&[(1, 0.5, b"doc-1")]);
+    let error = refused(plain.batch(3, &unasked, 2));
+    assert_eq!(
+        error.message(),
+        "shard 3 sent 1 identities with a batch that requires 0"
+    );
+    let mut invalid = identified_batch(&[(1, 0.5, b"doc-1")]);
+    invalid.identities[0].version = 0;
+    let error = refused(inline.batch(0, &invalid, 2));
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        error.message(),
+        "shard 0 sent an invalid identity for row 1"
+    );
+}
+
+fn summary_statuses(result: &StreamRunResult) -> Vec<i32> {
+    result.summaries.iter().map(|s| s.status).collect()
+}
+
+#[test]
+fn a_shard_the_fanout_went_on_without_is_summarized_by_the_rows_kept_from_it() {
+    // Shard 0 is ruled out by the filter, shard 1 was lost before the
+    // fan-out, shards 2 and 3 are lost during it, shard 4 completes.
+    let left_out = |shard| match shard {
+        0 => Some(QueryStatus::Success),
+        1 => Some(QueryStatus::Failed),
+        _ => None,
+    };
+    let mut completion = StreamCompletion::new(5, left_out, None);
+    assert_eq!(completion.remaining, 3);
+    assert!(!completion.scanning(0) && !completion.scanning(1));
+    assert!(completion.scanning(2));
+    let slow = || Status::deadline_exceeded("slow");
+    completion.lose(2, slow(), Duration::from_millis(5));
+    completion.lose(3, slow(), Duration::from_millis(5));
+    assert!(!completion.scanning(2));
+    let certified = StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        emitted: 9,
+        ..Default::default()
+    };
+    completion.completed(4, certified.clone());
+    assert_eq!(completion.remaining, 0);
+    let result = completion.finish(StreamRunResult::empty(), &[0, 0, 2, 0, 9]);
+    let (success, warn, failed) = (
+        QueryStatus::Success as i32,
+        QueryStatus::Warn as i32,
+        QueryStatus::Failed as i32,
+    );
+    assert_eq!(
+        summary_statuses(&result),
+        vec![success, failed, warn, failed, success]
+    );
+    assert_eq!(result.summaries[4], certified);
+    let abandoned = crate::pb::StreamEndReason::Abandoned as i32;
+    assert_eq!(result.summaries[0].end_reason, 0);
+    assert_eq!(result.summaries[2].end_reason, abandoned);
 }
 
 #[test]
@@ -72,7 +199,10 @@ fn parent_collector_preserves_cross_shard_chunks_and_final_floor_ties() {
         .batch(1, &parent_bytes(&[(3, 99.0, 300)]), 2)
         .unwrap();
     assert_eq!(duplicate.kth, None);
-    let (hits, groups, floor) = parents.finish(2);
+    let (hits, groups, floor, seen) = parents.finish(2);
+    let mut seen: Vec<(u32, u64)> = seen.into_iter().collect();
+    seen.sort_unstable();
+    assert_eq!(seen, vec![(0, 5), (0, 6), (0, 9), (1, 2), (1, 3)]);
     assert_eq!(floor.to_bits(), (-2.0_f32).next_down().to_bits());
     assert_eq!(
         hits.iter()
@@ -92,7 +222,7 @@ fn parent_collector_preserves_cross_shard_chunks_and_final_floor_ties() {
 
 #[test]
 fn shared_floor_never_rises_above_a_signed_boundary_or_moves_backwards() {
-    let mut completion = StreamCompletion::new(2, None, None);
+    let mut completion = StreamCompletion::new(2, |_| None, None);
     let first = completion
         .batch(BatchUpdate {
             full: true,
@@ -127,7 +257,7 @@ fn shared_floor_never_rises_above_a_signed_boundary_or_moves_backwards() {
         .unwrap();
     assert_eq!(second.to_bits(), (-2.0_f32).next_down().to_bits());
     assert_eq!(completion.floors_sent, 2);
-    let mut seeded = StreamCompletion::new(2, None, Some(-1.0));
+    let mut seeded = StreamCompletion::new(2, |_| None, Some(-1.0));
     assert!(seeded
         .batch(BatchUpdate {
             full: true,
@@ -139,9 +269,11 @@ fn shared_floor_never_rises_above_a_signed_boundary_or_moves_backwards() {
 
 #[test]
 fn collectors_reject_the_other_wire_record_width() {
-    assert!(RowCollector::new(1)
-        .batch(0, &parent_bytes(&[(1, 2.0, 3)]), 1)
-        .is_err());
+    let wide = StreamSearchBatch {
+        hits: parent_bytes(&[(1, 2.0, 3)]),
+        identities: Vec::new(),
+    };
+    assert!(RowCollector::new(1, false).batch(0, &wide, 1).is_err());
     assert!(ParentCollector::new(1)
         .batch(0, &row_bytes(&[(1, 2.0)]), 1)
         .is_err());
@@ -230,7 +362,7 @@ fn stream_open_refuses_invalid_identity_budgets_before_network_setup() {
             ..valid
         },
         crate::pb::StreamIdentityLimits {
-            timeout_ms: 60_001,
+            timeout_ms: crate::query_status::MAX_TIMEOUT_MS + 1,
             ..valid
         },
     ] {

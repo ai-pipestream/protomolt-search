@@ -195,26 +195,28 @@ fn shard_quality_contract(
 }
 
 impl CoordinatorServiceImpl {
-    /// Read every shard's vector backend and fold them into one provider
-    /// identity, refusing any disagreement between shards.
+    /// Read the vector backend of every shard the request still asks and
+    /// fold them into one provider identity, refusing any disagreement
+    /// between shards.
     pub(super) async fn shard_dense_facts(&self) -> Result<DenseProviderFacts, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for addr in &self.node_addrs {
-            let mut client = self.node_client(addr)?;
-            let addr = addr.clone();
-            tasks.push(tokio::spawn(async move {
-                client
-                    .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                    .await
-                    .map(|resp| (addr, resp.into_inner()))
-            }));
+        let backends = self
+            .ask_shards(
+                crate::pb::QueryStage::Admission,
+                "dense execution preflight",
+                0..self.node_addrs.len(),
+                |_, mut client| async move {
+                    client
+                        .get_vector_backend(crate::pb::GetVectorBackendRequest {})
+                        .await
+                },
+            )
+            .await?;
+        if backends.is_empty() {
+            self.require_an_answer()?;
         }
 
         let mut fold = ShardFactsFold::new();
-        for task in tasks {
-            let (addr, backend) = task.await.map_err(|error| {
-                Status::internal(format!("dense execution preflight failed: {error}"))
-            })??;
+        for (shard, backend) in backends {
             fold.rows = fold
                 .rows
                 .checked_add(backend.num_vectors)
@@ -227,7 +229,7 @@ impl CoordinatorServiceImpl {
             self.shard_vector_rows
                 .lock()
                 .expect("shard vector row cache poisoned")
-                .insert(addr, backend.num_vectors);
+                .insert(self.node_addrs[shard].clone(), backend.num_vectors);
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }

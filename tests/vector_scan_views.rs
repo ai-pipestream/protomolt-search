@@ -267,7 +267,7 @@ async fn streaming_scan(
                     context.is_some(),
                     "completion before receipt"
                 );
-                assert!(summary.completed);
+                assert!(summary.certified());
                 assert!(stream.message().await?.is_none());
                 return Ok((receipt, hits));
             }

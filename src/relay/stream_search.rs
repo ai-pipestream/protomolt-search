@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -199,8 +198,12 @@ impl RelayService {
             );
             let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
+            // A child's part in the identity exchange cannot be left out:
+            // the rows the parent selects are resolved by the child that
+            // sent them.
+            let partial = start.allow_partial_results && start.identity_limits.is_none();
             let args = StreamArgs {
-                coordinator: frozen,
+                coordinator: frozen.relaying(partial),
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,
@@ -245,6 +248,8 @@ async fn run_stream(args: StreamArgs, registry: SignalRegistry, token: Option<u6
             .remove(&token);
     }
     if let Err(status) = result {
-        let _ = tokio::time::timeout(Duration::from_millis(250), tx.send(Err(status))).await;
+        // The parent reads the error or closes its response; either ends
+        // the wait, and no clock drops the error first.
+        let _ = tx.send(Err(status)).await;
     }
 }

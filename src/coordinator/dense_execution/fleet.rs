@@ -1,6 +1,74 @@
 //! Live filter selectivity and fleet-wide vector identity preflights.
 
 use super::*;
+use crate::pb::QueryStage;
+
+type BackendRead = tokio::task::JoinHandle<(
+    Duration,
+    Result<crate::pb::GetVectorBackendResponse, Status>,
+)>;
+
+/// Read a shard's vector backend from its primary, or from its replica
+/// when the primary fails. Both failing reports the primary's error.
+async fn read_backend(
+    mut primary: crate::link::NodeLink,
+    replica: Option<crate::link::NodeLink>,
+) -> Result<crate::pb::GetVectorBackendResponse, Status> {
+    let request = crate::pb::GetVectorBackendRequest {};
+    let error = match primary.get_vector_backend(request).await {
+        Ok(backend) => return Ok(backend.into_inner()),
+        Err(error) => error,
+    };
+    let Some(mut replica) = replica else {
+        return Err(error);
+    };
+    match replica.get_vector_backend(request).await {
+        Ok(backend) => Ok(backend.into_inner()),
+        Err(_) => Err(error),
+    }
+}
+
+/// The provider state the shards read so far agree on.
+#[derive(Default)]
+struct FleetAgreement {
+    identity: Option<FleetVectorIdentity>,
+    /// The first configured shard and its address, named in a disagreement.
+    first: Option<(usize, String)>,
+}
+
+impl FleetAgreement {
+    /// Take one more shard's state, refused when it scores in another space.
+    fn admit(&mut self, shard: usize, addr: &str, seen: FleetVectorIdentity) -> Result<(), Status> {
+        let (Some(held), Some((first_shard, first_addr))) = (&mut self.identity, &self.first)
+        else {
+            self.identity = Some(seen);
+            self.first = Some((shard, addr.to_string()));
+            return Ok(());
+        };
+        if held.provider != seen.provider
+            || held.scoring_fingerprint != seen.scoring_fingerprint
+            || held.dimensions != seen.dimensions
+        {
+            return Err(Status::failed_precondition(format!(
+                "provider preflight: shard {first_shard} ({first_addr}) scores \
+                 under {}/{} dim {}, but shard {shard} ({addr}) under {}/{} dim {}; \
+                 a fleet scores in one space, so nothing is searched until every \
+                 shard serves the same provider state",
+                held.provider,
+                held.scoring_fingerprint,
+                held.dimensions,
+                seen.provider,
+                seen.scoring_fingerprint,
+                seen.dimensions
+            )));
+        }
+        held.rows = held
+            .rows
+            .checked_add(seen.rows)
+            .ok_or_else(|| Status::internal("provider preflight row count overflow"))?;
+        Ok(())
+    }
+}
 
 impl CoordinatorServiceImpl {
     pub(in crate::coordinator) async fn dense_filter_selectivity(
@@ -36,28 +104,25 @@ impl CoordinatorServiceImpl {
 
     /// Verify uniform vector provider kind, scoring fingerprint, and dimension
     /// across reachable shards. When `require_configured` is set, unconfigured
-    /// shards also fail preflight; otherwise they are skipped.
+    /// shards also fail preflight; otherwise they are skipped. A request that
+    /// accepts a partial answer goes on without a shard that cannot be read.
     pub(crate) async fn fleet_vector_identity(
         &self,
         require_configured: bool,
     ) -> Result<FleetVectorIdentity, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for (shard, addr) in self.node_addrs.iter().enumerate() {
-            let mut client = self.node_client(addr)?;
-            let addr = addr.clone();
-            tasks.push(tokio::spawn(async move {
-                client
-                    .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                    .await
-                    .map(|response| (shard, addr, response.into_inner()))
-            }));
-        }
-        let mut identity: Option<FleetVectorIdentity> = None;
-        let mut first: Option<(usize, String)> = None;
-        for task in tasks {
-            let (shard, addr, backend) = task.await.map_err(|error| {
-                Status::internal(format!("provider preflight failed: {error}"))
-            })??;
+        let mut agreement = FleetAgreement::default();
+        for (shard, task) in self.spawn_backend_reads()? {
+            let (elapsed, read) = task
+                .await
+                .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
+            let backend = match read {
+                Ok(backend) => backend,
+                Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, elapsed) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let addr = &self.node_addrs[shard];
             let Some(descriptor) = backend.descriptor else {
                 if require_configured {
                     return Err(Status::failed_precondition(format!(
@@ -72,44 +137,51 @@ impl CoordinatorServiceImpl {
                 .expect("shard vector row cache poisoned")
                 .insert(addr.clone(), backend.num_vectors);
             let seen = FleetVectorIdentity {
-                provider: descriptor.backend_kind.clone(),
-                scoring_fingerprint: descriptor.scoring_fingerprint.clone(),
+                provider: descriptor.backend_kind,
+                scoring_fingerprint: descriptor.scoring_fingerprint,
                 dimensions: descriptor.dim,
                 rows: backend.num_vectors,
             };
-            match &mut identity {
-                None => {
-                    identity = Some(seen);
-                    first = Some((shard, addr));
-                }
-                Some(held) => {
-                    let (first_shard, first_addr) =
-                        first.as_ref().expect("identity and first are set together");
-                    if held.provider != seen.provider
-                        || held.scoring_fingerprint != seen.scoring_fingerprint
-                        || held.dimensions != seen.dimensions
-                    {
-                        return Err(Status::failed_precondition(format!(
-                            "provider preflight: shard {first_shard} ({first_addr}) scores \
-                             under {}/{} dim {}, but shard {shard} ({addr}) under {}/{} dim {}; \
-                             a fleet scores in one space, so nothing is searched until every \
-                             shard serves the same provider state",
-                            held.provider,
-                            held.scoring_fingerprint,
-                            held.dimensions,
-                            seen.provider,
-                            seen.scoring_fingerprint,
-                            seen.dimensions
-                        )));
-                    }
-                    held.rows = held
-                        .rows
-                        .checked_add(seen.rows)
-                        .ok_or_else(|| Status::internal("provider preflight row count overflow"))?;
-                }
-            }
+            agreement.admit(shard, addr, seen)?;
         }
-        Ok(identity.unwrap_or_default())
+        Ok(agreement.identity.unwrap_or_default())
+    }
+
+    /// One backend read per shard the request still asks, each bounded by
+    /// the request's shard timeout. A replica answers for a primary that
+    /// fails.
+    fn spawn_backend_reads(&self) -> Result<Vec<(usize, BackendRead)>, Status> {
+        let mut tasks = Vec::with_capacity(self.node_addrs.len());
+        let deadline = self.request_deadline();
+        for (shard, addr) in self.node_addrs.iter().enumerate() {
+            if self.shard_lost(shard) {
+                continue;
+            }
+            let primary = self.node_client(addr)?;
+            let replica = self
+                .replica_addrs
+                .get(shard)
+                .and_then(Option::as_deref)
+                .map(|replica| self.node_client(replica))
+                .transpose()?;
+            let task = tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let read = read_backend(primary, replica);
+                let read = match deadline {
+                    Some(deadline) => tokio::time::timeout_at(deadline, read)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(Status::deadline_exceeded(
+                                "provider preflight exceeded the shard timeout",
+                            ))
+                        }),
+                    None => read.await,
+                };
+                (started.elapsed(), read)
+            });
+            tasks.push((shard, task));
+        }
+        Ok(tasks)
     }
 
     /// The clustered backend's live identity, when one is configured.

@@ -31,15 +31,6 @@ impl CoordinatorServiceImpl {
         }
     }
 
-    /// Best-effort refresh of per-shard row counts (`self.shard_vector_rows`)
-    /// when a caller invokes a fan-out helper directly without going through
-    /// `SearchService::search` or `resolve_dense_execution`. Errors on
-    /// unreachable or unconfigured shards are ignored here so the subsequent
-    /// RPC surfaces its canonical failure untouched.
-    pub(crate) async fn ensure_shard_vector_rows(&self) {
-        self.shard_vector_row_probe().wait().await;
-    }
-
     /// Per-shard proportional share (`0..=1_000_000`) of the parent's
     /// `floor_share_ppm` across active (non-skipped) shards.
     pub(crate) fn shard_floor_share_ppms(

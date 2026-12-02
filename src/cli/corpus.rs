@@ -102,7 +102,7 @@ pub(super) fn topology_routes(map: &ShardMap) -> Result<Vec<TopologyRoute>, Stri
 /// streaming and transport settings.
 fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> CoordinatorServiceImpl {
     let cfg = startup.cfg;
-    let to_duration = |ms: u64| (ms > 0).then(|| std::time::Duration::from_millis(ms));
+    use std::time::Duration;
     let mut coordinator = CoordinatorServiceImpl::new(dataset.node_addrs.to_vec())
         .with_bm25(
             dataset.analysis_addr.cloned(),
@@ -113,9 +113,12 @@ fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> Coordina
         )
         .with_phrase_index(startup.phrase_index.clone())
         .with_limits(pipestream_search::coordinator::FanoutLimits {
-            shard_deadline: to_duration(cfg.shard_deadline_ms),
-            hedge_delay: to_duration(cfg.hedge_delay_ms),
+            shard_timeout: Duration::from_millis(u64::from(cfg.shard_timeout_ms)),
+            query_timeout: Duration::from_millis(u64::from(cfg.query_timeout_ms)),
+            hedge_delay: (cfg.hedge_delay_ms > 0)
+                .then(|| Duration::from_millis(cfg.hedge_delay_ms)),
         })
+        .with_allow_partial_results(cfg.allow_partial_results)
         .with_replicas(dataset.replica_addrs.to_vec())
         .with_stream_search(cfg.stream_search)
         .with_bm25_stream(cfg.bm25_stream)

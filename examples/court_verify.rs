@@ -105,6 +105,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             synonyms: Vec::new(),
             synonyms_off: false,
             pre_analyzed_terms: Vec::new(),
+            allow_partial_results: None,
+            shard_timeout_ms: None,
+            query_timeout_ms: None,
+            include_shard_stats: false,
         })
         .await?
         .into_inner();

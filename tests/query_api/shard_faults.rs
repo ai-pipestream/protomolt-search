@@ -1,0 +1,254 @@
+//! A shard that fails one call of a query: lost in the BM25 scoring round,
+//! in the hybrid call, to the shard timeout, or to an error no request can
+//! accept an answer without.
+
+use super::*;
+use pipestream_search::pb::{QueryIssue, QueryIssueReason, QueryStage, QueryStatus};
+
+fn lost(
+    fleet: &FaultyFleet,
+    reason: QueryIssueReason,
+    stage: QueryStage,
+    detail: &str,
+) -> QueryIssue {
+    QueryIssue {
+        reason: reason as i32,
+        stage: stage as i32,
+        shard: Some(1),
+        target: fleet.primary.clone(),
+        detail: detail.into(),
+        rows_retained: 0,
+    }
+}
+
+fn of_shard_0(rows: Vec<(u64, u32)>) -> Vec<(u64, u32)> {
+    rows.into_iter()
+        .filter(|(id, _)| *id < SHARD_DOCS as u64)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_lost_in_the_scoring_round_leaves_the_fleets_statistics_in_force() {
+    let fleet = FaultyFleet::start().await;
+    // "0" is in one document of shard 0 and none of shard 1: its weight
+    // tells the statistics of the fleet from those of shard 0 alone.
+    let request = |allow_partial_results| QueryRequest {
+        k: 8,
+        selection: Some(lexical_leaf("lex", "0")),
+        allow_partial_results,
+        ..Default::default()
+    };
+    let alone = CoordinatorServiceImpl::new(vec![fleet.shard_0.clone()])
+        .with_bm25(Some(fleet.analysis.clone()), Default::default());
+    let shard_0_alone = query(&alone, request(None)).await.unwrap();
+    for (streamed, scoring_rpc) in [(false, "Bm25Query"), (true, "Bm25QueryStream")] {
+        let coordinator = fleet.coordinator().with_bm25_stream(streamed);
+        let whole = query(&coordinator, request(None)).await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{scoring_rpc}");
+        assert_eq!(whole.hits.len(), 1, "{scoring_rpc}");
+        assert_eq!(whole.hits[0].doc_id, 0, "{scoring_rpc}");
+        assert_ne!(rows(&whole), rows(&shard_0_alone), "{scoring_rpc}");
+
+        fleet.faults.refuse(scoring_rpc, tonic::Code::Unavailable);
+        let partial = query(&coordinator, request(None)).await.unwrap();
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{scoring_rpc}");
+        assert_eq!(rows(&partial), rows(&whole), "{scoring_rpc}: same weight");
+        assert_eq!(partial.coverage, coverage(2, 1, 1), "{scoring_rpc}");
+        let detail = format!("{scoring_rpc} refused by the test");
+        assert_eq!(
+            partial.issues,
+            vec![lost(
+                &fleet,
+                QueryIssueReason::ShardUnavailable,
+                QueryStage::Lexical,
+                &detail
+            )],
+            "{scoring_rpc}"
+        );
+        let error = query(&coordinator, request(Some(false)))
+            .await
+            .expect_err("no partial answer was accepted");
+        assert_eq!(error.code(), tonic::Code::Unavailable, "{scoring_rpc}");
+        fleet.faults.heal();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_that_fails_the_hybrid_call_is_missing_from_both_legs() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    for (mode, hybrid_rpc) in [
+        (FusionMode::GlobalRank, "ShardLegs"),
+        (FusionMode::TwoLevel, "HybridShard"),
+    ] {
+        let request = HybridSearchRequest {
+            text: "zebra".into(),
+            vector: fleet.qvec.clone(),
+            k: 8,
+            legs: Some(HybridLegOptions {
+                fusion_mode: mode as i32,
+                leg_k: 8,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ask = || async {
+            coordinator
+                .hybrid_search(Request::new(request.clone()))
+                .await
+                .map(|response| response.into_inner())
+        };
+        let whole = ask().await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{hybrid_rpc}");
+        assert!(whole.hits.iter().any(|hit| hit.shard == 1), "{hybrid_rpc}");
+
+        let asked_before = fleet.faults.calls(hybrid_rpc);
+        fleet.faults.refuse(hybrid_rpc, tonic::Code::Unavailable);
+        let partial = ask().await.unwrap();
+        fleet.faults.heal();
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{hybrid_rpc}");
+        assert_eq!(partial.coverage, coverage(2, 1, 1), "{hybrid_rpc}");
+        let detail = format!("{hybrid_rpc} refused by the test");
+        assert_eq!(
+            partial.issues,
+            vec![lost(
+                &fleet,
+                QueryIssueReason::ShardUnavailable,
+                QueryStage::Hybrid,
+                &detail
+            )],
+            "{hybrid_rpc}"
+        );
+        assert!(!partial.hits.is_empty(), "{hybrid_rpc}");
+        for hit in &partial.hits {
+            assert_eq!(hit.shard, 0, "{hybrid_rpc}: {hit:?}");
+            assert!(hit.doc_id < SHARD_DOCS as u64, "{hybrid_rpc}: {hit:?}");
+        }
+        assert_eq!(
+            fleet.faults.calls(hybrid_rpc),
+            asked_before + 1,
+            "{hybrid_rpc}: the shard is asked once and not again"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_that_does_not_answer_within_the_shard_timeout_is_left_out_under_a_warning() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    let request = |allow_partial_results| QueryRequest {
+        k: 8,
+        selection: Some(dense_leaf("vec", &fleet.qvec)),
+        allow_partial_results,
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    };
+    let whole = query(&coordinator, request(None)).await.unwrap();
+    assert_eq!(whole.hits.len(), N_DOCS);
+
+    fleet.faults.hang("SearchShard");
+    let partial = query(&coordinator, request(None)).await.unwrap();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(rows(&partial), of_shard_0(rows(&whole)));
+    let mut timed_out = coverage(2, 1, 1).unwrap();
+    timed_out.timed_out = true;
+    assert_eq!(partial.coverage, Some(timed_out));
+    assert_eq!(
+        partial.issues,
+        vec![lost(
+            &fleet,
+            QueryIssueReason::ShardTimeout,
+            QueryStage::Dense,
+            "shard 1 exceeded the shard timeout"
+        )]
+    );
+    let error = query(&coordinator, request(Some(false)))
+        .await
+        .expect_err("no partial answer was accepted");
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded, "{error}");
+
+    // A streamed query searches the shard over its own RPC.
+    fleet.faults.hang("StreamSearch");
+    let events = streamed_query(&coordinator, Some(request(None))).await;
+    let (_, completion) = stream_parts(&events);
+    assert_eq!(completion.status, QueryStatus::Warn as i32);
+    let streamed = completion.response.as_ref().expect("a WARN answer");
+    assert_eq!(rows(streamed), of_shard_0(rows(&whole)));
+    assert_eq!(streamed.coverage, Some(timed_out));
+    assert_eq!(
+        streamed.issues,
+        vec![lost(
+            &fleet,
+            QueryIssueReason::ShardTimeout,
+            QueryStage::Dense,
+            "vector stream exceeded the shard timeout"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_error_that_is_not_about_availability_fails_a_request_that_accepts_a_partial_answer() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    let dense = |selection| QueryRequest {
+        k: 8,
+        selection: Some(selection),
+        allow_partial_results: Some(true),
+        ..Default::default()
+    };
+    let unfiltered = dense(dense_leaf("vec", &fleet.qvec));
+    let malformed = dense(composite(
+        SelectionOperator::And,
+        vec![
+            dense_leaf("vec", &fleet.qvec),
+            cel_filter("broken", "year >="),
+        ],
+        None,
+    ));
+    for (refusal, request, code, reason) in [
+        (
+            Some(tonic::Code::PermissionDenied),
+            unfiltered.clone(),
+            tonic::Code::PermissionDenied,
+            QueryIssueReason::Unauthorized,
+        ),
+        (
+            Some(tonic::Code::DataLoss),
+            unfiltered,
+            tonic::Code::DataLoss,
+            QueryIssueReason::IntegrityError,
+        ),
+        (
+            None,
+            malformed,
+            tonic::Code::InvalidArgument,
+            QueryIssueReason::InvalidRequest,
+        ),
+    ] {
+        // A unary query searches a shard over one RPC and a streamed query
+        // over the other.
+        for dense_rpc in ["SearchShard", "StreamSearch"] {
+            if let Some(refusal) = refusal {
+                fleet.faults.refuse(dense_rpc, refusal);
+            }
+        }
+        let error = query(&coordinator, request.clone())
+            .await
+            .expect_err("the query has no valid answer");
+        assert_eq!(error.code(), code, "{error}");
+        let events = streamed_query(&coordinator, Some(request)).await;
+        fleet.faults.heal();
+        let (_, completion) = stream_parts(&events);
+        assert_eq!(completion.status, QueryStatus::Failed as i32, "{code:?}");
+        assert!(completion.response.is_none(), "{code:?}");
+        assert_eq!(completion.error_code, code as u32);
+        assert_eq!(
+            completion.issues,
+            vec![QueryIssue {
+                reason: reason as i32,
+                ..Default::default()
+            }],
+            "{code:?}"
+        );
+    }
+}

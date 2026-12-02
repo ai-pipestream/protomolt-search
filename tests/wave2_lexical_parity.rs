@@ -437,7 +437,7 @@ async fn negative_node_stream_publishes_signed_floors() {
                 floors += 1;
             }
             bm25_query_stream_response::Payload::Completion(done) => {
-                assert!(done.completed);
+                assert!(done.certified());
                 let response = done.response.unwrap();
                 assert_eq!(response.hits.len(), 1);
                 assert!(response.hits[0].score < 0.0);

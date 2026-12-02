@@ -133,7 +133,7 @@ async fn gated_walk(
 async fn a_retired_finish_frame_cannot_end_a_walk_early() {
     let node = walk_node();
     let (all_rows, full) = gated_walk(&node, 71, vec![raise()], raised).await;
-    assert!(full.completed);
+    assert!(full.certified());
     assert_eq!(all_rows.len(), ROWS, "the floor is below every row");
 
     let retired = StreamSearchRequest::decode(RETIRED_FINISH_FRAME.as_slice()).unwrap();
@@ -142,7 +142,7 @@ async fn a_retired_finish_frame_cannot_end_a_walk_early() {
         rows, all_rows,
         "a certified walk emitted fewer rows than the same walk left alone"
     );
-    assert!(summary.completed);
+    assert!(summary.certified());
     assert_eq!(summary.end_reason, full.end_reason);
     assert_eq!(summary.emitted, full.emitted);
 }
@@ -154,7 +154,7 @@ async fn a_stop_abandons_the_walk_and_leaves_it_uncertified() {
         crate::pb::StopStreamSearch {},
     ));
     let (rows, summary) = gated_walk(&node, 73, vec![stop], stopped).await;
-    assert!(!summary.completed);
+    assert_eq!(summary.status, crate::pb::QueryStatus::Warn as i32);
     assert_eq!(
         summary.end_reason,
         crate::pb::StreamEndReason::Abandoned as i32

@@ -25,12 +25,13 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::Request;
 
+use common::faulty_node::{serve_faulty, Faults};
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
-use cluster::{start_shard, ShardGuard, ShardSpec};
+use cluster::{load_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
@@ -51,3 +52,9 @@ mod leaves_and_dense_modes;
 mod multi_key_sorting;
 #[path = "query_api/query_streaming.rs"]
 mod query_streaming;
+#[path = "query_api/replica_failover.rs"]
+mod replica_failover;
+#[path = "query_api/shard_faults.rs"]
+mod shard_faults;
+#[path = "query_api/shard_loss.rs"]
+mod shard_loss;

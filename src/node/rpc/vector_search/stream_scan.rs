@@ -68,29 +68,44 @@ fn build_stream_options<'a>(
     Ok((options, floor_now))
 }
 
+/// What the packing of one batch reads besides the batch itself.
+struct BatchPacking<'a> {
+    slot_offset: u64,
+    parents: Option<&'a ParentMap>,
+    /// The identities of the scan's own read, when the stream attaches each
+    /// row's identity to the batch that carries the row.
+    identities: Option<&'a crate::source_archive::IdentitySnapshot>,
+    include_rerank_candidate: bool,
+}
+
+/// Pack a batch's rows, and beside them one identity per row when the
+/// stream carries identities inline. A row without an imported identity
+/// carries an empty one, so the two lists stay parallel.
 fn pack_stream_batch(
     batch: &crate::vector::VectorStreamBatch<'_>,
-    slot_offset: u64,
-    parents: Option<&ParentMap>,
-    include_rerank_candidate: bool,
+    packing: &BatchPacking<'_>,
     emitted_slots: &mut Vec<u32>,
-) -> Vec<u8> {
-    let stride = if parents.is_some() { 20 } else { 12 };
+) -> StreamSearchBatch {
+    let stride = if packing.parents.is_some() { 20 } else { 12 };
     let mut hits = Vec::with_capacity(stride * batch.slots.len());
+    let mut identities = Vec::new();
     for (&slot, &score) in batch.slots.iter().zip(batch.scores) {
         if slot < 0 {
             continue;
         }
-        if include_rerank_candidate {
+        if packing.include_rerank_candidate {
             emitted_slots.push(slot as u32);
         }
-        hits.extend_from_slice(&(slot_offset + slot as u64).to_le_bytes());
+        hits.extend_from_slice(&(packing.slot_offset + slot as u64).to_le_bytes());
         hits.extend_from_slice(&score.to_le_bytes());
-        if let Some(p) = parents {
+        if let Some(p) = packing.parents {
             hits.extend_from_slice(&p.rows[slot as usize].to_le_bytes());
         }
+        if let Some(snapshot) = packing.identities {
+            identities.push(snapshot.identity(slot as u32).unwrap_or_default());
+        }
     }
-    hits
+    StreamSearchBatch { hits, identities }
 }
 
 fn poll_stream_control(
@@ -113,6 +128,19 @@ fn poll_stream_control(
     VectorStreamControl::Continue
 }
 
+/// The identities of the rows the scan reads, captured under its guard.
+fn scan_identity_snapshot(
+    guard: &ShardState,
+) -> Result<crate::source_archive::IdentitySnapshot, Status> {
+    Ok(guard
+        .bm25
+        .as_ref()
+        .map(Bm25Shard::identity_snapshot)
+        .transpose()
+        .map_err(Status::internal)?
+        .unwrap_or_default())
+}
+
 fn build_scan_identities(
     guard: &ShardState,
     slot_offset: u64,
@@ -121,19 +149,12 @@ fn build_scan_identities(
     include_rerank_candidate: bool,
     emitted_slots: Vec<u32>,
 ) -> Result<crate::query_identity::ScanIdentities, Status> {
-    let identities = guard
-        .bm25
-        .as_ref()
-        .map(Bm25Shard::identity_snapshot)
-        .transpose()
-        .map_err(Status::internal)?
-        .unwrap_or_default();
     let rerank_candidates =
         include_rerank_candidate.then(|| collect_rerank_candidates(guard, true, emitted_slots));
     crate::query_identity::ScanIdentities::new(
         slot_offset,
         index_len,
-        identities,
+        scan_identity_snapshot(guard)?,
         allow,
         rerank_candidates,
     )
@@ -204,14 +225,17 @@ fn build_stream_summary(
     scoring_fingerprint: String,
     prune: crate::segment_prune::PruneStats,
 ) -> StreamSearchSummary {
-    let completed = summary.completed && !cancelled;
-    let end_reason = if !completed {
+    let certified = summary.completed && !cancelled;
+    let end_reason = if !certified {
         crate::vector::VectorStreamEndReason::Abandoned.to_proto()
     } else {
         summary.end_reason.to_proto()
     };
     StreamSearchSummary {
-        completed,
+        status: crate::query_status::scan_status(certified) as i32,
+        // One shard reports only its own scan; a relay counts its children.
+        coverage: None,
+        issues: Vec::new(),
         emitted: summary.emitted as u64,
         blocks_scanned: summary.units_scanned as u64,
         floor_raises_applied: raises,
@@ -231,20 +255,12 @@ fn build_stream_summary(
 fn emit_stream_batch(
     batch: &crate::vector::VectorStreamBatch<'_>,
     ctx: &StreamScanCtx,
-    parents: Option<&ParentMap>,
+    packing: &BatchPacking<'_>,
     emitted_slots: &mut Vec<u32>,
 ) -> VectorStreamControl {
-    let hits = pack_stream_batch(
-        batch,
-        ctx.slot_offset,
-        parents,
-        ctx.start.include_rerank_candidate,
-        emitted_slots,
-    );
+    let batch = pack_stream_batch(batch, packing, emitted_slots);
     let sent = ctx.scan_tx.blocking_send(Ok(StreamSearchResponse {
-        payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
-            hits,
-        })),
+        payload: Some(stream_search_response::Payload::Batch(batch)),
     }));
     if sent.is_err() {
         VectorStreamControl::Stop
@@ -271,11 +287,22 @@ fn execute_stream_scan(
         build_stream_options(index, &ctx.start, allow.as_ref(), ctx.share_floors)?;
     let mut raises = 0u64;
     let mut emitted_slots = Vec::new();
+    let inline_identities = ctx
+        .start
+        .inline_identities
+        .then(|| scan_identity_snapshot(guard))
+        .transpose()?;
+    let packing = BatchPacking {
+        slot_offset: ctx.slot_offset,
+        parents,
+        identities: inline_identities.as_ref(),
+        include_rerank_candidate: ctx.start.include_rerank_candidate,
+    };
     let summary = index
         .try_search_streaming_controlled(
             &ctx.start.vector,
             options,
-            |batch| emit_stream_batch(batch, ctx, parents, &mut emitted_slots),
+            |batch| emit_stream_batch(batch, ctx, &packing, &mut emitted_slots),
             || {
                 poll_stream_control(
                     &ctx.scan_signals,

@@ -326,7 +326,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             prefixes: Vec::new(),
             synonyms: Vec::new(),
             synonyms_off: false,
-            pre_analyzed_terms: Vec::new(),
+            ..Default::default()
         })
         .await?
         .into_inner();
@@ -376,7 +376,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             prefixes: Vec::new(),
             synonyms: Vec::new(),
             synonyms_off: false,
-            pre_analyzed_terms: Vec::new(),
+            ..Default::default()
         })
         .await?
         .into_inner();
@@ -439,7 +439,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             prefixes: Vec::new(),
             synonyms: Vec::new(),
             synonyms_off: false,
-            pre_analyzed_terms: Vec::new(),
+            ..Default::default()
         })
         .await?
         .into_inner();
@@ -602,7 +602,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             prefixes: Vec::new(),
             synonyms: Vec::new(),
             synonyms_off: false,
-            pre_analyzed_terms: Vec::new(),
+            ..Default::default()
         })),
     };
     let body_field = || QueryField {

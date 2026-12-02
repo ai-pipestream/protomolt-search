@@ -11,6 +11,7 @@
 
 pub mod catalog;
 pub mod fanout;
+pub mod faulty_node;
 pub mod files;
 pub mod mock;
 

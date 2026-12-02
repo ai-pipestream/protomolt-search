@@ -83,7 +83,9 @@ impl IdentityRun<'_> {
         fanout.cancel().await;
         if signals.cancelled.load(Ordering::Acquire) {
             let abandoned = StreamSearchSummary {
-                completed: false,
+                status: crate::pb::QueryStatus::Warn as i32,
+                coverage: None,
+                issues: Vec::new(),
                 end_reason: crate::pb::StreamEndReason::Abandoned as i32,
                 ..summary
             };

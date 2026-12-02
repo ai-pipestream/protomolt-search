@@ -105,7 +105,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         .await
         .unwrap();
     for summary in &streamed.summaries {
-        assert!(summary.completed);
+        assert!(summary.certified());
         assert_eq!(summary.end_reason, StreamEndReason::WalkConverged as i32);
     }
     assert_eq!(streamed.hits[0].vector_id, planted_id);
@@ -190,7 +190,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         }
     }
     let tv_summary = tv_summary.expect("exhaustive stream must emit Summary");
-    assert!(tv_summary.completed);
+    assert!(tv_summary.certified());
     assert_eq!(tv_summary.emitted, 256);
     assert_eq!(tv_summary.end_reason, StreamEndReason::Exhausted as i32);
 

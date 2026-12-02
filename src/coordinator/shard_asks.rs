@@ -1,0 +1,52 @@
+//! One unary call to every shard a request still asks.
+
+use std::future::Future;
+
+use super::*;
+use crate::pb::QueryStage;
+
+impl CoordinatorServiceImpl {
+    /// Make one call to each of `shards` the request still asks and return
+    /// the answers in shard order. Every call is bounded by the shard
+    /// timeout. A shard that fails is left out when the request goes on
+    /// without it, and fails the query otherwise. `what` names the call in
+    /// the error of a shard that does not answer in time.
+    pub(in crate::coordinator) async fn ask_shards<T, Fut>(
+        &self,
+        stage: QueryStage,
+        what: &'static str,
+        shards: impl IntoIterator<Item = usize>,
+        call: impl Fn(usize, crate::link::NodeLink) -> Fut,
+    ) -> Result<Vec<(usize, T)>, Status>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
+    {
+        let deadline = self.fanout_deadline();
+        let mut tasks = Vec::new();
+        for shard in shards {
+            if self.shard_lost(shard) {
+                continue;
+            }
+            let asked = call(shard, self.node_client(&self.node_addrs[shard])?);
+            let task = tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let answer = answer_by(deadline, what, asked).await;
+                (started.elapsed(), answer)
+            });
+            tasks.push((shard, task));
+        }
+        let mut answers = Vec::with_capacity(tasks.len());
+        for (shard, task) in tasks {
+            let (elapsed, answer) = task
+                .await
+                .map_err(|error| Status::internal(format!("{what} task failed: {error}")))?;
+            match answer {
+                Ok(answer) => answers.push((shard, answer)),
+                Err(error) if self.lose_shard(shard, stage, &error, elapsed) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(answers)
+    }
+}

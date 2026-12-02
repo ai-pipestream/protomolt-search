@@ -237,7 +237,10 @@ async fn stop_during_capability_probe_returns_zero_work_abandoned_summary() {
     .await
     .expect("Stop must interrupt probing")
     .unwrap();
-    assert!(!summary.completed);
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32
+    );
     assert_eq!(
         summary.end_reason,
         pipestream_search::pb::StreamEndReason::Abandoned as i32
@@ -293,7 +296,7 @@ async fn request_without_deadline_waits_for_capability_then_completes() {
     .await
     .expect("released probe must permit fanout")
     .unwrap();
-    assert!(summary.completed);
+    assert!(summary.certified());
     assert_eq!(peer.gate.backend_calls.load(Ordering::SeqCst), 1);
     assert_eq!(peer.gate.stream_calls.load(Ordering::SeqCst), 1);
     server.abort();
@@ -425,7 +428,10 @@ async fn a_retired_finish_frame_does_not_end_capability_discovery() {
     .await
     .expect("Stop must interrupt probing")
     .unwrap();
-    assert!(!summary.completed);
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32
+    );
     assert_eq!(
         summary.end_reason,
         pipestream_search::pb::StreamEndReason::Abandoned as i32,

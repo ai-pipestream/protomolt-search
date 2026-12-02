@@ -2,6 +2,7 @@
 
 use super::super::hybrid_context::{local_fusion_request, HybridRound};
 use super::*;
+use crate::pb::QueryStage;
 
 pub(super) enum LocalHybridReply {
     Clustered {
@@ -11,9 +12,64 @@ pub(super) enum LocalHybridReply {
     Plain(crate::pb::HybridShardResponse),
 }
 
-type HybridTask<T> = tokio::task::JoinHandle<Result<(u32, f32, T), Status>>;
+/// A shard's index and the one call that serves both of its legs, with how
+/// long the shard was given.
+pub(super) type HybridTask<T> = (
+    usize,
+    tokio::task::JoinHandle<(Duration, Result<T, Status>)>,
+);
 
 impl CoordinatorServiceImpl {
+    /// One shard's reply and how long it took, or None for a shard the
+    /// request goes on without. One call serves both legs of a shard, so a
+    /// shard that fails is missing from both. `rows` counts the rows of a
+    /// reply.
+    pub(super) async fn hybrid_reply<T>(
+        &self,
+        (shard, task): HybridTask<T>,
+        admission: &Option<Arc<crate::vector_read::VectorReadBarrier>>,
+        rows: impl Fn(&T) -> usize,
+    ) -> Result<Option<(u32, Duration, T)>, Status> {
+        let (elapsed, reply) = task
+            .await
+            .map_err(|error| Status::internal(format!("hybrid shard task failed: {error}")))?;
+        match reply {
+            Ok(reply) => {
+                self.shard_answered(ShardReport {
+                    shard,
+                    stage: QueryStage::Hybrid,
+                    by_replica: false,
+                    rows: rows(&reply) as u64,
+                    elapsed,
+                });
+                Ok(Some((shard as u32, elapsed, reply)))
+            }
+            Err(error) if self.lose_shard(shard, QueryStage::Hybrid, &error, elapsed) => {
+                if let Some(admission) = admission {
+                    admission.excuse(shard);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Close a hybrid round: its read barrier must have settled, and a
+    /// round none of whose shards answered fails the request.
+    pub(super) async fn hybrid_round_closed(
+        &self,
+        admission: &Option<Arc<crate::vector_read::VectorReadBarrier>>,
+        answered: usize,
+    ) -> Result<(), Status> {
+        if let Some(admission) = admission {
+            admission.wait().await?;
+        }
+        if answered == 0 {
+            self.require_an_answer()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn spawn_global_hybrid(
         &self,
         round: HybridRound<'_>,
@@ -23,8 +79,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<Vec<HybridTask<crate::pb::ShardLegsResponse>>, Status> {
         let query = round.query();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
+        let deadline = self.fanout_deadline();
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            if mask.is_some_and(|mask| mask.skipped[shard]) {
+            if mask.is_some_and(|mask| mask.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
             let request = round.shard_request(
@@ -39,16 +96,13 @@ impl CoordinatorServiceImpl {
                 false,
             );
             let mut client = self.node_client(node)?;
-            tasks.push(tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                client.shard_legs(request).await.map(|response| {
-                    (
-                        shard as u32,
-                        started.elapsed().as_secs_f32() * 1e3,
-                        response.into_inner(),
-                    )
-                })
-            }));
+                let call = client.shard_legs(request);
+                let reply = answer_by(deadline, "hybrid shard legs", call).await;
+                (started.elapsed(), reply)
+            });
+            tasks.push((shard, task));
         }
         Ok(tasks)
     }
@@ -63,8 +117,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<Vec<HybridTask<LocalHybridReply>>, Status> {
         let query = round.query();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
+        let deadline = self.fanout_deadline();
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            if mask.is_some_and(|mask| mask.skipped[shard]) {
+            if mask.is_some_and(|mask| mask.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
             let request = round.shard_request(
@@ -81,28 +136,25 @@ impl CoordinatorServiceImpl {
             let mut client = self.node_client(node)?;
             let local_vectors = clustered.then(|| vector_legs[shard].clone());
             let legs = query.legs();
-            tasks.push(tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                if let Some(vector) = local_vectors {
-                    let response = client.shard_legs(request).await?.into_inner();
-                    let elapsed = started.elapsed().as_secs_f32() * 1e3;
-                    Ok((
-                        shard as u32,
-                        elapsed,
-                        LocalHybridReply::Clustered { response, vector },
-                    ))
-                } else {
-                    let response = client
-                        .hybrid_shard(local_fusion_request(request, legs))
-                        .await?
-                        .into_inner();
-                    Ok::<_, Status>((
-                        shard as u32,
-                        started.elapsed().as_secs_f32() * 1e3,
-                        LocalHybridReply::Plain(response),
-                    ))
-                }
-            }));
+                let reply = match local_vectors {
+                    Some(vector) => {
+                        let call = client.shard_legs(request);
+                        answer_by(deadline, "hybrid shard legs", call)
+                            .await
+                            .map(|response| LocalHybridReply::Clustered { response, vector })
+                    }
+                    None => {
+                        let call = client.hybrid_shard(local_fusion_request(request, legs));
+                        answer_by(deadline, "hybrid shard fusion", call)
+                            .await
+                            .map(LocalHybridReply::Plain)
+                    }
+                };
+                (started.elapsed(), reply)
+            });
+            tasks.push((shard, task));
         }
         Ok(tasks)
     }

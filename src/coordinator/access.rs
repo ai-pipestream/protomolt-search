@@ -138,7 +138,11 @@ impl CoordinatorServiceImpl {
         crate::vector_read::VectorReadBarrier::new(
             self.vector_read_field.clone().unwrap_or_default(),
             self.document_visibility.clone(),
-            claims.as_ref().clone(),
+            claims
+                .iter()
+                .enumerate()
+                .map(|(shard, claim)| (!self.shard_lost(shard)).then_some(*claim))
+                .collect(),
         )
         .map(Some)
     }
@@ -277,6 +281,15 @@ impl CoordinatorServiceImpl {
     /// The link to a node: the cached one (a local node, or a channel
     /// dialed before), else a new channel when the network is allowed.
     pub(crate) fn node_client(&self, addr: &str) -> Result<crate::link::NodeLink, Status> {
+        if self
+            .request_scope
+            .as_ref()
+            .is_some_and(|scope| scope.lost_target(addr))
+        {
+            return Err(Status::unavailable(format!(
+                "{addr} stopped answering earlier in this request and is not asked again"
+            )));
+        }
         #[cfg_attr(not(feature = "net"), allow(unused_mut))]
         let mut cache = self.links.lock().expect("node link cache mutex poisoned");
         if let Some(link) = cache.get(addr) {

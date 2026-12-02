@@ -122,7 +122,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
             pruned.summaries[1].blocks_scanned,
             base.summaries[1].blocks_scanned
         );
-        assert!(pruned.summaries[2].completed);
+        assert!(pruned.summaries[2].certified());
         assert_eq!(pruned.summaries[2].emitted, 0);
     }
 

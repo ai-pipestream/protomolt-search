@@ -6,7 +6,7 @@ use tonic::Status;
 
 use super::run::Base;
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{QueryHit, QuerySignal, RerankCandidatePayload};
+use crate::pb::{QueryHit, QuerySignal, QueryStage, RerankCandidatePayload};
 use crate::turbo_bridge::rerank::{RerankCandidate, RerankSpec, RerankedHit};
 
 /// Inline candidate payloads and shard ownership for the Stage-1 hits
@@ -87,8 +87,13 @@ impl RerankSources {
 
 /// Run the coordinator's reranker, when one is configured, over the
 /// pool's shortlist against the request's own `query_text`. Returns
-/// whether a reranker is configured, which is what the `executed` echo
-/// reports.
+/// whether the reranker's answer stands, which is what the `executed`
+/// echo reports.
+///
+/// The shortlist is reordered only once the reranker has answered, so a
+/// reranker that times out or cannot be reached leaves every Stage-1 score
+/// and position as it was. The request then keeps that answer and reports
+/// the stage, when it accepts a partial answer, and fails otherwise.
 pub(super) async fn turbo_rerank(
     base: &Base<'_>,
     query_text: &str,
@@ -98,8 +103,11 @@ pub(super) async fn turbo_rerank(
     let Some(spec) = base.coordinator.rerank_spec() else {
         return Ok(false);
     };
-    apply_turbo_rerank(base, spec, query_text, sources, hits).await?;
-    Ok(true)
+    match apply_turbo_rerank(base, spec, query_text, sources, hits).await {
+        Ok(()) => Ok(true),
+        Err(error) if base.coordinator.stage_fell_back(QueryStage::Rerank, &error) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Rerank and highlight the Stage-1 shortlist using inline candidate payloads when carried by shards.
@@ -113,25 +121,35 @@ async fn apply_turbo_rerank(
     if hits.is_empty() || spec.shortlist_size == 0 {
         return Ok(());
     }
-    crate::turbo_bridge::remaining_deadline_duration(base.finish_deadline_us)?;
+    let deadline_us = base.coordinator.stage_deadline_us();
+    crate::turbo_bridge::remaining_deadline_duration(deadline_us)?;
     let limit = hits.len().min(spec.shortlist_size);
     let shortlist_pairs: Vec<(u64, f64)> = hits[..limit]
         .iter()
         .map(|h| (h.doc_id, f64::from(h.score)))
         .collect();
-    let fallback = fetch_missing(base, sources, &hits[..limit], &shortlist_pairs).await?;
+    let shortlist = Shortlist {
+        hits: &hits[..limit],
+        pairs: &shortlist_pairs,
+    };
+    let fallback = fetch_missing(base, sources, shortlist, deadline_us).await?;
     let (positions, candidates) =
         shortlist_candidates(&shortlist_pairs, &sources.inline, &fallback);
-    if candidates.is_empty() {
-        return Ok(());
+    let mut reranked = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        crate::turbo_bridge::rerank::rerank_and_highlight_shortlist(
+            spec,
+            query_text,
+            &candidates,
+            deadline_us,
+        )
+        .await?
+    };
+    if positions.len() < limit {
+        base.coordinator
+            .stage_missed_rows(QueryStage::Rerank, limit - positions.len());
     }
-    let mut reranked = crate::turbo_bridge::rerank::rerank_and_highlight_shortlist(
-        spec,
-        query_text,
-        &candidates,
-        base.finish_deadline_us,
-    )
-    .await?;
     // The reranker numbers its inputs; reorder numbers shortlist hits.
     for item in &mut reranked {
         item.input_index = positions
@@ -143,16 +161,24 @@ async fn apply_turbo_rerank(
     Ok(())
 }
 
+/// The shortlist as hits and as the id and Stage-1 score of each.
+#[derive(Clone, Copy)]
+struct Shortlist<'a> {
+    hits: &'a [QueryHit],
+    pairs: &'a [(u64, f64)],
+}
+
 /// Fetch the shortlist candidates no shard carried inline, routed to
 /// the shard that owns each: the one the route reported, else the one
 /// the hit's document key routes to.
 async fn fetch_missing(
     base: &Base<'_>,
     sources: &RerankSources,
-    shortlist: &[QueryHit],
-    shortlist_pairs: &[(u64, f64)],
+    shortlist: Shortlist<'_>,
+    deadline_us: u64,
 ) -> Result<HashMap<u64, RerankCandidate>, Status> {
-    let missing_pairs: Vec<(u64, f64)> = shortlist_pairs
+    let missing_pairs: Vec<(u64, f64)> = shortlist
+        .pairs
         .iter()
         .copied()
         .filter(|(doc_id, _)| !sources.inline.contains_key(doc_id))
@@ -160,10 +186,10 @@ async fn fetch_missing(
     if missing_pairs.is_empty() {
         return Ok(HashMap::new());
     }
-    let resolved_owners = resolve_owners(base.coordinator, sources, shortlist);
+    let resolved_owners = resolve_owners(base.coordinator, sources, shortlist.hits);
     let fetched = base
         .coordinator
-        .fetch_rerank_candidates_routed(&missing_pairs, &resolved_owners, base.finish_deadline_us)
+        .fetch_rerank_candidates_routed(&missing_pairs, &resolved_owners, deadline_us)
         .await?;
     let mut by_doc = HashMap::with_capacity(fetched.len());
     for candidate in fetched {

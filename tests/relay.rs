@@ -14,6 +14,7 @@
 mod capability_probe;
 mod common;
 
+use common::faulty_node::{serve_faulty, Faults};
 use common::mock::start_mock_analysis;
 use common::{
     fit_calibration, monolithic_topk, start_empty_node, start_node, unit_vectors, BIT_WIDTH, DIM,
@@ -115,6 +116,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "relay/aggregates_and_browse.rs"]
 mod aggregates_and_browse;
+#[path = "relay/child_loss.rs"]
+mod child_loss;
 #[path = "relay/dictionaries_and_diagnostics.rs"]
 mod dictionaries_and_diagnostics;
 #[path = "relay/fetches_and_bitmaps.rs"]

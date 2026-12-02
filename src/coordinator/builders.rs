@@ -19,6 +19,9 @@ impl CoordinatorServiceImpl {
             analysis_addr: None,
             bm25_params: Bm25Params::default(),
             limits: FanoutLimits::default(),
+            allow_partial_results: false,
+            request_scope: None,
+            health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: false,
             bm25_stream: false,
             knobs: Arc::new(crate::diagnostics::Knobs::coordinator(
@@ -188,7 +191,16 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Configure per-shard deadlines and hedging.
+    /// What a request that does not say gets when a shard cannot answer.
+    /// A coordinator built here is strict until told otherwise; the serving
+    /// configuration turns this on (`allow_partial_results`, default true).
+    pub fn with_allow_partial_results(mut self, allow: bool) -> Self {
+        self.allow_partial_results = allow;
+        self.refresh_fixed_knobs();
+        self
+    }
+
+    /// Configure the safety timeouts and hedging.
     pub fn with_limits(mut self, limits: FanoutLimits) -> Self {
         self.limits = limits;
         self.rebuild_knobs(

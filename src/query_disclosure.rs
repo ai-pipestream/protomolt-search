@@ -18,8 +18,18 @@ pub(crate) fn redact_execution(response: &mut QueryResponse) {
         synonym_expansions: _,
         field_details_redacted: _,
         execution_details_redacted,
+        // How complete the answer is, how many shards stand behind it and
+        // whether a timeout ended part of it are never withheld.
+        status: _,
+        coverage: _,
+        issues,
+        shard_stats,
     } = response;
     *execution_details_redacted = true;
+    issues
+        .iter_mut()
+        .for_each(crate::query_status::redact_issue);
+    shard_stats.clear();
     if let Some(profile) = profile {
         redact_profile(profile);
     }

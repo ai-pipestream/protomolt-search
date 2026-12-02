@@ -1,8 +1,13 @@
 //! Query revisions, progress delivery, and stream completion.
 
 mod read_versions;
+mod revision;
 
 use super::*;
+use revision::combined_scoring_fingerprint;
+#[cfg(test)]
+pub(super) use revision::query_stream_content_fingerprint;
+pub(super) use revision::query_stream_revision;
 
 /// Shared revision state and response sink for one query-stream attempt.
 pub(super) struct QueryStreamOutput<'a> {
@@ -24,94 +29,6 @@ pub(super) struct QueryProgressPublisher {
     // Set before selection. This reader has no progress publisher, so the
     // retained read context cannot form a cycle through the watch channel.
     pub(super) reader: std::sync::OnceLock<Arc<CoordinatorServiceImpl>>,
-}
-
-pub(super) fn query_stream_content_fingerprint(
-    phase: crate::pb::QueryStreamPhase,
-    hits: &[crate::pb::QueryStreamHit],
-    identity_state: crate::pb::QueryStreamIdentityState,
-) -> String {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"protomolt-query-revision-v2\0");
-    bytes.extend_from_slice(&(phase as i32).to_le_bytes());
-    bytes.extend_from_slice(&(identity_state as i32).to_le_bytes());
-    for hit in hits {
-        bytes.extend_from_slice(&hit.doc_id.to_le_bytes());
-        // The implicit protobuf float field omits both signed zeros. Hash
-        // the value a decoder receives, including for in-process clients.
-        let score_bits = if hit.score == 0.0 {
-            0
-        } else {
-            hit.score.to_bits()
-        };
-        bytes.extend_from_slice(&score_bits.to_le_bytes());
-        bytes.extend_from_slice(&hit.rank.to_le_bytes());
-        match &hit.identity {
-            None => bytes.push(0),
-            Some(identity) => {
-                bytes.push(1);
-                bytes.extend_from_slice(&(identity.document_key.len() as u64).to_le_bytes());
-                bytes.extend_from_slice(&identity.document_key);
-                bytes.extend_from_slice(&identity.version.to_le_bytes());
-                match identity.chunk_ordinal {
-                    None => bytes.push(0),
-                    Some(ordinal) => {
-                        bytes.push(1);
-                        bytes.extend_from_slice(&ordinal.to_le_bytes());
-                    }
-                }
-            }
-        }
-    }
-    turbo_sha256::sha256(&bytes).to_hex()
-}
-
-pub(super) fn query_stream_revision(
-    revision: u64,
-    phase: crate::pb::QueryStreamPhase,
-    hits: Vec<(u64, f32, Option<crate::pb::DocumentIdentity>)>,
-    scoring_fingerprint: String,
-    identity_state: crate::pb::QueryStreamIdentityState,
-) -> crate::pb::QueryStreamRevision {
-    let hits = hits
-        .into_iter()
-        .enumerate()
-        .map(
-            |(rank, (doc_id, score, identity))| crate::pb::QueryStreamHit {
-                doc_id,
-                score,
-                rank: rank as u32 + 1,
-                identity: if identity_state == crate::pb::QueryStreamIdentityState::Resolved {
-                    identity
-                } else {
-                    None
-                },
-            },
-        )
-        .collect::<Vec<_>>();
-    let content_fingerprint = query_stream_content_fingerprint(phase, &hits, identity_state);
-    crate::pb::QueryStreamRevision {
-        revision,
-        phase: phase as i32,
-        hits,
-        content_fingerprint,
-        scoring_fingerprint,
-        identity_state: identity_state as i32,
-        content_fingerprint_version: 2,
-    }
-}
-
-pub(super) fn combined_scoring_fingerprint(
-    fingerprints: &[String],
-    request_fallback: &str,
-) -> String {
-    if fingerprints.is_empty() {
-        return request_fallback.to_string();
-    }
-    let mut canonical = fingerprints.to_vec();
-    canonical.sort();
-    canonical.dedup();
-    turbo_sha256::sha256(canonical.join("\0").as_bytes()).to_hex()
 }
 
 impl CoordinatorServiceImpl {
@@ -151,15 +68,28 @@ impl CoordinatorServiceImpl {
         });
     }
 
+    /// Run one `Query` inside its request scope.
+    pub(super) async fn execute_query(
+        &self,
+        request: crate::pb::QueryRequest,
+        access: Option<&crate::pb::AccessDecision>,
+        grpc_budget: Option<Duration>,
+    ) -> Result<crate::pb::QueryResponse, Status> {
+        let asks = request_policy::RequestAsks::from(&request);
+        self.serve_request(asks, grpc_budget, |scoped| async move {
+            scoped.query_in_scope(request, access).await
+        })
+        .await
+    }
+
     /// Capture before selection and validate after every phase. Every shard's
     /// unchanged interval includes the interval between the two fan-outs;
     /// mutations or lifetime replacement invalidate the response, never retry
     /// just its value fetch against a newer version.
-    pub(super) async fn execute_query(
+    async fn query_in_scope(
         &self,
         mut request: crate::pb::QueryRequest,
         access: Option<&crate::pb::AccessDecision>,
-        finish_deadline_us: u64,
     ) -> Result<crate::pb::QueryResponse, Status> {
         let disclosure = self
             .field_permissions
@@ -167,14 +97,19 @@ impl CoordinatorServiceImpl {
             .map(|fields| fields.query(&request))
             .transpose()?;
         let started = std::time::Instant::now();
+        let resumed = !request.cursor.is_empty();
         let mut cursor = self.bind_query_cursor(&mut request, access)?;
         let (scoped, reads) = self.pin_read_versions().await?;
-        cursor.bind_read_versions(
-            scoped
-                .query_read_versions
-                .as_ref()
-                .expect("pinned read versions"),
-        )?;
+        // A shard the request went on without holds no version to bind; the
+        // answer is then not a complete one and mints no cursor.
+        if !self.any_shard_lost() {
+            cursor.bind_read_versions(
+                scoped
+                    .query_read_versions
+                    .as_ref()
+                    .expect("pinned read versions"),
+            )?;
+        }
         if let Some(publisher) = &self.query_progress {
             let mut reader = scoped.clone();
             reader.query_progress = None;
@@ -184,7 +119,7 @@ impl CoordinatorServiceImpl {
                 .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
         }
         let result = async {
-            let mut response = crate::query::execute(&scoped, request, finish_deadline_us).await?;
+            let mut response = crate::query::execute(&scoped, request).await?;
             if self
                 .field_permissions
                 .as_ref()
@@ -197,12 +132,14 @@ impl CoordinatorServiceImpl {
         .await;
         scoped.validate_read_versions(&reads).await?;
         let mut response = result?;
+        response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);
         }
         if self.document_visibility.is_some() {
             crate::query_disclosure::redact_execution(&mut response);
         }
+        continue_only_a_complete_answer(resumed, &mut response)?;
         cursor.finish(&mut response)?;
         response.served_topology_generation = scoped.topology_generation;
         if let Some(profile) = response.profile.as_mut() {
@@ -215,7 +152,7 @@ impl CoordinatorServiceImpl {
         &self,
         response: &mut crate::pb::QueryResponse,
     ) -> Result<(), Status> {
-        let ids: Vec<_> = response
+        let mut ids: Vec<_> = response
             .hits
             .iter()
             .chain(response.groups.iter().flat_map(|group| &group.hits))
@@ -226,13 +163,7 @@ impl CoordinatorServiceImpl {
         if ids.is_empty() {
             return Ok(());
         }
-        let claims = self.admitted_read_claims()?;
-        let identities = self.resolve_candidate_identities_at(&ids, &claims).await?;
-        if identities.len() != ids.len() {
-            return Err(Status::failed_precondition(
-                "query identity fetch omitted a selected row",
-            ));
-        }
+        let identities = self.selected_identities(&mut ids).await?;
         for hit in response
             .hits
             .iter_mut()
@@ -251,11 +182,37 @@ impl CoordinatorServiceImpl {
         Ok(())
     }
 
+    /// The identity of every selected row: read from its shard at the
+    /// admitted version, or, for a row kept from a shard the request went
+    /// on without, the identity the row arrived with.
+    async fn selected_identities(
+        &self,
+        ids: &mut Vec<u64>,
+    ) -> Result<HashMap<u64, Option<crate::pb::DocumentIdentity>>, Status> {
+        let mut identities = self.kept_identities(ids)?;
+        if ids.is_empty() {
+            return Ok(identities);
+        }
+        let claims = self.admitted_read_claims()?;
+        let read = self.resolve_candidate_identities_at(ids, &claims).await?;
+        if read.len() != ids.len() || ids.iter().any(|id| !read.contains_key(id)) {
+            return Err(Status::failed_precondition(
+                "query identity fetch omitted a selected row",
+            ));
+        }
+        identities.extend(read);
+        Ok(identities)
+    }
+
+    /// The next revision of a query stream, or None for one that cannot be
+    /// shown. A revision is provisional: one that needs a shard the request
+    /// goes on without is skipped, and the final answer says which rows
+    /// were kept.
     pub(super) async fn resolve_query_progress(
         &self,
         progress: QueryProgress,
         revision: u64,
-    ) -> Result<crate::pb::QueryStreamRevision, Status> {
+    ) -> Result<Option<crate::pb::QueryStreamRevision>, Status> {
         let reader = self
             .query_progress
             .as_ref()
@@ -263,27 +220,39 @@ impl CoordinatorServiceImpl {
             .ok_or_else(|| {
                 Status::failed_precondition("query progress has no admitted read context")
             })?;
+        if reader.any_shard_lost() {
+            return Ok(None);
+        }
+        match reader.progress_revision(progress, revision).await {
+            Ok(revision) => Ok(Some(revision)),
+            Err(error) if reader.any_shard_lost() || reader.fanout_terms().may_lose(&error) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One revision, read at the versions this request admitted.
+    async fn progress_revision(
+        &self,
+        progress: QueryProgress,
+        revision: u64,
+    ) -> Result<crate::pb::QueryStreamRevision, Status> {
+        let reader = self;
         let claims = reader.admitted_read_claims()?;
         let disclose = reader
             .field_permissions
             .as_ref()
             .is_none_or(|fields| fields.can_disclose_identity());
-        let ids: Vec<_> = progress.hits.iter().map(|hit| hit.0).collect();
+        let mut ids: Vec<_> = progress.hits.iter().map(|hit| hit.0).collect();
         let identities = if disclose {
-            reader.resolve_candidate_identities_at(&ids, &claims).await
+            reader.selected_identities(&mut ids).await
         } else {
             Ok(HashMap::new())
         };
         let reads: Vec<_> = reader.node_addrs.iter().cloned().zip(claims).collect();
         reader.validate_read_versions(&reads).await?;
         let identities = identities?;
-        if disclose
-            && (identities.len() != ids.len() || ids.iter().any(|id| !identities.contains_key(id)))
-        {
-            return Err(Status::failed_precondition(
-                "stream identity fetch omitted a candidate",
-            ));
-        }
         let hits = progress
             .hits
             .into_iter()
@@ -306,7 +275,7 @@ impl CoordinatorServiceImpl {
         &self,
         query: crate::pb::QueryRequest,
         access: Option<crate::pb::AccessDecision>,
-        finish_deadline_us: u64,
+        grpc_budget: Option<Duration>,
         mut progress_rx: watch::Receiver<Option<QueryProgress>>,
         output: QueryStreamOutput<'_>,
     ) -> Result<crate::pb::QueryResponse, Status> {
@@ -320,7 +289,7 @@ impl CoordinatorServiceImpl {
         let mut execution = tokio::task::JoinSet::new();
         execution.spawn(async move {
             runner
-                .execute_query(query, access.as_ref(), finish_deadline_us)
+                .execute_query(query, access.as_ref(), grpc_budget)
                 .await
         });
         let mut last_content_fingerprint: Option<String> = None;
@@ -333,7 +302,7 @@ impl CoordinatorServiceImpl {
                     if !progress.scoring_fingerprint.is_empty() && !scoring_fingerprints.contains(&progress.scoring_fingerprint) {
                         scoring_fingerprints.push(progress.scoring_fingerprint.clone());
                     }
-                    let snapshot = self.resolve_query_progress(progress, *revision + 1).await?;
+                    let Some(snapshot) = self.resolve_query_progress(progress, *revision + 1).await? else { continue; };
                     if last_content_fingerprint.as_ref() == Some(&snapshot.content_fingerprint) { continue; }
                     let fingerprint = snapshot.content_fingerprint.clone();
                     let event = crate::pb::QueryStreamResponse {
@@ -357,7 +326,7 @@ impl CoordinatorServiceImpl {
                             scoring_fingerprints.push(progress.scoring_fingerprint.clone());
                         }
                         let snapshot = self.resolve_query_progress(progress, *revision + 1).await?;
-                        if last_content_fingerprint.as_ref() != Some(&snapshot.content_fingerprint) {
+                        if let Some(snapshot) = snapshot.filter(|s| last_content_fingerprint.as_ref() != Some(&s.content_fingerprint)) {
                             tx.send(Ok(crate::pb::QueryStreamResponse {
                                 payload: Some(crate::pb::query_stream_response::Payload::Revision(snapshot)),
                             })).await.map_err(|_| Status::cancelled("query stream closed"))?;
@@ -412,4 +381,24 @@ impl CoordinatorServiceImpl {
             },
         )
     }
+}
+
+/// A cursor continues a complete answer only. A page that is not one is
+/// refused when it was asked for with a cursor, and carries no cursor to
+/// the page after it.
+fn continue_only_a_complete_answer(
+    resumed: bool,
+    response: &mut crate::pb::QueryResponse,
+) -> Result<(), Status> {
+    if response.status == crate::pb::QueryStatus::Success as i32 {
+        return Ok(());
+    }
+    if resumed {
+        return Err(Status::failed_precondition(
+            "a cursor continues only a complete answer, and this page is not one; restart from \
+             the first page",
+        ));
+    }
+    response.next_cursor.clear();
+    Ok(())
 }

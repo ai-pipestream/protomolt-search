@@ -125,14 +125,27 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
             floor_greediness_ppm: None,
             floor_clamp_min: None,
             include_rerank_candidate: false,
+            allow_partial_results: None,
+            shard_timeout_ms: None,
+            query_timeout_ms: None,
+            include_shard_stats: false,
         })
         .await?
         .into_inner();
     println!(
-        "demo search ({}): top {} hits",
+        "demo search ({}): {}, top {} hits",
         response.request_id,
+        response.status().as_str_name(),
         response.hits.len()
     );
+    for issue in &response.issues {
+        println!(
+            "  issue: {} in {} {}",
+            issue.reason().as_str_name(),
+            issue.stage().as_str_name(),
+            issue.target
+        );
+    }
     for hit in &response.hits {
         println!("  id={:<8} score={:.6}", hit.vector_id, hit.score);
     }

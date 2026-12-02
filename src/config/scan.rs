@@ -23,7 +23,9 @@ pub(super) struct Floors {
     pub(super) floor_delta: f32,
     pub(super) floor_warmup_chunks: u32,
     pub(super) floor_min_interval_ms: u64,
-    pub(super) shard_deadline_ms: u64,
+    pub(super) shard_timeout_ms: u32,
+    pub(super) query_timeout_ms: u32,
+    pub(super) allow_partial_results: bool,
     pub(super) hedge_delay_ms: u64,
 }
 
@@ -80,9 +82,22 @@ pub(super) fn resolve_floors(o: Options, file: &FileConfig) -> Result<Floors, St
             file.floor_min_interval_ms,
             0,
         )?,
-        shard_deadline_ms: o.value_or("shard-deadline-ms", file.shard_deadline_ms, 0)?,
+        shard_timeout_ms: safety_timeout(o, "shard-timeout-ms", file.shard_timeout_ms)?,
+        query_timeout_ms: safety_timeout(o, "query-timeout-ms", file.query_timeout_ms)?,
+        allow_partial_results: o.switch("allow-partial-results", file.allow_partial_results, true),
         hedge_delay_ms: o.value_or("hedge-delay-ms", file.hedge_delay_ms, 0)?,
     })
+}
+
+/// A safety timeout in milliseconds, within what a request may itself ask.
+fn safety_timeout(o: Options, flag: &str, file: Option<u32>) -> Result<u32, String> {
+    let default = crate::coordinator::DEFAULT_SAFETY_TIMEOUT.as_millis() as u32;
+    let ms = o.value_or(flag, file, default)?;
+    let max = crate::coordinator::MAX_TIMEOUT_MS;
+    if !(1..=max).contains(&ms) {
+        return Err(format!("--{flag} must be 1 to {max}, got {ms}"));
+    }
+    Ok(ms)
 }
 
 /// A positive count; zero would refuse every request it bounds.

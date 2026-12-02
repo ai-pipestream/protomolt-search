@@ -1,21 +1,85 @@
 //! The collection loop of one streaming fan-out and its completion checks.
 
 use super::*;
+use crate::coordinator::stream_transport::{closed_after_summary, shard_failure, Inbound};
 
 impl StreamRun<'_> {
+    /// A stream ends at its summary unless a row stream resolves rerank
+    /// candidates afterwards.
+    fn ends_at_summary(&self) -> bool {
+        self.identity_limits.is_none()
+    }
+
+    /// Collect until every shard asked has certified its scan or been left
+    /// out. The wait for rows starts once the read barrier has settled and
+    /// lasts the shard timeout; a shard still scanning then has timed out.
     pub(super) async fn collect(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<(), Status> {
+        self.fanout.admitted().await;
+        let deadline = coordinator.fanout_deadline();
         while self.completion.remaining > 0 {
-            let open = self.completion.open_shards(self.query.collapse);
-            let result = match self.fanout.next_message(open).await {
-                Ok(Some((shard, message))) => self.message(coordinator, shard, message),
-                Ok(None) => continue,
-                Err(status) => Err(status),
+            let result = tokio::select! {
+                inbound = self.fanout.next_inbound() => match inbound {
+                    Ok(inbound) => self.inbound(coordinator, inbound),
+                    Err(status) => Err(status),
+                },
+                _ = tokio::time::sleep_until(deadline) => self.time_out(coordinator),
             };
             if let Err(status) = result {
                 return self.fanout.cancel_with(status).await;
+            }
+        }
+        Ok(())
+    }
+
+    fn inbound(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        inbound: Inbound,
+    ) -> Result<(), Status> {
+        match inbound {
+            // A shard the query went on without may still have messages
+            // queued; nothing it says counts any more.
+            Inbound::Message(shard, _) | Inbound::Closed(shard) | Inbound::Failed(shard, _)
+                if self.completion.lost[shard].is_some() =>
+            {
+                Ok(())
+            }
+            Inbound::Message(shard, message) => self.message(coordinator, shard, message),
+            Inbound::Closed(shard) => {
+                let open = self.completion.open_shards(self.ends_at_summary());
+                closed_after_summary(shard, open)
+            }
+            Inbound::Failed(shard, error) => self.shard_failed(coordinator, shard, error),
+        }
+    }
+
+    /// A shard failed. The query goes on without it when the request allows
+    /// that for this error and the shard was still scanning; the rows it
+    /// had sent stay in the collector, because floors derived from them
+    /// have already pruned the other shards.
+    fn shard_failed(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        error: Status,
+    ) -> Result<(), Status> {
+        if !self.completion.scanning(shard) || !coordinator.fanout_terms().may_lose(&error) {
+            return Err(shard_failure(shard, &error));
+        }
+        self.fanout.leave_out(shard);
+        self.completion.lose(shard, error, self.started.elapsed());
+        Ok(())
+    }
+
+    /// The shard timeout passed: every shard still scanning has timed out.
+    fn time_out(&mut self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        for shard in 0..self.completion.summaries.len() {
+            if self.completion.scanning(shard) {
+                let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+                self.shard_failed(coordinator, shard, error)?;
             }
         }
         Ok(())
@@ -27,11 +91,12 @@ impl StreamRun<'_> {
         shard: usize,
         message: StreamSearchResponse,
     ) -> Result<(), Status> {
+        let ends_at_summary = self.ends_at_summary();
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
-                return self.batch(coordinator, shard, &batch.hits);
+                return self.batch(coordinator, shard, &batch);
             }
-            Some(stream_search_response::Payload::IdentityReady(ready)) if !self.query.collapse => {
+            Some(stream_search_response::Payload::IdentityReady(ready)) if !ends_at_summary => {
                 if self.completion.summaries[shard].is_some() {
                     return Err(Status::internal("duplicate IdentityReady"));
                 }
@@ -39,9 +104,7 @@ impl StreamRun<'_> {
                     .scan
                     .ok_or_else(|| Status::internal("IdentityReady has no scan certificate"))?
             }
-            Some(stream_search_response::Payload::Summary(summary)) if self.query.collapse => {
-                summary
-            }
+            Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => summary,
             Some(stream_search_response::Payload::Summary(_)) => {
                 return Err(Status::failed_precondition(
                     "stream ended without snapshot-bound identity support or completion",
@@ -49,21 +112,21 @@ impl StreamRun<'_> {
             }
             None if self.query.collapse => return Ok(()),
             _ => {
-                return Err(Status::internal(if self.query.collapse {
-                    "unexpected identity exchange on a legacy stream"
+                return Err(Status::internal(if ends_at_summary {
+                    "unexpected identity exchange on a stream that ends at its summary"
                 } else {
                     "unexpected message before IdentityReady"
                 }))
             }
         };
-        self.validate_summary(shard, &summary)?;
+        self.validate_summary(coordinator, shard, &summary)?;
         self.known.merge_shard(
             shard,
             &summary.geo_columns_known,
             &summary.filter_columns_known,
         )?;
         self.completion.completed(shard, summary);
-        if self.query.collapse {
+        if ends_at_summary {
             self.fanout.mark_completed(shard);
         }
         Ok(())
@@ -73,12 +136,14 @@ impl StreamRun<'_> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         shard: usize,
-        bytes: &[u8],
+        batch: &crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
-        if !self.query.collapse && self.completion.summaries[shard].is_some() {
-            return Err(Status::internal("candidate batch after IdentityReady"));
+        if self.completion.summaries[shard].is_some() {
+            return Err(Status::internal(
+                "candidate batch after the scan certificate",
+            ));
         }
-        let update = self.collector.batch(shard, bytes, self.query.k)?;
+        let update = self.collector.batch(shard, batch, self.query.k)?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);
         }
@@ -89,16 +154,26 @@ impl StreamRun<'_> {
         Ok(())
     }
 
+    /// A shard's certificate: its whole scan, or for a relay the scans of
+    /// the children it did not go on without, with the cause of each one
+    /// it did.
     fn validate_summary(
         &mut self,
+        coordinator: &CoordinatorServiceImpl,
         shard: usize,
         summary: &StreamSearchSummary,
     ) -> Result<(), Status> {
-        if !summary.completed {
+        if !summary.certified() && summary.issues.is_empty() {
             return Err(Status::internal(format!(
                 "shard {shard} stopped before completing its scan"
             )));
         }
+        coordinator.shard_reported(
+            shard,
+            summary.status,
+            summary.coverage,
+            summary.issues.clone(),
+        )?;
         if !self.query.collapse {
             if summary.scoring_fingerprint.is_empty() {
                 return Err(Status::failed_precondition(format!(
@@ -117,50 +192,5 @@ impl StreamRun<'_> {
             }
         }
         Ok(())
-    }
-
-    pub(super) async fn finish(
-        mut self,
-        coordinator: &CoordinatorServiceImpl,
-    ) -> Result<StreamRunResult, Status> {
-        self.known.refuse_unknown(self.query.filters)?;
-        self.collector.publish(
-            coordinator,
-            self.scoring_fingerprint.as_deref().unwrap_or_default(),
-        );
-        let mut result = StreamRunResult::empty();
-        match self.collector {
-            StreamCollector::Rows(rows) => {
-                let all = rows.finish();
-                let (identities, candidates) = self
-                    .fanout
-                    .resolve_identities_and_candidates(
-                        &all,
-                        &self.completion.summaries,
-                        &mut self.completion.terminal,
-                        &self
-                            .identity_limits
-                            .expect("row collector requests identities"),
-                    )
-                    .await?;
-                result.hits = all
-                    .into_iter()
-                    .map(|h| ScoredHit {
-                        vector_id: h.vector_id,
-                        score: h.score,
-                        parent_id: 0,
-                        identity: identities.get(&(h.shard, h.vector_id)).cloned().flatten(),
-                        rerank_candidate: candidates
-                            .get(&(h.shard, h.vector_id))
-                            .cloned()
-                            .flatten(),
-                    })
-                    .collect();
-            }
-            StreamCollector::Parents(parents) => {
-                (result.hits, result.groups, result.chunk_floor) = parents.finish(self.query.k);
-            }
-        }
-        Ok(self.completion.finish(result))
     }
 }

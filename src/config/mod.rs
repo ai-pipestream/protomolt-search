@@ -145,9 +145,15 @@ pub struct Config {
     /// Minimum milliseconds between two published floors (0 = no
     /// debounce).
     pub floor_min_interval_ms: u64,
-    /// Coordinator: per-shard wall-clock deadline in milliseconds for one
-    /// query's shard attempt (0 = no deadline).
-    pub shard_deadline_ms: u64,
+    /// Coordinator: the safety timeout in milliseconds for one fan-out's
+    /// wait on a shard. A shard that exceeds it is left out of an answer
+    /// that allows partial results, and fails the query otherwise.
+    pub shard_timeout_ms: u32,
+    /// Coordinator: the safety timeout in milliseconds for a whole query.
+    pub query_timeout_ms: u32,
+    /// Coordinator: whether a request that does not say so itself accepts
+    /// an answer with a shard missing or partial, reported as WARN.
+    pub allow_partial_results: bool,
     /// Coordinator: delay before hedging a slow shard to its replica
     /// (0 = no hedging; replicas then serve as failover only).
     pub hedge_delay_ms: u64,

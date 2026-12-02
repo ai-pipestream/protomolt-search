@@ -33,7 +33,9 @@ impl CoordinatorServiceImpl {
         // orders.
         let mut best: HashMap<u64, ScoredHit> = HashMap::new();
         for _ in 0..scan.active {
-            let (shard, wall_ms, done) = scan.next_done().await?;
+            let Some((shard, wall_ms, done)) = scan.next_done(self).await? else {
+                continue;
+            };
             scan.shard_hits.push((
                 shard,
                 done.hits.iter().map(|h| (h.vector_id, h.score)).collect(),

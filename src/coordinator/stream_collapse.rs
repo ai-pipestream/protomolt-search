@@ -111,7 +111,9 @@ impl ParentCollector {
         Ok(super::stream_run::BatchUpdate { full, kth: raised })
     }
 
-    pub(super) fn finish(self, k: u32) -> (Vec<ScoredHit>, Vec<ParentGroup>, f32) {
+    /// The top parents, their chunk groups, the chunk floor, and which
+    /// shard sent each chunk the collector saw.
+    pub(super) fn finish(self, k: u32) -> ParentsCollected {
         let mut ranked: Vec<(u64, ParentAgg)> = self.parents.into_iter().collect();
         ranked.sort_by(|a, b| {
             b.1.best_score
@@ -154,6 +156,13 @@ impl ParentCollector {
                     .collect(),
             });
         }
-        (hits, groups, chunk_floor)
+        (hits, groups, chunk_floor, self.seen)
     }
 }
+
+pub(super) type ParentsCollected = (
+    Vec<ScoredHit>,
+    Vec<ParentGroup>,
+    f32,
+    std::collections::HashSet<(u32, u64)>,
+);

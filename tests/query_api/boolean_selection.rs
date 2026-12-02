@@ -137,11 +137,14 @@ async fn recursive_boolean_is_exact_across_hybrid_signals_filters_aggregation_an
             selection: Some(selection()),
             ..Default::default()
         }),
-        0,
     )
     .await;
     let (_, completion) = stream_parts(&events);
-    assert!(completion.completed, "{completion:?}");
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Success as i32,
+        "{completion:?}"
+    );
     assert_eq!(
         completion
             .response

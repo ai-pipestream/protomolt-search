@@ -198,7 +198,13 @@ async fn assert_stream_redacted(
                     !revision.hits.is_empty() && revision.phase != QueryStreamPhase::Final as i32;
             }
             query_stream_response::Payload::Completion(end) => {
-                assert!(end.completed, "{}: {}", raw.executed, end.error_message);
+                assert_eq!(
+                    end.status,
+                    QueryStatus::Success as i32,
+                    "{}: {}",
+                    raw.executed,
+                    end.error_message
+                );
                 let response = end.response.unwrap();
                 assert_eq!(response.hits, raw.hits);
                 assert!(response.execution_details_redacted);
@@ -234,11 +240,11 @@ async fn document_query_executor_redacts_physical_details_across_selection_shape
     for mut request in selection_shape_requests() {
         request.profile = true;
         let (pinned, _) = reader.pin_read_versions().await.unwrap();
-        let raw = crate::query::execute(&pinned, request.clone(), 0)
+        let raw = crate::query::execute(&pinned, request.clone())
             .await
             .unwrap();
         let reply = reader
-            .execute_query(request.clone(), Some(&decision), 0)
+            .execute_query(request.clone(), Some(&decision), None)
             .await
             .unwrap();
         assert_eq!(reply.hits, raw.hits, "{}", reply.executed);
@@ -249,7 +255,7 @@ async fn document_query_executor_redacts_physical_details_across_selection_shape
         saw_physical_work |= raw.profile.as_ref().unwrap().rerank_rows > 0;
         assert_execution_details_redacted(&reply);
         assert_stream_redacted(&reader, &decision, &request, &raw).await;
-        let unrestricted = owner.execute_query(request, None, 0).await.unwrap();
+        let unrestricted = owner.execute_query(request, None, None).await.unwrap();
         assert!(!unrestricted.execution_details_redacted);
     }
     assert!(
@@ -266,8 +272,10 @@ async fn assert_stream_refuses_binding(
     let mut stream = SearchService::query_stream(
         incompatible,
         Request::new(QueryStreamRequest {
-            query: Some(query.clone()),
-            timeout_ms: 5_000,
+            query: Some(QueryRequest {
+                query_timeout_ms: Some(5_000),
+                ..query.clone()
+            }),
             ..Default::default()
         }),
     )
@@ -281,7 +289,7 @@ async fn assert_stream_refuses_binding(
                 assert!(revision.hits.is_empty())
             }
             query_stream_response::Payload::Completion(completion) => {
-                assert!(!completion.completed);
+                assert_eq!(completion.status, QueryStatus::Failed as i32);
                 assert!(completion.response.is_none());
                 assert_eq!(
                     completion.error_code,

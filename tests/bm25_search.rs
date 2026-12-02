@@ -10,8 +10,8 @@ use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
     bm25_query_stream_request, bm25_query_stream_response, AddDocumentsRequest, AnalysisSpec,
-    Bm25Hit, Bm25QueryRequest, Bm25QueryStreamRequest, GetDocumentsRequest, StopBm25Query,
-    TermStatsRequest,
+    Bm25Hit, Bm25QueryRequest, Bm25QueryStreamRequest, GetDocumentsRequest, QueryStatus,
+    StopBm25Query, TermStatsRequest,
 };
 use pipestream_search::postings::Bm25Index;
 use tokio::sync::mpsc;
@@ -797,7 +797,7 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
             _ => {}
         }
     };
-    assert!(completion.completed);
+    assert!(completion.certified());
     assert_eq!(completion.candidates_emitted as usize, candidates.len());
     assert_eq!(completion.scoring_fingerprint.len(), 64);
     assert!(completion
@@ -864,7 +864,7 @@ async fn bm25_stream_stop_is_an_incomplete_certificate() {
             break completion;
         }
     };
-    assert!(!completion.completed);
+    assert_eq!(completion.status, QueryStatus::Warn as i32);
     assert!(completion.response.is_none());
 
     for handle in handles {

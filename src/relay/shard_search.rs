@@ -8,8 +8,6 @@
 //! the union holds every child's boundary tie group, so the cascade's
 //! score-defined pool is the same set.
 
-use std::time::Duration;
-
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
@@ -65,13 +63,14 @@ impl Drop for ShardLegs {
 /// The `StartShardSearch` one child is sent: the parent's start with the
 /// child's own filter tree and floor share.
 fn child_start(
-    start: &crate::pb::StartShardSearch,
-    filters: &RequestFilters,
+    args: &ShardArgs,
     mask: Option<&crate::placement::ShardMask>,
     child: usize,
     floor_share_ppm: Option<u32>,
 ) -> crate::pb::StartShardSearch {
+    let (start, filters) = (&args.start, &args.filters);
     crate::pb::StartShardSearch {
+        allow_partial_results: start.allow_partial_results,
         read_context: None,
         request_id: start.request_id.clone(),
         k: start.k,
@@ -168,13 +167,13 @@ fn open_child_streams(
     let floor_shares = args.coordinator.shard_floor_share_ppms(&args.filters, mask);
     let mut opened = 0;
     for (child, addr) in scan.children.iter().enumerate() {
-        if mask.is_some_and(|m| m.skipped[child]) {
+        if mask.is_some_and(|m| m.skipped[child]) || scan.left_out[child] {
             continue;
         }
         opened += 1;
         let (req_tx, req_rx) = mpsc::channel::<SearchShardRequest>(8);
         let share = floor_shares.get(child).copied().flatten();
-        let start = child_start(&args.start, &args.filters, mask, child, share);
+        let start = child_start(args, mask, child, share);
         req_tx
             .try_send(SearchShardRequest {
                 payload: Some(search_shard_request::Payload::Start(start)),
@@ -195,8 +194,9 @@ fn open_child_streams(
     Ok(opened)
 }
 
-/// Run events until every opened child is done; `Ok(false)` when the
-/// parent went away first.
+/// Run events until every opened child is done or left out; `Ok(false)`
+/// when the parent went away first. A child's message that is already here
+/// counts before the relay's shard timeout does.
 async fn drive(
     args: &mut ShardArgs,
     scan: &mut ShardScan,
@@ -207,6 +207,8 @@ async fn drive(
     let mut sleep = args
         .deadline
         .map(|at| Box::pin(tokio::time::sleep_until(at)));
+    let child_timeout = tokio::time::sleep_until(args.coordinator.fanout_deadline());
+    tokio::pin!(child_timeout);
     while scan.remaining > 0 {
         let event = tokio::select! {
             biased;
@@ -231,12 +233,34 @@ async fn drive(
             event = events.recv() => event.ok_or_else(|| Status::internal(
                 "relay: the child readers ended before every child completed",
             ))?,
+            _ = &mut child_timeout => {
+                time_out_children(&args.coordinator, scan)?;
+                continue;
+            }
         };
-        if !on_shard_event(event, scan, &legs.senders, &args.tx).await? {
+        if !on_shard_event(event, scan, &args.coordinator, &legs.senders, &args.tx).await? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// The relay's shard timeout passed: every child still scanning has timed
+/// out. Each is left out or fails the scan, so none remains afterwards.
+fn time_out_children(
+    coordinator: &CoordinatorServiceImpl,
+    scan: &mut ShardScan,
+) -> Result<(), Status> {
+    for child in 0..scan.done.len() {
+        if !scan.done[child] {
+            let error = Status::deadline_exceeded(format!(
+                "relay child {child} ({}) shard search exceeded the shard timeout",
+                scan.children[child]
+            ));
+            scan.child_failed(coordinator, child, error)?;
+        }
+    }
+    Ok(())
 }
 
 /// One relayed `SearchShard`, end to end.
@@ -254,6 +278,7 @@ async fn relay_shard_search(
     }
     let mut map_open = true;
     let pinned = args.pinned.clone();
+    let probed = std::time::Instant::now();
     await_vector_rows(
         probe,
         &pinned,
@@ -263,15 +288,23 @@ async fn relay_shard_search(
         "SearchShard",
     )
     .await?;
+    args.coordinator
+        .settle_silent_shards(probe, probed.elapsed())?;
     let mask = args.coordinator.shard_mask(args.filters.tree.as_ref());
+    let left_out: Vec<bool> = (0..n).map(|c| args.coordinator.shard_lost(c)).collect();
     let mut scan = ShardScan {
         known: KnownFlags::new(&args.filters, mask.as_ref()),
         children,
         hits: Vec::new(),
         stats: None,
-        done: vec![false; n],
+        // A child that is not asked has nothing left to send.
+        done: (0..n)
+            .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
+            .collect(),
+        left_out,
         remaining: 0,
         mask,
+        started: std::time::Instant::now(),
     };
     let (event_tx, mut events) = mpsc::channel::<ShardEvent>(64);
     let mut legs = ShardLegs {
@@ -293,6 +326,7 @@ async fn relay_shard_search(
             args.pinned.control_revision, args.pinned.topology_generation
         )));
     }
+    let outcome = args.coordinator.request_outcome()?;
     let mut hits = scan.hits;
     hits.sort_by(|a, b| by_score_then_id((a.score, a.vector_id), (b.score, b.vector_id)));
     let done = crate::pb::SearchShardDone {
@@ -300,6 +334,9 @@ async fn relay_shard_search(
         stats: scan.stats,
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
+        status: outcome.status as i32,
+        coverage: Some(outcome.coverage),
+        issues: outcome.issues,
     };
     let _ = args
         .tx
@@ -370,7 +407,9 @@ async fn run_shard_search(args: ShardArgs) {
     };
     probe.shutdown().await;
     if let Err(status) = result {
-        let _ = tokio::time::timeout(Duration::from_millis(250), tx.send(Err(status))).await;
+        // The parent reads the error or closes its response; either ends
+        // the wait, and no clock drops the error first.
+        let _ = tx.send(Err(status)).await;
     }
 }
 
@@ -388,7 +427,7 @@ impl RelayService {
             let (tx, rx) = mpsc::channel::<Result<SearchShardResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
             let args = ShardArgs {
-                coordinator: frozen,
+                coordinator: frozen.relaying(start.allow_partial_results),
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

@@ -1,8 +1,10 @@
 //! Vector shard dispatch, hedging, and top-k merging.
 
 mod dispatch;
+mod hedge;
 
 use super::*;
+pub(super) use hedge::run_shard_with_hedge;
 
 /// Everything one shard-stream attempt needs, cheap to clone per attempt
 /// (a hedged retry is just a second attempt with the same context).
@@ -37,6 +39,9 @@ pub(super) struct ShardQueryCtx {
     /// fired and did not help".
     pub(super) hedges: Arc<AtomicU64>,
     pub(super) hedge_wins: Arc<AtomicU64>,
+    /// The clock every wait on a shard runs on, and whether the request
+    /// goes on without a shard that fails.
+    pub(super) terms: super::request_entry::FanoutTerms,
 }
 
 pub(super) fn floor_message(floor: f32) -> SearchShardRequest {
@@ -75,6 +80,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             floor_greediness_ppm: ctx.filters.floor_greediness_ppm,
             floor_clamp_min: ctx.filters.floor_clamp_min,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
+            allow_partial_results: ctx.terms.allows_partial(),
         })),
     })
 }
@@ -100,8 +106,15 @@ fn observe_shard_floor(ctx: &ShardQueryCtx, floor: f32) {
     }
 }
 
+fn shard_timed_out(shard: u32) -> Status {
+    Status::deadline_exceeded(format!("shard {shard} exceeded the shard timeout"))
+}
+
 /// One `SearchShard` stream attempt against one node: Start, pump floors
-/// both ways, return the terminal Done.
+/// both ways, return the terminal Done. An admitted read waits twice, each
+/// time within the shard timeout: for this shard's receipt, and once every
+/// shard's receipt is in, for its answer. A shard held at the barrier by a
+/// slower one is thereby not charged for that shard's delay.
 pub(super) async fn run_shard_stream(
     shard: u32,
     mut client: crate::link::NodeLink,
@@ -112,24 +125,51 @@ pub(super) async fn run_shard_stream(
         .send(start_shard_search(shard, &ctx)?)
         .await
         .map_err(|_| Status::internal("node request channel closed before Start"))?;
-    let mut responses = client
-        .search_shard(ReceiverStream::new(req_rx))
-        .await?
-        .into_inner();
+    let Some(admission) = ctx.admission.clone() else {
+        let responses = client
+            .search_shard(ReceiverStream::new(req_rx))
+            .await?
+            .into_inner();
+        return pump_shard_stream(shard, responses, req_tx, &ctx).await;
+    };
+    let receipt = async {
+        let mut responses = client
+            .search_shard(ReceiverStream::new(req_rx))
+            .await?
+            .into_inner();
+        admission.receipt(shard as usize, &mut responses).await?;
+        Ok::<_, Status>(responses)
+    };
+    let responses = tokio::time::timeout_at(ctx.terms.deadline(), receipt)
+        .await
+        .unwrap_or_else(|_| {
+            Err(Status::deadline_exceeded(format!(
+                "shard {shard} sent no read receipt within the shard timeout"
+            )))
+        })?;
+    admission.wait().await?;
+    let answer = pump_shard_stream(shard, responses, req_tx, &ctx);
+    tokio::time::timeout_at(ctx.terms.deadline(), answer)
+        .await
+        .unwrap_or_else(|_| Err(shard_timed_out(shard)))
+}
 
-    if let Some(admission) = &ctx.admission {
-        admission.admit(shard as usize, &mut responses).await?;
-    }
-
+/// Relay floors both ways until the shard's terminal Done.
+async fn pump_shard_stream(
+    shard: u32,
+    mut responses: crate::link::LinkStream<SearchShardResponse>,
+    req_tx: mpsc::Sender<SearchShardRequest>,
+    ctx: &ShardQueryCtx,
+) -> Result<SearchShardDone, Status> {
     // A late starter (a hedged replica) joins with the floor already
-    // raised — seed it immediately instead of waiting for the next raise.
+    // raised: seed it immediately instead of waiting for the next raise.
     let current = *ctx.gfloor.borrow();
     if current != f32::NEG_INFINITY {
         let _ = req_tx.try_send(floor_message(current));
     }
 
     // Conflating forwarder: on every wake, relay only the LATEST floor.
-    // try_send on a full channel just drops this raise — floors are
+    // try_send on a full channel just drops this raise: floors are
     // monotone, so the next raise supersedes it; a dropped floor delays
     // pruning but never affects results.
     let mut floor_rx = ctx.gfloor.subscribe();
@@ -148,7 +188,7 @@ pub(super) async fn run_shard_stream(
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::FloorUpdate(u)),
             })) => {
-                observe_shard_floor(&ctx, u.floor);
+                observe_shard_floor(ctx, u.floor);
             }
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::Done(done)),
@@ -164,81 +204,6 @@ pub(super) async fn run_shard_stream(
     };
     forwarder.abort();
     result
-}
-
-/// One shard's full query attempt: primary stream, hedged replica after
-/// `hedge_delay` (first success wins), failover on primary error, all
-/// bounded by `shard_deadline`.
-pub(super) async fn run_shard_with_hedge(
-    shard: u32,
-    primary: crate::link::NodeLink,
-    replica: Option<crate::link::NodeLink>,
-    ctx: ShardQueryCtx,
-    limits: FanoutLimits,
-) -> Result<SearchShardDone, Status> {
-    let attempt = async {
-        let primary_run = run_shard_stream(shard, primary, ctx.clone());
-        match (replica, limits.hedge_delay) {
-            (Some(rep), Some(delay)) => {
-                tokio::pin!(primary_run);
-                tokio::select! {
-                    r = &mut primary_run => match r {
-                        Ok(done) => Ok(done),
-                        // Primary failed before the hedge window: go
-                        // straight to the replica.
-                        Err(pe) => run_shard_stream(shard, rep, ctx.clone())
-                            .await
-                            .map_err(|re| both_failed(shard, &pe, &re)),
-                    },
-                    _ = tokio::time::sleep(delay) => {
-                        ctx.hedges.fetch_add(1, AtomicOrdering::Relaxed);
-                        let replica_run = run_shard_stream(shard, rep, ctx.clone());
-                        tokio::pin!(replica_run);
-                        tokio::select! {
-                            r = &mut primary_run => match r {
-                                Ok(done) => Ok(done),
-                                Err(pe) => replica_run
-                                    .await
-                                    .map_err(|re| both_failed(shard, &pe, &re)),
-                            },
-                            r = &mut replica_run => match r {
-                                Ok(done) => {
-                                    ctx.hedge_wins.fetch_add(1, AtomicOrdering::Relaxed);
-                                    Ok(done)
-                                }
-                                Err(re) => primary_run
-                                    .await
-                                    .map_err(|pe| both_failed(shard, &pe, &re)),
-                            },
-                        }
-                    }
-                }
-            }
-            // Replica without a hedge delay: pure failover.
-            (Some(rep), None) => match primary_run.await {
-                Ok(done) => Ok(done),
-                Err(pe) => run_shard_stream(shard, rep, ctx.clone())
-                    .await
-                    .map_err(|re| both_failed(shard, &pe, &re)),
-            },
-            (None, _) => primary_run.await,
-        }
-    };
-    match limits.shard_deadline {
-        Some(deadline) => tokio::time::timeout(deadline, attempt).await.map_err(|_| {
-            Status::deadline_exceeded(format!(
-                "shard {shard} exceeded its {}ms deadline",
-                deadline.as_millis()
-            ))
-        })?,
-        None => attempt.await,
-    }
-}
-
-pub(super) fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
-    Status::unavailable(format!(
-        "shard {shard}: primary failed ({primary}); replica failed ({replica})"
-    ))
 }
 
 impl CoordinatorServiceImpl {
@@ -314,7 +279,9 @@ impl CoordinatorServiceImpl {
         let mut identities = HashMap::new();
         let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
         for _ in 0..scan.active {
-            let (shard, wall_ms, done) = scan.next_done().await?;
+            let Some((shard, wall_ms, done)) = scan.next_done(self).await? else {
+                continue;
+            };
             for hit in &done.hits {
                 if let Some(identity) = hit.identity.as_ref() {
                     identities.insert((shard, hit.vector_id), identity.clone());

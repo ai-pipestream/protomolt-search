@@ -237,7 +237,7 @@ async fn candidate_depth_sizes_the_walk_and_is_reported() {
 
     let (shallow, shallow_summary) = node_stream(node, query_vector, Some(16)).await.unwrap();
     let (deep, deep_summary) = node_stream(node, query_vector, Some(400)).await.unwrap();
-    assert!(shallow_summary.completed && deep_summary.completed);
+    assert!(shallow_summary.certified() && deep_summary.certified());
     assert!(
         deep.len() > shallow.len() && deep_summary.blocks_scanned > shallow_summary.blocks_scanned,
         "depth 16 emitted {} rows over {} scored, depth 400 emitted {} over {}",

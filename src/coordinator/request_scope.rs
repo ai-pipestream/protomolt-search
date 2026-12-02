@@ -1,0 +1,436 @@
+//! One public request's execution policy and the record of what its shards
+//! did. The entry point of a request installs a scope; every fan-out of the
+//! request reads its timeout from it and reports shards to it, and the entry
+//! point turns the record into the response's status, coverage and issues.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::time::Instant;
+use tonic::Status;
+
+use super::health_ledger::HealthLedger;
+use super::request_policy::RequestPolicy;
+use crate::pb::{
+    DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus,
+    ShardQueryStats,
+};
+use crate::query_status::{may_degrade, shard_reason, QueryOutcome};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Unplanned,
+    Complete,
+    Partial,
+    Missing,
+}
+
+/// A row the answer keeps from a shard that stopped answering.
+pub(crate) struct KeptRow {
+    pub(crate) id: u64,
+    /// The identity the row arrived with: `Some(None)` for a row that has
+    /// none, `None` for a row whose stream carried no identities.
+    pub(crate) identity: Option<Option<DocumentIdentity>>,
+}
+
+/// A shard that stopped answering, as a fan-out reports it.
+pub(crate) struct ShardLoss<'a> {
+    pub(crate) shard: usize,
+    pub(crate) stage: QueryStage,
+    /// The address that was asked.
+    pub(crate) target: &'a str,
+    pub(crate) error: &'a Status,
+    /// How many rows the answer keeps from the shard.
+    pub(crate) rows: u64,
+    /// Those rows, when this request holds them; a later stage that needs
+    /// the shard for one of them is refused.
+    pub(crate) retained: Vec<KeptRow>,
+    pub(crate) elapsed: Duration,
+}
+
+/// A shard that answered a stage in full.
+pub(crate) struct ShardAnswer<'a> {
+    pub(crate) shard: usize,
+    pub(crate) stage: QueryStage,
+    pub(crate) target: &'a str,
+    pub(crate) rows: u64,
+    pub(crate) elapsed: Duration,
+}
+
+struct ScopeState {
+    shards: Vec<Coverage>,
+    /// What a relay shard reported about the shards below it.
+    below: Vec<Option<QueryCoverage>>,
+    lost_targets: HashSet<String>,
+    issues: Vec<QueryIssue>,
+    stats: Vec<ShardQueryStats>,
+    /// Rows kept from shards that stopped answering, each with the
+    /// identity it arrived with.
+    retained: HashMap<u64, Option<Option<DocumentIdentity>>>,
+    timed_out: bool,
+}
+
+pub(crate) struct RequestScope {
+    policy: RequestPolicy,
+    fanout_deadline: Instant,
+    query_deadline: Instant,
+    /// Each shard's primary address, in fan-out order.
+    primaries: Vec<String>,
+    ledger: Arc<HealthLedger>,
+    state: Mutex<ScopeState>,
+}
+
+impl RequestScope {
+    pub(crate) fn new(
+        policy: RequestPolicy,
+        primaries: Vec<String>,
+        ledger: Arc<HealthLedger>,
+    ) -> Self {
+        let now = Instant::now();
+        let shards = primaries.len();
+        Self {
+            policy,
+            fanout_deadline: now + policy.fanout_budget(),
+            query_deadline: now + policy.budget,
+            primaries,
+            ledger,
+            state: Mutex::new(ScopeState {
+                shards: vec![Coverage::Unplanned; shards],
+                below: vec![None; shards],
+                lost_targets: HashSet::new(),
+                issues: Vec::new(),
+                stats: Vec::new(),
+                retained: HashMap::new(),
+                timed_out: false,
+            }),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, ScopeState> {
+        self.state.lock().expect("request scope poisoned")
+    }
+
+    pub(crate) fn allows_partial(&self) -> bool {
+        self.policy.allow_partial
+    }
+
+    pub(crate) fn budget(&self) -> Duration {
+        self.policy.budget
+    }
+
+    pub(crate) fn query_deadline(&self) -> Instant {
+        self.query_deadline
+    }
+
+    /// When a fan-out that starts now must stop waiting for its shards: the
+    /// shard timeout from now, or the end of the request's fan-out budget.
+    pub(crate) fn fanout_deadline(&self) -> Instant {
+        (Instant::now() + self.policy.shard_timeout).min(self.fanout_deadline)
+    }
+
+    pub(crate) fn is_lost(&self, shard: usize) -> bool {
+        matches!(
+            self.state().shards.get(shard),
+            Some(Coverage::Partial | Coverage::Missing)
+        )
+    }
+
+    /// Whether the request goes on without any shard.
+    pub(crate) fn any_lost(&self) -> bool {
+        let lost = |shard: &Coverage| matches!(shard, Coverage::Partial | Coverage::Missing);
+        self.state().shards.iter().any(lost)
+    }
+
+    pub(crate) fn lost_target(&self, addr: &str) -> bool {
+        self.state().lost_targets.contains(addr)
+    }
+
+    /// Whether the answer may go on without the shard that returned `error`.
+    pub(crate) fn may_lose(&self, error: &Status) -> bool {
+        self.policy.allow_partial && may_degrade(shard_reason(error))
+    }
+
+    /// Record a shard the answer goes on without. The caller has checked
+    /// [`Self::may_lose`].
+    pub(crate) fn lose(&self, loss: ShardLoss<'_>) {
+        let reason = shard_reason(loss.error);
+        let mut state = self.state();
+        let kept = loss.rows > 0 || state.shards[loss.shard] == Coverage::Partial;
+        state.shards[loss.shard] = if kept {
+            Coverage::Partial
+        } else {
+            Coverage::Missing
+        };
+        state.below[loss.shard] = None;
+        state.lost_targets.insert(loss.target.to_string());
+        state
+            .retained
+            .extend(loss.retained.into_iter().map(|row| (row.id, row.identity)));
+        state.timed_out |= reason == QueryIssueReason::ShardTimeout;
+        state.issues.push(QueryIssue {
+            reason: reason as i32,
+            stage: loss.stage as i32,
+            shard: Some(loss.shard as u32),
+            target: loss.target.to_string(),
+            detail: loss.error.message().to_string(),
+            rows_retained: loss.rows,
+        });
+        if self.policy.include_shard_stats {
+            state.stats.push(ShardQueryStats {
+                shard: loss.shard as u32,
+                stage: loss.stage as i32,
+                status: if kept {
+                    QueryStatus::Warn
+                } else {
+                    QueryStatus::Failed
+                } as i32,
+                target: loss.target.to_string(),
+                served_by_replica: self.primaries[loss.shard] != loss.target,
+                rows_received: loss.rows,
+                elapsed_ms: loss.elapsed.as_secs_f32() * 1e3,
+            });
+        }
+        drop(state);
+        self.ledger.issue(&self.primaries[loss.shard], reason);
+    }
+
+    /// Record that a shard's replica answered because its primary failed.
+    /// The rows are complete, so this is recorded whatever the request
+    /// allows.
+    pub(crate) fn failover(&self, shard: usize, stage: QueryStage, primary_error: &Status) {
+        let primary = &self.primaries[shard];
+        self.state().issues.push(QueryIssue {
+            reason: QueryIssueReason::ReplicaFailover as i32,
+            stage: stage as i32,
+            shard: Some(shard as u32),
+            target: primary.clone(),
+            detail: primary_error.message().to_string(),
+            rows_retained: 0,
+        });
+        self.ledger
+            .issue(primary, QueryIssueReason::ReplicaFailover);
+    }
+
+    /// Record a shard that answered a stage in full.
+    pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
+        let primary = self.primaries[answer.shard] == answer.target;
+        let mut state = self.state();
+        if state.shards[answer.shard] == Coverage::Unplanned {
+            state.shards[answer.shard] = Coverage::Complete;
+        }
+        if self.policy.include_shard_stats {
+            state.stats.push(ShardQueryStats {
+                shard: answer.shard as u32,
+                stage: answer.stage as i32,
+                status: QueryStatus::Success as i32,
+                target: answer.target.to_string(),
+                served_by_replica: !primary,
+                rows_received: answer.rows,
+                elapsed_ms: answer.elapsed.as_secs_f32() * 1e3,
+            });
+        }
+        drop(state);
+        if primary {
+            self.ledger.query_ok(answer.target);
+        }
+    }
+
+    /// Take over what a shard said about its own answer. A relay may report
+    /// the shards below it it went on without: its coverage counts in place
+    /// of the relay's one shard, and each of its issues is listed under the
+    /// relay's own shard index. The relay itself still answers, so later
+    /// stages keep asking it.
+    pub(crate) fn below(
+        &self,
+        shard: usize,
+        status: i32,
+        coverage: Option<QueryCoverage>,
+        issues: Vec<QueryIssue>,
+    ) -> Result<(), Status> {
+        complete_or_refused(shard, status, &issues, self.policy.allow_partial)?;
+        let mut state = self.state();
+        if let Some(below) = coverage {
+            state.timed_out |= below.timed_out;
+            state.below[shard] = Some(below);
+        }
+        state
+            .issues
+            .extend(issues.into_iter().map(|issue| QueryIssue {
+                shard: Some(shard as u32),
+                ..issue
+            }));
+        Ok(())
+    }
+
+    /// Record that an optional stage did not run, or left rows as the stage
+    /// before it ranked them. Returns false when the query must fail
+    /// instead: the reason is not one an answer may stand on, or the
+    /// request refuses a partial answer. Rows a stage had no input for are
+    /// all still in the answer, so that reason is recorded either way.
+    pub(crate) fn stage_fell_back(
+        &self,
+        reason: QueryIssueReason,
+        stage: QueryStage,
+        detail: String,
+    ) -> bool {
+        let always = reason == QueryIssueReason::MissingCandidate;
+        if !may_degrade(reason) || !(always || self.policy.allow_partial) {
+            return false;
+        }
+        let mut state = self.state();
+        state.timed_out |= reason == QueryIssueReason::StageTimeout;
+        state.issues.push(QueryIssue {
+            reason: reason as i32,
+            stage: stage as i32,
+            shard: None,
+            target: String::new(),
+            detail,
+            rows_retained: 0,
+        });
+        true
+    }
+
+    /// Refuse a later stage that needs rows whose shard stopped answering:
+    /// the stage cannot be served for them, and serving it for the rest
+    /// would present those rows as if it had been.
+    pub(crate) fn refuse_retained(&self, ids: &[u64], stage: &str) -> Result<(), Status> {
+        let state = self.state();
+        match ids.iter().find(|id| state.retained.contains_key(id)) {
+            None => Ok(()),
+            Some(id) => Err(retained_row_needs(stage, *id)),
+        }
+    }
+
+    /// Take out of `ids` the rows kept from shards that stopped answering,
+    /// and return each with the identity it arrived with. A kept row that
+    /// arrived without one cannot be presented: its shard is the only one
+    /// that knows it.
+    pub(crate) fn kept_identities(
+        &self,
+        ids: &mut Vec<u64>,
+    ) -> Result<HashMap<u64, Option<DocumentIdentity>>, Status> {
+        let state = self.state();
+        let mut kept = HashMap::new();
+        for id in ids.iter() {
+            match state.retained.get(id) {
+                None => {}
+                Some(None) => return Err(retained_row_needs("document identity", *id)),
+                Some(Some(identity)) => {
+                    kept.insert(*id, identity.clone());
+                }
+            }
+        }
+        ids.retain(|id| !kept.contains_key(id));
+        Ok(kept)
+    }
+
+    /// Fail a request no shard answered: an answer needs at least one
+    /// planned shard that completed, or rows kept from one that did not.
+    pub(crate) fn require_an_answer(&self) -> Result<(), Status> {
+        let state = self.state();
+        let planned = state
+            .shards
+            .iter()
+            .filter(|shard| **shard != Coverage::Unplanned)
+            .count();
+        let missing = state
+            .shards
+            .iter()
+            .filter(|shard| **shard == Coverage::Missing)
+            .count();
+        if planned == 0 || missing < planned {
+            return Ok(());
+        }
+        let cause = state
+            .issues
+            .last()
+            .map_or_else(String::new, |issue| format!(": {}", issue.detail));
+        Err(Status::unavailable(format!(
+            "none of the {planned} shards the query asked answered{cause}"
+        )))
+    }
+
+    /// The status, coverage and issues as they stand.
+    pub(crate) fn outcome(&self) -> QueryOutcome {
+        let state = self.state();
+        let mut coverage = QueryCoverage {
+            timed_out: state.timed_out,
+            ..Default::default()
+        };
+        for (shard, below) in state.shards.iter().zip(&state.below) {
+            match (shard, below) {
+                (Coverage::Unplanned, _) => {}
+                (Coverage::Complete | Coverage::Partial, Some(below)) => {
+                    coverage.shards_planned += below.shards_planned;
+                    coverage.shards_complete += below.shards_complete;
+                    coverage.shards_partial += below.shards_partial;
+                    coverage.shards_missing += below.shards_missing;
+                }
+                (Coverage::Complete, None) => {
+                    coverage.shards_planned += 1;
+                    coverage.shards_complete += 1;
+                }
+                (Coverage::Partial, None) => {
+                    coverage.shards_planned += 1;
+                    coverage.shards_partial += 1;
+                }
+                (Coverage::Missing, _) => {
+                    coverage.shards_planned += 1;
+                    coverage.shards_missing += 1;
+                }
+            }
+        }
+        // Shards answer in whatever order the network delivers; the answer
+        // lists them by shard, with the issues of a whole stage last.
+        let mut issues = state.issues.clone();
+        issues.sort_by_key(|issue| (issue.shard.is_none(), issue.shard, issue.stage));
+        let mut shard_stats = state.stats.clone();
+        shard_stats.sort_by_key(|stats| (stats.shard, stats.stage));
+        QueryOutcome {
+            status: if issues.is_empty() {
+                QueryStatus::Success
+            } else {
+                QueryStatus::Warn
+            },
+            coverage,
+            issues,
+            shard_stats,
+        }
+    }
+}
+
+fn retained_row_needs(stage: &str, id: u64) -> Status {
+    Status::unavailable(format!(
+        "{stage} needs row {id}, kept from a shard that stopped answering; the query cannot be \
+         completed without that shard"
+    ))
+}
+
+/// Accept what a shard said about its own answer: complete, or partial
+/// with its causes when the caller accepts a partial answer.
+pub(crate) fn complete_or_refused(
+    shard: usize,
+    status: i32,
+    issues: &[QueryIssue],
+    allow_partial: bool,
+) -> Result<(), Status> {
+    let complete = status == QueryStatus::Success as i32 && issues.is_empty();
+    let partial = status == QueryStatus::Warn as i32 && !issues.is_empty() && allow_partial;
+    if complete || partial {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "shard {shard} reported status {status} with {} issues to a caller that {}",
+        issues.len(),
+        if allow_partial {
+            "accepts a partial answer only with its causes"
+        } else {
+            "refuses a partial answer"
+        }
+    )))
+}
+
+#[cfg(test)]
+#[path = "request_scope_tests.rs"]
+mod tests;

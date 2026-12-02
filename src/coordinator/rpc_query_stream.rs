@@ -69,6 +69,8 @@ impl CoordinatorServiceImpl {
         access: Option<&crate::pb::AccessDecision>,
     ) -> Result<(), Status> {
         self.require_topology_generation(query.required_topology_generation)?;
+        // An invalid timeout refuses the stream before it is accepted.
+        self.request_policy(request_policy::RequestAsks::from(query), None)?;
         // Bind a copy here; execution retains the original cursor for data-version checks.
         self.bind_query_cursor(&mut query.clone(), access)?;
         if query.explain {
@@ -143,26 +145,19 @@ impl QueryStreamTask {
             .with_stream_search(true)
             .with_bm25_stream(true)
             .with_query_progress(progress_tx);
-        let request_timeout =
-            (self.request.timeout_ms > 0).then(|| Duration::from_millis(self.request.timeout_ms));
-        let timeout = match (request_timeout, self.grpc_budget) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
+        // The query's own timeout, or the caller's shorter deadline, runs
+        // from here through the terminal completion.
+        let asks = request_policy::RequestAsks::from(&query);
+        let budget = match runner.request_policy(asks, self.grpc_budget) {
+            Ok(policy) => policy.budget,
+            Err(status) => return Some(Err(status)),
         };
-        let finish_deadline_us = query_finish_deadline(timeout);
-        let deadline = async move {
-            match timeout {
-                Some(duration) => tokio::time::sleep(duration).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
+        let deadline = tokio::time::sleep(budget);
         tokio::pin!(deadline);
         let attempt = runner.query_stream_attempt(
             query,
             self.access,
-            finish_deadline_us,
+            self.grpc_budget,
             progress_rx,
             query_progress::QueryStreamOutput {
                 tx,
@@ -176,22 +171,10 @@ impl QueryStreamTask {
             biased;
             _ = tx.closed() => None,
             _ = &mut deadline => Some(Err(Status::deadline_exceeded(format!(
-                "QueryStream exceeded its {}ms deadline", self.request.timeout_ms)))),
+                "QueryStream exceeded its {}ms timeout", budget.as_millis())))),
             result = &mut attempt => Some(result),
         }
     }
-}
-
-fn query_finish_deadline(timeout: Option<Duration>) -> u64 {
-    timeout.map_or(0, |duration| {
-        let now_us = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64;
-        now_us
-            .saturating_add(duration.as_micros().min(u128::from(u64::MAX)) as u64)
-            .max(1)
-    })
 }
 
 fn query_stream_completion(
@@ -200,8 +183,10 @@ fn query_stream_completion(
     scoring_fingerprints: Vec<String>,
 ) -> crate::pb::QueryStreamCompletion {
     match result {
+        // The response's own status, SUCCESS or WARN, is the completion's.
         Ok(response) => crate::pb::QueryStreamCompletion {
-            completed: true,
+            status: response.status,
+            issues: Vec::new(),
             response: Some(response),
             final_revision: revision,
             scoring_fingerprints,
@@ -210,7 +195,8 @@ fn query_stream_completion(
             error_disclosure: None,
         },
         Err(status) => crate::pb::QueryStreamCompletion {
-            completed: false,
+            status: crate::pb::QueryStatus::Failed as i32,
+            issues: vec![crate::query_status::failure_issue(&status)],
             response: None,
             final_revision: revision,
             scoring_fingerprints,

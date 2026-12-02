@@ -18,15 +18,6 @@ impl CoordinatorServiceImpl {
                 .await;
             }
             let grpc_budget = crate::relay::grpc_timeout(request.metadata());
-            let finish_deadline_us = grpc_budget.map_or(0, |dur| {
-                let now_us = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_micros() as u64;
-                now_us
-                    .saturating_add(dur.as_micros().min(u128::from(u64::MAX)) as u64)
-                    .max(1)
-            });
             let access = request
                 .extensions()
                 .get::<crate::pb::AccessDecision>()
@@ -34,7 +25,7 @@ impl CoordinatorServiceImpl {
             let request = request.into_inner();
             self.require_topology_generation(request.required_topology_generation)?;
             let response = self
-                .execute_query(request, access.as_ref(), finish_deadline_us)
+                .execute_query(request, access.as_ref(), grpc_budget)
                 .await?;
             Ok(Response::new(response))
         })
@@ -56,34 +47,50 @@ impl CoordinatorServiceImpl {
                 ))
                 .await;
             }
-            let mut req = request.into_inner();
-            if !req.field.is_empty() {
-                let scoped = self.for_vector_field(&req.field)?;
-                req.field.clear();
-                return Box::pin(SearchService::search(
-                    &scoped,
-                    crate::metrics::nested(Request::new(req)),
-                ))
-                .await;
-            }
-            if self.scoped_vector_scan() && self.query_read_versions.is_none() {
-                let mut filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
-                filters.floor_prune = req.floor_prune;
-                filters.floor_greediness_ppm = req.floor_greediness_ppm;
-                filters.floor_clamp_min = req.floor_clamp_min;
-                self.check_vector_scan(&filters, req.collapse_parents)?;
-                let (pinned, reads) = self.pin_read_versions().await?;
-                let result = Box::pin(SearchService::search(
-                    &pinned,
-                    crate::metrics::nested(Request::new(req)),
-                ))
-                .await;
-                pinned.validate_read_versions(&reads).await?;
-                return result;
-            }
-            self.search_vectors(req).await
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
+            let req = request.into_inner();
+            let asks = request_policy::RequestAsks::from(&req);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let mut response = scoped.search_routed(req).await?;
+                response.get_mut().set_outcome(scoped.disclosed_outcome()?);
+                Ok(response)
+            })
+            .await
         })
         .await
+    }
+
+    /// Narrow the search to its vector field and pin its read versions,
+    /// each by running the search again on the narrowed clone.
+    async fn search_routed(
+        &self,
+        mut req: SearchRequest,
+    ) -> Result<Response<SearchResponse>, Status> {
+        if !req.field.is_empty() {
+            let scoped = self.for_vector_field(&req.field)?;
+            req.field.clear();
+            return Box::pin(SearchService::search(
+                &scoped,
+                crate::metrics::nested(Request::new(req)),
+            ))
+            .await;
+        }
+        if self.scoped_vector_scan() && self.query_read_versions.is_none() {
+            let mut filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
+            filters.floor_prune = req.floor_prune;
+            filters.floor_greediness_ppm = req.floor_greediness_ppm;
+            filters.floor_clamp_min = req.floor_clamp_min;
+            self.check_vector_scan(&filters, req.collapse_parents)?;
+            let (pinned, reads) = self.pin_read_versions().await?;
+            let result = Box::pin(SearchService::search(
+                &pinned,
+                crate::metrics::nested(Request::new(req)),
+            ))
+            .await;
+            pinned.validate_read_versions(&reads).await?;
+            return result;
+        }
+        self.search_vectors(req).await
     }
 
     /// The validated vector search past admission, scoping, and read pinning.
@@ -143,6 +150,7 @@ impl CoordinatorServiceImpl {
                 hits: collapsed.hits,
                 groups: collapsed.groups,
                 chunk_floor: collapsed.chunk_floor,
+                ..Default::default()
             }));
         }
         let result = self
@@ -170,6 +178,7 @@ impl CoordinatorServiceImpl {
             hits,
             groups: Vec::new(),
             chunk_floor: 0.0,
+            ..Default::default()
         }))
     }
 
@@ -202,6 +211,7 @@ impl CoordinatorServiceImpl {
                     hits: doc.hits,
                     groups: doc.groups,
                     chunk_floor: doc.chunk_floor,
+                    ..Default::default()
                 }));
             }
             self.fanout_search_collapse(&request_id, &req.vector, k, filters)
@@ -221,6 +231,7 @@ impl CoordinatorServiceImpl {
                 hits: streamed.hits,
                 groups: Vec::new(),
                 chunk_floor: 0.0,
+                ..Default::default()
             }));
         } else {
             self.fanout_search(&request_id, &req.vector, k, false, filters)
@@ -283,6 +294,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         hits: result.hits,
         groups: Vec::new(),
         chunk_floor: 0.0,
+        ..Default::default()
     }
 }
 
@@ -292,14 +304,36 @@ impl CoordinatorServiceImpl {
         request: Request<crate::pb::PhraseSearchRequest>,
     ) -> Result<Response<Bm25SearchResponse>, Status> {
         crate::metrics::timed(Route::PhraseSearch, request, |request| async move {
-        self.admit(&request.get_ref().collection)?;
-        if let Some(snapshot) = self.request_snapshot() {
-                return Box::pin(SearchService::phrase_search(&snapshot, crate::metrics::nested(request))).await;
-        }
-        let request = request.into_inner();
-        let base = request
-            .base
-            .ok_or_else(|| Status::invalid_argument("PhraseSearchRequest.base is required"))?;
+            self.admit(&request.get_ref().collection)?;
+            if let Some(snapshot) = self.request_snapshot() {
+                return Box::pin(SearchService::phrase_search(
+                    &snapshot,
+                    crate::metrics::nested(request),
+                ))
+                .await;
+            }
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
+            let request = request.into_inner();
+            let base = request
+                .base
+                .ok_or_else(|| Status::invalid_argument("PhraseSearchRequest.base is required"))?;
+            let options = request.options.unwrap_or_default();
+            let asks = request_policy::RequestAsks::from(&base);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let mut response = scoped.phrase_search_in_scope(base, options).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
+                Ok(Response::new(response))
+            })
+            .await
+        })
+        .await
+    }
+
+    async fn phrase_search_in_scope(
+        &self,
+        base: Bm25SearchRequest,
+        options: crate::pb::PhraseSearchOptions,
+    ) -> Result<Bm25SearchResponse, Status> {
         let k = self.resolve_k(base.k)?;
         if base.min_score.is_nan() || base.min_score == f32::NEG_INFINITY {
             return Err(Status::invalid_argument(
@@ -315,7 +349,6 @@ impl CoordinatorServiceImpl {
                 "phrase max-group scoring is not yet certified with score stages, stats, cardinality, or projections; use filters and facets, or issue an ordinary Bm25Search",
             ));
         }
-        let options = request.options.unwrap_or_default();
         let weight_per_token = if options.weight_per_token == 0.0 {
             1.0
         } else {
@@ -337,7 +370,7 @@ impl CoordinatorServiceImpl {
         } else {
             0.0
         };
-        Ok(Response::new(Bm25SearchResponse {
+        Ok(Bm25SearchResponse {
             execution_details_redacted: false,
             field_details_redacted: false,
             segments_total: 0,
@@ -351,8 +384,7 @@ impl CoordinatorServiceImpl {
             phrase_routing: Vec::new(),
             prefix_expansions: Vec::new(),
             synonym_expansions: Vec::new(),
-        }))
+            ..Default::default()
         })
-        .await
     }
 }

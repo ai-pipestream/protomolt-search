@@ -211,7 +211,7 @@ async fn streamed(
         .into_inner();
     while let Some(event) = events.next().await {
         if let Some(query_stream_response::Payload::Completion(completion)) = event?.payload {
-            if !completion.completed {
+            if !completion.answered() {
                 return Err(tonic::Status::new(
                     Code::from_i32(completion.error_code as i32),
                     completion.error_message,

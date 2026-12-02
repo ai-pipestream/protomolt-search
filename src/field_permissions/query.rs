@@ -29,6 +29,11 @@ impl FieldScope {
             collapse,
             explain,
             aggregate,
+            // How the request is executed names no field.
+            allow_partial_results: _,
+            shard_timeout_ms: _,
+            query_timeout_ms: _,
+            include_shard_stats: _,
         } = req;
         self.selection(
             selection

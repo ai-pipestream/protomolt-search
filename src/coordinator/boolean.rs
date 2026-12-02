@@ -312,18 +312,10 @@ impl CoordinatorServiceImpl {
                 continue;
             };
             let mut client = self.node_client(&self.node_addrs[shard])?;
-            let deadline = self.limits.shard_deadline;
+            let deadline = self.fanout_deadline();
             tasks.push(tokio::spawn(async move {
                 let call = client.evaluate_boolean(request);
-                let response = match deadline {
-                    Some(limit) => tokio::time::timeout(limit, call)
-                        .await
-                        .map_err(|_| {
-                            Status::deadline_exceeded("boolean evaluation shard deadline exceeded")
-                        })?
-                        .map(tonic::Response::into_inner),
-                    None => call.await.map(tonic::Response::into_inner),
-                }?;
+                let response = answer_by(deadline, "boolean evaluation", call).await?;
                 Ok::<_, Status>((shard, response))
             }));
         }

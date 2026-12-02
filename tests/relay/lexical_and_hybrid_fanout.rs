@@ -265,7 +265,7 @@ async fn a_parent_stop_mid_stream_yields_an_incomplete_bm25_certificate() {
         }
     };
     assert!(
-        !completion.completed,
+        !completion.certified(),
         "a stopped scan is not certified complete"
     );
     assert!(completion.response.is_none());
