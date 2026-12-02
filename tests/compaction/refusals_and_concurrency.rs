@@ -143,9 +143,9 @@ async fn slow_shard(
     (addr, handle, index_path)
 }
 
-/// A legacy two-RPC append caught between its calls holds the cut: the
-/// compaction waits at the row boundary and, when the row never completes,
-/// refuses naming the counts; once the vector lands, the same call runs.
+/// A two-call append caught between its calls stops the cut: the
+/// compaction refuses at once naming the counts, and the same call runs
+/// once the vector has landed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mid_row_append_refuses_the_cut_until_the_row_completes() {
     let (analysis, _mock) = start_mock_analysis().await;
