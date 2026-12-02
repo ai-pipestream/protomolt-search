@@ -66,8 +66,11 @@ impl NodeServiceImpl {
         if outcome.is_ok() || !install_began {
             // Everything the work directory held was copied into place at
             // staging (the catalog hashes its own copies), and a run that
-            // stopped before its install left nothing there to inspect. A
-            // failed install rolls back and leaves it for inspection.
+            // stopped before its install left nothing there to inspect.
+            // Once the install began the directory stays after a failure:
+            // a failed publication rolls back and leaves it for inspection,
+            // and an install refused before its marker or a closing flush
+            // that fails leaves it as well.
             if let Err(error) = std::fs::remove_dir_all(&pre.work_dir) {
                 eprintln!(
                     "compaction: removing the work directory {} failed: {error}",

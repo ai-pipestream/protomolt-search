@@ -145,7 +145,9 @@ generation binding — `docs/replay-from-segments.md`
 has the path and its qualification); a generation that began with preexisting
 state its log does not hold (a snapshot install's; compaction would drop the
 image); a compaction already running on the shard; no analysis backend; a non-empty work directory or a leftover
-staged segment; a work directory on another filesystem; a compacted store
+staged segment (a run without a WAL removes its own work directory when it
+stops before its install begins; a run with a WAL leaves it after any failure
+past the preflight, and so does a run without one whose install began); a work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose

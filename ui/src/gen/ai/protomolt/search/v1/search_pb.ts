@@ -22346,8 +22346,9 @@ export const NodeService: GenService<{
    * continue, tail the log into it, and cut over under one brief write
    * lock. Unary and long-running - the build reads the whole log and
    * re-analyzes every live document - so clients set a deadline in
-   * minutes, not seconds. Refuses by name when the shard has no WAL, the
-   * log carries legacy unclocked records, a compaction or bulk BM25 build
+   * minutes, not seconds. Refuses by name when the shard has no WAL and
+   * its catalog does not qualify for compaction from its sealed segments,
+   * the log carries legacy unclocked records, a compaction or bulk BM25 build
    * is already running, or the work directory is not empty. A row caught
    * between AddDocuments and AddVectors also refuses by name
    * (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
