@@ -1,6 +1,7 @@
 //! Request-owned shard capability discovery.
 use super::CoordinatorServiceImpl;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
 use tonic::Status;
@@ -55,7 +56,10 @@ impl ShardVectorRowProbe {
 
 /// Ask a shard, and its replica beside it, for the vector backend. The
 /// only clock is the fan-out's own deadline: how long a shard takes to
-/// answer never changes what the fan-out is told about it.
+/// answer never changes what the fan-out is told about it. A shard is
+/// silent only when neither copy said anything by then. Once one copy has
+/// failed, the shard is left to its fan-out call, which weighs what both
+/// copies say, whether the other copy ends in time or not.
 async fn probe_backend(
     addr: String,
     primary: crate::link::NodeLink,
@@ -67,31 +71,35 @@ async fn probe_backend(
             .await
             .map(tonic::Response::into_inner)
     };
+    let heard = AtomicBool::new(false);
     let answer = async {
         let Some(replica) = replica else {
             return ask(primary).await.ok();
         };
         let (first, second) = (ask(primary), ask(replica));
         tokio::pin!(first, second);
-        tokio::select! {
+        let other = tokio::select! {
             found = &mut first => match found {
-                Ok(backend) => Some(backend),
+                Ok(backend) => return Some(backend),
                 // A primary that refused is not waited on through its
                 // replica: its fan-out call reports the refusal.
-                Err(error) if crate::query_status::replica_may_answer(&error) => {
-                    second.await.ok()
-                }
-                Err(_) => None,
+                Err(error) if !crate::query_status::replica_may_answer(&error) => return None,
+                Err(_) => second.as_mut(),
             },
             found = &mut second => match found {
-                Ok(backend) => Some(backend),
-                Err(_) => first.await.ok(),
+                Ok(backend) => return Some(backend),
+                Err(_) => first.as_mut(),
             },
-        }
+        };
+        // One copy has spoken: the shard is not silent, whatever the
+        // other does by the deadline.
+        heard.store(true, Ordering::Relaxed);
+        other.await.ok()
     };
     match tokio::time::timeout_at(deadline, answer).await {
         Ok(Some(backend)) => Probed::Backend(addr, Box::new(backend)),
         Ok(None) => Probed::Unknown,
+        Err(_) if heard.load(Ordering::Relaxed) => Probed::Unknown,
         Err(_) => Probed::Silent(addr),
     }
 }

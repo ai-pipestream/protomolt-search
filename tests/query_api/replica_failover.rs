@@ -229,13 +229,20 @@ const ROUTES: [(&str, &str, QueryStage); 2] = [
 ];
 
 async fn ask(fleet: &FaultyFleet, route: &str) -> Result<Told, tonic::Status> {
-    let coordinator = fleet.replicated();
+    ask_of(&fleet.replicated(), fleet, route).await
+}
+
+async fn ask_of(
+    coordinator: &CoordinatorServiceImpl,
+    fleet: &FaultyFleet,
+    route: &str,
+) -> Result<Told, tonic::Status> {
     if route == "query" {
         let request = QueryRequest {
             shard_timeout_ms: Some(300),
             ..dense_page(&fleet.qvec, 8, "")
         };
-        let answer = query(&coordinator, request).await?;
+        let answer = query(coordinator, request).await?;
         return Ok((answer.status, rows(&answer), answer.coverage, answer.issues));
     }
     let request = SearchRequest {
@@ -329,6 +336,74 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_r
     fleet.faults.heal();
     assert_eq!(refused.code(), Code::PermissionDenied, "{refused}");
     assert_eq!(asked(), before, "the backend read");
+}
+
+/// Whether `answer` is the `DATA_LOSS` one copy reported, told beside the
+/// timeout of the copy that stayed silent.
+fn the_bad_copys_error(answer: &Result<Told, tonic::Status>) -> bool {
+    let Err(error) = answer else {
+        return false;
+    };
+    let told = error.message();
+    let both = told.contains("refused by the test") && told.contains("exceeded the shard timeout");
+    error.code() == Code::DataLoss && both
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_error_of_the_primary_stands_when_its_replica_never_answers() {
+    let fleet = FaultyFleet::start().await;
+    // The shard call of a plain search, the version read of a `Query`,
+    // and the backend read that opens a plain search. The request accepts
+    // a partial answer, and a bad copy is not a shard that is slow.
+    let calls = [
+        ("search", "SearchShard"),
+        ("query", "TermStats"),
+        ("search", "GetVectorBackend"),
+    ];
+    let mut replaced = Vec::new();
+    for (route, rpc) in calls {
+        fleet.faults.refuse(rpc, Code::DataLoss);
+        fleet.steady_calls.hang(rpc);
+        let answer = ask(&fleet, route).await;
+        fleet.faults.heal();
+        fleet.steady_calls.heal();
+        if !the_bad_copys_error(&answer) {
+            replaced.push(format!("{rpc}: {answer:?}"));
+        }
+    }
+    assert!(
+        replaced.is_empty(),
+        "not the primary's error: {replaced:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_error_of_a_hedged_replica_stands_when_its_primary_never_answers() {
+    use pipestream_search::coordinator::FanoutLimits;
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.replicated().with_limits(FanoutLimits {
+        hedge_delay: Some(std::time::Duration::from_millis(20)),
+        ..Default::default()
+    });
+    // The two hedged calls: the replica is asked beside a primary that is
+    // slow, reports a bad copy, and the primary then says nothing at all.
+    let mut replaced = Vec::new();
+    for (route, rpc) in [("search", "SearchShard"), ("query", "TermStats")] {
+        let asked = fleet.steady_calls.calls(rpc);
+        fleet.faults.hang(rpc);
+        fleet.steady_calls.refuse(rpc, Code::DataLoss);
+        let answer = ask_of(&coordinator, &fleet, route).await;
+        fleet.faults.heal();
+        fleet.steady_calls.heal();
+        assert!(fleet.steady_calls.calls(rpc) > asked, "{rpc}: hedged");
+        if !the_bad_copys_error(&answer) {
+            replaced.push(format!("{rpc}: {answer:?}"));
+        }
+    }
+    assert!(
+        replaced.is_empty(),
+        "not the replica's error: {replaced:#?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -118,7 +118,7 @@ impl CoordinatorServiceImpl {
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
         let rows = if !self.has_clustered_vectors() {
-            self.fleet_vector_identity(true).await?.rows
+            self.search_vector_identity().await?.rows
         } else if exact_fp32_scan {
             self.ensure_shard_vector_rows().await?;
             self.clustered_quality_identity()

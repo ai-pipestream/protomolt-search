@@ -10,6 +10,9 @@ use crate::pb::{
     DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, StreamSearchBatch,
 };
 
+#[path = "late_delivery_tests.rs"]
+mod late_delivery_tests;
+
 const SHARD_A: &str = "http://shard-a";
 const SHARD_B: &str = "http://shard-b";
 const SHARD_TIMEOUT: Duration = Duration::from_millis(5_000);

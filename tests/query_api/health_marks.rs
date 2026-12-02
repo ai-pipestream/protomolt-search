@@ -129,41 +129,49 @@ async fn every_shard_still_scanning_at_the_shard_timeout_is_marked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replica_that_answers_the_backend_read_is_reported_as_a_failover() {
+async fn the_backend_read_asks_a_replica_only_where_the_search_after_it_does() {
     use pipestream_search::pb::QueryStage;
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.replicated();
     let request = SearchRequest {
         k: 8,
         vector: fleet.qvec.clone(),
         ..Default::default()
     };
     let replica_read = || fleet.steady_calls.calls("GetVectorBackend");
-    let before = replica_read();
-    fleet.faults.refuse("GetVectorBackend", Code::Unavailable);
-    let answer = coordinator.search(Request::new(request)).await;
-    fleet.faults.heal();
-    let answer = answer.unwrap().into_inner();
-    assert!(replica_read() > before, "the replica read the backend");
-    assert_eq!(answer.status, QueryStatus::Warn as i32);
-    assert_eq!(answer.hits.len(), N_DOCS, "every row");
-    assert_eq!(answer.coverage, coverage(2, 2, 0));
-    let [issue] = answer.issues.as_slice() else {
-        panic!("{:?}", answer.issues);
-    };
-    let failover = QueryIssueReason::ReplicaFailover;
-    let told = (issue.reason, issue.stage, issue.shard, &issue.target);
     let admission = QueryStage::Admission as i32;
-    assert_eq!(told, (failover as i32, admission, Some(1), &fleet.primary));
+    // The unary search asks the replica of a failed primary, the streamed
+    // one primaries only. The read before each does as its search does.
+    let unary = (false, QueryIssueReason::ReplicaFailover, coverage(2, 2, 0));
+    let streamed = (true, QueryIssueReason::ShardUnavailable, coverage(2, 1, 1));
+    for (stream_search, reason, covered) in [unary, streamed] {
+        let coordinator = fleet.replicated().with_stream_search(stream_search);
+        let before = replica_read();
+        fleet.faults.refuse("GetVectorBackend", Code::Unavailable);
+        let answer = coordinator.search(Request::new(request.clone())).await;
+        fleet.faults.heal();
+        let answer = answer.unwrap().into_inner();
+        let told = format!("stream_search {stream_search}");
+        assert_eq!(replica_read() > before, !stream_search, "{told}");
+        assert_eq!(answer.status, QueryStatus::Warn as i32, "{told}");
+        let every_row = answer.hits.len() == N_DOCS;
+        assert_eq!(every_row, !stream_search, "{told}: {}", answer.hits.len());
+        assert_eq!(answer.coverage, covered, "{told}");
+        let [issue] = answer.issues.as_slice() else {
+            panic!("{told}: {:?}", answer.issues);
+        };
+        let said = (issue.reason, issue.stage, issue.shard, &issue.target);
+        let expected = (reason as i32, admission, Some(1), &fleet.primary);
+        assert_eq!(said, expected, "{told}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_primary_that_refuses_the_row_count_probe_is_not_waited_on_through_its_replica() {
+async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.replicated();
     // This call reads the vector backend in the probe only, and accepts a
     // partial answer: a shard that timed out would be left out of it.
-    let request = HybridSearchRequest {
+    let hybrid = |shard_timeout_ms: u32| HybridSearchRequest {
         text: "zebra".into(),
         vector: fleet.qvec.clone(),
         k: 8,
@@ -172,21 +180,28 @@ async fn a_primary_that_refuses_the_row_count_probe_is_not_waited_on_through_its
             leg_k: 8,
             ..Default::default()
         }),
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(shard_timeout_ms),
         ..Default::default()
     };
     let probed = || fleet.faults.calls("GetVectorBackend");
-    let before = probed();
-    fleet
-        .faults
-        .refuse("GetVectorBackend", Code::FailedPrecondition);
-    fleet.steady_calls.hang("GetVectorBackend");
-    let answer = coordinator.hybrid_search(Request::new(request)).await;
-    fleet.faults.heal();
-    fleet.steady_calls.heal();
-    let answer = answer.unwrap().into_inner();
-    assert!(probed() > before, "the primary was probed");
-    let told = (answer.status, answer.coverage, answer.issues);
     let whole = (QueryStatus::Success as i32, coverage(2, 2, 0), Vec::new());
-    assert_eq!(told, whole);
+    // A primary that refuses is not waited on through its replica. One
+    // that fails on its own is, for as long as the shard timeout lasts:
+    // the shard has then said something, and has not timed out.
+    for (code, shard_timeout_ms) in [(Code::FailedPrecondition, 30_000), (Code::Internal, 300)] {
+        let before = probed();
+        fleet.faults.refuse("GetVectorBackend", code);
+        fleet.steady_calls.hang("GetVectorBackend");
+        let started = std::time::Instant::now();
+        let answer = coordinator.hybrid_search(Request::new(hybrid(shard_timeout_ms)));
+        let answer = answer.await;
+        let took = started.elapsed();
+        fleet.faults.heal();
+        fleet.steady_calls.heal();
+        let answer = answer.unwrap().into_inner();
+        assert!(probed() > before, "{code:?}: the primary was probed");
+        let told = (answer.status, answer.coverage, answer.issues);
+        assert_eq!(told, whole, "{code:?}");
+        assert!(took.as_secs() < 30, "{code:?}: waited {took:?}");
+    }
 }

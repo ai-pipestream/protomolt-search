@@ -1,6 +1,7 @@
 //! Live filter selectivity and fleet-wide vector identity preflights.
 
 use super::*;
+use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
 use crate::pb::QueryStage;
 
 /// A shard's vector backend, with the primary's error when its replica
@@ -9,10 +10,16 @@ type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
 
 type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
 
+fn backend_read_timed_out() -> Status {
+    Status::deadline_exceeded("provider preflight exceeded the shard timeout")
+}
+
 /// Read shard `shard`'s vector backend from its primary, or from its
 /// replica when the primary fails with an error a replica may answer for.
+/// That error is noted in `failed`, for the clock the caller holds the two
+/// copies to, while the replica is awaited.
 async fn read_backend(
-    shard: usize,
+    (shard, failed): (usize, &FailedCopy),
     mut primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
 ) -> Result<BackendAnswer, Status> {
@@ -25,6 +32,7 @@ async fn read_backend(
     let Some(mut replica) = asked else {
         return Err(error);
     };
+    failed.primary(&error);
     match replica.get_vector_backend(request).await {
         Ok(backend) => Ok((backend.into_inner(), Some(error))),
         Err(replica_error) => Err(crate::query_status::both_failed(
@@ -109,16 +117,33 @@ impl CoordinatorServiceImpl {
         Ok(crate::dense_policy::selectivity_ppm(admitted, rows))
     }
 
+    /// The fleet's vector identity for a vector search. Every shard must be
+    /// configured. A replica answers for a primary that fails where the
+    /// search's own fan-out asks replicas too, which a streamed one does
+    /// not.
+    pub(crate) async fn search_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
+        self.fleet_vector_identity(true, !self.stream_search).await
+    }
+
+    /// The fleet's vector identity for a routed write, which lands on
+    /// primaries: an unconfigured shard is skipped and no replica is read.
+    pub(crate) async fn ingest_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
+        self.fleet_vector_identity(false, false).await
+    }
+
     /// Verify uniform vector provider kind, scoring fingerprint, and dimension
     /// across reachable shards. When `require_configured` is set, unconfigured
-    /// shards also fail preflight; otherwise they are skipped. A request that
-    /// accepts a partial answer goes on without a shard that cannot be read.
-    pub(crate) async fn fleet_vector_identity(
+    /// shards also fail preflight; otherwise they are skipped. With
+    /// `replicas`, a replica answers for a primary that fails on its own. A
+    /// request that accepts a partial answer goes on without a shard that
+    /// cannot be read.
+    async fn fleet_vector_identity(
         &self,
         require_configured: bool,
+        replicas: bool,
     ) -> Result<FleetVectorIdentity, Status> {
         let mut agreement = FleetAgreement::default();
-        for (shard, task) in self.spawn_backend_reads()? {
+        for (shard, task) in self.spawn_backend_reads(replicas)? {
             let (elapsed, read) = task
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
@@ -159,9 +184,9 @@ impl CoordinatorServiceImpl {
     }
 
     /// One backend read per shard the request still asks, each bounded by
-    /// the request's shard timeout. A replica answers for a primary that
-    /// fails on its own.
-    fn spawn_backend_reads(&self) -> Result<Vec<(usize, BackendRead)>, Status> {
+    /// the request's shard timeout. With `replicas`, a replica answers for
+    /// a primary that fails on its own.
+    fn spawn_backend_reads(&self, replicas: bool) -> Result<Vec<(usize, BackendRead)>, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         let deadline = self.request_deadline();
         for (shard, addr) in self.node_addrs.iter().enumerate() {
@@ -173,19 +198,16 @@ impl CoordinatorServiceImpl {
                 .replica_addrs
                 .get(shard)
                 .and_then(Option::as_deref)
+                .filter(|_| replicas)
                 .map(|replica| self.node_client(replica))
                 .transpose()?;
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                let read = read_backend(shard, primary, replica);
+                let failed = FailedCopy::default();
+                let read = read_backend((shard, &failed), primary, replica);
+                let late = || failed.timed_out(shard as u32, backend_read_timed_out());
                 let read = match deadline {
-                    Some(deadline) => tokio::time::timeout_at(deadline, read)
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(Status::deadline_exceeded(
-                                "provider preflight exceeded the shard timeout",
-                            ))
-                        }),
+                    Some(deadline) => by_deadline(deadline, read, late).await,
                     None => read.await,
                 };
                 (started.elapsed(), read)

@@ -388,19 +388,38 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
     assert_eq!(standing(), [Some(ShardTimeout), Some(ShardUnavailable)]);
 
-    // An identity exchange nobody answers: a shard whose lane is still
-    // open has not answered it.
-    let (mut fanout, _tx, _lanes) = two_shards();
-    fanout.mark_completed(0);
+    // An identity exchange nobody answers. Only a shard that was asked has
+    // not answered it: not one that was through before, and not one the
+    // exchange never came to ask behind a lane that takes no request.
+    let seen_well = || {
+        for addr in addrs {
+            coordinator.health.probe_ok(addr);
+            coordinator.health.query_ok(addr);
+        }
+    };
     let limits = crate::pb::StreamIdentityLimits {
         max_rows: 1,
         max_response_bytes: 1024,
         timeout_ms: 10,
     };
     let scans = [Some(scan.clone()), Some(scan)];
-    let mut terminal = [None, None];
-    let unanswered = fanout.resolve_identities(&[], &scans, &mut terminal, &limits);
-    let error = unanswered.await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
-    assert_eq!(standing(), [Some(ShardTimeout), Some(ShardTimeout)]);
+    for (asked, late) in [
+        (1, [None, Some(ShardTimeout)]),
+        (0, [Some(ShardTimeout), None]),
+    ] {
+        seen_well();
+        let (mut fanout, _tx, _lanes) = two_shards();
+        match asked {
+            1 => fanout.mark_completed(0),
+            _ => {
+                let full = fanout.floor_txs[0].as_ref().expect("an open lane");
+                full.try_send(StreamSearchRequest::default()).unwrap();
+            }
+        }
+        let mut terminal = [None, None];
+        let unanswered = fanout.resolve_identities(&[], &scans, &mut terminal, &limits);
+        let error = unanswered.await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(standing(), late, "shard {asked} was asked");
+    }
 }

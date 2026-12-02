@@ -4,6 +4,7 @@ use std::future::Future;
 
 use super::*;
 use crate::pb::QueryStage;
+use crate::query_status::both_failed;
 
 /// One shard, and the request in whose health record it is marked when a
 /// call to it fails.
@@ -19,6 +20,58 @@ impl ShardMark {
             scope.failed(self.shard, error);
         }
         answer
+    }
+}
+
+/// `call`'s answer when it comes by `deadline`, and `late()` otherwise.
+pub(in crate::coordinator) async fn by_deadline<T>(
+    deadline: tokio::time::Instant,
+    call: impl Future<Output = Result<T, Status>>,
+    late: impl FnOnce() -> Status,
+) -> Result<T, Status> {
+    tokio::time::timeout_at(deadline, call)
+        .await
+        .unwrap_or_else(|_| Err(late()))
+}
+
+/// What one copy of a shard failed with while its other copy is awaited,
+/// kept where the shard's clock reads it. The two copies have that one
+/// clock. A copy still silent when it runs out has timed out as a copy of
+/// its own, and its timeout is weighed beside the failure noted here,
+/// where a timeout of the pair as a whole would have replaced it.
+#[derive(Default)]
+pub(in crate::coordinator) struct FailedCopy(std::sync::Mutex<Option<Failed>>);
+
+/// The copy that failed, with its error.
+enum Failed {
+    Primary(Status),
+    Replica(Status),
+}
+
+impl FailedCopy {
+    /// The primary failed with `error`, and the replica is awaited.
+    pub(in crate::coordinator) fn primary(&self, error: &Status) {
+        self.note(Failed::Primary(error.clone()));
+    }
+
+    /// The replica failed with `error`, and the primary is awaited.
+    pub(in crate::coordinator) fn replica(&self, error: &Status) {
+        self.note(Failed::Replica(error.clone()));
+    }
+
+    fn note(&self, failed: Failed) {
+        *self.0.lock().expect("failed copy poisoned") = Some(failed);
+    }
+
+    /// The shard's error once its clock has run out: `late`, the timeout of
+    /// the copy still awaited, beside what the other copy failed with.
+    pub(in crate::coordinator) fn timed_out(&self, shard: u32, late: Status) -> Status {
+        let failed = self.0.lock().expect("failed copy poisoned").take();
+        match failed {
+            None => late,
+            Some(Failed::Primary(primary)) => both_failed(shard, &primary, &late),
+            Some(Failed::Replica(replica)) => both_failed(shard, &late, &replica),
+        }
     }
 }
 

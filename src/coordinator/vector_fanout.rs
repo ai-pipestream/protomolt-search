@@ -3,16 +3,16 @@
 mod dispatch;
 mod hedge;
 
-use std::sync::atomic::{AtomicU32, AtomicU8};
+use std::sync::atomic::AtomicU32;
 
 use super::*;
-pub(super) use hedge::run_shard_with_hedge;
+pub(super) use dispatch::{ShardDispatch, ShardDone, VectorAsk};
 
 /// Which of a shard's two copies an attempt asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Leg {
-    Primary = 1,
-    Replica = 2,
+    Primary = 0,
+    Replica = 1,
 }
 
 impl Leg {
@@ -24,17 +24,30 @@ impl Leg {
     }
 }
 
-/// Which of one shard's copies raised the global floor in a pass.
-#[derive(Default)]
-pub(super) struct RaisedBy(AtomicU8);
+/// Per copy of one shard, the bits of the highest value a floor of that
+/// copy raised the global floor to in a pass, negative infinity when it
+/// raised nothing. The other shards pruned rows under it that only this
+/// shard's rows outranked.
+pub(super) struct Raised([AtomicU32; 2]);
 
-impl RaisedBy {
-    fn note(&self, leg: Leg) {
-        self.0.fetch_or(leg as u8, AtomicOrdering::Release);
+impl Default for Raised {
+    fn default() -> Self {
+        let nothing = || AtomicU32::new(f32::NEG_INFINITY.to_bits());
+        Self([nothing(), nothing()])
+    }
+}
+
+impl Raised {
+    fn note(&self, leg: Leg, floor: f32) {
+        self.0[leg as usize].store(floor.to_bits(), AtomicOrdering::Release);
     }
 
-    fn by(&self, leg: Leg) -> bool {
-        self.0.load(AtomicOrdering::Acquire) & leg as u8 != 0
+    fn by(&self, leg: Leg) -> f32 {
+        f32::from_bits(self.0[leg as usize].load(AtomicOrdering::Acquire))
+    }
+
+    fn by_either(&self) -> f32 {
+        self.by(Leg::Primary).max(self.by(Leg::Replica))
     }
 }
 
@@ -65,12 +78,8 @@ pub(super) struct ShardQueryCtx {
     /// here; per-stream forwarders relay whatever is LATEST when they
     /// wake, so a burst of raises becomes one message per stream.
     pub(super) gfloor: Arc<watch::Sender<f32>>,
-    /// Per shard, the bits of the highest value a floor of its raised the
-    /// global one to, negative infinity when none did. The others pruned
-    /// rows under it that only that shard's rows outranked.
-    pub(super) raised_to: Arc<Vec<AtomicU32>>,
-    /// Per shard, the copies whose floors did that raising.
-    pub(super) raised_by: Arc<Vec<RaisedBy>>,
+    /// Per shard, how high each of its copies raised the global floor.
+    pub(super) raised: Arc<Vec<Raised>>,
     /// Hedge legs launched (a shard's primary outran its hedge delay) and
     /// hedge legs that beat their primary. Both are pure accounting: a
     /// benchmark cannot otherwise tell "no hedge fired" from "the hedge
@@ -132,10 +141,9 @@ fn observe_shard_floor(shard: u32, leg: Leg, ctx: &ShardQueryCtx, floor: f32) {
     let mut tracker = ctx.tracker.lock().expect("floor tracker mutex poisoned");
     let raised = tracker.observe(floor);
     if let Some(floor) = raised {
-        // Under the tracker's lock, so a shard's two legs record their
-        // raises in the order they happened.
-        ctx.raised_to[shard as usize].store(floor.to_bits(), AtomicOrdering::Release);
-        ctx.raised_by[shard as usize].note(leg);
+        // Under the tracker's lock, so the raises are recorded in the order
+        // they happened and the last one a copy records is its highest.
+        ctx.raised[shard as usize].note(leg, floor);
     }
     drop(tracker);
     if let Some(floor) = raised {
@@ -303,8 +311,8 @@ impl CoordinatorServiceImpl {
     /// Fan out a `SearchShard` vector search across configured shards, relaying
     /// monotone global floor raises through a conflating `watch` channel and
     /// applying [`FanoutLimits`] replica hedging and deadlines per shard. A
-    /// pass whose top `k` cannot stand without a shard the request goes on
-    /// without runs again over the shards that are left.
+    /// pass whose top `k` cannot stand runs again over the shards that are
+    /// left.
     pub async fn fanout_search(
         &self,
         request_id: &str,
@@ -321,75 +329,71 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
-        loop {
-            let pass = self.fanout_search_pass(request_id, vector, k, tie_complete, filters);
-            if let Some(result) = pass.await? {
-                return Ok(result);
-            }
-        }
-    }
-
-    /// One pass of [`Self::fanout_search`]; `None` when it must run again.
-    async fn fanout_search_pass(
-        &self,
-        request_id: &str,
-        vector: &[f32],
-        k: u32,
-        tie_complete: bool,
-        filters: &RequestFilters,
-    ) -> Result<Option<FanoutResult>, Status> {
-        let mut scan = self
-            .dispatch_vector_shards(request_id, vector, k, tie_complete, false, filters)
-            .await?;
-        let Some(replies) = scan.replies(self, Some(k as usize)).await? else {
-            return Ok(None);
+        let ask = VectorAsk {
+            request_id,
+            vector,
+            k,
+            tie_complete,
+            collapse: false,
+            filters,
         };
-        let mut identities = HashMap::new();
-        let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
-        for (shard, wall_ms, done) in replies {
-            for hit in &done.hits {
-                if let Some(identity) = hit.identity.as_ref() {
-                    identities.insert((shard, hit.vector_id), identity.clone());
-                }
-                if let Some(cand) = hit.rerank_candidate.as_ref() {
-                    rerank_candidates
-                        .entry(hit.vector_id)
-                        .or_insert_with(|| cand.clone());
-                }
-            }
-            scan.shard_hits.push((
-                shard,
-                done.hits
-                    .into_iter()
-                    .map(|h| (h.vector_id, h.score))
-                    .collect(),
-            ));
-            scan.shard_stats.push(done.stats);
-            scan.shard_wall_ms.push((shard, wall_ms));
-        }
-
-        scan.known.refuse_unknown(filters)?;
-
-        let hits = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
-            .into_iter()
-            .map(|h| ScoredHit {
-                identity: identities.get(&(h.shard, h.vector_id)).cloned(),
-                vector_id: h.vector_id,
-                score: h.score,
-                parent_id: 0,
-                rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
-            })
-            .collect();
-        Ok(Some(FanoutResult {
-            hits,
-            shard_stats: scan.shard_stats,
-            shard_hits: scan.shard_hits,
-            shard_wall_ms: scan.shard_wall_ms,
-            hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
-            hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
-            rerank_candidates,
-            shards_skipped: scan.skipped,
-            parents_colocated: false,
-        }))
+        let (scan, replies) = self.standing_vector_pass(&ask).await?;
+        best_rows(scan, replies, k, filters)
     }
+}
+
+/// The best `k` rows of the pass that stood.
+fn best_rows(
+    mut scan: ShardDispatch,
+    replies: Vec<ShardDone>,
+    k: u32,
+    filters: &RequestFilters,
+) -> Result<FanoutResult, Status> {
+    let mut identities = HashMap::new();
+    let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
+    for (shard, wall_ms, done) in replies {
+        for hit in &done.hits {
+            if let Some(identity) = hit.identity.as_ref() {
+                identities.insert((shard, hit.vector_id), identity.clone());
+            }
+            if let Some(cand) = hit.rerank_candidate.as_ref() {
+                rerank_candidates
+                    .entry(hit.vector_id)
+                    .or_insert_with(|| cand.clone());
+            }
+        }
+        scan.shard_hits.push((
+            shard,
+            done.hits
+                .into_iter()
+                .map(|h| (h.vector_id, h.score))
+                .collect(),
+        ));
+        scan.shard_stats.push(done.stats);
+        scan.shard_wall_ms.push((shard, wall_ms));
+    }
+
+    scan.known.refuse_unknown(filters)?;
+
+    let hits = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
+        .into_iter()
+        .map(|h| ScoredHit {
+            identity: identities.get(&(h.shard, h.vector_id)).cloned(),
+            vector_id: h.vector_id,
+            score: h.score,
+            parent_id: 0,
+            rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
+        })
+        .collect();
+    Ok(FanoutResult {
+        hits,
+        shard_stats: scan.shard_stats,
+        shard_hits: scan.shard_hits,
+        shard_wall_ms: scan.shard_wall_ms,
+        hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
+        hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
+        rerank_candidates,
+        shards_skipped: scan.skipped,
+        parents_colocated: false,
+    })
 }

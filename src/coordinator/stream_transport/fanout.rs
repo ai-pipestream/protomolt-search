@@ -47,6 +47,13 @@ impl Inbound {
             Err(error) => Self::Failed(shard, error),
         }
     }
+
+    /// The shard that delivered it.
+    pub(crate) fn shard(&self) -> usize {
+        match self {
+            Self::Message(shard, _) | Self::Closed(shard) | Self::Failed(shard, _) => *shard,
+        }
+    }
 }
 
 impl StreamFanout {
@@ -165,7 +172,17 @@ impl StreamFanout {
         &mut self,
         summaries: &[Option<StreamSearchSummary>],
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
-        match self.next_inbound().await? {
+        let inbound = self.next_inbound().await?;
+        self.message(inbound, summaries)
+    }
+
+    /// One delivery as [`Self::next_message`] returns it.
+    pub(in crate::coordinator) fn message(
+        &self,
+        inbound: Inbound,
+        summaries: &[Option<StreamSearchSummary>],
+    ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
+        match inbound {
             Inbound::Message(shard, message) => Ok(Some((shard, *message))),
             Inbound::Closed(shard) => closed_after_summary(shard, summaries).map(|()| None),
             Inbound::Failed(shard, error) => {

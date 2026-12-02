@@ -57,18 +57,30 @@ impl StreamRun<'_> {
         }
     }
 
-    /// A shard failed. The query goes on without it when the request allows
-    /// that for this error and the shard was still scanning; the rows it
-    /// had sent stay in the collector, because floors derived from them
-    /// have already pruned the other shards.
+    /// A shard failed. It is marked here, whatever the request then does
+    /// about it: a later stage may fail the query before the request is
+    /// told which shards it went on without.
     fn shard_failed(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         shard: usize,
         error: Status,
     ) -> Result<(), Status> {
+        coordinator.shard_failed(shard, &error);
+        self.go_on_without(coordinator, shard, error)
+    }
+
+    /// Go on without a failed shard when the request allows that for this
+    /// error and the shard was still scanning; the rows it had sent stay in
+    /// the collector, because floors derived from them have already pruned
+    /// the other shards. The query fails with the error otherwise.
+    fn go_on_without(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        error: Status,
+    ) -> Result<(), Status> {
         if !self.completion.scanning(shard) || !coordinator.fanout_terms().may_lose(&error) {
-            coordinator.shard_failed(shard, &error);
             return Err(shard_failure(shard, &error));
         }
         self.fanout.leave_out(shard);
@@ -78,8 +90,9 @@ impl StreamRun<'_> {
 
     /// The shard timeout passed. A message that was already here counts
     /// before the deadline does; every shard still scanning after those has
-    /// timed out.
+    /// timed out, and is marked so wherever the query ends.
     fn time_out(&mut self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
         for _ in 0..self.fanout.queued() {
             if self.completion.remaining == 0 {
                 return Ok(());
@@ -87,23 +100,33 @@ impl StreamRun<'_> {
             let Some(inbound) = self.fanout.queued_inbound() else {
                 break;
             };
-            self.inbound(coordinator, inbound)?;
-        }
-        let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
-        let late: Vec<usize> = (0..self.completion.summaries.len())
-            .filter(|shard| self.completion.scanning(*shard))
-            .collect();
-        // The query fails at the first of them when it may not go on
-        // without a shard; each of them was late all the same.
-        if !coordinator.fanout_terms().may_lose(&error) {
-            for shard in late.iter().skip(1) {
-                coordinator.shard_failed(*shard, &error);
+            let from = inbound.shard();
+            if let Err(status) = self.inbound(coordinator, inbound) {
+                self.mark_late(coordinator, &error, Some(from));
+                return Err(status);
             }
         }
-        for shard in late {
-            self.shard_failed(coordinator, shard, error.clone())?;
+        for shard in self.mark_late(coordinator, &error, None) {
+            self.go_on_without(coordinator, shard, error.clone())?;
         }
         Ok(())
+    }
+
+    /// Mark every shard still scanning, apart from `ended`, whose own
+    /// delivery ended the query, as timed out; returns them.
+    fn mark_late(
+        &self,
+        coordinator: &CoordinatorServiceImpl,
+        error: &Status,
+        ended: Option<usize>,
+    ) -> Vec<usize> {
+        let late: Vec<usize> = (0..self.completion.summaries.len())
+            .filter(|shard| Some(*shard) != ended && self.completion.scanning(*shard))
+            .collect();
+        for shard in &late {
+            coordinator.shard_failed(*shard, error);
+        }
+        late
     }
 
     fn message(

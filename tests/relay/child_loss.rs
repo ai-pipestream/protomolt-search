@@ -163,7 +163,7 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replica_relay_that_answers_in_part_does_not_replace_a_primary_whose_floor_went_up() {
+async fn a_replica_that_answers_under_a_floor_of_its_failed_primary_is_asked_again_alone() {
     let leaves = leaves().await;
     let l = &leaves.addrs;
     let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
@@ -174,58 +174,94 @@ async fn a_replica_relay_that_answers_in_part_does_not_replace_a_primary_whose_f
     let b_replica = relay_over(&[&l[2], &other_copy]).await;
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
     let asked = || first_leaf.calls("SearchShard");
-    let alone = CoordinatorServiceImpl::new(vec![a.clone()]);
-    let relay_a_alone = search(&alone, &query, true).await.unwrap();
+    // What the fleet answers when relay B's replica is the only copy.
+    let through_the_replica = CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()]);
+    let whole = search(&through_the_replica, &query, true).await.unwrap();
+    assert_eq!(whole.status, QueryStatus::Success as i32);
     let one_pass = asked();
     let root = CoordinatorServiceImpl::new(vec![a, b.clone()])
         .with_replicas(vec![None, Some(b_replica.clone())]);
     let refused = tonic::Code::Unavailable;
-    let replica_asked = || other_faults.calls("SearchShard");
+    let reasons = |answer: &SearchResponse| -> Vec<i32> {
+        answer.issues.iter().map(|issue| issue.reason).collect()
+    };
+    let failover = QueryIssueReason::ReplicaFailover as i32;
 
     // The primary relay sends its child's floor up and then fails with
-    // the child. Its replica has lost its copy of that child and answers
-    // without it: under a floor no row reaches, that answer lacks the rows
-    // relay A was pruned for, so relay B is lost and relay A asked again.
-    other_faults.refuse("SearchShard", refused);
-    let (before, replica_before) = (asked(), replica_asked());
-    faults.floor_then_refuse(f32::MAX, refused, &first_leaf, before + 1);
-    let partial = search(&root, &query, true).await.unwrap();
-    assert_eq!(partial.status, QueryStatus::Warn as i32);
-    assert!(replica_asked() > replica_before, "the replica was asked");
-    assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
-    assert_eq!(bits(&partial.hits), bits(&relay_a_alone.hits));
-    let [issue] = partial.issues.as_slice() else {
-        panic!("{:?}", partial.issues);
-    };
-    assert_eq!(issue.reason, QueryIssueReason::ShardUnavailable as i32);
-    assert_eq!((issue.shard, issue.target.as_str()), (Some(1), b.as_str()));
-    assert!(
-        issue.detail.contains("one copy answered in part"),
-        "{issue:?}"
-    );
-
-    // A floor that raised nothing leaves the replica's partial answer
-    // standing: one pass, and only the child is missing.
-    let before = asked();
-    faults.floor_then_refuse(f32::NEG_INFINITY, refused, &first_leaf, before + 1);
-    let partial = search(&root, &query, true).await.unwrap();
-    faults.heal();
-    assert_eq!(partial.status, QueryStatus::Warn as i32);
-    assert_eq!(asked() - before, one_pass, "one pass is enough");
-    assert_eq!(partial.coverage, leaves_counted(3, 1));
-
-    // With its copy of the child back, the replica answers in full.
-    other_faults.heal();
-    let whole = search(&alone, &query, true).await.unwrap();
-    assert_eq!(whole.status, QueryStatus::Success as i32);
+    // the child. No row reaches that floor: the replica, asked under it,
+    // answers in full with nothing, and relay A was pruned the same way.
+    // That pass cannot stand, so the shard is asked again through its
+    // replica alone, and relay A with it.
     let before = asked();
     faults.floor_then_refuse(f32::MAX, refused, &first_leaf, before + 1);
     let failed_over = search(&root, &query, true).await.unwrap();
-    faults.heal();
-    assert_eq!(asked() - before, one_pass, "the replica holds every row");
+    assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
+    assert_eq!(failed_over.status, QueryStatus::Warn as i32);
+    assert_eq!(bits(&failed_over.hits), bits(&whole.hits));
     assert_eq!(failed_over.coverage, leaves_counted(4, 0));
-    let reasons: Vec<i32> = failed_over.issues.iter().map(|i| i.reason).collect();
-    assert_eq!(reasons, vec![QueryIssueReason::ReplicaFailover as i32]);
+    assert_eq!(reasons(&failed_over), vec![failover]);
+
+    // A replica that has lost its copy of that child answers in part: its
+    // rows stay in the answer, under the child's issue and the failover.
+    other_faults.refuse("SearchShard", refused);
+    let want = search(&through_the_replica, &query, true).await.unwrap();
+    assert_eq!(want.coverage, leaves_counted(3, 1));
+    let before = asked();
+    faults.floor_then_refuse(f32::MAX, refused, &first_leaf, before + 1);
+    let partial = search(&root, &query, true).await.unwrap();
+    faults.heal();
+    other_faults.heal();
+    assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
+    assert_eq!(bits(&partial.hits), bits(&want.hits));
+    assert_eq!(partial.coverage, leaves_counted(3, 1));
+    let away = QueryIssueReason::ShardUnavailable as i32;
+    assert_eq!(reasons(&partial), vec![away, failover]);
+    let of_the_child = (Some(1), other_copy.as_str());
+    let child_issue = &partial.issues[0];
+    assert_eq!(
+        (child_issue.shard, child_issue.target.as_str()),
+        of_the_child
+    );
+    let _ = child;
+}
+
+/// Per target of the root's health report, its status and the reason of
+/// the issue standing against it.
+async fn standing(root: &CoordinatorServiceImpl) -> Vec<(i32, i32)> {
+    let request = pipestream_search::pb::ClusterHealthRequest {
+        collection: String::new(),
+    };
+    let report = root.cluster_health(tonic::Request::new(request)).await;
+    let targets = report.unwrap().into_inner().targets;
+    let told = |target: &pipestream_search::pb::ShardHealth| (target.status, target.standing_issue);
+    targets.iter().map(told).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_went_on_without_a_child_is_not_well_in_the_fleets_health() {
+    use pipestream_search::pb::HealthStatus;
+    let leaves = leaves().await;
+    let l = &leaves.addrs;
+    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
+    let a = relay_over(&[&l[0], &l[1]]).await;
+    let b = relay_over(&[&l[2], &child]).await;
+    let query = unit_vectors(1, DIM, 0x0C0D_E002);
+    let well = (HealthStatus::Ok as i32, 0);
+    let away = QueryIssueReason::ShardUnavailable as i32;
+    for (search_rpc, streamed) in [("SearchShard", false), ("StreamSearch", true)] {
+        let root =
+            CoordinatorServiceImpl::new(vec![a.clone(), b.clone()]).with_stream_search(streamed);
+        faults.refuse(search_rpc, tonic::Code::Unavailable);
+        let partial = search(&root, &query, true).await.unwrap();
+        faults.heal();
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{search_rpc}");
+        // The relay answers the probe, and its answer lacked a child.
+        let not_well = (HealthStatus::Warn as i32, away);
+        assert_eq!(standing(&root).await, vec![well, not_well], "{search_rpc}");
+        let whole = search(&root, &query, true).await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{search_rpc}");
+        assert_eq!(standing(&root).await, vec![well, well], "{search_rpc}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

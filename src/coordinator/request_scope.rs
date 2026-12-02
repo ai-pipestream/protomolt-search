@@ -256,10 +256,15 @@ impl RequestScope {
             .issue(primary, QueryIssueReason::ReplicaFailover);
     }
 
-    /// Record a shard that answered a stage in full.
+    /// Record a shard that answered a stage. Its primary is seen well only
+    /// by an answer that is whole: a relay that went on without shards
+    /// below it has answered, and is not well.
     pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
-        let primary = self.primaries[answer.shard] == answer.target;
         let mut state = self.state();
+        let whole = state.below[answer.shard].is_none_or(|below| {
+            below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
+        });
+        let primary = self.primaries[answer.shard] == answer.target && whole;
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
         }
@@ -295,8 +300,9 @@ impl RequestScope {
     /// Take over what a shard said about its own answer. A relay may report
     /// the shards below it it went on without: its coverage counts in place
     /// of the relay's one shard, and each of its issues is listed under the
-    /// relay's own shard index. The relay itself still answers, so later
-    /// stages keep asking it.
+    /// relay's own shard index and marks the relay's health as an issue of
+    /// its own would. The relay itself still answers, so later stages keep
+    /// asking it.
     pub(crate) fn below(
         &self,
         shard: usize,
@@ -305,6 +311,11 @@ impl RequestScope {
         issues: Vec<QueryIssue>,
     ) -> Result<(), Status> {
         complete_or_refused(shard, status, &issues, self.allows_partial())?;
+        for reason in issues.iter().map(|issue| issue.reason) {
+            if let Ok(reason) = QueryIssueReason::try_from(reason) {
+                self.ledger.issue(&self.primaries[shard], reason);
+            }
+        }
         let mut state = self.state();
         if let Some(below) = coverage {
             state.timed_out |= below.timed_out;

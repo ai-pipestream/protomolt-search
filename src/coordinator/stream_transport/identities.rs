@@ -105,7 +105,9 @@ impl StreamFanout {
         terminal: &mut [Option<StreamSearchSummary>],
         limits: &crate::pb::StreamIdentityLimits,
     ) -> Result<IdentityMaps, Status> {
-        let exchange = self.exchange_identities(hits, scans, terminal, limits);
+        // The shards asked that are not through with the exchange.
+        let mut awaited = vec![false; self.floor_txs.len()];
+        let exchange = self.exchange_identities(hits, (scans, terminal), limits, &mut awaited);
         let result = tokio::time::timeout(
             std::time::Duration::from_millis(u64::from(limits.timeout_ms)),
             exchange,
@@ -113,11 +115,8 @@ impl StreamFanout {
         .await
         .unwrap_or_else(|_| {
             let error = Status::deadline_exceeded("identity fan-out timed out");
-            // A lane still open belongs to a shard that has not answered.
-            for (shard, lane) in self.floor_txs.iter().enumerate() {
-                if lane.is_some() {
-                    self.mark_failed(shard, &error);
-                }
+            for shard in (0..awaited.len()).filter(|shard| awaited[*shard]) {
+                self.mark_failed(shard, &error);
             }
             Err(error)
         });
@@ -127,13 +126,19 @@ impl StreamFanout {
         }
     }
 
-    /// Ask every open shard for its hits' identities; returns how many
-    /// shards were asked.
-    async fn request_identities(&self, expected: &[Vec<u64>]) -> Result<usize, Status> {
+    /// Ask every open shard for its hits' identities, noting each in
+    /// `awaited` as its request goes out; returns how many shards were
+    /// asked.
+    async fn request_identities(
+        &self,
+        expected: &[Vec<u64>],
+        awaited: &mut [bool],
+    ) -> Result<usize, Status> {
         let mut remaining = 0usize;
         for (shard, tx) in self.floor_txs.iter().enumerate() {
             if let Some(tx) = tx {
                 remaining += 1;
+                awaited[shard] = true;
                 tx.send(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::ResolveIdentities(
                         crate::pb::ResolveStreamIdentities {
@@ -151,14 +156,24 @@ impl StreamFanout {
     async fn exchange_identities(
         &mut self,
         hits: &[MergedHit],
-        scans: &[Option<StreamSearchSummary>],
-        terminal: &mut [Option<StreamSearchSummary>],
+        (scans, terminal): (
+            &[Option<StreamSearchSummary>],
+            &mut [Option<StreamSearchSummary>],
+        ),
         limits: &crate::pb::StreamIdentityLimits,
+        awaited: &mut [bool],
     ) -> Result<IdentityMaps, Status> {
         let mut exchange = IdentityExchange::new(self.floor_txs.len(), hits, limits);
-        let mut remaining = self.request_identities(&exchange.expected).await?;
+        let asked: Vec<bool> = self.floor_txs.iter().map(Option::is_some).collect();
+        let mut remaining = self.request_identities(&exchange.expected, awaited).await?;
         while remaining > 0 {
-            let Some((shard, message)) = self.next_message(terminal).await? else {
+            let inbound = self.next_inbound().await?;
+            // A shard the query went on without is not asked, and may
+            // still deliver what it had queued: nothing it says counts.
+            if !asked[inbound.shard()] {
+                continue;
+            }
+            let Some((shard, message)) = self.message(inbound, terminal)? else {
                 continue;
             };
             if terminal[shard].is_some() {
@@ -185,6 +200,7 @@ impl StreamFanout {
                     }
                     terminal[shard] = Some(summary);
                     self.mark_completed(shard);
+                    awaited[shard] = false;
                     remaining -= 1;
                 }
                 _ => {

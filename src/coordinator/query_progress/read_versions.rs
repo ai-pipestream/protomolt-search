@@ -1,6 +1,7 @@
 //! Fresh physical read versions and their admission around one query.
 
 use super::*;
+use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
 use crate::pb::QueryStage;
 use crate::query_status::{both_failed, replica_may_answer};
 
@@ -26,17 +27,23 @@ async fn read_version(
 /// failed, the primary's error.
 type HedgedRead = (VersionRead, Option<Status>);
 
+fn version_read_timed_out() -> Status {
+    Status::deadline_exceeded("query version probe exceeded the shard timeout")
+}
+
 /// The replica's read for a primary that failed with `error`. A primary
 /// that refused the request fails the query whatever the replica would
-/// say.
+/// say. The error is noted for the shard's clock while the replica is
+/// awaited.
 async fn replica_read(
-    shard: usize,
+    (shard, failed): (usize, &FailedCopy),
     replica: impl std::future::Future<Output = Result<VersionRead, Status>>,
     error: Status,
 ) -> Result<HedgedRead, Status> {
     if !replica_may_answer(&error) {
         return Err(error);
     }
+    failed.primary(&error);
     match replica.await {
         Ok(read) => Ok((read, Some(error))),
         Err(replica_error) => Err(both_failed(shard as u32, &error, &replica_error)),
@@ -44,13 +51,16 @@ async fn replica_read(
 }
 
 /// Read from the primary, falling back to (or hedging with) the replica.
+/// What one copy fails with while the other is awaited is noted in
+/// `failed`, for the clock the caller holds the pair to.
 async fn read_version_hedged(
-    shard: usize,
+    (shard, failed): (usize, &FailedCopy),
     primary: (String, crate::link::NodeLink),
     replica: Option<(String, crate::link::NodeLink)>,
     visibility: Option<crate::pb::DocumentVisibility>,
     hedge_delay: Option<Duration>,
 ) -> Result<HedgedRead, Status> {
+    let pair = (shard, failed);
     let mut primary = Box::pin(read_version(primary, visibility.clone()));
     let Some(replica) = replica else {
         return Ok((primary.await?, None));
@@ -58,13 +68,13 @@ async fn read_version_hedged(
     let Some(delay) = hedge_delay else {
         return match primary.await {
             Ok(read) => Ok((read, None)),
-            Err(error) => replica_read(shard, read_version(replica, visibility), error).await,
+            Err(error) => replica_read(pair, read_version(replica, visibility), error).await,
         };
     };
     match tokio::time::timeout(delay, &mut primary).await {
         Ok(Ok(read)) => return Ok((read, None)),
         Ok(Err(error)) => {
-            return replica_read(shard, read_version(replica, visibility), error).await
+            return replica_read(pair, read_version(replica, visibility), error).await
         }
         Err(_) => {}
     }
@@ -72,14 +82,17 @@ async fn read_version_hedged(
     tokio::select! {
         result = &mut primary => match result {
             Ok(read) => Ok((read, None)),
-            Err(error) => replica_read(shard, replica, error).await,
+            Err(error) => replica_read(pair, replica, error).await,
         },
         result = &mut replica => match result {
             Ok(read) => Ok((read, None)),
-            Err(replica_error) => match primary.await {
-                Ok(read) => Ok((read, None)),
-                Err(error) => Err(both_failed(shard as u32, &error, &replica_error)),
-            },
+            Err(replica_error) => {
+                failed.replica(&replica_error);
+                match primary.await {
+                    Ok(read) => Ok((read, None)),
+                    Err(error) => Err(both_failed(shard as u32, &error, &replica_error)),
+                }
+            }
         },
     }
 }
@@ -112,14 +125,12 @@ impl CoordinatorServiceImpl {
             let hedge_delay = self.knobs.hedge_delay();
             tasks.spawn(async move {
                 let started = std::time::Instant::now();
-                let attempt = read_version_hedged(shard, primary, replica, visibility, hedge_delay);
-                let result = tokio::time::timeout_at(deadline, attempt)
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(Status::deadline_exceeded(
-                            "query version probe exceeded the shard timeout",
-                        ))
-                    });
+                // The shard's two copies have this one clock.
+                let failed = FailedCopy::default();
+                let pair = (shard, &failed);
+                let attempt = read_version_hedged(pair, primary, replica, visibility, hedge_delay);
+                let late = || failed.timed_out(shard as u32, version_read_timed_out());
+                let result = by_deadline(deadline, attempt, late).await;
                 (shard, started.elapsed(), result)
             });
         }

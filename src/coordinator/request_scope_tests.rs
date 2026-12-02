@@ -329,7 +329,8 @@ fn below_issue(reason: QueryIssueReason) -> QueryIssue {
 
 #[test]
 fn a_relays_coverage_counts_in_place_of_its_one_shard_and_its_issues_take_its_index() {
-    let scope = scope(RequestAsks::default());
+    let ledger = Arc::new(HealthLedger::default());
+    let scope = scope_with(RequestAsks::default(), &ledger);
     let below = QueryCoverage {
         shards_planned: 3,
         shards_complete: 2,
@@ -364,6 +365,16 @@ fn a_relays_coverage_counts_in_place_of_its_one_shard_and_its_issues_take_its_in
         }]
     );
     assert!(!scope.is_lost(1), "the relay itself still answers");
+    // The relay answered, and is not well: a probe does not clear what its
+    // answer said of the shard below it. A whole answer after it does.
+    ledger.probe_ok(B);
+    let late = Some(QueryIssueReason::ShardTimeout);
+    assert_eq!((ledger.standing(A), ledger.standing(B)), (None, late));
+    let again = scope_with(RequestAsks::default(), &ledger);
+    let whole = (QueryStatus::Success as i32, QueryCoverage::default());
+    again.below(1, whole.0, Some(whole.1), Vec::new()).unwrap();
+    answered(&again, 1, B, 5);
+    assert_eq!(ledger.standing(B), None);
 }
 
 #[test]
