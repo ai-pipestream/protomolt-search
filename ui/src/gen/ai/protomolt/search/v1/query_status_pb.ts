@@ -39,7 +39,8 @@ export type QueryIssue = Message<"ai.protomolt.search.v1.QueryIssue"> & {
   shard?: number | undefined;
 
   /**
-   * The address that was asked. Empty when execution details are withheld.
+   * The address that was asked; in an issue a relay forwards, the address of
+   * the child the relay asked. Empty when execution details are withheld.
    *
    * @generated from field: string target = 4;
    */
@@ -200,7 +201,7 @@ export enum QueryStatus {
 
   /**
    * The rows are valid, but a shard is missing or partial, a replica
-   * answered in place of its primary, or an optional stage fell back.
+   * answered because its primary failed, or an optional stage fell back.
    * `issues` names each cause and `coverage` counts the shards.
    *
    * @generated from enum value: QUERY_STATUS_WARN = 2;
@@ -209,7 +210,9 @@ export enum QueryStatus {
 
   /**
    * No usable answer. A unary RPC reports a failed query as a gRPC error,
-   * so this value appears only on a stream's terminal message.
+   * so as the status of a query this value appears only on a stream's
+   * terminal message. An entry of `shard_stats` uses it for a shard the
+   * answer has no rows from.
    *
    * @generated from enum value: QUERY_STATUS_FAILED = 3;
    */

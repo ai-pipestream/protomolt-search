@@ -9,11 +9,13 @@ enum QueryStatus {
   // Every planned shard and every stage answered in full.
   QUERY_STATUS_SUCCESS = 1;
   // The rows are valid, but a shard is missing or partial, a replica
-  // answered in place of its primary, or an optional stage fell back.
+  // answered because its primary failed, or an optional stage fell back.
   // `issues` names each cause and `coverage` counts the shards.
   QUERY_STATUS_WARN = 2;
   // No usable answer. A unary RPC reports a failed query as a gRPC error,
-  // so this value appears only on a stream's terminal message.
+  // so as the status of a query this value appears only on a stream's
+  // terminal message. An entry of `shard_stats` uses it for a shard the
+  // answer has no rows from.
   QUERY_STATUS_FAILED = 3;
 }
 
@@ -83,7 +85,8 @@ message QueryIssue {
   // coordinator's fan-out order. Absent for an issue of a whole stage. An
   // issue a relay forwards from one of its children names the relay's shard.
   optional uint32 shard = 3;
-  // The address that was asked. Empty when execution details are withheld.
+  // The address that was asked; in an issue a relay forwards, the address of
+  // the child the relay asked. Empty when execution details are withheld.
   string target = 4;
   // The error as it was received. Empty when execution details are withheld.
   string detail = 5;
