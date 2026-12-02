@@ -1,5 +1,6 @@
 //! A shard lost under the clustered vector provider, which answers for
-//! every shard before any shard is asked.
+//! every shard before any shard is asked, and whose labels the coordinator
+//! maps to shards from what every shard says of itself.
 
 use super::*;
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
@@ -117,4 +118,43 @@ async fn a_vector_query_under_a_clustered_provider_fails_once_a_shard_is_lost() 
     assert_eq!(error.code(), down, "{error}");
     let needs = "the clustered vector backend needs every shard, and shard 1";
     assert!(error.message().contains(needs), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet
+        .coordinator()
+        .with_clustered_turbovec(clustered_backend().await);
+    let request = HybridSearchRequest {
+        text: "zebra".into(),
+        vector: fleet.qvec.clone(),
+        k: 8,
+        shard_timeout_ms: Some(300),
+        query_timeout_ms: Some(5_000),
+        ..Default::default()
+    };
+    let ask = || async {
+        coordinator
+            .hybrid_search(Request::new(request.clone()))
+            .await
+            .map(|response| response.into_inner())
+    };
+    assert_eq!(ask().await.unwrap().status, QueryStatus::Success as i32);
+
+    // The label ranges come from every shard, so a shard that is silent
+    // about its own costs the query one shard timeout, not all its time.
+    fleet.faults.hang("Health");
+    let silent = ask().await.expect_err("shard 1 gave no label range");
+    fleet.faults.heal();
+    assert_eq!(silent.code(), tonic::Code::DeadlineExceeded, "{silent}");
+    let waited = "the label range of shard 1 exceeded the shard timeout";
+    assert!(silent.message().contains(waited), "{silent}");
+
+    // A shard that is down is lost at the statistics read, and the label
+    // ranges cannot be read without it.
+    fleet.faults.take_down(tonic::Code::Unavailable);
+    let down = ask().await.expect_err("shard 1 gave no label range");
+    fleet.faults.heal();
+    assert_eq!(down.code(), tonic::Code::Unavailable, "{down}");
 }

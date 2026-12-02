@@ -1,11 +1,14 @@
 //! A primary that fails while its replica answers: every row under a
 //! warning, fleet health that says so until the primary is seen well
-//! again, and no paging across the warning.
+//! again, and no paging across the warning. And the failures a replica is
+//! not asked about.
 
 use super::*;
 use pipestream_search::pb::{
-    ClusterHealthRequest, HealthStatus, QueryIssue, QueryIssueReason, QueryStage, QueryStatus,
+    ClusterHealthRequest, HealthStatus, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage,
+    QueryStatus, ScoredHit, SearchRequest,
 };
+use tonic::Code;
 
 const REFUSED: &str = "TermStats refused by the test";
 
@@ -211,4 +214,109 @@ async fn a_cursor_neither_starts_from_nor_continues_onto_a_page_served_under_a_w
     let resumed = page(&first.next_cursor).await.unwrap();
     assert_eq!(resumed.status, QueryStatus::Success as i32);
     assert_eq!(rows(&resumed), rows(&second));
+}
+
+/// What an answer says of itself: its status, rows, coverage and issues.
+type Told = (i32, Vec<(u64, u32)>, Option<QueryCoverage>, Vec<QueryIssue>);
+
+/// The two ways a replica comes to answer, each with the call its primary
+/// has to fail and the stage the failover is reported under. A plain
+/// search fails over in its shard call. A `Query` pins each shard to the
+/// copy that answers its version read, and asks no other copy after that.
+const ROUTES: [(&str, &str, QueryStage); 2] = [
+    ("search", "SearchShard", QueryStage::Dense),
+    ("query", "TermStats", QueryStage::Admission),
+];
+
+async fn ask(fleet: &FaultyFleet, route: &str) -> Result<Told, tonic::Status> {
+    let coordinator = fleet.replicated();
+    if route == "query" {
+        let request = QueryRequest {
+            shard_timeout_ms: Some(300),
+            ..dense_page(&fleet.qvec, 8, "")
+        };
+        let answer = query(&coordinator, request).await?;
+        return Ok((answer.status, rows(&answer), answer.coverage, answer.issues));
+    }
+    let request = SearchRequest {
+        k: 8,
+        vector: fleet.qvec.clone(),
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    };
+    let answer = coordinator
+        .search(Request::new(request))
+        .await?
+        .into_inner();
+    let score = |hit: &ScoredHit| (hit.vector_id, hit.score.to_bits());
+    let rows = answer.hits.iter().map(score).collect();
+    Ok((answer.status, rows, answer.coverage, answer.issues))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_answers_for_a_primary_whose_call_breaks_or_fails_on_its_own() {
+    let fleet = FaultyFleet::start().await;
+    for (route, rpc, stage) in ROUTES {
+        let well = ask(&fleet, route).await.unwrap();
+        assert_eq!(well.0, QueryStatus::Success as i32, "{route}");
+        // A reset stream, and three errors a shard gives of its own copy.
+        let own = [Code::Aborted, Code::Internal, Code::DataLoss].map(Some);
+        for fault in std::iter::once(None).chain(own) {
+            match fault {
+                None => fleet.faults.break_in_transit(rpc),
+                Some(code) => fleet.faults.refuse(rpc, code),
+            }
+            let (status, rows, covered, issues) = ask(&fleet, route).await.unwrap();
+            fleet.faults.heal();
+            let case = format!("{route}, {fault:?}");
+            assert_eq!(status, QueryStatus::Warn as i32, "{case}");
+            assert_eq!(rows, well.1, "{case}: the same rows");
+            assert_eq!(covered, coverage(2, 2, 0), "{case}");
+            let [issue] = issues.as_slice() else {
+                panic!("{case}: {issues:?}");
+            };
+            let told = (issue.reason, issue.stage, issue.shard, &issue.target);
+            let failover = QueryIssueReason::ReplicaFailover as i32;
+            let of_the_primary = (failover, stage as i32, Some(1), &fleet.primary);
+            assert_eq!(told, of_the_primary, "{case}");
+            assert!(!issue.detail.is_empty(), "{case}: the primary's error");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_replica_unasked() {
+    let fleet = FaultyFleet::start().await;
+    for (route, rpc, _) in ROUTES {
+        let well = ask(&fleet, route).await.unwrap();
+        assert_eq!(well.0, QueryStatus::Success as i32, "{route}");
+        let asked = || fleet.steady_calls.calls(rpc);
+        assert_eq!(asked(), 0, "{route}: the primary answered");
+        for code in [
+            Code::InvalidArgument,
+            Code::PermissionDenied,
+            Code::FailedPrecondition,
+        ] {
+            fleet.faults.refuse(rpc, code);
+            let refused = ask(&fleet, route).await.unwrap_err();
+            fleet.faults.heal();
+            assert_eq!(refused.code(), code, "{route}: {refused}");
+            assert_eq!(asked(), 0, "{route}, {code:?}");
+        }
+        // A primary that says nothing runs out the shard timeout its
+        // replica shares with it.
+        fleet.faults.hang(rpc);
+        let (status, rows, _, issues) = ask(&fleet, route).await.unwrap();
+        fleet.faults.heal();
+        assert_eq!(status, QueryStatus::Warn as i32, "{route}");
+        assert!(rows.len() < well.1.len(), "{route}: shard 1's rows");
+        let reasons: Vec<i32> = issues.iter().map(|issue| issue.reason).collect();
+        let timed_out = QueryIssueReason::ShardTimeout as i32;
+        assert_eq!(reasons, vec![timed_out], "{route}");
+        assert_eq!(
+            asked(),
+            0,
+            "{route}: the timeout was the primary's to spend"
+        );
+    }
 }

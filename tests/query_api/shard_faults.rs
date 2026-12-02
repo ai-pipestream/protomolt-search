@@ -1,6 +1,6 @@
 //! A shard that fails one call of a query: lost in the BM25 scoring round,
-//! in the hybrid call, to the shard timeout, or to an error no request can
-//! accept an answer without.
+//! in the hybrid call, to the shard timeout, to a call that breaks in
+//! transit, or to an error no request can accept an answer without.
 
 use super::*;
 use pipestream_search::pb::{QueryIssue, QueryIssueReason, QueryStage, QueryStatus};
@@ -362,4 +362,36 @@ async fn a_route_that_needs_every_shard_fails_at_the_call_its_shard_fails() {
             );
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_that_breaks_in_transit_is_a_shard_that_is_away() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    let request = |allow_partial_results| QueryRequest {
+        k: 8,
+        selection: Some(dense_leaf("vec", &fleet.qvec)),
+        allow_partial_results,
+        ..Default::default()
+    };
+    let whole = query(&coordinator, request(None)).await.unwrap();
+    assert_eq!(whole.status, QueryStatus::Success as i32);
+
+    // The node sends no status: the coordinator makes one of the reset. A
+    // `Query` is pinned to the copy its version read found, so no replica
+    // would be asked either.
+    fleet.faults.break_in_transit("SearchShard");
+    let partial = query(&coordinator, request(None)).await.unwrap();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(partial.coverage, coverage(2, 1, 1));
+    let [issue] = partial.issues.as_slice() else {
+        panic!("{:?}", partial.issues);
+    };
+    let told = (issue.reason, issue.stage, issue.shard);
+    let away = QueryIssueReason::ShardUnavailable as i32;
+    assert_eq!(told, (away, QueryStage::Dense as i32, Some(1)));
+    let error = query(&coordinator, request(Some(false)))
+        .await
+        .expect_err("no partial answer was accepted");
+    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
 }

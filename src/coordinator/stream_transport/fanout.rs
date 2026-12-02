@@ -36,6 +36,16 @@ pub(crate) enum Inbound {
     Failed(usize, Status),
 }
 
+impl Inbound {
+    fn of((shard, item): (usize, Result<Option<StreamSearchResponse>, Status>)) -> Self {
+        match item {
+            Ok(Some(message)) => Self::Message(shard, Box::new(message)),
+            Ok(None) => Self::Closed(shard),
+            Err(error) => Self::Failed(shard, error),
+        }
+    }
+}
+
 impl StreamFanout {
     /// Send one typed frame to a lane, signed when a key is configured.
     pub(in crate::coordinator) fn send_signal(
@@ -126,14 +136,20 @@ impl StreamFanout {
     /// The next delivery of the merged lane, with a shard's failure as it
     /// was received.
     pub(crate) async fn next_inbound(&mut self) -> Result<Inbound, Status> {
-        let Some((shard, item)) = self.merged_rx.recv().await else {
-            return Err(Status::internal("stream fan-out ended without all shards"));
-        };
-        Ok(match item {
-            Ok(Some(message)) => Inbound::Message(shard, Box::new(message)),
-            Ok(None) => Inbound::Closed(shard),
-            Err(error) => Inbound::Failed(shard, error),
-        })
+        match self.merged_rx.recv().await {
+            Some(delivery) => Ok(Inbound::of(delivery)),
+            None => Err(Status::internal("stream fan-out ended without all shards")),
+        }
+    }
+
+    /// How many deliveries wait on the merged lane at this instant.
+    pub(crate) fn queued(&self) -> usize {
+        self.merged_rx.len()
+    }
+
+    /// The next delivery, when one already waits on the merged lane.
+    pub(crate) fn queued_inbound(&mut self) -> Option<Inbound> {
+        self.merged_rx.try_recv().ok().map(Inbound::of)
     }
 
     /// The next inbound message: `Ok(Some((shard, msg)))` for a payload,
@@ -171,10 +187,12 @@ impl StreamFanout {
     }
 }
 
-/// The error a shard's failure ends the query with. It keeps the shard's
-/// code, so a query that fails is reported for what stopped it.
+/// The error a shard's failure ends the query with. It keeps the code the
+/// failure counts under, so a query that fails is reported for what
+/// stopped it.
 pub(crate) fn shard_failure(shard: usize, error: &Status) -> Status {
-    Status::new(error.code(), format!("shard {shard} failed: {error}"))
+    let code = crate::query_status::shard_code(error);
+    Status::new(code, format!("shard {shard} failed: {error}"))
 }
 
 /// A stream may close only once its summary has arrived.

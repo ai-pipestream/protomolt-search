@@ -1,5 +1,6 @@
-//! A shard that times out after its rows pruned another shard. The clock is
-//! paused: the only thing that ends a query here is the test advancing it.
+//! A shard that times out after its rows pruned another shard, or while it
+//! still sends rows. The clock is paused: the only thing that ends a query
+//! here is the test advancing it.
 
 use tokio::sync::oneshot;
 
@@ -23,7 +24,13 @@ struct Shards {
 }
 
 fn two_shard_run(query: StreamQuery<'_>) -> (StreamRun<'_>, Shards) {
-    let (replies, merged_rx) = mpsc::channel(8);
+    two_shard_run_over(query, 8)
+}
+
+/// [`two_shard_run`] with room for `lane` replies the coordinator has not
+/// read yet.
+fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Shards) {
+    let (replies, merged_rx) = mpsc::channel(lane);
     let (floor_txs, requests): (Vec<_>, Vec<_>) = (0..2)
         .map(|_| {
             let (tx, rx) = mpsc::channel(8);
@@ -278,4 +285,87 @@ async fn a_shard_error_that_is_not_about_availability_fails_even_a_lenient_reque
     }
     let outcome = coordinator.request_outcome().unwrap();
     assert!(outcome.issues.is_empty(), "nothing was left out");
+}
+
+const LANE: usize = 512;
+const FLOOD: usize = 20_000;
+
+/// Shard A never ends its scan: whenever it runs it fills the lane with
+/// rows, until it has sent `FLOOD` of them. Says when the lane is full for
+/// the first time and counts what it sent.
+async fn flood_the_lane(
+    replies: ShardReplies,
+    full: oneshot::Sender<()>,
+    sent: Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let mut full = Some(full);
+    let mut next = 0u64;
+    while (next as usize) < FLOOD {
+        let row = one_row(next, 0.5, &next.to_le_bytes());
+        if replies.try_send((0, Ok(Some(row)))).is_ok() {
+            next += 1;
+            sent.store(next as usize, std::sync::atomic::Ordering::Relaxed);
+            continue;
+        }
+        if let Some(full) = full.take() {
+            full.send(()).unwrap();
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_keeps_sending_rows_past_the_shard_timeout_has_timed_out() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let query = StreamQuery {
+        request_id: "flood",
+        vector: &[1.0],
+        k: 1,
+        initial_floor: None,
+        filters: &filters,
+        collapse: false,
+    };
+    let (mut run, shards) = two_shard_run_over(query, LANE);
+    let done = certified_scan(0);
+    shards.replies.send((1, Ok(Some(done)))).await.unwrap();
+    let (full_tx, full_rx) = oneshot::channel();
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let shard_a = tokio::spawn(flood_the_lane(
+        shards.replies.clone(),
+        full_tx,
+        Arc::clone(&sent),
+    ));
+    let collect = async {
+        run.collect(&coordinator).await?;
+        let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
+        run.finish(&coordinator).await.map(|_| sent)
+    };
+    let clock = async {
+        full_rx.await.expect("shard A filled the lane");
+        tokio::time::advance(SHARD_TIMEOUT).await;
+    };
+    let (sent, ()) = tokio::join!(collect, clock);
+    shard_a.abort();
+    let sent = sent.expect("the request accepts a partial answer");
+    assert!(
+        sent < FLOOD,
+        "the query read all {sent} rows of a shard that had timed out"
+    );
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Warn);
+    assert_eq!(
+        outcome.coverage,
+        QueryCoverage {
+            shards_planned: 2,
+            shards_complete: 1,
+            shards_partial: 1,
+            shards_missing: 0,
+            timed_out: true,
+        }
+    );
+    assert_eq!(
+        outcome.issues[0].reason,
+        QueryIssueReason::ShardTimeout as i32
+    );
 }

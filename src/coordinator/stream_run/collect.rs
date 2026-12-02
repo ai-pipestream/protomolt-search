@@ -12,7 +12,8 @@ impl StreamRun<'_> {
 
     /// Collect until every shard asked has certified its scan or been left
     /// out. The wait for rows starts once the read barrier has settled and
-    /// lasts the shard timeout; a shard still scanning then has timed out.
+    /// lasts the shard timeout; a shard still scanning then has timed out,
+    /// however many messages it goes on sending.
     pub(super) async fn collect(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -20,14 +21,12 @@ impl StreamRun<'_> {
         self.fanout.admitted().await;
         let deadline = coordinator.fanout_deadline();
         while self.completion.remaining > 0 {
-            // A message that is already here counts before the deadline does.
             let result = tokio::select! {
                 biased;
-                inbound = self.fanout.next_inbound() => match inbound {
-                    Ok(inbound) => self.inbound(coordinator, inbound),
-                    Err(status) => Err(status),
-                },
                 _ = tokio::time::sleep_until(deadline) => self.time_out(coordinator),
+                inbound = self.fanout.next_inbound() => {
+                    inbound.and_then(|inbound| self.inbound(coordinator, inbound))
+                }
             };
             if let Err(status) = result {
                 return self.fanout.cancel_with(status).await;
@@ -76,8 +75,19 @@ impl StreamRun<'_> {
         Ok(())
     }
 
-    /// The shard timeout passed: every shard still scanning has timed out.
+    /// The shard timeout passed. A message that was already here counts
+    /// before the deadline does; every shard still scanning after those has
+    /// timed out.
     fn time_out(&mut self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        for _ in 0..self.fanout.queued() {
+            if self.completion.remaining == 0 {
+                return Ok(());
+            }
+            let Some(inbound) = self.fanout.queued_inbound() else {
+                break;
+            };
+            self.inbound(coordinator, inbound)?;
+        }
         for shard in 0..self.completion.summaries.len() {
             if self.completion.scanning(shard) {
                 let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");

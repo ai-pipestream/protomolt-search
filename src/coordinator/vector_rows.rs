@@ -103,9 +103,11 @@ impl CoordinatorServiceImpl {
         if self.has_clustered_vectors() || self.node_addrs.is_empty() {
             return probe;
         }
+        // A shard the request already goes on without is not probed again.
         let uncached: Vec<usize> = {
             let cache = probe.cache.lock().expect("shard vector row cache poisoned");
             (0..self.node_addrs.len())
+                .filter(|shard| !self.shard_lost(*shard))
                 .filter(|shard| cache.get(&self.node_addrs[*shard]).copied().unwrap_or(0) == 0)
                 .collect()
         };

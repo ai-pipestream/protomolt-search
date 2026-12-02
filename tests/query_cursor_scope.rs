@@ -211,15 +211,13 @@ async fn streamed(
         .into_inner();
     while let Some(event) = events.next().await {
         if let Some(query_stream_response::Payload::Completion(completion)) = event?.payload {
-            let status = completion.status;
-            if status == pipestream_search::pb::QueryStatus::Failed as i32 {
+            if completion.status == QueryStatus::Failed as i32 {
                 return Err(tonic::Status::new(
                     Code::from_i32(completion.error_code as i32),
                     completion.error_message,
                 ));
             }
-            let whole = pipestream_search::pb::QueryStatus::Success as i32;
-            assert_eq!(status, whole, "every shard of these fleets answers");
+            assert_eq!(completion.status, QueryStatus::Success as i32, "partial");
             return Ok(completion.response.expect("completed query has a response"));
         }
     }

@@ -404,18 +404,19 @@ async fn search_shard_response_drop_during_capability_probe_releases_the_rpc() {
     server.abort();
 }
 
-/// `StreamSearchRequest` field 5 with an empty body. The field is reserved:
-/// a relay reads nothing from it.
+/// `StreamSearchRequest` field 5 with an empty body. The field is reserved,
+/// so it decodes to a request with no payload, and that is what this test
+/// sends the relay.
 const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_frame_of_a_reserved_field_does_not_end_capability_discovery() {
+async fn what_a_frame_of_a_reserved_field_decodes_to_does_not_end_capability_discovery() {
     use prost::Message;
     let peer = Peer::start("GetVectorBackend").await;
     let (tx, mut inbound, server) = pending_stream(&peer, None).await;
-    tx.send(StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap())
-        .await
-        .unwrap();
+    let reserved = StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap();
+    assert_eq!(reserved, StreamSearchRequest::default(), "no payload");
+    tx.send(reserved).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), inbound.message())
             .await

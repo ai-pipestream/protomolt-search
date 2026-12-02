@@ -247,7 +247,7 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
     };
     for (name, request) in [
         ("plain", plain.clone()),
-        ("filtered", filtered),
+        ("filtered", filtered.clone()),
         ("named field", named_field),
     ] {
         let error = search(request).await.expect_err("no shard answers");
@@ -257,7 +257,18 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
     fleet.shard_0_calls.heal();
     fleet.faults.heal();
 
-    // Shard 0 is lost first; shard 1 then fails once its floor is out.
+    // Both shards answer every call but the search, so the pass starts
+    // with two shards to ask and ends with no answer to keep.
+    fleet.shard_0_calls.refuse("SearchShard", down);
+    fleet.faults.refuse("SearchShard", down);
+    let error = search(filtered).await.expect_err("no shard answers");
+    fleet.shard_0_calls.heal();
+    fleet.faults.heal();
+    assert_eq!(error.code(), down, "{error}");
+    assert!(error.message().contains(nobody), "{error}");
+
+    // The same in one pass with a floor out: shard 0 fails at once and
+    // shard 1 once it has raised the floor.
     let before = fleet.shard_0_calls.calls("SearchShard");
     fleet.shard_0_calls.refuse("SearchShard", down);
     fleet

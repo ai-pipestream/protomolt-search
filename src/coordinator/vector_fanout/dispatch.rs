@@ -13,8 +13,10 @@ type ShardReply = (u32, Duration, Result<hedge::ShardAnswered, Status>);
 /// outranked. None of those rows can reach the best `top` when that many
 /// answered rows score above it. Two kinds of pass stand only when no lost
 /// shard raised the floor: one that keeps groups, not rows, and one in
-/// which a graph walk stopped at the floor, since rows above the floor may
-/// lie beyond where it stopped.
+/// which a graph walk ended at the floor or on patience, since rows above
+/// the floor may lie beyond a candidate the walk skipped under it. A walk
+/// that skipped under the floor and then ran out of patience reports only
+/// the patience, so either ending counts.
 fn stands_without_the_lost(
     answered: &[(u32, Duration, hedge::ShardAnswered)],
     pruned_under: f32,
@@ -23,11 +25,11 @@ fn stands_without_the_lost(
     if pruned_under == f32::NEG_INFINITY {
         return true;
     }
-    let walk_stopped_at_the_floor = |(_, _, answer): &(u32, Duration, hedge::ShardAnswered)| {
+    let walk_may_have_skipped = |(_, _, answer): &(u32, Duration, hedge::ShardAnswered)| {
         let stats = answer.done.stats.as_ref();
-        stats.is_some_and(|stats| stats.floor_pruned > 0)
+        stats.is_some_and(|stats| stats.floor_pruned > 0 || stats.patience_stopped > 0)
     };
-    let Some(top) = top.filter(|_| !answered.iter().any(walk_stopped_at_the_floor)) else {
+    let Some(top) = top.filter(|_| !answered.iter().any(walk_may_have_skipped)) else {
         return false;
     };
     let lists = answered.iter().map(|(shard, _, answer)| {
@@ -257,10 +259,12 @@ mod tests {
     use super::*;
     use crate::pb::ScoredHit;
 
+    /// A shard's answer: its rows, and how many of its graph walks ended at
+    /// the floor and on patience.
     fn answered(
         shard: u32,
         scores: &[f32],
-        walks_stopped: u32,
+        (floor_pruned, patience_stopped): (u32, u32),
     ) -> (u32, Duration, hedge::ShardAnswered) {
         let hit = |(row, score): (usize, &f32)| ScoredHit {
             vector_id: u64::from(shard) * 100 + row as u64,
@@ -270,7 +274,8 @@ mod tests {
         let done = SearchShardDone {
             hits: scores.iter().enumerate().map(hit).collect(),
             stats: Some(ShardScanStats {
-                floor_pruned: walks_stopped,
+                floor_pruned,
+                patience_stopped,
                 ..Default::default()
             }),
             ..Default::default()
@@ -285,7 +290,10 @@ mod tests {
 
     #[test]
     fn a_pass_stands_when_the_rows_it_keeps_all_outrank_the_lost_shards_floor() {
-        let pass = [answered(0, &[0.9, 0.5], 0), answered(1, &[0.8, 0.3], 0)];
+        let pass = [
+            answered(0, &[0.9, 0.5], (0, 0)),
+            answered(1, &[0.8, 0.3], (0, 0)),
+        ];
         let never_raised = f32::NEG_INFINITY;
         assert!(stands_without_the_lost(&pass, never_raised, Some(5)));
         assert!(stands_without_the_lost(&pass, never_raised, None));
@@ -305,9 +313,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_in_which_a_graph_walk_stopped_at_the_floor_does_not_stand() {
-        let pass = [answered(0, &[0.9, 0.5], 0), answered(1, &[0.8, 0.3], 1)];
-        assert!(!stands_without_the_lost(&pass, 0.7, Some(2)));
-        assert!(stands_without_the_lost(&pass, f32::NEG_INFINITY, Some(2)));
+    fn a_pass_in_which_a_graph_walk_ended_at_the_floor_or_on_patience_does_not_stand() {
+        for walks in [(1, 0), (0, 1)] {
+            let pass = [
+                answered(0, &[0.9, 0.5], (0, 0)),
+                answered(1, &[0.8, 0.3], walks),
+            ];
+            assert!(!stands_without_the_lost(&pass, 0.7, Some(2)), "{walks:?}");
+            assert!(stands_without_the_lost(&pass, f32::NEG_INFINITY, Some(2)));
+        }
     }
 }

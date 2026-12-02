@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::pb::QueryStage;
-use crate::query_status::{both_failed, may_degrade, shard_reason};
+use crate::query_status::{both_failed, replica_may_answer};
 
 type VersionRead = (String, crate::pb::TermStatsResponse);
 
@@ -26,14 +26,15 @@ async fn read_version(
 /// failed, the primary's error.
 type HedgedRead = (VersionRead, Option<Status>);
 
-/// The replica's read for a primary that failed with `error`. An error
-/// that must fail the query does so whatever the replica would say.
+/// The replica's read for a primary that failed with `error`. A primary
+/// that refused the request fails the query whatever the replica would
+/// say.
 async fn replica_read(
     shard: usize,
     replica: impl std::future::Future<Output = Result<VersionRead, Status>>,
     error: Status,
 ) -> Result<HedgedRead, Status> {
-    if !may_degrade(shard_reason(&error)) {
+    if !replica_may_answer(&error) {
         return Err(error);
     }
     match replica.await {

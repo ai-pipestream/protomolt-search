@@ -121,7 +121,8 @@ impl CoordinatorServiceImpl {
         let mut by_shard = by_shard.clone();
         if self.document_visibility.is_some() || !score_stages.is_empty() {
             // Empty owners still acknowledge authority and stage columns.
-            for shard in 0..self.node_addrs.len() {
+            let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
+            for shard in asked {
                 by_shard.entry(shard as u32).or_default();
             }
         }

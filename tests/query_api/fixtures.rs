@@ -139,6 +139,8 @@ pub(crate) struct FaultyFleet {
     pub(crate) shard_0_calls: Faults,
     pub(crate) primary: String,
     pub(crate) steady: String,
+    /// Counts the calls the steady address gets; no test makes it fail.
+    pub(crate) steady_calls: Faults,
     pub(crate) faults: Faults,
     pub(crate) qvec: Vec<f32>,
     _handles: Vec<ShardGuard>,
@@ -156,7 +158,8 @@ impl FaultyFleet {
         let node = pipestream_search::node::NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
         let (primary, faulty) = serve_faulty(node.clone(), faults.clone()).await;
-        let (steady, plain) = pipestream_search::harness::serve_node(node).await;
+        let steady_calls = Faults::default();
+        let (steady, plain) = serve_faulty(node, steady_calls.clone()).await;
         load_shard(&steady, spec).await;
         Self {
             analysis,
@@ -164,6 +167,7 @@ impl FaultyFleet {
             shard_0_calls,
             primary,
             steady,
+            steady_calls,
             faults,
             qvec: fleet_corpus()[..DIM].to_vec(),
             _handles: vec![

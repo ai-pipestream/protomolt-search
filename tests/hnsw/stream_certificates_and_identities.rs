@@ -3,8 +3,9 @@
 
 use super::*;
 
-/// `StreamSearchRequest` field 5 with an empty body. The field is reserved:
-/// a node reads nothing from it.
+/// `StreamSearchRequest` field 5 with an empty body. The field is reserved,
+/// so it decodes to a request with no payload, and that is what this test
+/// sends.
 const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -152,9 +153,9 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     })
     .await
     .unwrap();
-    ftx.send(StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap())
-        .await
-        .unwrap();
+    let reserved = StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap();
+    assert_eq!(reserved, StreamSearchRequest::default(), "no payload");
+    ftx.send(reserved).await.unwrap();
     let mut fresp = tv_client
         .stream_search(ReceiverStream::new(frx))
         .await

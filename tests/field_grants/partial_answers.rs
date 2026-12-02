@@ -49,6 +49,7 @@ async fn vector_fleet(stage: &Arc<ScanStage>) -> (CoordinatorServiceImpl, Vec<f3
         nodes.push(node);
     }
     let coordinator = CoordinatorServiceImpl::with_local_nodes(nodes)
+        .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default())
         .with_stream_search(true)
         .with_allow_partial_results(true);
     (coordinator, corpus[..DIM].to_vec())
@@ -124,23 +125,15 @@ async fn a_restricted_readers_boost_scores_the_rows_of_the_shards_its_query_stil
     let stage = Arc::new(ScanStage::default());
     let (owner, vector) = vector_fleet(&stage).await;
     let exhaustive = DenseExecutionMode::Exhaustive as i32;
-    let boost = SearchQuery {
-        id: "boost".into(),
-        query: Some(search_query::Query::Dense(DenseQuery {
-            vector: vector.clone(),
-            ..Default::default()
-        })),
-    };
-    let ask = QueryRequest {
-        k: (2 * SHARD_ROWS) as u32,
-        selection: Some(common::dense_selection("vec", vector, exhaustive, 0)),
-        boosts: vec![BoostQuery {
-            query: Some(boost),
-            ..Default::default()
-        }],
-        shard_timeout_ms: Some(300),
+    let dense = search_query::Query::Dense(DenseQuery {
+        vector: vector.clone(),
         ..Default::default()
-    };
+    });
+    let lexical = search_query::Query::Lexical(LexicalQuery {
+        text: "alpha".into(),
+        analysis: Some(body_spec()),
+        ..Default::default()
+    });
     let reader = service(
         owner,
         Arc::new(PolicyAuthority::new(policy(None, true)).unwrap()),
@@ -149,20 +142,41 @@ async fn a_restricted_readers_boost_scores_the_rows_of_the_shards_its_query_stil
         let scored = |hit: &&QueryHit| hit.matched.iter().any(|id| id == "boost");
         answer.hits.iter().filter(scored).count()
     };
-    let whole = SearchService::query(&reader, request(ask.clone()))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(whole.status, QueryStatus::Success as i32);
-    assert_eq!(by_the_boost(&whole), 2 * SHARD_ROWS);
+    for (name, boost) in [("dense", dense), ("lexical", lexical)] {
+        let boost = SearchQuery {
+            id: "boost".into(),
+            query: Some(boost),
+        };
+        let ask = QueryRequest {
+            k: (2 * SHARD_ROWS) as u32,
+            selection: Some(common::dense_selection(
+                "vec",
+                vector.clone(),
+                exhaustive,
+                0,
+            )),
+            boosts: vec![BoostQuery {
+                query: Some(boost),
+                ..Default::default()
+            }],
+            shard_timeout_ms: Some(300),
+            ..Default::default()
+        };
+        let whole = SearchService::query(&reader, request(ask.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{name}");
+        assert_eq!(by_the_boost(&whole), 2 * SHARD_ROWS, "{name}");
 
-    // Shard 1 times out before it sends a row, so the answer the boost
-    // scores under the reader's document view holds none of its rows.
-    stage.hold_for_floor(true);
-    let partial = SearchService::query(&reader, request(ask)).await;
-    stage.hold_for_floor(false);
-    let partial = partial.unwrap().into_inner();
-    assert_eq!(partial.status, QueryStatus::Warn as i32);
-    assert_eq!(partial.hits.len(), SHARD_ROWS, "the rows of shard 0");
-    assert_eq!(by_the_boost(&partial), SHARD_ROWS);
+        // Shard 1 times out before it sends a row, so the answer the boost
+        // scores under the reader's document view holds none of its rows.
+        stage.hold_for_floor(true);
+        let partial = SearchService::query(&reader, request(ask)).await;
+        stage.hold_for_floor(false);
+        let partial = partial.unwrap().into_inner();
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{name}");
+        assert_eq!(partial.hits.len(), SHARD_ROWS, "{name}: shard 0's rows");
+        assert_eq!(by_the_boost(&partial), SHARD_ROWS, "{name}");
+    }
 }

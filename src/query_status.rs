@@ -51,9 +51,30 @@ carries_outcome!(
     crate::pb::QueryResponse,
 );
 
+/// Whether a call broke on its way to or from the shard. tonic builds such
+/// a status on this side and keeps the transport error as its source: a
+/// reset stream, a connection that closed, a timer of the channel. A status
+/// the shard sent has no source.
+pub fn broke_in_transit(status: &Status) -> bool {
+    matches!(
+        status.code(),
+        Code::Unknown | Code::Internal | Code::Cancelled
+    ) && std::error::Error::source(status).is_some()
+}
+
+/// The code a failed shard call counts under: its own, or UNAVAILABLE for
+/// a call that broke in transit, whose shard said nothing.
+pub fn shard_code(status: &Status) -> Code {
+    if broke_in_transit(status) {
+        Code::Unavailable
+    } else {
+        status.code()
+    }
+}
+
 /// The reason a failed shard call is reported under.
 pub fn shard_reason(status: &Status) -> QueryIssueReason {
-    match status.code() {
+    match shard_code(status) {
         Code::Unavailable => QueryIssueReason::ShardUnavailable,
         Code::DeadlineExceeded => QueryIssueReason::ShardTimeout,
         Code::ResourceExhausted => QueryIssueReason::ResourceExhausted,
@@ -81,6 +102,19 @@ pub fn stage_reason(status: &Status) -> QueryIssueReason {
         QueryIssueReason::ShardUnavailable => QueryIssueReason::StageUnavailable,
         other => other,
     }
+}
+
+/// Whether a replica may answer for a primary that failed with `error`.
+/// A primary that refused the request leaves its replica nothing to add:
+/// the request is malformed, not allowed, or asks for a state the shard is
+/// not in, and a copy that said otherwise would hide that. Every other
+/// failure is the copy's own, and the other copy holds the same rows.
+pub fn replica_may_answer(error: &Status) -> bool {
+    let refused = matches!(
+        shard_reason(error),
+        QueryIssueReason::InvalidRequest | QueryIssueReason::Unauthorized
+    );
+    !refused && error.code() != Code::FailedPrecondition
 }
 
 /// Whether an answer may stand without the shard or stage a reason names.
@@ -216,7 +250,7 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
         .any(|status| status.code() == Code::DeadlineExceeded);
     let busy = Code::ResourceExhausted;
     let code = match fatal {
-        Some(fatal) => fatal.code(),
+        Some(fatal) => shard_code(fatal),
         None if timed_out => Code::DeadlineExceeded,
         None if primary.code() == busy && replica.code() == busy => busy,
         None => Code::Unavailable,
@@ -308,6 +342,58 @@ mod tests {
             let status = Status::new(code, "shard");
             assert_eq!(shard_reason(&status), reason);
             assert!(!may_degrade(reason), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_broke_in_transit_counts_as_a_shard_that_is_away() {
+        let reset = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset by peer");
+        let broken = Status::from_error(Box::new(reset));
+        assert_eq!(broken.code(), Code::Unknown, "what tonic makes of it");
+        assert!(broke_in_transit(&broken));
+        assert_eq!(shard_code(&broken), Code::Unavailable);
+        assert_eq!(shard_reason(&broken), QueryIssueReason::ShardUnavailable);
+        assert_eq!(stage_reason(&broken), QueryIssueReason::StageUnavailable);
+        let away = Status::unavailable("away");
+        assert_eq!(both_failed(1, &broken, &away).code(), Code::Unavailable);
+        for sent in [
+            Status::unknown("the shard's own word"),
+            Status::internal("the shard's own word"),
+            Status::cancelled("the shard's own word"),
+        ] {
+            assert!(!broke_in_transit(&sent), "{sent}");
+            assert_eq!(shard_code(&sent), sent.code());
+            assert!(!may_degrade(shard_reason(&sent)), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_replica_may_answer_for_every_primary_failure_but_a_refusal() {
+        let own = [
+            Code::Unavailable,
+            Code::DeadlineExceeded,
+            Code::ResourceExhausted,
+            Code::Cancelled,
+            Code::Unknown,
+            Code::Internal,
+            Code::DataLoss,
+            Code::Aborted,
+        ];
+        for code in own {
+            assert!(replica_may_answer(&Status::new(code, "shard")), "{code:?}");
+        }
+        let refused = [
+            Code::InvalidArgument,
+            Code::OutOfRange,
+            Code::Unimplemented,
+            Code::NotFound,
+            Code::AlreadyExists,
+            Code::PermissionDenied,
+            Code::Unauthenticated,
+            Code::FailedPrecondition,
+        ];
+        for code in refused {
+            assert!(!replica_may_answer(&Status::new(code, "shard")), "{code:?}");
         }
     }
 

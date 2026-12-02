@@ -1,6 +1,7 @@
-//! A node whose RPCs a test can make fail or hang by name. The listener and
-//! the coordinator's pooled connection stay as they are: what fails is the
-//! call, never the transport, so a fault is the same on every run.
+//! A node whose RPCs a test can make fail, hang or break by name. The
+//! listener and the coordinator's pooled connection stay as they are: what
+//! fails is the call, at most by a reset of its own stream, so a fault is
+//! the same on every run.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,6 +23,7 @@ enum Fault {
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
     Hang,
+    Break,
     FloorThenRefuse(FloorThenRefuse),
 }
 
@@ -106,6 +108,14 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::Hang);
     }
 
+    /// Break every call of the RPC named `rpc` in transit until
+    /// [`Faults::heal`]: the answer starts and its stream is then reset, as
+    /// when a node dies in the middle of a call. The caller gets no status
+    /// from the node and makes its own of the reset.
+    pub fn break_in_transit(&self, rpc: &'static str) {
+        self.plan().by_rpc.insert(rpc, Fault::Break);
+    }
+
     /// Answer every call again.
     pub fn heal(&self) {
         let mut plan = self.plan();
@@ -166,6 +176,18 @@ impl FloorThenRefuse {
     }
 }
 
+/// The start of an answer whose body fails before any message or trailer,
+/// which makes the server reset the call's stream.
+fn broken_answer() -> http::Response<tonic::body::Body> {
+    let broken = Status::internal("the answer broke in transit");
+    let frames = [Err::<http_body::Frame<bytes::Bytes>, Status>(broken)];
+    let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
+    http::Response::builder()
+        .header("content-type", "application/grpc")
+        .body(tonic::body::Body::new(body))
+        .expect("a static header is valid")
+}
+
 /// The error text of a call [`Faults::floor_then_refuse`] failed.
 pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 
@@ -204,6 +226,7 @@ where
                 Box::pin(async move { Ok(refused.into_http()) })
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
+            Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorThenRefuse(fault)) => {
                 Box::pin(async move { Ok(fault.answer().await) })
             }

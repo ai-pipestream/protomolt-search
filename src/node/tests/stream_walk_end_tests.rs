@@ -9,8 +9,8 @@ const DIM: usize = 16;
 const ROWS: usize = 200;
 /// Below every score a unit vector can have, so the raise prunes nothing.
 const FLOOR: f32 = -2.0;
-/// `StreamSearchRequest` field 5 with an empty body. The field is reserved:
-/// a node reads nothing from it.
+/// `StreamSearchRequest` field 5 with an empty body. The field is reserved,
+/// so the decoder drops it and a node is handed a request with no payload.
 const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
 
 fn walk_node() -> Arc<NodeServiceImpl> {
@@ -130,13 +130,14 @@ async fn gated_walk(
 }
 
 #[tokio::test]
-async fn a_frame_of_a_reserved_field_cannot_end_a_walk_early() {
+async fn what_a_frame_of_a_reserved_field_decodes_to_cannot_end_a_walk_early() {
     let node = walk_node();
     let (all_rows, full) = gated_walk(&node, 71, vec![raise()], raised).await;
     assert!(full.certified());
     assert_eq!(all_rows.len(), ROWS, "the floor is below every row");
 
     let reserved = StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap();
+    assert_eq!(reserved, StreamSearchRequest::default(), "no payload");
     let (rows, summary) = gated_walk(&node, 72, vec![reserved, raise()], raised).await;
     assert_eq!(
         rows, all_rows,

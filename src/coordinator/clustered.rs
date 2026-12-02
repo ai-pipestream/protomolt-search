@@ -104,14 +104,15 @@ impl CoordinatorServiceImpl {
     /// provenance, BM25 rescoring, and lineage lookup all route by this map;
     /// the clustered provider remains unaware of product shard meaning.
     pub(super) async fn product_label_ranges(&self) -> Result<Vec<ProductLabelRange>, Status> {
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
             tasks.push(tokio::spawn(async move {
-                client?
-                    .health(HealthRequest {})
-                    .await
-                    .map(|response| (shard as u32, response.into_inner()))
+                let mut client = client?;
+                let what = format!("the label range of shard {shard}");
+                let health = answer_by(deadline, &what, client.health(HealthRequest {})).await?;
+                Ok::<_, Status>((shard as u32, health))
             }));
         }
         let mut ranges = Vec::with_capacity(tasks.len());
@@ -198,6 +199,7 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Vec<(usize, FilterBitmapTask)> {
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             if mask.is_some_and(|m| m.skipped[shard]) {
@@ -212,10 +214,9 @@ impl CoordinatorServiceImpl {
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    client?
-                        .resolve_filter_bitmap(request)
-                        .await
-                        .map(|response| response.into_inner())
+                    let mut client = client?;
+                    let what = format!("the filter bitmap of shard {shard}");
+                    answer_by(deadline, &what, client.resolve_filter_bitmap(request)).await
                 }),
             ));
         }
