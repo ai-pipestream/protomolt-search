@@ -48,6 +48,13 @@ impl StreamRun<'_> {
             {
                 Ok(())
             }
+            // A shard that certified its scan and is not asked again has
+            // given its whole answer: a failure after that changes nothing.
+            Inbound::Failed(shard, _)
+                if self.ends_at_summary() && self.completion.summaries[shard].is_some() =>
+            {
+                Ok(())
+            }
             Inbound::Message(shard, message) => self.message(coordinator, shard, *message),
             Inbound::Closed(shard) => {
                 let open = self.completion.open_shards(self.ends_at_summary());

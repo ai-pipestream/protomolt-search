@@ -168,6 +168,7 @@ impl StreamFanout {
     /// summary (a protocol break: the summary is the exactness
     /// certificate, so a stream that vanishes without one aborts the
     /// query).
+    #[cfg(any(test, feature = "net"))]
     pub(crate) async fn next_message(
         &mut self,
         summaries: &[Option<StreamSearchSummary>],

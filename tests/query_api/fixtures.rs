@@ -130,8 +130,9 @@ pub(crate) fn fleet_shard_spec(shard: usize, identities: bool, analysis: &str) -
     }
 }
 
-/// The fleet with shard 1 served twice by one node: at `primary` through
-/// faults a test switches, and at `steady`, which always answers.
+/// The fleet with shard 1 served twice by one node: at `primary` and at
+/// `steady`, each through faults a test switches. `steady` answers unless
+/// a test says otherwise.
 pub(crate) struct FaultyFleet {
     pub(crate) analysis: String,
     pub(crate) shard_0: String,
@@ -140,7 +141,8 @@ pub(crate) struct FaultyFleet {
     pub(crate) shard_0_calls: Faults,
     pub(crate) primary: String,
     pub(crate) steady: String,
-    /// Counts the calls the steady address gets; no test makes it fail.
+    /// Counts the calls the steady address gets, and fails or holds them
+    /// when a test says so.
     pub(crate) steady_calls: Faults,
     pub(crate) faults: Faults,
     pub(crate) qvec: Vec<f32>,

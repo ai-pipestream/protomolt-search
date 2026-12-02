@@ -106,6 +106,10 @@ impl CoordinatorServiceImpl {
     /// arm executes the path it would execute in production, and a
     /// parallel scoring path written for the A/B would drift from the
     /// served one until the diff was measuring the drift.
+    ///
+    /// An arm needs every shard whatever it asks: the response carries no
+    /// status, and a ranking over part of the fleet would read as a
+    /// difference between the arms.
     pub(super) async fn run_variant(
         &self,
         query: &search_variant::Query,
@@ -117,6 +121,7 @@ impl CoordinatorServiceImpl {
                 // ignored so the rankings stay comparable.
                 let mut req = req.clone();
                 req.k = k;
+                req.allow_partial_results = Some(false);
                 let resp =
                     SearchService::bm25_search(self, crate::metrics::nested(Request::new(req)))
                         .await?
@@ -133,6 +138,7 @@ impl CoordinatorServiceImpl {
             search_variant::Query::Hybrid(req) => {
                 let mut req = req.clone();
                 req.k = k;
+                req.allow_partial_results = Some(false);
                 // The profile block is per-arm noise here and the caller
                 // asked for a comparison, not a trace.
                 req.debug = false;

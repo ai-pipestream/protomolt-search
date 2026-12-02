@@ -128,7 +128,7 @@ impl StreamFanout {
 
     /// Ask every open shard for its hits' identities, noting each in
     /// `awaited` as its request goes out; returns how many shards were
-    /// asked.
+    /// asked. A shard that can no longer be asked is marked and named.
     async fn request_identities(
         &self,
         expected: &[Vec<u64>],
@@ -147,7 +147,13 @@ impl StreamFanout {
                     )),
                 })
                 .await
-                .map_err(|_| Status::unavailable("identity request stream closed"))?;
+                .map_err(|_| {
+                    let error = Status::unavailable(format!(
+                        "shard {shard}: identity request stream closed"
+                    ));
+                    self.mark_failed(shard, &error);
+                    error
+                })?;
             }
         }
         Ok(remaining)

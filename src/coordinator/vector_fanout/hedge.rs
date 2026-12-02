@@ -12,8 +12,10 @@ use crate::query_status::{both_failed, replica_may_answer};
 pub(in crate::coordinator) struct ShardAnswered {
     pub(in crate::coordinator) done: SearchShardDone,
     pub(in crate::coordinator) by_replica: bool,
-    /// The error of the copy that did not answer, when it failed. A copy
-    /// that was merely outrun, or never asked, leaves this empty.
+    /// The error of the copy that did not answer, when it failed in this
+    /// pass or in the pass that tied the shard to the copy that answered. A
+    /// copy that was merely outrun, or a shard with one copy, leaves this
+    /// empty.
     pub(in crate::coordinator) other_error: Option<Status>,
 }
 

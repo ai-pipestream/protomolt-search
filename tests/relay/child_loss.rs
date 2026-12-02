@@ -145,7 +145,10 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
         issue.detail.contains("pruned against its floor"),
         "{issue:?}"
     );
-    // Two levels up the child takes the only shard the root has.
+    // Two levels up the child takes the only shard the root has. It
+    // fails once relay A's first leaf is asked, so no call of this query
+    // reaches that leaf after it has ended.
+    faults.floor_then_refuse(f32::MAX, refused, &first_leaf, asked() + 1);
     let error = search(&over(vec![top]), &query, true)
         .await
         .expect_err("no shard is left to answer");
@@ -188,10 +191,9 @@ async fn a_replica_that_answers_under_a_floor_of_its_failed_primary_is_asked_aga
     let failover = QueryIssueReason::ReplicaFailover as i32;
 
     // The primary relay sends its child's floor up and then fails with
-    // the child. No row reaches that floor: the replica, asked under it,
-    // answers in full with nothing, and relay A was pruned the same way.
-    // That pass cannot stand, so the shard is asked again through its
-    // replica alone, and relay A with it.
+    // the child. No row reaches that floor, so the pass cannot stand
+    // whatever the replica and relay A send under it: the shard is asked
+    // again through its replica alone, and relay A with it.
     let before = asked();
     faults.floor_then_refuse(f32::MAX, refused, &first_leaf, before + 1);
     let failed_over = search(&root, &query, true).await.unwrap();
@@ -222,7 +224,6 @@ async fn a_replica_that_answers_under_a_floor_of_its_failed_primary_is_asked_aga
         (child_issue.shard, child_issue.target.as_str()),
         of_the_child
     );
-    let _ = child;
 }
 
 /// Per target of the root's health report, its status and the reason of
@@ -252,9 +253,25 @@ async fn a_relay_that_went_on_without_a_child_is_not_well_in_the_fleets_health()
         let root =
             CoordinatorServiceImpl::new(vec![a.clone(), b.clone()]).with_stream_search(streamed);
         faults.refuse(search_rpc, tonic::Code::Unavailable);
-        let partial = search(&root, &query, true).await.unwrap();
+        let asked = SearchRequest {
+            vector: query.clone(),
+            k: K,
+            allow_partial_results: Some(true),
+            include_shard_stats: true,
+            ..Default::default()
+        };
+        let partial = root.search(tonic::Request::new(asked)).await;
         faults.heal();
+        let partial = partial.unwrap().into_inner();
         assert_eq!(partial.status, QueryStatus::Warn as i32, "{search_rpc}");
+        let of_relay_b: Vec<_> = (partial.shard_stats.iter())
+            .filter(|stats| stats.shard == 1)
+            .map(|stats| (stats.stage, stats.status, stats.served_by_replica))
+            .collect();
+        // Relay B's primary answered the search, without one of its leaves.
+        let dense = pipestream_search::pb::QueryStage::Dense as i32;
+        let in_part = (dense, QueryStatus::Warn as i32, false);
+        assert_eq!(of_relay_b, vec![in_part], "{search_rpc}");
         // The relay answers the probe, and its answer lacked a child.
         let not_well = (HealthStatus::Warn as i32, away);
         assert_eq!(standing(&root).await, vec![well, not_well], "{search_rpc}");

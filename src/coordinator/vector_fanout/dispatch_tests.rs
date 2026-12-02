@@ -1,6 +1,7 @@
 //! Which passes of a vector fan-out stand.
 
 use super::*;
+use crate::link::NodeLink;
 use crate::pb::ScoredHit;
 
 /// A shard's answer: its rows, and how many of its graph walks ended at
@@ -135,4 +136,39 @@ async fn a_floor_of_the_copy_that_did_not_answer_is_judged_as_a_lost_shards_floo
     assert_eq!(*leg, Leg::Replica, "the copy that answered");
     let primary_error = primary_error.as_ref().expect("the primary's error");
     assert_eq!(primary_error.message(), "away");
+}
+
+#[tokio::test]
+async fn a_shard_tied_to_one_copy_is_asked_through_that_copy_alone() {
+    let node = || Arc::new(crate::node::NodeServiceImpl::new(None, Default::default()));
+    let (primary, replica) = (node(), node());
+    let links = || {
+        let link = |node: &Arc<crate::node::NodeServiceImpl>| NodeLink::local(Arc::clone(node));
+        (link(&primary), Some(link(&replica)))
+    };
+    let is = |link: &NodeLink, node| matches!(link, NodeLink::Local(it) if Arc::ptr_eq(it, node));
+    let mut alone = AskedAlone::default();
+    // Shard 1's primary answered first in a hedge race: its replica was
+    // only outrun, and has no error to weigh.
+    alone.0.insert(1, (Leg::Primary, None));
+    let (first, second) = links();
+    let hedge::Copies::Alone(Leg::Primary, asked, None) = alone.copies(1, first, second) else {
+        panic!("the primary alone, with no error of its replica");
+    };
+    assert!(is(&asked, &primary));
+    alone
+        .0
+        .insert(1, (Leg::Replica, Some(Status::data_loss("torn"))));
+    let (first, second) = links();
+    let hedge::Copies::Alone(Leg::Replica, asked, Some(error)) = alone.copies(1, first, second)
+    else {
+        panic!("the replica alone, with its primary's error");
+    };
+    assert!(is(&asked, &replica));
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    let (first, second) = links();
+    let hedge::Copies::Both(asked, Some(beside)) = alone.copies(0, first, second) else {
+        panic!("a shard tied to no copy is asked through both");
+    };
+    assert!(is(&asked, &primary) && is(&beside, &replica));
 }

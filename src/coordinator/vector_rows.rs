@@ -11,7 +11,7 @@ enum Probed {
     Backend(String, Box<crate::pb::GetVectorBackendResponse>),
     /// The shard refused or failed the probe. Its fan-out call reports why.
     Unknown,
-    /// Neither the shard nor its replica answered within the shard timeout.
+    /// No copy of the shard said anything within the shard timeout.
     Silent(String),
 }
 
@@ -58,8 +58,8 @@ impl ShardVectorRowProbe {
 /// only clock is the fan-out's own deadline: how long a shard takes to
 /// answer never changes what the fan-out is told about it. A shard is
 /// silent only when neither copy said anything by then. Once one copy has
-/// failed, the shard is left to its fan-out call, which weighs what both
-/// copies say, whether the other copy ends in time or not.
+/// failed, the shard is left to its fan-out call, whether the other copy
+/// ends in time or not; that call may ask other copies than the probe did.
 async fn probe_backend(
     addr: String,
     primary: crate::link::NodeLink,

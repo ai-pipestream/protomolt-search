@@ -1,6 +1,8 @@
-//! What a shard the query went on without still delivers once the identity
-//! exchange has begun. The clock is paused: time passes only when every
-//! task waits, so the shard timeout is what ends the late shard's scan.
+//! What a streamed search does with a shard's deliveries and failures
+//! around the shard timeout and the identity exchange: what still counts,
+//! what is marked in the health record, and when. The clock is paused:
+//! time passes only when every task waits, so the shard timeout is what
+//! ends a late shard's scan.
 
 use super::*;
 use crate::pb::{StreamIdentities, StreamIdentity, StreamIdentityLimits, StreamIdentityReady};
@@ -165,4 +167,89 @@ async fn a_shard_that_fails_on_its_stream_is_marked_when_it_is_left_out() {
     assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
     let standing = coordinator.health.standing(SHARD_A);
     assert_eq!(standing, Some(QueryIssueReason::ShardUnavailable));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_can_no_longer_be_asked_for_identities_is_named_and_marked() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let query = StreamQuery {
+        request_id: "gone",
+        vector: &[1.0],
+        k: 2,
+        initial_floor: None,
+        filters: &filters,
+        collapse: false,
+    };
+    let (mut run, mut shards) = two_shard_run(query);
+    run.fanout.scope = coordinator.request_scope.clone();
+    run.identity_limits = Some(StreamIdentityLimits {
+        max_rows: 8,
+        max_response_bytes: 4096,
+        timeout_ms: 1_000,
+    });
+    let ready = stream_search_response::Payload::IdentityReady(StreamIdentityReady {
+        scan: Some(scan_of_one_row()),
+        range: None,
+    });
+    let ready = StreamSearchResponse {
+        payload: Some(ready),
+    };
+    let scanned = [
+        (0, one_row(7, 0.95, b"doc-7")),
+        (0, ready.clone()),
+        (1, one_row(9, 0.90, b"doc-9")),
+        (1, ready),
+    ];
+    for (shard, delivery) in scanned {
+        shards
+            .replies
+            .send((shard, Ok(Some(delivery))))
+            .await
+            .unwrap();
+    }
+    run.collect(&coordinator)
+        .await
+        .expect("both shards certified their scans");
+    // Shard A's node is gone: it takes no request any more.
+    drop(shards.requests.remove(0));
+    let Err(error) = run.finish(&coordinator).await else {
+        panic!("shard A cannot be asked");
+    };
+    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
+    assert!(error.message().contains("shard 0"), "{error}");
+    let standing = coordinator.health.standing(SHARD_A);
+    assert_eq!(standing, Some(QueryIssueReason::ShardUnavailable));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_fails_after_certifying_its_scan_has_still_answered_in_full() {
+    let coordinator = scoped(false);
+    let filters = RequestFilters::default();
+    let query = StreamQuery {
+        request_id: "after",
+        vector: &[1.0],
+        k: 1,
+        initial_floor: None,
+        filters: &filters,
+        collapse: false,
+    };
+    let (mut run, shards) = two_shard_run(query);
+    // Shard A's connection breaks once its scan is certified, while shard
+    // B is still scanning.
+    let deliveries = [
+        (0, Ok(Some(certified_scan(0)))),
+        (0, Err(Status::unavailable("reset"))),
+        (1, Ok(Some(certified_scan(0)))),
+    ];
+    for delivery in deliveries {
+        shards.replies.send(delivery).await.unwrap();
+    }
+    run.collect(&coordinator)
+        .await
+        .expect("shard A had given its whole answer");
+    run.finish(&coordinator).await.expect("a strict request");
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Success);
+    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
 }

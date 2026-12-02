@@ -185,13 +185,20 @@ async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() 
     };
     let probed = || fleet.faults.calls("GetVectorBackend");
     let whole = (QueryStatus::Success as i32, coverage(2, 2, 0), Vec::new());
-    // A primary that refuses is not waited on through its replica. One
-    // that fails on its own is, for as long as the shard timeout lasts:
-    // the shard has then said something, and has not timed out.
-    for (code, shard_timeout_ms) in [(Code::FailedPrecondition, 30_000), (Code::Internal, 300)] {
+    // A primary that refuses is not waited on through its replica. A copy
+    // that fails on its own, either one, leaves the other waited on for as
+    // long as the shard timeout lasts: the shard has then said something,
+    // and has not timed out.
+    let (primary, replica) = (&fleet.faults, &fleet.steady_calls);
+    let cases = [
+        (primary, replica, Code::FailedPrecondition, 30_000),
+        (primary, replica, Code::Internal, 300),
+        (replica, primary, Code::Internal, 300),
+    ];
+    for (case, (fails, hangs, code, shard_timeout_ms)) in cases.into_iter().enumerate() {
         let before = probed();
-        fleet.faults.refuse("GetVectorBackend", code);
-        fleet.steady_calls.hang("GetVectorBackend");
+        fails.refuse("GetVectorBackend", code);
+        hangs.hang("GetVectorBackend");
         let started = std::time::Instant::now();
         let answer = coordinator.hybrid_search(Request::new(hybrid(shard_timeout_ms)));
         let answer = answer.await;
@@ -199,9 +206,15 @@ async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() 
         fleet.faults.heal();
         fleet.steady_calls.heal();
         let answer = answer.unwrap().into_inner();
-        assert!(probed() > before, "{code:?}: the primary was probed");
+        assert!(
+            probed() > before,
+            "case {case}, {code:?}: the primary was probed"
+        );
         let told = (answer.status, answer.coverage, answer.issues);
-        assert_eq!(told, whole, "{code:?}");
-        assert!(took.as_secs() < 30, "{code:?}: waited {took:?}");
+        assert_eq!(told, whole, "case {case}, {code:?}");
+        assert!(
+            took.as_secs() < 30,
+            "case {case}, {code:?}: waited {took:?}"
+        );
     }
 }

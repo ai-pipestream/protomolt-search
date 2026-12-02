@@ -19,7 +19,7 @@ use crate::pb::{
 };
 use crate::query_status::{
     complete_or_refused, is_shard_loss, kept_row_needs, lost_shard_failure, may_degrade,
-    no_shard_answered, shard_reason, QueryOutcome,
+    no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,15 +256,15 @@ impl RequestScope {
             .issue(primary, QueryIssueReason::ReplicaFailover);
     }
 
-    /// Record a shard that answered a stage. Its primary is seen well only
-    /// by an answer that is whole: a relay that went on without shards
-    /// below it has answered, and is not well.
+    /// Record a shard that answered a stage. A relay that went on without
+    /// shards below it has answered, but not in full: its statistic is WARN,
+    /// and only a full answer of the primary sees the primary well.
     pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
         let mut state = self.state();
         let whole = state.below[answer.shard].is_none_or(|below| {
             below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
         });
-        let primary = self.primaries[answer.shard] == answer.target && whole;
+        let by_primary = self.primaries[answer.shard] == answer.target;
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
         }
@@ -272,15 +272,15 @@ impl RequestScope {
             state.stats.push(ShardQueryStats {
                 shard: answer.shard as u32,
                 stage: answer.stage as i32,
-                status: QueryStatus::Success as i32,
+                status: scan_status(whole) as i32,
                 target: answer.target.to_string(),
-                served_by_replica: !primary,
+                served_by_replica: !by_primary,
                 rows_received: answer.rows,
                 elapsed_ms: answer.elapsed.as_secs_f32() * 1e3,
             });
         }
         drop(state);
-        if primary {
+        if by_primary && whole {
             self.ledger.query_ok(answer.target);
         }
     }

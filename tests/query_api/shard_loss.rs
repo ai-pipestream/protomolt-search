@@ -3,7 +3,8 @@
 
 use super::*;
 use pipestream_search::pb::{
-    QueryIssue, QueryIssueReason, QueryStage, QueryStatus, SelectionQuery,
+    search_variant, QueryIssue, QueryIssueReason, QueryStage, QueryStatus, SearchVariant,
+    SelectionQuery, VariantSearchRequest,
 };
 
 /// Nothing listens on port 1: a connection to it is refused at once.
@@ -379,4 +380,33 @@ async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() 
         let waited = format!("{what} exceeded the shard timeout");
         assert!(error.message().contains(&waited), "{what}: {error}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_variant_comparison_needs_every_shard_whatever_its_arms_accept() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    let lexical = || Bm25SearchRequest {
+        text: "zebra".into(),
+        k: 8,
+        allow_partial_results: Some(true),
+        ..Default::default()
+    };
+    let arm = |label: &str| SearchVariant {
+        label: label.into(),
+        query: Some(search_variant::Query::Bm25(lexical())),
+    };
+    let compare = VariantSearchRequest {
+        variants: vec![arm("a"), arm("b")],
+        k: 8,
+        ..Default::default()
+    };
+    fleet.faults.take_down(tonic::Code::Unavailable);
+    let alone = coordinator.bm25_search(Request::new(lexical())).await;
+    let compared = coordinator.variant_search(Request::new(compare)).await;
+    fleet.faults.heal();
+    let alone = alone.unwrap().into_inner();
+    assert_eq!(alone.status, QueryStatus::Warn as i32, "an arm on its own");
+    let error = compared.expect_err("a comparison over part of the fleet");
+    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
 }
