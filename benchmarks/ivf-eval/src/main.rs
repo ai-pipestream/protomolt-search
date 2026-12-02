@@ -274,9 +274,12 @@ impl VectorProvider for ExperimentalIvf {
             slots,
             query_count,
             result_count: k,
-            // An IVF probe is neither an exhaustive quantized scan nor a graph
-            // walk, so it reports no per-part counts and no receipt certifies it.
-            parts: PartCounts::default(),
+            // Configured ANN without exhaustive completion claims no technique, even
+            // at nprobe = nlist, so a searched index counts in `total` alone.
+            parts: PartCounts {
+                total: u32::from(query_count > 0 && !self.index.is_empty()),
+                ..Default::default()
+            },
             regimes: Default::default(),
             tail_enumerated_rows: 0,
             patience_stopped: 0,
@@ -957,30 +960,43 @@ fn main() -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    /// A 32-dimension synthetic corpus with two queries over four topics.
+    fn test_corpus(vectors: usize) -> Corpus {
+        let args = Args {
+            source: SourceKind::Synthetic,
+            input: None,
+            out: PathBuf::from("unused"),
+            vectors,
+            dimensions: Some(32),
+            topics: 4,
+            queries: 2,
+            ks: vec![4],
+            nprobes: vec![Probe::All],
+            warmup: 0,
+            iterations: 1,
+            filter_modulus: 2,
+            bit_width: 4,
+            fit_threshold: 8,
+            product_revision: "test".into(),
+        };
+        synthetic_corpus(&args, 32)
+    }
+
+    /// One searched part with no technique claimed.
+    fn searched() -> PartCounts {
+        PartCounts {
+            total: 1,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn adapter_declares_ann_and_refuses_unsupported_surfaces() {
         let (provider, _) = ExperimentalIvf::new(32, 4, 4, 8).unwrap();
         let mut index = VectorIndex::from_provider(provider);
-        let corpus = synthetic_corpus(
-            &Args {
-                source: SourceKind::Synthetic,
-                input: None,
-                out: PathBuf::from("unused"),
-                vectors: 32,
-                dimensions: Some(32),
-                topics: 4,
-                queries: 2,
-                ks: vec![4],
-                nprobes: vec![Probe::All],
-                warmup: 0,
-                iterations: 1,
-                filter_modulus: 2,
-                bit_width: 4,
-                fit_threshold: 8,
-                product_revision: "test".into(),
-            },
-            32,
-        );
+        let corpus = test_corpus(32);
+        let empty = index.try_search(&corpus.queries[..32], 4, VectorSearchOptions::new());
+        assert_eq!(empty.unwrap().parts, PartCounts::default());
         index.add(&corpus.values, 32).unwrap();
         index.prepare().unwrap();
         let descriptor = index.descriptor();
@@ -991,7 +1007,7 @@ mod tests {
         let all_cells = index
             .try_search(&corpus.queries[..32], 4, VectorSearchOptions::new())
             .unwrap();
-        assert_eq!(all_cells.parts, PartCounts::default());
+        assert_eq!(all_cells.parts, searched());
         let allow = vec![true; index.len()];
         assert!(index
             .try_search(
@@ -1018,24 +1034,7 @@ mod tests {
     fn short_probe_rows_are_padded_to_the_provider_shape() {
         let (provider, control) = ExperimentalIvf::new(32, 4, 16, 16).unwrap();
         let mut index = VectorIndex::from_provider(provider);
-        let args = Args {
-            source: SourceKind::Synthetic,
-            input: None,
-            out: PathBuf::from("unused"),
-            vectors: 64,
-            dimensions: Some(32),
-            topics: 4,
-            queries: 2,
-            ks: vec![32],
-            nprobes: vec![Probe::Count(1)],
-            warmup: 0,
-            iterations: 1,
-            filter_modulus: 2,
-            bit_width: 4,
-            fit_threshold: 16,
-            product_revision: "test".into(),
-        };
-        let corpus = synthetic_corpus(&args, 32);
+        let corpus = test_corpus(64);
         index.add(&corpus.values, 32).unwrap();
         index.prepare().unwrap();
         control.set_nprobe(1);
@@ -1046,6 +1045,7 @@ mod tests {
         assert_eq!(results.result_count, 32);
         assert_eq!(results.slots.len(), 64);
         assert!(results.slots.contains(&-1));
+        assert_eq!(results.parts, searched());
 
         let filtered = index
             .try_search(
