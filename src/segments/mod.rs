@@ -84,9 +84,9 @@ pub struct SegmentSource<'a> {
     /// its partition.
     /// `None` for a tail seal and for the bucket layout.
     pub partition_column: Option<&'a str>,
-    /// Whether every row in this segment carries the colocation proof: it
-    /// names no lineage parent or arrived with a stable routing key. A
-    /// source that cannot show that for every row passes `false`.
+    /// True only when every row in this segment carries the colocation
+    /// proof: it names no lineage parent or arrived with a stable routing
+    /// key. A source that cannot show that for every row passes `false`.
     pub parents_colocated: bool,
 }
 

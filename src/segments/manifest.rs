@@ -90,8 +90,8 @@ pub struct SegmentMetadata {
     /// Optional per-segment column summary used as a pruning accelerator;
     /// segments with `None` remain unpruned and are always scanned.
     pub summary: Option<SegmentSummary>,
-    /// Whether every row in this segment carries the colocation proof (see
-    /// [`super::SegmentSource`]).
+    /// True only when every row in this segment carries the colocation
+    /// proof (see [`super::SegmentSource`]).
     pub parents_colocated: bool,
 }
 
