@@ -29,7 +29,8 @@ mod prepare;
 impl NodeServiceImpl {
     /// The from-segments compaction of a catalog without a WAL, start to
     /// closing flush. On any failure before the cutover commits, the live
-    /// shard is untouched and the staged outputs are removed.
+    /// shard is untouched and the staged outputs are removed; on a failure
+    /// before the install begins, the work directory is removed too.
     pub(super) fn compact_from_segments(
         &self,
         request: &CompactShardRequest,
@@ -55,10 +56,18 @@ impl NodeServiceImpl {
         }
         std::fs::create_dir_all(&pre.work_dir)
             .map_err(|e| Status::internal(format!("mkdir {}: {e}", pre.work_dir.display())))?;
-        let outcome = self.build_stage_and_cut_over_segments(&mut pre, tail_bound, &options);
-        if outcome.is_ok() {
+        let mut install_began = false;
+        let outcome = self.build_stage_and_cut_over_segments(
+            &mut pre,
+            tail_bound,
+            &options,
+            &mut install_began,
+        );
+        if outcome.is_ok() || !install_began {
             // Everything the work directory held was copied into place at
-            // staging (the catalog hashes its own copies).
+            // staging (the catalog hashes its own copies), and a run that
+            // stopped before its install left nothing there to inspect. A
+            // failed install rolls back and leaves it for inspection.
             if let Err(error) = std::fs::remove_dir_all(&pre.work_dir) {
                 eprintln!(
                     "compaction: removing the work directory {} failed: {error}",
@@ -74,6 +83,7 @@ impl NodeServiceImpl {
         pre: &mut SegmentPreflight,
         tail_bound: usize,
         options: &crate::reshard::SegmentCompactionOptions,
+        install_began: &mut bool,
     ) -> Result<CompactShardResponse, Status> {
         self.pin_segment_cutoff(pre)?;
         require_sealed_partition_column(pre)?;
@@ -102,7 +112,7 @@ impl NodeServiceImpl {
 
         let tail_passes = self.catch_up_segment_tail(&root, &staged)?;
         let (write_lock_ms, carried_rows, _mutation) =
-            self.cut_over_staged_segments(pre, &build, &staged, &root)?;
+            self.cut_over_staged_segments(pre, &build, &staged, &root, install_began)?;
         // rows_after is the cutover's answer: the dense partitions plus
         // the carried rows. Read it before the closing flush, whose seal
         // would fold in writes that landed after the swap.
@@ -234,6 +244,7 @@ impl NodeServiceImpl {
         build: &crate::reshard::SegmentCompactionBuild,
         staged: &[SegmentMetadata],
         root: &std::path::Path,
+        install_began: &mut bool,
     ) -> Result<(u64, u64, tokio::sync::RwLockWriteGuard<'_, ()>), Status> {
         // The cutover. Reserve commits first: with the gate held, no
         // write but a gate-bypassing one can land, and the fence below
@@ -294,6 +305,7 @@ impl NodeServiceImpl {
                 continue;
             }
             let carried_rows = prepared.carried_rows;
+            *install_began = true;
             match self.install_segments(pre, prepared, &mut guard) {
                 Ok(()) => {
                     return Ok((started.elapsed().as_millis() as u64, carried_rows, mutation))

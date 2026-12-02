@@ -168,8 +168,8 @@ for it. What it answers depends on where the run is:
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
   counts or the missing vectors. The live shard keeps every row. A run
-  refused there removes its staged outputs and leaves its work directory,
-  which the next request refuses by name until it is removed. A writer that
+  refused there removes its staged outputs and its work directory, so the
+  same request runs once the vectors have landed. A writer that
   appends in two calls has to be at a row boundary whenever such a run
   seals; mapped ingest appends both legs under one lock and is never caught.
 

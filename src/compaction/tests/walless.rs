@@ -99,9 +99,9 @@ async fn an_interrupted_walless_build_leaves_the_serving_catalog_untouched() {
             .starts_with("cmp-")),
         "the failed build's staging was removed"
     );
-    // A retry from clean staging succeeds, serves the same rows, and
+    assert!(!default_work_dir(&index_path).exists());
+    // A retry succeeds with no manual step, serves the same rows, and
     // writes byte-identical outputs to an uninterrupted run's.
-    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!(response.rows_before, 120);
     assert_eq!(response.rows_after, 120);
@@ -159,7 +159,8 @@ fn hold_a_half_written_row_at(point: segment_staging_hook::Point, index_path: &P
 
 /// A document whose vector has not landed when a seal after staging looks
 /// at the tail: the run refuses naming the counts and takes its staged
-/// outputs with it, and the same request runs once the vector has landed.
+/// outputs and its work directory with it, and the same request runs once
+/// the vector has landed.
 async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
     let (index_path, node) = walless_fixture(name, 120);
     hold_a_half_written_row_at(point, &index_path);
@@ -172,7 +173,7 @@ async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
         "{status}"
     );
     assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
-    assert!(default_work_dir(&index_path).join("build").is_dir());
+    assert!(!default_work_dir(&index_path).exists());
     assert_eq!(served_texts(&node).len(), 121);
 
     let vector = crate::pb::AddVectorsRequest {
@@ -182,7 +183,6 @@ async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
     };
     node.apply_batch_locked(&mut crate::node::write_shard(&node.state), vector, None)
         .unwrap();
-    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (121, 121));
     let texts = served_texts(&node);

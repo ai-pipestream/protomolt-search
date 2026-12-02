@@ -704,9 +704,8 @@ async fn walless_compaction_refusals_name_the_cause() {
     handle_wal.abort();
 
     // A dry run reports and writes nothing. (The "other" refusal above
-    // happened past the cutoff seal, leaving the empty work directory
-    // for inspection; clear it first.)
-    let _ = std::fs::remove_dir_all(pipestream_search::compaction::default_work_dir(&index_path));
+    // happened past the cutoff seal and removed its work directory.)
+    assert!(!pipestream_search::compaction::default_work_dir(&index_path).exists());
     let before = catalog_bytes(&index_path);
     let dry = compact(
         &addr,
@@ -743,9 +742,8 @@ async fn walless_compaction_refusals_name_the_cause() {
         "{}",
         status.message()
     );
-    // The refusal left the work directory behind for inspection; the
-    // operator clears it before the next run.
-    std::fs::remove_dir_all(pipestream_search::compaction::default_work_dir(&index_path)).unwrap();
+    // The refusal removed its work directory; the next run needs no step.
+    assert!(!pipestream_search::compaction::default_work_dir(&index_path).exists());
 
     // The reshard level: a zero build queue and the budget, by name.
     let root = segments_root(&index_path);
