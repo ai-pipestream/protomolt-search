@@ -8,9 +8,10 @@ type BackendRead = tokio::task::JoinHandle<(
     Result<crate::pb::GetVectorBackendResponse, Status>,
 )>;
 
-/// Read a shard's vector backend from its primary, or from its replica
-/// when the primary fails. Both failing reports the primary's error.
+/// Read shard `shard`'s vector backend from its primary, or from its
+/// replica when the primary fails with an error a replica may answer for.
 async fn read_backend(
+    shard: usize,
     mut primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
 ) -> Result<crate::pb::GetVectorBackendResponse, Status> {
@@ -19,12 +20,17 @@ async fn read_backend(
         Ok(backend) => return Ok(backend.into_inner()),
         Err(error) => error,
     };
-    let Some(mut replica) = replica else {
+    let asked = replica.filter(|_| crate::query_status::replica_may_answer(&error));
+    let Some(mut replica) = asked else {
         return Err(error);
     };
     match replica.get_vector_backend(request).await {
         Ok(backend) => Ok(backend.into_inner()),
-        Err(_) => Err(error),
+        Err(replica_error) => Err(crate::query_status::both_failed(
+            shard as u32,
+            &error,
+            &replica_error,
+        )),
     }
 }
 
@@ -149,7 +155,7 @@ impl CoordinatorServiceImpl {
 
     /// One backend read per shard the request still asks, each bounded by
     /// the request's shard timeout. A replica answers for a primary that
-    /// fails.
+    /// fails on its own.
     fn spawn_backend_reads(&self) -> Result<Vec<(usize, BackendRead)>, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         let deadline = self.request_deadline();
@@ -166,7 +172,7 @@ impl CoordinatorServiceImpl {
                 .transpose()?;
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                let read = read_backend(primary, replica);
+                let read = read_backend(shard, primary, replica);
                 let read = match deadline {
                     Some(deadline) => tokio::time::timeout_at(deadline, read)
                         .await

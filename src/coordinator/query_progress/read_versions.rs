@@ -157,7 +157,10 @@ impl CoordinatorServiceImpl {
                 {
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.shard_failed(shard, &error);
+                    return Err(error);
+                }
             };
             if let Some(error) = &primary_error {
                 self.shard_failed_over(shard, QueryStage::Admission, error);

@@ -45,6 +45,14 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Mark the health of a shard whose failure fails this request, where
+    /// the request was not asked whether it may go on without the shard.
+    pub(in crate::coordinator) fn shard_failed(&self, shard: usize, error: &Status) {
+        if let Some(scope) = &self.request_scope {
+            scope.failed(shard, error);
+        }
+    }
+
     /// Forget what a dropped run recorded about its own rows, before the
     /// route runs again under the same request.
     pub(crate) fn forget_dropped_run(&self) {

@@ -161,3 +161,38 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
     assert_eq!(partial.coverage, leaves_counted(3, 1));
     assert_eq!(partial.issues[0].target, child, "{:?}", partial.issues);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_child_whose_call_breaks_in_transit_is_a_child_that_is_away() {
+    let leaves = leaves().await;
+    let l = &leaves.addrs;
+    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
+    let a = relay_over(&[&l[0], &l[1]]).await;
+    let b = relay_over(&[&l[2], &child]).await;
+    let top = relay_over(&[&a, &b]).await;
+    let trees = [("one level", vec![a, b], 1), ("two levels", vec![top], 0)];
+    let query = unit_vectors(1, DIM, 0x0C0D_E002);
+    for (search_rpc, streamed) in [("SearchShard", false), ("StreamSearch", true)] {
+        for (label, relays, relay_shard) in &trees {
+            let root = CoordinatorServiceImpl::new(relays.clone()).with_stream_search(streamed);
+            // The child sends no status. The relay over it makes one of
+            // the reset, and every relay above reads the one it is sent.
+            faults.break_in_transit(search_rpc);
+            let partial = search(&root, &query, true).await;
+            let strict = search(&root, &query, false).await;
+            faults.heal();
+            let case = format!("{search_rpc}, {label}");
+            let partial = partial.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(partial.status, QueryStatus::Warn as i32, "{case}");
+            assert_eq!(partial.coverage, leaves_counted(3, 1), "{case}");
+            let [issue] = partial.issues.as_slice() else {
+                panic!("{case}: {:?}", partial.issues);
+            };
+            let told = (issue.reason, issue.shard, issue.target.as_str());
+            let away = QueryIssueReason::ShardUnavailable as i32;
+            assert_eq!(told, (away, Some(*relay_shard), child.as_str()), "{case}");
+            let error = strict.expect_err("no partial answer was accepted");
+            assert_eq!(error.code(), tonic::Code::Unavailable, "{case}: {error}");
+        }
+    }
+}

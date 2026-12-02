@@ -69,6 +69,9 @@ pub(super) async fn await_vector_rows(
 /// A child's error as the parent must read it. Structured stale-stats
 /// refusals preserve their refusal-reason metadata header so the parent's
 /// retry rule fires; all other errors preserve metadata and name the child.
+/// A call that broke in transit is passed on as `UNAVAILABLE`: the
+/// transport error that tells it from a status the child sent does not
+/// travel with it.
 pub(super) fn child_error(shard: usize, addr: &str, route: &str, status: Status) -> Status {
     let detail = format!("relay child {shard} ({addr}) {route}: {}", status.message());
     if is_stale_stats_epoch(&status) {
@@ -76,8 +79,10 @@ pub(super) fn child_error(shard: usize, addr: &str, route: &str, status: Status)
         *out.metadata_mut() = status.metadata().clone();
         return out;
     }
-    Status::with_metadata(status.code(), detail, status.metadata().clone())
+    let code = crate::query_status::shard_code(&status);
+    Status::with_metadata(code, detail, status.metadata().clone())
 }
+
 /// The first frame of a `StreamSearch`, validated: it must be the start,
 /// carry no scoped read context, and name a valid floor and filters.
 async fn read_start(

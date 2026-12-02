@@ -314,20 +314,32 @@ async fn an_answer_that_went_on_without_a_shard_claims_no_colocation() {
     assert_eq!(claims(&[relay.as_str()]).await, [true, true]);
 
     // Shard 1 fails its scans. Shard 0 still proves its own rows, but the
-    // answer lacks a shard it consulted, so it claims nothing.
+    // answer lacks a shard it consulted, so it claims nothing. The last
+    // case loses the shard at the backend read, so the stream never asks
+    // it: that is still not a shard the filter ruled out.
     faults.refuse("SearchShard", tonic::Code::Unavailable);
     faults.refuse("StreamSearch", tonic::Code::Unavailable);
-    for (fleet, stream) in [
-        (&flat[..], false),
-        (&flat[..], true),
-        (&[relay.as_str()], false),
+    for (fleet, stream, lost_early) in [
+        (&flat[..], false, false),
+        (&flat[..], true, false),
+        (&[relay.as_str()], false, false),
+        (&flat[..], true, true),
     ] {
+        if lost_early {
+            faults.refuse("GetVectorBackend", tonic::Code::Unavailable);
+        }
+        let streams_asked = faults.calls("StreamSearch");
         let partial = coordinator(fleet, stream).with_allow_partial_results(true);
         let response = collapse_through(&partial, "").await;
-        let case = format!("{} shards, streaming {stream}", fleet.len());
+        let case = format!(
+            "{} shards, streaming {stream}, lost early {lost_early}",
+            fleet.len()
+        );
         assert_eq!(response.status, QueryStatus::Warn as i32, "{case}");
         assert!(!response.hits.is_empty(), "{case}");
         assert!(!response.parents_colocated, "{case}");
+        let asked = faults.calls("StreamSearch") > streams_asked;
+        assert_eq!(asked, stream && !lost_early, "{case}");
     }
     relay_task.abort();
     for shard in shards {

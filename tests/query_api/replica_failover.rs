@@ -319,4 +319,46 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_r
             "{route}: the timeout was the primary's to spend"
         );
     }
+    // The backend read that opens a plain search follows the same rule.
+    let asked = || fleet.steady_calls.calls("GetVectorBackend");
+    let before = asked();
+    fleet
+        .faults
+        .refuse("GetVectorBackend", Code::PermissionDenied);
+    let refused = ask(&fleet, "search").await.unwrap_err();
+    fleet.faults.heal();
+    assert_eq!(refused.code(), Code::PermissionDenied, "{refused}");
+    assert_eq!(asked(), before, "the backend read");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_health_warns_of_a_shard_whose_timeout_failed_a_query() {
+    let fleet = FaultyFleet::start().await;
+    let strict = QueryRequest {
+        shard_timeout_ms: Some(300),
+        allow_partial_results: Some(false),
+        ..dense_page(&fleet.qvec, 8, "")
+    };
+    for (search_rpc, streamed) in [("SearchShard", false), ("StreamSearch", true)] {
+        let coordinator = fleet.coordinator().with_stream_search(streamed);
+        fleet.faults.hang(search_rpc);
+        let error = query(&coordinator, strict.clone())
+            .await
+            .expect_err("no partial answer was accepted");
+        fleet.faults.heal();
+        assert_eq!(error.code(), Code::DeadlineExceeded, "{error}");
+        let timed_out = (true, HealthStatus::Warn, QueryIssueReason::ShardTimeout);
+        assert_eq!(
+            health(&coordinator).await,
+            (HealthStatus::Warn, vec![WELL, timed_out]),
+            "{search_rpc}"
+        );
+        let well = query(&coordinator, strict.clone()).await.unwrap();
+        assert_eq!(well.status, QueryStatus::Success as i32, "{search_rpc}");
+        assert_eq!(
+            health(&coordinator).await,
+            (HealthStatus::Ok, vec![WELL; 2]),
+            "{search_rpc}"
+        );
+    }
 }

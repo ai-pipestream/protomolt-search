@@ -337,3 +337,46 @@ async fn shards_that_score_in_different_spaces_fail_whatever_the_request_accepts
         }]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() {
+    use pipestream_search::coordinator::{FanoutLimits, RequestFilters};
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator().with_limits(FanoutLimits {
+        shard_timeout: std::time::Duration::from_millis(300),
+        ..Default::default()
+    });
+    let everything = RequestFilters::default();
+    let reads = [
+        ("ResolveFilterBitmap", "filter membership"),
+        ("ResolveLexicalBitmap", "lexical membership"),
+        ("ResolveVectorBitmap", "vector membership"),
+    ];
+    for (rpc, what) in reads {
+        let read = || async {
+            let members = match rpc {
+                "ResolveFilterBitmap" => coordinator.filter_membership(&everything).await,
+                "ResolveLexicalBitmap" => coordinator.lexical_membership("zebra", None).await,
+                _ => coordinator.vector_membership("").await,
+            };
+            members.map(|_| ())
+        };
+        read()
+            .await
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        fleet.faults.hang(rpc);
+        let patience = std::time::Duration::from_secs(30);
+        let silent = tokio::time::timeout(patience, read()).await;
+        fleet.faults.heal();
+        let error = silent
+            .unwrap_or_else(|_| panic!("{what}: nothing bounds the read"))
+            .expect_err("shard 1 did not answer");
+        assert_eq!(
+            error.code(),
+            tonic::Code::DeadlineExceeded,
+            "{what}: {error}"
+        );
+        let waited = format!("{what} exceeded the shard timeout");
+        assert!(error.message().contains(&waited), "{what}: {error}");
+    }
+}

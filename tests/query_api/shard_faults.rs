@@ -395,3 +395,41 @@ async fn a_search_that_breaks_in_transit_is_a_shard_that_is_away() {
         .expect_err("no partial answer was accepted");
     assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_breaks_in_transit_fails_a_query_as_a_shard_that_is_away() {
+    let fleet = FaultyFleet::start().await;
+    let must = vec![lexical_leaf("body", "document")];
+    let hybrid = composite(
+        SelectionOperator::Or,
+        vec![dense_leaf("vec", &fleet.qvec), lexical_leaf("lex", "zebra")],
+        Some(selection_score_strategy::Strategy::Rrf(RrfScore::default())),
+    );
+    // The version read, a scoring round, a boolean evaluation and the
+    // hybrid call: none of them is the vector search.
+    for (rpc, selection) in [
+        ("TermStats", dense_leaf("vec", &fleet.qvec)),
+        ("Bm25Query", lexical_leaf("lex", "zebra")),
+        (
+            "EvaluateBoolean",
+            boolean(must, Vec::new(), Vec::new(), 0, None),
+        ),
+        ("ShardLegs", hybrid),
+    ] {
+        let request = QueryRequest {
+            k: 8,
+            selection: Some(selection),
+            allow_partial_results: Some(false),
+            ..Default::default()
+        };
+        let coordinator = fleet.coordinator().with_bm25_stream(false);
+        let before = fleet.faults.calls(rpc);
+        fleet.faults.break_in_transit(rpc);
+        let error = query(&coordinator, request)
+            .await
+            .expect_err("no partial answer was accepted");
+        fleet.faults.heal();
+        assert!(fleet.faults.calls(rpc) > before, "{rpc}: the call was made");
+        assert_eq!(error.code(), tonic::Code::Unavailable, "{rpc}: {error}");
+    }
+}

@@ -289,8 +289,9 @@ async fn on_child(
 }
 
 /// A child failed or timed out: the relay goes on without it when it may,
-/// and otherwise fails the stream with the child's own code, so the parent
-/// can tell a child that is away from an answer that is wrong.
+/// and otherwise fails the stream with the code the child's failure counts
+/// under, so the parent can tell a child that is away from an answer that
+/// is wrong.
 fn child_failed(
     args: &StreamArgs,
     state: &mut ForwardState,
@@ -300,7 +301,7 @@ fn child_failed(
 ) -> Result<(), Status> {
     if !state.leave_out(&args.coordinator, shard, &error) {
         return Err(Status::new(
-            error.code(),
+            crate::query_status::shard_code(&error),
             format!("relay: child {shard} failed: {}", error.message()),
         ));
     }

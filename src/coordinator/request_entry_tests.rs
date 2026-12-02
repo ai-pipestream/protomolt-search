@@ -123,3 +123,24 @@ fn redacting_a_responses_execution_keeps_its_status_counts_and_reasons() {
     assert_eq!(response.issues, vec![timed_out_issue("", "", 0)]);
     assert!(response.shard_stats.is_empty());
 }
+
+#[test]
+fn a_shard_whose_failure_fails_the_request_is_marked_in_the_health_ledger() {
+    let coordinator = fleet();
+    let strict = RequestAsks {
+        allow_partial_results: Some(false),
+        ..Default::default()
+    };
+    let request = coordinator
+        .enter_request(strict, None)
+        .unwrap()
+        .expect("the coordinator serves no request yet");
+    let standing = |shard: &str| coordinator.health.standing(shard);
+    let lost = |error: &Status| request.lose_shard(0, QueryStage::Dense, error, ELAPSED);
+    assert!(!lost(&Status::data_loss("a broken segment")));
+    assert_eq!(standing(A), None, "the error says nothing of its health");
+    assert!(!lost(&Status::unavailable("connection refused")));
+    assert_eq!(standing(A), Some(QueryIssueReason::ShardUnavailable));
+    request.shard_failed(1, &Status::deadline_exceeded("the closing read"));
+    assert_eq!(standing(B), Some(QueryIssueReason::ShardTimeout));
+}

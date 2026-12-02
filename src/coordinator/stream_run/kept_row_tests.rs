@@ -369,3 +369,41 @@ async fn a_shard_that_keeps_sending_rows_past_the_shard_timeout_has_timed_out() 
         QueryIssueReason::ShardTimeout as i32
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_certificate_that_was_delivered_before_the_shard_timeout_counts() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let query = StreamQuery {
+        request_id: "delivered",
+        vector: &[1.0],
+        k: 1,
+        initial_floor: None,
+        filters: &filters,
+        collapse: false,
+    };
+    let (mut run, shards) = two_shard_run(query);
+    let collect = async {
+        run.collect(&coordinator).await?;
+        run.finish(&coordinator).await
+    };
+    tokio::pin!(collect);
+    tokio::select! {
+        biased;
+        _ = &mut collect => panic!("no shard has answered yet"),
+        () = std::future::ready(()) => {}
+    }
+    // Both certificates are in the lane when the shard timeout passes, and
+    // the query runs again only after it has.
+    for shard in 0..2 {
+        let done = certified_scan(0);
+        shards.replies.try_send((shard, Ok(Some(done)))).unwrap();
+    }
+    tokio::time::sleep(SHARD_TIMEOUT + Duration::from_millis(1)).await;
+    collect
+        .await
+        .expect("both shards had certified their scans");
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Success);
+    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+}

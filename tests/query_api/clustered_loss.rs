@@ -126,35 +126,47 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     let coordinator = fleet
         .coordinator()
         .with_clustered_turbovec(clustered_backend().await);
-    let request = HybridSearchRequest {
-        text: "zebra".into(),
-        vector: fleet.qvec.clone(),
-        k: 8,
-        shard_timeout_ms: Some(300),
-        query_timeout_ms: Some(5_000),
+    let global_rank = HybridLegOptions {
+        fusion_mode: FusionMode::GlobalRank as i32,
+        leg_k: 8,
         ..Default::default()
     };
-    let ask = || async {
-        coordinator
-            .hybrid_search(Request::new(request.clone()))
-            .await
-            .map(|response| response.into_inner())
-    };
-    assert_eq!(ask().await.unwrap().status, QueryStatus::Success as i32);
+    // A request that names no fusion runs the cascade; one that names
+    // GLOBAL_RANK fuses the raw legs of every shard.
+    for (route, legs) in [("cascade", None), ("global rank", Some(global_rank))] {
+        let request = HybridSearchRequest {
+            text: "zebra".into(),
+            vector: fleet.qvec.clone(),
+            k: 8,
+            legs,
+            shard_timeout_ms: Some(300),
+            query_timeout_ms: Some(5_000),
+            ..Default::default()
+        };
+        let ask = || async {
+            coordinator
+                .hybrid_search(Request::new(request.clone()))
+                .await
+                .map(|response| response.into_inner())
+        };
+        let whole = ask().await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{route}");
 
-    // The label ranges come from every shard, so a shard that is silent
-    // about its own costs the query one shard timeout, not all its time.
-    fleet.faults.hang("Health");
-    let silent = ask().await.expect_err("shard 1 gave no label range");
-    fleet.faults.heal();
-    assert_eq!(silent.code(), tonic::Code::DeadlineExceeded, "{silent}");
-    let waited = "the label range of shard 1 exceeded the shard timeout";
-    assert!(silent.message().contains(waited), "{silent}");
+        // The label ranges come from every shard, so a shard that is silent
+        // about its own costs the query one shard timeout, not all its time.
+        fleet.faults.hang("Health");
+        let silent = ask().await.expect_err("shard 1 gave no label range");
+        fleet.faults.heal();
+        assert_eq!(silent.code(), tonic::Code::DeadlineExceeded, "{silent}");
+        let waited = "the label range of shard 1 exceeded the shard timeout";
+        assert!(silent.message().contains(waited), "{route}: {silent}");
 
-    // A shard that is down is lost at the statistics read, and the label
-    // ranges cannot be read without it.
-    fleet.faults.take_down(tonic::Code::Unavailable);
-    let down = ask().await.expect_err("shard 1 gave no label range");
-    fleet.faults.heal();
-    assert_eq!(down.code(), tonic::Code::Unavailable, "{down}");
+        // A shard that is down refuses that read like every other call.
+        fleet.faults.take_down(tonic::Code::Unavailable);
+        let down = ask().await.expect_err("shard 1 gave no label range");
+        fleet.faults.heal();
+        assert_eq!(down.code(), tonic::Code::Unavailable, "{route}: {down}");
+        let refused = "Health refused by the test";
+        assert!(down.message().contains(refused), "{route}: {down}");
+    }
 }

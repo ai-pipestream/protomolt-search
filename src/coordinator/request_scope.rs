@@ -232,6 +232,13 @@ impl RequestScope {
         self.ledger.issue(&self.primaries[loss.shard], reason);
     }
 
+    /// Mark the health of a shard whose failure fails the request. Nothing
+    /// of the request changes: no answer goes on without the shard.
+    pub(crate) fn failed(&self, shard: usize, error: &Status) {
+        self.ledger
+            .issue(&self.primaries[shard], shard_reason(error));
+    }
+
     /// Record that a shard's replica answered because its primary failed.
     /// The rows are complete, so this is recorded whatever the request
     /// allows.

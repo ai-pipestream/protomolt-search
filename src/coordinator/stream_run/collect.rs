@@ -68,6 +68,7 @@ impl StreamRun<'_> {
         error: Status,
     ) -> Result<(), Status> {
         if !self.completion.scanning(shard) || !coordinator.fanout_terms().may_lose(&error) {
+            coordinator.shard_failed(shard, &error);
             return Err(shard_failure(shard, &error));
         }
         self.fanout.leave_out(shard);

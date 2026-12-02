@@ -91,13 +91,13 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
             };
             let client = self.node_client(node);
+            let deadline = self.fanout_deadline();
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    client?
-                        .resolve_filter_bitmap(request)
-                        .await
-                        .map(|response| response.into_inner())
+                    let mut client = client?;
+                    let call = client.resolve_filter_bitmap(request);
+                    answer_by(deadline, "filter membership", call).await
                 }),
             ));
         }
@@ -157,11 +157,11 @@ impl CoordinatorServiceImpl {
                 analysis_fingerprint,
                 terms: terms.clone(),
             };
+            let deadline = self.fanout_deadline();
             tasks.push(tokio::spawn(async move {
-                client?
-                    .resolve_lexical_bitmap(request)
-                    .await
-                    .map(|response| response.into_inner())
+                let mut client = client?;
+                let call = client.resolve_lexical_bitmap(request);
+                answer_by(deadline, "lexical membership", call).await
             }));
         }
         let mut merged = CompactMembershipBitmaps::default();
@@ -213,11 +213,11 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 field: field.to_string(),
             };
+            let deadline = self.fanout_deadline();
             tasks.push(tokio::spawn(async move {
-                client?
-                    .resolve_vector_bitmap(request)
-                    .await
-                    .map(|response| response.into_inner())
+                let mut client = client?;
+                let call = client.resolve_vector_bitmap(request);
+                answer_by(deadline, "vector membership", call).await
             }));
         }
         let mut merged = CompactMembershipBitmaps::default();

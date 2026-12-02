@@ -143,7 +143,8 @@ impl CoordinatorServiceImpl {
 
     /// Run one public request on the clone that carries its scope, under
     /// the request's own deadline. A route called from inside another
-    /// request runs on that request's scope and deadline.
+    /// request runs on that request's scope and deadline. A shard call
+    /// that broke in transit fails the request as `UNAVAILABLE`.
     pub(super) async fn serve_request<T, Fut>(
         &self,
         asks: RequestAsks,
@@ -158,7 +159,7 @@ impl CoordinatorServiceImpl {
         };
         let scope = Arc::clone(entered.entered()?);
         match tokio::time::timeout_at(scope.query_deadline(), body(entered)).await {
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(crate::query_status::passed_on),
             Err(_) => Err(Status::deadline_exceeded(format!(
                 "the query exceeded its {}ms timeout",
                 scope.budget().as_millis()
@@ -303,7 +304,8 @@ impl CoordinatorServiceImpl {
     /// only inside a request that accepts a partial answer, and only for an
     /// error that says the shard is slow, away or overloaded. Returns
     /// whether the shard was left out; the caller fails the query with
-    /// `error` when it was not.
+    /// `error` when it was not, and the shard's health is marked as for a
+    /// shard that was left out.
     pub(crate) fn lose_shard(
         &self,
         shard: usize,
@@ -328,9 +330,13 @@ impl CoordinatorServiceImpl {
         error: &Status,
         keeping: KeptRows,
     ) -> bool {
-        let Some(scope) = self.request_scope.as_ref().filter(|s| s.may_lose(error)) else {
+        let Some(scope) = &self.request_scope else {
             return false;
         };
+        if !scope.may_lose(error) {
+            scope.failed(shard, error);
+            return false;
+        }
         scope.lose(ShardLoss {
             shard,
             stage,
