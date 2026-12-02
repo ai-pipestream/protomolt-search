@@ -157,9 +157,13 @@ timed out, so the request goes on without it when it may and fails
 otherwise.
 
 Neither the probe nor the backend read knows the request's filter. Both
-also ask a shard the filter rules out. When such a shard is down or silent
-the answer counts it as planned and missing, and a request that refuses a
-partial answer fails, although the search would not have asked it.
+also ask a shard the filter rules out. A filtered-out shard that is down or
+silent at the backend read, which only `Search` makes, is counted as
+planned and missing, so a request that refuses a partial answer fails
+although the search would not have asked it, and one that fails the read
+with a code that is not degradable fails a lenient request as well. The
+probe leaves a shard that failed to its search, which skips a shard the
+filter rules out; it loses a shard only when no copy says anything.
 
 `FAILED_PRECONDITION` counts as a refusal although two of its uses are
 states of the copy: "shard has no index yet" and "shard index disappeared
@@ -229,7 +233,7 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
   next delivery, so a shard that keeps sending rows cannot hold it past the
   timeout. The dense scan of a decomposed hybrid reads a delivery that is
   waiting first: a shard that never stops sending holds that scan until the
-  query timeout.
+  query timeout, which fails the request and marks no shard.
 - The query timeout bounds the whole request. A caller's shorter gRPC
   deadline replaces it. On `QueryStream` it runs from acceptance of the
   stream through the terminal message.
@@ -254,10 +258,12 @@ Not every late step may lose a shard. Every route that pinned its read
 versions ends by reading the version of each shard it still has once more,
 and that closing read fails the query on any shard's error, a timeout in
 its halved window included. The fetch of identities and stored values, a
-boost and a signal stage fail the query on any shard error as well, and so
+boost, a signal stage and the exact FP32 pass fail the query on any shard
+error as well, and so
 does the exchange that closes a streamed row search which carries rerank
 candidates: a shard that does not answer it in time fails the query. So
-does a route that needs every shard, a query with no shard left, and an
+does a route that needs every shard, the quality-profile preflight of a
+dense query, a query with no shard left, and an
 answer whose assembly runs past the request's own deadline. An operator who
 wants a query to outlive a hung shard with time to spare sets the shard
 timeout well below the query timeout.
@@ -280,7 +286,9 @@ such a shard then times out or fails, the rows it had sent stay in the
 answer: floors derived from them have already pruned the other shards, so
 dropping them would leave a hole no other shard can fill. The shard counts as
 `shards_partial`, and its issue's `rows_retained` says how many of its rows
-the response keeps.
+the response keeps. A shard whose stream fails after it certified its scan,
+on a stream that asks it nothing more, has answered in full: the failure
+changes nothing.
 
 Each batch of a plain row stream carries the document identity of its rows,
 read under the snapshot the stream opened on, so a kept row can be presented
@@ -330,7 +338,10 @@ floor under its answer, so the passes end: each dropped pass either loses a
 shard or ties one to a single copy. A replica asked alone for a failed
 primary still reports `REPLICA_FAILOVER`, and when the copy asked alone
 fails as well, its error is weighed with the one the other copy gave, as
-for any pair of failures.
+for any pair of failures. A shard tied to one copy has no hedge and no
+failover in those passes: when that copy fails, the shard is lost although
+its other copy may have been well, and the loss is recorded against the
+primary's address.
 
 A relay cannot run its own part again, because its parent has already pruned
 against the floors it sent up. A relay that loses a child whose floor was
@@ -399,7 +410,10 @@ A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
 decomposed hybrid, cascade, the boolean fan-out, browse, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking, lineage reads,
-membership reads, the clustered vector backend, and variants.
+membership reads, the clustered vector backend, the quality-profile
+preflight of a dense query, and each arm of a `VariantSearch`. An arm is
+held to every shard whatever it asks: the comparison carries no status, and
+a ranking over part of the fleet would read as a difference between arms.
 
 Browse, the boolean fan-out, decomposed hybrid and cascade hold the whole
 request to this from their first step. A shard that fails any call of
@@ -448,8 +462,9 @@ follows the same rule with `INVALID_ARGUMENT`.
 A query marks a shard it went on without, a shard whose replica answered
 for it, and a shard whose timeout or unavailability failed it, whichever
 call that was: the search itself, a statistics or scoring round, a version
-or backend read, a fetch, a rescore, an aggregation, a membership read, the
-identity exchange of a stream. A streamed search marks a shard when it
+or backend read, a fetch, a rescore, an aggregation inside a request, a
+membership read, the identity exchange of a stream, also for a shard it can
+no longer send its request to. A streamed search marks a shard when it
 leaves it out, and every shard that is still scanning when it reaches the
 shard timeout, also when the query fails at the first of them or at a
 failure it reads at that moment. An identity exchange that runs out its
@@ -482,9 +497,16 @@ What a mark does not say:
   the call ends as one that broke in transit and the shard is marked
   unavailable; when the clock of the fetch is, the shard carries no mark.
   The query sees the same either way: a reranker stage that timed out.
+- Which leaf failed below a relay. The mark names the relay.
+- What a dropped pass saw. A relay's lost child or a failover in a pass of
+  a unary vector search that is then dropped and asked again is marked
+  only when the pass that stands sees it again.
+- Whether a shard held a decomposed hybrid's dense scan past the shard
+  timeout by sending without end. The query timeout then fails the request
+  and marks no shard.
 
-The suggest routes are not query routes: they report no status and leave no
-mark.
+The suggest routes and the `Aggregate` RPC run outside a request: they
+report no status and leave no mark.
 
 ## Relays
 
@@ -494,12 +516,15 @@ each forwarded issue names the relay's shard index and the address of the
 child that failed. The parent's `allow_partial_results` travels down with the
 call.
 
-A relay answers without a child only on `SearchShard` and `StreamSearch`.
-Its metadata routes (vector backend, statistics, health) have no partial
+A relay answers without a child only on `SearchShard`, and on a
+`StreamSearch` that asks for no identities: a relay asked for identities
+holds its children to the exchange, so in a streamed row search with rerank
+candidates one failed leaf costs its parent the whole relay. Its metadata
+routes (vector backend, statistics, health) have no partial
 form. A child that is already down when a query starts therefore takes its
 whole relay out at admission, and coverage counts that relay as one missing
 shard. A child that fails or times out during the search itself is left out
-alone on `StreamSearch`, and on `SearchShard` unless its floor had counted
+alone on such a `StreamSearch`, and on `SearchShard` unless its floor had counted
 (see the unary vector route above).
 
 Before any shard is searched the coordinator asks each for its vector
@@ -535,7 +560,8 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   score in different spaces; the dense receipt of an answer that went on
   without a shard; browse, boolean and decomposed hybrid counting every
   shard and failing without one; a membership read waiting no longer than
-  the shard timeout.
+  the shard timeout; a variant comparison failing without a shard whatever
+  its arms accept.
 - `tests/clustered_turbovec.rs`: the clustered backend and the shard
   fan-out report the same coverage.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
@@ -571,7 +597,8 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   fails the read that closes a query; for every shard still scanning at the
   shard timeout; the backend read failing over before a unary search and
   not before a streamed one; a copy that fails the row-count probe leaving
-  the shard to its search, at once after a refusal.
+  the shard to its search, at once after a refusal, the primary or the
+  replica failing first.
 - `tests/rerank_stage2/fallback.rs`: a reranker that refuses, hangs or has
   no text for a row.
 - `tests/relay/child_loss.rs`: a child's issue forwarded through one and two
@@ -580,12 +607,14 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   transit counted as a child that is away, on both search routes; a replica
   relay that answers, in full or in part, under a floor of its failed
   primary relay asked again alone; a relay that went on without a child
-  marked in the fleet's health.
+  marked in the fleet's health, and its shard statistics naming its
+  primary, not its replica, with a WARN status.
 - `src/coordinator/vector_fanout/hedge_tests.rs`: which copy's answer or
   error stands for a shard, with the copies ending in either order, and
   with one of them still silent at the shard timeout.
   `src/coordinator/vector_fanout/dispatch_tests.rs`: a floor of the copy
-  that did not answer judged as a lost shard's floor.
+  that did not answer judged as a lost shard's floor, and a shard tied to
+  one copy asked through that copy alone.
 - `tests/parents_colocated/fleet_verdict.rs`: an answer that went on without
   a shard claims no colocation, on both search routes, flat and through a
   relay, and with the shard lost at the backend read before any search
@@ -599,7 +628,9 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   out at the shard timeout still delivers cannot break the identity
   exchange; a shard that fails on its stream is marked when it is left
   out; a failure read at the shard timeout leaves the shards still
-  scanning marked.
+  scanning marked; a shard the exchange can no longer send its request to
+  is named and marked; a shard that fails after it certified its scan has
+  still answered in full.
 - `src/coordinator/request_entry_tests.rs` and
   `src/coordinator/stream_cancel_tests.rs`: a unary shard call, a stream
   fan-out and an identity exchange that fail or run out their time mark the
