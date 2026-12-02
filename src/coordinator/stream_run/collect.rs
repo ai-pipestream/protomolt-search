@@ -49,9 +49,12 @@ impl StreamRun<'_> {
                 Ok(())
             }
             // A shard that certified its scan and is not asked again has
-            // given its whole answer: a failure after that changes nothing.
-            Inbound::Failed(shard, _)
-                if self.ends_at_summary() && self.completion.summaries[shard].is_some() =>
+            // given its whole answer: its stream going away after that
+            // changes nothing.
+            Inbound::Failed(shard, error)
+                if self.ends_at_summary()
+                    && self.completion.summaries[shard].is_some()
+                    && crate::query_status::went_away(&error) =>
             {
                 Ok(())
             }
@@ -155,7 +158,12 @@ impl StreamRun<'_> {
                     .scan
                     .ok_or_else(|| Status::internal("IdentityReady has no scan certificate"))?
             }
-            Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => summary,
+            Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => {
+                if self.completion.summaries[shard].is_some() {
+                    return Err(Status::internal("duplicate Summary"));
+                }
+                summary
+            }
             Some(stream_search_response::Payload::Summary(_)) => {
                 return Err(Status::failed_precondition(
                     "stream ended without snapshot-bound identity support or completion",

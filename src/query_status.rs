@@ -109,6 +109,17 @@ pub fn shard_reason(status: &Status) -> QueryIssueReason {
     }
 }
 
+/// Whether a failure that ends a shard's stream says only that the shard,
+/// or the way to it, went away. After the shard's whole answer such a
+/// failure leaves that answer whole; any other is the shard breaking the
+/// protocol of its stream.
+pub fn went_away(status: &Status) -> bool {
+    matches!(
+        shard_reason(status),
+        QueryIssueReason::ShardUnavailable | QueryIssueReason::ShardTimeout
+    )
+}
+
 /// The reason a failed optional stage is reported under: the shard reasons,
 /// with a timeout and an unreachable stage named as the stage's.
 pub fn stage_reason(status: &Status) -> QueryIssueReason {

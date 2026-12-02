@@ -172,20 +172,32 @@ impl StreamFanout {
     pub(crate) async fn next_message(
         &mut self,
         summaries: &[Option<StreamSearchSummary>],
+        ends_at_summary: bool,
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
         let inbound = self.next_inbound().await?;
-        self.message(inbound, summaries)
+        self.message(inbound, summaries, ends_at_summary)
     }
 
-    /// One delivery as [`Self::next_message`] returns it.
+    /// One delivery as `next_message` returns it. A shard whose summary is
+    /// in, on a stream that `ends_at_summary` and so asks it nothing more,
+    /// has given its whole answer: its stream going away after that
+    /// changes nothing, and is read as a close.
     pub(in crate::coordinator) fn message(
         &self,
         inbound: Inbound,
         summaries: &[Option<StreamSearchSummary>],
+        ends_at_summary: bool,
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
         match inbound {
             Inbound::Message(shard, message) => Ok(Some((shard, *message))),
             Inbound::Closed(shard) => closed_after_summary(shard, summaries).map(|()| None),
+            Inbound::Failed(shard, error)
+                if ends_at_summary
+                    && summaries[shard].is_some()
+                    && crate::query_status::went_away(&error) =>
+            {
+                Ok(None)
+            }
             Inbound::Failed(shard, error) => {
                 self.mark_failed(shard, &error);
                 Err(shard_failure(shard, &error))
@@ -207,8 +219,10 @@ impl StreamFanout {
         &mut self,
         deadline: tokio::time::Instant,
         summaries: &[Option<StreamSearchSummary>],
+        ends_at_summary: bool,
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
-        let next = tokio::time::timeout_at(deadline, self.next_message(summaries)).await;
+        let next = self.next_message(summaries, ends_at_summary);
+        let next = tokio::time::timeout_at(deadline, next).await;
         next.unwrap_or_else(|_| {
             let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
             // Every shard without a summary was still scanning.

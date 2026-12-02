@@ -276,6 +276,16 @@ async fn on_child(
         {
             Ok(Step::Continue)
         }
+        // A child that certified its scan and is asked nothing more has
+        // given its whole answer: its stream going away after that
+        // changes nothing.
+        Inbound::Failed(shard, error)
+            if !state.identity
+                && state.summaries[shard].is_some()
+                && crate::query_status::went_away(&error) =>
+        {
+            Ok(Step::Continue)
+        }
         Inbound::Message(shard, message) => {
             on_child_message(args, state, fanout, shard, *message).await
         }

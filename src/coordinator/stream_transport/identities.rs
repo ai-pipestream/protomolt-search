@@ -82,6 +82,23 @@ impl CoordinatorServiceImpl {
             ..*opened
         }
     }
+
+    /// How long a shard holds what the identity exchange needs once its
+    /// scan has finished. The exchange starts only when every other shard
+    /// has finished or been gone on without, so the window lasts to the
+    /// request's query deadline, past every wait of the coordinator;
+    /// outside a request, three shard timeouts: the read receipts', the
+    /// scan's and the exchange's. The exchange keeps its own time limit.
+    pub(in crate::coordinator) fn identity_window_ms(&self) -> u32 {
+        let window = match &self.request_scope {
+            Some(scope) => scope
+                .query_deadline()
+                .saturating_duration_since(tokio::time::Instant::now()),
+            None => self.limits.shard_timeout.saturating_mul(3),
+        };
+        let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+        window.as_millis().clamp(1, max) as u32
+    }
 }
 
 impl StreamFanout {
@@ -179,7 +196,8 @@ impl StreamFanout {
             if !asked[inbound.shard()] {
                 continue;
             }
-            let Some((shard, message)) = self.message(inbound, terminal)? else {
+            // A shard whose terminal summary is in is asked nothing more.
+            let Some((shard, message)) = self.message(inbound, terminal, true)? else {
                 continue;
             };
             if terminal[shard].is_some() {

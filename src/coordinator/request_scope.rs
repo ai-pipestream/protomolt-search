@@ -53,7 +53,8 @@ pub(crate) struct ShardLoss<'a> {
     pub(crate) elapsed: Duration,
 }
 
-/// A shard that answered a stage in full.
+/// A shard that answered a stage: in full, or for a relay, without the
+/// shards below it that its coverage names.
 pub(crate) struct ShardAnswer<'a> {
     pub(crate) shard: usize,
     pub(crate) stage: QueryStage,

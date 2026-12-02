@@ -218,3 +218,62 @@ async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() 
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_whose_stream_breaks_after_its_whole_answer_is_neither_marked_nor_blamed() {
+    let fleet = FaultyFleet::start().await;
+    let decomposed = selection_score_strategy::Strategy::Decomposed(DecomposedScore::default());
+    let coordinator = fleet.coordinator().with_bm25_stream(false);
+    // Shard 0's dense stream fails once its whole answer is in, while
+    // shard 1's still scans: the query fails for shard 1 alone.
+    fleet
+        .shard_0_calls
+        .fail_at_end("StreamSearch", Code::Unavailable);
+    fleet.faults.hang("StreamSearch");
+    let error = query(&coordinator, strict(hybrid(&fleet.qvec, decomposed)))
+        .await
+        .expect_err("shard 1 never answers");
+    fleet.shard_0_calls.heal();
+    fleet.faults.heal();
+    assert_eq!(error.code(), Code::DeadlineExceeded, "{error}");
+    assert_eq!(
+        health(&coordinator).await,
+        (HealthStatus::Warn, vec![WELL, TIMED_OUT])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator().with_stream_search(true);
+    let request = SearchRequest {
+        k: 8,
+        vector: fleet.qvec.clone(),
+        include_rerank_candidate: true,
+        allow_partial_results: Some(true),
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    };
+    // Shard 1 never answers. Shard 0 finished its scan long before the
+    // shard timeout, and is asked to resolve its rows only after it.
+    fleet.faults.hang("StreamSearch");
+    let answer = coordinator.search(Request::new(request)).await;
+    fleet.faults.heal();
+    let answer = answer.unwrap().into_inner();
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert_eq!(answer.hits.len(), SHARD_DOCS, "shard 0's rows");
+    let timed_out = coverage(2, 1, 1).map(|counted| pipestream_search::pb::QueryCoverage {
+        timed_out: true,
+        ..counted
+    });
+    assert_eq!(answer.coverage, timed_out);
+    let [issue] = answer.issues.as_slice() else {
+        panic!("{:?}", answer.issues);
+    };
+    let lost = (QueryIssueReason::ShardTimeout as i32, Some(1));
+    assert_eq!((issue.reason, issue.shard), lost);
+    assert_eq!(
+        health(&coordinator).await,
+        (HealthStatus::Warn, vec![WELL, TIMED_OUT])
+    );
+}

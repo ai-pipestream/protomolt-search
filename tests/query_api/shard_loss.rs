@@ -386,27 +386,62 @@ async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() 
 async fn a_variant_comparison_needs_every_shard_whatever_its_arms_accept() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
-    let lexical = || Bm25SearchRequest {
+    let lexical = Bm25SearchRequest {
         text: "zebra".into(),
         k: 8,
         allow_partial_results: Some(true),
         ..Default::default()
     };
-    let arm = |label: &str| SearchVariant {
-        label: label.into(),
-        query: Some(search_variant::Query::Bm25(lexical())),
-    };
-    let compare = VariantSearchRequest {
-        variants: vec![arm("a"), arm("b")],
+    let hybrid = HybridSearchRequest {
+        text: "zebra".into(),
+        vector: fleet.qvec.clone(),
         k: 8,
+        legs: Some(HybridLegOptions {
+            fusion_mode: FusionMode::GlobalRank as i32,
+            leg_k: 8,
+            ..Default::default()
+        }),
+        allow_partial_results: Some(true),
         ..Default::default()
     };
+    let compare = |query: search_variant::Query| {
+        let arm = |label: &str| SearchVariant {
+            label: label.into(),
+            query: Some(query.clone()),
+        };
+        VariantSearchRequest {
+            variants: vec![arm("a"), arm("b")],
+            k: 8,
+            ..Default::default()
+        }
+    };
     fleet.faults.take_down(tonic::Code::Unavailable);
-    let alone = coordinator.bm25_search(Request::new(lexical())).await;
-    let compared = coordinator.variant_search(Request::new(compare)).await;
+    let alone = [
+        coordinator
+            .bm25_search(Request::new(lexical.clone()))
+            .await
+            .map(|r| r.into_inner().status),
+        coordinator
+            .hybrid_search(Request::new(hybrid.clone()))
+            .await
+            .map(|r| r.into_inner().status),
+    ];
+    let compared = [
+        coordinator
+            .variant_search(Request::new(compare(search_variant::Query::Bm25(lexical))))
+            .await,
+        coordinator
+            .variant_search(Request::new(compare(search_variant::Query::Hybrid(hybrid))))
+            .await,
+    ];
     fleet.faults.heal();
-    let alone = alone.unwrap().into_inner();
-    assert_eq!(alone.status, QueryStatus::Warn as i32, "an arm on its own");
-    let error = compared.expect_err("a comparison over part of the fleet");
-    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
+    for ((arm, alone), compared) in ["BM25", "hybrid"].into_iter().zip(alone).zip(compared) {
+        assert_eq!(
+            alone.unwrap(),
+            QueryStatus::Warn as i32,
+            "a {arm} arm on its own"
+        );
+        let error = compared.expect_err("a comparison over part of the fleet");
+        assert_eq!(error.code(), tonic::Code::Unavailable, "{arm}: {error}");
+    }
 }

@@ -378,13 +378,16 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
     tx.send((1, Err(Status::unavailable("away"))))
         .await
         .unwrap();
-    let error = fanout.next_message(&[None, None]).await.unwrap_err();
+    let error = fanout.next_message(&[None, None], true).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::Unavailable);
     assert_eq!(standing(), [None, Some(ShardUnavailable)]);
     // At the deadline of a scan, a shard without a summary was scanning.
     let soon = tokio::time::Instant::now() + Duration::from_secs(1);
     let scanned = [None, Some(scan.clone())];
-    let error = fanout.next_message_by(soon, &scanned).await.unwrap_err();
+    let error = fanout
+        .next_message_by(soon, &scanned, true)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
     assert_eq!(standing(), [Some(ShardTimeout), Some(ShardUnavailable)]);
 

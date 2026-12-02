@@ -95,7 +95,7 @@ impl DecomposedRun<'_> {
                 .then_some(crate::pb::StreamIdentityLimits {
                     max_rows: input.k(),
                     max_response_bytes: 32 * 1024 * 1024,
-                    timeout_ms: coordinator.identity_timeout_ms(),
+                    timeout_ms: coordinator.identity_window_ms(),
                 });
         let mut fanout = coordinator.open_stream_context(StreamOpen::new(
             input.request_id(),
@@ -120,7 +120,7 @@ impl DecomposedRun<'_> {
         fanout.admitted().await;
         let deadline = coordinator.fanout_deadline();
         while remaining > 0 {
-            let next = fanout.next_message_by(deadline, &self.summaries);
+            let next = fanout.next_message_by(deadline, &self.summaries, limits.is_none());
             let (shard, message) = match next.await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => continue,
@@ -186,6 +186,11 @@ impl DecomposedRun<'_> {
         if !summary.certified() {
             return Err(Status::internal(format!(
                 "shard {shard} stopped before completing its scan"
+            )));
+        }
+        if self.summaries[shard].is_some() {
+            return Err(Status::internal(format!(
+                "shard {shard} certified its scan twice"
             )));
         }
         self.known.merge_shard(

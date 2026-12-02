@@ -253,3 +253,105 @@ async fn a_shard_that_fails_after_certifying_its_scan_has_still_answered_in_full
     assert_eq!(outcome.status, QueryStatus::Success);
     assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_fails_after_closing_its_identity_exchange_has_answered_in_full() {
+    let coordinator = scoped(false);
+    let filters = RequestFilters::default();
+    let query = StreamQuery {
+        request_id: "exchanged",
+        vector: &[1.0],
+        k: 2,
+        initial_floor: None,
+        filters: &filters,
+        collapse: false,
+    };
+    let (mut run, shards) = two_shard_run_over(query, 16);
+    run.fanout.scope = coordinator.request_scope.clone();
+    run.identity_limits = Some(StreamIdentityLimits {
+        max_rows: 8,
+        max_response_bytes: 4096,
+        timeout_ms: 1_000,
+    });
+    let ready = stream_search_response::Payload::IdentityReady(StreamIdentityReady {
+        scan: Some(scan_of_one_row()),
+        range: None,
+    });
+    let ready = StreamSearchResponse {
+        payload: Some(ready),
+    };
+    let resolved = |id: u64, key: &[u8]| StreamSearchResponse {
+        payload: Some(stream_search_response::Payload::Identities(
+            StreamIdentities {
+                rows: vec![StreamIdentity {
+                    vector_id: id,
+                    identity: Some(identity(key)),
+                    rerank_candidate: None,
+                }],
+            },
+        )),
+    };
+    // Shard A's connection breaks once it has closed the exchange, while
+    // shard B is still answering it.
+    let deliveries = [
+        (0, Ok(Some(one_row(7, 0.95, b"doc-7")))),
+        (0, Ok(Some(ready.clone()))),
+        (1, Ok(Some(one_row(9, 0.90, b"doc-9")))),
+        (1, Ok(Some(ready))),
+        (0, Ok(Some(resolved(7, b"doc-7")))),
+        (0, Ok(Some(certified_scan(1)))),
+        (0, Err(Status::unavailable("reset"))),
+        (1, Ok(Some(resolved(9, b"doc-9")))),
+        (1, Ok(Some(certified_scan(1)))),
+    ];
+    for delivery in deliveries {
+        shards.replies.send(delivery).await.unwrap();
+    }
+    run.collect(&coordinator)
+        .await
+        .expect("both shards certified their scans");
+    let Ok(result) = run.finish(&coordinator).await else {
+        panic!("shard A had given its whole answer");
+    };
+    let rows: Vec<u64> = result.hits.iter().map(|hit| hit.vector_id).collect();
+    assert_eq!(rows, vec![7, 9]);
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Success);
+    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    assert_eq!(coordinator.health.standing(SHARD_A), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_breaks_its_stream_after_certifying_its_scan_fails_the_query() {
+    let filters = RequestFilters::default();
+    let query = StreamQuery {
+        request_id: "broken",
+        vector: &[1.0],
+        k: 1,
+        initial_floor: None,
+        filters: &filters,
+        collapse: false,
+    };
+    // A read receipt after the certificate, and a second certificate: the
+    // shard breaks the protocol, and even a lenient request fails.
+    let receipt = Status::failed_precondition("read receipt after the certificate");
+    let breaks = [
+        (Err(receipt), tonic::Code::FailedPrecondition),
+        (Ok(Some(certified_scan(0))), tonic::Code::Internal),
+    ];
+    for (after, code) in breaks {
+        let coordinator = scoped(true);
+        let (mut run, shards) = two_shard_run(query);
+        let deliveries = [
+            (0, Ok(Some(certified_scan(0)))),
+            (0, after),
+            (1, Ok(Some(certified_scan(0)))),
+        ];
+        for delivery in deliveries {
+            shards.replies.send(delivery).await.unwrap();
+        }
+        let error = run.collect(&coordinator).await;
+        let error = error.expect_err("shard A broke its stream");
+        assert_eq!(error.code(), code, "{error}");
+    }
+}

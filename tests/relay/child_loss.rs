@@ -315,3 +315,45 @@ async fn a_relay_child_whose_call_breaks_in_transit_is_a_child_that_is_away() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_whose_stream_breaks_after_its_whole_answer_stays_in_the_answer() {
+    use pipestream_search::coordinator::FanoutLimits;
+    let leaves = leaves().await;
+    let l = &leaves.addrs;
+    let (still_scanning, held) = faulty_leaf(&leaves.corpus, 2).await;
+    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
+    let a = relay_over(&[&l[0], &l[1]]).await;
+    // Relay B goes on without a child still scanning after 300 ms.
+    let limits = FanoutLimits {
+        shard_timeout: std::time::Duration::from_millis(300),
+        ..Default::default()
+    };
+    let b = CoordinatorServiceImpl::new(vec![still_scanning.clone(), child.clone()]);
+    let (b, _relay, _task) = start_relay_over(b.with_limits(limits)).await;
+    let streamed = |addrs: Vec<String>| CoordinatorServiceImpl::new(addrs).with_stream_search(true);
+    let query = unit_vectors(1, DIM, 0x0C0D_E002);
+    let three = vec![l[0].clone(), l[1].clone(), child.clone()];
+    let want = search(&streamed(three), &query, true).await.unwrap();
+
+    // The child's stream fails once its whole answer is in, while the
+    // other child of relay B still scans.
+    faults.fail_at_end("StreamSearch", tonic::Code::Unavailable);
+    held.hang("StreamSearch");
+    let partial = search(&streamed(vec![a, b]), &query, true).await.unwrap();
+    faults.heal();
+    held.heal();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(bits(&partial.hits), bits(&want.hits));
+    let coverage = leaves_counted(3, 1).map(|counted| QueryCoverage {
+        timed_out: true,
+        ..counted
+    });
+    assert_eq!(partial.coverage, coverage);
+    let [issue] = partial.issues.as_slice() else {
+        panic!("{:?}", partial.issues);
+    };
+    let said = (issue.reason, issue.shard, issue.target.as_str());
+    let timed_out = QueryIssueReason::ShardTimeout as i32;
+    assert_eq!(said, (timed_out, Some(1), still_scanning.as_str()));
+}

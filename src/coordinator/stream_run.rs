@@ -276,7 +276,7 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
-        let timeout_ms = self.identity_timeout_ms();
+        let timeout_ms = self.identity_window_ms();
         let open = query.open_context(timeout_ms)?;
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
         let known = Self::filter_known(query.filters, mask.as_ref());

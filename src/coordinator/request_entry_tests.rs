@@ -197,3 +197,23 @@ async fn a_shard_call_that_fails_or_runs_out_its_time_marks_the_shards_health() 
         Some(QueryIssueReason::ShardUnavailable)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_holds_what_the_identity_exchange_needs_to_the_query_deadline() {
+    let asks = RequestAsks {
+        shard_timeout_ms: Some(300),
+        query_timeout_ms: Some(10_000),
+        ..Default::default()
+    };
+    let request = fleet().enter_request(asks, None).unwrap();
+    let request = request.expect("the coordinator serves no request yet");
+    // The exchange asks a shard that finished first only once the others
+    // have finished or run out the shard timeout, and has a clock of its
+    // own: what the shard holds must outlast both.
+    assert_eq!(request.identity_timeout_ms(), 300);
+    assert_eq!(request.identity_window_ms(), 10_000);
+    tokio::time::advance(Duration::from_millis(4_000)).await;
+    assert_eq!(request.identity_window_ms(), 6_000);
+    let outside = fleet().identity_window_ms();
+    assert_eq!(outside, 360_000, "three shard timeouts outside a request");
+}

@@ -370,7 +370,7 @@ impl CoordinatorServiceImpl {
         }
     }
 
-    /// Report a shard that answered a stage in full.
+    /// Report a shard that answered a stage, as `ShardAnswer` takes it.
     pub(crate) fn shard_answered(&self, report: ShardReport) {
         let Some(scope) = &self.request_scope else {
             return;
@@ -429,7 +429,7 @@ pub(crate) struct KeptRows {
     pub(crate) elapsed: Duration,
 }
 
-/// One shard's full answer to one stage, as a fan-out reports it.
+/// One shard's answer to one stage, as a fan-out reports it.
 pub(crate) struct ShardReport {
     pub(crate) shard: usize,
     pub(crate) stage: QueryStage,

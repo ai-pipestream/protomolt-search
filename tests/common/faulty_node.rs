@@ -25,6 +25,7 @@ enum Fault {
     Hang,
     Break,
     FloorThenRefuse(FloorThenRefuse),
+    FailAtEnd(Code),
 }
 
 /// A `SearchShard` answer of one floor and then a failure, sent once
@@ -116,6 +117,14 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::Break);
     }
 
+    /// Pass every call of the RPC named `rpc` to the node and fail it with
+    /// `code` in place of the node's own status, until [`Faults::heal`]:
+    /// the answer arrives whole, and the call then fails as when the
+    /// node's connection breaks after its last message.
+    pub fn fail_at_end(&self, rpc: &'static str, code: Code) {
+        self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
+    }
+
     /// Answer every call again.
     pub fn heal(&self) {
         let mut plan = self.plan();
@@ -158,15 +167,9 @@ impl FloorThenRefuse {
         let mut frame = vec![0u8];
         frame.extend((message.encoded_len() as u32).to_be_bytes());
         message.encode(&mut frame).expect("a Vec grows as needed");
-        let mut trailers = http::HeaderMap::new();
-        trailers.insert("grpc-status", (self.code as i32).into());
-        trailers.insert(
-            "grpc-message",
-            http::HeaderValue::from_static(FLOOR_THEN_REFUSED),
-        );
         let frames = [
             Ok::<_, Status>(http_body::Frame::data(bytes::Bytes::from(frame))),
-            Ok(http_body::Frame::trailers(trailers)),
+            Ok(failed_trailers(self.code, FLOOR_THEN_REFUSED)),
         ];
         let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
         http::Response::builder()
@@ -174,6 +177,30 @@ impl FloorThenRefuse {
             .body(tonic::body::Body::new(body))
             .expect("a static header is valid")
     }
+}
+
+/// The trailers of a call failed with `code` and `message`.
+fn failed_trailers(code: Code, message: &'static str) -> http_body::Frame<bytes::Bytes> {
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("grpc-status", (code as i32).into());
+    trailers.insert("grpc-message", http::HeaderValue::from_static(message));
+    http_body::Frame::trailers(trailers)
+}
+
+/// `answer` with its trailers replaced by those of a call failed with
+/// `code`.
+fn failed_at_end(
+    answer: http::Response<tonic::body::Body>,
+    code: Code,
+) -> http::Response<tonic::body::Body> {
+    use http_body_util::BodyExt;
+    answer.map(|body| {
+        let failed = body.map_frame(move |frame| match frame.into_trailers() {
+            Ok(_) => failed_trailers(code, FAILED_AT_END),
+            Err(frame) => frame,
+        });
+        tonic::body::Body::new(failed)
+    })
 }
 
 /// The start of an answer whose body fails before any message or trailer,
@@ -190,6 +217,9 @@ fn broken_answer() -> http::Response<tonic::body::Body> {
 
 /// The error text of a call [`Faults::floor_then_refuse`] failed.
 pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
+
+/// The error text of a call [`Faults::fail_at_end`] failed.
+pub const FAILED_AT_END: &str = "failed-after-its-answer-by-the-test";
 
 #[derive(Clone)]
 struct Faulty<S> {
@@ -229,6 +259,10 @@ where
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorThenRefuse(fault)) => {
                 Box::pin(async move { Ok(fault.answer().await) })
+            }
+            Some(Fault::FailAtEnd(code)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
             }
             None => Box::pin(self.node.call(request)),
         }
