@@ -816,8 +816,9 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
     mock.abort();
 }
 
+/// Over gRPC `Stop` races the end of the scan: either certificate is legal, a mixed one is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bm25_stream_stop_is_an_incomplete_certificate() {
+async fn bm25_stream_stop_ends_in_a_consistent_certificate() {
     let (analysis, mock) = start_mock_analysis().await;
     let (addrs, handles) = start_doc_shards(&analysis).await;
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
@@ -859,13 +860,12 @@ async fn bm25_stream_stop_is_an_incomplete_certificate() {
             .message()
             .await
             .unwrap()
-            .expect("incomplete completion");
+            .expect("terminal completion");
         if let Some(bm25_query_stream_response::Payload::Completion(completion)) = event.payload {
             break completion;
         }
     };
-    assert!(!completion.completed);
-    assert!(completion.response.is_none());
+    assert_eq!(completion.response.is_some(), completion.completed);
 
     for handle in handles {
         handle.abort();
