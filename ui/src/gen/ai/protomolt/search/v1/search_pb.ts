@@ -5218,8 +5218,9 @@ export type SearchResponse = Message<"ai.protomolt.search.v1.SearchResponse"> & 
    * a shard the placement mask skipped are not covered: they cannot match
    * the request's filter, but a parent on a consulted shard may hold rows
    * there. False proves nothing: it is the answer when any consulted shard
-   * could not vouch for its rows or never set the field, and on the
-   * clustered vector path, which runs no shard scan.
+   * could not vouch for its rows, never set the field or is missing from
+   * a partial answer, and on the clustered vector path, which runs no
+   * shard scan.
    *
    * @generated from field: bool parents_colocated = 12;
    */
