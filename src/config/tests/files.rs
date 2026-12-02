@@ -349,19 +349,24 @@ fn the_safety_timeouts_and_partial_answers_are_read_from_the_file_and_yield_to_f
     assert_eq!(overridden.query_timeout_ms, 9000);
     assert!(overridden.allow_partial_results);
 
-    for (stem, refused) in [
+    for (stem, refused, names) in [
         (
             "pipestream_search_shard_timeout_zero",
             "shard_timeout_ms = 0\n",
+            "--shard-timeout-ms must be 1 to 3600000, got 0",
         ),
         (
             "pipestream_search_query_timeout_long",
             "query_timeout_ms = 3600001\n",
+            "--query-timeout-ms must be 1 to 3600000, got 3600001",
         ),
     ] {
         let path = temp_file(stem, refused);
         let parsed = parse(&with(&node, &[&config_flag(&path)]));
         let _ = std::fs::remove_file(&path);
-        assert!(parsed.is_err(), "{refused}");
+        let error = parsed
+            .err()
+            .unwrap_or_else(|| panic!("{refused} was accepted"));
+        assert!(error.to_string().contains(names), "{refused}: {error}");
     }
 }

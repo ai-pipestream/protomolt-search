@@ -8,15 +8,19 @@ use pipestream_search::pb::{
     QueryCoverage, QueryIssueReason, QueryStage, QueryStatus, SearchRequest, SearchResponse,
 };
 
-/// Leaf 3 of [`leaves`] once more, at an address whose calls a test fails.
-async fn faulty_leaf_3(corpus: &[f32]) -> (String, Faults) {
+/// Leaf `leaf` of [`leaves`] once more, at an address whose calls a test
+/// counts and fails.
+async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults) {
     let mut index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
     index
-        .add(&corpus[3 * LEAF_ROWS * DIM..4 * LEAF_ROWS * DIM], DIM)
+        .add(
+            &corpus[leaf * LEAF_ROWS * DIM..(leaf + 1) * LEAF_ROWS * DIM],
+            DIM,
+        )
         .unwrap();
     index.prepare().unwrap();
     let config = NodeConfig {
-        slot_offset: (3 * LEAF_ROWS) as u64,
+        slot_offset: (leaf * LEAF_ROWS) as u64,
         ..Default::default()
     };
     let faults = Faults::default();
@@ -55,7 +59,7 @@ fn leaves_counted(complete: u32, missing: u32) -> Option<QueryCoverage> {
 async fn a_child_a_relay_went_on_without_reaches_the_root_as_a_named_issue() {
     let leaves = leaves().await;
     let l = &leaves.addrs;
-    let (child, faults) = faulty_leaf_3(&leaves.corpus).await;
+    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
     let a = relay_over(&[&l[0], &l[1]]).await;
     let b = relay_over(&[&l[2], &child]).await;
     let top = relay_over(&[&a, &b]).await;
@@ -104,20 +108,28 @@ async fn a_child_a_relay_went_on_without_reaches_the_root_as_a_named_issue() {
 async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer() {
     let leaves = leaves().await;
     let l = &leaves.addrs;
-    let (child, faults) = faulty_leaf_3(&leaves.corpus).await;
-    let a = relay_over(&[&l[0], &l[1]]).await;
+    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
+    let (first, first_leaf) = faulty_leaf(&leaves.corpus, 0).await;
+    let a = relay_over(&[&first, &l[1]]).await;
     let b = relay_over(&[&l[2], &child]).await;
     let top = relay_over(&[&a, &b]).await;
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
     let over = |addrs: Vec<String>| CoordinatorServiceImpl::new(addrs);
+    let asked = || first_leaf.calls("SearchShard");
     let relay_a_alone = search(&over(vec![a.clone()]), &query, true).await.unwrap();
+    let one_pass = asked();
+    assert!(one_pass > 0, "relay A searches its first leaf");
     let root = over(vec![a, b.clone()]);
     let refused = tonic::Code::Unavailable;
 
-    // No row scores above this floor: whatever pruned against it is void.
-    faults.floor_then_refuse(f32::MAX, refused, &faults, 0);
+    // No row scores above this floor, so relay A's rows cannot stand on
+    // their own: the root asks relay A again without relay B. The floor
+    // goes out once relay A's first leaf is being asked.
+    let before = asked();
+    faults.floor_then_refuse(f32::MAX, refused, &first_leaf, before + 1);
     let partial = search(&root, &query, true).await.unwrap();
     assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
     assert_eq!(bits(&partial.hits), bits(&relay_a_alone.hits));
     let coverage = partial.coverage.expect("a WARN answer counts its shards");
     assert_eq!(
@@ -140,10 +152,12 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
     assert_eq!(error.code(), refused, "{error}");
 
     // A floor that raised nothing costs the relay only the child.
-    faults.floor_then_refuse(f32::NEG_INFINITY, refused, &faults, 0);
+    let before = asked();
+    faults.floor_then_refuse(f32::NEG_INFINITY, refused, &first_leaf, before + 1);
     let partial = search(&root, &query, true).await.unwrap();
     faults.heal();
     assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(asked() - before, one_pass, "one pass is enough");
     assert_eq!(partial.coverage, leaves_counted(3, 1));
     assert_eq!(partial.issues[0].target, child, "{:?}", partial.issues);
 }

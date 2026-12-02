@@ -10,6 +10,7 @@ use crate::pb::{
     SearchShardResponse, ShardScanStats,
 };
 
+use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{add_count, add_count32, KnownFlags};
 
@@ -40,11 +41,7 @@ pub(super) struct ShardScan {
     pub(super) done: Vec<bool>,
     /// Children the relay went on without; what they still send is ignored.
     pub(super) left_out: Vec<bool>,
-    /// The highest floor a child published, and per child whether a floor
-    /// of its raised it. The parent prunes its other shards against what
-    /// the relay sends up, so the relay cannot answer without such a child.
-    pub(super) floor: f32,
-    pub(super) raised_floor: Vec<bool>,
+    pub(super) floors: FloorsSeen,
     pub(super) remaining: usize,
     pub(super) known: KnownFlags,
     pub(super) mask: Option<crate::placement::ShardMask>,
@@ -288,14 +285,6 @@ impl ShardScan {
         Ok(())
     }
 
-    /// Note a floor a child published, on its way up to the parent.
-    fn note_floor(&mut self, child: usize, floor: f32) {
-        if floor > self.floor {
-            self.floor = floor;
-            self.raised_floor[child] = true;
-        }
-    }
-
     /// A child failed or timed out before its terminal list. The relay
     /// goes on without it when its parent accepts a partial answer, the
     /// error is one a child may be left out for, and no floor of the
@@ -310,7 +299,7 @@ impl ShardScan {
         if self.done[child] || !coordinator.lose_shard(child, QueryStage::Dense, &error, waited) {
             return Err(error);
         }
-        if self.raised_floor[child] {
+        if self.floors.counted(child) {
             return Err(Status::new(
                 error.code(),
                 format!(
@@ -356,6 +345,7 @@ pub(super) async fn on_shard_event(
             payload: Some(Down::FloorUpdate(update)),
         }))) => {
             if !update.floor.is_nan() {
+                scan.floors.parent_sent(update.floor);
                 for sender in senders.iter().flatten() {
                     // Floors are monotone: a raise a full channel drops is
                     // superseded by the next, and a closed child is done.
@@ -380,7 +370,7 @@ pub(super) async fn on_shard_event(
                 payload: Some(Up::FloorUpdate(update)),
             })),
         ) => {
-            scan.note_floor(child, update.floor);
+            scan.floors.child_sent(child, update.floor);
             // A closed parent: nobody reads what the children still scan for.
             let up = SearchShardResponse {
                 payload: Some(Up::FloorUpdate(update)),

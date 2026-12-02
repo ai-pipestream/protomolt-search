@@ -86,3 +86,35 @@ async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_leg
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_query_under_a_clustered_provider_fails_once_a_shard_is_lost() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet
+        .coordinator()
+        .with_clustered_turbovec(clustered_backend().await);
+    let balanced = DenseExecutionMode::Balanced as i32;
+    let selection = common::dense_selection("vec", fleet.qvec.clone(), balanced, 0);
+    let request = QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(selection),
+        ..Default::default()
+    };
+    let whole = query(&coordinator, request.clone()).await.unwrap();
+    assert_eq!(whole.status, QueryStatus::Success as i32);
+    assert_eq!(whole.coverage, coverage(2, 2, 0));
+    let of_shard_1 = |(id, _): &(u64, u32)| *id >= SHARD_DOCS as u64;
+    assert!(rows(&whole).iter().any(of_shard_1), "{:?}", rows(&whole));
+
+    // The request goes on without shard 1 from its first read, and the
+    // provider's index would still answer with that shard's rows.
+    let down = tonic::Code::Unavailable;
+    fleet.faults.take_down(down);
+    let error = query(&coordinator, request)
+        .await
+        .expect_err("the index holds the rows of the lost shard");
+    fleet.faults.heal();
+    assert_eq!(error.code(), down, "{error}");
+    let needs = "the clustered vector backend needs every shard, and shard 1";
+    assert!(error.message().contains(needs), "{error}");
+}

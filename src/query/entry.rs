@@ -43,6 +43,7 @@ pub(crate) async fn execute(
         }
         deepened_to = Some(depth);
         req.selection_k = depth;
+        coordinator.forget_dropped_run();
     }
 }
 

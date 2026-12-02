@@ -19,6 +19,7 @@ use crate::pb::{
     search_shard_request, search_shard_response, SearchShardRequest, SearchShardResponse,
 };
 
+use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{by_score_then_id, KnownFlags};
 use super::shard_scan::{map_moved, on_shard_event, ShardEvent, ShardScan};
@@ -340,8 +341,7 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
             .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
             .collect(),
         left_out,
-        floor: f32::NEG_INFINITY,
-        raised_floor: vec![false; n],
+        floors: FloorsSeen::new(n),
         remaining: 0,
         mask,
         started: std::time::Instant::now(),

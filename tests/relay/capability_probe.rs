@@ -416,29 +416,23 @@ async fn a_frame_of_a_reserved_field_does_not_end_capability_discovery() {
     tx.send(StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap())
         .await
         .unwrap();
-    tx.send(StreamSearchRequest {
-        payload: Some(stream_search_request::Payload::Stop(StopStreamSearch {})),
-    })
-    .await
-    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), inbound.message())
+            .await
+            .is_err(),
+        "the frame ends nothing: discovery is still held"
+    );
+    assert_eq!(peer.gate.active.load(Ordering::SeqCst), 1);
+    peer.gate.release.notify_one();
     let summary = tokio::time::timeout(
         Duration::from_secs(2),
         read_until_summary_or_error(&mut inbound),
     )
     .await
-    .expect("Stop must interrupt probing")
+    .expect("the released probe lets the search run")
     .unwrap();
-    assert_eq!(
-        summary.status,
-        pipestream_search::pb::QueryStatus::Warn as i32
-    );
-    assert_eq!(
-        summary.end_reason,
-        pipestream_search::pb::StreamEndReason::Abandoned as i32,
-        "only the Stop ended discovery"
-    );
-    assert_eq!(summary.emitted, 0);
-    assert_eq!(summary.blocks_scanned, 0);
-    peer.wait_idle().await;
+    assert!(summary.certified(), "the search ran to its own end");
+    assert_eq!(peer.gate.stream_calls.load(Ordering::SeqCst), 1);
+    drop(tx);
     server.abort();
 }

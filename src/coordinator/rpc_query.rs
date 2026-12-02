@@ -158,6 +158,8 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
+        // The backend's one index answers with the rows of every shard.
+        self.require_every_shard("the clustered vector backend")?;
         let (hits, groups, chunk_floor) = if req.collapse_parents {
             let collapsed = self
                 .clustered_parent_collapse(&request_id, &req.vector, k, filters)

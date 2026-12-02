@@ -20,7 +20,9 @@ impl StreamRun<'_> {
         self.fanout.admitted().await;
         let deadline = coordinator.fanout_deadline();
         while self.completion.remaining > 0 {
+            // A message that is already here counts before the deadline does.
             let result = tokio::select! {
+                biased;
                 inbound = self.fanout.next_inbound() => match inbound {
                     Ok(inbound) => self.inbound(coordinator, inbound),
                     Err(status) => Err(status),

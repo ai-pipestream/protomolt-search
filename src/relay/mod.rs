@@ -16,6 +16,7 @@ mod boolean;
 mod diagnostics;
 mod fanout;
 mod fetch;
+mod floors_seen;
 mod health;
 mod lexical;
 mod map;

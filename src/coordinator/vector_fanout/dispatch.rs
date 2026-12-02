@@ -7,6 +7,37 @@ use crate::pb::QueryStage;
 
 type ShardReply = (u32, Duration, Result<hedge::ShardAnswered, Status>);
 
+/// Whether the answers of a pass stand without the shards it lost. Those
+/// shards raised the shared floor as high as `pruned_under`, and the shards
+/// that answered dropped rows under it that only the lost shards' rows
+/// outranked. None of those rows can reach the best `top` when that many
+/// answered rows score above it. Two kinds of pass stand only when no lost
+/// shard raised the floor: one that keeps groups, not rows, and one in
+/// which a graph walk stopped at the floor, since rows above the floor may
+/// lie beyond where it stopped.
+fn stands_without_the_lost(
+    answered: &[(u32, Duration, hedge::ShardAnswered)],
+    pruned_under: f32,
+    top: Option<usize>,
+) -> bool {
+    if pruned_under == f32::NEG_INFINITY {
+        return true;
+    }
+    let walk_stopped_at_the_floor = |(_, _, answer): &(u32, Duration, hedge::ShardAnswered)| {
+        let stats = answer.done.stats.as_ref();
+        stats.is_some_and(|stats| stats.floor_pruned > 0)
+    };
+    let Some(top) = top.filter(|_| !answered.iter().any(walk_stopped_at_the_floor)) else {
+        return false;
+    };
+    let lists = answered.iter().map(|(shard, _, answer)| {
+        let rows = answer.done.hits.iter();
+        (*shard, rows.map(|hit| (hit.vector_id, hit.score)).collect())
+    });
+    let best = crate::merge::merge_topk(lists, top);
+    best.len() == top && best.last().is_some_and(|hit| hit.score > pruned_under)
+}
+
 /// A shard, how long it took in milliseconds, and its terminal list.
 pub(in crate::coordinator) type ShardDone = (u32, f32, SearchShardDone);
 
@@ -14,7 +45,7 @@ pub(in crate::coordinator) type ShardDone = (u32, f32, SearchShardDone);
 pub(in crate::coordinator) struct ShardDispatch {
     done_rx: mpsc::Receiver<ShardReply>,
     _workers: tokio::task::JoinSet<()>,
-    raised_floor: Arc<Vec<AtomicBool>>,
+    raised_to: Arc<Vec<AtomicU32>>,
     pub(in crate::coordinator) known: FilterKnown,
     /// Shards the mask did not skip; each sends exactly one reply.
     pub(in crate::coordinator) active: usize,
@@ -31,15 +62,17 @@ impl ShardDispatch {
     /// Every shard's terminal reply in arrival order, each with its filter
     /// flags merged and its answer reported to the request. A shard the
     /// request goes on without sends none. `None` when this pass cannot
-    /// stand: such a shard had raised the floor the others pruned against,
-    /// so their lists may lack rows that only its rows outranked, and the
-    /// shards that are left must be asked again. Any other shard failure,
-    /// or a lost worker, ends the fan-out.
+    /// stand without such a shard and the shards that are left must be
+    /// asked again; `top` is the number of rows the caller keeps, where it
+    /// keeps the best rows and not the best groups. Any other shard
+    /// failure, or a lost worker, ends the fan-out.
     pub(in crate::coordinator) async fn replies(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
+        top: Option<usize>,
     ) -> Result<Option<Vec<ShardDone>>, Status> {
         let mut answered = Vec::with_capacity(self.active);
+        let mut pruned_under = f32::NEG_INFINITY;
         for _ in 0..self.active {
             let Some((shard, elapsed, reply)) = self.done_rx.recv().await else {
                 return Err(Status::internal("fan-out completed without all shards"));
@@ -49,12 +82,17 @@ impl ShardDispatch {
                 Err(e)
                     if coordinator.lose_shard(shard as usize, QueryStage::Dense, &e, elapsed) =>
                 {
-                    if self.raised_floor[shard as usize].load(AtomicOrdering::Acquire) {
-                        return Ok(None);
-                    }
+                    let raised = self.raised_to[shard as usize].load(AtomicOrdering::Acquire);
+                    pruned_under = pruned_under.max(f32::from_bits(raised));
                 }
                 Err(e) => return Err(shard_failure(shard as usize, &e)),
             }
+        }
+        if answered.is_empty() && self.active > 0 {
+            coordinator.require_an_answer()?;
+        }
+        if !stands_without_the_lost(&answered, pruned_under, top) {
+            return Ok(None);
         }
         let mut done = Vec::with_capacity(answered.len());
         for (shard, elapsed, reply) in answered {
@@ -116,6 +154,10 @@ impl CoordinatorServiceImpl {
 
         self.ensure_shard_vector_rows().await?;
         let mask = self.vector_scan_mask(filters.tree.as_ref());
+        let asked = |shard: usize| mask.as_ref().is_none_or(|mask| !mask.skipped[shard]);
+        if !(0..n_nodes).any(|shard| asked(shard) && !self.shard_lost(shard)) {
+            self.require_an_answer()?;
+        }
         let ctx = ShardQueryCtx {
             admission: self.vector_read_barrier()?,
             request_id: Arc::from(request_id),
@@ -128,13 +170,17 @@ impl CoordinatorServiceImpl {
             shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask.as_ref())),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
-            raised_floor: Arc::new((0..n_nodes).map(|_| AtomicBool::new(false)).collect()),
+            raised_to: Arc::new(
+                (0..n_nodes)
+                    .map(|_| AtomicU32::new(f32::NEG_INFINITY.to_bits()))
+                    .collect(),
+            ),
             hedges: Arc::new(AtomicU64::new(0)),
             hedge_wins: Arc::new(AtomicU64::new(0)),
             terms: self.fanout_terms(),
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
-        let raised_floor = Arc::clone(&ctx.raised_floor);
+        let raised_to = Arc::clone(&ctx.raised_to);
         let known = Self::filter_known(filters, mask.as_ref());
         let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
         let workers = self.spawn_shard_workers(&ctx, mask.as_ref(), done_tx)?;
@@ -157,7 +203,7 @@ impl CoordinatorServiceImpl {
         Ok(ShardDispatch {
             done_rx,
             _workers: workers,
-            raised_floor,
+            raised_to,
             known,
             active,
             hedges,
@@ -203,5 +249,65 @@ impl CoordinatorServiceImpl {
             });
         }
         Ok(workers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::ScoredHit;
+
+    fn answered(
+        shard: u32,
+        scores: &[f32],
+        walks_stopped: u32,
+    ) -> (u32, Duration, hedge::ShardAnswered) {
+        let hit = |(row, score): (usize, &f32)| ScoredHit {
+            vector_id: u64::from(shard) * 100 + row as u64,
+            score: *score,
+            ..Default::default()
+        };
+        let done = SearchShardDone {
+            hits: scores.iter().enumerate().map(hit).collect(),
+            stats: Some(ShardScanStats {
+                floor_pruned: walks_stopped,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let answer = hedge::ShardAnswered {
+            done,
+            by_replica: false,
+            primary_error: None,
+        };
+        (shard, Duration::ZERO, answer)
+    }
+
+    #[test]
+    fn a_pass_stands_when_the_rows_it_keeps_all_outrank_the_lost_shards_floor() {
+        let pass = [answered(0, &[0.9, 0.5], 0), answered(1, &[0.8, 0.3], 0)];
+        let never_raised = f32::NEG_INFINITY;
+        assert!(stands_without_the_lost(&pass, never_raised, Some(5)));
+        assert!(stands_without_the_lost(&pass, never_raised, None));
+        assert!(stands_without_the_lost(&pass, 0.7, Some(2)), "0.9, 0.8");
+        assert!(
+            !stands_without_the_lost(&pass, 0.8, Some(2)),
+            "a row at the floor is not above it"
+        );
+        assert!(
+            !stands_without_the_lost(&pass, 0.2, Some(5)),
+            "fewer rows than the caller keeps"
+        );
+        assert!(
+            !stands_without_the_lost(&pass, 0.2, None),
+            "the caller keeps groups"
+        );
+    }
+
+    #[test]
+    fn a_pass_in_which_a_graph_walk_stopped_at_the_floor_does_not_stand() {
+        let pass = [answered(0, &[0.9, 0.5], 0), answered(1, &[0.8, 0.3], 1)];
+        assert!(!stands_without_the_lost(&pass, 0.7, Some(2)));
+        assert!(stands_without_the_lost(&pass, f32::NEG_INFINITY, Some(2)));
     }
 }

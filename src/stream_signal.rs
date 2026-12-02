@@ -137,13 +137,14 @@ mod tests {
     }
 
     #[test]
-    fn a_reserved_opcode_is_not_a_signal() {
-        let mut frame = encode_cancel(7);
-        frame[4] = 3;
-        assert_eq!(decode(&frame), None);
-        let mut deadline = frame;
-        deadline[16..20].copy_from_slice(&1.0f32.to_le_bytes());
-        assert_eq!(decode(&deadline), None);
+    fn an_unknown_opcode_is_not_a_signal() {
+        for opcode in (0..=u8::MAX).filter(|opcode| ![RAISE_FLOOR, CANCEL].contains(opcode)) {
+            let mut frame = encode_cancel(7);
+            frame[4] = opcode;
+            assert_eq!(decode(&frame), None, "opcode {opcode}");
+            frame[16..20].copy_from_slice(&1.0f32.to_le_bytes());
+            assert_eq!(decode(&frame), None, "opcode {opcode} with a value");
+        }
     }
 
     #[test]

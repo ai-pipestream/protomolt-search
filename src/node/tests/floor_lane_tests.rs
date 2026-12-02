@@ -38,10 +38,10 @@ fn stream_datagrams_fold_typed_signals_and_ignore_garbage() {
     assert_eq!(floor_of(&signals, 7), 0.75);
 
     let state = state_of(&signals, 7);
-    // Opcode 3 is reserved: a datagram that carries it is no signal at all.
-    let mut reserved_opcode = crate::stream_signal::encode_cancel(7);
-    reserved_opcode[4] = 3;
-    apply_stream_datagram(&signals, None, &reserved_opcode);
+    // A datagram whose opcode names no signal changes nothing.
+    let mut unknown_opcode = crate::stream_signal::encode_cancel(7);
+    unknown_opcode[4] = 3;
+    apply_stream_datagram(&signals, None, &unknown_opcode);
     assert_eq!(floor_of(&signals, 7), 0.75);
 
     assert!(!state.cancelled.load(Ordering::Acquire));

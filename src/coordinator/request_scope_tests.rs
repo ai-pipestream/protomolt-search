@@ -171,6 +171,19 @@ fn a_request_none_of_whose_shards_answered_fails_with_the_last_cause() {
     lose(&all_slow, 1, &slow, Vec::new());
     let error = all_slow.require_an_answer().unwrap_err();
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded, "{error}");
+
+    let all_busy = self::scope(RequestAsks::default());
+    let busy = Status::resource_exhausted("busy");
+    lose(&all_busy, 0, &busy, Vec::new());
+    lose(&all_busy, 1, &busy, Vec::new());
+    let error = all_busy.require_an_answer().unwrap_err();
+    assert_eq!(error.code(), tonic::Code::ResourceExhausted, "{error}");
+
+    let mixed = self::scope(RequestAsks::default());
+    lose(&mixed, 0, &busy, Vec::new());
+    lose(&mixed, 1, &slow, Vec::new());
+    let error = mixed.require_an_answer().unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
 }
 
 #[test]
@@ -184,6 +197,15 @@ fn a_route_that_needs_every_shard_holds_the_request_to_whole_answers() {
     let partial = QueryStatus::Warn as i32;
     let below = scope.below(0, partial, None, vec![QueryIssue::default()]);
     assert_eq!(below.unwrap_err().code(), tonic::Code::Internal);
+
+    // A stage that reads once the rows are merged keeps the shards the
+    // request still has, whatever it lost before.
+    let merged = self::scope(RequestAsks::default());
+    lose(&merged, 0, &away, Vec::new());
+    assert!(merged.may_lose(&away));
+    merged.hold_shards();
+    assert!(!merged.allows_partial() && !merged.may_lose(&away));
+    assert_eq!(merged.outcome().status, QueryStatus::Warn);
 
     let already = self::scope(RequestAsks::default());
     lose(&already, 1, &Status::deadline_exceeded("slow"), Vec::new());
@@ -366,45 +388,6 @@ fn a_shard_may_report_itself_partial_only_with_causes_and_only_when_allowed() {
     assert!(error.message().ends_with("refuses a partial answer"));
 }
 
-#[test]
-fn a_stage_falls_back_only_for_a_degradable_reason_the_request_accepts() {
-    let lenient = scope(RequestAsks::default());
-    let detail = || "reranker".to_string();
-    assert!(lenient.stage_fell_back(QueryIssueReason::StageTimeout, QueryStage::Rerank, detail()));
-    assert!(!lenient.stage_fell_back(
-        QueryIssueReason::IntegrityError,
-        QueryStage::Rerank,
-        detail()
-    ));
-    let outcome = lenient.outcome();
-    assert_eq!(outcome.status, QueryStatus::Warn);
-    assert!(outcome.coverage.timed_out);
-    assert_eq!(
-        outcome.issues,
-        vec![QueryIssue {
-            reason: QueryIssueReason::StageTimeout as i32,
-            stage: QueryStage::Rerank as i32,
-            shard: None,
-            target: String::new(),
-            detail: detail(),
-            rows_retained: 0,
-        }]
-    );
-    let strict = scope(strict());
-    assert!(!strict.stage_fell_back(
-        QueryIssueReason::StageUnavailable,
-        QueryStage::Rerank,
-        detail()
-    ));
-    assert!(strict.stage_fell_back(
-        QueryIssueReason::MissingCandidate,
-        QueryStage::Rerank,
-        detail()
-    ));
-    assert_eq!(strict.outcome().status, QueryStatus::Warn);
-    assert!(!strict.outcome().coverage.timed_out);
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_fanout_waits_the_shard_timeout_but_never_past_the_requests_fanout_budget() {
     let asks = RequestAsks {
@@ -427,11 +410,10 @@ async fn a_fanout_waits_the_shard_timeout_but_never_past_the_requests_fanout_bud
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_fanout_that_starts_once_the_budget_is_spent_has_the_assembly_reserve() {
+async fn a_fanout_that_starts_once_the_budget_is_spent_waits_half_of_what_is_left() {
     let scope = scope(RequestAsks::default());
     let start = tokio::time::Instant::now();
     let fanout_end = start + Duration::from_millis(119_500);
-    let query_end = start + Duration::from_secs(120);
     assert_eq!(scope.fanout_deadline(), fanout_end);
     tokio::time::advance(Duration::from_millis(119_000)).await;
     assert_eq!(
@@ -439,10 +421,17 @@ async fn a_fanout_that_starts_once_the_budget_is_spent_has_the_assembly_reserve(
         fanout_end,
         "the reserve is still whole"
     );
-    // A shard that hung held its fan-out to the end of the budget; the
-    // stages that finish the answer still have the reserve.
+    // A shard that hung held its fan-out to the end of the budget. Each
+    // step after it leaves half of what is left to the steps after itself.
     tokio::time::advance(Duration::from_millis(500)).await;
-    assert_eq!(scope.fanout_deadline(), query_end);
-    tokio::time::advance(Duration::from_millis(400)).await;
-    assert_eq!(scope.fanout_deadline(), query_end);
+    assert_eq!(
+        scope.fanout_deadline(),
+        start + Duration::from_millis(119_750)
+    );
+    tokio::time::advance(Duration::from_millis(250)).await;
+    assert_eq!(
+        scope.fanout_deadline(),
+        start + Duration::from_millis(119_875)
+    );
+    assert!(scope.fanout_deadline() < scope.query_deadline());
 }

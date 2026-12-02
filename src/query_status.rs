@@ -200,22 +200,53 @@ pub fn kept_row_needs(stage: &str, id: u64) -> Status {
     ))
 }
 
+/// The error of a shard whose primary and replica both failed. A failure
+/// that must fail the query keeps its code, so pairing it with an absent
+/// peer cannot turn it into one an answer may go on without. Of two
+/// failures an answer may go on without, a timeout is the shard's: a copy
+/// of it was still being waited for when the shard timeout ran out. Two
+/// copies that were both too busy leave the shard too busy.
+pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
+    let pair = [primary, replica];
+    let fatal = pair
+        .into_iter()
+        .find(|status| !may_degrade(shard_reason(status)));
+    let timed_out = pair
+        .into_iter()
+        .any(|status| status.code() == Code::DeadlineExceeded);
+    let busy = Code::ResourceExhausted;
+    let code = match fatal {
+        Some(fatal) => fatal.code(),
+        None if timed_out => Code::DeadlineExceeded,
+        None if primary.code() == busy && replica.code() == busy => busy,
+        None => Code::Unavailable,
+    };
+    Status::new(
+        code,
+        format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
+    )
+}
+
 /// Whether `issue` names a shard the answer goes on without. A shard whose
 /// replica answered for it is not one.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
     issue.shard.is_some() && issue.reason != QueryIssueReason::ReplicaFailover as i32
 }
 
-/// The code a query fails under for the shards `lost` names: a timeout
-/// when each of them timed out.
-fn loss_code<'a>(lost: impl Iterator<Item = &'a QueryIssue>) -> Code {
-    let mut timed_out = lost
-        .map(|issue| issue.reason == QueryIssueReason::ShardTimeout as i32)
-        .peekable();
-    if timed_out.peek().is_some() && timed_out.all(|timed_out| timed_out) {
-        Code::DeadlineExceeded
-    } else {
-        Code::Unavailable
+/// The code a query fails under for the shards `lost` names: the code of
+/// their own failures when they all failed the same way, and otherwise
+/// that they are unavailable.
+fn loss_code<'a>(mut lost: impl Iterator<Item = &'a QueryIssue>) -> Code {
+    let Some(first) = lost.next() else {
+        return Code::Unavailable;
+    };
+    if lost.any(|issue| issue.reason != first.reason) {
+        return Code::Unavailable;
+    }
+    match QueryIssueReason::try_from(first.reason) {
+        Ok(QueryIssueReason::ShardTimeout) => Code::DeadlineExceeded,
+        Ok(QueryIssueReason::ResourceExhausted) => Code::ResourceExhausted,
+        _ => Code::Unavailable,
     }
 }
 

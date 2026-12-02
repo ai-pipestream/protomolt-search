@@ -35,6 +35,24 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Hold this request to the shards it still asks, from here on. A stage
+    /// that reads from the shards once the answer's rows are merged calls
+    /// this first: a shard that then fails cannot be left out of an answer
+    /// that already holds its rows, so its error fails the query.
+    pub(crate) fn hold_shards(&self) {
+        if let Some(scope) = &self.request_scope {
+            scope.hold_shards();
+        }
+    }
+
+    /// Forget what a dropped run recorded about its own rows, before the
+    /// route runs again under the same request.
+    pub(crate) fn forget_dropped_run(&self) {
+        if let Some(scope) = &self.request_scope {
+            scope.forget_dropped_run();
+        }
+    }
+
     /// Make one call to each of `shards` the request still asks and return
     /// the answers in shard order. Every call is bounded by the shard
     /// timeout. A shard that fails is left out when the request goes on

@@ -12,6 +12,7 @@ use tonic::Status;
 
 use super::health_ledger::HealthLedger;
 use super::request_policy::RequestPolicy;
+use crate::pb::QueryIssueReason::StageTimeout;
 use crate::pb::{
     DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus,
     ShardQueryStats,
@@ -72,8 +73,10 @@ struct ScopeState {
     /// identity it arrived with.
     retained: HashMap<u64, Option<Option<DocumentIdentity>>>,
     timed_out: bool,
-    /// Set by a route whose answer stands only on every shard it asks.
-    every_shard: bool,
+    /// Set once no shard may be left out any more: by a route whose answer
+    /// stands only on every shard it asks, and by a stage that runs once
+    /// the answer's rows are merged.
+    shards_held: bool,
 }
 
 pub(crate) struct RequestScope {
@@ -108,7 +111,7 @@ impl RequestScope {
                 stats: Vec::new(),
                 retained: HashMap::new(),
                 timed_out: false,
-                every_shard: false,
+                shards_held: false,
             }),
         }
     }
@@ -120,7 +123,7 @@ impl RequestScope {
     /// Whether the request, as it stands, goes on without a shard that
     /// fails.
     pub(crate) fn allows_partial(&self) -> bool {
-        self.policy.allow_partial && !self.state().every_shard
+        self.policy.allow_partial && !self.state().shards_held
     }
 
     /// Hold the request to answers every asked shard stands behind, from
@@ -128,11 +131,18 @@ impl RequestScope {
     /// request already goes on without a shard.
     pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
         let mut state = self.state();
-        state.every_shard = true;
+        state.shards_held = true;
         match state.issues.iter().find(|issue| is_shard_loss(issue)) {
             None => Ok(()),
             Some(issue) => Err(lost_shard_failure(route, issue)),
         }
+    }
+
+    /// Hold the request to the shards it still asks, from here on: the
+    /// answer's rows are merged, so a shard that fails a later call cannot
+    /// be left out of it and fails the query instead.
+    pub(crate) fn hold_shards(&self) {
+        self.state().shards_held = true;
     }
 
     pub(crate) fn budget(&self) -> Duration {
@@ -145,17 +155,14 @@ impl RequestScope {
 
     /// When a fan-out that starts now must stop waiting for its shards: the
     /// shard timeout from now, or the end of the request's fan-out budget.
-    /// A fan-out that starts with less than the assembly reserve left of
-    /// that budget, as one does after a shard ran the budget out, has the
-    /// reserve instead and waits until the query's own deadline.
+    /// A fan-out that starts so late that less than the assembly reserve is
+    /// left of that budget, as one does after a shard ran the budget out,
+    /// waits half of what the request has left, so that whatever follows it
+    /// still has time.
     pub(crate) fn fanout_deadline(&self) -> Instant {
         let now = Instant::now();
-        let reserve = self.query_deadline - self.fanout_deadline;
-        let end = if now + reserve <= self.fanout_deadline {
-            self.fanout_deadline
-        } else {
-            self.query_deadline
-        };
+        let left = self.query_deadline.saturating_duration_since(now);
+        let end = self.fanout_deadline.max(now + left / 2);
         (now + self.policy.shard_timeout).min(end)
     }
 
@@ -305,34 +312,6 @@ impl RequestScope {
         Ok(())
     }
 
-    /// Record that an optional stage did not run, or left rows as the stage
-    /// before it ranked them. Returns false when the query must fail
-    /// instead: the reason is not one an answer may stand on, or the
-    /// request refuses a partial answer. Rows a stage had no input for are
-    /// all still in the answer, so that reason is recorded either way.
-    pub(crate) fn stage_fell_back(
-        &self,
-        reason: QueryIssueReason,
-        stage: QueryStage,
-        detail: String,
-    ) -> bool {
-        let always = reason == QueryIssueReason::MissingCandidate;
-        if !may_degrade(reason) || !(always || self.policy.allow_partial) {
-            return false;
-        }
-        let mut state = self.state();
-        state.timed_out |= reason == QueryIssueReason::StageTimeout;
-        state.issues.push(QueryIssue {
-            reason: reason as i32,
-            stage: stage as i32,
-            shard: None,
-            target: String::new(),
-            detail,
-            rows_retained: 0,
-        });
-        true
-    }
-
     /// Refuse a later stage that needs rows whose shard stopped answering:
     /// the stage cannot be served for them, and serving it for the rest
     /// would present those rows as if it had been.
@@ -398,8 +377,9 @@ impl RequestScope {
     /// The status, coverage and issues as they stand.
     pub(crate) fn outcome(&self) -> QueryOutcome {
         let state = self.state();
+        let stage_timed_out = |issue: &QueryIssue| issue.reason == StageTimeout as i32;
         let mut coverage = QueryCoverage {
-            timed_out: state.timed_out,
+            timed_out: state.timed_out || state.issues.iter().any(stage_timed_out),
             ..Default::default()
         };
         for (shard, below) in state.shards.iter().zip(&state.below) {
@@ -443,6 +423,8 @@ impl RequestScope {
         }
     }
 }
+
+mod stages;
 
 #[cfg(test)]
 #[path = "request_scope_tests.rs"]

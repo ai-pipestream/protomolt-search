@@ -49,6 +49,8 @@ mod composites_and_validation;
 mod cursors_and_browse;
 #[path = "query_api/document_identities.rs"]
 mod document_identities;
+#[path = "query_api/late_loss.rs"]
+mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
 mod leaves_and_dense_modes;
 #[path = "query_api/multi_key_sorting.rs"]

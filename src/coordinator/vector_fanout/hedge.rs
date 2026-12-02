@@ -1,7 +1,7 @@
 //! One shard's attempt across its primary and replica.
 
 use super::*;
-use crate::query_status::{may_degrade, shard_reason};
+use crate::query_status::{both_failed, may_degrade, shard_reason};
 
 /// A shard's answer and how its replica came to give it.
 pub(in crate::coordinator) struct ShardAnswered {
@@ -36,11 +36,13 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
     let admitted = ctx.admission.is_some();
     let attempt = async {
         match (replica, hedge_delay) {
-            (Some(replica), Some(delay)) => hedged(shard, primary, replica, delay, &ctx).await,
+            (Some(replica), Some(delay)) => {
+                hedged(shard, (primary, replica), delay, &ctx, deadline).await
+            }
             // Replica without a hedge delay: pure failover.
             (Some(replica), None) => match run_shard_stream(shard, primary, ctx.clone()).await {
                 Ok(done) => Ok(ShardAnswered::by_primary(done)),
-                Err(error) => fail_over(shard, replica, &ctx, error).await,
+                Err(error) => fail_over(shard, replica, &ctx, error, deadline).await,
             },
             (None, _) => run_shard_stream(shard, primary, ctx.clone())
                 .await
@@ -56,13 +58,14 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
         .unwrap_or_else(|_| Err(shard_timed_out(shard)))
 }
 
-/// Race the primary against a replica started after `delay`.
+/// Race the primary against a replica started after `delay`. `deadline`
+/// is the end of the shard timeout the two copies share.
 async fn hedged(
     shard: u32,
-    primary: crate::link::NodeLink,
-    replica: crate::link::NodeLink,
+    (primary, replica): (crate::link::NodeLink, crate::link::NodeLink),
     delay: Duration,
     ctx: &ShardQueryCtx,
+    deadline: tokio::time::Instant,
 ) -> Result<ShardAnswered, Status> {
     let primary_run = run_shard_stream(shard, primary, ctx.clone());
     tokio::pin!(primary_run);
@@ -71,7 +74,7 @@ async fn hedged(
             Ok(done) => Ok(ShardAnswered::by_primary(done)),
             // The primary failed before the hedge window: go straight to
             // the replica.
-            Err(error) => fail_over(shard, replica, ctx, error).await,
+            Err(error) => fail_over(shard, replica, ctx, error, deadline).await,
         },
         _ = tokio::time::sleep(delay) => {}
     }
@@ -81,6 +84,9 @@ async fn hedged(
     tokio::select! {
         result = &mut primary_run => match result {
             Ok(done) => Ok(ShardAnswered::by_primary(done)),
+            Err(primary_error) if !replica_may_stand_in(&primary_error, deadline) => {
+                Err(primary_error)
+            }
             Err(primary_error) => match replica_run.await {
                 Ok(done) => Ok(ShardAnswered {
                     done,
@@ -107,15 +113,25 @@ async fn hedged(
     }
 }
 
-/// Ask the replica of a shard whose primary failed. A primary that ran
-/// out the shard timeout leaves its replica none: the shard timed out.
+/// Whether a replica may answer for a primary that failed with `error`.
+/// An error that must fail the query does so whatever a replica would say,
+/// and a primary that ran out the shard timeout, which ends at `deadline`,
+/// left its replica none.
+fn replica_may_stand_in(error: &Status, deadline: tokio::time::Instant) -> bool {
+    may_degrade(shard_reason(error)) && tokio::time::Instant::now() < deadline
+}
+
+/// Ask the replica of a shard whose primary failed, when a replica may
+/// answer for that failure. `deadline` is the end of the shard timeout the
+/// two copies share.
 async fn fail_over(
     shard: u32,
     replica: crate::link::NodeLink,
     ctx: &ShardQueryCtx,
     primary_error: Status,
+    deadline: tokio::time::Instant,
 ) -> Result<ShardAnswered, Status> {
-    if primary_error.code() == tonic::Code::DeadlineExceeded {
+    if !replica_may_stand_in(&primary_error, deadline) {
         return Err(primary_error);
     }
     match run_shard_stream(shard, replica, ctx.clone()).await {
@@ -126,34 +142,6 @@ async fn fail_over(
         }),
         Err(replica_error) => Err(both_failed(shard, &primary_error, &replica_error)),
     }
-}
-
-/// The error of a shard whose primary and replica both failed. A failure
-/// that must fail the query keeps its code, so pairing it with an absent
-/// peer cannot turn it into one an answer may go on without. Of two
-/// failures an answer may go on without, a timeout is the shard's: a copy
-/// of it was still being waited for when the shard timeout ran out.
-pub(in crate::coordinator) fn both_failed(
-    shard: u32,
-    primary: &Status,
-    replica: &Status,
-) -> Status {
-    let pair = [primary, replica];
-    let fatal = pair
-        .into_iter()
-        .find(|status| !may_degrade(shard_reason(status)));
-    let timed_out = pair
-        .into_iter()
-        .any(|status| status.code() == tonic::Code::DeadlineExceeded);
-    let code = match fatal {
-        Some(fatal) => fatal.code(),
-        None if timed_out => tonic::Code::DeadlineExceeded,
-        None => tonic::Code::Unavailable,
-    };
-    Status::new(
-        code,
-        format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
-    )
 }
 
 #[cfg(test)]
@@ -170,6 +158,10 @@ mod tests {
         assert_eq!(
             both_failed(1, &away, &busy).code(),
             tonic::Code::Unavailable
+        );
+        assert_eq!(
+            both_failed(1, &busy, &busy).code(),
+            tonic::Code::ResourceExhausted
         );
         for (primary, replica) in [(&away, &slow), (&slow, &away), (&slow, &slow)] {
             assert_eq!(
@@ -190,6 +182,27 @@ mod tests {
         assert!(
             message.starts_with("shard 4: primary failed ("),
             "{message}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replica_stands_in_only_for_a_failure_an_answer_may_go_on_without() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let away = Status::unavailable("away");
+        let slow = Status::deadline_exceeded("a relay's child ran out its own timeout");
+        assert!(replica_may_stand_in(&away, deadline));
+        assert!(replica_may_stand_in(&slow, deadline));
+        for fatal in [
+            Status::permission_denied("no"),
+            Status::data_loss("bad page"),
+            Status::invalid_argument("no such field"),
+        ] {
+            assert!(!replica_may_stand_in(&fatal, deadline), "{fatal}");
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(
+            !replica_may_stand_in(&away, deadline),
+            "the shard timeout has run out"
         );
     }
 }

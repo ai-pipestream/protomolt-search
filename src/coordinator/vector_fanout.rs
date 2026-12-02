@@ -3,7 +3,7 @@
 mod dispatch;
 mod hedge;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 
 use super::*;
 pub(super) use hedge::run_shard_with_hedge;
@@ -35,9 +35,10 @@ pub(super) struct ShardQueryCtx {
     /// here; per-stream forwarders relay whatever is LATEST when they
     /// wake, so a burst of raises becomes one message per stream.
     pub(super) gfloor: Arc<watch::Sender<f32>>,
-    /// Per shard, whether a floor of its raised the global one. The others
-    /// pruned against it, so their lists stand only with that shard's rows.
-    pub(super) raised_floor: Arc<Vec<AtomicBool>>,
+    /// Per shard, the bits of the highest value a floor of its raised the
+    /// global one to, negative infinity when none did. The others pruned
+    /// rows under it that only that shard's rows outranked.
+    pub(super) raised_to: Arc<Vec<AtomicU32>>,
     /// Hedge legs launched (a shard's primary outran its hedge delay) and
     /// hedge legs that beat their primary. Both are pure accounting: a
     /// benchmark cannot otherwise tell "no hedge fired" from "the hedge
@@ -96,13 +97,15 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
 
 /// Merge one shard's published floor into the global one.
 fn observe_shard_floor(shard: u32, ctx: &ShardQueryCtx, floor: f32) {
-    let raised = ctx
-        .tracker
-        .lock()
-        .expect("floor tracker mutex poisoned")
-        .observe(floor);
+    let mut tracker = ctx.tracker.lock().expect("floor tracker mutex poisoned");
+    let raised = tracker.observe(floor);
     if let Some(floor) = raised {
-        ctx.raised_floor[shard as usize].store(true, AtomicOrdering::Release);
+        // Under the tracker's lock, so a shard's two legs record their
+        // raises in the order they happened.
+        ctx.raised_to[shard as usize].store(floor.to_bits(), AtomicOrdering::Release);
+    }
+    drop(tracker);
+    if let Some(floor) = raised {
         // send_if_modified with a strict raise: two racing
         // pumps can never lower the broadcast value.
         ctx.gfloor.send_if_modified(|cur| {
@@ -267,8 +270,8 @@ impl CoordinatorServiceImpl {
     /// Fan out a `SearchShard` vector search across configured shards, relaying
     /// monotone global floor raises through a conflating `watch` channel and
     /// applying [`FanoutLimits`] replica hedging and deadlines per shard. A
-    /// pass that cannot stand without a shard the request goes on without
-    /// runs again over the shards that are left.
+    /// pass whose top `k` cannot stand without a shard the request goes on
+    /// without runs again over the shards that are left.
     pub async fn fanout_search(
         &self,
         request_id: &str,
@@ -305,7 +308,7 @@ impl CoordinatorServiceImpl {
         let mut scan = self
             .dispatch_vector_shards(request_id, vector, k, tie_complete, false, filters)
             .await?;
-        let Some(replies) = scan.replies(self).await? else {
+        let Some(replies) = scan.replies(self, Some(k as usize)).await? else {
             return Ok(None);
         };
         let mut identities = HashMap::new();

@@ -45,7 +45,7 @@ impl CoordinatorServiceImpl {
         let mut scan = self
             .dispatch_vector_shards(request_id, vector, k, false, true, filters)
             .await?;
-        let Some(replies) = scan.replies(self).await? else {
+        let Some(replies) = scan.replies(self, None).await? else {
             return Ok(None);
         };
         // Parent -> best hit. Tie-break inside a parent: score desc, then

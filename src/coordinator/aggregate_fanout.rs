@@ -37,6 +37,7 @@ impl CoordinatorServiceImpl {
             .is_none()
             .then(|| self.shard_mask(filters.tree.as_ref()))
             .flatten();
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             if mask.as_ref().is_some_and(|m| m.skipped[shard]) {
@@ -61,10 +62,8 @@ impl CoordinatorServiceImpl {
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    client?
-                        .aggregate_shard(request)
-                        .await
-                        .map(|r| r.into_inner())
+                    let mut client = client?;
+                    answer_by(deadline, "aggregation", client.aggregate_shard(request)).await
                 }),
             ));
         }
