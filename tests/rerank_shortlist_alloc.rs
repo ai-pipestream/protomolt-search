@@ -26,6 +26,8 @@ use tonic::Request;
 const DIM: usize = 32;
 const CORPUS_DOCS: usize = 48;
 const LARGE_PAYLOAD_THRESHOLD: usize = 64 * 1024;
+/// The text a reranked dense request carries for the Stage-2 reranker.
+const RERANK_TEXT: &str = "constitutional appellate jurisdiction maritime appeals";
 
 struct LargeAllocCounter;
 
@@ -149,6 +151,11 @@ fn dense_query(q_vec: &[f32], fp32_rerank: bool, reranked: bool) -> QueryRequest
                     } else {
                         0
                     },
+                    query_text: if reranked {
+                        RERANK_TEXT.into()
+                    } else {
+                        String::new()
+                    },
                     ..Default::default()
                 })),
             })),
@@ -197,7 +204,7 @@ fn composite_query(q_vec: &[f32], highlight: bool) -> QueryRequest {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "lex".into(),
                             query: Some(search_query::Query::Lexical(LexicalQuery {
-                                text: "maintenance record".into(),
+                                text: format!("maintenance record {RERANK_TEXT}"),
                                 analysis: Some(body_spec()),
                                 ..Default::default()
                             })),
@@ -232,8 +239,6 @@ fn calibrated_spec(shortlist_size: usize) -> RerankSpec {
     spec.highlight_top_k = 4;
     spec.max_snippets_per_candidate = 2;
     spec.compose_parent_lineage_offsets = true;
-    spec.query_text_override =
-        Some("constitutional appellate jurisdiction maritime appeals".into());
     spec
 }
 
@@ -258,6 +263,13 @@ async fn non_reranked_and_reranked_queries_bound_large_payload_clones_and_preser
 
     let short_coord = base_coord.clone().with_rerank_spec(calibrated_spec(4));
     let full_coord = base_coord.with_rerank_spec(calibrated_spec(CORPUS_DOCS));
+
+    // Without text the reranker is skipped, and no shard is asked for the
+    // passages it would have read.
+    let (dense_textless, dense_textless_large) =
+        run_counted(&full_coord, dense_query(&q_vec, false, false)).await;
+    assert_eq!(dense_textless.executed, "search");
+    assert_eq!(dense_textless_large, 0);
 
     // Shards + fan-out allocate 3 * 48 = 144 buffers for `selection_k = 48`;
     // `shortlist_size = 4` keeps total large allocs < 4 * 48 (192) and saves

@@ -403,6 +403,15 @@ service NodeService {
   // using 128-doc Block-Max WAND pruning under this shard's live-row overlay
   // and compiled filter predicate (#104).
   rpc ScoreSplade(ScoreSpladeRequest) returns (ScoreSpladeResponse);
+
+  // Scores the requested documents against this shard's retained
+  // Matryoshka tier rows, the same normalized dot product an in-process
+  // coordinator computes, so a remote shard's scores are bit-identical
+  // to a local one's. A document this shard does not hold live (outside
+  // its slot range, or deleted) is left out of the answer, so a caller
+  // may ask every shard for a whole shortlist; a live row without the
+  // requested tier refuses by name.
+  rpc RescoreMatryoshka(RescoreMatryoshkaRequest) returns (RescoreMatryoshkaResponse);
 }
 
 // SearchService is the client-facing API served by the coordinator.
@@ -5735,6 +5744,13 @@ message DenseQuery {
   // and compatible read receipts from every product shard. Empty preserves
   // legacy unrestricted selection; it cannot satisfy a field-restricted grant.
   string field = 5;
+  // The text this vector was embedded from. A single dense selection hands
+  // it to the coordinator's Stage-2 text reranker and, where the one-pass
+  // query analyzer runs, to that analyzer. Empty skips both: the hits keep
+  // their dense order, and a request that also names `highlight` is refused,
+  // because the reranker is what cuts a dense selection's snippets. A
+  // composite reranks on its lexical leg's text and does not read this.
+  string query_text = 8;
 }
 
 // A request for a measured candidate depth. Recall is expressed in parts per
@@ -8341,4 +8357,26 @@ message ScoreSpladeResponse {
   bytes stats_incarnation = 9;
   bytes visibility_fingerprint = 10;
   repeated bool visibility_columns_known = 11;
+}
+
+// A shortlist to score in one retained Matryoshka tier.
+message RescoreMatryoshkaRequest {
+  // The tier (prefix) dimension to score in.
+  uint32 tier_dim = 1;
+  // The query vector, at least `tier_dim` values long.
+  repeated float query = 2;
+  // Global document ids to score.
+  repeated uint64 doc_ids = 3;
+}
+
+// One document's score in the requested tier.
+message MatryoshkaScore {
+  uint64 doc_id = 1;
+  float score = 2;
+}
+
+// The requested documents this shard holds live, best score first, ties
+// by ascending id.
+message RescoreMatryoshkaResponse {
+  repeated MatryoshkaScore scores = 1;
 }

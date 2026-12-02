@@ -372,12 +372,16 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         platt_intercept: -0.5,
     });
     rerank_spec.compose_parent_lineage_offsets = true;
-    rerank_spec.query_text_override = Some("lithium battery energy density".to_string());
 
     let coord = CoordinatorServiceImpl::new(vec![addr])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
         .with_rerank_spec(rerank_spec);
 
+    let dense = DenseQuery {
+        vector: vecs[0..DIM].to_vec(),
+        query_text: "lithium battery energy density".to_string(),
+        ..Default::default()
+    };
     let before_get_docs = get_documents_rpc_count();
 
     // 1. Pure DenseQuery over TCP: inline RerankCandidatePayload produces calibrated scores + snippets
@@ -388,10 +392,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
             selection: Some(SelectionQuery {
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "v".to_string(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: vecs[0..DIM].to_vec(),
-                        ..Default::default()
-                    })),
+                    query: Some(search_query::Query::Dense(dense.clone())),
                 })),
             }),
             k: 2,
@@ -469,10 +470,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         selection: Some(SelectionQuery {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "v".to_string(),
-                query: Some(search_query::Query::Dense(DenseQuery {
-                    vector: vecs[0..DIM].to_vec(),
-                    ..Default::default()
-                })),
+                query: Some(search_query::Query::Dense(dense.clone())),
             })),
         }),
         k: 2,
@@ -580,7 +578,8 @@ async fn matryoshka_active_tier_indexes_compact_prefix_and_rescores_higher_tier_
     full_query[0] = 0.5;
     full_query[8] = 0.8660254;
     let rescored = coord
-        .rescore_matryoshka_shortlist(&[(0, 0.5), (1, 0.4)], &full_query, 16)
+        .rescore_matryoshka_shortlist(&[(0, 0.5), (1, 0.4)], &full_query, 16, 0)
+        .await
         .unwrap();
     assert_eq!(rescored.len(), 2);
     assert_eq!(
