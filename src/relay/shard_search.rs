@@ -264,8 +264,10 @@ async fn relay_shard_search(
     )
     .await?;
     let mask = args.coordinator.shard_mask(args.filters.tree.as_ref());
+    let skipped = mask.as_ref().map(|mask| mask.skipped.as_slice());
     let mut scan = ShardScan {
         known: KnownFlags::new(&args.filters, mask.as_ref()),
+        colocation: crate::colocation::FleetColocation::new(n, skipped),
         children,
         hits: Vec::new(),
         stats: None,
@@ -300,6 +302,7 @@ async fn relay_shard_search(
         stats: scan.stats,
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
+        parents_colocated: scan.colocation.proven(),
     };
     let _ = args
         .tx

@@ -210,10 +210,10 @@ fn build_stream_summary(
     summary: crate::vector::VectorStreamSummary,
     cancelled: bool,
     raises: u64,
-    geo_columns_known: Vec<bool>,
-    filter_columns_known: Vec<bool>,
+    (geo_columns_known, filter_columns_known): (Vec<bool>, Vec<bool>),
     scoring_fingerprint: String,
     prune: crate::segment_prune::PruneStats,
+    parents_colocated: bool,
 ) -> StreamSearchSummary {
     let completed = summary.completed && !cancelled;
     let end_reason = if !completed {
@@ -236,6 +236,7 @@ fn build_stream_summary(
         patience_stopped: summary.patience_stopped,
         end_reason,
         floor_pruned: summary.floor_pruned,
+        parents_colocated,
     }
 }
 
@@ -273,7 +274,7 @@ fn execute_stream_scan(
     prune: crate::segment_prune::PruneStats,
     scoring_fingerprint: String,
 ) -> StreamScanResult {
-    let (geo_columns_known, filter_columns_known) = filter_known_flags(
+    let columns_known = filter_known_flags(
         guard.bm25.as_ref(),
         &ctx.start.geo_filters,
         ctx.start.filter.as_ref(),
@@ -323,10 +324,10 @@ fn execute_stream_scan(
             summary,
             cancelled,
             raises,
-            geo_columns_known,
-            filter_columns_known,
+            columns_known,
             scoring_fingerprint,
             prune,
+            parents.is_some() && guard.parents_colocated(),
         ),
         identities,
     ))

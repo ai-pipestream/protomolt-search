@@ -1586,6 +1586,12 @@ message SearchShardDone {
   // would otherwise read as an honest empty result set.
   repeated bool geo_columns_known = 3;
   repeated bool filter_columns_known = 4;
+  // Collapse scans only: whether every row this scan could serve proves
+  // its lineage parent's rows all live on this shard (docs/resharding.md,
+  // "Parent colocation"), read under the same guard as the scan. A relay
+  // answers true only when every child it consulted did. False proves
+  // nothing, and neither does a node that never sets the field.
+  bool parents_colocated = 5;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -1939,6 +1945,10 @@ message StreamSearchSummary {
   // Layer-0 graph walks on this shard that pruned candidates against the
   // active score floor (#72; docs/hnsw.md, "Shared floor pruning").
   uint32 floor_pruned = 14;
+  // Collapse streams only: whether every row this scan could serve proves
+  // its lineage parent's rows all live on this shard, as
+  // `SearchShardDone.parents_colocated`.
+  bool parents_colocated = 15;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2340,6 +2350,13 @@ message SearchResponse {
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (`FLOOR_PRUNED`; #72).
   uint32 shards_floor_pruned = 11;
+  // `collapse_parents` only: true when every shard this request consulted
+  // answered `SearchShardDone.parents_colocated` for the rows it scanned, so
+  // every lineage parent with a row on a consulted shard has all of its
+  // rows on that one shard. False proves nothing: it is the answer when any
+  // consulted shard could not vouch for its rows or never set the field,
+  // and on the clustered vector path, which runs no shard scan.
+  bool parents_colocated = 12;
 }
 
 // One parent document's chunks in a document-mode search response.

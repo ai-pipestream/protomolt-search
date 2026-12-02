@@ -218,10 +218,25 @@ sealed segments carries the input set's. Rows that never sealed are judged by
 the replay alone: a raw lineage row deleted and compacted away before its tail
 seals leaves no mark, and once that tail seals its segment keeps `false`. A
 snapshot restore keeps every segment's bit.
-`NodeServiceImpl::parents_colocated` reports whether every sealed segment, the
-frozen part and the tail of a shard carry it. Correctness never depends on the
-bit: a coordinator may skip parent completion only when every consulted shard
-reports it.
+
+A collapse scan answers with the bit. The node reads it from the read guard
+the scan holds, over every sealed segment, the frozen part and the tail, so
+`SearchShardDone.parents_colocated` and `StreamSearchSummary.parents_colocated`
+describe exactly the rows that scan scored. A shard without a segment catalog
+answers `false`.
+
+A coordinator claims colocation for a collapse request
+(`SearchResponse.parents_colocated`) only when every shard it consulted
+answered `true`. A shard the placement mask skipped served no row and is left
+out. A consulted shard that answered `false`, never set the field, or was never
+heard keeps the claim `false`. A relay folds its children the same way and
+answers its parent as one shard. The clustered vector path runs no shard scan
+and always answers `false`.
+
+Correctness never depends on the bit: `false` means only that nothing was
+proven, and a coordinator may skip parent completion only when the claim is
+`true`. No request skips anything on it yet; the claim is reported, and the
+completion step that would read it does not exist.
 
 ## Compaction
 

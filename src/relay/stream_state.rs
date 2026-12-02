@@ -88,6 +88,7 @@ pub(super) struct ForwardState {
     tree_known: Vec<bool>,
     pub(super) totals: StreamTotals,
     scoring_fingerprint: Option<String>,
+    colocation: crate::colocation::FleetColocation,
 }
 
 impl ForwardState {
@@ -119,6 +120,10 @@ impl ForwardState {
             tree_known: known.tree,
             totals: StreamTotals::default(),
             scoring_fingerprint: None,
+            colocation: crate::colocation::FleetColocation::new(
+                n,
+                mask.map(|mask| mask.skipped.as_slice()),
+            ),
         }
     }
 
@@ -143,6 +148,7 @@ impl ForwardState {
             patience_stopped: t.patience_stopped,
             end_reason,
             floor_pruned: t.floor_pruned,
+            parents_colocated: self.colocation.proven(),
         }
     }
 
@@ -178,7 +184,8 @@ impl ForwardState {
     }
 
     /// A child's terminal summary: completed, fingerprinted the same as
-    /// every other child, flags sized as the request; then summed.
+    /// every other child, flags sized as the request; then summed, and its
+    /// colocation answer folded.
     pub(super) fn accept_summary(
         &mut self,
         shard: usize,
@@ -218,6 +225,7 @@ impl ForwardState {
         super::merge_util::or_into(&mut self.geo_known, &summary.geo_columns_known);
         super::merge_util::or_into(&mut self.tree_known, &summary.filter_columns_known);
         self.totals.add(summary);
+        self.colocation.answer(shard, summary.parents_colocated);
         Ok(())
     }
 }

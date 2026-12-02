@@ -145,6 +145,7 @@ impl CoordinatorServiceImpl {
                 hits: collapsed.hits,
                 groups: collapsed.groups,
                 chunk_floor: collapsed.chunk_floor,
+                parents_colocated: collapsed.parents_colocated,
             }));
         }
         let result = self
@@ -173,6 +174,7 @@ impl CoordinatorServiceImpl {
             hits,
             groups: Vec::new(),
             chunk_floor: 0.0,
+            parents_colocated: false,
         }))
     }
 
@@ -208,6 +210,7 @@ impl CoordinatorServiceImpl {
                     hits: doc.hits,
                     groups: doc.groups,
                     chunk_floor: doc.chunk_floor,
+                    parents_colocated: doc.parents_colocated,
                 }));
             }
             self.fanout_search_collapse(&request_id, &req.vector, k, filters)
@@ -228,6 +231,7 @@ impl CoordinatorServiceImpl {
                 hits: streamed.hits,
                 groups: Vec::new(),
                 chunk_floor: 0.0,
+                parents_colocated: false,
             }));
         } else {
             self.fanout_search(&request_id, &req.vector, k, false, filters)
@@ -293,6 +297,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         hits: result.hits,
         groups: Vec::new(),
         chunk_floor: 0.0,
+        parents_colocated: result.parents_colocated,
     }
 }
 

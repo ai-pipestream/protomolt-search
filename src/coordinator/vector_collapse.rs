@@ -34,6 +34,8 @@ impl CoordinatorServiceImpl {
         let mut best: HashMap<u64, ScoredHit> = HashMap::new();
         for _ in 0..scan.active {
             let (shard, wall_ms, done) = scan.next_done().await?;
+            scan.colocation
+                .answer(shard as usize, done.parents_colocated);
             scan.shard_hits.push((
                 shard,
                 done.hits.iter().map(|h| (h.vector_id, h.score)).collect(),
@@ -74,6 +76,7 @@ impl CoordinatorServiceImpl {
             hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
             hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
             rerank_candidates: HashMap::new(),
+            parents_colocated: scan.colocation.proven(),
         })
     }
 }

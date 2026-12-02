@@ -24,6 +24,8 @@ pub(super) struct StreamRunResult {
     pub floors_sent: u64,
     pub shards_finished_early: u32,
     pub shards_floor_pruned: u32,
+    /// Whether every consulted shard's summary answered `parents_colocated`.
+    pub parents_colocated: bool,
 }
 
 impl StreamRunResult {
@@ -36,6 +38,7 @@ impl StreamRunResult {
             floors_sent: 0,
             shards_finished_early: 0,
             shards_floor_pruned: 0,
+            parents_colocated: false,
         }
     }
 }
@@ -97,6 +100,7 @@ struct StreamCompletion {
     deadline_at: Option<tokio::time::Instant>,
     last_floor: f32,
     floors_sent: u64,
+    colocation: crate::colocation::FleetColocation,
 }
 
 enum StreamLoopStep {
@@ -135,6 +139,7 @@ impl StreamCompletion {
             deadline_at: windows.1.map(|d| tokio::time::Instant::now() + d),
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
             floors_sent: 0,
+            colocation: crate::colocation::FleetColocation::new(n_nodes, skipped),
         }
     }
 
@@ -176,6 +181,7 @@ impl StreamCompletion {
     }
 
     fn completed(&mut self, shard: usize, summary: StreamSearchSummary, full: bool) {
+        self.colocation.answer(shard, summary.parents_colocated);
         self.summaries[shard] = Some(summary);
         self.completed_active += 1;
         self.remaining -= 1;
@@ -200,6 +206,7 @@ impl StreamCompletion {
         result.shards_finished_early = count_shards_finished_early(&result.summaries);
         result.shards_floor_pruned = count_shards_floor_pruned(&result.summaries);
         result.floors_sent = self.floors_sent;
+        result.parents_colocated = self.colocation.proven();
         result
     }
 }

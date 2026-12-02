@@ -97,6 +97,7 @@ impl CoordinatorServiceImpl {
                 hedges_fired: 0,
                 hedge_wins: 0,
                 rerank_candidates: HashMap::new(),
+                parents_colocated: false,
             });
         }
         self.fanout_search(

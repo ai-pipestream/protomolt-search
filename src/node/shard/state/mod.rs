@@ -173,6 +173,16 @@ impl ShardState {
         }
     }
 
+    /// Whether every row this state serves proves its lineage parent's
+    /// rows share this shard: a persisted shard whose sealed segments,
+    /// frozen part and tail all carry the proof. A shard without a segment
+    /// catalog proves nothing. A scan reads it under its own guard, so the
+    /// answer describes exactly the rows it scored.
+    pub(crate) fn parents_colocated(&self) -> bool {
+        matches!(self.bm25.as_ref(),
+            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
+    }
+
     pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {
         self.check_stats_epoch(built.claim.epoch, &built.claim.incarnation())?;
         self.parents = Some(built.clone());

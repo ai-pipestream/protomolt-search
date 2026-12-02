@@ -1,4 +1,5 @@
-//! Whether a row proves its lineage parent's rows share its shard.
+//! Whether a row proves its lineage parent's rows share its shard, and
+//! whether a whole fan-out's shards do.
 
 use crate::pb::AddDocumentsRequest;
 
@@ -11,6 +12,40 @@ use crate::pb::AddDocumentsRequest;
 /// nothing. A row with a lineage parent and no key proves nothing.
 pub(crate) fn row_proves_parent_colocated(doc: &AddDocumentsRequest, keyed: bool) -> bool {
     keyed || doc.lineage.is_none()
+}
+
+/// Whether every shard one fan-out consulted proved its lineage parents
+/// whole on that shard: the fold a coordinator or relay runs over its
+/// shards' `parents_colocated` answers. A consulted shard stays unproven
+/// until its own terminal answer says otherwise, so an answer that never
+/// arrives, never sets the field or is never folded in reads as no proof.
+/// A shard the placement mask skips serves no row and has nothing to
+/// prove.
+#[derive(Debug)]
+pub(crate) struct FleetColocation {
+    unproven: Vec<bool>,
+}
+
+impl FleetColocation {
+    /// The fold over `shards` shards, minus the ones `skipped` marks.
+    pub(crate) fn new(shards: usize, skipped: Option<&[bool]>) -> Self {
+        Self {
+            unproven: (0..shards)
+                .map(|shard| !skipped.is_some_and(|mask| mask[shard]))
+                .collect(),
+        }
+    }
+
+    /// The terminal answer of consulted shard `shard`.
+    pub(crate) fn answer(&mut self, shard: usize, parents_colocated: bool) {
+        self.unproven[shard] = !parents_colocated;
+    }
+
+    /// True only once every consulted shard has answered that it proves
+    /// colocation.
+    pub(crate) fn proven(&self) -> bool {
+        !self.unproven.contains(&true)
+    }
 }
 
 #[cfg(test)]
@@ -34,5 +69,29 @@ mod tests {
         assert!(!row_proves_parent_colocated(&with_parent(Some(7)), false));
         assert!(!row_proves_parent_colocated(&with_parent(Some(3)), false));
         assert!(row_proves_parent_colocated(&with_parent(Some(3)), true));
+    }
+
+    #[test]
+    fn a_fleet_proves_colocation_only_when_every_consulted_shard_answers_that_it_does() {
+        let mut fleet = FleetColocation::new(3, None);
+        assert!(!fleet.proven(), "no shard has answered");
+        fleet.answer(0, true);
+        fleet.answer(2, true);
+        assert!(!fleet.proven(), "shard 1 never answered");
+        fleet.answer(1, false);
+        assert!(!fleet.proven(), "shard 1 proves nothing");
+        fleet.answer(1, true);
+        assert!(fleet.proven());
+        fleet.answer(0, false);
+        assert!(!fleet.proven(), "one unproven shard is enough");
+    }
+
+    #[test]
+    fn a_skipped_shard_has_nothing_to_prove_and_a_consulted_one_does() {
+        let mut fleet = FleetColocation::new(3, Some(&[false, true, false]));
+        fleet.answer(0, true);
+        assert!(!fleet.proven(), "shard 2 was consulted and is silent");
+        fleet.answer(2, true);
+        assert!(fleet.proven(), "the skipped shard served no row");
     }
 }

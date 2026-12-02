@@ -53,6 +53,29 @@ pub(super) struct DonePayload {
     pub rerank_candidates: HashMap<u32, crate::pb::RerankCandidatePayload>,
     pub geo_columns_known: Vec<bool>,
     pub filter_columns_known: Vec<bool>,
+    /// The scan's own guard's `ShardState::parents_colocated`; false for
+    /// a scan that tags no parents.
+    pub parents_colocated: bool,
+}
+
+/// A plain scan's terminal payload: no parent tags, and no colocation
+/// answer, which only a collapse scan gives.
+impl From<ScanOutcome> for DonePayload {
+    fn from(outcome: ScanOutcome) -> Self {
+        Self {
+            hits: outcome
+                .hits
+                .into_iter()
+                .map(|h| (h.slot, h.score, 0))
+                .collect(),
+            stats: outcome.stats,
+            identities: outcome.identities,
+            rerank_candidates: outcome.rerank_candidates,
+            geo_columns_known: outcome.geo_columns_known,
+            filter_columns_known: outcome.filter_columns_known,
+            parents_colocated: false,
+        }
+    }
 }
 
 pub(super) fn build_search_shard_done(
@@ -87,6 +110,7 @@ pub(super) fn build_search_shard_done(
         }),
         geo_columns_known: payload.geo_columns_known,
         filter_columns_known: payload.filter_columns_known,
+        parents_colocated: payload.parents_colocated,
     }
 }
 
