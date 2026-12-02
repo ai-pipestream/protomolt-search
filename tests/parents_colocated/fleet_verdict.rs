@@ -101,7 +101,8 @@ async fn a_fleet_claims_colocation_only_while_every_shard_proves_it() {
         start_shard(Some(&paths[0]), 0).await,
         start_shard(Some(&paths[1]), 1).await,
     ];
-    // Routed ingest: each parent's chunks all reach one shard under its key.
+    // As routed ingest places them: each parent's chunks all reach one
+    // shard under its key.
     for row in 0..8 {
         let p = row as u64 % 4;
         shards[p as usize % 2].chunk(p, true, row).await;
@@ -191,6 +192,36 @@ async fn a_forced_bit_on_one_shard_does_not_claim_a_split_parent_whole() {
     relay_task.abort();
     forced_task.abort();
     honest.handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parent_keyed_onto_two_shards_is_split_unseen() {
+    let dir = tempdir("fleet-miskeyed");
+    let mut shards = [
+        start_shard(Some(&dir.join("shard-0.tv")), 0).await,
+        start_shard(Some(&dir.join("shard-1.tv")), 1).await,
+    ];
+    // Against routed ingest's convention, parent 7's chunks reach both
+    // shards under its key. No node checks where a key routes, so each
+    // shard answers for its rows.
+    let mut split = BTreeSet::new();
+    for (row, shard) in shards.iter_mut().enumerate() {
+        split.insert(shard.chunk(7, true, row).await);
+    }
+    let fleet = [shards[0].addr.as_str(), shards[1].addr.as_str()];
+    let [unary, streamed] = collapse(&fleet).await;
+    assert!(unary.parents_colocated, "the claim rests on the convention");
+    assert!(streamed.parents_colocated, "on the streaming path too");
+    let chunks = streamed.groups[0].chunks.iter().map(|hit| hit.vector_id);
+    assert_eq!(
+        chunks.collect::<BTreeSet<u64>>(),
+        split,
+        "parent 7 is split"
+    );
+    for shard in shards {
+        shard.handle.abort();
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

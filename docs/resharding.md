@@ -204,14 +204,15 @@ routing by key (the live topology does), and placement splits by code; both
 verify the result instead of assuming it. A vectors-only split replays no
 documents, so lineage is unknown and its children seal `false`.
 
-Every sealed segment records `parents_colocated`: true when every lineage
-parent with a row in the segment holds all of its live rows on this shard.
-A row proves it when it names no lineage parent at all or arrived under a
-stable routing key (routed ingest places every chunk of a source document by
-that document's key); a raw lineage row proves nothing, and the tail it joins
-seals into a segment that carries `false`. A reshard child carries `true`
-only when all of its rows prove it and no other child holds rows of its
-parents. Compaction sees one shard, so it never restores a proof a sealed
+Every sealed segment records `parents_colocated`: true when every row in the
+segment carries the proof. A row carries it when it names no lineage parent
+at all or arrived with a stable routing key; a raw lineage row carries none,
+and the tail it joins seals into a segment that carries `false`. The proof
+rests on routed ingest's convention, which no node checks: every row of a
+lineage parent is sent under one stable key, and that key reaches one shard
+for as long as the rows live. Under it a parent's rows share a shard. A
+reshard child carries `true` only when all of its rows prove it and no other
+child holds rows of its parents. Compaction sees one shard, so it never restores a proof a sealed
 segment lost: a rebuild from the log carries `true` only when the replayed
 rows prove it and every sealed segment it replaces held it, and a rebuild from
 sealed segments carries the input set's. Rows that never sealed are judged by
@@ -224,16 +225,16 @@ the scan holds, over every sealed segment, the frozen part and the tail, so
 `SearchShardDone.parents_colocated` and `StreamSearchSummary.parents_colocated`
 cover every row that scan could score. The answer speaks for that shard's rows
 only: a raw row of the same parent on another shard clears the other shard's
-answer, not this one. A shard without a segment catalog answers `false`, and
-so does a shard that holds no documents yet.
+answer, not this one. A shard without a segment catalog answers `false`.
 
 A coordinator claims colocation for a collapse request
 (`SearchResponse.parents_colocated`) only when every shard it consulted
-answered `true`. Every lineage row on those shards then arrived under its
-document's routing key, so no lineage parent has rows on two of them. A shard
-the placement mask skipped is left out and its rows are not covered: they
-cannot match the request's filter, but a parent on a consulted shard may hold
-rows there. A consulted shard that answered `false` or never set the field
+answered `true`. Every lineage row on those shards then arrived with a routing
+key, so under the convention above no lineage parent has rows on two of them;
+rows keyed against the convention split a parent without clearing any answer.
+A shard the placement mask skipped is left out and its rows are not covered:
+they cannot match the request's filter, but a parent on a consulted shard may
+hold rows there. A consulted shard that answered `false` or never set the field
 keeps the claim `false`, and one that never answers fails the request. A relay
 folds its children the same way and answers its parent as one shard. The
 clustered vector path runs no shard scan and always answers `false`.

@@ -2921,11 +2921,11 @@ export type SearchShardDone = Message<"ai.protomolt.search.v1.SearchShardDone"> 
   /**
    * Collapse scans only: whether every row this scan could score carries
    * the shard's colocation proof, read under the same guard as the scan:
-   * each row names no lineage parent or was placed by its source
-   * document's routing key. The answer speaks for this shard's rows only;
-   * a parent's rows on another shard are that shard's to answer for. A
-   * relay answers true only when every child it consulted did. False
-   * proves nothing, and neither does a node that never sets the field.
+   * each row names no lineage parent or arrived with a stable routing key.
+   * The answer speaks for this shard's rows only; a parent's rows on
+   * another shard are that shard's to answer for. A relay answers true
+   * only when every child it consulted did. False proves nothing, and
+   * neither does a node that never sets the field.
    *
    * @generated from field: bool parents_colocated = 5;
    */
@@ -4920,9 +4920,11 @@ export type SearchResponse = Message<"ai.protomolt.search.v1.SearchResponse"> & 
    * `collapse_parents` only: true when every shard this request consulted
    * answered true in its `SearchShardDone.parents_colocated` or
    * `StreamSearchSummary.parents_colocated`. Every lineage row on those
-   * shards was then placed by its source document's routing key, so under
-   * routed ingest no lineage parent has rows on two of them. Rows on a
-   * shard the placement mask skipped are not covered: they cannot match
+   * shards then arrived with a stable routing key. Under routed ingest's
+   * convention, which no node checks (every row of a lineage parent is
+   * sent under one stable key, and that key reaches one shard for as long
+   * as the rows live), no lineage parent has rows on two of them. Rows on
+   * a shard the placement mask skipped are not covered: they cannot match
    * the request's filter, but a parent on a consulted shard may hold rows
    * there. False proves nothing: it is the answer when any consulted shard
    * could not vouch for its rows or never set the field, and on the

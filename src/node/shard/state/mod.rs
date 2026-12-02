@@ -173,12 +173,11 @@ impl ShardState {
         }
     }
 
-    /// Whether every row this state serves proves its lineage parent's
-    /// rows share this shard: a persisted shard whose sealed segments,
-    /// frozen part and tail all carry the proof. A shard without a segment
-    /// catalog proves nothing, and neither does one with no documents. A
-    /// scan reads it under its own guard, so the answer covers every row it
-    /// could score.
+    /// Whether every row this state serves carries the colocation proof (it
+    /// names no lineage parent or arrived with a routing key): a persisted
+    /// shard whose sealed segments, frozen part and tail all carry it. A
+    /// shard without a segment catalog proves nothing. A scan reads it under
+    /// its own guard, so the answer covers every row it could score.
     pub(crate) fn parents_colocated(&self) -> bool {
         matches!(self.bm25.as_ref(),
             Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())

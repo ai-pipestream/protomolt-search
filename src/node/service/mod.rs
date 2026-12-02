@@ -351,9 +351,9 @@ impl NodeServiceImpl {
         Self::adopt_layout(bm25, created)
     }
 
-    /// Whether every row this shard serves right now proves its lineage
-    /// parent's rows share this shard; a scan answers for its own rows from
-    /// the guard it holds instead.
+    /// Whether every row this shard serves right now carries the colocation
+    /// proof; a scan answers for its own rows from the guard it holds
+    /// instead.
     pub fn parents_colocated(&self) -> bool {
         read_shard(&self.state).parents_colocated()
     }
