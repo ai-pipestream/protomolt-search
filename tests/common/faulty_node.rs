@@ -137,8 +137,8 @@ impl Faults {
         plan.by_rpc.clear();
     }
 
-    /// The identity window each `StreamSearch` call that reached the node
-    /// opened with, in the order their first messages arrived: how long
+    /// The identity window each `StreamSearch` call the node read opened
+    /// with, in the order their first messages arrived: how long
     /// the call asked the node to hold its rows after its scan, or `None`
     /// for a call that asked for no identity exchange.
     pub fn windows(&self) -> Vec<Option<u32>> {
@@ -155,7 +155,8 @@ impl Faults {
             Body::new(body.map_frame(move |frame| {
                 if let Some(data) = frame.data_ref().filter(|_| first) {
                     first = false;
-                    faults.plan().windows.push(opened_window(data));
+                    let window = opened_window(data);
+                    faults.plan().windows.push(window);
                 }
                 frame
             }))
@@ -231,10 +232,14 @@ fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Bod
 }
 
 /// The identity window of the `Start` that `frame`, the first frame of a
-/// `StreamSearch` call, carries whole.
+/// `StreamSearch` call, carries whole, whatever follows it in the frame.
 fn opened_window(frame: &[u8]) -> Option<u32> {
-    let message = frame.get(5..).expect("a message follows its 5-byte prefix");
-    let request = StreamSearchRequest::decode(message).expect("one whole message");
+    let prefix: [u8; 4] = frame[1..5].try_into().expect("a 5-byte prefix");
+    let end = 5 + u32::from_be_bytes(prefix) as usize;
+    let message = frame
+        .get(5..end)
+        .expect("the whole Start in the first frame");
+    let request = StreamSearchRequest::decode(message).expect("a Start");
     let Some(stream_search_request::Payload::Start(start)) = request.payload else {
         panic!("a StreamSearch call opens with its Start");
     };

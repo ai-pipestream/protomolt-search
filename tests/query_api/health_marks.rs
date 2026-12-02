@@ -300,14 +300,18 @@ async fn a_decomposed_hybrid_asks_its_shards_to_hold_their_rows_to_the_query_dea
     let answer = answer.unwrap().into_inner();
     assert_eq!(answer.status, QueryStatus::Success as i32);
     held_to_the_query_deadline(&fleet.shard_0_calls, 300);
+    held_to_the_query_deadline(&fleet.faults, 300);
 }
 
 /// Every stream `calls` saw open asked its node to hold the rows of its
-/// scan for the identity exchange far past the shard timeout: to the query
-/// deadline, which no request here sets below the default.
+/// scan for the identity exchange far past the shard timeout and no longer
+/// than the query may last: to the query deadline, which no request here
+/// sets apart from the default.
 fn held_to_the_query_deadline(calls: &Faults, shard_timeout_ms: u32) {
     let windows = calls.windows();
-    let held = |window: &Option<u32>| window.is_some_and(|ms| ms > 100 * shard_timeout_ms);
+    let query_ms = pipestream_search::coordinator::DEFAULT_SAFETY_TIMEOUT.as_millis() as u32;
+    let to_the_deadline = 100 * shard_timeout_ms..=query_ms;
+    let held = |window: &Option<u32>| window.is_some_and(|ms| to_the_deadline.contains(&ms));
     assert!(
         !windows.is_empty() && windows.iter().all(held),
         "{windows:?}"

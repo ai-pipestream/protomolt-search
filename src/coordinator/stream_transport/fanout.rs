@@ -163,11 +163,9 @@ impl StreamFanout {
     }
 
     /// The next inbound message: `Ok(Some((shard, msg)))` for a payload,
-    /// `Ok(None)` for a clean post-summary stream close (callers just
-    /// continue), and an error for a shard failure or a close without a
-    /// summary (a protocol break: the summary is the exactness
-    /// certificate, so a stream that vanishes without one aborts the
-    /// query).
+    /// `Ok(None)` for what leaves a shard's answer as it is (callers just
+    /// continue), and an error for a shard failure or a protocol break, as
+    /// [`Self::message`] reads each delivery.
     #[cfg(any(test, feature = "net"))]
     pub(crate) async fn next_message(
         &mut self,
