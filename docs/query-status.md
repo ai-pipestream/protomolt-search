@@ -161,13 +161,17 @@ otherwise.
 The reads before a search do not know the request's filter. The version
 read that pins every `Query` and a `Search` that names a vector field, the
 backend read of a `Search` and of a dense `Query` leaf off the clustered
-backend, the read of each shard's vector backend that a `Search` with raw
-dense controls makes, and the row-count probe all ask a shard the filter
+backend, the read of each shard's vector backend that a `Search` or a
+`HybridSearch` with raw dense controls and a dense `Query` leaf off the
+clustered backend make, and the row-count probe all ask a shard the filter
 rules out. A filtered-out shard that is down or silent at one of the first
 three is counted as planned and missing: a request that refuses a partial
 answer fails although the search would not have asked it, a lenient one
 answers WARN over a complete answer, and a code that is not degradable
-fails a lenient request as well. The probe leaves a shard that failed to
+fails a lenient request as well. When its primary is down and its replica
+answers the version read or the backend read, the answer is WARN with
+`REPLICA_FAILOVER` over a complete answer, and mints no cursor. The probe
+leaves a shard that failed to
 its search, which skips a shard the filter rules out; it loses a shard
 only when no copy says anything.
 
@@ -218,8 +222,9 @@ available. Paging resumes once the primary answers again.
 ## Safety timeouts
 
 Two timeouts bound a query. They are the only clocks that end a shard's
-work. Nothing else stops a walk early but a cancellation: by the caller, or
-by the coordinator when it drops a pass to run it again. The streamed BM25
+work. Nothing else stops a walk early but a cancellation: by the caller; by
+the coordinator when the query fails or when it drops a pass to run it
+again; or by a relay that fails its scan, for its children. The streamed BM25
 route drops a pass that lost a shard, and stops the other shards' scans
 with it.
 
@@ -244,12 +249,15 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
   waiting first: a shard that never stops sending holds that scan until the
   query timeout, which fails the request and marks no shard.
 - The identity exchange that closes a streamed row search with rerank
-  candidates has a time limit of its own, the shard timeout or what is left
-  of the fan-out share, taken when it starts. A shard holds what the
-  exchange needs from the end of its scan to the request's query deadline,
-  so a shard that finished first can still be asked once another shard has
-  run out the shard timeout. The coordinator ends the hold when the request
-  ends.
+  candidates has a time limit of its own, taken when it starts: the shard
+  timeout, what is left of the fan-out share, or, once that share is spent,
+  half of what the request has left. The streams open with a window of the
+  time the request has left, which a shard counts from the end of its scan
+  and holds what the exchange needs for, so a shard that finished first can
+  still be asked once another shard has run out the shard timeout. The
+  coordinator ends the hold when the request ends. A relay asked for
+  identities runs its own exchange with its children under the window its
+  parent opened it with; the parent's limit and cancel bound it.
 - The query timeout bounds the whole request. A caller's shorter gRPC
   deadline replaces it. On `QueryStream` it runs from acceptance of the
   stream through the terminal message.
@@ -307,12 +315,16 @@ the response keeps.
 
 A shard whose stream goes away after it certified its scan, on a stream
 that asks it nothing more, has answered in full: a failure that says only
-that the shard or the way to it is gone changes nothing, and marks nothing.
+that the shard or the way to it is gone (`UNAVAILABLE`, `DEADLINE_EXCEEDED`,
+or any error the transport raised in place of a status the shard sent,
+such as the `RESOURCE_EXHAUSTED` of a reset flood guard) changes nothing,
+and marks nothing.
 This holds on the coordinator's row streams, in the identity exchange once
 a shard has sent its last summary, in the dense scan of a decomposed
-hybrid, and on a relay's streams to its children. Any other failure after
-the certificate breaks the protocol of the stream and fails the query, as a
-second certificate or a row after it does.
+hybrid, and on a relay's streams to its children. Any other failure read
+after the certificate breaks the protocol of the stream and fails the
+query, as a second certificate, a row after it, or the close of a stream
+that still awaits its identity exchange does.
 
 Each batch of a plain row stream carries the document identity of its rows,
 read under the snapshot the stream opened on, so a kept row can be presented
@@ -355,11 +367,12 @@ the pass stands when the shards that answered hold `k` rows above it, and
 is dropped otherwise. The rule makes no difference between a complete
 answer and a relay's partial one, between the two orders of the copies, or
 for a replica that answers first in a hedge race. A hedge that wins can
-therefore cost a pass: a slow primary has usually raised the floor before
-its replica answers, and when a walk of that pass ended at the floor, or
-the shards that answered hold fewer than `k` rows above that value, the
-pass runs again with the shard asked through the replica alone. On a graph
-index a hedge that wins can then take longer than one that loses.
+therefore cost a pass: a slow primary may have raised the floor before its
+replica answers, and when a walk of that pass ended at the floor or on
+patience, or the shards that answered hold fewer than `k` rows above that
+value, the pass runs again with the shard asked through the replica alone.
+On a graph index a hedge that wins can then take longer than one that
+loses.
 
 When such a pass is dropped, the shard is asked in the passes that follow
 through the copy that answered, alone. No second copy can then raise a
