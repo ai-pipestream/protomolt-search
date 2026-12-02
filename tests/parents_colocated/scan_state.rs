@@ -27,17 +27,6 @@ async fn next_batch(scan: &mut Streaming<StreamSearchResponse>) {
     panic!("the scan ended before another batch");
 }
 
-/// Read `scan` to its end: its answer.
-async fn answer(mut scan: Streaming<StreamSearchResponse>) -> bool {
-    let mut answer = None;
-    while let Some(frame) = scan.message().await.unwrap() {
-        if let Some(Payload::Summary(summary)) = frame.payload {
-            answer = Some(summary.parents_colocated);
-        }
-    }
-    answer.expect("a summary")
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs() {
     let dir = tempdir("held-scans");
@@ -54,6 +43,9 @@ async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs()
     }
 
     // Two scans hold the shard, the second a segment behind the first.
+    // The second takes its guard beside the first because it reads the
+    // parent map the first published: a scan that rebuilt the map would
+    // wait for the first, and the two would not overlap.
     let mut first = stream_scan(&mut shard.client.clone(), true).await;
     next_batch(&mut first).await;
     let mut second = stream_scan(&mut shard.client.clone(), true).await;
@@ -66,8 +58,11 @@ async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs()
     // The first scan ends while the second still holds the shard. An
     // answer read again after the scan would queue behind the waiting row
     // and see it.
-    assert!(answer(first).await, "the first scan answers for its rows");
-    assert!(answer(second).await, "and so does the second");
+    assert!(
+        stream_answer(first).await,
+        "the first scan answers for its rows"
+    );
+    assert!(stream_answer(second).await, "and so does the second");
     raw_row.await.unwrap();
     assert_eq!(
         shard_answers(&mut shard.client, true).await,

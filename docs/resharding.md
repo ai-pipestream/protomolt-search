@@ -204,21 +204,21 @@ routing by key (the live topology does), and placement splits by code; both
 verify the result instead of assuming it. A vectors-only split replays no
 documents, so lineage is unknown and its children seal `false`.
 
-Every sealed segment records `parents_colocated`: true when every row in the
-segment carries the proof. A row carries it when it names no lineage parent
-at all or arrived with a stable routing key; a raw lineage row carries none,
-and the tail it joins seals into a segment that carries `false`. The proof
-rests on routed ingest's convention, which no node checks: every row of a
-lineage parent is sent under one stable key, and that key reaches one shard
+Every sealed segment records `parents_colocated`: true only when every row in
+the segment carries the proof. A row carries it when it names no lineage
+parent at all or arrived with a stable routing key; a raw lineage row carries
+none, and the tail it joins seals into a segment that carries `false`. The
+proof rests on routed ingest's convention, which no node checks: every row of
+a lineage parent is sent under one stable key, and that key reaches one shard
 for as long as the rows live. Under it a parent's rows share a shard. A
-reshard child carries `true` only when all of its rows prove it and no other
-child holds rows of its parents. Compaction sees one shard, so it never restores a proof a sealed
-segment lost: a rebuild from the log carries `true` only when the replayed
-rows prove it and every sealed segment it replaces held it, and a rebuild from
-sealed segments carries the input set's. Rows that never sealed are judged by
-the replay alone: a raw lineage row deleted and compacted away before its tail
-seals leaves no mark, and once that tail seals its segment keeps `false`. A
-snapshot restore keeps every segment's bit.
+reshard child carries `true` only when all of its rows carry the proof and no
+other child holds rows of its parents. Compaction sees one shard, so it never
+restores a proof a sealed segment lost: a rebuild from the log carries `true`
+only when the replayed rows carry it and every sealed segment it replaces held
+it, and a rebuild from sealed segments carries the input set's. Rows that
+never sealed are judged by the replay alone: a raw lineage row deleted and
+compacted away before its tail seals leaves no mark, and once that tail seals
+its segment keeps `false`. A snapshot restore keeps every segment's bit.
 
 A collapse scan answers with the bit. The node reads it from the read guard
 the scan holds, over every sealed segment, the frozen part and the tail, so

@@ -1,9 +1,9 @@
 //! Reshard keeps a document's chunks on one child, and every sealed
-//! segment records whether its lineage parents are colocated on its shard:
-//! routed (keyed) ingest and a parent-routed reshard prove it; raw lineage
-//! ingest cannot, and nothing downstream launders the missing proof. A
-//! collapse scan answers with it, and a coordinator claims colocation only
-//! when every shard it consulted did.
+//! segment records whether each of its rows carries the colocation proof:
+//! a row with no lineage parent or a routed (keyed) one carries it; a raw
+//! lineage row does not, and nothing downstream launders the missing
+//! proof. A collapse scan answers with it, and a coordinator claims
+//! colocation only when every shard it consulted did.
 
 mod common;
 

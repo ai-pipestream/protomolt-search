@@ -213,6 +213,7 @@ async fn a_parent_keyed_onto_two_shards_is_split_unseen() {
     let [unary, streamed] = collapse(&fleet).await;
     assert!(unary.parents_colocated, "the claim rests on the convention");
     assert!(streamed.parents_colocated, "on the streaming path too");
+    assert_eq!(unary.hits.len(), 1, "the unary path returns parent 7 once");
     let chunks = streamed.groups[0].chunks.iter().map(|hit| hit.vector_id);
     assert_eq!(
         chunks.collect::<BTreeSet<u64>>(),

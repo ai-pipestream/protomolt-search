@@ -3,8 +3,8 @@
 
 use crate::pb::AddDocumentsRequest;
 
-/// A row proves its parent colocated when it names no lineage parent at
-/// all, or when it arrived with a stable routing key. The key proves it
+/// A row carries the colocation proof when it names no lineage parent at
+/// all, or when it arrived with a stable routing key. The key is proof
 /// under routed ingest's convention, which nothing here checks: every
 /// chunk of a source document is sent under that document's key, and the
 /// key reaches one shard for as long as the rows live. A lineage parent id

@@ -129,6 +129,17 @@ pub(super) async fn stream_scan(
     scan.unwrap().into_inner()
 }
 
+/// Read a `StreamSearch` scan to its end: its answer.
+pub(super) async fn stream_answer(mut scan: tonic::Streaming<StreamSearchResponse>) -> bool {
+    let mut answer = None;
+    while let Some(frame) = scan.message().await.unwrap() {
+        if let Some(stream_search_response::Payload::Summary(end)) = frame.payload {
+            answer = Some(end.parents_colocated);
+        }
+    }
+    answer.expect("a summary")
+}
+
 /// The shard's own answers to one scan of all its rows: `[SearchShard,
 /// StreamSearch]`.
 pub(super) async fn shard_answers(
@@ -152,12 +163,6 @@ pub(super) async fn shard_answers(
             done = Some(share.parents_colocated);
         }
     }
-    let mut scan = stream_scan(client, collapse).await;
-    let mut summary = None;
-    while let Some(frame) = scan.message().await.unwrap() {
-        if let Some(stream_search_response::Payload::Summary(end)) = frame.payload {
-            summary = Some(end.parents_colocated);
-        }
-    }
-    [done.expect("a Done"), summary.expect("a summary")]
+    let summary = stream_answer(stream_scan(client, collapse).await).await;
+    [done.expect("a Done"), summary]
 }
