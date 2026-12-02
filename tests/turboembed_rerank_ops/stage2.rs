@@ -21,6 +21,7 @@ fn hybrid(vector: &[f32]) -> QueryRequest {
     };
     let dense = search_query::Query::Dense(DenseQuery {
         vector: vector.to_vec(),
+        execution_mode: DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
     });
     let lexical = search_query::Query::Lexical(LexicalQuery {
@@ -137,15 +138,12 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
         &base_coord,
         Request::new(QueryRequest {
             k: 4,
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Search(SearchQuery {
-                    id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: q_vec.clone(),
-                        ..Default::default()
-                    })),
-                })),
-            }),
+            selection: Some(common::dense_selection(
+                "vec",
+                q_vec.clone(),
+                DenseExecutionMode::Exhaustive as i32,
+                0,
+            )),
             ..Default::default()
         }),
     )
@@ -210,6 +208,7 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                         id: "vec".into(),
                         query: Some(search_query::Query::Dense(DenseQuery {
                             vector: q_vec.clone(),
+                            execution_mode: DenseExecutionMode::Exhaustive as i32,
                             query_text: RERANK_TEXT.into(),
                             ..Default::default()
                         })),

@@ -242,3 +242,84 @@ nodes = ["host-b:50051"]
     assert!(error.contains("not multiplexed through a relay"), "{error}");
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn dense_execution_policy_parses_v2_paths_and_refuses_v1_toml_at_load() {
+    let top_file = temp_file(
+        "pipestream_search_dense_policy_top",
+        r#"
+role = "coordinator"
+nodes = ["host-a:50051"]
+dense_execution_policy = "/etc/pipestream/policy.binpb"
+"#,
+    );
+    let top_cfg = parse(&args(&[&config_flag(&top_file)])).unwrap();
+    let _ = std::fs::remove_file(&top_file);
+    assert_eq!(
+        top_cfg.dense_execution_policy.as_deref(),
+        Some(std::path::Path::new("/etc/pipestream/policy.binpb"))
+    );
+
+    let col_file = temp_file(
+        "pipestream_search_dense_policy_collection",
+        r#"
+role = "coordinator"
+
+[[collections]]
+name = "books"
+nodes = ["host-a:50051"]
+dense_execution_policy = "/etc/pipestream/books-policy.binpb"
+"#,
+    );
+    let col_cfg = parse(&args(&[&config_flag(&col_file)])).unwrap();
+    let _ = std::fs::remove_file(&col_file);
+    assert_eq!(
+        col_cfg.collections[0].dense_execution_policy.as_deref(),
+        Some(std::path::Path::new("/etc/pipestream/books-policy.binpb"))
+    );
+
+    let v1_toml = temp_file(
+        "pipestream_search_dense_policy_v1_toml",
+        "format_version = 1\npolicy_id = \"retired-v1\"\n",
+    );
+    let cli_cfg = parse(&args(&[
+        "--role=coordinator",
+        "--nodes=host-a:50051",
+        &format!("--dense-execution-policy={}", v1_toml.display()),
+    ]))
+    .unwrap();
+    let load_err = crate::dense_policy::DenseExecutionPolicy::load(
+        cli_cfg.dense_execution_policy.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    let _ = std::fs::remove_file(&v1_toml);
+    assert!(load_err.contains("version-2"), "{load_err}");
+}
+
+#[test]
+fn a_blank_dense_execution_policy_is_refused_everywhere() {
+    let refused = |err: &str| err.contains("`dense_execution_policy` is blank");
+    for (tag, body) in [
+        (
+            "top",
+            "role = \"coordinator\"\nnodes = [\"host-a:50051\"]\ndense_execution_policy = \"\"\n",
+        ),
+        (
+            "collection",
+            "role = \"coordinator\"\n\n[[collections]]\nname = \"books\"\n\
+             nodes = [\"host-a:50051\"]\ndense_execution_policy = \"  \"\n",
+        ),
+    ] {
+        let path = temp_file(&format!("pipestream_search_blank_dense_policy_{tag}"), body);
+        let err = parse(&args(&[&config_flag(&path)])).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(refused(&err), "{tag}: {err}");
+    }
+    let cli_err = parse(&args(&[
+        "--role=coordinator",
+        "--nodes=host-a:50051",
+        "--dense-execution-policy=",
+    ]))
+    .unwrap_err();
+    assert!(refused(&cli_err), "{cli_err}");
+}

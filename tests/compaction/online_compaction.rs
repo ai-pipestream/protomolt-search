@@ -12,17 +12,10 @@ async fn shard_health(addr: &str) -> pipestream_search::pb::HealthResponse {
 }
 
 fn dense_cursor_query(probe: Vec<f32>, cursor: String) -> QueryRequest {
-    let dense = search_query::Query::Dense(DenseQuery {
-        vector: probe,
-        ..Default::default()
-    });
-    let node = selection_query::Node::Search(SearchQuery {
-        id: "dense".into(),
-        query: Some(dense),
-    });
+    let mode = pipestream_search::pb::DenseExecutionMode::Exhaustive as i32;
     QueryRequest {
         k: 1,
-        selection: Some(SelectionQuery { node: Some(node) }),
+        selection: Some(common::dense_selection("dense", probe, mode, 0)),
         cursor,
         ..Default::default()
     }
@@ -40,10 +33,7 @@ fn assert_first_compaction_postconditions(
     assert_eq!(first.layout, "segments");
     assert!(first.rows_before >= (N + 5) as u64);
     assert!(first.tombstones_reclaimed >= (N.div_ceil(7) + 5) as u64);
-    assert!(
-        first.tail_records_applied > 0 && first.locked_tail_records == 0,
-        "{first:?}"
-    );
+    assert!(first.tail_records_applied > 0, "{first:?}");
     assert!(first.write_lock_ms < 500, "lock {} ms", first.write_lock_ms);
     assert!(!default_work_dir(index_path).exists() && !marker_path(index_path).exists());
     assert!(wal_gen(index_path, 0).exists() && wal_gen(index_path, 1).exists());

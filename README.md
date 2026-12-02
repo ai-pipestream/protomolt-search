@@ -1442,6 +1442,64 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
 
 ## TODO
 
+- **2026-11-20 — Dense execution policy v2, staged bit-plane selection, and
+  `OptimizeDensePolicy`.** `DenseExecutionPolicy` loads version-2 binary
+  `DenseExecutionPolicyDocument` protobuf files (`--dense-execution-policy` /
+  `dense_execution_policy`, refusing retired version-1 TOML files; upgrade the
+  full v2 stack together), binding recall- and latency-qualified `AUTO` points
+  (`HNSW_WALK` and `BITPLANE_STAGED`, `approximate_p50_us < exhaustive_p50_us`,
+  plus sequential single-query QPS) to both deduplicated homogeneous shard
+  `DenseHostProfile`s (`hardware_fingerprint` / `hosts`) and ordered per-shard
+  `num_vectors`, `deleted_docs`, WAL watermarks, `stats_epoch`, and
+  `stats_incarnation` (`corpus_fingerprint`). `SearchService.OptimizeDensePolicy`
+  (`examples/dense_optimize.rs`) runs single-flight bounded sweeps over the
+  coordinator's `Query` route and installs atomically without blocking serving
+  reads; shard additions, removals, restarts, corpus mutations, hardware
+  changes, or live capability loss fail `AUTO` closed to `EXHAUSTIVE`
+  (`turbovec_dense_policy_drift_total`). Owned `embedded-turbovec` images with
+  `>= 32,768` rows and supported `2`-/`4`-bit geometry advertise
+  `staged_top_k` (`bitplane-balanced-v1`), intersected across relay children
+  and partitioned cleanly inside coalesced shard batches. `DensePolicyPoint`
+  reserves tags `9..=11` (`finish_settle_us`, `floor_greediness_ppm`,
+  `floor_clamp_min`): a point, and the `policy_point` a receipt echoes, no
+  longer carries a finish window or a shared-floor clamp. See
+  [Dense execution policy](docs/dense-execution-policy.md).
+- **2026-11-20 — Dense execution v2 modes, precision, and receipts
+  (simultaneous upgrade).** `DenseExecutionMode` reserves tags `1..=3`
+  (`DENSE_EXECUTION_MODE_EXACT`, `DENSE_EXECUTION_MODE_ANN`, and the retired
+  `AUTO` tag) and replaces them with `EXHAUSTIVE = 4`, `BALANCED = 5`,
+  `FAST = 6`, and `AUTO = 7` (`DENSE_EXECUTION_MODE_AUTO` moves to `7` under
+  `WIRE_JSON`), while `UNSPECIFIED = 0` is refused on dense queries.
+  `DenseQuery.score_mode` (tag `2`) and
+  `DenseExecutionOutcome.exhaustive_completion` (tag `6`) are retired and
+  reserved in favor of `DensePrecisionRequest` (`AUTO`, `FP32`, `QUANTIZED`),
+  `DenseFilterStrategy` (`DEFAULT`, `SPEED`, `ENUMERATE_SMALL`), and typed
+  `DenseCoverage` / `DenseTermination` / per-technique part receipts (remote
+  `clustered-turbovec` quantized scans refuse `EXHAUSTIVE` and serve `BALANCED`
+  with `CANDIDATE_SET` coverage and zero invented part counts, while single-leaf
+  `EXHAUSTIVE` + `FP32` certifies via shard-local sidecars). Retired version-1
+  TOML policy files refuse at load; upgrade coordinators, relays, nodes, and
+  regenerated gRPC/JSON clients together. See
+  [Query API](docs/query-api.md#dense-execution-contract).
+- **2026-11-20 — Canonical `search.proto` request forms (simultaneous
+  upgrade).** Range facets, score stages, map string/number filters and map
+  value reads each collapse to one canonical request/response shape with
+  `optional string map_key` presence and exact `FilterBound` edges/bounds,
+  reserving every retired field tag and name (including
+  `CompactShardResponse.locked_tail_records`). Upgrade coordinators, relays,
+  nodes and regenerated gRPC/JSON clients together: `StringRangePredicate` and
+  `StringPrefixPredicate` move map context to `optional string map_key` (tags
+  `5` and `4`, reserving `key` tag `2`) and the mixed-peer
+  `Bm25QueryStreamResponse.done`, `FetchValuesResponse` tag `11`
+  (`typed_map_contract_version`), and `QueryStreamRevision` tag `7`
+  (`content_fingerprint_version`) guards/version fields are removed, so
+  mixed-fleet peers would silently misread map-context string predicates as
+  plain facet-column predicates without an error. Under proto3 JSON
+  (`WIRE_JSON`), `FilterExpr.mapNumber`/`mapHasKey` and `ValueExpr.map` bind to
+  the unified all-plane map variants (tags `15`, `16`, and `16`), and
+  range-facet edges/bounds take `FilterBound` messages. Stored index formats
+  are unchanged. See [map columns](docs/map-columns.md) and
+  [range facets](docs/range-facets.md).
 - **2026-09-13 — tonic 0.14 and prost 0.14.** The gRPC stack moves as
   one: tonic 0.14 here and in `turbovec-grpc` (with tonic-health and
   tonic-reflection, its main at 4c8827b), prost and prost-types 0.14,
@@ -2075,7 +2133,7 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   view when the caller supplies no filter. Document-only rows do not inflate
   selectivity, and membership reads validate one physical read set. Public
   document Query disclosure remains under audit. See
-  [dense execution policy](docs/dense-execution-policy.md).
+  [Query execution disclosure](docs/query-disclosure.md).
 - **2026-09-06 — Scoped decomposed selection and lexical rescores.** The first
   lexical pass now applies the mandatory document view, preserving visible rank
   provenance. BM25 candidate rescores enforce that view before scoring and carry
