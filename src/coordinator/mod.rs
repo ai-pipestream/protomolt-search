@@ -12,6 +12,7 @@ mod candidate_fetch_tests;
 mod cascade;
 mod clustered;
 mod dense_execution;
+mod dense_optimize;
 mod filters;
 mod fleet_readiness;
 mod hybrid;
@@ -35,6 +36,7 @@ mod lineage;
 #[cfg(test)]
 mod lineage_read_tests;
 mod membership;
+mod membership_bitmaps;
 mod phrase;
 mod placement;
 mod query_progress;
@@ -70,6 +72,8 @@ mod vector_fanout;
 mod vector_field_read_tests;
 mod vector_rows;
 
+#[doc(hidden)]
+pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;
@@ -137,9 +141,11 @@ pub(crate) use aggregate_plan::PctMerge;
 pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
-pub use dense_execution::DenseRequestKey;
 pub(crate) use dense_execution::ExactRerankScores;
 pub use dense_execution::FleetVectorIdentity;
+pub(crate) use dense_execution::{
+    clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
+};
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
 pub(crate) use filters::BooleanFanoutPlan;
@@ -313,8 +319,8 @@ pub struct CoordinatorServiceImpl {
     dense_quality_profile: Option<Arc<crate::quality::DenseQualityProfile>>,
     /// Synonym table applied to lexical queries unless disabled per request.
     synonyms: Option<Arc<crate::synonyms::SynonymTable>>,
-    /// Generation-bound policy consulted by `AUTO` on non-exhaustive providers.
-    dense_execution_policy: Option<Arc<crate::dense_policy::DenseExecutionPolicy>>,
+    /// Generation-bound policy consulted by `AUTO` when installed.
+    dense_execution_policy: Arc<crate::dense_policy::PolicySlot>,
     /// Product shard-map generation (zero for the implicit static list).
     topology_generation: u64,
     /// Inclusive stable-key ranges parallel to `node_addrs`. Empty for the
