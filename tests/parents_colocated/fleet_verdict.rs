@@ -1,149 +1,15 @@
-//! The serving path: a collapse scan answers for the rows it served, and a
-//! coordinator claims colocation only when every shard it consulted did,
-//! through a relay or not.
+//! The serving path: a collapse scan answers for the rows it could score,
+//! and a coordinator claims colocation only when every shard it consulted
+//! did, through a relay or not.
 
+use super::fleet::*;
 use super::*;
 
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::pb::search_service_server::SearchService as _;
-use pipestream_search::pb::{
-    search_shard_request, search_shard_response, stream_search_request, stream_search_response,
-    AddVectorsRequest, IntegerValue, SearchRequest, SearchResponse, SearchShardRequest,
-    StartShardSearch, StartStreamSearch, StreamSearchRequest,
-};
+use pipestream_search::pb::{SearchRequest, SearchResponse};
 use pipestream_search::placement::{Placement, PlacementNodeConfig, PlacementTreeConfig};
 use pipestream_search::segments::SegmentCatalog;
-
-const DIM: usize = 8;
-/// Shard `n` assigns global ids from `n * STRIDE`.
-const STRIDE: u64 = 1_000;
-/// More parents than any fleet here holds, so no floor rises and a
-/// streamed group lists every chunk of its parent.
-const K: u32 = 16;
-/// The integer column the placed fleet splits its shards by.
-const YEAR: &str = "year";
-
-type NodeTask = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
-
-/// One served shard of a fleet.
-struct Shard {
-    addr: String,
-    client: NodeServiceClient<Channel>,
-    handle: NodeTask,
-}
-
-/// Shard `n`'s configuration: persisted at `path` when it has one.
-fn shard_config(path: Option<&Path>, n: u64) -> NodeConfig {
-    NodeConfig {
-        slot_offset: n * STRIDE,
-        integer_fields: vec![YEAR.to_string()],
-        ..match path {
-            Some(path) => config(path),
-            None => NodeConfig {
-                analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                ..Default::default()
-            },
-        }
-    }
-}
-
-/// The vector of chunk `row`: seeded, so every run scores alike.
-fn chunk_vector(row: usize) -> Vec<f32> {
-    common::unit_vectors(row + 1, DIM, 0xF1EE_7C01)[row * DIM..].to_vec()
-}
-
-/// Start shard `n` empty, locked to the calibration every shard shares.
-async fn start_shard(path: Option<&Path>, n: u64) -> Shard {
-    let (addr, handle) = common::start_empty_node(shard_config(path, n)).await;
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    let sample = common::unit_vectors(64, DIM, 0xC0_10CA7E);
-    let (shift, scale) = common::fit_calibration(DIM, 4, &sample);
-    client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, 4, &shift, &scale,
-        ))
-        .await
-        .unwrap();
-    Shard {
-        addr,
-        client,
-        handle,
-    }
-}
-
-impl Shard {
-    /// One chunk of parent `p`: its document, routed by the parent's key
-    /// when `routed`, then its vector. Returns the chunk's global id.
-    async fn chunk(&mut self, p: u64, routed: bool, row: usize) -> u64 {
-        self.dated_chunk(p, routed, row, None).await
-    }
-
-    /// [`Shard::chunk`], with the chunk's year when it has one.
-    async fn dated_chunk(&mut self, p: u64, routed: bool, row: usize, year: Option<i64>) -> u64 {
-        let doc = AddDocumentsRequest {
-            text: format!("opinion {p} chunk {row} court"),
-            analysis: Some(body_spec()),
-            lineage: Some(DocLineage {
-                parent_id: parent_id(p),
-                ..Default::default()
-            }),
-            integers: Vec::from_iter(year.map(|value| IntegerValue {
-                field: YEAR.to_string(),
-                value,
-            })),
-            ..Default::default()
-        };
-        let id = append_doc(&mut self.client, doc, routed.then(|| opinion_key(p))).await;
-        self.client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: chunk_vector(row),
-                dim: DIM as u32,
-            }]))
-            .await
-            .unwrap();
-        id
-    }
-}
-
-/// The shard's own answers to one scan of all its rows: `[SearchShard,
-/// StreamSearch]`.
-async fn shard_answers(client: &mut NodeServiceClient<Channel>, collapse: bool) -> [bool; 2] {
-    let start = search_shard_request::Payload::Start(StartShardSearch {
-        vector: chunk_vector(0),
-        k: K,
-        collapse_parents: collapse,
-        ..Default::default()
-    });
-    let request = SearchShardRequest {
-        payload: Some(start),
-    };
-    let scan = client.search_shard(tokio_stream::iter([request])).await;
-    let mut scan = scan.unwrap().into_inner();
-    let mut done = None;
-    while let Some(frame) = scan.message().await.unwrap() {
-        if let Some(search_shard_response::Payload::Done(share)) = frame.payload {
-            done = Some(share.parents_colocated);
-        }
-    }
-    let start = stream_search_request::Payload::Start(StartStreamSearch {
-        vector: chunk_vector(0),
-        collapse_parents: collapse,
-        ..Default::default()
-    });
-    let request = StreamSearchRequest {
-        payload: Some(start),
-    };
-    let scan = client.stream_search(tokio_stream::iter([request])).await;
-    let mut scan = scan.unwrap().into_inner();
-    let mut summary = None;
-    while let Some(frame) = scan.message().await.unwrap() {
-        if let Some(stream_search_response::Payload::Summary(end)) = frame.payload {
-            summary = Some(end.parents_colocated);
-        }
-    }
-    [done.expect("a Done"), summary.expect("a summary")]
-}
 
 /// A coordinator over the shards at `addrs`, on the unary path or on the
 /// streaming one.
@@ -311,8 +177,8 @@ async fn a_forced_bit_on_one_shard_does_not_claim_a_split_parent_whole() {
         let [unary, streamed] = collapse(addrs).await;
         assert!(!unary.parents_colocated, "shard 1 refuses the claim");
         assert!(!streamed.parents_colocated, "shard 1 refuses the claim");
-        // The answer never depended on the bit: parent 7's group still
-        // lists its chunk from each shard.
+        // Collapse still returns the split parent once, with its chunk
+        // from each shard.
         let group = streamed
             .groups
             .iter()
@@ -329,15 +195,15 @@ async fn a_forced_bit_on_one_shard_does_not_claim_a_split_parent_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shard_the_filter_skips_has_nothing_to_prove() {
+async fn a_shard_the_filter_skips_is_left_out_of_the_claim() {
     let dir = tempdir("fleet-placed");
     let mut shards = [
         start_shard(Some(&dir.join("shard-0.tv")), 0).await,
         start_shard(Some(&dir.join("shard-1.tv")), 1).await,
     ];
-    // Shard 0 holds one raw lineage row and cannot prove its parents
-    // whole; shard 1's rows are routed.
-    shards[0].dated_chunk(9, false, 0, Some(1990)).await;
+    // Parent 0's routed chunks are on shard 1 and one raw chunk of it
+    // sits on shard 0, so shard 0 cannot answer for its rows.
+    shards[0].dated_chunk(0, false, 0, Some(1990)).await;
     for row in 1..5 {
         let p = row as u64 % 2;
         shards[1].dated_chunk(p, true, row, Some(2015)).await;
@@ -350,7 +216,10 @@ async fn a_shard_the_filter_skips_has_nothing_to_prove() {
         let relayed = coordinator(&[relay.as_str()], stream);
         for through in [&flat, &relayed] {
             let every_row = collapse_through(through, "").await;
+            assert_eq!(every_row.hits.len(), 2, "parent 0 is returned once");
             assert!(!every_row.parents_colocated, "shard 0 is consulted");
+            // The filter skips shard 0: its chunk of parent 0 is neither
+            // served nor covered by the claim.
             let recent = collapse_through(through, "year >= 2010").await;
             assert_eq!(recent.hits.len(), 2, "both of shard 1's parents");
             assert!(recent.parents_colocated, "only shard 1 is consulted");

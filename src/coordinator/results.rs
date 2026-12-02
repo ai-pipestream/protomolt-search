@@ -125,9 +125,9 @@ pub struct FanoutResult {
     pub hedges_fired: u64,
     pub hedge_wins: u64,
     pub rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,
-    /// Collapse fan-outs only: whether every consulted shard answered that
-    /// the rows it scanned prove their lineage parents whole on it. False
-    /// proves nothing, and a plain fan-out always answers false.
+    /// Collapse fan-outs only: whether every consulted shard answered
+    /// `SearchShardDone.parents_colocated`. False proves nothing, and a
+    /// plain fan-out always answers false.
     pub parents_colocated: bool,
 }
 
@@ -153,9 +153,8 @@ pub struct CollapseStreamResult {
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,
-    /// Whether every consulted shard's summary answered that the rows it
-    /// scanned prove their lineage parents whole on it. False proves
-    /// nothing.
+    /// Whether every consulted shard's summary answered
+    /// `parents_colocated`. False proves nothing.
     pub parents_colocated: bool,
 }
 

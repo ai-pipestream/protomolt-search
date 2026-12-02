@@ -211,6 +211,8 @@ fn assert_parents_whole(output: &reshard::ReshardOutput) {
 
 #[path = "parents_colocated/compaction_keeps_no_more.rs"]
 mod compaction_keeps_no_more;
+#[path = "parents_colocated/fleet.rs"]
+mod fleet;
 #[path = "parents_colocated/fleet_verdict.rs"]
 mod fleet_verdict;
 #[path = "parents_colocated/keyed_split_paths.rs"]
@@ -221,3 +223,5 @@ mod per_segment_proof;
 mod post_reshard;
 #[path = "parents_colocated/routed_and_raw.rs"]
 mod routed_and_raw;
+#[path = "parents_colocated/scan_state.rs"]
+mod scan_state;

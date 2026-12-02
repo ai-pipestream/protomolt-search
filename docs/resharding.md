@@ -222,16 +222,21 @@ snapshot restore keeps every segment's bit.
 A collapse scan answers with the bit. The node reads it from the read guard
 the scan holds, over every sealed segment, the frozen part and the tail, so
 `SearchShardDone.parents_colocated` and `StreamSearchSummary.parents_colocated`
-describe exactly the rows that scan scored. A shard without a segment catalog
-answers `false`.
+cover every row that scan could score. The answer speaks for that shard's rows
+only: a raw row of the same parent on another shard clears the other shard's
+answer, not this one. A shard without a segment catalog answers `false`, and
+so does a shard that holds no documents yet.
 
 A coordinator claims colocation for a collapse request
 (`SearchResponse.parents_colocated`) only when every shard it consulted
-answered `true`. A shard the placement mask skipped served no row and is left
-out. A consulted shard that answered `false`, never set the field, or was never
-heard keeps the claim `false`. A relay folds its children the same way and
-answers its parent as one shard. The clustered vector path runs no shard scan
-and always answers `false`.
+answered `true`. Every lineage row on those shards then arrived under its
+document's routing key, so no lineage parent has rows on two of them. A shard
+the placement mask skipped is left out and its rows are not covered: they
+cannot match the request's filter, but a parent on a consulted shard may hold
+rows there. A consulted shard that answered `false` or never set the field
+keeps the claim `false`, and one that never answers fails the request. A relay
+folds its children the same way and answers its parent as one shard. The
+clustered vector path runs no shard scan and always answers `false`.
 
 Correctness never depends on the bit: `false` means only that nothing was
 proven, and a coordinator may skip parent completion only when the claim is

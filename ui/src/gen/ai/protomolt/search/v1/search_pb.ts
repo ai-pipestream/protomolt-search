@@ -2919,11 +2919,13 @@ export type SearchShardDone = Message<"ai.protomolt.search.v1.SearchShardDone"> 
   filterColumnsKnown: boolean[];
 
   /**
-   * Collapse scans only: whether every row this scan could serve proves
-   * its lineage parent's rows all live on this shard, read under the same
-   * guard as the scan. A relay answers true only when every child it
-   * consulted did. False proves nothing, and neither does a node that
-   * never sets the field.
+   * Collapse scans only: whether every row this scan could score carries
+   * the shard's colocation proof, read under the same guard as the scan:
+   * each row names no lineage parent or was placed by its source
+   * document's routing key. The answer speaks for this shard's rows only;
+   * a parent's rows on another shard are that shard's to answer for. A
+   * relay answers true only when every child it consulted did. False
+   * proves nothing, and neither does a node that never sets the field.
    *
    * @generated from field: bool parents_colocated = 5;
    */
@@ -3798,9 +3800,8 @@ export type StreamSearchSummary = Message<"ai.protomolt.search.v1.StreamSearchSu
   floorPruned: number;
 
   /**
-   * Collapse streams only: whether every row this scan could serve proves
-   * its lineage parent's rows all live on this shard, as
-   * `SearchShardDone.parents_colocated`.
+   * Collapse streams only: whether every row this scan could score carries
+   * the shard's colocation proof, as `SearchShardDone.parents_colocated`.
    *
    * @generated from field: bool parents_colocated = 15;
    */
@@ -4917,11 +4918,15 @@ export type SearchResponse = Message<"ai.protomolt.search.v1.SearchResponse"> & 
 
   /**
    * `collapse_parents` only: true when every shard this request consulted
-   * answered `SearchShardDone.parents_colocated` for the rows it scanned, so
-   * every lineage parent with a row on a consulted shard has all of its
-   * rows on that one shard. False proves nothing: it is the answer when any
-   * consulted shard could not vouch for its rows or never set the field,
-   * and on the clustered vector path, which runs no shard scan.
+   * answered true in its `SearchShardDone.parents_colocated` or
+   * `StreamSearchSummary.parents_colocated`. Every lineage row on those
+   * shards was then placed by its source document's routing key, so under
+   * routed ingest no lineage parent has rows on two of them. Rows on a
+   * shard the placement mask skipped are not covered: they cannot match
+   * the request's filter, but a parent on a consulted shard may hold rows
+   * there. False proves nothing: it is the answer when any consulted shard
+   * could not vouch for its rows or never set the field, and on the
+   * clustered vector path, which runs no shard scan.
    *
    * @generated from field: bool parents_colocated = 12;
    */

@@ -14,13 +14,13 @@ pub(crate) fn row_proves_parent_colocated(doc: &AddDocumentsRequest, keyed: bool
     keyed || doc.lineage.is_none()
 }
 
-/// Whether every shard one fan-out consulted proved its lineage parents
-/// whole on that shard: the fold a coordinator or relay runs over its
+/// Whether every shard one fan-out consulted answered that its rows carry
+/// the colocation proof: the fold a coordinator or relay runs over its
 /// shards' `parents_colocated` answers. A consulted shard stays unproven
 /// until its own terminal answer says otherwise, so an answer that never
-/// arrives, never sets the field or is never folded in reads as no proof.
-/// A shard the placement mask skips serves no row and has nothing to
-/// prove.
+/// sets the field or is never folded in reads as no proof. A shard the
+/// placement mask skips is left out: it serves no row, and the fold says
+/// nothing about the rows it holds.
 #[derive(Debug)]
 pub(crate) struct FleetColocation {
     unproven: Vec<bool>,
@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_shard_has_nothing_to_prove_and_a_consulted_one_does() {
+    fn a_skipped_shard_is_left_out_and_a_consulted_one_must_answer() {
         let mut fleet = FleetColocation::new(3, Some(&[false, true, false]));
         fleet.answer(0, true);
         assert!(!fleet.proven(), "shard 2 was consulted and is silent");
