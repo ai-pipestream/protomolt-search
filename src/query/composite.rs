@@ -154,12 +154,9 @@ fn hybrid_request(
         enumerate_max_rows: knobs.enumerate_max_rows,
         filter_strategy: knobs.filter_strategy,
         enumerate_all: knobs.enumerate_all,
+        staged_selection: knobs.staged_selection,
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
-        finish_settle_us: knobs.finish_settle_us,
-        floor_prune: knobs.floor_prune,
-        floor_greediness_ppm: knobs.floor_greediness_ppm,
-        floor_clamp_min: knobs.floor_clamp_min,
         include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
         pre_analyzed_terms: run.residual_terms(legs.lexical),
         ..Default::default()
