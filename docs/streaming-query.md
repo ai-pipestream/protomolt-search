@@ -39,32 +39,42 @@ must not compare those two score magnitudes as if they were one score space.
 
 ## Completion and failure
 
-Hits are usable as a complete answer only when the terminal message says
-`completed=true`. Success requires every configured shard to finish its exact
-collector and provide a compatible scoring fingerprint. EOF is not a
-completion certificate.
+The terminal message states a `status` ([query status](query-status.md)).
+Hits are usable as the complete answer only when it is
+`QUERY_STATUS_SUCCESS`: every planned shard finished its exact collector and
+provided a compatible scoring fingerprint. EOF is not a completion
+certificate.
+
+`QUERY_STATUS_WARN` carries a `QueryResponse` too. Its rows are valid, and
+its `coverage` and `issues` say which shards or stages are not behind it.
+[Accepting a partial answer](query-status.md#accepting-a-partial-answer) says
+which requests get one.
 
 Final success also requires the [query read versions](query-read-versions.md)
-captured before selection to remain current after all phases. The stream's
-deadline includes these probes. A mutation can invalidate a request even if a
+captured before selection to remain current after all phases. The query
+timeout includes these probes. A mutation can invalidate a request even if a
 lexical delegate successfully retried with newer statistics: the whole public
 query must restart. On failure, a queued collector update is not flushed as an
-extra revision, and no `FINAL` revision or successful response is published.
-Previously sent provisional revisions remain provisional and must be discarded.
+extra revision, and no `FINAL` revision or response is published. Previously
+sent provisional revisions remain provisional and must be discarded.
 
-Deadline, missing shard, transport failure, analyzer drift, malformed request,
-or an incomplete provider certificate produces one well-formed terminal
-message with:
+A timeout the request does not accept, a transport failure it does not
+accept, analyzer drift, a malformed request, or an incomplete provider
+certificate produces one well-formed terminal message with:
 
-- `completed=false`;
+- `status = QUERY_STATUS_FAILED`;
 - no `QueryResponse`;
-- the canonical gRPC code and message.
+- the canonical gRPC code and message, and one issue that gives the reason.
 
-The optional `timeout_ms` covers the complete operation from acceptance
+`QueryRequest.query_timeout_ms` covers the complete operation from acceptance
 through identity reads, final response construction and sending the final
 revision. A client that drops the response stream aborts its owned query task,
 candidate fetches and lexical collector tasks; the server does not
 manufacture a terminal event for a client that is no longer listening.
+
+Once a shard has been left out, no further provisional revision is published:
+the next thing the client reads is the `FINAL` revision and the WARN
+completion.
 
 ## Collector guarantees
 
@@ -75,8 +85,8 @@ service configuration selects a unary route:
   monotone inclusive floor;
 - vector shards emit provider candidates above the same kind of proven floor;
 - the coordinator owns the authoritative global heap;
-- every successful shard terminates with `completed=true` and a non-empty
-  score-space fingerprint.
+- every successful shard terminates with `status = QUERY_STATUS_SUCCESS` and
+  a non-empty score-space fingerprint.
 
 The final revision and terminal response use the documented deterministic
 order. Tests compare their document ids, f32 score bits, and ranks with unary
@@ -101,9 +111,10 @@ partial shard set as an exact result.
 
 A client can render the newest provisional revision for responsiveness, but it
 must keep that presentation marked provisional. Commit the result, cache a
-page token, or make an automated decision only from a successful terminal
-response. On `completed=false`, discard every provisional revision from that
-request.
+page token, or make an automated decision only from a terminal response
+whose status is SUCCESS. A WARN response may be shown, marked as not
+complete. On `QUERY_STATUS_FAILED`, discard every provisional revision from
+that request.
 
 ## The UDP fast lane and its key
 

@@ -79,8 +79,8 @@ so nothing about the exact path changes:
   certifying anything. `ANN` inside a Boolean stays refused, as on every
   provider.
 
-`completed` on a stream means every walk finished, never that every row was
-evaluated.
+`QUERY_STATUS_SUCCESS` on a stream means every walk finished, never that
+every row was evaluated.
 
 ## The beam
 
@@ -603,8 +603,10 @@ current floor.
 The control callback is polled after every expansion:
 
 - `Stop` (`StopStreamSearch` / `TVS1` UDP `CANCEL = 2`) abandons the walk
-  immediately (`completed = false`, `end_reason = ABANDONED`); any partial
-  shard emissions are discarded.
+  immediately (`status = QUERY_STATUS_WARN`, `end_reason = ABANDONED`). A
+  caller that cancels discards what the shard had sent; a coordinator that
+  left the shard out at its safety timeout keeps the rows it had already
+  received (`docs/query-status.md`).
 - A floor raised by either callback gates the rest of that query and every
   later one, and a buffered row that fell below a floor raised since it was
   scored is dropped before the sink sees it.
@@ -613,13 +615,15 @@ The control callback is polled after every expansion:
 
 A shard's scan ends in one of two ways, and the certificate says which:
 
-- **By its own rule** (`completed = true`): the walk converged
+- **By its own rule** (`status = QUERY_STATUS_SUCCESS`): the walk converged
   (`WALK_CONVERGED`), an enumerate pass scored every allowed row
   (`EXHAUSTED`), or shared floor pruning cut the walk at the floor
   (`FLOOR_PRUNED`). A shard certifies only when every segment and its live
   tail ended this way.
-- **Abandoned** (`completed = false`, `end_reason = ABANDONED`): the
-  coordinator sent `Stop`, or the stream closed under it.
+- **Abandoned** (`status = QUERY_STATUS_WARN`, `end_reason = ABANDONED`): the
+  coordinator sent `Stop`, or the stream closed under it. The coordinator
+  sends `Stop` only when the caller cancels, the query fails, or the shard's
+  safety timeout passes.
 
 The coordinator only raises floors. No request frame and no datagram ends a
 walk early and leaves it complete: `StreamSearchRequest` field 5 and `TVS1`
@@ -633,7 +637,7 @@ When `floor_prune = true` on `StartShardSearch` / `StartStreamSearch` (paired
 with `floor_k`, `floor_greediness_ppm`, and `floor_clamp_min`, advertised via
 `VectorBackendCapabilities.floor_pruning`), HNSW uses the active score floor to
 cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
-`completed = true`) in addition to gating emitted rows:
+`status = QUERY_STATUS_SUCCESS`) in addition to gating emitted rows:
 
 - **Kernel-vs-exact numerical slack.** HNSW traverses with SIMD `dot` kernels
   whose lane association differs from `exact_vectors::dot`. Before comparing any
