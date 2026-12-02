@@ -2920,10 +2920,10 @@ export type SearchShardDone = Message<"ai.protomolt.search.v1.SearchShardDone"> 
 
   /**
    * Collapse scans only: whether every row this scan could serve proves
-   * its lineage parent's rows all live on this shard (docs/resharding.md,
-   * "Parent colocation"), read under the same guard as the scan. A relay
-   * answers true only when every child it consulted did. False proves
-   * nothing, and neither does a node that never sets the field.
+   * its lineage parent's rows all live on this shard, read under the same
+   * guard as the scan. A relay answers true only when every child it
+   * consulted did. False proves nothing, and neither does a node that
+   * never sets the field.
    *
    * @generated from field: bool parents_colocated = 5;
    */

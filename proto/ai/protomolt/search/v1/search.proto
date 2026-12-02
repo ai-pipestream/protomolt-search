@@ -1587,10 +1587,10 @@ message SearchShardDone {
   repeated bool geo_columns_known = 3;
   repeated bool filter_columns_known = 4;
   // Collapse scans only: whether every row this scan could serve proves
-  // its lineage parent's rows all live on this shard (docs/resharding.md,
-  // "Parent colocation"), read under the same guard as the scan. A relay
-  // answers true only when every child it consulted did. False proves
-  // nothing, and neither does a node that never sets the field.
+  // its lineage parent's rows all live on this shard, read under the same
+  // guard as the scan. A relay answers true only when every child it
+  // consulted did. False proves nothing, and neither does a node that
+  // never sets the field.
   bool parents_colocated = 5;
 }
 
