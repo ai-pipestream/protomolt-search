@@ -264,8 +264,9 @@ async fn a_parent_stop_mid_stream_yields_an_incomplete_bm25_certificate() {
             None => panic!("the stream closed without a completion"),
         }
     };
-    assert!(
-        !completion.certified(),
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Warn as i32,
         "a stopped scan is not certified complete"
     );
     assert!(completion.response.is_none());

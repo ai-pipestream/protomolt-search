@@ -31,11 +31,13 @@ impl StreamRun<'_> {
                         identity: Some(identity.flatten()),
                     });
                 }
+                let limits = self.identity_limits.as_ref();
+                let limits = limits.map(|opened| coordinator.exchange_limits(opened));
                 let exchange = RowExchange {
                     fanout: &mut self.fanout,
                     scans: &self.completion.summaries,
                     terminal: &mut self.completion.terminal,
-                    limits: self.identity_limits.as_ref(),
+                    limits: limits.as_ref(),
                 };
                 result.hits = exchange.hits(all, identities).await?;
             }

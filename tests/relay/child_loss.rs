@@ -99,3 +99,51 @@ async fn a_child_a_relay_went_on_without_reaches_the_root_as_a_named_issue() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer() {
+    let leaves = leaves().await;
+    let l = &leaves.addrs;
+    let (child, faults) = faulty_leaf_3(&leaves.corpus).await;
+    let a = relay_over(&[&l[0], &l[1]]).await;
+    let b = relay_over(&[&l[2], &child]).await;
+    let top = relay_over(&[&a, &b]).await;
+    let query = unit_vectors(1, DIM, 0x0C0D_E002);
+    let over = |addrs: Vec<String>| CoordinatorServiceImpl::new(addrs);
+    let relay_a_alone = search(&over(vec![a.clone()]), &query, true).await.unwrap();
+    let root = over(vec![a, b.clone()]);
+    let refused = tonic::Code::Unavailable;
+
+    // No row scores above this floor: whatever pruned against it is void.
+    faults.floor_then_refuse(f32::MAX, refused, &faults, 0);
+    let partial = search(&root, &query, true).await.unwrap();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(bits(&partial.hits), bits(&relay_a_alone.hits));
+    let coverage = partial.coverage.expect("a WARN answer counts its shards");
+    assert_eq!(
+        (coverage.shards_complete, coverage.shards_missing),
+        (2, 1),
+        "relay A's two leaves, and relay B as the one shard the root knows"
+    );
+    assert_eq!(partial.issues.len(), 1, "{:?}", partial.issues);
+    let issue = &partial.issues[0];
+    assert_eq!(issue.reason, QueryIssueReason::ShardUnavailable as i32);
+    assert_eq!((issue.shard, issue.target.as_str()), (Some(1), b.as_str()));
+    assert!(
+        issue.detail.contains("pruned against its floor"),
+        "{issue:?}"
+    );
+    // Two levels up the child takes the only shard the root has.
+    let error = search(&over(vec![top]), &query, true)
+        .await
+        .expect_err("no shard is left to answer");
+    assert_eq!(error.code(), refused, "{error}");
+
+    // A floor that raised nothing costs the relay only the child.
+    faults.floor_then_refuse(f32::NEG_INFINITY, refused, &faults, 0);
+    let partial = search(&root, &query, true).await.unwrap();
+    faults.heal();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(partial.coverage, leaves_counted(3, 1));
+    assert_eq!(partial.issues[0].target, child, "{:?}", partial.issues);
+}

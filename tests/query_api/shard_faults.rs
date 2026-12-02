@@ -252,3 +252,114 @@ async fn an_error_that_is_not_about_availability_fails_a_request_that_accepts_a_
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_lost_after_its_floor_pruned_the_others_has_them_asked_again() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    let request = |allow_partial_results| QueryRequest {
+        k: 8,
+        selection: Some(dense_leaf("vec", &fleet.qvec)),
+        allow_partial_results,
+        ..Default::default()
+    };
+    let asked = || fleet.shard_0_calls.calls("SearchShard");
+    let whole = query(&coordinator, request(None)).await.unwrap();
+    assert_eq!(whole.hits.len(), N_DOCS);
+    let one_pass = asked();
+    assert!(one_pass > 0, "a dense query searches shard 0");
+
+    // No row scores above the first floor, so shard 0 keeps nothing it had
+    // not scored when that floor reached it. The second floor raises
+    // nothing: shard 0 never pruned against it.
+    let refused = tonic::Code::Unavailable;
+    for (floor, passes) in [(f32::MAX, 2), (f32::NEG_INFINITY, 1)] {
+        let before = asked();
+        fleet
+            .faults
+            .floor_then_refuse(floor, refused, &fleet.shard_0_calls, before + 1);
+        let partial = query(&coordinator, request(None)).await.unwrap();
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "floor {floor}");
+        assert_eq!(rows(&partial), of_shard_0(rows(&whole)), "floor {floor}");
+        assert_eq!(partial.coverage, coverage(2, 1, 1), "floor {floor}");
+        assert_eq!(
+            partial.issues,
+            vec![lost(
+                &fleet,
+                QueryIssueReason::ShardUnavailable,
+                QueryStage::Dense,
+                common::faulty_node::FLOOR_THEN_REFUSED
+            )],
+            "floor {floor}"
+        );
+        assert_eq!(asked() - before, passes * one_pass, "floor {floor}");
+
+        let error = query(&coordinator, request(Some(false)))
+            .await
+            .expect_err("no partial answer was accepted");
+        fleet.faults.heal();
+        assert_eq!(error.code(), refused, "floor {floor}: {error}");
+    }
+}
+
+/// Routes that read term statistics before a fan-out that needs every
+/// shard.
+fn routes_with_a_statistics_round(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+    let both_legs = || vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
+    let strategy =
+        |strategy| composite(SelectionOperator::Unspecified, both_legs(), Some(strategy));
+    let must = vec![lexical_leaf("body", "document")];
+    [
+        ("boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
+        (
+            "decomposed",
+            composite(
+                SelectionOperator::Or,
+                both_legs(),
+                Some(selection_score_strategy::Strategy::Decomposed(
+                    DecomposedScore::default(),
+                )),
+            ),
+        ),
+        (
+            "cascade",
+            strategy(selection_score_strategy::Strategy::Cascade(CascadeScore {
+                gate_id: "vec".into(),
+            })),
+        ),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_that_needs_every_shard_fails_at_the_call_its_shard_fails() {
+    let fleet = FaultyFleet::start().await;
+    let asked = || fleet.faults.calls("TermStats");
+    for (route, selection) in routes_with_a_statistics_round(&fleet.qvec) {
+        let request = QueryRequest {
+            k: 8,
+            selection: Some(selection),
+            allow_partial_results: Some(true),
+            ..Default::default()
+        };
+        // Each query runs on a coordinator of its own, whose statistics
+        // cache is empty: every one makes the same calls.
+        let before = asked();
+        let whole = query(&fleet.coordinator(), request.clone()).await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{route}");
+        let calls = asked() - before;
+        assert!(calls >= 2, "{route}: versions, then statistics ({calls})");
+        for answered in 0..calls {
+            let refused = tonic::Code::Unavailable;
+            fleet.faults.refuse_after("TermStats", answered, refused);
+            let error = query(&fleet.coordinator(), request.clone())
+                .await
+                .expect_err("the route cannot answer without the shard");
+            fleet.faults.heal();
+            assert_eq!(error.code(), refused, "{route} call {answered}: {error}");
+            assert!(
+                error.message().contains("TermStats refused by the test"),
+                "{route} call {answered}: {error}"
+            );
+        }
+    }
+}

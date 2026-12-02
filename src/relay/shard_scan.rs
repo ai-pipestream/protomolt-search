@@ -40,6 +40,11 @@ pub(super) struct ShardScan {
     pub(super) done: Vec<bool>,
     /// Children the relay went on without; what they still send is ignored.
     pub(super) left_out: Vec<bool>,
+    /// The highest floor a child published, and per child whether a floor
+    /// of its raised it. The parent prunes its other shards against what
+    /// the relay sends up, so the relay cannot answer without such a child.
+    pub(super) floor: f32,
+    pub(super) raised_floor: Vec<bool>,
     pub(super) remaining: usize,
     pub(super) known: KnownFlags,
     pub(super) mask: Option<crate::placement::ShardMask>,
@@ -283,10 +288,18 @@ impl ShardScan {
         Ok(())
     }
 
+    /// Note a floor a child published, on its way up to the parent.
+    fn note_floor(&mut self, child: usize, floor: f32) {
+        if floor > self.floor {
+            self.floor = floor;
+            self.raised_floor[child] = true;
+        }
+    }
+
     /// A child failed or timed out before its terminal list. The relay
-    /// goes on without it when its parent accepts a partial answer and the
-    /// error is one a child may be left out for; otherwise the error ends
-    /// the scan.
+    /// goes on without it when its parent accepts a partial answer, the
+    /// error is one a child may be left out for, and no floor of the
+    /// child's counted; otherwise the error ends the scan.
     pub(super) fn child_failed(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -296,6 +309,17 @@ impl ShardScan {
         let waited = self.started.elapsed();
         if self.done[child] || !coordinator.lose_shard(child, QueryStage::Dense, &error, waited) {
             return Err(error);
+        }
+        if self.raised_floor[child] {
+            return Err(Status::new(
+                error.code(),
+                format!(
+                    "relay: child {child} ({}) failed after other shards pruned against its \
+                     floor, so the relay cannot answer without it: {}",
+                    self.children[child],
+                    error.message()
+                ),
+            ));
         }
         self.left_out[child] = true;
         self.done[child] = true;
@@ -351,11 +375,12 @@ pub(super) async fn on_shard_event(
             status.message()
         ))),
         ShardEvent::Child(
-            _,
+            child,
             Ok(Some(SearchShardResponse {
                 payload: Some(Up::FloorUpdate(update)),
             })),
         ) => {
+            scan.note_floor(child, update.floor);
             // A closed parent: nobody reads what the children still scan for.
             let up = SearchShardResponse {
                 payload: Some(Up::FloorUpdate(update)),

@@ -1,0 +1,88 @@
+//! A shard lost under the clustered vector provider, which answers for
+//! every shard before any shard is asked.
+
+use super::*;
+use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
+use pipestream_search::pb::QueryStatus;
+use turbovec_grpc::{
+    CoordinatorService, Index, IndexStore, NodeTable, ShardConfig, TurboVecService,
+};
+
+/// The fleet's whole corpus behind one clustered provider, labelled by
+/// document id.
+async fn clustered_backend() -> ClusteredTurboVecBackend {
+    let corpus = fleet_corpus();
+    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
+    let mut index = turbovec::TurboQuantIndex::from_parts(
+        Some(DIM),
+        4,
+        0,
+        Vec::new(),
+        Vec::new(),
+        shift,
+        scale,
+    )
+    .unwrap();
+    index.add_2d(&corpus, DIM).unwrap();
+    index.prepare();
+    let store = IndexStore::new();
+    let labels = (0..N_DOCS as u64).collect();
+    let index_id = store.insert_labelled(Index::Positional(index), labels);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(TurboVecService::new(store).into_query_server())
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    let table = NodeTable::new(vec![ShardConfig::with_index(address, index_id)]);
+    ClusteredTurboVecBackend::in_process(CoordinatorService::new(table))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_legs() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet
+        .coordinator()
+        .with_clustered_turbovec(clustered_backend().await);
+    // The query vector is a shard 1 document's own, so the vector leg
+    // ranks that shard's rows first.
+    let corpus = fleet_corpus();
+    let vector = corpus[SHARD_DOCS * DIM..(SHARD_DOCS + 1) * DIM].to_vec();
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        let request = HybridSearchRequest {
+            text: "zebra".into(),
+            vector: vector.clone(),
+            k: 8,
+            legs: Some(HybridLegOptions {
+                fusion_mode: mode as i32,
+                leg_k: 8,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ask = || async {
+            coordinator
+                .hybrid_search(Request::new(request.clone()))
+                .await
+                .map(|response| response.into_inner())
+        };
+        let whole = ask().await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{mode:?}");
+        assert_eq!(whole.hits[0].doc_id, SHARD_DOCS as u64, "{mode:?}");
+
+        fleet.faults.refuse("ShardLegs", tonic::Code::Unavailable);
+        let partial = ask().await.unwrap();
+        fleet.faults.heal();
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{mode:?}");
+        assert_eq!(partial.coverage, coverage(2, 1, 1), "{mode:?}");
+        let rows: Vec<u64> = partial.hits.iter().map(|hit| hit.doc_id).collect();
+        assert!(!rows.is_empty(), "{mode:?}: shard 0 still answers");
+        assert!(
+            rows.iter().all(|id| *id < SHARD_DOCS as u64),
+            "{mode:?}: rows of the lost shard {rows:?}"
+        );
+    }
+}

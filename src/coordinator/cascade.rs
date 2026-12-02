@@ -37,6 +37,7 @@ impl CoordinatorServiceImpl {
         if input.k() == 0 || input.vector().is_empty() {
             return Ok((Vec::new(), None, DenseScanExecution::default()));
         }
+        self.require_every_shard("cascade")?;
         let total = std::time::Instant::now();
         let legs_started = std::time::Instant::now();
         let (mut candidates, exec) = self.cascade_candidates(input).await?;

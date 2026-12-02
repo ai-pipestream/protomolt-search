@@ -16,7 +16,10 @@ use crate::pb::{
     DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus,
     ShardQueryStats,
 };
-use crate::query_status::{complete_or_refused, may_degrade, shard_reason, QueryOutcome};
+use crate::query_status::{
+    complete_or_refused, is_shard_loss, kept_row_needs, lost_shard_failure, may_degrade,
+    no_shard_answered, shard_reason, QueryOutcome,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Coverage {
@@ -69,6 +72,8 @@ struct ScopeState {
     /// identity it arrived with.
     retained: HashMap<u64, Option<Option<DocumentIdentity>>>,
     timed_out: bool,
+    /// Set by a route whose answer stands only on every shard it asks.
+    every_shard: bool,
 }
 
 pub(crate) struct RequestScope {
@@ -103,6 +108,7 @@ impl RequestScope {
                 stats: Vec::new(),
                 retained: HashMap::new(),
                 timed_out: false,
+                every_shard: false,
             }),
         }
     }
@@ -111,8 +117,22 @@ impl RequestScope {
         self.state.lock().expect("request scope poisoned")
     }
 
+    /// Whether the request, as it stands, goes on without a shard that
+    /// fails.
     pub(crate) fn allows_partial(&self) -> bool {
-        self.policy.allow_partial
+        self.policy.allow_partial && !self.state().every_shard
+    }
+
+    /// Hold the request to answers every asked shard stands behind, from
+    /// here on: `route` counts rows or returns an exact set. Fails when the
+    /// request already goes on without a shard.
+    pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
+        let mut state = self.state();
+        state.every_shard = true;
+        match state.issues.iter().find(|issue| is_shard_loss(issue)) {
+            None => Ok(()),
+            Some(issue) => Err(lost_shard_failure(route, issue)),
+        }
     }
 
     pub(crate) fn budget(&self) -> Duration {
@@ -125,8 +145,18 @@ impl RequestScope {
 
     /// When a fan-out that starts now must stop waiting for its shards: the
     /// shard timeout from now, or the end of the request's fan-out budget.
+    /// A fan-out that starts with less than the assembly reserve left of
+    /// that budget, as one does after a shard ran the budget out, has the
+    /// reserve instead and waits until the query's own deadline.
     pub(crate) fn fanout_deadline(&self) -> Instant {
-        (Instant::now() + self.policy.shard_timeout).min(self.fanout_deadline)
+        let now = Instant::now();
+        let reserve = self.query_deadline - self.fanout_deadline;
+        let end = if now + reserve <= self.fanout_deadline {
+            self.fanout_deadline
+        } else {
+            self.query_deadline
+        };
+        (now + self.policy.shard_timeout).min(end)
     }
 
     pub(crate) fn is_lost(&self, shard: usize) -> bool {
@@ -148,7 +178,7 @@ impl RequestScope {
 
     /// Whether the answer may go on without the shard that returned `error`.
     pub(crate) fn may_lose(&self, error: &Status) -> bool {
-        self.policy.allow_partial && may_degrade(shard_reason(error))
+        self.allows_partial() && may_degrade(shard_reason(error))
     }
 
     /// Record a shard the answer goes on without. The caller has checked
@@ -260,7 +290,7 @@ impl RequestScope {
         coverage: Option<QueryCoverage>,
         issues: Vec<QueryIssue>,
     ) -> Result<(), Status> {
-        complete_or_refused(shard, status, &issues, self.policy.allow_partial)?;
+        complete_or_refused(shard, status, &issues, self.allows_partial())?;
         let mut state = self.state();
         if let Some(below) = coverage {
             state.timed_out |= below.timed_out;
@@ -310,7 +340,7 @@ impl RequestScope {
         let state = self.state();
         match ids.iter().find(|id| state.retained.contains_key(id)) {
             None => Ok(()),
-            Some(id) => Err(retained_row_needs(stage, *id)),
+            Some(id) => Err(kept_row_needs(stage, *id)),
         }
     }
 
@@ -327,7 +357,7 @@ impl RequestScope {
         for id in ids.iter() {
             match state.retained.get(id) {
                 None => {}
-                Some(None) => return Err(retained_row_needs("document identity", *id)),
+                Some(None) => return Err(kept_row_needs("document identity", *id)),
                 Some(Some(identity)) => {
                     kept.insert(*id, identity.clone());
                 }
@@ -339,28 +369,23 @@ impl RequestScope {
 
     /// Fail a request no shard answered: an answer needs at least one
     /// planned shard that completed, or rows kept from one that did not.
+    /// The failure is a timeout when every shard timed out.
     pub(crate) fn require_an_answer(&self) -> Result<(), Status> {
         let state = self.state();
         let planned = state
             .shards
             .iter()
-            .filter(|shard| **shard != Coverage::Unplanned)
-            .count();
-        let missing = state
-            .shards
-            .iter()
-            .filter(|shard| **shard == Coverage::Missing)
-            .count();
+            .filter(|shard| **shard != Coverage::Unplanned);
+        let (planned, missing) = planned.fold((0, 0), |(planned, missing), shard| {
+            (
+                planned + 1,
+                missing + usize::from(*shard == Coverage::Missing),
+            )
+        });
         if planned == 0 || missing < planned {
             return Ok(());
         }
-        let cause = state
-            .issues
-            .last()
-            .map_or_else(String::new, |issue| format!(": {}", issue.detail));
-        Err(Status::unavailable(format!(
-            "none of the {planned} shards the query asked answered{cause}"
-        )))
+        Err(no_shard_answered(planned, &state.issues))
     }
 
     /// Whether every planned shard, and every shard below a relay,
@@ -417,13 +442,6 @@ impl RequestScope {
             shard_stats,
         }
     }
-}
-
-fn retained_row_needs(stage: &str, id: u64) -> Status {
-    Status::unavailable(format!(
-        "{stage} needs row {id}, kept from a shard that stopped answering; the query cannot be \
-         completed without that shard"
-    ))
 }
 
 #[cfg(test)]

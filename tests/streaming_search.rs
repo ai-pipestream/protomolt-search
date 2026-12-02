@@ -280,8 +280,9 @@ async fn grpc_stop_returns_an_incomplete_node_certificate() {
             break summary;
         }
     };
-    assert!(
-        !summary.certified(),
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32,
         "a stopped scan cannot certify exactness"
     );
     assert!(

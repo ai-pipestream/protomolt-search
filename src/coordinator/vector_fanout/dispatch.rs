@@ -7,10 +7,14 @@ use crate::pb::QueryStage;
 
 type ShardReply = (u32, Duration, Result<hedge::ShardAnswered, Status>);
 
+/// A shard, how long it took in milliseconds, and its terminal list.
+pub(in crate::coordinator) type ShardDone = (u32, f32, SearchShardDone);
+
 /// One vector fan-out in flight. The workers abort when this drops.
 pub(in crate::coordinator) struct ShardDispatch {
     done_rx: mpsc::Receiver<ShardReply>,
     _workers: tokio::task::JoinSet<()>,
+    raised_floor: Arc<Vec<AtomicBool>>,
     pub(in crate::coordinator) known: FilterKnown,
     /// Shards the mask did not skip; each sends exactly one reply.
     pub(in crate::coordinator) active: usize,
@@ -24,24 +28,49 @@ pub(in crate::coordinator) struct ShardDispatch {
 }
 
 impl ShardDispatch {
-    /// The next shard's terminal reply with its filter flags merged, or
-    /// `None` for a shard the request goes on without. Any other shard
-    /// failure, or a lost worker, ends the fan-out.
-    pub(in crate::coordinator) async fn next_done(
+    /// Every shard's terminal reply in arrival order, each with its filter
+    /// flags merged and its answer reported to the request. A shard the
+    /// request goes on without sends none. `None` when this pass cannot
+    /// stand: such a shard had raised the floor the others pruned against,
+    /// so their lists may lack rows that only its rows outranked, and the
+    /// shards that are left must be asked again. Any other shard failure,
+    /// or a lost worker, ends the fan-out.
+    pub(in crate::coordinator) async fn replies(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
-    ) -> Result<Option<(u32, f32, SearchShardDone)>, Status> {
-        let Some((shard, elapsed, reply)) = self.done_rx.recv().await else {
-            return Err(Status::internal("fan-out completed without all shards"));
-        };
-        let wall_ms = elapsed.as_secs_f32() * 1e3;
-        let mut answered = match reply {
-            Ok(answered) => answered,
-            Err(e) if coordinator.lose_shard(shard as usize, QueryStage::Dense, &e, elapsed) => {
-                return Ok(None);
+    ) -> Result<Option<Vec<ShardDone>>, Status> {
+        let mut answered = Vec::with_capacity(self.active);
+        for _ in 0..self.active {
+            let Some((shard, elapsed, reply)) = self.done_rx.recv().await else {
+                return Err(Status::internal("fan-out completed without all shards"));
+            };
+            match reply {
+                Ok(reply) => answered.push((shard, elapsed, reply)),
+                Err(e)
+                    if coordinator.lose_shard(shard as usize, QueryStage::Dense, &e, elapsed) =>
+                {
+                    if self.raised_floor[shard as usize].load(AtomicOrdering::Acquire) {
+                        return Ok(None);
+                    }
+                }
+                Err(e) => return Err(shard_failure(shard as usize, &e)),
             }
-            Err(e) => return Err(shard_failure(shard as usize, &e)),
-        };
+        }
+        let mut done = Vec::with_capacity(answered.len());
+        for (shard, elapsed, reply) in answered {
+            done.push(self.accept(coordinator, shard, elapsed, reply)?);
+        }
+        Ok(Some(done))
+    }
+
+    /// Merge one answer's filter flags and report it to the request.
+    fn accept(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: u32,
+        elapsed: Duration,
+        mut answered: hedge::ShardAnswered,
+    ) -> Result<ShardDone, Status> {
         let done = &mut answered.done;
         self.known.merge_shard(
             shard as usize,
@@ -64,7 +93,7 @@ impl ShardDispatch {
             rows: answered.done.hits.len() as u64,
             elapsed,
         });
-        Ok(Some((shard, wall_ms, answered.done)))
+        Ok((shard, elapsed.as_secs_f32() * 1e3, answered.done))
     }
 }
 
@@ -99,11 +128,13 @@ impl CoordinatorServiceImpl {
             shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask.as_ref())),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
+            raised_floor: Arc::new((0..n_nodes).map(|_| AtomicBool::new(false)).collect()),
             hedges: Arc::new(AtomicU64::new(0)),
             hedge_wins: Arc::new(AtomicU64::new(0)),
             terms: self.fanout_terms(),
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
+        let raised_floor = Arc::clone(&ctx.raised_floor);
         let known = Self::filter_known(filters, mask.as_ref());
         let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
         let workers = self.spawn_shard_workers(&ctx, mask.as_ref(), done_tx)?;
@@ -126,6 +157,7 @@ impl CoordinatorServiceImpl {
         Ok(ShardDispatch {
             done_rx,
             _workers: workers,
+            raised_floor,
             known,
             active,
             hedges,

@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_finish_opcode_is_not_a_signal() {
+    fn a_reserved_opcode_is_not_a_signal() {
         let mut frame = encode_cancel(7);
         frame[4] = 3;
         assert_eq!(decode(&frame), None);

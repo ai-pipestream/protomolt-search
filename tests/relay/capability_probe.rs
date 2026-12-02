@@ -404,16 +404,16 @@ async fn search_shard_response_drop_during_capability_probe_releases_the_rpc() {
     server.abort();
 }
 
-/// `StreamSearchRequest` field 5 with an empty body: the finish request a
-/// retired client sent.
-const RETIRED_FINISH_FRAME: [u8; 2] = [0x2A, 0x00];
+/// `StreamSearchRequest` field 5 with an empty body. The field is reserved:
+/// a relay reads nothing from it.
+const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_retired_finish_frame_does_not_end_capability_discovery() {
+async fn a_frame_of_a_reserved_field_does_not_end_capability_discovery() {
     use prost::Message;
     let peer = Peer::start("GetVectorBackend").await;
     let (tx, mut inbound, server) = pending_stream(&peer, None).await;
-    tx.send(StreamSearchRequest::decode(RETIRED_FINISH_FRAME.as_slice()).unwrap())
+    tx.send(StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap())
         .await
         .unwrap();
     tx.send(StreamSearchRequest {

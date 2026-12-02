@@ -33,22 +33,6 @@ asks_of! {
     crate::pb::QueryRequest => |request| !request.cursor.is_empty(),
 }
 
-/// Wait for one shard's answer until the fan-out's deadline. `what` names
-/// the call in the error a shard that does not answer in time is reported
-/// with.
-pub(in crate::coordinator) async fn answer_by<T>(
-    deadline: tokio::time::Instant,
-    what: &str,
-    call: impl Future<Output = Result<Response<T>, Status>>,
-) -> Result<T, Status> {
-    match tokio::time::timeout_at(deadline, call).await {
-        Ok(answer) => answer.map(Response::into_inner),
-        Err(_) => Err(Status::deadline_exceeded(format!(
-            "{what} exceeded the shard timeout"
-        ))),
-    }
-}
-
 /// What the workers of one fan-out share with the request they serve: the
 /// clock their waits run on and the rule for going on without a shard.
 #[derive(Clone)]
@@ -278,6 +262,17 @@ impl CoordinatorServiceImpl {
         self.request_scope
             .as_ref()
             .map(|scope| scope.fanout_deadline())
+    }
+
+    /// Hold this request to answers every asked shard stands behind, from
+    /// here on, for `route`, which counts rows or returns an exact set.
+    /// Fails when the request already goes on without a shard. Outside a
+    /// request nothing is left out.
+    pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
+        match &self.request_scope {
+            Some(scope) => scope.require_every_shard(route),
+            None => Ok(()),
+        }
     }
 
     /// Whether this request already goes on without the shard. A fan-out

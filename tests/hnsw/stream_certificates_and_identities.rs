@@ -3,9 +3,9 @@
 
 use super::*;
 
-/// `StreamSearchRequest` field 5 with an empty body: the finish request a
-/// retired client sent.
-const RETIRED_FINISH_FRAME: [u8; 2] = [0x2A, 0x00];
+/// `StreamSearchRequest` field 5 with an empty body. The field is reserved:
+/// a node reads nothing from it.
+const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity() {
@@ -124,8 +124,8 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     assert_eq!(qresp.hits[0].doc_id, planted_id);
     assert_eq!(qresp.hits[0].identity.as_ref(), Some(&planted_identity));
 
-    // 3. An exhaustive `EmbeddedTurboVec` shard that is sent the retired
-    //    finish frame still scans every block to `StreamEndReason::Exhausted`.
+    // 3. An exhaustive `EmbeddedTurboVec` shard that is sent a frame of the
+    //    reserved field still scans every block to `StreamEndReason::Exhausted`.
     let tv_vectors = unit_vectors(256, DIM, 0x4A5E_0102);
     let tv_cfg = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, DIM, 4, &tv_vectors).unwrap();
     let mut tv_index = VectorIndex::from_backend_config(DIM, &tv_cfg).unwrap();
@@ -152,7 +152,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     })
     .await
     .unwrap();
-    ftx.send(StreamSearchRequest::decode(RETIRED_FINISH_FRAME.as_slice()).unwrap())
+    ftx.send(StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap())
         .await
         .unwrap();
     let mut fresp = tv_client

@@ -69,6 +69,21 @@ impl<'a> IdentityExchange<'a> {
     }
 }
 
+impl CoordinatorServiceImpl {
+    /// The limits of an identity exchange that starts now: its time limit
+    /// is what the request's fan-out deadline leaves, never more than the
+    /// streams were opened with.
+    pub(in crate::coordinator) fn exchange_limits(
+        &self,
+        opened: &crate::pb::StreamIdentityLimits,
+    ) -> crate::pb::StreamIdentityLimits {
+        crate::pb::StreamIdentityLimits {
+            timeout_ms: self.identity_timeout_ms().min(opened.timeout_ms),
+            ..*opened
+        }
+    }
+}
+
 impl StreamFanout {
     #[cfg(test)]
     pub(crate) async fn resolve_identities(

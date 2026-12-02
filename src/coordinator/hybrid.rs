@@ -92,6 +92,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<(Vec<HybridHit>, Option<HybridDebug>, f32, DenseScanExecution), Status> {
         let started = std::time::Instant::now();
         let fingerprint = crate::analyzer::analysis_fingerprint(query.input().spec());
+        if query.legs().fusion_mode == FusionMode::Decomposed {
+            self.require_every_shard("decomposed hybrid")?;
+        }
         let mut fresh = false;
         loop {
             let (global, claims) = self.body_stats(terms, fresh).await?;
@@ -284,6 +287,9 @@ impl CoordinatorServiceImpl {
                 merged.collect_raw(shard, response.vector_hits, true);
             }
             merged.collect_raw(shard, response.bm25_hits, false);
+        }
+        if clustered {
+            merged.forget_shards(|shard| self.shard_lost(shard as usize));
         }
         self.hybrid_round_closed(&admission, answered).await?;
         known.refuse_unknown(query.input().filters())?;

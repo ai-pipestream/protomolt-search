@@ -5,6 +5,22 @@ use std::future::Future;
 use super::*;
 use crate::pb::QueryStage;
 
+/// Wait for one shard's answer until the fan-out's deadline. `what` names
+/// the call in the error a shard that does not answer in time is reported
+/// with.
+pub(in crate::coordinator) async fn answer_by<T>(
+    deadline: tokio::time::Instant,
+    what: &str,
+    call: impl Future<Output = Result<Response<T>, Status>>,
+) -> Result<T, Status> {
+    match tokio::time::timeout_at(deadline, call).await {
+        Ok(answer) => answer.map(Response::into_inner),
+        Err(_) => Err(Status::deadline_exceeded(format!(
+            "{what} exceeded the shard timeout"
+        ))),
+    }
+}
+
 impl CoordinatorServiceImpl {
     /// Count every shard `mask` does not rule out as standing behind the
     /// request's answer in full. For a route that fails unless each shard

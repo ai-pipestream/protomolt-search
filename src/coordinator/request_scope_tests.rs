@@ -164,6 +164,35 @@ fn a_request_none_of_whose_shards_answered_fails_with_the_last_cause() {
     );
     answered(&scope, 1, B, 2);
     scope.require_an_answer().unwrap();
+
+    let all_slow = self::scope(RequestAsks::default());
+    let slow = Status::deadline_exceeded("slow");
+    lose(&all_slow, 0, &slow, Vec::new());
+    lose(&all_slow, 1, &slow, Vec::new());
+    let error = all_slow.require_an_answer().unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded, "{error}");
+}
+
+#[test]
+fn a_route_that_needs_every_shard_holds_the_request_to_whole_answers() {
+    let scope = scope(RequestAsks::default());
+    let away = Status::unavailable("away");
+    assert!(scope.allows_partial() && scope.may_lose(&away));
+    scope.failover(1, QueryStage::Dense, &away);
+    scope.require_every_shard("browse").unwrap();
+    assert!(!scope.allows_partial() && !scope.may_lose(&away));
+    let partial = QueryStatus::Warn as i32;
+    let below = scope.below(0, partial, None, vec![QueryIssue::default()]);
+    assert_eq!(below.unwrap_err().code(), tonic::Code::Internal);
+
+    let already = self::scope(RequestAsks::default());
+    lose(&already, 1, &Status::deadline_exceeded("slow"), Vec::new());
+    let error = already.require_every_shard("browse").unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    assert_eq!(
+        error.message(),
+        "browse needs every shard, and shard 1 stopped answering earlier in this request: slow"
+    );
 }
 
 #[test]
@@ -395,4 +424,25 @@ async fn a_fanout_waits_the_shard_timeout_but_never_past_the_requests_fanout_bud
         start + Duration::from_millis(900),
         "a tenth of the budget is held back to assemble the response"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fanout_that_starts_once_the_budget_is_spent_has_the_assembly_reserve() {
+    let scope = scope(RequestAsks::default());
+    let start = tokio::time::Instant::now();
+    let fanout_end = start + Duration::from_millis(119_500);
+    let query_end = start + Duration::from_secs(120);
+    assert_eq!(scope.fanout_deadline(), fanout_end);
+    tokio::time::advance(Duration::from_millis(119_000)).await;
+    assert_eq!(
+        scope.fanout_deadline(),
+        fanout_end,
+        "the reserve is still whole"
+    );
+    // A shard that hung held its fan-out to the end of the budget; the
+    // stages that finish the answer still have the reserve.
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert_eq!(scope.fanout_deadline(), query_end);
+    tokio::time::advance(Duration::from_millis(400)).await;
+    assert_eq!(scope.fanout_deadline(), query_end);
 }

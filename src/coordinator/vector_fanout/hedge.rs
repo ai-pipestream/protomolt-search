@@ -107,12 +107,17 @@ async fn hedged(
     }
 }
 
+/// Ask the replica of a shard whose primary failed. A primary that ran
+/// out the shard timeout leaves its replica none: the shard timed out.
 async fn fail_over(
     shard: u32,
     replica: crate::link::NodeLink,
     ctx: &ShardQueryCtx,
     primary_error: Status,
 ) -> Result<ShardAnswered, Status> {
+    if primary_error.code() == tonic::Code::DeadlineExceeded {
+        return Err(primary_error);
+    }
     match run_shard_stream(shard, replica, ctx.clone()).await {
         Ok(done) => Ok(ShardAnswered {
             done,
@@ -125,16 +130,26 @@ async fn fail_over(
 
 /// The error of a shard whose primary and replica both failed. A failure
 /// that must fail the query keeps its code, so pairing it with an absent
-/// peer cannot turn it into one an answer may go on without.
+/// peer cannot turn it into one an answer may go on without. Of two
+/// failures an answer may go on without, a timeout is the shard's: a copy
+/// of it was still being waited for when the shard timeout ran out.
 pub(in crate::coordinator) fn both_failed(
     shard: u32,
     primary: &Status,
     replica: &Status,
 ) -> Status {
-    let code = [primary, replica]
+    let pair = [primary, replica];
+    let fatal = pair
         .into_iter()
-        .find(|status| !may_degrade(shard_reason(status)))
-        .map_or(tonic::Code::Unavailable, Status::code);
+        .find(|status| !may_degrade(shard_reason(status)));
+    let timed_out = pair
+        .into_iter()
+        .any(|status| status.code() == tonic::Code::DeadlineExceeded);
+    let code = match fatal {
+        Some(fatal) => fatal.code(),
+        None if timed_out => tonic::Code::DeadlineExceeded,
+        None => tonic::Code::Unavailable,
+    };
     Status::new(
         code,
         format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
@@ -151,10 +166,17 @@ mod tests {
         let slow = Status::deadline_exceeded("slow");
         let refused = Status::permission_denied("no");
         let broken = Status::data_loss("bad page");
+        let busy = Status::resource_exhausted("busy");
         assert_eq!(
-            both_failed(1, &away, &slow).code(),
+            both_failed(1, &away, &busy).code(),
             tonic::Code::Unavailable
         );
+        for (primary, replica) in [(&away, &slow), (&slow, &away), (&slow, &slow)] {
+            assert_eq!(
+                both_failed(1, primary, replica).code(),
+                tonic::Code::DeadlineExceeded
+            );
+        }
         assert_eq!(
             both_failed(1, &away, &refused).code(),
             tonic::Code::PermissionDenied

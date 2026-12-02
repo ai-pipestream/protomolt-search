@@ -87,8 +87,8 @@ impl RerankSources {
 
 /// Run the coordinator's reranker, when one is configured, over the
 /// pool's shortlist against the request's own `query_text`. Returns
-/// whether the reranker's answer stands, which is what the `executed`
-/// echo reports.
+/// whether the reranker scored any row, which is what the `executed` echo
+/// reports.
 ///
 /// The shortlist is reordered only once the reranker has answered, so a
 /// reranker that times out or cannot be reached leaves every Stage-1 score
@@ -104,22 +104,23 @@ pub(super) async fn turbo_rerank(
         return Ok(false);
     };
     match apply_turbo_rerank(base, spec, query_text, sources, hits).await {
-        Ok(()) => Ok(true),
+        Ok(reranked) => Ok(reranked),
         Err(error) if base.coordinator.stage_fell_back(QueryStage::Rerank, &error) => Ok(false),
         Err(error) => Err(error),
     }
 }
 
 /// Rerank and highlight the Stage-1 shortlist using inline candidate payloads when carried by shards.
+/// Returns whether any row was reranked.
 async fn apply_turbo_rerank(
     base: &Base<'_>,
     spec: &RerankSpec,
     query_text: &str,
     sources: &RerankSources,
     hits: &mut Vec<QueryHit>,
-) -> Result<(), Status> {
+) -> Result<bool, Status> {
     if hits.is_empty() || spec.shortlist_size == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let deadline_us = base.coordinator.stage_deadline_us();
     crate::turbo_bridge::remaining_deadline_duration(deadline_us)?;
@@ -157,8 +158,9 @@ async fn apply_turbo_rerank(
             .copied()
             .unwrap_or(usize::MAX);
     }
+    let any = !reranked.is_empty();
     reorder(hits, limit, reranked);
-    Ok(())
+    Ok(any)
 }
 
 /// The shortlist as hits and as the id and Stage-1 score of each.

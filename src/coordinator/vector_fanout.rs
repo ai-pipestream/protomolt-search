@@ -3,6 +3,8 @@
 mod dispatch;
 mod hedge;
 
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 pub(super) use hedge::run_shard_with_hedge;
 
@@ -33,6 +35,9 @@ pub(super) struct ShardQueryCtx {
     /// here; per-stream forwarders relay whatever is LATEST when they
     /// wake, so a burst of raises becomes one message per stream.
     pub(super) gfloor: Arc<watch::Sender<f32>>,
+    /// Per shard, whether a floor of its raised the global one. The others
+    /// pruned against it, so their lists stand only with that shard's rows.
+    pub(super) raised_floor: Arc<Vec<AtomicBool>>,
     /// Hedge legs launched (a shard's primary outran its hedge delay) and
     /// hedge legs that beat their primary. Both are pure accounting: a
     /// benchmark cannot otherwise tell "no hedge fired" from "the hedge
@@ -90,13 +95,14 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
 }
 
 /// Merge one shard's published floor into the global one.
-fn observe_shard_floor(ctx: &ShardQueryCtx, floor: f32) {
+fn observe_shard_floor(shard: u32, ctx: &ShardQueryCtx, floor: f32) {
     let raised = ctx
         .tracker
         .lock()
         .expect("floor tracker mutex poisoned")
         .observe(floor);
     if let Some(floor) = raised {
+        ctx.raised_floor[shard as usize].store(true, AtomicOrdering::Release);
         // send_if_modified with a strict raise: two racing
         // pumps can never lower the broadcast value.
         ctx.gfloor.send_if_modified(|cur| {
@@ -192,7 +198,7 @@ async fn pump_shard_stream(
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::FloorUpdate(u)),
             })) => {
-                observe_shard_floor(ctx, u.floor);
+                observe_shard_floor(shard, ctx, u.floor);
             }
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::Done(done)),
@@ -260,7 +266,9 @@ impl CoordinatorServiceImpl {
 
     /// Fan out a `SearchShard` vector search across configured shards, relaying
     /// monotone global floor raises through a conflating `watch` channel and
-    /// applying [`FanoutLimits`] replica hedging and deadlines per shard.
+    /// applying [`FanoutLimits`] replica hedging and deadlines per shard. A
+    /// pass that cannot stand without a shard the request goes on without
+    /// runs again over the shards that are left.
     pub async fn fanout_search(
         &self,
         request_id: &str,
@@ -277,15 +285,32 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
+        loop {
+            let pass = self.fanout_search_pass(request_id, vector, k, tie_complete, filters);
+            if let Some(result) = pass.await? {
+                return Ok(result);
+            }
+        }
+    }
+
+    /// One pass of [`Self::fanout_search`]; `None` when it must run again.
+    async fn fanout_search_pass(
+        &self,
+        request_id: &str,
+        vector: &[f32],
+        k: u32,
+        tie_complete: bool,
+        filters: &RequestFilters,
+    ) -> Result<Option<FanoutResult>, Status> {
         let mut scan = self
             .dispatch_vector_shards(request_id, vector, k, tie_complete, false, filters)
             .await?;
+        let Some(replies) = scan.replies(self).await? else {
+            return Ok(None);
+        };
         let mut identities = HashMap::new();
         let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
-        for _ in 0..scan.active {
-            let Some((shard, wall_ms, done)) = scan.next_done(self).await? else {
-                continue;
-            };
+        for (shard, wall_ms, done) in replies {
             for hit in &done.hits {
                 if let Some(identity) = hit.identity.as_ref() {
                     identities.insert((shard, hit.vector_id), identity.clone());
@@ -319,7 +344,7 @@ impl CoordinatorServiceImpl {
                 rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
             })
             .collect();
-        Ok(FanoutResult {
+        Ok(Some(FanoutResult {
             hits,
             shard_stats: scan.shard_stats,
             shard_hits: scan.shard_hits,
@@ -328,6 +353,6 @@ impl CoordinatorServiceImpl {
             hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
             rerank_candidates,
             shards_skipped: scan.skipped,
-        })
+        }))
     }
 }

@@ -27,20 +27,19 @@ impl ScanStage {
     }
 
     /// The control decision that released a held scan, for the scan to
-    /// apply at its first poll; `None` when nothing was held.
+    /// apply at its first poll; `None` when nothing was held, or the test
+    /// switched the hold off while the scan waited.
     fn await_floor(
         &self,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Option<VectorStreamControl> {
-        if !self.hold_for_floor.load(Ordering::Acquire) {
-            return None;
-        }
-        loop {
+        while self.hold_for_floor.load(Ordering::Acquire) {
             match control() {
                 VectorStreamControl::Continue => std::thread::yield_now(),
                 decided => return Some(decided),
             }
         }
+        None
     }
 }
 

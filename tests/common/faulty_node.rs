@@ -9,15 +9,30 @@ use std::sync::{Arc, Mutex};
 
 use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::pb::{search_shard_response, FloorUpdate, SearchShardResponse};
 use pipestream_search::MAX_MESSAGE_BYTES;
+use prost::Message;
 use tokio::task::JoinHandle;
 use tonic::codegen::{http, Service};
 use tonic::{Code, Status};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Fault {
     Refuse(Code),
+    /// Refuse every call after this many of its RPC arrived.
+    RefuseAfter(usize, Code),
     Hang,
+    FloorThenRefuse(FloorThenRefuse),
+}
+
+/// A `SearchShard` answer of one floor and then a failure, sent once
+/// `calls` calls of that RPC have arrived at the node behind `peer`.
+#[derive(Clone)]
+struct FloorThenRefuse {
+    floor: f32,
+    code: Code,
+    peer: Faults,
+    calls: usize,
 }
 
 #[derive(Default)]
@@ -29,11 +44,40 @@ struct Plan {
 
 /// What a test tells a [`serve_faulty`] node to do with the calls it gets.
 #[derive(Clone, Default)]
-pub struct Faults(Arc<Mutex<Plan>>);
+pub struct Faults {
+    plan: Arc<Mutex<Plan>>,
+    arrived: Arc<tokio::sync::Notify>,
+}
 
 impl Faults {
     fn plan(&self) -> std::sync::MutexGuard<'_, Plan> {
-        self.0.lock().expect("fault plan poisoned")
+        self.plan.lock().expect("fault plan poisoned")
+    }
+
+    /// Answer every `SearchShard` call with one floor of `floor` and then
+    /// a failure with `code`, until [`Faults::heal`]. The answer leaves
+    /// once `calls` calls of that RPC have arrived at the node `peer`
+    /// counts for, so the peer is being asked whenever the floor is out.
+    pub fn floor_then_refuse(&self, floor: f32, code: Code, peer: &Faults, calls: usize) {
+        let fault = FloorThenRefuse {
+            floor,
+            code,
+            peer: peer.clone(),
+            calls,
+        };
+        self.plan()
+            .by_rpc
+            .insert("SearchShard", Fault::FloorThenRefuse(fault));
+    }
+
+    async fn wait_for_calls(&self, rpc: &str, calls: usize) {
+        loop {
+            let arrival = self.arrived.notified();
+            if self.calls(rpc) >= calls {
+                return;
+            }
+            arrival.await;
+        }
     }
 
     /// Refuse every call with `code` until [`Faults::heal`].
@@ -45,6 +89,15 @@ impl Faults {
     /// [`Faults::heal`].
     pub fn refuse(&self, rpc: &'static str, code: Code) {
         self.plan().by_rpc.insert(rpc, Fault::Refuse(code));
+    }
+
+    /// Answer the next `answered` calls of the RPC named `rpc` and refuse
+    /// every later one with `code`, until [`Faults::heal`].
+    pub fn refuse_after(&self, rpc: &'static str, answered: usize, code: Code) {
+        let mut plan = self.plan();
+        let seen = plan.calls.get(rpc).copied().unwrap_or(0);
+        let fault = Fault::RefuseAfter(seen + answered, code);
+        plan.by_rpc.insert(rpc, fault);
     }
 
     /// Leave every call of the RPC named `rpc` unanswered until
@@ -67,10 +120,54 @@ impl Faults {
 
     fn arriving(&self, rpc: &str) -> Option<Fault> {
         let mut plan = self.plan();
-        *plan.calls.entry(rpc.to_string()).or_default() += 1;
-        plan.by_rpc.get(rpc).copied().or(plan.every_call)
+        let calls = plan.calls.entry(rpc.to_string()).or_default();
+        *calls += 1;
+        let calls = *calls;
+        let fault = plan.by_rpc.get(rpc).or(plan.every_call.as_ref()).cloned();
+        drop(plan);
+        self.arrived.notify_waiters();
+        match fault {
+            Some(Fault::RefuseAfter(answered, code)) => {
+                (calls > answered).then_some(Fault::Refuse(code))
+            }
+            fault => fault,
+        }
     }
 }
+
+impl FloorThenRefuse {
+    /// The HTTP response of the answer: one message, then the trailers of
+    /// a failed call.
+    async fn answer(self) -> http::Response<tonic::body::Body> {
+        self.peer.wait_for_calls("SearchShard", self.calls).await;
+        let message = SearchShardResponse {
+            payload: Some(search_shard_response::Payload::FloorUpdate(FloorUpdate {
+                floor: self.floor,
+            })),
+        };
+        let mut frame = vec![0u8];
+        frame.extend((message.encoded_len() as u32).to_be_bytes());
+        message.encode(&mut frame).expect("a Vec grows as needed");
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("grpc-status", (self.code as i32).into());
+        trailers.insert(
+            "grpc-message",
+            http::HeaderValue::from_static(FLOOR_THEN_REFUSED),
+        );
+        let frames = [
+            Ok::<_, Status>(http_body::Frame::data(bytes::Bytes::from(frame))),
+            Ok(http_body::Frame::trailers(trailers)),
+        ];
+        let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
+        http::Response::builder()
+            .header("content-type", "application/grpc")
+            .body(tonic::body::Body::new(body))
+            .expect("a static header is valid")
+    }
+}
+
+/// The error text of a call [`Faults::floor_then_refuse`] failed.
+pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 
 #[derive(Clone)]
 struct Faulty<S> {
@@ -102,11 +199,14 @@ where
     fn call(&mut self, request: http::Request<B>) -> Self::Future {
         let rpc = request.uri().path().rsplit('/').next().unwrap_or_default();
         match self.faults.arriving(rpc) {
-            Some(Fault::Refuse(code)) => {
+            Some(Fault::Refuse(code) | Fault::RefuseAfter(_, code)) => {
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
+            Some(Fault::FloorThenRefuse(fault)) => {
+                Box::pin(async move { Ok(fault.answer().await) })
+            }
             None => Box::pin(self.node.call(request)),
         }
     }

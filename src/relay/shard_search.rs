@@ -340,6 +340,8 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
             .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
             .collect(),
         left_out,
+        floor: f32::NEG_INFINITY,
+        raised_floor: vec![false; n],
         remaining: 0,
         mask,
         started: std::time::Instant::now(),

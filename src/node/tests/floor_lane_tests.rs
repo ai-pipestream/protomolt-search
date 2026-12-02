@@ -38,10 +38,10 @@ fn stream_datagrams_fold_typed_signals_and_ignore_garbage() {
     assert_eq!(floor_of(&signals, 7), 0.75);
 
     let state = state_of(&signals, 7);
-    // Opcode 3 once asked a walk to finish early; it is no signal at all.
-    let mut retired_finish = crate::stream_signal::encode_cancel(7);
-    retired_finish[4] = 3;
-    apply_stream_datagram(&signals, None, &retired_finish);
+    // Opcode 3 is reserved: a datagram that carries it is no signal at all.
+    let mut reserved_opcode = crate::stream_signal::encode_cancel(7);
+    reserved_opcode[4] = 3;
+    apply_stream_datagram(&signals, None, &reserved_opcode);
     assert_eq!(floor_of(&signals, 7), 0.75);
 
     assert!(!state.cancelled.load(Ordering::Acquire));

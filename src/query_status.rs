@@ -192,6 +192,56 @@ pub fn complete_or_refused(
     )))
 }
 
+/// The failure of a stage that needs a row whose shard stopped answering.
+pub fn kept_row_needs(stage: &str, id: u64) -> Status {
+    Status::unavailable(format!(
+        "{stage} needs row {id}, kept from a shard that stopped answering; the query cannot be \
+         completed without that shard"
+    ))
+}
+
+/// Whether `issue` names a shard the answer goes on without. A shard whose
+/// replica answered for it is not one.
+pub fn is_shard_loss(issue: &QueryIssue) -> bool {
+    issue.shard.is_some() && issue.reason != QueryIssueReason::ReplicaFailover as i32
+}
+
+/// The code a query fails under for the shards `lost` names: a timeout
+/// when each of them timed out.
+fn loss_code<'a>(lost: impl Iterator<Item = &'a QueryIssue>) -> Code {
+    let mut timed_out = lost
+        .map(|issue| issue.reason == QueryIssueReason::ShardTimeout as i32)
+        .peekable();
+    if timed_out.peek().is_some() && timed_out.all(|timed_out| timed_out) {
+        Code::DeadlineExceeded
+    } else {
+        Code::Unavailable
+    }
+}
+
+/// The failure of a route that needs every shard, in a request that already
+/// goes on without the shard `issue` names.
+pub fn lost_shard_failure(route: &str, issue: &QueryIssue) -> Status {
+    let shard = issue.shard.unwrap_or_default();
+    let message = format!(
+        "{route} needs every shard, and shard {shard} stopped answering earlier in this request: \
+         {}",
+        issue.detail
+    );
+    Status::new(loss_code(std::iter::once(issue)), message)
+}
+
+/// The failure of a request none of whose `planned` shards answered, with
+/// the last cause.
+pub fn no_shard_answered(planned: usize, issues: &[QueryIssue]) -> Status {
+    let lost = || issues.iter().filter(|issue| is_shard_loss(issue));
+    let cause = lost()
+        .next_back()
+        .map_or_else(String::new, |issue| format!(": {}", issue.detail));
+    let message = format!("none of the {planned} shards the query asked answered{cause}");
+    Status::new(loss_code(lost()), message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

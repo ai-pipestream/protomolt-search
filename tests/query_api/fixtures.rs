@@ -67,7 +67,7 @@ pub(crate) async fn start_fleet_nodes(identities: bool) -> FleetNodes {
     }
 }
 
-fn fleet_corpus() -> Vec<f32> {
+pub(crate) fn fleet_corpus() -> Vec<f32> {
     unit_vectors(N_DOCS, DIM, 0xC0FE_0001)
 }
 
@@ -135,6 +135,8 @@ pub(crate) fn fleet_shard_spec(shard: usize, identities: bool, analysis: &str) -
 pub(crate) struct FaultyFleet {
     pub(crate) analysis: String,
     pub(crate) shard_0: String,
+    /// Counts the calls shard 0 gets; no test makes that shard fail.
+    pub(crate) shard_0_calls: Faults,
     pub(crate) primary: String,
     pub(crate) steady: String,
     pub(crate) faults: Faults,
@@ -145,7 +147,11 @@ pub(crate) struct FaultyFleet {
 impl FaultyFleet {
     pub(crate) async fn start() -> Self {
         let (analysis, mock) = start_mock_analysis().await;
-        let (shard_0, shard_0_task) = start_shard(fleet_shard_spec(0, false, &analysis)).await;
+        let spec_0 = fleet_shard_spec(0, false, &analysis);
+        let node_0 = pipestream_search::node::NodeServiceImpl::new(None, spec_0.config.clone());
+        let shard_0_calls = Faults::default();
+        let (shard_0, shard_0_task) = serve_faulty(node_0, shard_0_calls.clone()).await;
+        load_shard(&shard_0, spec_0).await;
         let spec = fleet_shard_spec(1, false, &analysis);
         let node = pipestream_search::node::NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
@@ -155,11 +161,17 @@ impl FaultyFleet {
         Self {
             analysis,
             shard_0,
+            shard_0_calls,
             primary,
             steady,
             faults,
             qvec: fleet_corpus()[..DIM].to_vec(),
-            _handles: vec![mock.into(), shard_0_task, faulty.into(), plain.into()],
+            _handles: vec![
+                mock.into(),
+                shard_0_task.into(),
+                faulty.into(),
+                plain.into(),
+            ],
         }
     }
 

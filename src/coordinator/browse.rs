@@ -51,6 +51,7 @@ impl CoordinatorServiceImpl {
         if let Some(fields) = &self.field_permissions {
             fields.browse(filters, sort, lexical_terms)?;
         }
+        self.require_every_shard("browse")?;
         if self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
             let result = Box::pin(pinned.fanout_browse(
@@ -107,11 +108,13 @@ impl CoordinatorServiceImpl {
             }
             let request = self.browse_shard_request(shard, query, mask);
             let client = self.node_client(node);
+            let deadline = self.fanout_deadline();
             tasks.push((
                 shard,
-                tokio::spawn(
-                    async move { client?.browse_shard(request).await.map(|r| r.into_inner()) },
-                ),
+                tokio::spawn(async move {
+                    let mut client = client?;
+                    answer_by(deadline, "browse", client.browse_shard(request)).await
+                }),
             ));
         }
         tasks
