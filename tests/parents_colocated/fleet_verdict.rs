@@ -271,10 +271,10 @@ async fn only_a_collapse_scan_answers_for_its_rows() {
     for row in 0..4 {
         shard.chunk(row as u64 % 2, true, row).await;
     }
-    assert_eq!(shard_answers(&mut shard.client, true).await, [true, true]);
+    assert_eq!(shard_answers(&mut shard.client, true).await, [true; 3]);
     assert_eq!(
         shard_answers(&mut shard.client, false).await,
-        [false, false],
+        [false; 3],
         "a plain scan tags no parents and vouches for none"
     );
     for stream in [false, true] {

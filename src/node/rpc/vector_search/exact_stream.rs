@@ -249,8 +249,9 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
             )
         })
         .transpose()?;
-    Ok((
-        build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, completed),
-        identities,
-    ))
+    let mut terminal =
+        build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, completed);
+    // Only a collapse scan answers, and from the guard it scanned under.
+    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    Ok((terminal, identities))
 }

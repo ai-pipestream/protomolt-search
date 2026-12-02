@@ -112,14 +112,17 @@ impl Shard {
     }
 }
 
-/// One `StreamSearch` scan of all the shard's rows, as its response frames.
+/// One `StreamSearch` scan of all the shard's rows, as its response frames;
+/// `exact` scores the FP32 sidecar instead of the index.
 pub(super) async fn stream_scan(
     client: &mut NodeServiceClient<Channel>,
     collapse: bool,
+    exact: bool,
 ) -> tonic::Streaming<StreamSearchResponse> {
     let start = stream_search_request::Payload::Start(StartStreamSearch {
         vector: chunk_vector(0),
         collapse_parents: collapse,
+        exact_fp32_scan: exact,
         ..Default::default()
     });
     let request = StreamSearchRequest {
@@ -141,11 +144,11 @@ pub(super) async fn stream_answer(mut scan: tonic::Streaming<StreamSearchRespons
 }
 
 /// The shard's own answers to one scan of all its rows: `[SearchShard,
-/// StreamSearch]`.
+/// StreamSearch, exact StreamSearch]`.
 pub(super) async fn shard_answers(
     client: &mut NodeServiceClient<Channel>,
     collapse: bool,
-) -> [bool; 2] {
+) -> [bool; 3] {
     let start = search_shard_request::Payload::Start(StartShardSearch {
         vector: chunk_vector(0),
         k: K,
@@ -163,6 +166,7 @@ pub(super) async fn shard_answers(
             done = Some(share.parents_colocated);
         }
     }
-    let summary = stream_answer(stream_scan(client, collapse).await).await;
-    [done.expect("a Done"), summary]
+    let stream = stream_answer(stream_scan(client, collapse, false).await).await;
+    let exact = stream_answer(stream_scan(client, collapse, true).await).await;
+    [done.expect("a Done"), stream, exact]
 }

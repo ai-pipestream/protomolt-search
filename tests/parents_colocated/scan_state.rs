@@ -27,9 +27,12 @@ async fn next_batch(scan: &mut Streaming<StreamSearchResponse>) {
     panic!("the scan ended before another batch");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs() {
-    let dir = tempdir("held-scans");
+/// Two overlapping collapse scans hold a shard of three sealed segments
+/// and a raw lineage row is sent behind them: both answer for the rows
+/// they held, and only the next scans see the row. With `exact` the first
+/// scan scores the FP32 sidecar.
+async fn held_scans_answer_for_the_rows_they_held(tag: &str, exact: bool) {
+    let dir = tempdir(tag);
     let config = shard_config(Some(&dir.join("shard-0.tv")), 0);
     let node =
         NodeServiceImpl::new(None, config).with_stream_poll_delay(Duration::from_millis(200));
@@ -45,10 +48,12 @@ async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs()
     // Two scans hold the shard, the second a segment behind the first.
     // The second takes its guard beside the first because it reads the
     // parent map the first published: a scan that rebuilt the map would
-    // wait for the first, and the two would not overlap.
-    let mut first = stream_scan(&mut shard.client.clone(), true).await;
+    // wait for the first, and the two would not overlap. The second is
+    // always an index scan: an exact scan takes the node's whole rerank
+    // budget, so two of them would run one after the other.
+    let mut first = stream_scan(&mut shard.client.clone(), true, exact).await;
     next_batch(&mut first).await;
-    let mut second = stream_scan(&mut shard.client.clone(), true).await;
+    let mut second = stream_scan(&mut shard.client.clone(), true, false).await;
     next_batch(&mut second).await;
     // A raw lineage row arrives and waits behind both.
     let mut writer = shard.client.clone();
@@ -66,11 +71,21 @@ async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs()
     raw_row.await.unwrap();
     assert_eq!(
         shard_answers(&mut shard.client, true).await,
-        [false, false],
+        [false; 3],
         "the next scans hold the raw row"
     );
     shard.handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_arrives_while_scans_run_changes_the_next_answer_not_theirs() {
+    held_scans_answer_for_the_rows_they_held("held-scans", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exact_scan_also_answers_for_the_rows_it_held() {
+    held_scans_answer_for_the_rows_they_held("held-exact-scans", true).await;
 }
 
 #[test]
