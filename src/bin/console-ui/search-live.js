@@ -107,6 +107,43 @@ export async function didYouMean() {
 }
 
 // ---------------------------------------------------------------------------
+// How complete an answer is
+// ---------------------------------------------------------------------------
+
+const lower = (value, prefix) => String(value || '').replace(prefix, '').toLowerCase().replaceAll('_', ' ');
+
+export function statusName(status) {
+  return lower(status, 'QUERY_STATUS_') || 'unspecified';
+}
+
+// One issue as a line: which shard, why, in which stage, and the address
+// and error when the caller may see them.
+export function issueText(issue) {
+  const where = issue.shard === undefined || issue.shard === null ? 'the query' : `shard ${issue.shard}`;
+  const stage = lower(issue.stage, 'QUERY_STAGE_');
+  const detail = [issue.target, issue.detail].filter(Boolean).join(': ');
+  const kept = Number(issue.rowsRetained || 0);
+  return `${where}: ${lower(issue.reason, 'QUERY_ISSUE_REASON_')}${stage ? ` in ${stage}` : ''}${detail ? ` (${detail})` : ''}${kept ? `, ${fmtNum(kept)} row(s) kept` : ''}`;
+}
+
+// A WARN answer says so above its hits: how many shards stand behind it
+// and each cause. A SUCCESS answer shows nothing.
+export function renderStatus(response) {
+  const box = $('status-banner');
+  const warn = response.status === 'QUERY_STATUS_WARN';
+  box.classList.toggle('hidden', !warn);
+  if (!warn) return;
+  const c = response.coverage || {};
+  const counts = [`${c.shardsComplete || 0} of ${c.shardsPlanned || 0} shards answered in full`];
+  if (c.shardsPartial) counts.push(`${c.shardsPartial} partial`);
+  if (c.shardsMissing) counts.push(`${c.shardsMissing} missing`);
+  if (c.timedOut) counts.push('a safety timeout ended part of the query');
+  const list = el('ul');
+  for (const issue of response.issues || []) list.append(el('li', { text: issueText(issue) }));
+  clear(box).append(el('strong', { text: 'WARN: these results are valid but not complete. ' }), `${counts.join(', ')}.`, list);
+}
+
+// ---------------------------------------------------------------------------
 // The streaming query
 // ---------------------------------------------------------------------------
 
@@ -150,7 +187,8 @@ export async function streamQuery() {
         for (const h of hits) results.append(hitNode(h, scale));
       } else if (msg.completion) {
         const c = msg.completion;
-        log.append(el('div', { text: `completion: ${c.completed ? 'certified' : 'NOT completed'} at revision ${c.finalRevision}${c.errorMessage ? `, ${c.errorMessage}` : ''}` }));
+        const why = (c.issues || []).map(issueText).join('; ');
+        log.append(el('div', { text: `completion: ${statusName(c.status)} at revision ${c.finalRevision}${c.errorMessage ? `, ${c.errorMessage}` : ''}${why ? ` (${why})` : ''}` }));
         if (c.response) {
           c.response._wall_ms = performance.now() - started;
           state.response = c.response;

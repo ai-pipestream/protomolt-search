@@ -105,6 +105,13 @@ timings with the remainder up to the total as fan-out and merge.
 Snippets are requested for an unfiltered lexical query only, the one
 shape the engine cuts them for, and the result line says so otherwise.
 
+An answer whose status is `QUERY_STATUS_WARN` shows a banner above the
+hits: how many shards answered in full, in part or not at all, whether a
+safety timeout ended part of the query, and one line per issue with its
+shard, reason and stage, and the address and error when the caller may
+see them (`docs/query-status.md`). The streaming log names the terminal
+status and the reason of a failed completion.
+
 The filter draws as one chip per top-level `&&` condition; the text
 input stays the source. A click on a group-by value in the rail adds
 `column == "value"` (shift-click `!=`), a click on a string column value
@@ -227,7 +234,8 @@ parsing, the descriptor's method list, and the JSON round trip.
 (`query-state.js`): the filter's split into conditions, the clauses a
 click adds, the calendar bucket bounds, the URL encoding, the synonym
 rules, the baseline comparison, the CSV writer, the API page's field
-inserts, and the timing's order statistics.
+inserts, the timing's order statistics, and the WARN banner's wording of a
+status and an issue.
 
 ## A demo cluster
 
