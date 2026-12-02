@@ -27,7 +27,19 @@ pub(super) struct Storage {
     pub(super) vector_mmap: bool,
 }
 
+fn blank_dense_policy(scope: &str) -> String {
+    format!("{scope}: `dense_execution_policy` is blank; name a policy file or remove the key")
+}
+
 pub(super) fn resolve_lexical(o: Options, file: &FileConfig) -> Result<Lexical, String> {
+    let policy = o.text(
+        "dense-execution-policy",
+        file.dense_execution_policy.as_deref(),
+    );
+    let blank = policy.as_deref().is_some_and(|p| p.trim().is_empty());
+    if blank || (policy.is_none() && o.bare("dense-execution-policy")) {
+        return Err(blank_dense_policy("config"));
+    }
     Ok(Lexical {
         analysis_addr: o
             .text("analysis-addr", file.analysis_addr.as_deref())
@@ -39,10 +51,7 @@ pub(super) fn resolve_lexical(o: Options, file: &FileConfig) -> Result<Lexical, 
             file.dense_quality_profile.as_deref(),
         ),
         synonyms: o.path("synonyms", file.synonyms.as_deref()),
-        dense_execution_policy: o.path(
-            "dense-execution-policy",
-            file.dense_execution_policy.as_deref(),
-        ),
+        dense_execution_policy: policy.map(PathBuf::from),
     })
 }
 
@@ -90,6 +99,12 @@ fn collection(at: &str, c: &FileCollection, config: &Config) -> Result<Collectio
     let shard_map_path = c.shard_map.as_ref().map(PathBuf::from);
     if shard_map_path.is_some() && c.nodes.is_some() {
         return Err(format!("{at}: shard_map replaces nodes; give only one"));
+    }
+    if c.dense_execution_policy
+        .as_deref()
+        .is_some_and(|p| p.trim().is_empty())
+    {
+        return Err(blank_dense_policy(at));
     }
     let shard_map = shard_map_path.as_deref().map(load_shard_map).transpose()?;
     let (node_addrs, replica_addrs) = match &shard_map {

@@ -125,10 +125,27 @@ pub struct FanoutResult {
     pub hedges_fired: u64,
     pub hedge_wins: u64,
     pub rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,
+    /// Shards the placement mask skipped. Each still has an empty entry in
+    /// `shard_hits` and a `None` in `shard_stats`, but none was consulted.
+    pub shards_skipped: Vec<u32>,
     /// Collapse fan-outs only: whether every consulted shard answered
     /// `SearchShardDone.parents_colocated`. False proves nothing, and a
     /// plain fan-out always answers false.
     pub parents_colocated: bool,
+}
+
+impl FanoutResult {
+    /// The scan stats of every consulted shard, paired with its shard index.
+    /// A skipped shard never ran, so its missing stats are not a missing
+    /// report.
+    pub(crate) fn consulted_stats(&self) -> Vec<(usize, Option<&ShardScanStats>)> {
+        self.shard_hits
+            .iter()
+            .zip(&self.shard_stats)
+            .filter(|((shard, _), _)| !self.shards_skipped.contains(shard))
+            .map(|((shard, _), stats)| (*shard as usize, stats.as_ref()))
+            .collect()
+    }
 }
 
 /// What a document-mode streaming fan-out returns (see
