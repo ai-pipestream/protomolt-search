@@ -101,6 +101,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
         while start < range_end {
             let ctl = poll_stream_control(
                 &run.ctx.scan_signals,
+                run.ctx.stream_poll_delay,
                 run.ctx.share_floors,
                 &mut floor_now,
                 &mut out.raises,
@@ -169,6 +170,7 @@ fn build_exact_stream_summary(
         fp32_logical_bytes: totals.fp32_bytes,
         fp32_pages_touched: totals.fp32_pages,
         fp32_tasks: totals.fp32_tasks,
+        parents_colocated: false,
     }
 }
 
@@ -254,8 +256,9 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
             )
         })
         .transpose()?;
-    Ok((
-        build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified),
-        identities,
-    ))
+    let mut terminal =
+        build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
+    // Only a collapse scan answers, and from the guard it scanned under.
+    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    Ok((terminal, identities))
 }

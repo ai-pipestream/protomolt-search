@@ -108,6 +108,7 @@ impl CoordinatorServiceImpl {
                     hedge_wins: 0,
                     rerank_candidates: HashMap::new(),
                     shards_skipped: Vec::new(),
+                    parents_colocated: false,
                 },
                 clustered_scan_execution(rows),
             ));

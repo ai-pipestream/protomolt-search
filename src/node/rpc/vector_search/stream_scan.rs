@@ -22,6 +22,7 @@ pub(super) struct StreamScanCtx {
     pub slot_offset: u64,
     pub segment_pruning: bool,
     pub share_floors: bool,
+    pub stream_poll_delay: Option<std::time::Duration>,
     pub identity_enabled: bool,
 }
 
@@ -144,10 +145,14 @@ fn pack_stream_batch(
 
 pub(super) fn poll_stream_control(
     signals: &StreamSignals,
+    stream_poll_delay: Option<std::time::Duration>,
     share_floors: bool,
     floor_now: &mut f32,
     raises: &mut u64,
 ) -> VectorStreamControl {
+    if let Some(delay) = stream_poll_delay {
+        std::thread::sleep(delay);
+    }
     if signals.cancelled.load(AtomicOrdering::Acquire) {
         return VectorStreamControl::Stop;
     }
@@ -287,6 +292,7 @@ fn build_stream_summary(
         fp32_logical_bytes: 0,
         fp32_pages_touched: 0,
         fp32_tasks: 0,
+        parents_colocated: false,
     }
 }
 
@@ -344,6 +350,7 @@ fn execute_stream_scan(
             || {
                 poll_stream_control(
                     &ctx.scan_signals,
+                    ctx.stream_poll_delay,
                     ctx.share_floors,
                     &mut floor_now,
                     &mut raises,
@@ -365,16 +372,16 @@ fn execute_stream_scan(
         })
         .transpose()?;
     let cancelled = ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
-    Ok((
-        build_stream_summary(
-            summary,
-            cancelled,
-            raises,
-            geo_columns_known,
-            filter_columns_known,
-            scoring_fingerprint,
-            prune,
-        ),
-        identities,
-    ))
+    let mut terminal = build_stream_summary(
+        summary,
+        cancelled,
+        raises,
+        geo_columns_known,
+        filter_columns_known,
+        scoring_fingerprint,
+        prune,
+    );
+    // Only a collapse scan answers, and from the guard it scanned under.
+    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    Ok((terminal, identities))
 }

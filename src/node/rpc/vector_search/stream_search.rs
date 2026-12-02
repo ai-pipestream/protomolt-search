@@ -149,6 +149,7 @@ struct StreamDriver {
     slot_offset: u64,
     segment_pruning: bool,
     share_floors: bool,
+    stream_poll_delay: Option<std::time::Duration>,
     stream_signals: Arc<std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>>,
     rerank_parallel: usize,
     rerank_slots: Arc<tokio::sync::Semaphore>,
@@ -195,6 +196,7 @@ async fn drive_stream_search(
         slot_offset: drv.slot_offset,
         segment_pruning: drv.segment_pruning,
         share_floors: drv.share_floors,
+        stream_poll_delay: drv.stream_poll_delay,
         identity_enabled,
     };
     let exact_fp32 = scan_ctx.start.exact_fp32_scan;
@@ -294,6 +296,7 @@ impl NodeServiceImpl {
                 slot_offset: self.config.slot_offset,
                 segment_pruning: self.knobs.segment_pruning(),
                 share_floors: self.knobs.share_floors(),
+                stream_poll_delay: self.stream_poll_delay,
                 stream_signals: Arc::clone(&self.stream_signals),
                 rerank_parallel: resolved_rerank_parallel(self.config.rerank_parallel),
                 rerank_slots: Arc::clone(&self.rerank_slots),

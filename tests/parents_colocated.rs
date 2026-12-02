@@ -1,7 +1,9 @@
 //! Reshard keeps a document's chunks on one child, and every sealed
-//! segment records whether its lineage parents are colocated on its shard:
-//! routed (keyed) ingest and a parent-routed reshard prove it; raw lineage
-//! ingest cannot, and nothing downstream launders the missing proof.
+//! segment records whether each of its rows carries the colocation proof:
+//! a row with no lineage parent or a routed (keyed) one carries it; a raw
+//! lineage row does not, and nothing downstream launders the missing
+//! proof. A collapse scan answers with it, and a coordinator claims
+//! colocation only when every shard it consulted did.
 
 mod common;
 
@@ -63,8 +65,8 @@ fn lone_key(row: u64) -> String {
     format!("{row}-lone")
 }
 
-/// Append one document, under `key` when the row was routed by it;
-/// returns the id the shard gave it.
+/// Append one document of `text`, under `key` when the row was routed by
+/// it; returns the id the shard gave it.
 async fn append(
     client: &mut NodeServiceClient<Channel>,
     text: String,
@@ -80,6 +82,16 @@ async fn append(
         }),
         ..Default::default()
     };
+    append_doc(client, doc, key).await
+}
+
+/// Append `doc`, under `key` when the row was routed by it; returns the id
+/// the shard gave it.
+async fn append_doc(
+    client: &mut NodeServiceClient<Channel>,
+    doc: AddDocumentsRequest,
+    key: Option<String>,
+) -> u64 {
     let mut request = Request::new(tokio_stream::iter([doc]));
     if let Some(key) = key {
         let encoded =
@@ -199,6 +211,10 @@ fn assert_parents_whole(output: &reshard::ReshardOutput) {
 
 #[path = "parents_colocated/compaction_keeps_no_more.rs"]
 mod compaction_keeps_no_more;
+#[path = "parents_colocated/fleet.rs"]
+mod fleet;
+#[path = "parents_colocated/fleet_verdict.rs"]
+mod fleet_verdict;
 #[path = "parents_colocated/keyed_split_paths.rs"]
 mod keyed_split_paths;
 #[path = "parents_colocated/per_segment_proof.rs"]
@@ -207,3 +223,5 @@ mod per_segment_proof;
 mod post_reshard;
 #[path = "parents_colocated/routed_and_raw.rs"]
 mod routed_and_raw;
+#[path = "parents_colocated/scan_state.rs"]
+mod scan_state;

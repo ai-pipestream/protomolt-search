@@ -159,8 +159,8 @@ pub struct ChildImage {
     /// which compaction extends as the tail applies.
     pub row_parent_ids: Vec<u64>,
     /// Whether every lineage parent with a row in this image holds all of
-    /// its live input rows here, and every row proves its parent's rows
-    /// shared one source shard (see `segments::SegmentSource`).
+    /// its live input rows here, and every row carries the colocation
+    /// proof (see `segments::SegmentSource`).
     pub parents_colocated: bool,
 }
 

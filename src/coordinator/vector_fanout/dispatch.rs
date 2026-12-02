@@ -49,6 +49,9 @@ pub(in crate::coordinator) struct ShardDispatch {
     _workers: tokio::task::JoinSet<()>,
     raised_to: Arc<Vec<AtomicU32>>,
     pub(in crate::coordinator) known: FilterKnown,
+    /// The consulted shards' colocation answers; a collapse fan-out folds
+    /// each terminal reply in.
+    pub(in crate::coordinator) colocation: crate::colocation::FleetColocation,
     /// Shards the mask did not skip; each sends exactly one reply.
     pub(in crate::coordinator) active: usize,
     pub(in crate::coordinator) hedges: Arc<AtomicU64>,
@@ -184,29 +187,30 @@ impl CoordinatorServiceImpl {
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
         let raised_to = Arc::clone(&ctx.raised_to);
         let known = Self::filter_known(filters, mask.as_ref());
+        // A shard the request already goes on without answers nothing, so
+        // the fold stays unproven for it.
+        let colocation = crate::colocation::FleetColocation::new(
+            n_nodes,
+            mask.as_ref().map(|mask| mask.skipped.as_slice()),
+        );
         let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
         let workers = self.spawn_shard_workers(&ctx, mask.as_ref(), done_tx)?;
         let active = workers.len();
 
-        let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = Vec::with_capacity(n_nodes);
-        let mut shard_stats: Vec<Option<ShardScanStats>> = Vec::with_capacity(n_nodes);
-        let mut shard_wall_ms: Vec<(u32, f32)> = Vec::with_capacity(n_nodes);
-        let mut skipped = Vec::new();
         // A skipped shard is a shard with no matching row: no hits, no
         // stats, no wall time.
-        for shard in 0..n_nodes {
-            if mask.as_ref().is_some_and(|m| m.skipped[shard]) {
-                shard_hits.push((shard as u32, Vec::new()));
-                shard_stats.push(None);
-                shard_wall_ms.push((shard as u32, 0.0));
-                skipped.push(shard as u32);
-            }
-        }
+        let skipped: Vec<u32> = (0..n_nodes as u32)
+            .filter(|shard| !asked(*shard as usize))
+            .collect();
+        let shard_hits = skipped.iter().map(|shard| (*shard, Vec::new())).collect();
+        let shard_stats = vec![None; skipped.len()];
+        let shard_wall_ms = skipped.iter().map(|shard| (*shard, 0.0)).collect();
         Ok(ShardDispatch {
             done_rx,
             _workers: workers,
             raised_to,
             known,
+            colocation,
             active,
             hedges,
             hedge_wins,

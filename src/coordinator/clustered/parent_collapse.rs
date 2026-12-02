@@ -140,6 +140,8 @@ impl ParentCollapse {
             summaries: Vec::new(),
             floors_sent: self.floors_sent,
             shards_floor_pruned: 0,
+            // The clustered provider serves rows no shard scan answered for.
+            parents_colocated: false,
         }
     }
 }
@@ -160,6 +162,7 @@ impl CoordinatorServiceImpl {
                 summaries: Vec::new(),
                 floors_sent: 0,
                 shards_floor_pruned: 0,
+                parents_colocated: false,
             });
         }
         let ranges = self.product_label_ranges().await?;
@@ -194,5 +197,23 @@ impl CoordinatorServiceImpl {
             )));
         }
         Ok(collapse.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clustered_collapse_never_claims_colocation() {
+        let collapse = ParentCollapse {
+            k: 1,
+            parents: HashMap::new(),
+            labels: HashSet::new(),
+            kth: f32::NEG_INFINITY,
+            last_floor: f32::NEG_INFINITY,
+            floors_sent: 0,
+        };
+        assert!(!collapse.finish().parents_colocated);
     }
 }

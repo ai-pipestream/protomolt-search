@@ -221,6 +221,44 @@ fn parent_collector_preserves_cross_shard_chunks_and_final_floor_ties() {
 }
 
 #[test]
+fn a_stream_claims_colocation_only_from_every_shard_it_consulted() {
+    let certificate = || stand_in_summary(QueryStatus::Success);
+    let proving = || StreamSearchSummary {
+        parents_colocated: true,
+        ..certificate()
+    };
+    let claims = |completion: StreamCompletion, shards: usize| {
+        let kept = vec![0; shards];
+        completion
+            .finish(StreamRunResult::empty(), &kept)
+            .parents_colocated
+    };
+    // Shard 1 is masked out: the summary synthesized for it is not an answer.
+    let masked_out = |shard| (shard == 1).then_some(QueryStatus::Success);
+    let mut masked = StreamCompletion::new(3, masked_out, None);
+    masked.completed(0, proving());
+    masked.completed(2, proving());
+    assert!(claims(masked, 3));
+
+    // A consulted shard that never sets the field proves nothing.
+    let mut silent = StreamCompletion::new(2, |_| None, None);
+    silent.completed(0, proving());
+    silent.completed(1, certificate());
+    assert!(!claims(silent, 2));
+
+    // Neither does a shard the request already goes on without, nor one
+    // the fan-out loses: an answer that lacks a shard claims nothing.
+    let lost_before = |shard| (shard == 1).then_some(QueryStatus::Failed);
+    let mut partial = StreamCompletion::new(2, lost_before, None);
+    partial.completed(0, proving());
+    assert!(!claims(partial, 2));
+    let mut timed_out = StreamCompletion::new(2, |_| None, None);
+    timed_out.completed(0, proving());
+    timed_out.lose(1, Status::deadline_exceeded("slow"), Duration::ZERO);
+    assert!(!claims(timed_out, 2));
+}
+
+#[test]
 fn shared_floor_never_rises_above_a_signed_boundary_or_moves_backwards() {
     let mut completion = StreamCompletion::new(2, |_| None, None);
     let first = completion

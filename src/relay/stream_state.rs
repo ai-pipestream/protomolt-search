@@ -126,6 +126,7 @@ pub(super) struct ForwardState {
     /// Rows forwarded to the parent, per child.
     pub(super) forwarded: Vec<u64>,
     started: std::time::Instant,
+    colocation: crate::colocation::FleetColocation,
 }
 
 /// The summary that stands in for a child with no certificate of its own:
@@ -178,6 +179,12 @@ impl ForwardState {
             left_out,
             forwarded: vec![0; n],
             started: std::time::Instant::now(),
+            // A child the relay goes on without answers nothing, so the
+            // fold stays unproven for it.
+            colocation: crate::colocation::FleetColocation::new(
+                n,
+                mask.map(|mask| mask.skipped.as_slice()),
+            ),
         }
     }
 
@@ -265,6 +272,7 @@ impl ForwardState {
             fp32_logical_bytes: t.fp32_logical_bytes,
             fp32_pages_touched: t.fp32_pages_touched,
             fp32_tasks: t.fp32_tasks,
+            parents_colocated: self.colocation.proven(),
         }
     }
 
@@ -302,7 +310,7 @@ impl ForwardState {
     /// A child's terminal summary: its whole scan, or for a relay below
     /// the scans of the children it did not go on without; fingerprinted
     /// the same as every other child, flags sized as the request; then
-    /// summed.
+    /// summed, and its colocation answer folded.
     pub(super) fn accept_summary(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -357,6 +365,7 @@ impl ForwardState {
             rows: summary.emitted,
             elapsed: self.started.elapsed(),
         });
+        self.colocation.answer(shard, summary.parents_colocated);
         Ok(())
     }
 

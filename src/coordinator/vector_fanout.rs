@@ -356,6 +356,7 @@ impl CoordinatorServiceImpl {
             hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
             rerank_candidates,
             shards_skipped: scan.skipped,
+            parents_colocated: false,
         }))
     }
 }

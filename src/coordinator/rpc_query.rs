@@ -160,11 +160,16 @@ impl CoordinatorServiceImpl {
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         // The backend's one index answers with the rows of every shard.
         self.require_every_shard("the clustered vector backend")?;
-        let (hits, groups, chunk_floor) = if req.collapse_parents {
+        let (hits, groups, chunk_floor, parents_colocated) = if req.collapse_parents {
             let collapsed = self
                 .clustered_parent_collapse(&request_id, &req.vector, k, filters)
                 .await?;
-            (collapsed.hits, collapsed.groups, collapsed.chunk_floor)
+            (
+                collapsed.hits,
+                collapsed.groups,
+                collapsed.chunk_floor,
+                collapsed.parents_colocated,
+            )
         } else {
             let result = self
                 .clustered_vector_candidates(&request_id, &req.vector, k, None, false, filters)
@@ -180,7 +185,7 @@ impl CoordinatorServiceImpl {
                     rerank_candidate: None,
                 })
                 .collect();
-            (hits, Vec::new(), 0.0)
+            (hits, Vec::new(), 0.0, false)
         };
         let rows = self
             .clustered_quality_identity()
@@ -192,6 +197,7 @@ impl CoordinatorServiceImpl {
                 hits,
                 groups,
                 chunk_floor,
+                parents_colocated,
                 ..Default::default()
             },
             clustered_scan_execution(rows),
@@ -255,6 +261,8 @@ impl CoordinatorServiceImpl {
             response.groups = doc.groups;
             response.chunk_floor = doc.chunk_floor;
             response.shards_floor_pruned = doc.shards_floor_pruned;
+            // Only a collapse stream claims colocation.
+            response.parents_colocated = doc.parents_colocated;
             return Ok((response, exec));
         }
         let streamed = self
@@ -358,6 +366,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         hits: result.hits,
         groups: Vec::new(),
         chunk_floor: 0.0,
+        parents_colocated: result.parents_colocated,
         ..Default::default()
     }
 }

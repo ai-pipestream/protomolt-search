@@ -25,6 +25,8 @@ pub(super) struct StreamRunResult {
     pub summaries: Vec<StreamSearchSummary>,
     pub floors_sent: u64,
     pub shards_floor_pruned: u32,
+    /// Whether every consulted shard's summary answered `parents_colocated`.
+    pub parents_colocated: bool,
 }
 
 impl StreamRunResult {
@@ -36,6 +38,7 @@ impl StreamRunResult {
             summaries: Vec::new(),
             floors_sent: 0,
             shards_floor_pruned: 0,
+            parents_colocated: false,
         }
     }
 }
@@ -112,11 +115,14 @@ struct StreamCompletion {
     remaining: usize,
     last_floor: f32,
     floors_sent: u64,
+    colocation: crate::colocation::FleetColocation,
 }
 
 impl StreamCompletion {
     /// `left_out` says why a shard is not asked: the filter ruled it out
-    /// (SUCCESS), or the request already goes on without it (FAILED).
+    /// (SUCCESS), or the request already goes on without it (FAILED). Only
+    /// the first is left out of the colocation fold: a shard the request
+    /// lost answers nothing, so the fold stays unproven.
     fn new(
         n_nodes: usize,
         left_out: impl Fn(usize) -> Option<QueryStatus>,
@@ -124,10 +130,12 @@ impl StreamCompletion {
     ) -> Self {
         let mut summaries = vec![None; n_nodes];
         let mut asked = vec![true; n_nodes];
+        let mut ruled_out = vec![false; n_nodes];
         for (shard, summary) in summaries.iter_mut().enumerate() {
             if let Some(status) = left_out(shard) {
                 *summary = Some(stand_in_summary(status));
                 asked[shard] = false;
+                ruled_out[shard] = status == QueryStatus::Success;
             }
         }
         Self {
@@ -138,6 +146,7 @@ impl StreamCompletion {
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
             floors_sent: 0,
+            colocation: crate::colocation::FleetColocation::new(n_nodes, Some(&ruled_out)),
         }
     }
 
@@ -168,6 +177,7 @@ impl StreamCompletion {
     }
 
     fn completed(&mut self, shard: usize, summary: StreamSearchSummary) {
+        self.colocation.answer(shard, summary.parents_colocated);
         self.summaries[shard] = Some(summary);
         self.remaining -= 1;
     }
@@ -202,6 +212,7 @@ impl StreamCompletion {
             .collect();
         result.shards_floor_pruned = count_shards_floor_pruned(&result.summaries);
         result.floors_sent = self.floors_sent;
+        result.parents_colocated = self.colocation.proven();
         result
     }
 }

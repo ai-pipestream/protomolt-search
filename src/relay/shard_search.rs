@@ -331,6 +331,12 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
         .collect();
     ShardScan {
         known: KnownFlags::new(&args.filters, mask.as_ref()),
+        // A child the relay goes on without answers nothing, so the fold
+        // stays unproven for it.
+        colocation: crate::colocation::FleetColocation::new(
+            n,
+            mask.as_ref().map(|mask| mask.skipped.as_slice()),
+        ),
         children,
         child_nonempty,
         exact_fp32: args.start.exact_fp32_scan,
@@ -360,6 +366,7 @@ async fn send_done(args: &ShardArgs, mut scan: ShardScan) -> Result<(), Status> 
         stats,
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
+        parents_colocated: scan.colocation.proven(),
         status: outcome.status as i32,
         coverage: Some(outcome.coverage),
         issues: outcome.issues,

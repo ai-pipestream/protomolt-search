@@ -390,9 +390,15 @@ service NodeService {
   // continue, tail the log into it, and cut over under one brief write
   // lock. Unary and long-running — the build reads the whole log and
   // re-analyzes every live document — so clients set a deadline in
-  // minutes, not seconds. Refuses by name when the shard has no WAL, the
-  // log carries unclocked records, a compaction or bulk BM25 build
-  // is already running, or the work directory is not empty.
+  // minutes, not seconds. Refuses by name when the shard has no WAL and
+  // its catalog does not qualify for compaction from its sealed segments,
+  // the log carries unclocked records, a compaction or bulk BM25 build
+  // is already running, or the work directory is not empty. A row caught
+  // between AddDocuments and AddVectors also refuses by name
+  // (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
+  // boundary, and a shard without a WAL needs one at every later seal of
+  // the run too. docs/mutations.md, "A row caught between its two calls",
+  // says what each case answers and what the caller does next.
   rpc CompactShard(CompactShardRequest) returns (CompactShardResponse);
 
   // Liveness + shape of this shard: vector count, dim, bit width, BM25
@@ -1623,11 +1629,19 @@ message SearchShardDone {
   // would otherwise read as an honest empty result set.
   repeated bool geo_columns_known = 3;
   repeated bool filter_columns_known = 4;
+  // Collapse scans only: whether every row this scan could score carries
+  // the shard's colocation proof, read under the same guard as the scan:
+  // each row names no lineage parent or arrived with a stable routing key.
+  // The answer speaks for this shard's rows only; a parent's rows on
+  // another shard are that shard's to answer for. A relay answers true
+  // only when every child it consulted did. False proves nothing, and
+  // neither does a node that never sets the field.
+  bool parents_colocated = 5;
   // SUCCESS from a node that searched its shard in full. A relay reports
   // WARN, with `coverage` and `issues`, when it left a failed child out.
-  QueryStatus status = 5;
-  QueryCoverage coverage = 6;
-  repeated QueryIssue issues = 7;
+  QueryStatus status = 6;
+  QueryCoverage coverage = 7;
+  repeated QueryIssue issues = 8;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -1957,12 +1971,12 @@ message StreamSearchSummary {
   // cannot manufacture this value; StopStreamSearch, UDP CANCEL, or a
   // broken client connection produces WARN, and so does a relay that left
   // a failed child out (its `issues` then say which).
-  QueryStatus status = 25;
+  QueryStatus status = 26;
   // A relay's count of the shards below it. Absent from a node, which is
   // one shard.
-  QueryCoverage coverage = 26;
+  QueryCoverage coverage = 27;
   // A relay's reasons for a WARN it reports on its children's behalf.
-  repeated QueryIssue issues = 27;
+  repeated QueryIssue issues = 28;
   // Candidates emitted across all batches.
   uint64 emitted = 2;
   // Calibration blocks scored.
@@ -2015,6 +2029,9 @@ message StreamSearchSummary {
   uint64 fp32_logical_bytes = 22;
   uint64 fp32_pages_touched = 23;
   uint32 fp32_tasks = 24;
+  // Collapse streams only: whether every row this scan could score carries
+  // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
+  bool parents_colocated = 25;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2445,15 +2462,28 @@ message SearchResponse {
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (`FLOOR_PRUNED`; #72).
   uint32 shards_floor_pruned = 11;
+  // `collapse_parents` only: true when every shard this request consulted
+  // answered true in its `SearchShardDone.parents_colocated` or
+  // `StreamSearchSummary.parents_colocated`. Every lineage row on those
+  // shards then arrived with a stable routing key. Under routed ingest's
+  // convention, which no node checks (every row of a lineage parent is
+  // sent under one stable key, and that key reaches one shard for as long
+  // as the rows live), no lineage parent has rows on two of them. Rows on
+  // a shard the placement mask skipped are not covered: they cannot match
+  // the request's filter, but a parent on a consulted shard may hold rows
+  // there. False proves nothing: it is the answer when any consulted shard
+  // could not vouch for its rows or never set the field, and on the
+  // clustered vector path, which runs no shard scan.
+  bool parents_colocated = 12;
   // Whether every planned shard answered in full (SUCCESS) or the hits are
   // the valid rows of a partial answer (WARN). Never FAILED: a failed
   // search is a gRPC error.
-  QueryStatus status = 12;
-  QueryCoverage coverage = 13;
+  QueryStatus status = 13;
+  QueryCoverage coverage = 14;
   // Empty exactly when `status` is SUCCESS.
-  repeated QueryIssue issues = 14;
+  repeated QueryIssue issues = 15;
   // Present when the request set `include_shard_stats`.
-  repeated ShardQueryStats shard_stats = 15;
+  repeated ShardQueryStats shard_stats = 16;
 }
 
 // One parent document's chunks in a document-mode search response.
