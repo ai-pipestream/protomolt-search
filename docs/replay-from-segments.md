@@ -284,7 +284,10 @@ The pieces that differ from the log replay:
 - **The tail** is caught up through the same seal ingest uses
   (`seal_tail`), never a log replay: writes that arrive after the cutoff
   land in the live catalog as ordinary unordered segments and the
-  cutover re-bases them behind the dense partitions; deletes and
+  cutover re-bases them behind the dense partitions (a seal refuses a
+  tail whose documents wait for their vectors, so a run that meets one
+  refuses by name: `docs/mutations.md`, "A row caught between its two
+  calls"); deletes and
   replacements after the cutoff translate through the build's id map
   into the new overlay, which stays the tombstone authority.
 
