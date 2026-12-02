@@ -263,6 +263,7 @@ fn build_stream_summary(
         fp32_logical_bytes: 0,
         fp32_pages_touched: 0,
         fp32_tasks: 0,
+        parents_colocated: false,
     }
 }
 
@@ -345,16 +346,16 @@ fn execute_stream_scan(
         })
         .transpose()?;
     let cancelled = ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
-    Ok((
-        build_stream_summary(
-            summary,
-            cancelled,
-            raises,
-            geo_columns_known,
-            filter_columns_known,
-            scoring_fingerprint,
-            prune,
-        ),
-        identities,
-    ))
+    let mut terminal = build_stream_summary(
+        summary,
+        cancelled,
+        raises,
+        geo_columns_known,
+        filter_columns_known,
+        scoring_fingerprint,
+        prune,
+    );
+    // Only a collapse scan answers, and from the guard it scanned under.
+    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    Ok((terminal, identities))
 }

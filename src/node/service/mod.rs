@@ -351,13 +351,11 @@ impl NodeServiceImpl {
         Self::adopt_layout(bm25, created)
     }
 
-    /// Whether every row this shard serves proves its lineage parent's
-    /// rows share this shard: a persisted shard whose sealed segments,
-    /// frozen part and tail all carry the proof. A shard without an index
-    /// path proves nothing.
+    /// Whether every row this shard serves right now carries the colocation
+    /// proof; a scan answers for its own rows from the guard it holds
+    /// instead.
     pub fn parents_colocated(&self) -> bool {
-        matches!(read_shard(&self.state).bm25.as_ref(),
-            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
+        read_shard(&self.state).parents_colocated()
     }
 
     /// Create an empty exact-vector store: disk-spilling at the tail's exact

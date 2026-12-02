@@ -128,6 +128,10 @@ pub struct FanoutResult {
     /// Shards the placement mask skipped. Each still has an empty entry in
     /// `shard_hits` and a `None` in `shard_stats`, but none was consulted.
     pub shards_skipped: Vec<u32>,
+    /// Collapse fan-outs only: whether every consulted shard answered
+    /// `SearchShardDone.parents_colocated`. False proves nothing, and a
+    /// plain fan-out always answers false.
+    pub parents_colocated: bool,
 }
 
 impl FanoutResult {
@@ -166,6 +170,9 @@ pub struct CollapseStreamResult {
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,
+    /// Whether every consulted shard's summary answered
+    /// `parents_colocated`. False proves nothing.
+    pub parents_colocated: bool,
 }
 
 /// Result of [`CoordinatorServiceImpl::fanout_stream_search`].

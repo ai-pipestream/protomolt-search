@@ -1610,6 +1610,14 @@ message SearchShardDone {
   // would otherwise read as an honest empty result set.
   repeated bool geo_columns_known = 3;
   repeated bool filter_columns_known = 4;
+  // Collapse scans only: whether every row this scan could score carries
+  // the shard's colocation proof, read under the same guard as the scan:
+  // each row names no lineage parent or arrived with a stable routing key.
+  // The answer speaks for this shard's rows only; a parent's rows on
+  // another shard are that shard's to answer for. A relay answers true
+  // only when every child it consulted did. False proves nothing, and
+  // neither does a node that never sets the field.
+  bool parents_colocated = 5;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -1995,6 +2003,9 @@ message StreamSearchSummary {
   uint64 fp32_logical_bytes = 22;
   uint64 fp32_pages_touched = 23;
   uint32 fp32_tasks = 24;
+  // Collapse streams only: whether every row this scan could score carries
+  // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
+  bool parents_colocated = 25;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2415,6 +2426,19 @@ message SearchResponse {
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (`FLOOR_PRUNED`; #72).
   uint32 shards_floor_pruned = 11;
+  // `collapse_parents` only: true when every shard this request consulted
+  // answered true in its `SearchShardDone.parents_colocated` or
+  // `StreamSearchSummary.parents_colocated`. Every lineage row on those
+  // shards then arrived with a stable routing key. Under routed ingest's
+  // convention, which no node checks (every row of a lineage parent is
+  // sent under one stable key, and that key reaches one shard for as long
+  // as the rows live), no lineage parent has rows on two of them. Rows on
+  // a shard the placement mask skipped are not covered: they cannot match
+  // the request's filter, but a parent on a consulted shard may hold rows
+  // there. False proves nothing: it is the answer when any consulted shard
+  // could not vouch for its rows or never set the field, and on the
+  // clustered vector path, which runs no shard scan.
+  bool parents_colocated = 12;
 }
 
 // One parent document's chunks in a document-mode search response.

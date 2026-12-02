@@ -196,6 +196,7 @@ fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Stat
         rerank_candidates,
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
+        parents_colocated: guard.parents_colocated(),
     })
 }
 
@@ -447,15 +448,7 @@ async fn drive_search_shard(
             .map_err(|e| Status::internal(format!("scan task failed: {e}")))
             .and_then(|r| r),
     };
-    let done = outcome.map(|o| DonePayload {
-        hits: o.hits.into_iter().map(|h| (h.slot, h.score, 0)).collect(),
-        stats: o.stats,
-        identities: o.identities,
-        rerank_candidates: o.rerank_candidates,
-        geo_columns_known: o.geo_columns_known,
-        filter_columns_known: o.filter_columns_known,
-    });
-    send_done_or_err(&tx, slot_offset, done).await;
+    send_done_or_err(&tx, slot_offset, outcome.map(DonePayload::from)).await;
 }
 
 impl NodeServiceImpl {

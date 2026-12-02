@@ -87,6 +87,25 @@ fn parent_collector_preserves_cross_shard_chunks_and_final_floor_ties() {
 }
 
 #[test]
+fn a_stream_claims_colocation_only_from_every_shard_it_consulted() {
+    let proving = || StreamSearchSummary {
+        parents_colocated: true,
+        ..certificate()
+    };
+    // Shard 1 is masked out: the summary synthesized for it is not an answer.
+    let mut masked = StreamCompletion::new(3, Some(&[false, true, false]), (None, None), None);
+    masked.completed(0, proving(), false);
+    masked.completed(2, proving(), false);
+    assert!(masked.finish(StreamRunResult::empty()).parents_colocated);
+
+    // A consulted shard that never sets the field proves nothing.
+    let mut silent = StreamCompletion::new(2, None, (None, None), None);
+    silent.completed(0, proving(), false);
+    silent.completed(1, certificate(), false);
+    assert!(!silent.finish(StreamRunResult::empty()).parents_colocated);
+}
+
+#[test]
 fn shared_floor_never_rises_above_a_signed_boundary_or_moves_backwards() {
     let mut completion = StreamCompletion::new(2, None, (None, None), None);
     let first = completion

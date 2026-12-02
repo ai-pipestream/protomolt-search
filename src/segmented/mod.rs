@@ -106,8 +106,8 @@ struct Frozen {
     base: u32,
     rows: u32,
     store: Arc<Bm25Store>,
-    /// Whether every lineage parent of the frozen rows is colocated on
-    /// this shard (see [`SegmentedShard::note_scattered_parent`]).
+    /// Whether every frozen row carries the colocation proof (see
+    /// [`SegmentedShard::note_scattered_parent`]).
     parents_colocated: bool,
 }
 
@@ -118,9 +118,8 @@ pub struct SegmentedShard {
     frozen: Option<Frozen>,
     tail: Bm25Store,
     tail_base: u32,
-    /// Whether every lineage parent of the tail's rows is colocated on
-    /// this shard; a row that cannot prove it clears it until the tail
-    /// freezes.
+    /// Whether every row of the tail carries the colocation proof; a row
+    /// without it clears this until the tail freezes.
     tail_parents_colocated: bool,
     facets: Vec<UnionDict>,
     map_keys: Vec<UnionDict>,
