@@ -326,7 +326,7 @@ fn segmented_provider_searches_linked_first_and_enumerates_unlinked_parts() {
     let shard = three_part_shard("seg-linked-first", 0x9702);
     let k = 10;
     let mut recall_hits = 0usize;
-    for query in shard.queries.chunks_exact(PART_DIM) {
+    for query in shard.queries.as_chunks::<PART_DIM>().0 {
         recall_hits += unary_and_streaming_agree_over_all_parts(
             &shard.provider,
             &shard.vectors,

@@ -399,7 +399,6 @@ async fn streaming_rejects_a_nested_query_for_another_collection() {
             QueryStreamRequest {
                 collection: "docs".into(),
                 query: Some(body),
-                ..Default::default()
             },
             "alice",
         ))
