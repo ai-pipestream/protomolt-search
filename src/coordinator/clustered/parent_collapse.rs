@@ -162,14 +162,9 @@ impl CoordinatorServiceImpl {
                 shards_floor_pruned: 0,
             });
         }
-        let backend = self
-            .clustered_vectors
-            .as_ref()
-            .expect("clustered parent route is selected only with a backend");
         let ranges = self.product_label_ranges().await?;
-        let allowed = self.clustered_allowed_labels(filters).await?;
-        let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), allowed, None)
+        let mut stream = self
+            .open_clustered_stream(request_id, vector, filters, None)
             .await?;
         let mut collapse = ParentCollapse {
             k: k as usize,

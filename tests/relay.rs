@@ -106,9 +106,9 @@ async fn relay_over(children: &[&str]) -> String {
 }
 
 use pipestream_search::pb::{
-    filter_query, search_query, selection_query, BooleanQuery, CompositeSearchStrategy, DenseQuery,
-    FilterQuery, LexicalQuery, QueryHit, QueryRequest, SearchQuery, SelectionOperator,
-    SelectionQuery,
+    filter_query, search_query, selection_query, BooleanQuery, CompositeSearchStrategy,
+    DenseExecutionMode, FilterQuery, LexicalQuery, QueryHit, QueryRequest, SearchQuery,
+    SelectionOperator, SelectionQuery,
 };
 
 #[path = "relay/fixtures.rs"]
@@ -116,6 +116,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "relay/aggregates_and_browse.rs"]
 mod aggregates_and_browse;
+#[path = "relay/backend_capability_intersection.rs"]
+mod backend_capability_intersection;
 #[path = "relay/child_loss.rs"]
 mod child_loss;
 #[path = "relay/dictionaries_and_diagnostics.rs"]

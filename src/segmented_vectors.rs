@@ -270,7 +270,19 @@ impl SegmentedProvider {
 
 impl VectorProvider for SegmentedProvider {
     fn descriptor(&self) -> VectorBackendDescriptor {
-        self.tail.descriptor()
+        let mut desc = self.tail.descriptor();
+        let images = self.images();
+        let all_staged = !images.is_empty()
+            && images.iter().all(|(_, _, img)| {
+                img.descriptor()
+                    .capabilities
+                    .contains(&crate::vector::VectorCapability::StagedTopK)
+            });
+        if !all_staged {
+            desc.capabilities
+                .retain(|c| *c != crate::vector::VectorCapability::StagedTopK);
+        }
+        desc
     }
 
     fn backend_config(&self) -> Result<VectorBackendConfig, VectorError> {
@@ -327,7 +339,10 @@ impl VectorProvider for SegmentedProvider {
             let allow = match options.allow {
                 Some(allow) => match allow.slice(base, base + rows) {
                     Some(part) => Some(part),
-                    None => continue,
+                    None => {
+                        acc.note_skipped();
+                        continue;
+                    }
                 },
                 None => None,
             };
@@ -356,23 +371,27 @@ impl VectorProvider for SegmentedProvider {
             .dimension()
             .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
         let nq = queries.len().checked_div(dim).unwrap_or(0);
-        let mut state = StreamState::new(&options);
+        let search_images = self.search_images();
+        let mut state = StreamState::new(&options, search_images.len() as u32);
         let shard_eligible = if options.floor_prune.is_some() {
             options.allow.map_or_else(|| self.len(), |m| m.count())
         } else {
             0
         };
-        for (base, rows, image) in self.search_images() {
-            if state.is_stopped() {
-                break;
-            }
+        for (base, rows, image) in search_images {
             let allow = match options.allow {
                 Some(allow) => match allow.slice(base, base + rows) {
                     Some(part) => Some(part),
-                    None => continue,
+                    None => {
+                        state.note_skipped();
+                        continue;
+                    }
                 },
                 None => None,
             };
+            if state.is_stopped() {
+                continue;
+            }
             let part_options = segment_options(
                 &options,
                 allow.as_ref().map(|part| part.as_mask()),

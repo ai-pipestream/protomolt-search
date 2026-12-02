@@ -28,6 +28,28 @@ pub(super) struct ClusteredVectorResult {
 }
 
 impl CoordinatorServiceImpl {
+    /// Open the clustered backend's candidate stream under the request's
+    /// filter. The backend is one index over the whole fleet, so every
+    /// shard stands behind what it answers.
+    #[cfg(feature = "net")]
+    pub(super) async fn open_clustered_stream(
+        &self,
+        request_id: &str,
+        vector: &[f32],
+        filters: &RequestFilters,
+        initial_floor: Option<f32>,
+    ) -> Result<crate::clustered_turbovec::ClusteredCandidateStream, Status> {
+        let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
+            Status::failed_precondition("clustered TurboVec backend is not configured")
+        })?;
+        let allowed = self.clustered_allowed_labels(filters).await?;
+        let stream = backend
+            .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
+            .await?;
+        self.every_shard_answered(self.vector_scan_mask(filters.tree.as_ref()).as_ref());
+        Ok(stream)
+    }
+
     /// Resolve a product filter into one packed stable-id bitmap per product
     /// shard for a vector provider that does not own document columns. No
     /// filter remains `None` and therefore costs no shard pass. An explicitly

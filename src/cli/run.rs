@@ -129,6 +129,9 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
             shard_timeout_ms: None,
             query_timeout_ms: None,
             include_shard_stats: false,
+            filter_strategy: 0,
+            enumerate_all: false,
+            staged_selection: false,
         })
         .await?
         .into_inner();

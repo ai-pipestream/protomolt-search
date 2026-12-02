@@ -77,6 +77,9 @@ impl<'a> StreamOpen<'a> {
                 initial_floor: self.initial_floor,
                 candidate_depth: self.candidate_depth,
                 enumerate_max_rows: filters.enumerate_max_rows,
+                filter_strategy: filters.filter_strategy,
+                enumerate_all: filters.enumerate_all,
+                staged_selection: filters.staged_selection,
                 patience_saturation_ppm: filters.patience_saturation_ppm,
                 patience_hops: filters.patience_hops,
                 floor_token,
@@ -92,6 +95,7 @@ impl<'a> StreamOpen<'a> {
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
                 allow_partial_results,
+                exact_fp32_scan: filters.exact_fp32_scan,
             })),
         }
     }

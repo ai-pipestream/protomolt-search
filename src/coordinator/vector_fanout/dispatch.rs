@@ -19,6 +19,8 @@ pub(in crate::coordinator) struct ShardDispatch {
     pub(in crate::coordinator) shard_hits: Vec<(u32, Vec<(u64, f32)>)>,
     pub(in crate::coordinator) shard_stats: Vec<Option<ShardScanStats>>,
     pub(in crate::coordinator) shard_wall_ms: Vec<(u32, f32)>,
+    /// Shards the mask skipped, in shard order.
+    pub(in crate::coordinator) skipped: Vec<u32>,
 }
 
 impl ShardDispatch {
@@ -110,6 +112,7 @@ impl CoordinatorServiceImpl {
         let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = Vec::with_capacity(n_nodes);
         let mut shard_stats: Vec<Option<ShardScanStats>> = Vec::with_capacity(n_nodes);
         let mut shard_wall_ms: Vec<(u32, f32)> = Vec::with_capacity(n_nodes);
+        let mut skipped = Vec::new();
         // A skipped shard is a shard with no matching row: no hits, no
         // stats, no wall time.
         for shard in 0..n_nodes {
@@ -117,6 +120,7 @@ impl CoordinatorServiceImpl {
                 shard_hits.push((shard as u32, Vec::new()));
                 shard_stats.push(None);
                 shard_wall_ms.push((shard as u32, 0.0));
+                skipped.push(shard as u32);
             }
         }
         Ok(ShardDispatch {
@@ -129,6 +133,7 @@ impl CoordinatorServiceImpl {
             shard_hits,
             shard_stats,
             shard_wall_ms,
+            skipped,
         })
     }
 

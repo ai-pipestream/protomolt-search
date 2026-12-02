@@ -380,9 +380,20 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
     let dense = DenseQuery {
         vector: vecs[0..DIM].to_vec(),
         query_text: "lithium battery energy density".to_string(),
+        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
     };
     let before_get_docs = get_documents_rpc_count();
+    let exhaustive_v = || SelectionQuery {
+        node: Some(selection_query::Node::Search(SearchQuery {
+            id: "v".to_string(),
+            query: Some(search_query::Query::Dense(DenseQuery {
+                vector: vecs[0..DIM].to_vec(),
+                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
+                ..Default::default()
+            })),
+        })),
+    };
 
     // 1. Pure DenseQuery over TCP: inline RerankCandidatePayload produces calibrated scores + snippets
     //    with ZERO GetDocuments RPCs!
@@ -428,15 +439,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                         ),
                     }),
                     clauses: vec![
-                        SelectionQuery {
-                            node: Some(selection_query::Node::Search(SearchQuery {
-                                id: "v".to_string(),
-                                query: Some(search_query::Query::Dense(DenseQuery {
-                                    vector: vecs[0..DIM].to_vec(),
-                                    ..Default::default()
-                                })),
-                            })),
-                        },
+                        exhaustive_v(),
                         SelectionQuery {
                             node: Some(selection_query::Node::Search(SearchQuery {
                                 id: "l".to_string(),

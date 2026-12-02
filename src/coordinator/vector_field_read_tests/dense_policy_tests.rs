@@ -2,6 +2,60 @@
 
 use super::*;
 
+fn doc_view_policy_point(band: u32, candidates: u32, recall: u32) -> crate::pb::DensePolicyPoint {
+    crate::pb::DensePolicyPoint {
+        k: 1,
+        filter_selectivity_ppm_min: band,
+        filter_selectivity_ppm_max: band,
+        candidates,
+        measured_recall_ppm: recall,
+        mode: DenseExecutionMode::Balanced as i32,
+        technique: crate::pb::DenseTechnique::HnswWalk as i32,
+        selection_precision: crate::pb::DenseScorePrecision::Quantized as i32,
+        output_precision: crate::pb::DenseScorePrecision::Quantized as i32,
+        filter_strategy: crate::pb::DenseFilterStrategy::Speed as i32,
+        shape: crate::pb::DenseExecutionShape::Unary as i32,
+        approximate_p50_us: 10,
+        approximate_p99_us: 20,
+        exhaustive_p50_us: 100,
+        exhaustive_p99_us: 200,
+        approximate_qps: 1000.0,
+        exhaustive_qps: 100.0,
+        ..Default::default()
+    }
+}
+
+fn build_doc_view_policy(
+    fingerprint: String,
+    live: &crate::dense_policy::LiveIdentity,
+) -> crate::dense_policy::DenseExecutionPolicy {
+    let hosts = vec![crate::dense_policy::local_host_profile()];
+    crate::dense_policy::DenseExecutionPolicy::from_document(
+        crate::pb::DenseExecutionPolicyDocument {
+            format_version: crate::dense_policy::FORMAT_VERSION,
+            policy_id: "document-view".into(),
+            embedding_model: "test".into(),
+            provider_backend: "fake-ann".into(),
+            scoring_fingerprint: fingerprint,
+            corpus_generation: live.corpus_generation,
+            corpus_rows: live.corpus_rows,
+            deleted_docs: live.deleted_docs,
+            corpus_fingerprint: live.corpus_fingerprint.clone(),
+            dimensions: 16,
+            measured_queries: 20,
+            target_recall_ppm: 950_000,
+            hardware_fingerprint: crate::dense_policy::fleet_fingerprint(&hosts),
+            node_count: 1,
+            hosts,
+            points: vec![
+                doc_view_policy_point(1_000_000, 1, 990_000),
+                doc_view_policy_point(500_000, 2, 980_000),
+            ],
+        },
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() {
     let node = node(0, false);
@@ -12,76 +66,60 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
         guard.index = Some(crate::harness::fake_ann::fake_ann_index(index));
         fingerprint
     };
-    let policy = crate::dense_policy::DenseExecutionPolicy::parse(&format!(
-        r#"
-format_version = 1
-policy_id = "document-view"
-embedding_model = "test"
-corpus_generation = 0
-corpus_rows = 2
-dimensions = 16
-provider_backend = "fake-ann"
-scoring_fingerprint = "{fingerprint}"
-measured_queries = 20
-[[points]]
-k = 1
-filter_selectivity_ppm_min = 1000000
-filter_selectivity_ppm_max = 1000000
-candidates = 1
-measured_recall_ppm = 990000
-[[points]]
-k = 1
-filter_selectivity_ppm_min = 500000
-filter_selectivity_ppm_max = 500000
-candidates = 2
-measured_recall_ppm = 980000
-"#
-    ))
-    .unwrap();
-    let owner =
-        CoordinatorServiceImpl::with_local_nodes(vec![node]).with_dense_execution_policy(policy);
+    let probe = CoordinatorServiceImpl::with_local_nodes(vec![node]);
+    let live = probe.live_dense_identity().await.unwrap();
+    let owner = probe.with_dense_execution_policy(build_doc_view_policy(fingerprint, &live));
     let key = DenseRequestKey {
         k: 1,
         candidate_depth: 0,
+        route_mode: crate::coordinator::DenseRouteMode::SingleLeaf,
         filters: None,
     };
     let unrestricted = owner
-        .resolve_dense_execution(DenseExecutionMode::Auto, 16, key)
+        .resolve_dense_execution(auto(), 16, key)
         .await
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert_eq!(unrestricted.candidate_depth, 1);
+    assert!(unrestricted.policy_qualified);
     let reader = owner
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
         .for_vector_field("semantic")
         .unwrap();
     let restricted = reader
-        .resolve_dense_execution(DenseExecutionMode::Auto, 16, key)
+        .resolve_dense_execution(auto(), 16, key)
         .await
-        .unwrap();
-    assert_eq!(restricted.resolved_mode, DenseExecutionMode::Ann as i32);
+        .unwrap()
+        .outcome;
+    assert_eq!(
+        restricted.resolved_mode,
+        DenseExecutionMode::Balanced as i32
+    );
     assert_eq!(restricted.filter_selectivity_ppm, 500_000);
     assert_eq!(restricted.candidate_depth, 2);
     assert_eq!(
         restricted.policy_point.unwrap().measured_recall_ppm,
         980_000
     );
-    // An explicit depth from the unfiltered point cannot borrow its evidence.
-    assert_eq!(
-        reader
-            .resolve_dense_execution(
-                DenseExecutionMode::Auto,
-                16,
-                DenseRequestKey {
-                    candidate_depth: 1,
-                    ..key
-                }
-            )
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::FailedPrecondition
-    );
+    let mismatched_depth = DenseRequestKey {
+        candidate_depth: 1,
+        ..key
+    };
+    let err = reader
+        .resolve_dense_execution(auto(), 16, mismatched_depth)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+}
+
+fn auto() -> crate::dense_execution::DenseRequest {
+    crate::dense_execution::DenseRequest {
+        mode: DenseExecutionMode::Auto,
+        precision: crate::pb::DensePrecisionRequest::Auto,
+        filter_strategy: crate::pb::DenseFilterStrategy::Default,
+    }
 }
 
 #[tokio::test]
@@ -128,6 +166,14 @@ async fn dense_policy_selectivity_uses_authorized_vector_membership() {
             .code(),
         tonic::Code::PermissionDenied
     );
+    assert_granted_selectivity_and_staleness(&nodes, &owner, &private).await;
+}
+
+async fn assert_granted_selectivity_and_staleness(
+    nodes: &[Arc<crate::node::NodeServiceImpl>],
+    owner: &CoordinatorServiceImpl,
+    private: &RequestFilters,
+) {
     let mut decision = access("semantic", FieldAction::Use);
     decision
         .field_permissions
@@ -145,7 +191,7 @@ async fn dense_policy_selectivity_uses_authorized_vector_membership() {
         .unwrap();
     assert_eq!(
         reader
-            .dense_filter_selectivity(Some(&private), 2)
+            .dense_filter_selectivity(Some(private), 2)
             .await
             .unwrap(),
         0
@@ -154,13 +200,13 @@ async fn dense_policy_selectivity_uses_authorized_vector_membership() {
         owner
             .for_vector_field("missing")
             .unwrap()
-            .dense_filter_selectivity(Some(&private), 2)
+            .dense_filter_selectivity(Some(private), 2)
             .await
             .unwrap_err()
             .code(),
         tonic::Code::FailedPrecondition
     );
-    assert_pinned_selectivity_goes_stale(&nodes, &reader).await;
+    assert_pinned_selectivity_goes_stale(nodes, &reader).await;
 }
 
 /// A read pinned before a delete refuses; a fresh read sees the new view.

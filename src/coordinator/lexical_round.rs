@@ -293,8 +293,10 @@ impl CoordinatorServiceImpl {
 }
 
 type FloorRelay = (Arc<watch::Sender<f32>>, watch::Receiver<f32>);
-/// A shard's index, how long it was given, and its reply.
+/// What one task of a round returns: its index, how long it was given, and
+/// its reply.
 type RoundTask = (usize, Duration, Result<Bm25Reply, Status>);
+/// One shard's part of a round.
 struct ShardRound {
     shard: u32,
     request: Bm25QueryRequest,

@@ -86,6 +86,13 @@ fn assert_warns_of_the_dead_shard(name: &str, answer: &QueryResponse, whole: &Qu
     );
 }
 
+fn dense_coverage(answer: &QueryResponse) -> Option<i32> {
+    answer
+        .dense_execution
+        .as_ref()
+        .map(|receipt| receipt.coverage)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unreachable_shard_leaves_a_warn_answer_when_the_request_does_not_say() {
     let fleets = fleets().await;
@@ -102,11 +109,38 @@ async fn an_unreachable_shard_leaves_a_warn_answer_when_the_request_does_not_say
             .await
             .unwrap();
         assert_warns_of_the_dead_shard(name, &unsaid, &whole);
+        // The exhaustive receipt certifies every admitted row of the whole
+        // fleet, and nothing once a shard is missing.
+        if name == "dense" {
+            let certified = DenseCoverage::ExhaustiveCertified as i32;
+            assert_eq!(dense_coverage(&whole), Some(certified));
+            let candidates = DenseCoverage::CandidateSet as i32;
+            assert_eq!(dense_coverage(&unsaid), Some(candidates));
+        }
         let asked = query(&fleets.strict, asking(selection, Some(true)))
             .await
             .unwrap();
         assert_warns_of_the_dead_shard(name, &asked, &whole);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_dense_scan_warns_of_an_unreachable_shard_and_certifies_nothing() {
+    let fleets = fleets().await;
+    let request = || asking(dense_leaf("vec", &fleets.qvec), None);
+    let whole = query(&fleets.whole.clone().with_stream_search(true), request())
+        .await
+        .unwrap();
+    assert_eq!(whole.status, QueryStatus::Success as i32);
+    let certified = DenseCoverage::ExhaustiveCertified as i32;
+    assert_eq!(dense_coverage(&whole), Some(certified));
+
+    let streamed = query(&fleets.lenient.clone().with_stream_search(true), request())
+        .await
+        .unwrap();
+    assert_warns_of_the_dead_shard("dense, streamed", &streamed, &whole);
+    let candidates = DenseCoverage::CandidateSet as i32;
+    assert_eq!(dense_coverage(&streamed), Some(candidates));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -205,6 +239,47 @@ async fn shard_stats_list_every_shard_asked_when_the_request_wants_them() {
             ),
         ]
     );
+}
+
+/// Routes whose answers are exact sets, each with the start of the name it
+/// executes under.
+fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+    let both_legs = vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
+    let must = vec![
+        lexical_leaf("body", "document"),
+        cel_filter("adult", "year >= 1"),
+    ];
+    [
+        ("browse", cel_filter("f", "year >= 2")),
+        ("boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
+        (
+            "hybrid_search:decomposed",
+            composite(
+                SelectionOperator::Or,
+                both_legs,
+                Some(selection_score_strategy::Strategy::Decomposed(
+                    DecomposedScore::default(),
+                )),
+            ),
+        ),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_that_needs_every_shard_counts_each_one_and_fails_without_one() {
+    let fleets = fleets().await;
+    for (route, selection) in routes_that_need_every_shard(&fleets.qvec) {
+        let whole = query(&fleets.whole, asking(selection.clone(), None))
+            .await
+            .unwrap();
+        assert!(whole.executed.starts_with(route), "{}", whole.executed);
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{route}");
+        assert_eq!(whole.coverage, coverage(2, 2, 0), "{route}");
+        let error = query(&fleets.lenient, asking(selection, Some(true)))
+            .await
+            .expect_err("the route cannot answer without the dead shard");
+        assert_eq!(error.code(), tonic::Code::Unavailable, "{route}: {error}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

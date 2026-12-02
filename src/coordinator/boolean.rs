@@ -188,6 +188,7 @@ impl CoordinatorServiceImpl {
                 .map_err(|e| Status::internal(format!("boolean evaluation task failed: {e}")))??;
             self.fold_boolean_response(&mut fold, shard, response)?;
         }
+        self.every_shard_answered(mask.as_ref());
         fold.refuse_unknown()?;
         self.check_visibility_columns(&fold.visibility_known)?;
         let BooleanFold {

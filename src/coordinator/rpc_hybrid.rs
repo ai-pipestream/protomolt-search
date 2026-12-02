@@ -20,7 +20,7 @@ impl CoordinatorServiceImpl {
             let req = request.into_inner();
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
-                let mut response = scoped.execute_hybrid_rpc(req).await?;
+                let (mut response, _) = scoped.execute_hybrid_with_evidence(req).await?;
                 response.set_outcome(scoped.disclosed_outcome()?);
                 Ok(Response::new(response))
             })
@@ -29,49 +29,52 @@ impl CoordinatorServiceImpl {
         .await
     }
 
-    async fn execute_hybrid_rpc(
+    /// The hybrid search of an admitted request, with what its vector
+    /// scan did.
+    pub(crate) async fn execute_hybrid_with_evidence(
         &self,
         req: HybridSearchRequest,
-    ) -> Result<HybridSearchResponse, Status> {
+    ) -> Result<(HybridSearchResponse, DenseScanExecution), Status> {
         let k = self.resolve_k(req.k)?;
         validate_hybrid_rpc_query(&req)?;
-        let request_id = if req.request_id.is_empty() {
-            format!(
-                "req-{}-{}",
-                std::process::id(),
-                REQUEST_COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
-            )
-        } else {
-            req.request_id.clone()
-        };
+        let request_id = Self::next_hybrid_request_id(&req.request_id);
         let filters = self.hybrid_rpc_filters(&req, k)?;
         let legs = hybrid_rpc_legs(&req, k)?;
-        let (mut hits, mut cascade_hits, mut debug) = match legs.fusion_mode {
+        let runs_vector = matches!(
+            legs.fusion_mode,
+            FusionMode::Cascade | FusionMode::Unspecified
+        ) || legs.vector_weight != 0.0;
+        let rows = self
+            .check_hybrid_raw_controls(&req, legs.fusion_mode, runs_vector)
+            .await?;
+        let (mut hits, mut cascade_hits, mut debug, mut exec) = match legs.fusion_mode {
             FusionMode::Cascade | FusionMode::Unspecified => {
-                let (cascade_hits, debug) = self
-                    .fanout_cascade_with_terms(CascadeQuery::from_request(
-                        &request_id,
-                        &req,
-                        k,
-                        legs.min_vector_score,
-                        &filters,
-                    )?)
-                    .await?;
-                (Vec::new(), cascade_hits, debug)
+                let query = CascadeQuery::from_request(
+                    &request_id,
+                    &req,
+                    k,
+                    legs.min_vector_score,
+                    &filters,
+                )?;
+                let (cascade_hits, debug, exec) = self.fanout_cascade_with_terms(query).await?;
+                (Vec::new(), cascade_hits, debug, exec)
             }
             _ => {
-                let (hits, debug) = self
-                    .fanout_hybrid_with_terms(HybridQuery::from_request(
-                        &request_id,
-                        &req,
-                        k,
-                        legs,
-                        &filters,
-                    )?)
-                    .await?;
-                (hits, Vec::new(), debug)
+                let query = HybridQuery::from_request(&request_id, &req, k, legs, &filters)?;
+                let (hits, debug, exec) = self.fanout_hybrid_with_terms(query).await?;
+                (hits, Vec::new(), debug, exec)
             }
         };
+        if exec.evidence.rows == 0 {
+            exec.evidence.rows = rows;
+        }
+        if runs_vector && req.enumerate_all {
+            crate::dense_execution::verify_exhaustive_scan(
+                crate::dense_execution::Route::EnumerateAll,
+                &exec.evidence,
+            )
+            .map_err(dense_status)?;
+        }
         if let Some(boost) = &req.boost {
             self.apply_boost(
                 boost,
@@ -82,13 +85,45 @@ impl CoordinatorServiceImpl {
             )
             .await?;
         }
-        Ok(HybridSearchResponse {
-            request_id,
-            hits,
-            cascade_hits,
-            debug,
-            ..Default::default()
-        })
+        Ok((
+            HybridSearchResponse {
+                request_id,
+                hits,
+                cascade_hits,
+                debug,
+                ..Default::default()
+            },
+            exec,
+        ))
+    }
+
+    async fn check_hybrid_raw_controls(
+        &self,
+        req: &HybridSearchRequest,
+        fusion_mode: FusionMode,
+        runs_vector: bool,
+    ) -> Result<u64, Status> {
+        let raw = raw_hybrid_controls(req);
+        if runs_vector {
+            let decomposed = fusion_mode == FusionMode::Decomposed;
+            self.validate_hybrid_raw_dense_controls(&raw, decomposed)
+                .await
+        } else {
+            crate::dense_execution::validate_raw_controls(&raw, None).map_err(dense_status)?;
+            Ok(0)
+        }
+    }
+
+    fn next_hybrid_request_id(request_id: &str) -> String {
+        if request_id.is_empty() {
+            format!(
+                "req-{}-{}",
+                std::process::id(),
+                REQUEST_COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
+            )
+        } else {
+            request_id.to_string()
+        }
     }
 
     fn hybrid_rpc_filters(
@@ -99,6 +134,9 @@ impl CoordinatorServiceImpl {
         // Compile one filter tree for both retrieval legs.
         let mut filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
         filters.enumerate_max_rows = req.enumerate_max_rows;
+        filters.filter_strategy = req.filter_strategy;
+        filters.enumerate_all = req.enumerate_all;
+        filters.staged_selection = req.staged_selection;
         filters.patience_saturation_ppm = req.patience_saturation_ppm;
         filters.patience_hops = req.patience_hops;
         filters.floor_prune = req.floor_prune;
@@ -107,6 +145,21 @@ impl CoordinatorServiceImpl {
         filters.floor_clamp_min = req.floor_clamp_min;
         filters.include_rerank_candidate = req.include_rerank_candidate;
         Ok(filters)
+    }
+}
+
+fn raw_hybrid_controls(req: &HybridSearchRequest) -> crate::dense_execution::RawDenseControls {
+    crate::dense_execution::RawDenseControls {
+        collapse_parents: false,
+        filter_strategy: req.filter_strategy,
+        enumerate_all: req.enumerate_all,
+        staged_selection: req.staged_selection,
+        enumerate_max_rows: req.enumerate_max_rows,
+        patience_saturation_ppm: req.patience_saturation_ppm,
+        patience_hops: req.patience_hops,
+        floor_prune: req.floor_prune,
+        floor_greediness_ppm: req.floor_greediness_ppm,
+        floor_clamp_min: req.floor_clamp_min,
     }
 }
 

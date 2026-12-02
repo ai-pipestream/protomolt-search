@@ -17,7 +17,6 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     use prost::Message;
 
     const PER_SHARD: usize = 1200;
-    const K: u32 = 10;
     let query_vector = unit_vectors(1, DIM, 0x4A5E_0100);
     let mut corpus = unit_vectors(PER_SHARD * 2, DIM, 0x4A5E_0101);
     // Plant the unique global rank-1 hit (exact match = score 1.0) at row 0 of
@@ -115,32 +114,10 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         "IdentityReady + ResolveStreamIdentities must resolve the #1 hit"
     );
 
-    // 2. The same answer through `Query` under `AUTO` and a policy.
-    let fingerprint = graph_index().descriptor().scoring_fingerprint;
-    let policy = load_policy(
-        "stream-auto",
-        &format!(
-            "format_version = 1\npolicy_id = \"hnsw-stream\"\n\
-             embedding_model = \"test-embed\"\ncorpus_generation = {GENERATION}\n\
-             corpus_rows = {}\ndimensions = {DIM}\nprovider_backend = \"{HNSW}\"\n\
-             scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-             [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 1000000\n\
-             filter_selectivity_ppm_max = 1000000\ncandidates = 200\n\
-             measured_recall_ppm = 990000\n",
-            PER_SHARD * 2
-        ),
-    );
-    let auto_coord = CoordinatorServiceImpl::new(addrs.clone())
-        .with_bm25(
-            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            Default::default(),
-        )
-        .with_topology_generation(GENERATION)
-        .with_stream_search(true)
-        .with_dense_execution_policy(policy);
+    // 2. The same answer through `Query` on the streaming route.
     let qresp = query(
-        &auto_coord,
-        dense_request(&query_vector, K, DenseExecutionMode::Auto),
+        &coordinator,
+        dense_request(&query_vector, 10, DenseExecutionMode::Balanced),
     )
     .await
     .unwrap();

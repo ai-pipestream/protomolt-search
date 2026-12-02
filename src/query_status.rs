@@ -168,6 +168,30 @@ impl crate::pb::QueryStreamCompletion {
     }
 }
 
+/// Accept what a shard said about its own answer: complete, or partial
+/// with its causes when the caller accepts a partial answer.
+pub fn complete_or_refused(
+    shard: usize,
+    status: i32,
+    issues: &[QueryIssue],
+    allow_partial: bool,
+) -> Result<(), Status> {
+    let complete = status == QueryStatus::Success as i32 && issues.is_empty();
+    let partial = status == QueryStatus::Warn as i32 && !issues.is_empty() && allow_partial;
+    if complete || partial {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "shard {shard} reported status {status} with {} issues to a caller that {}",
+        issues.len(),
+        if allow_partial {
+            "accepts a partial answer only with its causes"
+        } else {
+            "refuses a partial answer"
+        }
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

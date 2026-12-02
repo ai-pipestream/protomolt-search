@@ -155,6 +155,20 @@ The query then fails with `UNAVAILABLE` and names the row and the stage.
   answered. A reranker that times out or cannot be reached leaves every
   score and position of the stage before it as it was.
 
+## Dense execution receipts
+
+A dense query's receipt says how far its scan went, and it is built from the
+shards that answered in full. An answer that goes on without a shard never
+certifies exhaustive coverage: its receipt reports
+`DENSE_COVERAGE_CANDIDATE_SET` even when every shard that answered was
+enumerated. A complete answer under `REPLICA_FAILOVER` keeps the coverage
+its shards certify.
+
+The dense policy optimizer measures whole answers only. It asks for each
+measured query with `allow_partial_results` off, and a measured query that a
+replica answered for its primary ends the sweep with `ABORTED`, so no point
+is fitted to a fleet that changed under it.
+
 ## Routes that need every shard
 
 A missing shard fails these routes whatever the request accepts, because
@@ -162,6 +176,11 @@ their answers are counts or exact sets that part of the fleet cannot give:
 decomposed hybrid, the boolean fan-out, browse, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking, lineage reads,
 membership reads, the clustered vector backend, and variants.
+
+An answer of browse, the boolean fan-out or decomposed hybrid counts every
+shard it asked as complete, since it stands only when each of them answered.
+The clustered vector backend is one index over the whole fleet, so its
+answer counts every shard the request's filter did not rule out.
 
 ## What a restricted caller sees
 
@@ -214,7 +233,11 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 - `tests/query_api/shard_loss.rs`: an unreachable shard on the dense,
   lexical and FP32 routes under each value of `allow_partial_results`,
   unary and streamed; zero shards answering; shard statistics; shards that
-  score in different spaces.
+  score in different spaces; the dense receipt of an answer that went on
+  without a shard; browse, boolean and decomposed hybrid counting every
+  shard and failing without one.
+- `tests/clustered_turbovec.rs`: the clustered backend and the shard
+  fan-out report the same coverage.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query

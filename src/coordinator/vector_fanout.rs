@@ -68,6 +68,9 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             geo_filters: ctx.filters.geo.clone(),
             filter: ctx.shard_filters.get(shard as usize).cloned().flatten(),
             enumerate_max_rows: ctx.filters.enumerate_max_rows,
+            filter_strategy: ctx.filters.filter_strategy,
+            enumerate_all: ctx.filters.enumerate_all,
+            staged_selection: ctx.filters.staged_selection,
             patience_saturation_ppm: ctx.filters.patience_saturation_ppm,
             patience_hops: ctx.filters.patience_hops,
             floor_prune: ctx.filters.floor_prune,
@@ -81,6 +84,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             floor_clamp_min: ctx.filters.floor_clamp_min,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
+            exact_fp32_scan: ctx.filters.exact_fp32_scan,
         })),
     })
 }
@@ -323,6 +327,7 @@ impl CoordinatorServiceImpl {
             hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
             hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
             rerank_candidates,
+            shards_skipped: scan.skipped,
         })
     }
 }

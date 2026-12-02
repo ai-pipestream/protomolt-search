@@ -36,19 +36,12 @@ impl DecomposedRun<'_> {
         initial_floor: Option<f32>,
     ) -> Result<(), Status> {
         let input = self.round.query().input();
-        let backend = coordinator
-            .clustered_vectors
-            .as_ref()
-            .expect("clustered route selected");
         let ranges = coordinator.product_label_ranges().await?;
-        let allowed = coordinator
-            .clustered_allowed_labels(input.filters())
-            .await?;
-        let mut stream = backend
-            .candidate_stream(
+        let mut stream = coordinator
+            .open_clustered_stream(
                 input.request_id(),
-                input.vector().to_vec(),
-                allowed,
+                input.vector(),
+                input.filters(),
                 initial_floor,
             )
             .await?;

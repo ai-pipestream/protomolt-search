@@ -25,6 +25,23 @@ pub(super) struct StreamScanCtx {
     pub identity_enabled: bool,
 }
 
+impl StreamScanCtx {
+    /// Send a scoped scan's read receipt, when it has one, ahead of its rows.
+    pub(super) fn send_read_receipt(
+        &self,
+        receipt: Option<crate::pb::VectorReadReceipt>,
+    ) -> Result<(), Status> {
+        let Some(receipt) = receipt else {
+            return Ok(());
+        };
+        self.scan_tx
+            .blocking_send(Ok(StreamSearchResponse {
+                payload: Some(stream_search_response::Payload::ReadReady(receipt)),
+            }))
+            .map_err(|_| Status::cancelled("scoped scan response closed"))
+    }
+}
+
 fn build_stream_options<'a>(
     index: &VectorIndex,
     start: &StartStreamSearch,
@@ -41,6 +58,23 @@ fn build_stream_options<'a>(
     check_enumerate_threshold(index, start.enumerate_max_rows)?;
     if let Some(rows) = start.enumerate_max_rows {
         options = options.with_enumerate_max_rows(rows as usize);
+    }
+    if start.staged_selection {
+        return Err(Status::failed_precondition(
+            "staged top-k selection is served on the unary search route; a stream completes \
+             as an exhaustive scan",
+        ));
+    }
+    let controls = selection_controls(index, start.filter_strategy, start.enumerate_all, false)?;
+    options.filter_routing = controls.filter_routing;
+    if controls.enumerate_all {
+        options.allow = Some(
+            options
+                .allow
+                .unwrap_or(crate::vector::Mask::All(index.len())),
+        );
+        options.filter_regime = Some(crate::vector::FilterRegime::Enumerate);
+        options.enumerate_max_rows = None;
     }
     if let Some(patience) =
         check_patience_options(index, start.patience_saturation_ppm, start.patience_hops)?
@@ -69,13 +103,13 @@ fn build_stream_options<'a>(
 }
 
 /// What the packing of one batch reads besides the batch itself.
-struct BatchPacking<'a> {
-    slot_offset: u64,
-    parents: Option<&'a ParentMap>,
+pub(super) struct BatchPacking<'a> {
+    pub(super) slot_offset: u64,
+    pub(super) parents: Option<&'a ParentMap>,
     /// The identities of the scan's own read, when the stream attaches each
     /// row's identity to the batch that carries the row.
-    identities: Option<&'a crate::source_archive::IdentitySnapshot>,
-    include_rerank_candidate: bool,
+    pub(super) identities: Option<&'a crate::source_archive::IdentitySnapshot>,
+    pub(super) include_rerank_candidate: bool,
 }
 
 /// Pack a batch's rows, and beside them one identity per row when the
@@ -108,7 +142,7 @@ fn pack_stream_batch(
     StreamSearchBatch { hits, identities }
 }
 
-fn poll_stream_control(
+pub(super) fn poll_stream_control(
     signals: &StreamSignals,
     share_floors: bool,
     floor_now: &mut f32,
@@ -129,7 +163,7 @@ fn poll_stream_control(
 }
 
 /// The identities of the rows the scan reads, captured under its guard.
-fn scan_identity_snapshot(
+pub(super) fn scan_identity_snapshot(
     guard: &ShardState,
 ) -> Result<crate::source_archive::IdentitySnapshot, Status> {
     Ok(guard
@@ -141,7 +175,7 @@ fn scan_identity_snapshot(
         .unwrap_or_default())
 }
 
-fn build_scan_identities(
+pub(super) fn build_scan_identities(
     guard: &ShardState,
     slot_offset: u64,
     index_len: usize,
@@ -198,13 +232,7 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         ctx.start.read_context.as_ref(),
         ctx.segment_pruning,
     )?;
-    if let Some(receipt) = receipt {
-        ctx.scan_tx
-            .blocking_send(Ok(StreamSearchResponse {
-                payload: Some(stream_search_response::Payload::ReadReady(receipt)),
-            }))
-            .map_err(|_| Status::cancelled("scoped scan response closed"))?;
-    }
+    ctx.send_read_receipt(receipt)?;
     execute_stream_scan(
         &ctx,
         &guard,
@@ -249,10 +277,20 @@ fn build_stream_summary(
         patience_stopped: summary.patience_stopped,
         end_reason,
         floor_pruned: summary.floor_pruned,
+        parts_total: summary.parts.total,
+        parts_skipped: summary.parts.skipped,
+        parts_walked: summary.parts.walked,
+        parts_enumerated: summary.parts.enumerated,
+        parts_scanned: summary.parts.scanned,
+        parts_staged: summary.parts.staged,
+        fp32_rows_scored: 0,
+        fp32_logical_bytes: 0,
+        fp32_pages_touched: 0,
+        fp32_tasks: 0,
     }
 }
 
-fn emit_stream_batch(
+pub(super) fn emit_stream_batch(
     batch: &crate::vector::VectorStreamBatch<'_>,
     ctx: &StreamScanCtx,
     packing: &BatchPacking<'_>,

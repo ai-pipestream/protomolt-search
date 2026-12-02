@@ -16,7 +16,7 @@ use crate::pb::{
     DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus,
     ShardQueryStats,
 };
-use crate::query_status::{may_degrade, shard_reason, QueryOutcome};
+use crate::query_status::{complete_or_refused, may_degrade, shard_reason, QueryOutcome};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Coverage {
@@ -236,6 +236,18 @@ impl RequestScope {
         }
     }
 
+    /// Count each shard no fan-out reported, except those `skipped`, as
+    /// standing behind the answer in full. Nothing is recorded about any
+    /// shard's health or statistics.
+    pub(crate) fn every_shard_answered(&self, skipped: Option<&[bool]>) {
+        for (shard, coverage) in self.state().shards.iter_mut().enumerate() {
+            let skipped = skipped.is_some_and(|skipped| skipped[shard]);
+            if *coverage == Coverage::Unplanned && !skipped {
+                *coverage = Coverage::Complete;
+            }
+        }
+    }
+
     /// Take over what a shard said about its own answer. A relay may report
     /// the shards below it it went on without: its coverage counts in place
     /// of the relay's one shard, and each of its issues is listed under the
@@ -351,6 +363,13 @@ impl RequestScope {
         )))
     }
 
+    /// Whether every planned shard, and every shard below a relay,
+    /// answered in full so far.
+    pub(crate) fn whole(&self) -> bool {
+        let coverage = self.outcome().coverage;
+        coverage.shards_partial == 0 && coverage.shards_missing == 0
+    }
+
     /// The status, coverage and issues as they stand.
     pub(crate) fn outcome(&self) -> QueryOutcome {
         let state = self.state();
@@ -405,30 +424,6 @@ fn retained_row_needs(stage: &str, id: u64) -> Status {
         "{stage} needs row {id}, kept from a shard that stopped answering; the query cannot be \
          completed without that shard"
     ))
-}
-
-/// Accept what a shard said about its own answer: complete, or partial
-/// with its causes when the caller accepts a partial answer.
-pub(crate) fn complete_or_refused(
-    shard: usize,
-    status: i32,
-    issues: &[QueryIssue],
-    allow_partial: bool,
-) -> Result<(), Status> {
-    let complete = status == QueryStatus::Success as i32 && issues.is_empty();
-    let partial = status == QueryStatus::Warn as i32 && !issues.is_empty() && allow_partial;
-    if complete || partial {
-        return Ok(());
-    }
-    Err(Status::internal(format!(
-        "shard {shard} reported status {status} with {} issues to a caller that {}",
-        issues.len(),
-        if allow_partial {
-            "accepts a partial answer only with its causes"
-        } else {
-            "refuses a partial answer"
-        }
-    )))
 }
 
 #[cfg(test)]

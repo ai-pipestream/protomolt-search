@@ -29,6 +29,7 @@ mod service;
 mod shard_legs;
 mod shard_scan;
 mod shard_search;
+mod shard_start;
 mod signals;
 mod stream_forward;
 mod stream_identity;

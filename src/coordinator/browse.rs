@@ -89,6 +89,7 @@ impl CoordinatorServiceImpl {
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             fold.fold_shard(shard, &response)?;
         }
+        self.every_shard_answered(mask.as_ref());
         self.check_visibility_columns(&visibility_known)?;
         fold.refuse_unknown(filters)?;
         Ok(fold.finish(k))

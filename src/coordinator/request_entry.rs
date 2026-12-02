@@ -289,6 +289,14 @@ impl CoordinatorServiceImpl {
             .is_some_and(|scope| scope.is_lost(shard))
     }
 
+    /// Whether every shard this request asked answered in full. Outside a
+    /// request nothing is left out.
+    pub(crate) fn answer_is_whole(&self) -> bool {
+        self.request_scope
+            .as_ref()
+            .is_none_or(|scope| scope.whole())
+    }
+
     /// Whether this request goes on without any shard.
     pub(in crate::coordinator) fn any_shard_lost(&self) -> bool {
         self.request_scope
@@ -404,7 +412,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<(), Status> {
         match &self.request_scope {
             Some(scope) => scope.below(shard, status, coverage, issues),
-            None => super::request_scope::complete_or_refused(shard, status, &issues, false),
+            None => crate::query_status::complete_or_refused(shard, status, &issues, false),
         }
     }
 }

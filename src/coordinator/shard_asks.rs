@@ -6,6 +6,19 @@ use super::*;
 use crate::pb::QueryStage;
 
 impl CoordinatorServiceImpl {
+    /// Count every shard `mask` does not rule out as standing behind the
+    /// request's answer in full. For a route that fails unless each shard
+    /// it asks answers, once its fan-out is through, and for the clustered
+    /// backend, whose one index holds the rows of every shard.
+    pub(in crate::coordinator) fn every_shard_answered(
+        &self,
+        mask: Option<&crate::placement::ShardMask>,
+    ) {
+        if let Some(scope) = &self.request_scope {
+            scope.every_shard_answered(mask.map(|mask| mask.skipped.as_slice()));
+        }
+    }
+
     /// Make one call to each of `shards` the request still asks and return
     /// the answers in shard order. Every call is bounded by the shard
     /// timeout. A shard that fails is left out when the request goes on

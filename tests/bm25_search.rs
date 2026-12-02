@@ -10,8 +10,8 @@ use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
     bm25_query_stream_request, bm25_query_stream_response, AddDocumentsRequest, AnalysisSpec,
-    Bm25Hit, Bm25QueryRequest, Bm25QueryStreamRequest, GetDocumentsRequest, QueryStatus,
-    StopBm25Query, TermStatsRequest,
+    Bm25Hit, Bm25QueryRequest, Bm25QueryStreamRequest, GetDocumentsRequest, StopBm25Query,
+    TermStatsRequest,
 };
 use pipestream_search::postings::Bm25Index;
 use tokio::sync::mpsc;
@@ -791,9 +791,6 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
                 }
             }
             Some(bm25_query_stream_response::Payload::Completion(done)) => break done,
-            Some(bm25_query_stream_response::Payload::Done(_)) => {
-                panic!("server emitted obsolete uncertified Done")
-            }
             _ => {}
         }
     };
@@ -816,8 +813,9 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
     mock.abort();
 }
 
+/// Over gRPC `Stop` races the end of the scan: either certificate is legal, a mixed one is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bm25_stream_stop_is_an_incomplete_certificate() {
+async fn bm25_stream_stop_ends_in_a_consistent_certificate() {
     let (analysis, mock) = start_mock_analysis().await;
     let (addrs, handles) = start_doc_shards(&analysis).await;
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
@@ -859,13 +857,12 @@ async fn bm25_stream_stop_is_an_incomplete_certificate() {
             .message()
             .await
             .unwrap()
-            .expect("incomplete completion");
+            .expect("terminal completion");
         if let Some(bm25_query_stream_response::Payload::Completion(completion)) = event.payload {
             break completion;
         }
     };
-    assert_eq!(completion.status, QueryStatus::Warn as i32);
-    assert!(completion.response.is_none());
+    assert_eq!(completion.response.is_some(), completion.certified());
 
     for handle in handles {
         handle.abort();

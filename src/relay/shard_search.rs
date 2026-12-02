@@ -22,6 +22,7 @@ use crate::pb::{
 use super::map::MapSnapshot;
 use super::merge_util::{by_score_then_id, KnownFlags};
 use super::shard_scan::{map_moved, on_shard_event, ShardEvent, ShardScan};
+use super::shard_start::{read_start, shard_filters};
 use super::stream_search::{await_vector_rows, child_error, sync_map_changes};
 use super::{grpc_timeout, RelayService};
 
@@ -80,6 +81,9 @@ fn child_start(
         geo_filters: filters.geo.clone(),
         filter: CoordinatorServiceImpl::shard_filter_tree(filters, mask, child),
         enumerate_max_rows: filters.enumerate_max_rows,
+        filter_strategy: filters.filter_strategy,
+        enumerate_all: filters.enumerate_all,
+        staged_selection: filters.staged_selection,
         patience_saturation_ppm: filters.patience_saturation_ppm,
         patience_hops: filters.patience_hops,
         floor_prune: filters.floor_prune,
@@ -88,6 +92,7 @@ fn child_start(
         floor_greediness_ppm: filters.floor_greediness_ppm,
         floor_clamp_min: filters.floor_clamp_min,
         include_rerank_candidate: start.include_rerank_candidate,
+        exact_fp32_scan: start.exact_fp32_scan,
     }
 }
 
@@ -290,22 +295,7 @@ async fn relay_shard_search(
     .await?;
     args.coordinator
         .settle_silent_shards(probe, probed.elapsed())?;
-    let mask = args.coordinator.shard_mask(args.filters.tree.as_ref());
-    let left_out: Vec<bool> = (0..n).map(|c| args.coordinator.shard_lost(c)).collect();
-    let mut scan = ShardScan {
-        known: KnownFlags::new(&args.filters, mask.as_ref()),
-        children,
-        hits: Vec::new(),
-        stats: None,
-        // A child that is not asked has nothing left to send.
-        done: (0..n)
-            .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
-            .collect(),
-        left_out,
-        remaining: 0,
-        mask,
-        started: std::time::Instant::now(),
-    };
+    let mut scan = new_scan(&args, children);
     let (event_tx, mut events) = mpsc::channel::<ShardEvent>(64);
     let mut legs = ShardLegs {
         senders: vec![None; n],
@@ -326,12 +316,46 @@ async fn relay_shard_search(
             args.pinned.control_revision, args.pinned.topology_generation
         )));
     }
+    send_done(&args, scan).await
+}
+
+/// A scan before any child is asked: the children the filter skips and
+/// the ones lost at admission have nothing left to send.
+fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
+    let n = children.len();
+    let mask = args.coordinator.shard_mask(args.filters.tree.as_ref());
+    let left_out: Vec<bool> = (0..n).map(|c| args.coordinator.shard_lost(c)).collect();
+    let child_nonempty = (0..n)
+        .map(|i| args.coordinator.shard_is_nonempty(i))
+        .collect();
+    ShardScan {
+        known: KnownFlags::new(&args.filters, mask.as_ref()),
+        children,
+        child_nonempty,
+        exact_fp32: args.start.exact_fp32_scan,
+        missing_parts: false,
+        hits: Vec::new(),
+        stats: None,
+        done: (0..n)
+            .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
+            .collect(),
+        left_out,
+        remaining: 0,
+        mask,
+        started: std::time::Instant::now(),
+    }
+}
+
+/// Send the merged rows of a finished scan with what the request's
+/// children left out of it.
+async fn send_done(args: &ShardArgs, mut scan: ShardScan) -> Result<(), Status> {
     let outcome = args.coordinator.request_outcome()?;
+    let stats = scan.finish_stats();
     let mut hits = scan.hits;
     hits.sort_by(|a, b| by_score_then_id((a.score, a.vector_id), (b.score, b.vector_id)));
     let done = crate::pb::SearchShardDone {
         hits,
-        stats: scan.stats,
+        stats,
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
         status: outcome.status as i32,
@@ -345,49 +369,6 @@ async fn relay_shard_search(
         }))
         .await;
     Ok(())
-}
-
-/// The first frame of a `SearchShard`, validated: it must be the start,
-/// carry no scoped read context, and name valid filters.
-async fn read_start(
-    inbound: &mut Streaming<SearchShardRequest>,
-) -> Result<crate::pb::StartShardSearch, Status> {
-    let start = match inbound.message().await? {
-        Some(SearchShardRequest {
-            payload: Some(search_shard_request::Payload::Start(start)),
-        }) => start,
-        _ => {
-            return Err(Status::invalid_argument(
-                "first SearchShardRequest must be StartShardSearch",
-            ))
-        }
-    };
-    if start.read_context.is_some() {
-        return Err(Status::failed_precondition(
-            "relay: scoped vector scans require child read receipt composition",
-        ));
-    }
-    crate::node::validate_geo_filters(&start.geo_filters)?;
-    if let Some(f) = start.filter.as_ref() {
-        crate::filter::validate_filter(f)?;
-    }
-    Ok(start)
-}
-
-fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilters {
-    RequestFilters {
-        geo: start.geo_filters.clone(),
-        tree: start.filter.clone(),
-        enumerate_max_rows: start.enumerate_max_rows,
-        patience_saturation_ppm: start.patience_saturation_ppm,
-        patience_hops: start.patience_hops,
-        floor_prune: start.floor_prune,
-        floor_k: start.floor_k.or(Some(start.k)),
-        parent_floor_share_ppm: start.floor_share_ppm,
-        floor_greediness_ppm: start.floor_greediness_ppm,
-        floor_clamp_min: start.floor_clamp_min,
-        include_rerank_candidate: start.include_rerank_candidate,
-    }
 }
 
 /// The relay task: the scan under the parent's closed response and

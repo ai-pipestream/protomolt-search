@@ -249,6 +249,7 @@ fn cascade_tie_pool_survives_split_shards_and_reranking_keeps_candidates() {
         hedges_fired: 0,
         hedge_wins: 0,
         rerank_candidates: HashMap::new(),
+        shards_skipped: Vec::new(),
     };
     let pool = super::cascade::cascade_pool(&result, query);
     assert_eq!(pool.iter().map(|hit| hit.0).collect::<Vec<_>>(), [1, 2, 4]);
