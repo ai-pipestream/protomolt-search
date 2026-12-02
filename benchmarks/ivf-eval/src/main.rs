@@ -191,7 +191,7 @@ impl VectorProvider for ExperimentalIvf {
                 self.dimension
             )));
         }
-        if vectors.len() % dimension != 0 {
+        if !vectors.len().is_multiple_of(dimension) {
             return Err(VectorError::new(format!(
                 "vector buffer length {} is not a multiple of dimension {dimension}",
                 vectors.len()
@@ -224,7 +224,7 @@ impl VectorProvider for ExperimentalIvf {
                 "experimental IVF has no dense-mask search; post-filtering an ANN top-k cannot certify the allowed top-k",
             ));
         }
-        if queries.len() % self.dimension != 0 {
+        if !queries.len().is_multiple_of(self.dimension) {
             return Err(VectorError::new(format!(
                 "query buffer length {} is not a multiple of dimension {}",
                 queries.len(),
@@ -613,27 +613,25 @@ fn memory_value(field: &str) -> Option<u64> {
 fn benchmark_cell(
     engine: &str,
     index: &VectorIndex,
-    queries: &[f32],
-    dimension: usize,
+    corpus: &Corpus,
     k: usize,
     truth: &[Vec<Ranked>],
-    warmup: usize,
-    iterations: usize,
+    args: &Args,
 ) -> Result<Value, Error> {
-    for _ in 0..warmup {
-        index.try_search(queries, k, VectorSearchOptions::new())?;
+    for _ in 0..args.warmup {
+        index.try_search(&corpus.queries, k, VectorSearchOptions::new())?;
     }
-    let mut batches = Vec::with_capacity(iterations);
+    let mut batches = Vec::with_capacity(args.iterations);
     let mut last = None;
-    for _ in 0..iterations {
+    for _ in 0..args.iterations {
         let started = Instant::now();
-        let result = index.try_search(queries, k, VectorSearchOptions::new())?;
+        let result = index.try_search(&corpus.queries, k, VectorSearchOptions::new())?;
         batches.push(started.elapsed().as_secs_f64());
         last = Some(result);
     }
-    let mut singles = Vec::with_capacity(iterations * truth.len());
-    for _ in 0..iterations {
-        for query in queries.chunks_exact(dimension) {
+    let mut singles = Vec::with_capacity(args.iterations * truth.len());
+    for _ in 0..args.iterations {
+        for query in corpus.queries.chunks_exact(corpus.dimensions) {
             let started = Instant::now();
             index.try_search(query, k, VectorSearchOptions::new())?;
             singles.push(started.elapsed().as_secs_f64() * 1e3);
@@ -819,12 +817,10 @@ fn main() -> Result<(), Error> {
         cells.push(benchmark_cell(
             EMBEDDED_TURBOVEC,
             &flat,
-            &corpus.queries,
-            corpus.dimensions,
+            &corpus,
             k,
             &truth,
-            args.warmup,
-            args.iterations,
+            &args,
         )?);
     }
     let filtered_k = max_k.min(filtered_truth[0].len());
@@ -870,16 +866,8 @@ fn main() -> Result<(), Error> {
         };
         control.set_nprobe(nprobe);
         for &k in &args.ks {
-            let mut cell = benchmark_cell(
-                "experimental-turbovec-ivf",
-                &ivf,
-                &corpus.queries,
-                corpus.dimensions,
-                k,
-                &truth,
-                args.warmup,
-                args.iterations,
-            )?;
+            let mut cell =
+                benchmark_cell("experimental-turbovec-ivf", &ivf, &corpus, k, &truth, &args)?;
             cell["nprobe"] = json!(nprobe);
             cell["all_cells"] = json!(nprobe == nlist);
             cells.push(cell);
