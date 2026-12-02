@@ -260,6 +260,8 @@ impl RaftHost {
             #[cfg(any(test, feature = "fault-injection"))]
             grant_gate: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "fault-injection"))]
+            lease_clock: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "fault-injection"))]
             snapshot_gates,
             #[cfg(any(test, feature = "fault-injection"))]
             install_fault,

@@ -84,7 +84,7 @@ with one row per route. Node (shard) routes:
     aggregate_shard  quantile_counts  get_documents  resolve_parents
     add_documents  add_vectors  ingest_mapped  delete_documents
     commit_replacements  suggest_terms  compact_shard  export_snapshot
-    stream_snapshot  install_snapshot_from
+    stream_snapshot  install_snapshot_from  rescore_matryoshka
 
 Coordinator public routes:
 

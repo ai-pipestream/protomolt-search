@@ -42,6 +42,20 @@ evidence; the run of 2026-09-11, on the earlier import path, is in
 next to it. In order:
 
 1. **Three voters bootstrapped** over loopback mTLS (the kit's group).
+   Every member's admission leases run on a frozen fault-injection lease
+   clock that only the test moves (again after the replacement and the
+   cold restart; every lease the exercise takes is checked to be on it),
+   so no lease judgement depends on how fast the host is. Real-time
+   bounds remain on elections, reads and catch-up waits; a slow host can
+   make those fail by name, not pass.
+   A lease refused because its linearizable read collected no quorum in
+   time (`lease.no_linearizable_read`, or `lease.leader_unreachable` when
+   forwarded), or because the forwarding member had not applied the
+   leader's read position inside the interval
+   (`lease.read_position_behind`), admitted nothing; the exercise retries
+   it every 50 ms for up to 30 s and fails by name after that or on any
+   other refusal. Each retry prints a line, and the final line gives the
+   count for each of the two causes: an unloaded run reports 0 and 0.
 2. **Install.** The fleet's routes, its placement tree and one code per
    route, at generation 10, in one `ControlInstallCommand` through
    `propose_install`, a committed entry.
@@ -51,11 +65,13 @@ next to it. In order:
 4. **An owner and two writes.** A managed source prepared, bound,
    confirmed and activated on the group; one write through the leader and
    one through a member that does not lead, under a forwarded lease.
-5. **Leader lost with a write in flight.** A write paused inside its
-   transaction on the leader; the leader cut from both peers; the
-   survivors elect; the write commits inside its lease; the links healed;
-   the exact retry replays through the old leader under a lease forwarded
-   from the successor.
+5. **Leader lost with a write in flight.** A write parked inside its
+   transaction on the leader for longer than its lease; the leader cut
+   from both peers while it is parked (the run fails if the write did not
+   stay parked until then); the write released, committed and judged
+   inside its lease on the frozen lease clock; the survivors elect; the
+   links healed; the exact retry replays through the old leader under a
+   lease forwarded from the successor.
 6. **A member lost and replaced while the image is corrupt.** A voter
    removed and its process stopped; the successor's published image given
    changed bytes; the member prepared on a fresh directory and added: the
@@ -66,7 +82,8 @@ next to it. In order:
    directory, a leader elected, the map unchanged on every member, the
    managed source recovered through the binary's own recovery function on
    a member that does not lead, and a write admitted there.
-The full run takes under five seconds.
+The full run takes about five to six seconds, 600 ms of it the deliberate
+stall in step 5.
 
 ## The rollback rule
 
@@ -78,6 +95,17 @@ a return to the file map is an operator decision made with it in hand, not a
 rollback the software performs.
 
 ## What the exercise does not prove
+
+- Real-time lease judgement. The exercise runs on a test-controlled lease
+  clock, so it never judges a write against the real clock; a write
+  parked as long as step 5's would be refused in production. Lease expiry
+  on the real clock is proven in the admission suites
+  (`tests/control_raft_admission.rs`, `src/raft/tests/admission.rs`,
+  `src/raft/transport_tests/leases.rs`). The vote hold stays on the
+  real clock, anchored at the grant rather than before the read barrier,
+  so it lasts slightly longer than in production (by the barrier's
+  duration); on the frozen clock it does not cover the lease, which
+  outlives it by design.
 
 - Durability across power loss on the fleet's filesystems: the fault tests
   exercise process interruption, not simulated power loss.

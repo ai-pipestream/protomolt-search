@@ -10,11 +10,15 @@ use super::*;
 /// The interval therefore includes every response, catch-up and scheduling
 /// delay between the barrier and the grant. The wall-clock anchor catches a
 /// suspend the monotonic clock does not count.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AdmissionLease {
-    pub anchor: std::time::Instant,
-    pub anchor_wall: std::time::SystemTime,
-    pub ttl: std::time::Duration,
+    anchor: std::time::Instant,
+    anchor_wall: std::time::SystemTime,
+    ttl: std::time::Duration,
+    // Fault injection: the clock the lease is anchored on and judged
+    // against; the real clocks when absent.
+    #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+    clock: Option<std::sync::Arc<super::LeaseClock>>,
 }
 
 /// An owned admission lease granted by the Raft host: the store handle, the
@@ -43,7 +47,8 @@ impl LeasedAdmission {
 
     /// The grant. Rejected by name when the interval elapsed before it.
     pub fn admission(&self) -> Result<SourceAdmission<'_>, Status> {
-        self.store.leased_admission(&self.principal, self.lease)
+        self.store
+            .leased_admission(&self.principal, self.lease.clone())
     }
 
     pub fn principal(&self) -> &str {
@@ -52,15 +57,89 @@ impl LeasedAdmission {
 }
 
 impl AdmissionLease {
+    /// A lease of `ttl` anchored now on the real clocks.
+    pub fn starting_now(ttl: std::time::Duration) -> Self {
+        Self::anchored(std::time::Instant::now(), std::time::SystemTime::now(), ttl)
+    }
+
+    /// A lease of `ttl` anchored at the given instants, judged on the
+    /// real clocks.
+    pub fn anchored(
+        anchor: std::time::Instant,
+        anchor_wall: std::time::SystemTime,
+        ttl: std::time::Duration,
+    ) -> Self {
+        Self {
+            anchor,
+            anchor_wall,
+            ttl,
+            #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+            clock: None,
+        }
+    }
+
+    /// A lease of `ttl` anchored now on `clock`, and judged against it.
+    #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+    pub(crate) fn on_clock(
+        clock: std::sync::Arc<super::LeaseClock>,
+        ttl: std::time::Duration,
+    ) -> Self {
+        let (anchor, anchor_wall) = clock.now();
+        Self {
+            anchor,
+            anchor_wall,
+            ttl,
+            clock: Some(clock),
+        }
+    }
+
+    /// Now, on the clocks this lease is judged against.
+    fn now(&self) -> (std::time::Instant, std::time::SystemTime) {
+        #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+        if let Some(clock) = &self.clock {
+            return clock.now();
+        }
+        (std::time::Instant::now(), std::time::SystemTime::now())
+    }
+
+    /// The instant the interval starts from, on the lease's own clock.
+    pub fn anchor(&self) -> std::time::Instant {
+        self.anchor
+    }
+
+    /// The interval's length.
+    pub fn ttl(&self) -> std::time::Duration {
+        self.ttl
+    }
+
+    /// The anchor on the real monotonic clock: the anchor itself, or, on
+    /// an armed lease clock, now. The vote hold is judged on the real
+    /// clock, and a hold anchored at or after the lease's own anchor ends
+    /// no earlier than the lease.
+    #[cfg(feature = "raft")]
+    pub(crate) fn real_anchor(&self) -> std::time::Instant {
+        #[cfg(any(test, feature = "fault-injection"))]
+        if self.clock.is_some() {
+            return std::time::Instant::now();
+        }
+        self.anchor
+    }
+
     pub fn deadline(&self) -> std::time::Instant {
         self.anchor + self.ttl
+    }
+
+    /// What is left of the interval on the lease's own clock.
+    pub fn remaining(&self) -> std::time::Duration {
+        self.deadline().saturating_duration_since(self.now().0)
     }
 
     /// Expired on the monotonic clock, expired on the wall clock (a
     /// suspended process or machine), or a wall clock that moved backwards:
     /// each is a named refusal, never an extension.
     pub fn fresh(&self) -> Result<(), Status> {
-        if std::time::Instant::now() >= self.deadline() {
+        let (now, now_wall) = self.now();
+        if now >= self.deadline() {
             return Err(crate::raft::reasons::reason(
                 Status::failed_precondition(
                     "admission lease expired; obtain a fresh admission through the host",
@@ -68,7 +147,7 @@ impl AdmissionLease {
                 crate::raft::reasons::LEASE_INTERVAL_ELAPSED,
             ));
         }
-        match std::time::SystemTime::now().duration_since(self.anchor_wall) {
+        match now_wall.duration_since(self.anchor_wall) {
             Ok(elapsed) if elapsed < self.ttl => Ok(()),
             Ok(_) => Err(crate::raft::reasons::reason(
                 Status::failed_precondition(
