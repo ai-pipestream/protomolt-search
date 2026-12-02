@@ -17,6 +17,32 @@ impl NodeServiceImpl {
             .cloned()
     }
 
+    /// `NodeService.RescoreMatryoshka`: [`Self::rescore_matryoshka_tier`]
+    /// off the async runtime, the one computation behind a local and a
+    /// remote shard's scores.
+    pub(in crate::node) async fn handle_rescore_matryoshka(
+        &self,
+        request: Request<crate::pb::RescoreMatryoshkaRequest>,
+    ) -> Result<Response<crate::pb::RescoreMatryoshkaResponse>, Status> {
+        crate::metrics::timed(Route::RescoreMatryoshka, request, |request| async move {
+            let service = self.clone();
+            let req = request.into_inner();
+            let scored = tokio::task::spawn_blocking(move || {
+                service.rescore_matryoshka_tier(req.tier_dim, &req.query, &req.doc_ids)
+            })
+            .await
+            .map_err(|e| Status::internal(format!("Matryoshka rescore task failed: {e}")))??;
+            let scores = scored
+                .into_iter()
+                .map(|(doc_id, score)| crate::pb::MatryoshkaScore { doc_id, score })
+                .collect();
+            Ok(Response::new(crate::pb::RescoreMatryoshkaResponse {
+                scores,
+            }))
+        })
+        .await
+    }
+
     /// Rescores `candidate_global_ids` on this shard against retained Matryoshka
     /// `tier_dim` (prefix or full) vectors using normalized dot-product similarity.
     pub fn rescore_matryoshka_tier(

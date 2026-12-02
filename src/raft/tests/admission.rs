@@ -112,11 +112,11 @@ fn direct_mutations_refuse_as_raft_hosted(
 fn elapsed_and_expiring_leases_admit_nothing(
     store: &crate::source_authority::SourceAuthorityStore,
 ) {
-    let elapsed = crate::source_authority::AdmissionLease {
-        anchor: std::time::Instant::now() - std::time::Duration::from_millis(200),
-        anchor_wall: std::time::SystemTime::now() - std::time::Duration::from_millis(200),
-        ttl: std::time::Duration::from_millis(100),
-    };
+    let elapsed = crate::source_authority::AdmissionLease::anchored(
+        std::time::Instant::now() - std::time::Duration::from_millis(200),
+        std::time::SystemTime::now() - std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(100),
+    );
     let error = match store.leased_admission("alice", elapsed) {
         Ok(_) => panic!("an elapsed interval was granted"),
         Err(error) => error,
@@ -126,11 +126,11 @@ fn elapsed_and_expiring_leases_admit_nothing(
         error.message().contains("elapsed before the grant"),
         "{error}"
     );
-    let short = crate::source_authority::AdmissionLease {
-        anchor: std::time::Instant::now(),
-        anchor_wall: std::time::SystemTime::now(),
-        ttl: std::time::Duration::from_millis(30),
-    };
+    let short = crate::source_authority::AdmissionLease::anchored(
+        std::time::Instant::now(),
+        std::time::SystemTime::now(),
+        std::time::Duration::from_millis(30),
+    );
     let expiring = store.leased_admission("alice", short).unwrap();
     expiring.authorize("books", AccessAction::Admin).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(40));
@@ -319,5 +319,64 @@ async fn a_member_without_a_transport_refuses_membership_changes_by_name() {
         Some(crate::raft::reasons::MEMBERSHIP_NOT_NETWORKED),
         "{error}"
     );
+    host.shutdown().await.unwrap();
+}
+
+/// On an armed lease clock a lease ages only when the test moves the
+/// clock: real time past the interval leaves it fresh, a move to the
+/// deadline refuses it by name, and a lease taken after the move starts
+/// fresh on the moved clock. The vote hold stays on the real clock,
+/// anchored at the grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_armed_lease_clock_alone_decides_lease_expiry() {
+    use std::time::Duration;
+    let dir = Directory::new("lease-clock");
+    let group = identity(7);
+    let host = RaftHost::bootstrap_single(
+        &dir.0,
+        &group,
+        1,
+        "https://node-1:19291",
+        &policy(),
+        &limits(),
+        &config(),
+    )
+    .await
+    .unwrap();
+    bootstrap_application_is_ready(&host).await;
+    let clock = host.arm_lease_clock();
+    let ttl = Duration::from_millis(config().admission_lease_ms);
+    // The vote hold is anchored on the real clock at the grant, not at the
+    // frozen clock's base. The grant is taken more than a hold window
+    // after arming, so a hold anchored at the base would already be over
+    // at `before_grant`, and one anchored at the grant covers it however
+    // late this thread is scheduled afterwards.
+    std::thread::sleep(Duration::from_millis(config().election_timeout_max_ms + 50));
+    let before_grant = std::time::Instant::now();
+    let leased = host.lease("alice").await.unwrap();
+    assert!(
+        host.test_application_lease_held_at(before_grant),
+        "a lease on the armed clock anchors this node's vote hold at its grant, on the real clock"
+    );
+    std::thread::sleep(ttl + Duration::from_millis(50));
+    let admission = leased
+        .admission()
+        .expect("real time does not age a lease on the armed clock");
+    admission
+        .check_fresh()
+        .expect("fresh past its real-time interval");
+    clock.advance(ttl);
+    let refused = admission
+        .check_fresh()
+        .expect_err("fresh at its deadline on the armed clock");
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+    assert_eq!(
+        crate::raft::reasons::reason_of(&refused),
+        Some(crate::raft::reasons::LEASE_INTERVAL_ELAPSED)
+    );
+    drop(admission);
+    host.with_admission("alice", |admission| admission.check_fresh())
+        .await
+        .expect("a lease taken after the move starts fresh");
     host.shutdown().await.unwrap();
 }

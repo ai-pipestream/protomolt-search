@@ -84,11 +84,7 @@ impl RaftHost {
     /// anchor, so moving the value to a blocking worker consumes the
     /// interval without extending it.
     pub async fn lease(&self, principal: &str) -> Result<LeasedAdmission, Status> {
-        let lease = AdmissionLease {
-            anchor: std::time::Instant::now(),
-            anchor_wall: std::time::SystemTime::now(),
-            ttl: self.lease,
-        };
+        let lease = self.new_lease();
         match tokio::time::timeout(self.read_timeout, self.raft.ensure_linearizable()).await {
             Ok(Ok(_)) => {}
             Ok(Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(forward)))) => {
@@ -110,10 +106,20 @@ impl RaftHost {
                 ))
             }
         }
-        self.hold.extend(lease.anchor);
+        self.hold.extend(lease.real_anchor());
         self.pass_grant_gate().await;
         let store = self.store()?;
         Ok(LeasedAdmission::new(store, principal, lease))
+    }
+
+    /// A lease of the host's interval anchored now: on the armed lease
+    /// clock under fault injection, else on the real clocks.
+    fn new_lease(&self) -> AdmissionLease {
+        #[cfg(any(test, feature = "fault-injection"))]
+        if let Some(clock) = self.lease_clock.lock().unwrap().clone() {
+            return AdmissionLease::on_clock(clock, self.lease);
+        }
+        AdmissionLease::starting_now(self.lease)
     }
 
     /// A lease for a member that does not lead: the leader the library names is
@@ -163,8 +169,7 @@ impl RaftHost {
                 .grant_lease(leader, &node.addr, self.read_timeout)
                 .await?;
             if let Some(read) = read {
-                let remaining =
-                    (lease.anchor + lease.ttl).saturating_duration_since(std::time::Instant::now());
+                let remaining = lease.remaining();
                 self.raft
                     .wait(Some(remaining))
                     .applied_index_at_least(Some(read.index), "forwarded lease")
@@ -179,7 +184,7 @@ impl RaftHost {
                         )
                     })?;
             }
-            self.hold.extend(lease.anchor);
+            self.hold.extend(lease.real_anchor());
             self.pass_grant_gate().await;
             let store = self.store()?;
             Ok(LeasedAdmission::new(store, principal, lease))

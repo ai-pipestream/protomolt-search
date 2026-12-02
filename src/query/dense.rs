@@ -6,7 +6,7 @@ use tonic::Status;
 use super::pool::{answer_pool, Answer, Routed};
 use super::rerank::{turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
-use super::run::Run;
+use super::run::{Base, Run};
 use crate::coordinator::{dense_status, DenseScanExecution};
 use crate::dense_execution::Route;
 use crate::pb::{DenseQuery, QueryHit, QueryResponse, SearchRequest, SearchResponse};
@@ -54,9 +54,11 @@ pub(super) async fn execute_dense(
             "search"
         }
     };
-    let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
-    if turbo_rerank(&base, &base.req.request_id, &sources, &mut hits).await? {
-        route = "search:turbo_rerank";
+    if let Some(text) = stage2_text(&base, query) {
+        let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
+        if turbo_rerank(&base, text, &sources, &mut hits).await? {
+            route = "search:turbo_rerank";
+        }
     }
     let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
@@ -110,9 +112,17 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
         staged_selection: knobs.staged_selection,
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
-        include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
+        include_rerank_candidate: stage2_text(&run.base, query).is_some(),
         ..Default::default()
     }
+}
+
+/// The text the Stage-2 reranker reads for this leaf: the request's own
+/// `query_text`. None when no reranker is configured or the request
+/// carries only the vector, and the hits then keep their dense order.
+fn stage2_text<'a>(base: &Base<'_>, query: &'a DenseQuery) -> Option<&'a str> {
+    base.coordinator.rerank_spec()?;
+    Some(query.query_text.as_str()).filter(|text| !text.trim().is_empty())
 }
 
 /// Validate what the shards reported against the plan and stamp it.

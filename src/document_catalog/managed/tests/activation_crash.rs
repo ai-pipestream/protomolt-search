@@ -145,11 +145,11 @@ fn a_write_paused_before_commit_past_its_lease_leaves_no_durable_change() {
         let admission = fixture.authority.admission("alice").unwrap();
         managed.activate(&admission).unwrap()
     };
-    let lease = crate::source_authority::AdmissionLease {
-        anchor: std::time::Instant::now(),
-        anchor_wall: std::time::SystemTime::now(),
-        ttl: std::time::Duration::from_millis(40),
-    };
+    let lease = crate::source_authority::AdmissionLease::anchored(
+        std::time::Instant::now(),
+        std::time::SystemTime::now(),
+        std::time::Duration::from_millis(40),
+    );
     let admission = fixture.authority.leased_admission("alice", lease).unwrap();
     // Entry admits; the write then waits past the lease before its commit.
     active.arm_precommit_pause(std::time::Duration::from_millis(80));
@@ -168,11 +168,11 @@ fn a_write_paused_before_commit_past_its_lease_leaves_no_durable_change() {
     assert_eq!(receipt.accepted_sequence, 2);
     // A pause that ends within the lease commits; the final check is where
     // the interval is measured.
-    let lease = crate::source_authority::AdmissionLease {
-        anchor: std::time::Instant::now(),
-        anchor_wall: std::time::SystemTime::now(),
-        ttl: std::time::Duration::from_millis(500),
-    };
+    let lease = crate::source_authority::AdmissionLease::anchored(
+        std::time::Instant::now(),
+        std::time::SystemTime::now(),
+        std::time::Duration::from_millis(500),
+    );
     let leased = fixture.authority.leased_admission("alice", lease).unwrap();
     active.arm_precommit_pause(std::time::Duration::from_millis(20));
     let mut third = second_write();

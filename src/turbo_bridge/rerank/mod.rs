@@ -100,9 +100,6 @@ pub struct RerankSpec {
     /// highlight UTF-8 byte offsets so chunk hits project directly onto their
     /// parent document's coordinate space.
     pub compose_parent_lineage_offsets: bool,
-    /// Optional explicit query string used when reranking a pure `VectorQuery`
-    /// selection that carries only float coordinates on the wire.
-    pub query_text_override: Option<String>,
     /// Underlying remote, local-bundle, or deterministic calibrated backend.
     pub backend: RerankBackend,
 }
@@ -118,7 +115,6 @@ impl RerankSpec {
             field: "body".to_string(),
             language: "eng".to_string(),
             compose_parent_lineage_offsets: false,
-            query_text_override: None,
             backend,
         }
     }
@@ -139,6 +135,16 @@ pub struct RerankCandidate {
     pub lineage_span_start: u32,
 }
 
+/// The refusal for a candidate handed over with an empty passage: a
+/// reranker scored against it would rank it by nothing. A query leaves
+/// such a hit out of its shortlist instead.
+fn missing_candidate_text(doc_id: u64) -> Status {
+    Status::failed_precondition(format!(
+        "rerank candidate {doc_id} has no stored text; leave it out of the shortlist \
+         instead of sending an empty passage"
+    ))
+}
+
 /// Calibrated Stage-2 rerank output and semantic snippets for one candidate.
 #[derive(Clone, Debug)]
 pub struct RerankedHit {
@@ -156,7 +162,8 @@ pub struct RerankedHit {
 
 /// Reranks up to `spec.shortlist_size` candidates in descending order of
 /// calibrated `[0.0, 1.0]` relevance probability and attributes semantic
-/// highlight snippets.
+/// highlight snippets. A candidate without text refuses the call by id
+/// before any backend is reached.
 pub async fn rerank_and_highlight_shortlist(
     spec: &RerankSpec,
     query_text: &str,
@@ -168,6 +175,9 @@ pub async fn rerank_and_highlight_shortlist(
     }
     let limit = candidates.len().min(spec.shortlist_size);
     let shortlist = &candidates[..limit];
+    if let Some(textless) = shortlist.iter().find(|c| c.text.is_empty()) {
+        return Err(missing_candidate_text(textless.doc_id));
+    }
     let _timeout = remaining_deadline_duration(finish_deadline_us)?;
 
     match &spec.backend {

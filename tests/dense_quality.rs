@@ -180,12 +180,11 @@ fn dense_leaf(
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
-                field: String::new(),
                 vector: vector.to_vec(),
                 execution_mode: execution as i32,
                 precision: precision as i32,
                 quality,
-                filter_strategy: 0,
+                ..Default::default()
             })),
         })),
     }

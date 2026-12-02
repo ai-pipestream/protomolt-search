@@ -40,9 +40,9 @@ use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::storage::VocabChannel;
 use pipestream_search::pb::{
     search_query, selection_query, selection_score_strategy, AddDocumentsRequest,
-    AddVectorsRequest, CompositeSearchStrategy, DenseExecutionMode, DocLineage, HighlightSpec,
-    LexicalQuery, QueryRequest, RrfScore, SearchQuery, SelectionOperator, SelectionQuery,
-    SelectionScoreStrategy,
+    AddVectorsRequest, CompositeSearchStrategy, DenseExecutionMode, DenseQuery, DocLineage,
+    HighlightSpec, LexicalQuery, QueryRequest, RrfScore, SearchQuery, SelectionOperator,
+    SelectionQuery, SelectionScoreStrategy,
 };
 use pipestream_search::placement::{train_voronoi_centroids_on_kserve, VoronoiTrainingSpec};
 use pipestream_search::turbo_bridge::rerank::{

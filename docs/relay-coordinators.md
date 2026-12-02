@@ -202,6 +202,10 @@ which is what a node does with an id outside its own range.
 included, because the known flags the root's typo rule runs on come from
 every shard and the read receipt needs every child's version;
 `GetDocuments` carries no receipt and asks only the children with ids.
+`RescoreMatryoshka` routes its ids the same way and carries no receipt;
+the children hold disjoint rows, so their tier scores merge into one list
+in the order a node gives (best first, ties by ascending id) and are the
+scores the children computed, bit for bit.
 `FetchValues` ORs the stage and projection-leaf known flags and merges the
 projection types (children that know a column must agree on its type);
 `ResolveParents` requires each child to echo the request's lineage field
