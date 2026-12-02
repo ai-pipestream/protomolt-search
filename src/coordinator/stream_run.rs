@@ -22,7 +22,6 @@ pub(super) struct StreamRunResult {
     pub chunk_floor: f32,
     pub summaries: Vec<StreamSearchSummary>,
     pub floors_sent: u64,
-    pub shards_finished_early: u32,
     pub shards_floor_pruned: u32,
 }
 
@@ -34,7 +33,6 @@ impl StreamRunResult {
             chunk_floor: f32::NEG_INFINITY,
             summaries: Vec::new(),
             floors_sent: 0,
-            shards_finished_early: 0,
             shards_floor_pruned: 0,
         }
     }
@@ -42,7 +40,6 @@ impl StreamRunResult {
 
 pub(super) struct BatchUpdate {
     pub full: bool,
-    pub changed: bool,
     pub kth: Option<f32>,
 }
 
@@ -57,13 +54,6 @@ impl StreamCollector {
             Self::Parents(ParentCollector::new(k))
         } else {
             Self::Rows(RowCollector::new(k))
-        }
-    }
-
-    fn is_full(&self, k: u32) -> bool {
-        match self {
-            Self::Rows(rows) => rows.is_full(k),
-            Self::Parents(parents) => parents.is_full(k),
         }
     }
 
@@ -89,29 +79,12 @@ struct StreamCompletion {
     summaries: Vec<Option<StreamSearchSummary>>,
     terminal: Vec<Option<StreamSearchSummary>>,
     remaining: usize,
-    quorum: usize,
-    completed_active: usize,
-    finish_sent: bool,
-    settle_window: Option<Duration>,
-    settle_at: Option<tokio::time::Instant>,
-    deadline_at: Option<tokio::time::Instant>,
     last_floor: f32,
     floors_sent: u64,
 }
 
-enum StreamLoopStep {
-    Settle,
-    Deadline,
-    Message(Result<Option<(usize, StreamSearchResponse)>, Status>),
-}
-
 impl StreamCompletion {
-    fn new(
-        n_nodes: usize,
-        skipped: Option<&[bool]>,
-        windows: (Option<Duration>, Option<Duration>),
-        initial_floor: Option<f32>,
-    ) -> Self {
+    fn new(n_nodes: usize, skipped: Option<&[bool]>, initial_floor: Option<f32>) -> Self {
         let mut summaries = vec![None; n_nodes];
         let mut remaining = n_nodes;
         for (shard, summary) in summaries.iter_mut().enumerate() {
@@ -127,68 +100,39 @@ impl StreamCompletion {
             terminal: summaries.clone(),
             summaries,
             remaining,
-            quorum: finish_quorum(remaining),
-            completed_active: 0,
-            finish_sent: false,
-            settle_window: windows.0,
-            settle_at: None,
-            deadline_at: windows.1.map(|d| tokio::time::Instant::now() + d),
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
             floors_sent: 0,
         }
     }
 
-    async fn next_step(&self, fanout: &mut StreamFanout, collapse: bool) -> StreamLoopStep {
-        let terminal = if collapse {
+    /// The certificates a shard's stream may still follow: a collapsed
+    /// stream ends at its summary, a row stream at its identity exchange.
+    fn open_shards(&self, collapse: bool) -> &[Option<StreamSearchSummary>] {
+        if collapse {
             &self.summaries
         } else {
             &self.terminal
-        };
-        tokio::select! {
-            biased;
-            _ = async { tokio::time::sleep_until(self.deadline_at.expect("guarded")).await }, if self.deadline_at.is_some() => StreamLoopStep::Deadline,
-            _ = async { tokio::time::sleep_until(self.settle_at.expect("guarded")).await }, if self.settle_at.is_some() => StreamLoopStep::Settle,
-            msg = fanout.next_message(terminal) => StreamLoopStep::Message(msg),
         }
     }
 
+    /// The floor to broadcast after a batch, when the batch raised it.
     fn batch(&mut self, update: BatchUpdate) -> Option<f32> {
-        let mut raised = None;
-        if update.full {
-            if let Some(kth) = update.kth {
-                // Vector scores are signed; clamping to zero would lose hits.
-                let floor = kth.next_down();
-                if floor > self.last_floor {
-                    self.last_floor = floor;
-                    self.floors_sent += 1;
-                    raised = Some(floor);
-                }
-            }
-            if !self.finish_sent && self.completed_active >= self.quorum {
-                if let Some(window) = self.settle_window {
-                    if update.changed || self.settle_at.is_none() {
-                        self.settle_at = Some(tokio::time::Instant::now() + window);
-                    }
-                }
-            }
+        if !update.full {
+            return None;
         }
-        raised
+        // Vector scores are signed; clamping to zero would lose hits.
+        let floor = update.kth?.next_down();
+        if floor <= self.last_floor {
+            return None;
+        }
+        self.last_floor = floor;
+        self.floors_sent += 1;
+        Some(floor)
     }
 
-    fn completed(&mut self, shard: usize, summary: StreamSearchSummary, full: bool) {
+    fn completed(&mut self, shard: usize, summary: StreamSearchSummary) {
         self.summaries[shard] = Some(summary);
-        self.completed_active += 1;
         self.remaining -= 1;
-        if self.remaining > 0
-            && !self.finish_sent
-            && self.settle_at.is_none()
-            && full
-            && self.completed_active >= self.quorum
-        {
-            if let Some(window) = self.settle_window {
-                self.settle_at = Some(tokio::time::Instant::now() + window);
-            }
-        }
     }
 
     fn finish(self, mut result: StreamRunResult) -> StreamRunResult {
@@ -197,7 +141,6 @@ impl StreamCompletion {
             .into_iter()
             .map(|s| s.expect("all summaries arrived"))
             .collect();
-        result.shards_finished_early = count_shards_finished_early(&result.summaries);
         result.shards_floor_pruned = count_shards_floor_pruned(&result.summaries);
         result.floors_sent = self.floors_sent;
         result
@@ -248,7 +191,7 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
-        let windows = self.validate_stream_query(query)?;
+        self.validate_stream_query(query)?;
         if query.k == 0 {
             return Ok(StreamRunResult::empty());
         }
@@ -261,7 +204,6 @@ impl CoordinatorServiceImpl {
         let completion = StreamCompletion::new(
             self.node_addrs.len(),
             mask.as_ref().map(|mask| mask.skipped.as_slice()),
-            windows,
             query.initial_floor,
         );
         let mut run = StreamRun {
@@ -277,23 +219,19 @@ impl CoordinatorServiceImpl {
         run.finish(self).await
     }
 
-    fn validate_stream_query(
-        &self,
-        query: StreamQuery<'_>,
-    ) -> Result<(Option<Duration>, Option<Duration>), Status> {
+    fn validate_stream_query(&self, query: StreamQuery<'_>) -> Result<(), Status> {
         if self.node_addrs.is_empty() {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
         if query.initial_floor.is_some_and(f32::is_nan) {
             return Err(Status::invalid_argument("initial_floor must not be NaN"));
         }
-        let windows = self.resolve_finish_windows(query.filters)?;
         if query.k == 0 && self.scoped_vector_scan() {
             return Err(Status::invalid_argument(
                 "a scoped vector scan requires positive k",
             ));
         }
-        Ok(windows)
+        Ok(())
     }
 }
 

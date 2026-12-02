@@ -19,9 +19,6 @@ pub struct RequestFilters {
     /// `patience_hops`).
     pub patience_saturation_ppm: Option<u32>,
     pub patience_hops: Option<u32>,
-    /// Optional coordinator streaming settle and deadline windows in microseconds.
-    pub finish_settle_us: Option<u32>,
-    pub finish_deadline_us: Option<u32>,
     /// Optional shared-floor candidate pruning parameters forwarded to shards.
     pub floor_prune: Option<bool>,
     pub floor_k: Option<u32>,
@@ -95,8 +92,6 @@ impl RequestFilters {
             enumerate_max_rows: None,
             patience_saturation_ppm: None,
             patience_hops: None,
-            finish_settle_us: None,
-            finish_deadline_us: None,
             floor_prune: None,
             floor_k: None,
             parent_floor_share_ppm: None,

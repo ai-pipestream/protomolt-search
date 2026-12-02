@@ -94,14 +94,11 @@ impl CoordinatorServiceImpl {
         filters.enumerate_max_rows = req.enumerate_max_rows;
         filters.patience_saturation_ppm = req.patience_saturation_ppm;
         filters.patience_hops = req.patience_hops;
-        filters.finish_settle_us = req.finish_settle_us;
-        filters.finish_deadline_us = req.finish_deadline_us;
         filters.floor_prune = req.floor_prune;
         filters.floor_k = Some(k);
         filters.floor_greediness_ppm = req.floor_greediness_ppm;
         filters.floor_clamp_min = req.floor_clamp_min;
         filters.include_rerank_candidate = req.include_rerank_candidate;
-        let _ = self.resolve_finish_windows(&filters)?;
         Ok(filters)
     }
 }

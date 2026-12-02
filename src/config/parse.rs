@@ -49,7 +49,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
     let placement = resolve_placement(o, &file)?;
     let membership = parse_membership(o, &file, topology.role)?;
     let limits = resolve_limits(o, &file, dim)?;
-    let stream = resolve_stream(o, &file)?;
+    let stream = resolve_stream(o, &file);
     let lexical = resolve_lexical(o, &file)?;
     let columns = parse_column_fields(o, &file, placement.placement_column.as_ref())?;
     let phrases = parse_phrase_fields(o, &file, &columns)?;
@@ -74,8 +74,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         placement => [placement_column, placement_leaf, placement_tree, derived];
         limits => [max_message_bytes, max_k, signal_batch, max_rerank_bytes, demo_query,
             query_dim, save_on_shutdown];
-        stream => [stream_search, stream_finish_settle_us, stream_finish_deadline_us,
-            stream_poll_delay_us, relay, bm25_stream];
+        stream => [stream_search, relay, bm25_stream];
         lexical => [analysis_addr, bm25_k1, bm25_b, dense_quality_profile, synonyms,
             dense_execution_policy];
         columns => [bm25_fields, facet_fields, numeric_fields, map_facet_fields,

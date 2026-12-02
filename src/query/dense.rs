@@ -84,7 +84,6 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
         enumerate_max_rows: knobs.enumerate_max_rows,
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
-        finish_settle_us: knobs.finish_settle_us,
         floor_prune: knobs.floor_prune,
         floor_greediness_ppm: knobs.floor_greediness_ppm,
         floor_clamp_min: knobs.floor_clamp_min,
@@ -107,7 +106,6 @@ fn report_shard_regimes(run: &mut Run<'_>, response: &SearchResponse) {
         outcome.filter_regimes = response.filter_regimes;
         outcome.tail_enumerated_rows = response.tail_enumerated_rows;
         outcome.patience_stopped = response.patience_stopped;
-        outcome.shards_finished_early = response.shards_finished_early;
         outcome.shards_floor_pruned = response.shards_floor_pruned;
     }
 }

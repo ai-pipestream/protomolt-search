@@ -121,8 +121,6 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
             enumerate_max_rows: None,
             patience_saturation_ppm: None,
             patience_hops: None,
-            finish_settle_us: None,
-            finish_deadline_us: None,
             floor_prune: None,
             floor_greediness_ppm: None,
             floor_clamp_min: None,

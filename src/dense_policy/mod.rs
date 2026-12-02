@@ -34,9 +34,6 @@ pub const FORMAT_VERSION: u32 = 1;
 /// Selectivity of a request without a filter: the whole corpus.
 pub const UNFILTERED_PPM: u32 = 1_000_000;
 
-/// Upper bound on `finish_settle_us` in a policy point (60 seconds).
-pub const MAX_FINISH_SETTLE_US: u32 = 60_000_000;
-
 /// One measured point: the key AUTO matches exactly, and the recall
 /// measured there against the exhaustive traversal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,9 +53,6 @@ pub struct PolicyPoint {
     /// measured under. Set together or absent together.
     pub patience_saturation_ppm: Option<u32>,
     pub patience_hops: Option<u32>,
-    /// Optional coordinator streaming settle window in microseconds
-    /// (`1..=MAX_FINISH_SETTLE_US`) the point was measured under.
-    pub finish_settle_us: Option<u32>,
     /// Optional shared-floor pruning greediness in parts per million
     /// (`0..=1_000_000`) and minimum local allowed-row clamp (`<= corpus_rows`)
     /// the point was measured under. Set together or absent together.
@@ -188,9 +182,6 @@ impl DenseExecutionPolicy {
             }
             if let Some(hops) = point.patience_hops {
                 out.push_str(&format!("patience_hops = {hops}\n"));
-            }
-            if let Some(settle_us) = point.finish_settle_us {
-                out.push_str(&format!("finish_settle_us = {settle_us}\n"));
             }
             if let Some(greediness) = point.floor_greediness_ppm {
                 out.push_str(&format!("floor_greediness_ppm = {greediness}\n"));

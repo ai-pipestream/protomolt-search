@@ -145,7 +145,6 @@ fn dense_outcome(
         filter_regimes: None,
         tail_enumerated_rows: 0,
         patience_stopped: 0,
-        shards_finished_early: 0,
         shards_floor_pruned: 0,
     };
     if let Some((hit, selectivity)) = plan.qualified {
@@ -161,7 +160,6 @@ fn dense_outcome(
             enumerate_max_rows: hit.point.enumerate_max_rows,
             patience_saturation_ppm: hit.point.patience_saturation_ppm,
             patience_hops: hit.point.patience_hops,
-            finish_settle_us: hit.point.finish_settle_us,
             floor_greediness_ppm: hit.point.floor_greediness_ppm,
             floor_clamp_min: hit.point.floor_clamp_min,
         });

@@ -356,14 +356,14 @@ impl VectorProvider for SegmentedProvider {
             .dimension()
             .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
         let nq = queries.len().checked_div(dim).unwrap_or(0);
-        let mut state = StreamState::new(self.descriptor().quality_contract, &options);
+        let mut state = StreamState::new(&options);
         let shard_eligible = if options.floor_prune.is_some() {
             options.allow.map_or_else(|| self.len(), |m| m.count())
         } else {
             0
         };
         for (base, rows, image) in self.search_images() {
-            if state.is_done() {
+            if state.is_stopped() {
                 break;
             }
             let allow = match options.allow {

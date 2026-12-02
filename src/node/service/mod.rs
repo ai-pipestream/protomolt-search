@@ -52,9 +52,6 @@ pub struct NodeServiceImpl {
     pub(crate) compacting: Arc<std::sync::atomic::AtomicBool>,
     /// Notification fired after each flush so the node agent reports to the control plane.
     pub(in crate::node) flush_notify: Option<Arc<tokio::sync::Notify>>,
-    /// Optional per-poll sleep injected on streaming scans for deterministic
-    /// straggler simulation in multi-shard tests and benchmarks.
-    pub(in crate::node) stream_poll_delay: Option<std::time::Duration>,
     /// Optional one-pass `DocumentNlpProjection` -> native typed column spec.
     pub(in crate::node) nlp_columns: Option<Arc<crate::turbo_bridge::NlpColumnSpec>>,
     /// Optional index-generation cryptographic handshake verified against analyzer / bundle fingerprints.
@@ -148,7 +145,6 @@ impl NodeServiceImpl {
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),
             phrase_index: None,
             flush_notify: None,
-            stream_poll_delay: None,
             nlp_columns: None,
             turbo_handshake: configured_handshake,
             auto_turbo_handshake: Arc::new(std::sync::Mutex::new(None)),
@@ -158,13 +154,6 @@ impl NodeServiceImpl {
     /// Wake `notify` after every flush (the node agent's report trigger).
     pub fn with_flush_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
         self.flush_notify = Some(notify);
-        self
-    }
-
-    /// Inject a per-hop poll delay on streaming searches for deterministic
-    /// straggler simulation in tests and benchmarks.
-    pub fn with_stream_poll_delay(mut self, delay: std::time::Duration) -> Self {
-        self.stream_poll_delay = Some(delay);
         self
     }
 

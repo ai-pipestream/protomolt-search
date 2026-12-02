@@ -25,11 +25,6 @@ fn spawn_stream_pump(
                     return Ok(None);
                 }
                 Ok(Some(StreamSearchRequest {
-                    payload: Some(stream_search_request::Payload::Finish(f)),
-                })) => {
-                    pump_signals.request_finish(f.deadline);
-                }
-                Ok(Some(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::ResolveIdentities(selection)),
                 })) => {
                     if !identity_enabled || !pump_ready.load(AtomicOrdering::Acquire) {
@@ -148,7 +143,6 @@ struct StreamDriver {
     slot_offset: u64,
     segment_pruning: bool,
     share_floors: bool,
-    stream_poll_delay: Option<std::time::Duration>,
     stream_signals: Arc<std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>>,
 }
 
@@ -193,7 +187,6 @@ async fn drive_stream_search(
         slot_offset: drv.slot_offset,
         segment_pruning: drv.segment_pruning,
         share_floors: drv.share_floors,
-        stream_poll_delay: drv.stream_poll_delay,
         identity_enabled,
     };
     let outcome = tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await;
@@ -276,7 +269,6 @@ impl NodeServiceImpl {
                 slot_offset: self.config.slot_offset,
                 segment_pruning: self.knobs.segment_pruning(),
                 share_floors: self.knobs.share_floors(),
-                stream_poll_delay: self.stream_poll_delay,
                 stream_signals: Arc::clone(&self.stream_signals),
             };
             tokio::spawn(drive_stream_search(inbound, tx, drv));

@@ -139,7 +139,6 @@ impl ParentCollapse {
             chunk_floor,
             summaries: Vec::new(),
             floors_sent: self.floors_sent,
-            shards_finished_early: 0,
             shards_floor_pruned: 0,
         }
     }
@@ -160,7 +159,6 @@ impl CoordinatorServiceImpl {
                 chunk_floor: f32::NEG_INFINITY,
                 summaries: Vec::new(),
                 floors_sent: 0,
-                shards_finished_early: 0,
                 shards_floor_pruned: 0,
             });
         }

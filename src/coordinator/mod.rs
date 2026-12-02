@@ -165,9 +165,7 @@ use query_progress::query_stream_content_fingerprint;
 use query_progress::query_stream_revision;
 use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
-use results::count_shards_finished_early;
 use results::count_shards_floor_pruned;
-use results::finish_quorum;
 use results::leg_payloads;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
@@ -263,13 +261,6 @@ pub struct CoordinatorServiceImpl {
     /// Serve `SearchService.Search` over the streaming protocol
     /// (`fanout_stream_search`) instead of the per-shard top-k fan-out.
     stream_search: bool,
-    /// Optional coordinator-wide stillness window before sending
-    /// `FinishStreamSearch` to unfinished shards once top-`k` is full and a
-    /// shard quorum has completed.
-    stream_finish_settle: Option<Duration>,
-    /// Optional coordinator-wide default deadline before sending
-    /// `FinishStreamSearch { deadline: true }` to unfinished shards.
-    stream_finish_deadline: Option<Duration>,
     /// Run `Bm25Search` over the exact `Bm25QueryStream` candidate protocol
     /// instead of unary per-shard top-k rounds, verifying score-space
     /// fingerprints and completion certificates across all shards.

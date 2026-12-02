@@ -10,7 +10,6 @@ pub(super) struct DenseProviderFacts {
     pub(super) exhaustive: bool,
     pub(super) enumerates: bool,
     pub(super) supports_patience: bool,
-    pub(super) supports_stream: bool,
     pub(super) supports_floor_prune: bool,
     pub(super) dimensions: u32,
     pub(super) rows: u64,
@@ -28,7 +27,6 @@ impl DenseProviderFacts {
             exhaustive: true,
             enumerates: false,
             supports_patience: false,
-            supports_stream: false,
             supports_floor_prune: false,
             dimensions: identity.dimensions,
             rows: identity.rows,
@@ -59,7 +57,6 @@ struct ShardFactsFold {
     exhaustive: Option<bool>,
     enumerates: bool,
     supports_patience: bool,
-    supports_stream: bool,
     supports_floor_prune: bool,
     dimensions: Option<u32>,
     rows: u64,
@@ -76,7 +73,6 @@ impl ShardFactsFold {
             exhaustive: None,
             enumerates: true,
             supports_patience: true,
-            supports_stream: true,
             supports_floor_prune: true,
             dimensions: None,
             rows: 0,
@@ -93,7 +89,6 @@ impl ShardFactsFold {
             && advertises(&descriptor, "exhaustive_completion");
         self.enumerates &= advertises(&descriptor, "mask_enumeration");
         self.supports_patience &= advertises(&descriptor, "patience_early_stop");
-        self.supports_stream &= advertises(&descriptor, "candidate_stream");
         self.supports_floor_prune &= advertises(&descriptor, "floor_pruning");
 
         hold_uniform(
@@ -134,7 +129,6 @@ impl ShardFactsFold {
             exhaustive: self.exhaustive.unwrap_or(false),
             enumerates: self.enumerates && configured,
             supports_patience: self.supports_patience && configured,
-            supports_stream: self.supports_stream && configured,
             supports_floor_prune: self.supports_floor_prune && configured,
             dimensions: self.dimensions.unwrap_or_default(),
             rows: self.rows,

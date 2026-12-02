@@ -344,8 +344,6 @@ fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilters {
         enumerate_max_rows: start.enumerate_max_rows,
         patience_saturation_ppm: start.patience_saturation_ppm,
         patience_hops: start.patience_hops,
-        finish_settle_us: None,
-        finish_deadline_us: None,
         floor_prune: start.floor_prune,
         floor_k: start.floor_k.or(Some(start.k)),
         parent_floor_share_ppm: start.floor_share_ppm,

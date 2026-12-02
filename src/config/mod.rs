@@ -159,15 +159,6 @@ pub struct Config {
     /// holds the only top-k). Identical results, different pruning
     /// locus. Off by default.
     pub stream_search: bool,
-    /// Coordinator: default top-`k` stillness window (µs) before sending
-    /// `FinishStreamSearch` to unfinished ANN shards.
-    pub stream_finish_settle_us: Option<u32>,
-    /// Coordinator: default streaming deadline (µs) before sending
-    /// `FinishStreamSearch { deadline: true }` to unfinished ANN shards.
-    pub stream_finish_deadline_us: Option<u32>,
-    /// Node: optional per-poll sleep (µs) injected on streaming searches for
-    /// straggler fault injection in benchmarks and tests.
-    pub stream_poll_delay_us: Option<u64>,
     /// Coordinator: serve as a RELAY: the
     /// node-facing surface over this coordinator's shard set, presented
     /// to a parent coordinator as one shard. StreamSearch, TermStats,

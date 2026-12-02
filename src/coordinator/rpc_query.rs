@@ -107,7 +107,6 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let filters = search_filters(&req, k)?;
-        let _ = self.resolve_finish_windows(&filters)?;
         self.check_vector_scan(&filters, req.collapse_parents)?;
         // Refuse mixed provider kinds or scoring fingerprints before fan-out.
         if !self.has_clustered_vectors() {
@@ -137,7 +136,6 @@ impl CoordinatorServiceImpl {
                 filter_regimes: None,
                 tail_enumerated_rows: 0,
                 patience_stopped: 0,
-                shards_finished_early: 0,
                 shards_floor_pruned: 0,
                 segments_total: 0,
                 segments_skipped: 0,
@@ -165,7 +163,6 @@ impl CoordinatorServiceImpl {
             filter_regimes: None,
             tail_enumerated_rows: 0,
             patience_stopped: 0,
-            shards_finished_early: 0,
             shards_floor_pruned: 0,
             segments_total: 0,
             segments_skipped: 0,
@@ -183,9 +180,7 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
     ) -> Result<Response<SearchResponse>, Status> {
-        let use_streaming = self.stream_search
-            || filters.finish_settle_us.is_some()
-            || filters.finish_deadline_us.is_some();
+        let use_streaming = self.stream_search;
         let result = if req.collapse_parents {
             // Document mode on a streaming coordinator: parents
             // aggregate here from tagged chunk emissions, and the
@@ -200,7 +195,6 @@ impl CoordinatorServiceImpl {
                     filter_regimes: summed_filter_regimes(&doc.summaries),
                     tail_enumerated_rows: summed_tail_enumerated_rows(&doc.summaries),
                     patience_stopped: summed_patience_stopped(&doc.summaries),
-                    shards_finished_early: doc.shards_finished_early,
                     shards_floor_pruned: doc.shards_floor_pruned,
                     segments_total: 0,
                     segments_skipped: 0,
@@ -220,7 +214,6 @@ impl CoordinatorServiceImpl {
                 filter_regimes: summed_filter_regimes(&streamed.summaries),
                 tail_enumerated_rows: summed_tail_enumerated_rows(&streamed.summaries),
                 patience_stopped: summed_patience_stopped(&streamed.summaries),
-                shards_finished_early: streamed.shards_finished_early,
                 shards_floor_pruned: streamed.shards_floor_pruned,
                 segments_total: 0,
                 segments_skipped: 0,
@@ -244,8 +237,6 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.enumerate_max_rows = req.enumerate_max_rows;
     filters.patience_saturation_ppm = req.patience_saturation_ppm;
     filters.patience_hops = req.patience_hops;
-    filters.finish_settle_us = req.finish_settle_us;
-    filters.finish_deadline_us = req.finish_deadline_us;
     filters.floor_prune = req.floor_prune;
     filters.floor_k = Some(k);
     filters.floor_greediness_ppm = req.floor_greediness_ppm;
@@ -285,7 +276,6 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         filter_regimes: regimes.to_proto(),
         tail_enumerated_rows,
         patience_stopped,
-        shards_finished_early: 0,
         shards_floor_pruned,
         segments_total,
         segments_skipped,

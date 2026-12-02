@@ -41,9 +41,6 @@ pub(super) struct Limits {
 /// The streaming protocols and the relay surface.
 pub(super) struct Stream {
     pub(super) stream_search: bool,
-    pub(super) stream_finish_settle_us: Option<u32>,
-    pub(super) stream_finish_deadline_us: Option<u32>,
-    pub(super) stream_poll_delay_us: Option<u64>,
     pub(super) relay: bool,
     pub(super) bm25_stream: bool,
 }
@@ -135,33 +132,10 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
     })
 }
 
-/// A stream window in microseconds, bounded by the dense policy's ceiling.
-fn window_us(o: Options, flag: &str, file: Option<u32>) -> Result<Option<u32>, String> {
-    let value = o.value::<u32>(flag, file)?;
-    let ceiling = crate::dense_policy::MAX_FINISH_SETTLE_US;
-    match value {
-        Some(us) if !(1..=ceiling).contains(&us) => {
-            Err(format!("--{flag} {us} is outside 1..={ceiling}"))
-        }
-        _ => Ok(value),
-    }
-}
-
-pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Result<Stream, String> {
-    Ok(Stream {
+pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Stream {
+    Stream {
         stream_search: o.switch_or_bare("stream-search", file.stream_search, false),
-        stream_finish_settle_us: window_us(
-            o,
-            "stream-finish-settle-us",
-            file.stream_finish_settle_us,
-        )?,
-        stream_finish_deadline_us: window_us(
-            o,
-            "stream-finish-deadline-us",
-            file.stream_finish_deadline_us,
-        )?,
-        stream_poll_delay_us: o.value("stream-poll-delay-us", file.stream_poll_delay_us)?,
         relay: o.switch_or_bare("relay", file.relay, false),
         bm25_stream: o.switch_or_bare("bm25-stream", file.bm25_stream, true),
-    })
+    }
 }

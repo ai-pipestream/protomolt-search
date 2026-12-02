@@ -71,15 +71,6 @@ pub(super) fn summed_patience_stopped(summaries: &[StreamSearchSummary]) -> u32 
     })
 }
 
-pub(super) fn count_shards_finished_early(summaries: &[StreamSearchSummary]) -> u32 {
-    summaries
-        .iter()
-        .filter(|summary| {
-            crate::vector::VectorStreamEndReason::from_proto(summary.end_reason).is_early_finish()
-        })
-        .count() as u32
-}
-
 pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u32 {
     summaries
         .iter()
@@ -89,18 +80,6 @@ pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u3
                     == crate::vector::VectorStreamEndReason::FloorPruned
         })
         .count() as u32
-}
-
-/// Quorum of active shards that must report scan completion before the
-/// coordinator arms its top-`k` stillness settle window: never self-triggers
-/// on a single-shard scan (`1`), `1` on 2 shards, and `floor(3*N/4)` clamped
-/// to `[1, N-1]` on larger fleets (`3` on 4, `6` on 8-9, `12` on 16).
-pub(super) fn finish_quorum(active_shards: usize) -> usize {
-    if active_shards <= 1 {
-        1
-    } else {
-        (active_shards * 3 / 4).max(1).min(active_shards - 1)
-    }
 }
 
 /// Outcome of one coordinator fan-out: the merged global top-k plus the
@@ -143,9 +122,6 @@ pub struct CollapseStreamResult {
     pub summaries: Vec<StreamSearchSummary>,
     /// Parent-floor raises pushed to the fleet.
     pub floors_sent: u64,
-    /// Shards whose walk ended cleanly via `FinishStreamSearch` (`FINISH_REQUESTED`
-    /// or `DEADLINE`).
-    pub shards_finished_early: u32,
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,
@@ -161,9 +137,6 @@ pub struct StreamFanoutResult {
     pub summaries: Vec<StreamSearchSummary>,
     /// Floor raises this coordinator broadcast.
     pub floors_sent: u64,
-    /// Shards whose walk ended cleanly via `FinishStreamSearch` (`FINISH_REQUESTED`
-    /// or `DEADLINE`).
-    pub shards_finished_early: u32,
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,

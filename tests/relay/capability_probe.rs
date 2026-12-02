@@ -401,13 +401,20 @@ async fn search_shard_response_drop_during_capability_probe_releases_the_rpc() {
     server.abort();
 }
 
-async fn finish_during_probe(deadline: bool) {
+/// `StreamSearchRequest` field 5 with an empty body: the finish request a
+/// retired client sent.
+const RETIRED_FINISH_FRAME: [u8; 2] = [0x2A, 0x00];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retired_finish_frame_does_not_end_capability_discovery() {
+    use prost::Message;
     let peer = Peer::start("GetVectorBackend").await;
     let (tx, mut inbound, server) = pending_stream(&peer, None).await;
+    tx.send(StreamSearchRequest::decode(RETIRED_FINISH_FRAME.as_slice()).unwrap())
+        .await
+        .unwrap();
     tx.send(StreamSearchRequest {
-        payload: Some(stream_search_request::Payload::Finish(
-            pipestream_search::pb::FinishStreamSearch { deadline },
-        )),
+        payload: Some(stream_search_request::Payload::Stop(StopStreamSearch {})),
     })
     .await
     .unwrap();
@@ -416,36 +423,16 @@ async fn finish_during_probe(deadline: bool) {
         read_until_summary_or_error(&mut inbound),
     )
     .await
-    .expect("Finish must interrupt capability discovery")
+    .expect("Stop must interrupt probing")
     .unwrap();
-    assert!(
-        !summary.completed,
-        "no child scan ran or exhausted its rows"
+    assert!(!summary.completed);
+    assert_eq!(
+        summary.end_reason,
+        pipestream_search::pb::StreamEndReason::Abandoned as i32,
+        "only the Stop ended discovery"
     );
-    let expected = if deadline {
-        pipestream_search::pb::StreamEndReason::Deadline
-    } else {
-        pipestream_search::pb::StreamEndReason::FinishRequested
-    };
-    assert_eq!(summary.end_reason, expected as i32);
     assert_eq!(summary.emitted, 0);
     assert_eq!(summary.blocks_scanned, 0);
-    assert_eq!(summary.floor_raises_applied, 0);
-    assert_eq!(summary.segments_total, 0);
-    assert_eq!(summary.segments_skipped, 0);
-    assert_eq!(summary.tail_enumerated_rows, 0);
-    assert_eq!(summary.floor_pruned, 0);
-    assert_eq!(summary.patience_stopped, 0);
     peer.wait_idle().await;
     server.abort();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn finish_request_during_capability_probe_returns_incomplete_summary() {
-    finish_during_probe(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn finish_deadline_during_capability_probe_returns_incomplete_summary() {
-    finish_during_probe(true).await;
 }

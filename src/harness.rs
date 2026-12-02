@@ -426,3 +426,7 @@ pub fn start_sidecar_with_env(
 /// backend: the results are exact, the contract says approximate, and
 /// the coordinator must believe the contract.
 pub mod fake_ann;
+
+/// A provider wrapper that holds a streaming scan until the stream delivers
+/// the event a test is about.
+pub mod staged_scan;

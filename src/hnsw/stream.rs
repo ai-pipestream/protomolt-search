@@ -107,7 +107,7 @@ impl HnswIndex {
                 hook.scored(node, 0.0, view.row(node));
             }
         }
-        if hook.stopped || hook.finish_reason.is_some() {
+        if hook.stopped {
             return false;
         }
         chunk.len() < STREAM_POLL_ROWS || hook.hop()
@@ -236,7 +236,7 @@ impl HnswIndex {
                 }
                 QueryOutcome {
                     scored: walked,
-                    completed: walk != Walk::Stopped || hook.finish_reason.is_some(),
+                    completed: walk != Walk::Stopped,
                     reason: if walk == Walk::FloorPruned {
                         VectorStreamEndReason::FloorPruned
                     } else {
@@ -274,7 +274,6 @@ impl HnswIndex {
             )));
         }
         let ef = depth.max(EF_FLOOR);
-        let early_finish = options.filter_regime != Some(FilterRegime::Enumerate);
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -291,8 +290,7 @@ impl HnswIndex {
         let mut end_reason = VectorStreamEndReason::Unspecified;
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
-                let mut hook =
-                    StreamHook::new(index, query, n2r, &mut floor, early_finish, sink, control);
+                let mut hook = StreamHook::new(index, query, n2r, &mut floor, sink, control);
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 hook.flush();
                 if outcome.budget_handoff {
@@ -305,10 +303,6 @@ impl HnswIndex {
                 if !outcome.completed || hook.stopped {
                     stopped = true;
                     end_reason = VectorStreamEndReason::Abandoned;
-                    break;
-                }
-                if let Some(reason) = hook.finish_reason {
-                    end_reason = end_reason.merge(reason);
                     break;
                 }
                 end_reason = end_reason.merge(outcome.reason);

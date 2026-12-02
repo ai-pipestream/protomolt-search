@@ -3,9 +3,8 @@
 use std::cell::Cell;
 
 use crate::vector::{
-    FilterRegime, FilterRegimeCounts, Mask, QualityContract, VectorError, VectorIndex,
-    VectorSearchOptions, VectorSearchResults, VectorStreamBatch, VectorStreamControl,
-    VectorStreamEndReason, VectorStreamSummary,
+    FilterRegimeCounts, Mask, VectorError, VectorIndex, VectorSearchOptions, VectorSearchResults,
+    VectorStreamBatch, VectorStreamControl, VectorStreamEndReason, VectorStreamSummary,
 };
 
 /// Build per-segment [`VectorSearchOptions`] by exhaustively destructuring the
@@ -126,9 +125,7 @@ pub(super) fn collect_part_hits(
 pub(super) struct StreamState {
     floor: Cell<Option<f32>>,
     stopped: Cell<bool>,
-    finished: Cell<bool>,
     end_reason: Cell<VectorStreamEndReason>,
-    allow_early_finish: bool,
     emitted: usize,
     units: usize,
     regimes: FilterRegimeCounts,
@@ -138,20 +135,11 @@ pub(super) struct StreamState {
 }
 
 impl StreamState {
-    pub(super) fn new(
-        quality_contract: QualityContract,
-        options: &VectorSearchOptions<'_>,
-    ) -> Self {
-        let allow_early_finish = matches!(
-            quality_contract,
-            QualityContract::ConfiguredAnn | QualityContract::ProbabilisticBound
-        ) && options.filter_regime != Some(FilterRegime::Enumerate);
+    pub(super) fn new(options: &VectorSearchOptions<'_>) -> Self {
         Self {
             floor: Cell::new(options.minimum_score),
             stopped: Cell::new(false),
-            finished: Cell::new(false),
             end_reason: Cell::new(VectorStreamEndReason::Unspecified),
-            allow_early_finish,
             emitted: 0,
             units: 0,
             regimes: FilterRegimeCounts::default(),
@@ -161,8 +149,10 @@ impl StreamState {
         }
     }
 
-    pub(super) fn is_done(&self) -> bool {
-        self.stopped.get() || self.finished.get()
+    /// True once a stop abandoned the scan; the parts not yet searched stay
+    /// unsearched and the summary reports the scan incomplete.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.get()
     }
 
     pub(super) fn current_floor(&self) -> Option<f32> {
@@ -175,16 +165,7 @@ impl StreamState {
                 self.floor
                     .set(Some(self.floor.get().map_or(f, |cur| cur.max(f))));
             }
-            VectorStreamControl::Finish { deadline } if self.allow_early_finish => {
-                self.finished.set(true);
-                let reason = if deadline {
-                    VectorStreamEndReason::Deadline
-                } else {
-                    VectorStreamEndReason::FinishRequested
-                };
-                self.end_reason.set(self.end_reason.get().merge(reason));
-            }
-            VectorStreamControl::Finish { .. } | VectorStreamControl::Continue => {}
+            VectorStreamControl::Continue => {}
             VectorStreamControl::Stop => {
                 self.stopped.set(true);
                 self.end_reason.set(VectorStreamEndReason::Abandoned);
@@ -245,9 +226,6 @@ impl StreamState {
         self.floor_pruned = self.floor_pruned.saturating_add(summary.floor_pruned);
         self.end_reason
             .set(self.end_reason.get().merge(summary.end_reason));
-        if summary.end_reason.is_early_finish() {
-            self.finished.set(true);
-        }
         if !summary.completed {
             self.stopped.set(true);
             self.end_reason.set(VectorStreamEndReason::Abandoned);

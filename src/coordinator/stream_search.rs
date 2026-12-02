@@ -30,7 +30,6 @@ impl CoordinatorServiceImpl {
             hits: result.hits,
             summaries: result.summaries,
             floors_sent: result.floors_sent,
-            shards_finished_early: result.shards_finished_early,
             shards_floor_pruned: result.shards_floor_pruned,
         })
     }
@@ -72,7 +71,6 @@ impl RowCollector {
                 bytes.len()
             )));
         }
-        let mut changed = false;
         for rec in bytes.as_chunks::<12>().0 {
             let vector_id = u64::from_le_bytes(rec[..8].try_into().expect("8-byte id"));
             if !self.seen.insert((shard as u32, vector_id)) {
@@ -85,19 +83,16 @@ impl RowCollector {
             });
             if self.heap.len() < k as usize {
                 self.heap.push(entry);
-                changed = true;
             } else if cmp_hits(&entry.0, &self.heap.peek().expect("heap is full").0)
                 == std::cmp::Ordering::Less
             {
                 self.heap.pop();
                 self.heap.push(entry);
-                changed = true;
             }
         }
         let full = self.is_full(k);
         Ok(super::stream_run::BatchUpdate {
             full,
-            changed,
             kth: full.then(|| self.heap.peek().expect("heap is full").0.score),
         })
     }

@@ -19,7 +19,6 @@ enum StreamEvent {
     Message(Option<(usize, StreamSearchResponse)>),
     Failed(Status),
     Floor(f32),
-    Finish(bool),
     Cancel,
     Deadline,
     MapMoved(u64),
@@ -33,14 +32,12 @@ enum Step {
     Stop,
 }
 
-/// The loop's lanes: the parent's floor, its finish requests, the map,
-/// and the deadline.
+/// The loop's lanes: the parent's floor, the map, and the deadline.
 pub(super) struct Lanes {
     floor_rx: watch::Receiver<f32>,
     floor_open: bool,
     map_open: bool,
     last_floor: f32,
-    forwarded_finish: u8,
     pub(super) sleep: Option<Pin<Box<Sleep>>>,
 }
 
@@ -81,7 +78,6 @@ pub(super) async fn relay_stream(
         floor_open: true,
         map_open,
         last_floor: args.start.initial_floor.unwrap_or(f32::NEG_INFINITY),
-        forwarded_finish: 0,
         sleep: args
             .deadline
             .map(|at| Box::pin(tokio::time::sleep_until(at))),
@@ -143,7 +139,7 @@ fn open_fanout(args: &StreamArgs) -> Result<StreamFanout, Status> {
 }
 
 /// The next thing the loop reacts to, in priority order: the parent's
-/// cancel, its finish, the deadline, a map move, a floor raise, a child.
+/// cancel, the deadline, a map move, a floor raise, a child.
 async fn next_event(
     lanes: &mut Lanes,
     args: &mut StreamArgs,
@@ -156,17 +152,7 @@ async fn next_event(
             biased;
             _ = signals.cancel.notified(), if !signals.cancelled.load(Ordering::Acquire) => StreamEvent::Cancel,
             _ = async { true }, if signals.cancelled.load(Ordering::Acquire) => StreamEvent::Cancel,
-            _ = signals.finish.notified(), if signals.finish_state_raw() <= lanes.forwarded_finish => {
-                let raw = signals.finish_state_raw();
-                if raw > lanes.forwarded_finish {
-                    StreamEvent::Finish(raw >= 2)
-                } else {
-                    continue;
-                }
-            },
-            _ = async { true }, if signals.finish_state_raw() > lanes.forwarded_finish => {
-                StreamEvent::Finish(signals.finish_state_raw() >= 2)
-            },
+
             _ = async { lanes.sleep.as_mut().expect("guarded").await }, if lanes.sleep.is_some() => StreamEvent::Deadline,
             moved = args.map_changes.changed(), if lanes.map_open => match moved {
                 Ok(()) => StreamEvent::MapMoved(*args.map_changes.borrow_and_update()),
@@ -205,13 +191,6 @@ async fn on_event(
             let abandoned = crate::pb::StreamEndReason::Abandoned as i32;
             send_summary(&args.tx, state.summary(false, abandoned)).await;
             Ok(Step::Stop)
-        }
-        StreamEvent::Finish(deadline) => {
-            lanes.forwarded_finish = lanes.forwarded_finish.max(if deadline { 2 } else { 1 });
-            args.coordinator
-                .push_stream_finish(fanout, &state.summaries, deadline)
-                .await;
-            Ok(Step::Continue)
         }
         StreamEvent::Deadline => {
             fanout

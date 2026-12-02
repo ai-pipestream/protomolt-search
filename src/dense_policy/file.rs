@@ -6,9 +6,7 @@ use std::ops::RangeInclusive;
 
 use serde::Deserialize;
 
-use super::{
-    DenseExecutionPolicy, PolicyPoint, FORMAT_VERSION, MAX_FINISH_SETTLE_US, UNFILTERED_PPM,
-};
+use super::{DenseExecutionPolicy, PolicyPoint, FORMAT_VERSION, UNFILTERED_PPM};
 
 /// The band every parts-per-million field of a point must fall in.
 const PPM: RangeInclusive<u32> = 1..=UNFILTERED_PPM;
@@ -39,7 +37,6 @@ struct PointFile {
     enumerate_max_rows: Option<u32>,
     patience_saturation_ppm: Option<u32>,
     patience_hops: Option<u32>,
-    finish_settle_us: Option<u32>,
     floor_greediness_ppm: Option<u32>,
     floor_clamp_min: Option<u32>,
 }
@@ -165,17 +162,6 @@ impl PointFile {
         }
     }
 
-    fn validate_finish_settle(&self) -> Result<(), String> {
-        match self.finish_settle_us {
-            Some(settle_us) if !(1..=MAX_FINISH_SETTLE_US).contains(&settle_us) => Err(format!(
-                "policy point k={} has finish_settle_us {settle_us} outside \
-                 1..={MAX_FINISH_SETTLE_US}",
-                self.k
-            )),
-            _ => Ok(()),
-        }
-    }
-
     fn validate_floor_prune(&self, corpus_rows: u64) -> Result<(), String> {
         match (self.floor_greediness_ppm, self.floor_clamp_min) {
             (Some(greediness), Some(clamp_min)) => {
@@ -210,7 +196,6 @@ impl PointFile {
         self.validate_key(corpus_rows)?;
         self.validate_enumerate(corpus_rows)?;
         self.validate_patience()?;
-        self.validate_finish_settle()?;
         self.validate_floor_prune(corpus_rows)?;
         Ok(PolicyPoint {
             k: self.k,
@@ -221,7 +206,6 @@ impl PointFile {
             enumerate_max_rows: self.enumerate_max_rows,
             patience_saturation_ppm: self.patience_saturation_ppm,
             patience_hops: self.patience_hops,
-            finish_settle_us: self.finish_settle_us,
             floor_greediness_ppm: self.floor_greediness_ppm,
             floor_clamp_min: self.floor_clamp_min,
         })

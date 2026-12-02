@@ -8,33 +8,8 @@ impl StreamRun<'_> {
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<(), Status> {
         while self.completion.remaining > 0 {
-            let step = self
-                .completion
-                .next_step(&mut self.fanout, self.query.collapse)
-                .await;
-            let message = match step {
-                StreamLoopStep::Deadline => {
-                    self.completion.deadline_at = None;
-                    self.completion.settle_at = None;
-                    self.completion.finish_sent = true;
-                    coordinator
-                        .push_stream_finish(&self.fanout, &self.completion.summaries, true)
-                        .await;
-                    continue;
-                }
-                StreamLoopStep::Settle => {
-                    self.completion.settle_at = None;
-                    if !self.completion.finish_sent {
-                        self.completion.finish_sent = true;
-                        coordinator
-                            .push_stream_finish(&self.fanout, &self.completion.summaries, false)
-                            .await;
-                    }
-                    continue;
-                }
-                StreamLoopStep::Message(message) => message,
-            };
-            let result = match message {
+            let open = self.completion.open_shards(self.query.collapse);
+            let result = match self.fanout.next_message(open).await {
                 Ok(Some((shard, message))) => self.message(coordinator, shard, message),
                 Ok(None) => continue,
                 Err(status) => Err(status),
@@ -87,8 +62,7 @@ impl StreamRun<'_> {
             &summary.geo_columns_known,
             &summary.filter_columns_known,
         )?;
-        self.completion
-            .completed(shard, summary, self.collector.is_full(self.query.k));
+        self.completion.completed(shard, summary);
         if self.query.collapse {
             self.fanout.mark_completed(shard);
         }

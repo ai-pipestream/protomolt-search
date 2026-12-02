@@ -47,19 +47,7 @@ pub(super) async fn await_vector_rows(
                 probe.shutdown().await;
                 return Ok(Some(crate::pb::StreamEndReason::Abandoned));
             }
-            _ = async { signals.expect("guarded").wait_finish().await }, if signals.is_some() => {
-                probe.shutdown().await;
-                let signals = signals.expect("guarded");
-                // Preserve a Stop or deadline escalation received while draining.
-                let reason = if signals.cancelled.load(Ordering::Acquire) {
-                    crate::pb::StreamEndReason::Abandoned
-                } else if signals.finish_state_raw() >= 2 {
-                    crate::pb::StreamEndReason::Deadline
-                } else {
-                    crate::pb::StreamEndReason::FinishRequested
-                };
-                return Ok(Some(reason));
-            }
+
             moved = map_changes.changed(), if *map_open => match moved {
                 Ok(()) => {
                     let revision = *map_changes.borrow_and_update();
@@ -128,8 +116,6 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
         enumerate_max_rows: start.enumerate_max_rows,
         patience_saturation_ppm: start.patience_saturation_ppm,
         patience_hops: start.patience_hops,
-        finish_settle_us: None,
-        finish_deadline_us: None,
         floor_prune: start.floor_prune,
         floor_k: start.floor_k.or(start.candidate_depth),
         parent_floor_share_ppm: start.floor_share_ppm,
@@ -139,8 +125,8 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
     }
 }
 
-/// The parent's gRPC leg: floor raises and the authoritative Stop, a
-/// finish request, and (in identity mode) the selection. A closed leg
+/// The parent's gRPC leg: floor raises, the authoritative Stop, and (in
+/// identity mode) the selection. A closed leg
 /// before the summary means the parent is gone, and the children are
 /// told so.
 fn spawn_parent_leg(
@@ -167,7 +153,7 @@ fn spawn_parent_leg(
                     pump.cancel();
                     return Ok(None);
                 }
-                stream_search_request::Payload::Finish(f) => pump.request_finish(f.deadline),
+
                 stream_search_request::Payload::ResolveIdentities(selection) => {
                     if !identity_enabled || !ready.load(Ordering::Acquire) {
                         pump.cancel();

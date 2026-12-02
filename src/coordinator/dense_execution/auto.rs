@@ -88,8 +88,8 @@ fn check_enumerate_regime(
     }
 }
 
-/// Refuse a point that names a traversal regime (patience, finish settle,
-/// floor pruning) the live provider does not advertise.
+/// Refuse a point that names a traversal regime (patience, floor pruning)
+/// the live provider does not advertise.
 fn check_traversal_regimes(
     hit: &crate::dense_policy::Qualified,
     facts: &DenseProviderFacts,
@@ -103,16 +103,6 @@ fn check_traversal_regimes(
                  (saturation {sat_ppm} ppm, {hops} hops), but provider {provider} \
                  does not support patience early stopping (it does not advertise \
                  patience_early_stop)",
-                hit.policy_id, point.k, point.candidates
-            )));
-        }
-    }
-    if let Some(settle_us) = point.finish_settle_us {
-        if !facts.supports_stream {
-            return Err(Status::failed_precondition(format!(
-                "dense execution policy {:?} point k={} depth {} names \
-                 finish_settle_us {settle_us}, but provider {provider} does not \
-                 support streaming search (it does not advertise candidate_stream)",
                 hit.policy_id, point.k, point.candidates
             )));
         }
@@ -164,10 +154,6 @@ fn auto_reason(
             format!("{reason}; patience {sat_ppm} ppm over {hops} hops")
         }
         _ => reason,
-    };
-    let reason = match point.finish_settle_us {
-        Some(settle_us) => format!("{reason}; finish settle {settle_us} us"),
-        None => reason,
     };
     match (point.floor_greediness_ppm, point.floor_clamp_min) {
         (Some(greediness_ppm), Some(clamp_min)) => {

@@ -97,14 +97,12 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         filter_regimes,
         tail_enumerated_rows,
         patience_stopped,
-        shards_finished_early,
         shards_floor_pruned,
     } = execution;
     // Counts per segment/shard searched: the physical layout.
     *filter_regimes = None;
     *tail_enumerated_rows = 0;
     *patience_stopped = 0;
-    *shards_finished_early = 0;
     *shards_floor_pruned = 0;
     planner_reason.clear();
     policy_id.clear();
@@ -118,7 +116,6 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         enumerate_max_rows,
         patience_saturation_ppm: _,
         patience_hops: _,
-        finish_settle_us: _,
         floor_greediness_ppm: _,
         floor_clamp_min: _,
     }) = policy_point
@@ -191,7 +188,6 @@ mod tests {
                 enumerate_max_rows: Some(4096),
                 patience_saturation_ppm: Some(990_000),
                 patience_hops: Some(15),
-                finish_settle_us: Some(250),
                 floor_greediness_ppm: Some(500_000),
                 floor_clamp_min: Some(8),
             }),
@@ -206,7 +202,6 @@ mod tests {
             }),
             tail_enumerated_rows: 42,
             patience_stopped: 7,
-            shards_finished_early: 2,
             shards_floor_pruned: 4,
         }
     }
@@ -249,7 +244,6 @@ mod tests {
         assert_eq!(execution.filter_regimes, None);
         assert_eq!(execution.tail_enumerated_rows, 0);
         assert_eq!(execution.patience_stopped, 0);
-        assert_eq!(execution.shards_finished_early, 0);
         assert_eq!(execution.shards_floor_pruned, 0);
         assert_eq!(execution.policy_fingerprint, "b".repeat(64));
         assert_eq!(
@@ -260,7 +254,6 @@ mod tests {
                 measured_recall_ppm: 980_000,
                 patience_saturation_ppm: Some(990_000),
                 patience_hops: Some(15),
-                finish_settle_us: Some(250),
                 floor_greediness_ppm: Some(500_000),
                 floor_clamp_min: Some(8),
                 ..Default::default()

@@ -30,7 +30,6 @@ impl CoordinatorServiceImpl {
             chunk_floor: result.chunk_floor,
             summaries: result.summaries,
             floors_sent: result.floors_sent,
-            shards_finished_early: result.shards_finished_early,
             shards_floor_pruned: result.shards_floor_pruned,
         })
     }
@@ -109,11 +108,7 @@ impl ParentCollector {
                 raised = Some(self.kth);
             }
         }
-        Ok(super::stream_run::BatchUpdate {
-            full,
-            changed: dirty,
-            kth: raised,
-        })
+        Ok(super::stream_run::BatchUpdate { full, kth: raised })
     }
 
     pub(super) fn finish(self, k: u32) -> (Vec<ScoredHit>, Vec<ParentGroup>, f32) {

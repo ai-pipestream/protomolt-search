@@ -1677,13 +1677,8 @@ message StreamSearchRequest {
     // Only after IdentityReady, exactly once. Select the final winning IDs
     // from this stream's scan snapshot; an empty selection releases it.
     ResolveStreamIdentities resolve_identities = 4;
-    // Gracefully closes an approximate scan at the next hop boundary (#100):
-    // buffered candidates at or above the floor are flushed, the terminal
-    // summary (or IdentityReady) arrives with `completed = true` and
-    // `end_reason = FINISH_REQUESTED` or `DEADLINE`, and the stream closes.
-    // Ignored by exhaustive scan providers.
-    FinishStreamSearch finish = 5;
   }
+  reserved 5;
 }
 
 // Opens a streaming scan. There is no k: the shard emits everything at
@@ -1817,20 +1812,10 @@ message StreamIdentities {
 // `StreamSearchSummary.completed = false` and `end_reason = ABANDONED`.
 message StopStreamSearch {}
 
-// Graceful close request for an approximate streaming scan (#100). The
-// coordinator may send a typed UDP FINISH first to reduce reaction latency,
-// paired with this gRPC message. Unlike StopStreamSearch, buffered rows at or
-// above the floor are flushed and the scan completes cleanly (`completed =
-// true`) with `end_reason = FINISH_REQUESTED` (or `DEADLINE` when `deadline`
-// is set). Ignored by exhaustive scan providers.
-message FinishStreamSearch {
-  // True when graceful close was triggered by the request deadline rather
-  // than global top-k settle stillness.
-  bool deadline = 1;
-}
-
-// Why a shard's streaming scan ended (#100).
+// Why a shard's streaming scan ended. A scan ends by its own rule or is
+// abandoned; no client message ends one early and leaves it complete.
 enum StreamEndReason {
+  reserved 4, 5;
   STREAM_END_REASON_UNSPECIFIED = 0;
   // Every allowed row or logical chunk in the shard was evaluated.
   STREAM_END_REASON_EXHAUSTED = 1;
@@ -1840,12 +1825,6 @@ enum StreamEndReason {
   // Approximate graph walk ended because remaining candidates fell below the
   // active score floor.
   STREAM_END_REASON_FLOOR_PRUNED = 3;
-  // Coordinator requested a graceful finish (`FinishStreamSearch`) after the
-  // global top-k settled.
-  STREAM_END_REASON_FINISH_REQUESTED = 4;
-  // Coordinator requested a graceful finish (`FinishStreamSearch.deadline`) at
-  // the request deadline.
-  STREAM_END_REASON_DEADLINE = 5;
   // Scan was abandoned (`StopStreamSearch`, UDP CANCEL, or closed stream);
   // `completed` is false.
   STREAM_END_REASON_ABANDONED = 6;
@@ -2281,13 +2260,7 @@ message SearchRequest {
   // as `StartShardSearch.patience_saturation_ppm` and `patience_hops`.
   optional uint32 patience_saturation_ppm = 10;
   optional uint32 patience_hops = 11;
-  // Settle window in microseconds after the global top-k heap fills and a
-  // shard quorum completes before the coordinator sends `FinishStreamSearch`
-  // to remaining approximate shards (#100). Absent = coordinator default (off).
-  optional uint32 finish_settle_us = 12;
-  // Graceful finish deadline in microseconds for approximate streaming scans
-  // (#100): sends `FinishStreamSearch { deadline = true }` when reached.
-  optional uint32 finish_deadline_us = 13;
+  reserved 12, 13;
   // Shared-floor candidate pruning controls forwarded to approximate shards
   // (#72; docs/hnsw.md, "Floor pruning"). Absent uses the node's floor-sharing
   // setting with full `gateK` (`floor_greediness_ppm = 0`).
@@ -2334,9 +2307,7 @@ message SearchResponse {
   // Layer-0 graph walks that ended early via patience saturation, summed over
   // every shard searched (#95; docs/hnsw.md, "Patience").
   uint32 patience_stopped = 9;
-  // Shards whose approximate streaming walk ended early via
-  // `FinishStreamSearch` (`FINISH_REQUESTED` or `DEADLINE`; #100).
-  uint32 shards_finished_early = 10;
+  reserved 10;
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (`FLOOR_PRUNED`; #72).
   uint32 shards_floor_pruned = 11;
@@ -4868,11 +4839,7 @@ message HybridSearchRequest {
   // `patience_hops`.
   optional uint32 patience_saturation_ppm = 13;
   optional uint32 patience_hops = 14;
-  // Graceful stream-finish settle window and deadline in microseconds for an
-  // approximate vector leg (#100), as `SearchRequest.finish_settle_us` and
-  // `finish_deadline_us`.
-  optional uint32 finish_settle_us = 15;
-  optional uint32 finish_deadline_us = 16;
+  reserved 15, 16;
   // Shared-floor candidate pruning controls for an approximate vector leg
   // (#72), as `SearchRequest.floor_prune` .. `floor_clamp_min`.
   optional bool floor_prune = 17;
@@ -6134,10 +6101,7 @@ message DenseExecutionOutcome {
   // every shard searched (#95; docs/hnsw.md, "Patience"). Withheld when
   // physical execution details are redacted.
   uint32 patience_stopped = 16;
-  // Shards whose approximate streaming walk ended early via
-  // `FinishStreamSearch` (#100; docs/hnsw.md). Withheld when physical
-  // execution details are redacted.
-  uint32 shards_finished_early = 17;
+  reserved 17;
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (#72; docs/hnsw.md). Withheld when physical execution
   // details are redacted.
@@ -6162,9 +6126,7 @@ message DensePolicyPoint {
   // together or absent together.
   optional uint32 patience_saturation_ppm = 7;
   optional uint32 patience_hops = 8;
-  // Optional settle window in microseconds the point was measured under and
-  // is served under for graceful stream finish (#100; docs/hnsw.md).
-  optional uint32 finish_settle_us = 9;
+  reserved 9;
   // Optional shared-floor pruning clamp parameters the point was measured
   // under and is served under (#72; docs/hnsw.md, "Floor pruning"). Set
   // together or absent together.

@@ -157,9 +157,7 @@ impl EmbeddedTurboVec {
 
     fn map_control(control: VectorStreamControl) -> StreamControl {
         match control {
-            VectorStreamControl::Continue | VectorStreamControl::Finish { .. } => {
-                StreamControl::Continue
-            }
+            VectorStreamControl::Continue => StreamControl::Continue,
             VectorStreamControl::RaiseFloor(floor) => StreamControl::RaiseFloor(floor),
             VectorStreamControl::Stop => StreamControl::Stop,
         }

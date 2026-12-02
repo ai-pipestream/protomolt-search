@@ -248,7 +248,6 @@ fn qualified_point() -> DensePolicyPoint {
         enumerate_max_rows: None,
         patience_saturation_ppm: None,
         patience_hops: None,
-        finish_settle_us: None,
         floor_greediness_ppm: None,
         floor_clamp_min: None,
     }
@@ -570,26 +569,11 @@ async fn a_filter_keys_the_point_on_its_live_selectivity() {
         "{}",
         error.message()
     );
-    // And a point naming `finish_settle_us` is refused on a provider that does
-    // not advertise `candidate_stream`.
+    // And a point naming a finish settle window is no policy at all, on any
+    // provider: the document does not load.
     let with_finish = format!("{text}finish_settle_us = 250\n");
-    let coordinator = fixture
-        .coordinator
-        .clone()
-        .with_dense_execution_policy(load_policy("finish", &with_finish));
-    let error = query(
-        &coordinator,
-        request(2, 0, filtered("court == \"ca9\"", leaf())),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        error.message().contains("finish_settle_us 250")
-            && error.message().contains("candidate_stream"),
-        "{}",
-        error.message()
-    );
+    let error = DenseExecutionPolicy::parse(&with_finish).unwrap_err();
+    assert!(error.contains("finish_settle_us"), "{error}");
     // And a point naming `floor_greediness_ppm` / `floor_clamp_min` is refused
     // on a provider that does not advertise `floor_pruning`.
     let with_floor_prune = format!("{text}floor_greediness_ppm = 500000\nfloor_clamp_min = 8\n");

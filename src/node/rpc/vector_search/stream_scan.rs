@@ -22,7 +22,6 @@ pub(super) struct StreamScanCtx {
     pub slot_offset: u64,
     pub segment_pruning: bool,
     pub share_floors: bool,
-    pub stream_poll_delay: Option<std::time::Duration>,
     pub identity_enabled: bool,
 }
 
@@ -96,22 +95,12 @@ fn pack_stream_batch(
 
 fn poll_stream_control(
     signals: &StreamSignals,
-    stream_poll_delay: Option<std::time::Duration>,
-    allow_early_finish: bool,
     share_floors: bool,
     floor_now: &mut f32,
     raises: &mut u64,
 ) -> VectorStreamControl {
-    if let Some(delay) = stream_poll_delay {
-        std::thread::sleep(delay);
-    }
     if signals.cancelled.load(AtomicOrdering::Acquire) {
         return VectorStreamControl::Stop;
-    }
-    if allow_early_finish {
-        if let Some(deadline) = signals.finish_state() {
-            return VectorStreamControl::Finish { deadline };
-        }
     }
     if share_floors {
         let f = f32::from_bits(signals.floor.load(AtomicOrdering::Acquire));
@@ -280,11 +269,6 @@ fn execute_stream_scan(
     );
     let (options, mut floor_now) =
         build_stream_options(index, &ctx.start, allow.as_ref(), ctx.share_floors)?;
-    let allow_early_finish = matches!(
-        index.descriptor().quality_contract,
-        crate::vector::QualityContract::ConfiguredAnn
-            | crate::vector::QualityContract::ProbabilisticBound
-    );
     let mut raises = 0u64;
     let mut emitted_slots = Vec::new();
     let summary = index
@@ -295,8 +279,6 @@ fn execute_stream_scan(
             || {
                 poll_stream_control(
                     &ctx.scan_signals,
-                    ctx.stream_poll_delay,
-                    allow_early_finish,
                     ctx.share_floors,
                     &mut floor_now,
                     &mut raises,

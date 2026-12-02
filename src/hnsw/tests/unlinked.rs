@@ -277,21 +277,28 @@ fn unary_and_streaming_agree_over_all_parts(
     recall_hits
 }
 
-#[test]
-fn segmented_provider_searches_linked_first_and_enumerates_unlinked_parts() {
-    let dim = 24;
-    // Segment 0: 600 rows (>= MIN_GRAPH_ROWS, linked).
-    // Segment 1: 100 rows (< MIN_GRAPH_ROWS, unlinked tiny segment).
-    // Live tail: 150 rows (unlinked heap tail).
+/// A shard of three parts and the corpus behind it: a linked segment
+/// (rows 0..600), a tiny unlinked segment (600..700) and an unlinked live
+/// tail (700..850).
+struct ThreePartShard {
+    provider: SegmentedProvider,
+    vectors: Vec<f32>,
+    queries: Vec<f32>,
+    dir: PathBuf,
+}
+
+const PART_DIM: usize = 24;
+
+fn three_part_shard(tag: &str, seed: u64) -> ThreePartShard {
     let total = 850;
-    let (vectors, queries) = corpus_with_queries(total, 10, dim, 0x9702);
+    let (vectors, queries) = corpus_with_queries(total, 10, PART_DIM, seed);
     let cfg = config(BuildMode::FixedOrder);
-    let dir = temp_dir("seg-linked-first");
+    let dir = temp_dir(tag);
     let catalog = SegmentCatalog::open_with(dir.join("catalog"), VectorLoad::Mapped).unwrap();
     let stage = SegmentStage {
         dir: &dir,
         vectors: &vectors,
-        dim,
+        dim: PART_DIM,
         cfg,
         catalog: &catalog,
     };
@@ -300,19 +307,117 @@ fn segmented_provider_searches_linked_first_and_enumerates_unlinked_parts() {
     assert!(set.vector(0).unwrap().is_graph_linked());
     assert!(!set.vector(1).unwrap().is_graph_linked());
 
-    let tail = HnswIndex::new(dim, cfg).unwrap().into_index();
+    let tail = HnswIndex::new(PART_DIM, cfg).unwrap().into_index();
     let mut provider = SegmentedProvider::open(set, tail).unwrap();
-    provider.add(&vectors[700 * dim..total * dim], dim).unwrap();
+    provider
+        .add(&vectors[700 * PART_DIM..total * PART_DIM], PART_DIM)
+        .unwrap();
     assert!(!provider.tail().is_graph_linked());
+    ThreePartShard {
+        provider,
+        vectors,
+        queries,
+        dir,
+    }
+}
 
+#[test]
+fn segmented_provider_searches_linked_first_and_enumerates_unlinked_parts() {
+    let shard = three_part_shard("seg-linked-first", 0x9702);
     let k = 10;
     let mut recall_hits = 0usize;
-    for query in queries.chunks_exact(dim) {
-        recall_hits += unary_and_streaming_agree_over_all_parts(&provider, &vectors, dim, query, k);
+    for query in shard.queries.chunks_exact(PART_DIM) {
+        recall_hits += unary_and_streaming_agree_over_all_parts(
+            &shard.provider,
+            &shard.vectors,
+            PART_DIM,
+            query,
+            k,
+        );
     }
     assert!(
         recall_hits >= 95,
         "segmented recall@10 {recall_hits}/100 across linked + tiny + tail"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&shard.dir).unwrap();
+}
+
+/// Who abandons the scan once a row of the chosen part has arrived.
+#[derive(Clone, Copy, Debug)]
+enum StopFrom {
+    Sink,
+    Control,
+}
+
+/// Scan the shard and stop it at the first row of `part`; returns the
+/// summary and whether any row of a part searched after it was emitted.
+fn stop_in_part(
+    shard: &ThreePartShard,
+    part: std::ops::Range<i64>,
+    from: StopFrom,
+) -> (crate::vector::VectorStreamSummary, bool) {
+    let reached = std::cell::Cell::new(false);
+    let stopped = std::cell::Cell::new(false);
+    let mut after_stop = false;
+    let summary = shard
+        .provider
+        .search_streaming_controlled(
+            &shard.queries[..PART_DIM],
+            VectorSearchOptions::new().with_candidate_depth(64),
+            &mut |batch| {
+                after_stop |= stopped.get();
+                if batch.slots.iter().any(|slot| part.contains(slot)) {
+                    reached.set(true);
+                    if matches!(from, StopFrom::Sink) {
+                        stopped.set(true);
+                        return VectorStreamControl::Stop;
+                    }
+                }
+                VectorStreamControl::Continue
+            },
+            &mut || {
+                if matches!(from, StopFrom::Control) && reached.get() {
+                    stopped.set(true);
+                    return VectorStreamControl::Stop;
+                }
+                VectorStreamControl::Continue
+            },
+        )
+        .unwrap();
+    assert!(stopped.get(), "{part:?} emitted no row to stop on");
+    (summary, after_stop)
+}
+
+#[test]
+fn a_scan_stopped_in_a_segment_or_the_live_tail_is_never_certified() {
+    let shard = three_part_shard("seg-stop", 0x9703);
+    let full = shard
+        .provider
+        .search_streaming_controlled(
+            &shard.queries[..PART_DIM],
+            VectorSearchOptions::new().with_candidate_depth(64),
+            &mut |_| VectorStreamControl::Continue,
+            &mut || VectorStreamControl::Continue,
+        )
+        .unwrap();
+    assert!(full.completed, "an unstopped scan walks every part");
+    for part in [0..600, 600..700, 700..850] {
+        for from in [StopFrom::Sink, StopFrom::Control] {
+            let (summary, after_stop) = stop_in_part(&shard, part.clone(), from);
+            assert!(
+                !summary.completed,
+                "{part:?} stopped from {from:?} must not certify the shard"
+            );
+            assert_eq!(
+                summary.end_reason,
+                crate::vector::VectorStreamEndReason::Abandoned
+            );
+            assert!(!after_stop, "{part:?}: a batch followed the stop");
+            assert!(
+                summary.emitted < full.emitted,
+                "{part:?}: a stopped scan emits less than the whole shard"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&shard.dir).unwrap();
 }

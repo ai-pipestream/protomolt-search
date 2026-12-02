@@ -118,14 +118,6 @@ fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> Coordina
         })
         .with_replicas(dataset.replica_addrs.to_vec())
         .with_stream_search(cfg.stream_search)
-        .with_stream_finish_settle(
-            cfg.stream_finish_settle_us
-                .map(|us| std::time::Duration::from_micros(u64::from(us))),
-        )
-        .with_stream_finish_deadline(
-            cfg.stream_finish_deadline_us
-                .map(|us| std::time::Duration::from_micros(u64::from(us))),
-        )
         .with_bm25_stream(cfg.bm25_stream)
         .with_max_k(cfg.max_k)
         .with_signal_batch(cfg.signal_batch)

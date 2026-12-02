@@ -1,4 +1,4 @@
-//! Floor and finish signaling, finish windows and per-shard floor shares.
+//! Floor signaling and per-shard floor shares.
 
 use super::*;
 
@@ -29,78 +29,6 @@ impl CoordinatorServiceImpl {
             }
             let _ = tx.try_send(update.clone());
         }
-    }
-
-    /// Push a graceful finish request (`FinishStreamSearch` + advisory UDP
-    /// `FINISH`) to every shard of `fanout` that has not yet delivered its
-    /// scan summary. Unlike `cancel`, finished ANN shards flush buffered hits
-    /// `>= floor` and report `completed = true` so `IdentityReady` succeeds.
-    pub(crate) async fn push_stream_finish(
-        &self,
-        fanout: &StreamFanout,
-        done: &[Option<StreamSearchSummary>],
-        deadline: bool,
-    ) {
-        let req = StreamSearchRequest {
-            payload: Some(stream_search_request::Payload::Finish(
-                crate::pb::FinishStreamSearch { deadline },
-            )),
-        };
-        let mut pending = Vec::new();
-        for (si, tx) in fanout.floor_txs.iter().enumerate() {
-            if done.get(si).is_some_and(Option::is_some) {
-                continue;
-            }
-            let Some(tx) = tx.as_ref() else {
-                continue;
-            };
-            if let (Some(socket), Some((token, target))) =
-                (fanout.udp_socket.as_deref(), fanout.udp_lanes[si])
-            {
-                fanout.send_signal(
-                    socket,
-                    target,
-                    crate::stream_signal::encode_finish(token, deadline),
-                );
-            }
-            match tx.try_send(req.clone()) {
-                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => pending.push(tx.clone()),
-            }
-        }
-        for tx in pending {
-            let _ = tokio::time::timeout(Duration::from_millis(50), tx.send(req.clone())).await;
-        }
-    }
-
-    pub(in crate::coordinator) fn resolve_finish_windows(
-        &self,
-        filters: &RequestFilters,
-    ) -> Result<(Option<Duration>, Option<Duration>), Status> {
-        let parse_opt = |name: &str, raw: Option<u32>, fallback: Option<Duration>| match raw {
-            Some(us) => {
-                if !(1..=crate::dense_policy::MAX_FINISH_SETTLE_US).contains(&us) {
-                    return Err(Status::invalid_argument(format!(
-                        "{name} {us} is outside 1..={}",
-                        crate::dense_policy::MAX_FINISH_SETTLE_US
-                    )));
-                }
-                Ok(Some(Duration::from_micros(u64::from(us))))
-            }
-            None => Ok(fallback),
-        };
-        Ok((
-            parse_opt(
-                "finish_settle_us",
-                filters.finish_settle_us,
-                self.stream_finish_settle,
-            )?,
-            parse_opt(
-                "finish_deadline_us",
-                filters.finish_deadline_us,
-                self.stream_finish_deadline,
-            )?,
-        ))
     }
 
     /// Best-effort refresh of per-shard row counts (`self.shard_vector_rows`)
