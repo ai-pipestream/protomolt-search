@@ -47,7 +47,7 @@ impl StreamRun<'_> {
             {
                 Ok(())
             }
-            Inbound::Message(shard, message) => self.message(coordinator, shard, message),
+            Inbound::Message(shard, message) => self.message(coordinator, shard, *message),
             Inbound::Closed(shard) => {
                 let open = self.completion.open_shards(self.ends_at_summary());
                 closed_after_summary(shard, open)

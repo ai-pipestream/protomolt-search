@@ -29,7 +29,7 @@ pub(crate) struct StreamFanout {
 
 /// What the merged lane of a fan-out delivered next.
 pub(crate) enum Inbound {
-    Message(usize, StreamSearchResponse),
+    Message(usize, Box<StreamSearchResponse>),
     /// The shard closed its stream.
     Closed(usize),
     /// The shard failed, with the error as it was received.
@@ -130,7 +130,7 @@ impl StreamFanout {
             return Err(Status::internal("stream fan-out ended without all shards"));
         };
         Ok(match item {
-            Ok(Some(message)) => Inbound::Message(shard, message),
+            Ok(Some(message)) => Inbound::Message(shard, Box::new(message)),
             Ok(None) => Inbound::Closed(shard),
             Err(error) => Inbound::Failed(shard, error),
         })
@@ -147,7 +147,7 @@ impl StreamFanout {
         summaries: &[Option<StreamSearchSummary>],
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
         match self.next_inbound().await? {
-            Inbound::Message(shard, message) => Ok(Some((shard, message))),
+            Inbound::Message(shard, message) => Ok(Some((shard, *message))),
             Inbound::Closed(shard) => closed_after_summary(shard, summaries).map(|()| None),
             Inbound::Failed(shard, error) => Err(shard_failure(shard, &error)),
         }
@@ -155,6 +155,7 @@ impl StreamFanout {
 
     /// [`Self::next_message`] for a consumer that fails its query when the
     /// shards have not finished by `deadline`.
+    #[cfg(feature = "net")]
     pub(crate) async fn next_message_by(
         &mut self,
         deadline: tokio::time::Instant,

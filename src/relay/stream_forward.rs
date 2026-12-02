@@ -277,7 +277,7 @@ async fn on_child(
             Ok(Step::Continue)
         }
         Inbound::Message(shard, message) => {
-            on_child_message(args, state, fanout, shard, message).await
+            on_child_message(args, state, fanout, shard, *message).await
         }
         Inbound::Closed(shard) => {
             closed_after_summary(shard, &state.terminal).map(|()| Step::Continue)

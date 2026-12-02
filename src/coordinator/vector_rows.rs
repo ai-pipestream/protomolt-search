@@ -7,7 +7,7 @@ use tonic::Status;
 
 /// What one shard's capability probe found.
 enum Probed {
-    Backend(String, crate::pb::GetVectorBackendResponse),
+    Backend(String, Box<crate::pb::GetVectorBackendResponse>),
     /// The shard refused or failed the probe. Its fan-out call reports why.
     Unknown,
     /// Neither the shard nor its replica answered within the shard timeout.
@@ -86,7 +86,7 @@ async fn probe_backend(
         }
     };
     match tokio::time::timeout_at(deadline, answer).await {
-        Ok(Some(backend)) => Probed::Backend(addr, backend),
+        Ok(Some(backend)) => Probed::Backend(addr, Box::new(backend)),
         Ok(None) => Probed::Unknown,
         Err(_) => Probed::Silent(addr),
     }
@@ -176,11 +176,11 @@ mod tests {
         probe.tasks.spawn(async {
             Probed::Backend(
                 "http://127.0.0.1:1".into(),
-                crate::pb::GetVectorBackendResponse {
+                Box::new(crate::pb::GetVectorBackendResponse {
                     descriptor: Some(Default::default()),
                     num_vectors: 42,
                     ..Default::default()
-                },
+                }),
             )
         });
         probe.tasks.spawn(std::future::pending());
@@ -226,11 +226,11 @@ mod tests {
         let completed = probe.tasks.spawn(async {
             Probed::Backend(
                 "http://127.0.0.1:1".into(),
-                crate::pb::GetVectorBackendResponse {
+                Box::new(crate::pb::GetVectorBackendResponse {
                     descriptor: Some(Default::default()),
                     num_vectors: 42,
                     ..Default::default()
-                },
+                }),
             )
         });
         probe.tasks.spawn(std::future::pending());
