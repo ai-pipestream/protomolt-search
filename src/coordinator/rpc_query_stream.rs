@@ -194,16 +194,21 @@ fn query_stream_completion(
             error_message: String::new(),
             error_disclosure: None,
         },
-        Err(status) => crate::pb::QueryStreamCompletion {
-            status: crate::pb::QueryStatus::Failed as i32,
-            issues: vec![crate::query_status::failure_issue(&status)],
-            response: None,
-            final_revision: revision,
-            scoring_fingerprints,
-            error_code: status.code() as u32,
-            error_message: status.message().to_string(),
-            error_disclosure: crate::error_disclosure::status_detail(&status),
-        },
+        Err(status) => {
+            // A revision's own reads fail outside the request entry, so a
+            // call that broke in transit gets its code here.
+            let status = crate::query_status::passed_on(status);
+            crate::pb::QueryStreamCompletion {
+                status: crate::pb::QueryStatus::Failed as i32,
+                issues: vec![crate::query_status::failure_issue(&status)],
+                response: None,
+                final_revision: revision,
+                scoring_fingerprints,
+                error_code: status.code() as u32,
+                error_message: status.message().to_string(),
+                error_disclosure: crate::error_disclosure::status_detail(&status),
+            }
+        }
     }
 }
 
@@ -218,4 +223,25 @@ async fn send_query_completion(
             )),
         }))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_fails_on_a_call_broken_in_transit_completes_as_a_shard_that_is_away() {
+        let broken = Status::from_error(Box::new(std::io::Error::other("connection reset")));
+        assert_eq!(broken.code(), tonic::Code::Unknown);
+        let completion = query_stream_completion(Err(broken), 3, Vec::new());
+        assert_eq!(completion.status, crate::pb::QueryStatus::Failed as i32);
+        assert_eq!(completion.error_code, tonic::Code::Unavailable as u32);
+        assert_eq!(
+            completion.issues[0].reason,
+            crate::pb::QueryIssueReason::ShardUnavailable as i32
+        );
+        // A status the shard sent keeps its own code.
+        let sent = query_stream_completion(Err(Status::internal("bad row")), 3, Vec::new());
+        assert_eq!(sent.error_code, tonic::Code::Internal as u32);
+    }
 }

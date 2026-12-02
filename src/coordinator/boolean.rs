@@ -313,10 +313,10 @@ impl CoordinatorServiceImpl {
                 continue;
             };
             let mut client = self.node_client(&self.node_addrs[shard])?;
-            let deadline = self.fanout_deadline();
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {
                 let call = client.evaluate_boolean(request);
-                let response = answer_by(deadline, "boolean evaluation", call).await?;
+                let response = asked.answer("boolean evaluation", call).await?;
                 Ok::<_, Status>((shard, response))
             }));
         }

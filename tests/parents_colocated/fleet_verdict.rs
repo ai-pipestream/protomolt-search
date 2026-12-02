@@ -315,20 +315,22 @@ async fn an_answer_that_went_on_without_a_shard_claims_no_colocation() {
 
     // Shard 1 fails its scans. Shard 0 still proves its own rows, but the
     // answer lacks a shard it consulted, so it claims nothing. The last
-    // case loses the shard at the backend read, so the stream never asks
-    // it: that is still not a shard the filter ruled out.
+    // cases lose the shard at the backend read, so no search asks it:
+    // that is still not a shard the filter ruled out.
     faults.refuse("SearchShard", tonic::Code::Unavailable);
     faults.refuse("StreamSearch", tonic::Code::Unavailable);
     for (fleet, stream, lost_early) in [
         (&flat[..], false, false),
         (&flat[..], true, false),
         (&[relay.as_str()], false, false),
+        (&[relay.as_str()], true, false),
         (&flat[..], true, true),
+        (&flat[..], false, true),
     ] {
         if lost_early {
             faults.refuse("GetVectorBackend", tonic::Code::Unavailable);
         }
-        let streams_asked = faults.calls("StreamSearch");
+        let asked_before = ["StreamSearch", "SearchShard"].map(|rpc| faults.calls(rpc));
         let partial = coordinator(fleet, stream).with_allow_partial_results(true);
         let response = collapse_through(&partial, "").await;
         let case = format!(
@@ -338,8 +340,10 @@ async fn an_answer_that_went_on_without_a_shard_claims_no_colocation() {
         assert_eq!(response.status, QueryStatus::Warn as i32, "{case}");
         assert!(!response.hits.is_empty(), "{case}");
         assert!(!response.parents_colocated, "{case}");
-        let asked = faults.calls("StreamSearch") > streams_asked;
-        assert_eq!(asked, stream && !lost_early, "{case}");
+        let asked = ["StreamSearch", "SearchShard"].map(|rpc| faults.calls(rpc));
+        let searched = (asked[0] > asked_before[0], asked[1] > asked_before[1]);
+        let expected = (stream && !lost_early, !stream && !lost_early);
+        assert_eq!(searched, expected, "{case}");
     }
     relay_task.abort();
     for shard in shards {

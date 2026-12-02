@@ -184,11 +184,13 @@ impl CoordinatorServiceImpl {
                 candidate_ids: ids,
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
+            let asked = self.shard_call(shard as usize, deadline);
             tasks.push((
                 shard as usize,
                 requested,
                 tokio::spawn(async move {
-                    answer_by(deadline, "vector rescore", client.vector_rescore(request)).await
+                    let call = client.vector_rescore(request);
+                    asked.answer("vector rescore", call).await
                 }),
             ));
         }
@@ -226,13 +228,14 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
             };
             let mut client = self.node_client(node)?;
+            let asked = self.shard_call(shard as usize, deadline);
             tasks.push((
                 shard,
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();
-                    let response =
-                        answer_by(deadline, "BM25 rescore", client.bm25_rescore(request)).await?;
+                    let call = client.bm25_rescore(request);
+                    let response = asked.answer("BM25 rescore", call).await?;
                     Ok((started.elapsed().as_secs_f32() * 1e3, response))
                 }),
             ));

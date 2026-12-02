@@ -3,10 +3,40 @@
 mod dispatch;
 mod hedge;
 
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU8};
 
 use super::*;
 pub(super) use hedge::run_shard_with_hedge;
+
+/// Which of a shard's two copies an attempt asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Leg {
+    Primary = 1,
+    Replica = 2,
+}
+
+impl Leg {
+    fn other(self) -> Self {
+        match self {
+            Self::Primary => Self::Replica,
+            Self::Replica => Self::Primary,
+        }
+    }
+}
+
+/// Which of one shard's copies raised the global floor in a pass.
+#[derive(Default)]
+pub(super) struct RaisedBy(AtomicU8);
+
+impl RaisedBy {
+    fn note(&self, leg: Leg) {
+        self.0.fetch_or(leg as u8, AtomicOrdering::Release);
+    }
+
+    fn by(&self, leg: Leg) -> bool {
+        self.0.load(AtomicOrdering::Acquire) & leg as u8 != 0
+    }
+}
 
 /// Everything one shard-stream attempt needs, cheap to clone per attempt
 /// (a hedged retry is just a second attempt with the same context).
@@ -39,6 +69,8 @@ pub(super) struct ShardQueryCtx {
     /// global one to, negative infinity when none did. The others pruned
     /// rows under it that only that shard's rows outranked.
     pub(super) raised_to: Arc<Vec<AtomicU32>>,
+    /// Per shard, the copies whose floors did that raising.
+    pub(super) raised_by: Arc<Vec<RaisedBy>>,
     /// Hedge legs launched (a shard's primary outran its hedge delay) and
     /// hedge legs that beat their primary. Both are pure accounting: a
     /// benchmark cannot otherwise tell "no hedge fired" from "the hedge
@@ -96,13 +128,14 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
 }
 
 /// Merge one shard's published floor into the global one.
-fn observe_shard_floor(shard: u32, ctx: &ShardQueryCtx, floor: f32) {
+fn observe_shard_floor(shard: u32, leg: Leg, ctx: &ShardQueryCtx, floor: f32) {
     let mut tracker = ctx.tracker.lock().expect("floor tracker mutex poisoned");
     let raised = tracker.observe(floor);
     if let Some(floor) = raised {
         // Under the tracker's lock, so a shard's two legs record their
         // raises in the order they happened.
         ctx.raised_to[shard as usize].store(floor.to_bits(), AtomicOrdering::Release);
+        ctx.raised_by[shard as usize].note(leg);
     }
     drop(tracker);
     if let Some(floor) = raised {
@@ -129,7 +162,7 @@ fn shard_timed_out(shard: u32) -> Status {
 /// shard's receipt is in, for its answer. A shard held at the barrier by a
 /// slower one is thereby not charged for that shard's delay.
 pub(super) async fn run_shard_stream(
-    shard: u32,
+    (shard, leg): (u32, Leg),
     mut client: crate::link::NodeLink,
     ctx: ShardQueryCtx,
 ) -> Result<SearchShardDone, Status> {
@@ -143,7 +176,7 @@ pub(super) async fn run_shard_stream(
             .search_shard(ReceiverStream::new(req_rx))
             .await?
             .into_inner();
-        return pump_shard_stream(shard, responses, req_tx, &ctx).await;
+        return pump_shard_stream((shard, leg), responses, req_tx, &ctx).await;
     };
     let receipt = async {
         let mut responses = client
@@ -161,7 +194,7 @@ pub(super) async fn run_shard_stream(
             )))
         })?;
     admission.wait().await?;
-    let answer = pump_shard_stream(shard, responses, req_tx, &ctx);
+    let answer = pump_shard_stream((shard, leg), responses, req_tx, &ctx);
     tokio::time::timeout_at(ctx.terms.deadline(), answer)
         .await
         .unwrap_or_else(|_| Err(shard_timed_out(shard)))
@@ -169,7 +202,7 @@ pub(super) async fn run_shard_stream(
 
 /// Relay floors both ways until the shard's terminal Done.
 async fn pump_shard_stream(
-    shard: u32,
+    (shard, leg): (u32, Leg),
     mut responses: crate::link::LinkStream<SearchShardResponse>,
     req_tx: mpsc::Sender<SearchShardRequest>,
     ctx: &ShardQueryCtx,
@@ -201,7 +234,7 @@ async fn pump_shard_stream(
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::FloorUpdate(u)),
             })) => {
-                observe_shard_floor(shard, ctx, u.floor);
+                observe_shard_floor(shard, leg, ctx, u.floor);
             }
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::Done(done)),

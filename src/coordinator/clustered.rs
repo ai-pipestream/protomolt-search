@@ -108,10 +108,11 @@ impl CoordinatorServiceImpl {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
                 let mut client = client?;
                 let what = format!("the label range of shard {shard}");
-                let health = answer_by(deadline, &what, client.health(HealthRequest {})).await?;
+                let health = asked.answer(&what, client.health(HealthRequest {})).await?;
                 Ok::<_, Status>((shard as u32, health))
             }));
         }
@@ -211,12 +212,14 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask, shard),
             };
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
                     let mut client = client?;
                     let what = format!("the filter bitmap of shard {shard}");
-                    answer_by(deadline, &what, client.resolve_filter_bitmap(request)).await
+                    let call = client.resolve_filter_bitmap(request);
+                    asked.answer(&what, call).await
                 }),
             ));
         }

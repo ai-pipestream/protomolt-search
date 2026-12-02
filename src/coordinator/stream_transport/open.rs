@@ -212,6 +212,7 @@ impl CoordinatorServiceImpl {
             udp_socket,
             udp_key: self.udp_hmac_key.clone(),
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            scope: self.request_scope.clone(),
         })
     }
 }

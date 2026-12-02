@@ -150,13 +150,13 @@ impl CoordinatorServiceImpl {
         identity: crate::clustered_turbovec::ClusteredQualityIdentity,
     ) -> Result<LiveQualityIdentity, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for addr in &self.node_addrs {
+        let deadline = self.fanout_deadline();
+        for (shard, addr) in self.node_addrs.iter().enumerate() {
             let mut client = self.node_client(addr)?;
+            let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
-                client
-                    .health(HealthRequest {})
-                    .await
-                    .map(|reply| reply.into_inner())
+                let call = client.health(HealthRequest {});
+                asked.answer("quality exact-row preflight", call).await
             }));
         }
         let mut exact_rows = 0u64;
@@ -199,14 +199,15 @@ impl CoordinatorServiceImpl {
     /// fingerprint and dimension over aligned, all-live exact rows.
     async fn shard_quality_live(&self) -> Result<LiveQualityIdentity, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for addr in &self.node_addrs {
+        let deadline = self.fanout_deadline();
+        for (shard, addr) in self.node_addrs.iter().enumerate() {
             let mut client = self.node_client(addr)?;
+            let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
-                let backend = client
-                    .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                    .await?
-                    .into_inner();
-                let health = client.health(HealthRequest {}).await?.into_inner();
+                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest {});
+                let backend = asked.answer("quality backend preflight", call).await?;
+                let call = client.health(HealthRequest {});
+                let health = asked.answer("quality health preflight", call).await?;
                 Ok::<_, Status>((backend, health))
             }));
         }

@@ -139,7 +139,8 @@ pub struct CollapseStreamResult {
     /// One ULP below the k-th best parent score, or -inf when fewer
     /// than k parents exist.
     pub chunk_floor: f32,
-    /// Every shard's terminal summary (all certified `completed`).
+    /// Every shard's terminal summary. A shard the request went on without
+    /// has a stand-in that says so.
     pub summaries: Vec<StreamSearchSummary>,
     /// Parent-floor raises pushed to the fleet.
     pub floors_sent: u64,
@@ -156,8 +157,8 @@ pub struct StreamFanoutResult {
     /// Merged global top-k, in the same total order as
     /// [`FanoutResult::hits`].
     pub hits: Vec<ScoredHit>,
-    /// Per-shard terminal summaries, shard order; every one certified
-    /// `completed`.
+    /// Per-shard terminal summaries, shard order. A shard the request went
+    /// on without has a stand-in that says so.
     pub summaries: Vec<StreamSearchSummary>,
     /// Floor raises this coordinator broadcast.
     pub floors_sent: u64,

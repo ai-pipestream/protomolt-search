@@ -89,11 +89,19 @@ impl StreamRun<'_> {
             };
             self.inbound(coordinator, inbound)?;
         }
-        for shard in 0..self.completion.summaries.len() {
-            if self.completion.scanning(shard) {
-                let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
-                self.shard_failed(coordinator, shard, error)?;
+        let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+        let late: Vec<usize> = (0..self.completion.summaries.len())
+            .filter(|shard| self.completion.scanning(*shard))
+            .collect();
+        // The query fails at the first of them when it may not go on
+        // without a shard; each of them was late all the same.
+        if !coordinator.fanout_terms().may_lose(&error) {
+            for shard in late.iter().skip(1) {
+                coordinator.shard_failed(*shard, &error);
             }
+        }
+        for shard in late {
+            self.shard_failed(coordinator, shard, error.clone())?;
         }
         Ok(())
     }

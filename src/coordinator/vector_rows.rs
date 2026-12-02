@@ -65,23 +65,27 @@ async fn probe_backend(
     let ask = |mut link: crate::link::NodeLink| async move {
         link.get_vector_backend(crate::pb::GetVectorBackendRequest {})
             .await
-            .ok()
             .map(tonic::Response::into_inner)
     };
     let answer = async {
         let Some(replica) = replica else {
-            return ask(primary).await;
+            return ask(primary).await.ok();
         };
         let (first, second) = (ask(primary), ask(replica));
         tokio::pin!(first, second);
         tokio::select! {
             found = &mut first => match found {
-                Some(backend) => Some(backend),
-                None => second.await,
+                Ok(backend) => Some(backend),
+                // A primary that refused is not waited on through its
+                // replica: its fan-out call reports the refusal.
+                Err(error) if crate::query_status::replica_may_answer(&error) => {
+                    second.await.ok()
+                }
+                Err(_) => None,
             },
             found = &mut second => match found {
-                Some(backend) => Some(backend),
-                None => first.await,
+                Ok(backend) => Some(backend),
+                Err(_) => first.await.ok(),
             },
         }
     };

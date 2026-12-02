@@ -25,6 +25,9 @@ pub(crate) struct StreamFanout {
     /// fan-out; nodes ignore sequences at or behind the newest applied frame.
     pub(in crate::coordinator) udp_key: Option<crate::security::UdpKey>,
     pub(in crate::coordinator) udp_seq: Arc<std::sync::atomic::AtomicU32>,
+    /// The request in whose health record a shard that fails or times out
+    /// on this fan-out is marked.
+    pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
 }
 
 /// What the merged lane of a fan-out delivered next.
@@ -165,7 +168,17 @@ impl StreamFanout {
         match self.next_inbound().await? {
             Inbound::Message(shard, message) => Ok(Some((shard, *message))),
             Inbound::Closed(shard) => closed_after_summary(shard, summaries).map(|()| None),
-            Inbound::Failed(shard, error) => Err(shard_failure(shard, &error)),
+            Inbound::Failed(shard, error) => {
+                self.mark_failed(shard, &error);
+                Err(shard_failure(shard, &error))
+            }
+        }
+    }
+
+    /// Mark the health of a shard that failed or timed out on this fan-out.
+    pub(in crate::coordinator) fn mark_failed(&self, shard: usize, error: &Status) {
+        if let Some(scope) = &self.scope {
+            scope.failed(shard, error);
         }
     }
 
@@ -177,13 +190,17 @@ impl StreamFanout {
         deadline: tokio::time::Instant,
         summaries: &[Option<StreamSearchSummary>],
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
-        tokio::time::timeout_at(deadline, self.next_message(summaries))
-            .await
-            .unwrap_or_else(|_| {
-                Err(Status::deadline_exceeded(
-                    "vector stream exceeded the shard timeout",
-                ))
-            })
+        let next = tokio::time::timeout_at(deadline, self.next_message(summaries)).await;
+        next.unwrap_or_else(|_| {
+            let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+            // Every shard without a summary was still scanning.
+            for (shard, summary) in summaries.iter().enumerate() {
+                if summary.is_none() {
+                    self.mark_failed(shard, &error);
+                }
+            }
+            Err(error)
+        })
     }
 }
 

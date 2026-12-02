@@ -135,7 +135,8 @@ pub(crate) fn fleet_shard_spec(shard: usize, identities: bool, analysis: &str) -
 pub(crate) struct FaultyFleet {
     pub(crate) analysis: String,
     pub(crate) shard_0: String,
-    /// Counts the calls shard 0 gets; no test makes that shard fail.
+    /// Counts the calls shard 0 gets. One test leaves a stream of it
+    /// unanswered; none makes it refuse a call.
     pub(crate) shard_0_calls: Faults,
     pub(crate) primary: String,
     pub(crate) steady: String,

@@ -187,11 +187,13 @@ impl CoordinatorServiceImpl {
                 }
             };
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
                     let mut client = client?;
-                    answer_by(deadline, "quantile counts", client.quantile_counts(request)).await
+                    let call = client.quantile_counts(request);
+                    asked.answer("quantile counts", call).await
                 }),
             ));
         }

@@ -144,3 +144,56 @@ fn a_shard_whose_failure_fails_the_request_is_marked_in_the_health_ledger() {
     request.shard_failed(1, &Status::deadline_exceeded("the closing read"));
     assert_eq!(standing(B), Some(QueryIssueReason::ShardTimeout));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_call_that_fails_or_runs_out_its_time_marks_the_shards_health() {
+    let coordinator = fleet();
+    let strict = RequestAsks {
+        allow_partial_results: Some(false),
+        ..Default::default()
+    };
+    let request = coordinator
+        .enter_request(strict, None)
+        .unwrap()
+        .expect("the coordinator serves no request yet");
+    let standing = |shard: &str| coordinator.health.standing(shard);
+    let soon = || tokio::time::Instant::now() + Duration::from_secs(1);
+    let answer = async { Ok(tonic::Response::new(7u8)) };
+    let answered = request.shard_call(0, soon()).answer("a read", answer).await;
+    assert_eq!(answered.unwrap(), 7);
+    assert_eq!(standing(A), None, "an answer leaves no mark");
+
+    let refusal = async { Err::<tonic::Response<u8>, _>(Status::unavailable("away")) };
+    let refused = request
+        .shard_call(0, soon())
+        .answer("a read", refusal)
+        .await;
+    assert_eq!(refused.unwrap_err().code(), tonic::Code::Unavailable);
+    assert_eq!(standing(A), Some(QueryIssueReason::ShardUnavailable));
+    assert_eq!(standing(B), None);
+
+    let silence = std::future::pending::<Result<tonic::Response<u8>, Status>>();
+    let silent = request
+        .shard_call(1, soon())
+        .answer("a read", silence)
+        .await;
+    let error = silent.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    assert_eq!(error.message(), "a read exceeded the shard timeout");
+    assert_eq!(standing(B), Some(QueryIssueReason::ShardTimeout));
+
+    // A call on a clock of its own marks the shard through the same record.
+    let other = fleet();
+    let request = other.enter_request(Default::default(), None).unwrap();
+    let request = request.expect("the coordinator serves no request yet");
+    assert_eq!(request.shard_mark(0).noted(Ok(1u8)).unwrap(), 1);
+    assert_eq!(other.health.standing(A), None);
+    let away = request
+        .shard_mark(0)
+        .noted(Err::<u8, _>(Status::unavailable("away")));
+    assert_eq!(away.unwrap_err().code(), tonic::Code::Unavailable);
+    assert_eq!(
+        other.health.standing(A),
+        Some(QueryIssueReason::ShardUnavailable)
+    );
+}

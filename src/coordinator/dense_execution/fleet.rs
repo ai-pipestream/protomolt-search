@@ -3,10 +3,11 @@
 use super::*;
 use crate::pb::QueryStage;
 
-type BackendRead = tokio::task::JoinHandle<(
-    Duration,
-    Result<crate::pb::GetVectorBackendResponse, Status>,
-)>;
+/// A shard's vector backend, with the primary's error when its replica
+/// answered for it.
+type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
+
+type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
 
 /// Read shard `shard`'s vector backend from its primary, or from its
 /// replica when the primary fails with an error a replica may answer for.
@@ -14,10 +15,10 @@ async fn read_backend(
     shard: usize,
     mut primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
-) -> Result<crate::pb::GetVectorBackendResponse, Status> {
+) -> Result<BackendAnswer, Status> {
     let request = crate::pb::GetVectorBackendRequest {};
     let error = match primary.get_vector_backend(request).await {
-        Ok(backend) => return Ok(backend.into_inner()),
+        Ok(backend) => return Ok((backend.into_inner(), None)),
         Err(error) => error,
     };
     let asked = replica.filter(|_| crate::query_status::replica_may_answer(&error));
@@ -25,7 +26,7 @@ async fn read_backend(
         return Err(error);
     };
     match replica.get_vector_backend(request).await {
-        Ok(backend) => Ok(backend.into_inner()),
+        Ok(backend) => Ok((backend.into_inner(), Some(error))),
         Err(replica_error) => Err(crate::query_status::both_failed(
             shard as u32,
             &error,
@@ -122,7 +123,11 @@ impl CoordinatorServiceImpl {
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
             let backend = match read {
-                Ok(backend) => backend,
+                Ok((backend, None)) => backend,
+                Ok((backend, Some(primary_error))) => {
+                    self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
+                    backend
+                }
                 Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, elapsed) => {
                     continue;
                 }

@@ -59,11 +59,13 @@ impl CoordinatorServiceImpl {
                 restrict_doc_ids: doc_ids.is_some(),
             };
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
                     let mut client = client?;
-                    answer_by(deadline, "aggregation", client.aggregate_shard(request)).await
+                    let call = client.aggregate_shard(request);
+                    asked.answer("aggregation", call).await
                 }),
             ));
         }

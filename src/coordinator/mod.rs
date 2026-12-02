@@ -188,7 +188,7 @@ pub use results::FanoutResult;
 pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 use results::StreamHeapEntry;
-use shard_asks::answer_by;
+use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;
 pub(crate) use stream_transport::{closed_after_summary, Inbound};

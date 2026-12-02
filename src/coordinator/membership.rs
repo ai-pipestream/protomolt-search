@@ -91,13 +91,13 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
             };
             let client = self.node_client(node);
-            let deadline = self.fanout_deadline();
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push((
                 shard,
                 tokio::spawn(async move {
                     let mut client = client?;
                     let call = client.resolve_filter_bitmap(request);
-                    answer_by(deadline, "filter membership", call).await
+                    asked.answer("filter membership", call).await
                 }),
             ));
         }
@@ -150,18 +150,18 @@ impl CoordinatorServiceImpl {
             });
         }
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for node in &self.node_addrs {
+        for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
             let request = crate::pb::LexicalBitmapRequest {
                 visibility: self.document_visibility.clone(),
                 analysis_fingerprint,
                 terms: terms.clone(),
             };
-            let deadline = self.fanout_deadline();
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {
                 let mut client = client?;
                 let call = client.resolve_lexical_bitmap(request);
-                answer_by(deadline, "lexical membership", call).await
+                asked.answer("lexical membership", call).await
             }));
         }
         let mut merged = CompactMembershipBitmaps::default();
@@ -207,17 +207,17 @@ impl CoordinatorServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for node in &self.node_addrs {
+        for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
             let request = crate::pb::VectorBitmapRequest {
                 visibility: self.document_visibility.clone(),
                 field: field.to_string(),
             };
-            let deadline = self.fanout_deadline();
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {
                 let mut client = client?;
                 let call = client.resolve_vector_bitmap(request);
-                answer_by(deadline, "vector membership", call).await
+                asked.answer("vector membership", call).await
             }));
         }
         let mut merged = CompactMembershipBitmaps::default();

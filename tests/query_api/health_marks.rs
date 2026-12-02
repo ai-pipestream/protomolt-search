@@ -1,0 +1,192 @@
+//! The fleet's health after a shard failed a query: whichever call of
+//! whichever route the shard failed, the health report names it until its
+//! primary is seen well again.
+
+use super::replica_failover::{health, WELL};
+use super::*;
+use pipestream_search::pb::{HealthStatus, QueryIssueReason, QueryStatus};
+use tonic::Code;
+
+type Standing = (bool, HealthStatus, QueryIssueReason);
+
+const AWAY: Standing = (true, HealthStatus::Warn, QueryIssueReason::ShardUnavailable);
+const TIMED_OUT: Standing = (true, HealthStatus::Warn, QueryIssueReason::ShardTimeout);
+
+fn strict(selection: SelectionQuery) -> QueryRequest {
+    QueryRequest {
+        k: 8,
+        selection: Some(selection),
+        allow_partial_results: Some(false),
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    }
+}
+
+fn hybrid(qvec: &[f32], strategy: selection_score_strategy::Strategy) -> SelectionQuery {
+    let legs = vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
+    composite(SelectionOperator::Or, legs, Some(strategy))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_health_warns_of_a_shard_whose_call_failed_a_query_on_any_route() {
+    let fleet = FaultyFleet::start().await;
+    let must = vec![lexical_leaf("body", "document")];
+    let rrf = selection_score_strategy::Strategy::Rrf(RrfScore::default());
+    let decomposed = || selection_score_strategy::Strategy::Decomposed(DecomposedScore::default());
+    // A scoring round, a boolean evaluation, the hybrid call, and the two
+    // legs of a decomposed hybrid: the lexical call and the dense stream.
+    let routes = [
+        ("Bm25Query", lexical_leaf("lex", "zebra")),
+        (
+            "EvaluateBoolean",
+            boolean(must, Vec::new(), Vec::new(), 0, None),
+        ),
+        ("ShardLegs", hybrid(&fleet.qvec, rrf)),
+        ("ShardLegs", hybrid(&fleet.qvec, decomposed())),
+        ("StreamSearch", hybrid(&fleet.qvec, decomposed())),
+    ];
+    let mut unmarked = Vec::new();
+    for (case, (rpc, selection)) in routes.into_iter().enumerate() {
+        for (fault, standing) in [(Some(Code::Unavailable), AWAY), (None, TIMED_OUT)] {
+            let coordinator = fleet.coordinator().with_bm25_stream(false);
+            let before = fleet.faults.calls(rpc);
+            match fault {
+                Some(code) => fleet.faults.refuse(rpc, code),
+                None => fleet.faults.hang(rpc),
+            }
+            let error = query(&coordinator, strict(selection.clone()))
+                .await
+                .expect_err("no partial answer was accepted");
+            fleet.faults.heal();
+            let told = format!("route {case}, {rpc}, {fault:?}");
+            assert!(
+                fleet.faults.calls(rpc) > before,
+                "{told}: the call was made"
+            );
+            let code = fault.unwrap_or(Code::DeadlineExceeded);
+            assert_eq!(error.code(), code, "{told}: {error}");
+            if health(&coordinator).await != (HealthStatus::Warn, vec![WELL, standing]) {
+                unmarked.push(told);
+            }
+        }
+    }
+    assert!(unmarked.is_empty(), "no health mark: {unmarked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_health_warns_of_a_shard_that_fails_the_read_that_closes_a_query() {
+    let fleet = FaultyFleet::start().await;
+    let request = strict(dense_leaf("vec", &fleet.qvec));
+    let asked = || fleet.faults.calls("TermStats");
+    let before = asked();
+    let whole = query(&fleet.coordinator(), request.clone()).await.unwrap();
+    assert_eq!(whole.status, QueryStatus::Success as i32);
+    let reads = asked() - before;
+    assert!(
+        reads >= 2,
+        "the versions are read, and read again ({reads})"
+    );
+
+    // Every read but the last is answered: the rows are merged when the
+    // shard fails.
+    let coordinator = fleet.coordinator();
+    fleet
+        .faults
+        .refuse_after("TermStats", reads - 1, Code::Unavailable);
+    let error = query(&coordinator, request.clone())
+        .await
+        .expect_err("the versions cannot be confirmed");
+    fleet.faults.heal();
+    assert_eq!(error.code(), Code::Unavailable, "{error}");
+    assert_eq!(asked() - before, 2 * reads, "it failed at the last read");
+    let marked = (HealthStatus::Warn, vec![WELL, AWAY]);
+    assert_eq!(health(&coordinator).await, marked);
+    let well = query(&coordinator, request).await.unwrap();
+    assert_eq!(well.status, QueryStatus::Success as i32);
+    assert_eq!(
+        health(&coordinator).await,
+        (HealthStatus::Ok, vec![WELL; 2])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_shard_still_scanning_at_the_shard_timeout_is_marked() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator().with_stream_search(true);
+    fleet.faults.hang("StreamSearch");
+    fleet.shard_0_calls.hang("StreamSearch");
+    let error = query(&coordinator, strict(dense_leaf("vec", &fleet.qvec)))
+        .await
+        .expect_err("no partial answer was accepted");
+    fleet.faults.heal();
+    fleet.shard_0_calls.heal();
+    assert_eq!(error.code(), Code::DeadlineExceeded, "{error}");
+    assert!(error.message().contains("shard 0"), "{error}");
+    assert_eq!(
+        health(&coordinator).await,
+        (HealthStatus::Warn, vec![TIMED_OUT; 2])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_answers_the_backend_read_is_reported_as_a_failover() {
+    use pipestream_search::pb::QueryStage;
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.replicated();
+    let request = SearchRequest {
+        k: 8,
+        vector: fleet.qvec.clone(),
+        ..Default::default()
+    };
+    let replica_read = || fleet.steady_calls.calls("GetVectorBackend");
+    let before = replica_read();
+    fleet.faults.refuse("GetVectorBackend", Code::Unavailable);
+    let answer = coordinator.search(Request::new(request)).await;
+    fleet.faults.heal();
+    let answer = answer.unwrap().into_inner();
+    assert!(replica_read() > before, "the replica read the backend");
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert_eq!(answer.hits.len(), N_DOCS, "every row");
+    assert_eq!(answer.coverage, coverage(2, 2, 0));
+    let [issue] = answer.issues.as_slice() else {
+        panic!("{:?}", answer.issues);
+    };
+    let failover = QueryIssueReason::ReplicaFailover;
+    let told = (issue.reason, issue.stage, issue.shard, &issue.target);
+    let admission = QueryStage::Admission as i32;
+    assert_eq!(told, (failover as i32, admission, Some(1), &fleet.primary));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_primary_that_refuses_the_row_count_probe_is_not_waited_on_through_its_replica() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.replicated();
+    // This call reads the vector backend in the probe only, and accepts a
+    // partial answer: a shard that timed out would be left out of it.
+    let request = HybridSearchRequest {
+        text: "zebra".into(),
+        vector: fleet.qvec.clone(),
+        k: 8,
+        legs: Some(HybridLegOptions {
+            fusion_mode: FusionMode::GlobalRank as i32,
+            leg_k: 8,
+            ..Default::default()
+        }),
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    };
+    let probed = || fleet.faults.calls("GetVectorBackend");
+    let before = probed();
+    fleet
+        .faults
+        .refuse("GetVectorBackend", Code::FailedPrecondition);
+    fleet.steady_calls.hang("GetVectorBackend");
+    let answer = coordinator.hybrid_search(Request::new(request)).await;
+    fleet.faults.heal();
+    fleet.steady_calls.heal();
+    let answer = answer.unwrap().into_inner();
+    assert!(probed() > before, "the primary was probed");
+    let told = (answer.status, answer.coverage, answer.issues);
+    let whole = (QueryStatus::Success as i32, coverage(2, 2, 0), Vec::new());
+    assert_eq!(told, whole);
+}

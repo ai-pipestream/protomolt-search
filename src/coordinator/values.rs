@@ -180,9 +180,10 @@ impl CoordinatorServiceImpl {
                 expected_stats_incarnation: claim.incarnation(),
             };
             let mut client = self.node_client(node)?;
+            let asked = self.shard_call(shard, deadline);
             tasks.spawn(async move {
                 let call = client.fetch_values(request);
-                (shard, answer_by(deadline, "value fetch", call).await)
+                (shard, asked.answer("value fetch", call).await)
             });
         }
         Ok(tasks)

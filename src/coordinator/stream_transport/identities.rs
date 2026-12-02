@@ -111,7 +111,16 @@ impl StreamFanout {
             exchange,
         )
         .await
-        .unwrap_or_else(|_| Err(Status::deadline_exceeded("identity fan-out timed out")));
+        .unwrap_or_else(|_| {
+            let error = Status::deadline_exceeded("identity fan-out timed out");
+            // A lane still open belongs to a shard that has not answered.
+            for (shard, lane) in self.floor_txs.iter().enumerate() {
+                if lane.is_some() {
+                    self.mark_failed(shard, &error);
+                }
+            }
+            Err(error)
+        });
         match result {
             Ok(pair) => Ok(pair),
             Err(status) => self.cancel_with(status).await,

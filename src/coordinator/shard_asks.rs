@@ -5,23 +5,77 @@ use std::future::Future;
 use super::*;
 use crate::pb::QueryStage;
 
-/// Wait for one shard's answer until the fan-out's deadline. `what` names
-/// the call in the error a shard that does not answer in time is reported
-/// with.
-pub(in crate::coordinator) async fn answer_by<T>(
+/// One shard, and the request in whose health record it is marked when a
+/// call to it fails.
+pub(in crate::coordinator) struct ShardMark {
+    shard: usize,
+    scope: Option<Arc<super::request_scope::RequestScope>>,
+}
+
+impl ShardMark {
+    /// Pass `answer` on, marking the shard when it is a failure.
+    pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
+        if let (Err(error), Some(scope)) = (&answer, &self.scope) {
+            scope.failed(self.shard, error);
+        }
+        answer
+    }
+}
+
+/// One unary call to one shard: until when its answer is awaited, and the
+/// mark of a shard that is slow or away.
+pub(in crate::coordinator) struct ShardCall {
+    mark: ShardMark,
     deadline: tokio::time::Instant,
-    what: &str,
-    call: impl Future<Output = Result<Response<T>, Status>>,
-) -> Result<T, Status> {
-    match tokio::time::timeout_at(deadline, call).await {
-        Ok(answer) => answer.map(Response::into_inner),
-        Err(_) => Err(Status::deadline_exceeded(format!(
-            "{what} exceeded the shard timeout"
-        ))),
+}
+
+impl ShardCall {
+    /// Until when the shard's answer is awaited.
+    pub(in crate::coordinator) fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
+    /// Wait for the shard's answer until the call's deadline. `what` names
+    /// the call in the error a shard that does not answer in time is
+    /// reported with. A shard that times out or is away is marked in the
+    /// health record, whatever the request then does about the failure.
+    pub(in crate::coordinator) async fn answer<T>(
+        &self,
+        what: &str,
+        call: impl Future<Output = Result<Response<T>, Status>>,
+    ) -> Result<T, Status> {
+        let answer = match tokio::time::timeout_at(self.deadline, call).await {
+            Ok(answer) => answer.map(Response::into_inner),
+            Err(_) => Err(Status::deadline_exceeded(format!(
+                "{what} exceeded the shard timeout"
+            ))),
+        };
+        self.mark.noted(answer)
     }
 }
 
 impl CoordinatorServiceImpl {
+    /// A unary call to `shard` that waits until `deadline`.
+    pub(in crate::coordinator) fn shard_call(
+        &self,
+        shard: usize,
+        deadline: tokio::time::Instant,
+    ) -> ShardCall {
+        ShardCall {
+            mark: self.shard_mark(shard),
+            deadline,
+        }
+    }
+
+    /// The health mark of `shard`, for a call that runs on a clock of its
+    /// own.
+    pub(in crate::coordinator) fn shard_mark(&self, shard: usize) -> ShardMark {
+        ShardMark {
+            shard,
+            scope: self.request_scope.clone(),
+        }
+    }
+
     /// Count every shard `mask` does not rule out as standing behind the
     /// request's answer in full. For a route that fails unless each shard
     /// it asks answers, once its fan-out is through, and for the clustered
@@ -83,10 +137,11 @@ impl CoordinatorServiceImpl {
             if self.shard_lost(shard) {
                 continue;
             }
-            let asked = call(shard, self.node_client(&self.node_addrs[shard])?);
+            let asked = self.shard_call(shard, deadline);
+            let call = call(shard, self.node_client(&self.node_addrs[shard])?);
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                let answer = answer_by(deadline, what, asked).await;
+                let answer = asked.answer(what, call).await;
                 (started.elapsed(), answer)
             });
             tasks.push((shard, task));

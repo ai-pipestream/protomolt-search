@@ -52,7 +52,8 @@ pub(in crate::coordinator) struct ShardDispatch {
     /// The consulted shards' colocation answers; a collapse fan-out folds
     /// each terminal reply in.
     pub(in crate::coordinator) colocation: crate::colocation::FleetColocation,
-    /// Shards the mask did not skip; each sends exactly one reply.
+    /// Shards this pass asks: those the mask did not skip and the request
+    /// has not gone on without. Each sends exactly one reply.
     pub(in crate::coordinator) active: usize,
     pub(in crate::coordinator) hedges: Arc<AtomicU64>,
     pub(in crate::coordinator) hedge_wins: Arc<AtomicU64>,
@@ -180,6 +181,7 @@ impl CoordinatorServiceImpl {
                     .map(|_| AtomicU32::new(f32::NEG_INFINITY.to_bits()))
                     .collect(),
             ),
+            raised_by: Arc::new((0..n_nodes).map(|_| RaisedBy::default()).collect()),
             hedges: Arc::new(AtomicU64::new(0)),
             hedge_wins: Arc::new(AtomicU64::new(0)),
             terms: self.fanout_terms(),

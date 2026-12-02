@@ -23,7 +23,7 @@ fn dense_page(qvec: &[f32], k: u32, cursor: &str) -> QueryRequest {
 
 /// The fleet's status and, per target in report order, whether it answered
 /// the probe, its status, and the reason of the issue standing against it.
-async fn health(
+pub(crate) async fn health(
     coordinator: &CoordinatorServiceImpl,
 ) -> (HealthStatus, Vec<(bool, HealthStatus, QueryIssueReason)>) {
     let report = coordinator
@@ -47,7 +47,7 @@ async fn health(
     (HealthStatus::try_from(report.status).unwrap(), targets)
 }
 
-const WELL: (bool, HealthStatus, QueryIssueReason) =
+pub(crate) const WELL: (bool, HealthStatus, QueryIssueReason) =
     (true, HealthStatus::Ok, QueryIssueReason::Unspecified);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

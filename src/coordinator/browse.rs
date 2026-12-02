@@ -108,12 +108,12 @@ impl CoordinatorServiceImpl {
             }
             let request = self.browse_shard_request(shard, query, mask);
             let client = self.node_client(node);
-            let deadline = self.fanout_deadline();
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push((
                 shard,
                 tokio::spawn(async move {
                     let mut client = client?;
-                    answer_by(deadline, "browse", client.browse_shard(request)).await
+                    asked.answer("browse", client.browse_shard(request)).await
                 }),
             ));
         }

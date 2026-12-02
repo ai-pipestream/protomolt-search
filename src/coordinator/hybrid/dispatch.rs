@@ -96,10 +96,11 @@ impl CoordinatorServiceImpl {
                 false,
             );
             let mut client = self.node_client(node)?;
+            let asked = self.shard_call(shard, deadline);
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 let call = client.shard_legs(request);
-                let reply = answer_by(deadline, "hybrid shard legs", call).await;
+                let reply = asked.answer("hybrid shard legs", call).await;
                 (started.elapsed(), reply)
             });
             tasks.push((shard, task));
@@ -136,18 +137,21 @@ impl CoordinatorServiceImpl {
             let mut client = self.node_client(node)?;
             let local_vectors = clustered.then(|| vector_legs[shard].clone());
             let legs = query.legs();
+            let asked = self.shard_call(shard, deadline);
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 let reply = match local_vectors {
                     Some(vector) => {
                         let call = client.shard_legs(request);
-                        answer_by(deadline, "hybrid shard legs", call)
+                        asked
+                            .answer("hybrid shard legs", call)
                             .await
                             .map(|response| LocalHybridReply::Clustered { response, vector })
                     }
                     None => {
                         let call = client.hybrid_shard(local_fusion_request(request, legs));
-                        answer_by(deadline, "hybrid shard fusion", call)
+                        asked
+                            .answer("hybrid shard fusion", call)
                             .await
                             .map(LocalHybridReply::Plain)
                     }

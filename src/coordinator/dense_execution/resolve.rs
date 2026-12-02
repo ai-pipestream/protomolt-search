@@ -158,17 +158,20 @@ impl CoordinatorServiceImpl {
         }
         // The set aborts whatever is still probing when the request ends.
         let mut probes = tokio::task::JoinSet::new();
-        for addr in &self.node_addrs {
+        let deadline = self.fanout_deadline();
+        for (shard, addr) in self.node_addrs.iter().enumerate() {
             let mut client = self.node_client(addr)?;
-            probes.spawn(async move { client.health(HealthRequest {}).await });
+            let asked = self.shard_call(shard, deadline);
+            probes.spawn(async move {
+                let call = client.health(HealthRequest {});
+                asked.answer("FP32 sidecar preflight", call).await
+            });
         }
         let mut exact_rows = 0u64;
         while let Some(probe) = probes.join_next().await {
-            let health = probe
-                .map_err(|error| {
-                    Status::internal(format!("FP32 sidecar preflight failed: {error}"))
-                })??
-                .into_inner();
+            let health = probe.map_err(|error| {
+                Status::internal(format!("FP32 sidecar preflight failed: {error}"))
+            })??;
             exact_rows = exact_rows.saturating_add(health.exact_vector_rows);
         }
         Ok(Some(exact_rows))

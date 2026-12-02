@@ -78,11 +78,13 @@ impl CoordinatorServiceImpl {
             };
             let mut client = self.node_client(node)?;
             let requested: std::collections::HashSet<u64> = requested.iter().copied().collect();
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 requested,
                 tokio::spawn(async move {
-                    answer_by(deadline, "lineage read", client.resolve_parents(request)).await
+                    let call = client.resolve_parents(request);
+                    asked.answer("lineage read", call).await
                 }),
             ));
         }

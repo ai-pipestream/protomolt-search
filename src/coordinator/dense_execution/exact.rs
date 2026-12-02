@@ -171,10 +171,10 @@ impl CoordinatorServiceImpl {
                 max_logical_bytes: self.max_rerank_bytes,
             };
             let mut client = self.node_client(addr)?;
-            let deadline = self.fanout_deadline();
+            let asked = self.shard_call(shard, self.fanout_deadline());
             let task = tokio::spawn(async move {
                 let call = client.exact_vector_rescore(request);
-                answer_by(deadline, "exact vector rescore", call).await
+                asked.answer("exact vector rescore", call).await
             });
             tasks.push((shard, task));
         }

@@ -267,7 +267,7 @@ impl CoordinatorServiceImpl {
                 client: self.node_client(node)?,
                 relay: relay.clone(),
                 heap: heap.clone(),
-                deadline: self.fanout_deadline(),
+                asked: self.shard_call(shard, self.fanout_deadline()),
             };
             tasks.spawn(transport.run());
         }
@@ -304,7 +304,7 @@ struct ShardRound {
     client: crate::link::NodeLink,
     relay: Option<FloorRelay>,
     heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
-    deadline: tokio::time::Instant,
+    asked: ShardCall,
 }
 
 impl ShardRound {
@@ -334,7 +334,7 @@ impl ShardRound {
                 rx,
                 self.heap.expect("relay has heap"),
             );
-            let result = tokio::time::timeout_at(self.deadline, run)
+            let result = tokio::time::timeout_at(self.asked.deadline(), run)
                 .await
                 .map_err(|_| {
                     Status::deadline_exceeded(format!(
@@ -347,11 +347,11 @@ impl ShardRound {
         let response = match self.phrase {
             Some(request) => {
                 let call = self.client.bm25_phrase_query(request);
-                answer_by(self.deadline, "BM25 phrase query", call).await
+                self.asked.answer("BM25 phrase query", call).await
             }
             None => {
                 let call = self.client.bm25_query(self.request);
-                answer_by(self.deadline, "BM25 query", call).await
+                self.asked.answer("BM25 query", call).await
             }
         }?;
         Ok((response, None))

@@ -27,6 +27,7 @@ fn fanout_over(
         udp_socket,
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        scope: None,
     }
 }
 
@@ -347,4 +348,59 @@ async fn dropping_an_unfinished_fanout_still_stops_both_lanes() {
         crate::stream_signal::decode(&frame),
         Some(crate::stream_signal::StreamSignal::Cancel { token })
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health_record() {
+    use crate::pb::QueryIssueReason::{ShardTimeout, ShardUnavailable};
+    let addrs = ["http://10.0.0.7:9000", "http://10.0.0.8:9000"];
+    let coordinator = CoordinatorServiceImpl::new(addrs.map(String::from).to_vec());
+    let request = coordinator
+        .enter_request(Default::default(), None)
+        .unwrap()
+        .expect("the coordinator serves no request yet");
+    let standing = || addrs.map(|addr| coordinator.health.standing(addr));
+    let two_shards = || {
+        let (mut fanout, tx, first) = identity_fanout();
+        let (second_tx, second) = mpsc::channel(1);
+        fanout.floor_txs.push(Some(second_tx));
+        fanout.udp_lanes.push(None);
+        fanout.reader_aborts.push(None);
+        fanout.scope = request.request_scope.clone();
+        (fanout, tx, [first, second])
+    };
+    let scan = StreamSearchSummary {
+        status: crate::pb::QueryStatus::Success as i32,
+        ..Default::default()
+    };
+
+    let (mut fanout, tx, _lanes) = two_shards();
+    tx.send((1, Err(Status::unavailable("away"))))
+        .await
+        .unwrap();
+    let error = fanout.next_message(&[None, None]).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable);
+    assert_eq!(standing(), [None, Some(ShardUnavailable)]);
+    // At the deadline of a scan, a shard without a summary was scanning.
+    let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+    let scanned = [None, Some(scan.clone())];
+    let error = fanout.next_message_by(soon, &scanned).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    assert_eq!(standing(), [Some(ShardTimeout), Some(ShardUnavailable)]);
+
+    // An identity exchange nobody answers: a shard whose lane is still
+    // open has not answered it.
+    let (mut fanout, _tx, _lanes) = two_shards();
+    fanout.mark_completed(0);
+    let limits = crate::pb::StreamIdentityLimits {
+        max_rows: 1,
+        max_response_bytes: 1024,
+        timeout_ms: 10,
+    };
+    let scans = [Some(scan.clone()), Some(scan)];
+    let mut terminal = [None, None];
+    let unanswered = fanout.resolve_identities(&[], &scans, &mut terminal, &limits);
+    let error = unanswered.await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    assert_eq!(standing(), [Some(ShardTimeout), Some(ShardTimeout)]);
 }
