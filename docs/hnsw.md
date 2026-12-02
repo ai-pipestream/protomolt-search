@@ -636,7 +636,7 @@ The coordinator only raises floors. No request frame and no datagram ends a
 walk early and leaves it complete: `StreamSearchRequest` field 5 and `TVS1`
 opcode 3 are reserved and never read, and no clock on either side closes a
 scan as a usable result. Relays merge their children's `StreamEndReason`
-values (`Abandoned > FloorPruned > Exhausted`).
+values (`Abandoned > FloorPruned > WalkConverged > Exhausted`).
 
 ### Shared floor pruning (`#72`)
 

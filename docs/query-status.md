@@ -21,12 +21,13 @@ defined in `proto/ai/protomolt/search/v1/query_status.proto`:
   the request's filter ruled out before the search is not planned.
 - **WARN.** The rows are valid and correctly ranked among themselves, but
   the answer is not the whole one: a shard is missing or its scan did not
-  finish, a replica answered in place of its primary, or the reranker did not
-  run for some or all rows. `issues` names each cause.
+  finish, a replica answered because its primary failed, or the reranker did
+  not run for some or all rows. `issues` names each cause.
 - **FAILED.** There is no usable answer. A unary RPC reports a failed query as
-  a gRPC error, so this value appears only on the terminal message of
-  `QueryStream`, next to the error code and message and one issue that gives
-  the reason.
+  a gRPC error, so as the status of a query this value appears only on the
+  terminal message of `QueryStream`, next to the error code and message and
+  one issue that gives the reason. An entry of `shard_stats` uses it too, for
+  a shard the answer has no rows from.
 
 A shard reports SUCCESS for its own scan only when every sealed segment and
 the live tail ran to their own end. A walk that was stopped, cancelled or
@@ -54,7 +55,12 @@ planned shards answered: there is nothing to return.
 
 Every shard error keeps its own gRPC code when it fails the query, so a
 caller sees `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `PERMISSION_DENIED` as the
-shard gave it.
+shard gave it. A query none of whose shards answered fails with
+`DEADLINE_EXCEEDED` when each of them timed out, and with `UNAVAILABLE`
+otherwise.
+
+A replica that answers first in a hedge race, while its primary is healthy,
+is not a failover: the answer is SUCCESS and carries no issue.
 
 ## Accepting a partial answer
 
@@ -101,7 +107,12 @@ work; nothing else stops a walk early except cancellation by the caller.
 Each takes 1 to 3600000 ms; a value outside that range is refused by name.
 
 - The shard timeout bounds one shard's whole part of one fan-out, primary
-  and hedge together. A shard it ends is `SHARD_TIMEOUT`.
+  and replica together. A shard it ends is `SHARD_TIMEOUT`: a primary that
+  runs it out is not followed by its replica, and a shard both of whose
+  copies failed is reported as timed out when either of them did.
+- A vector scan for a caller under a document grant or field permissions
+  waits twice, each time within the shard timeout: for every shard's read
+  receipt, and then for each shard's rows.
 - The query timeout bounds the whole request. A caller's shorter gRPC
   deadline replaces it. On `QueryStream` it runs from acceptance of the
   stream through the terminal message.
@@ -109,20 +120,22 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
   response can still be assembled: a tenth of the budget, at most 500 ms.
 
 A shard that hangs therefore costs the smaller of the shard timeout and what
-is left of the budget. With both at their defaults a hung shard uses almost
-the whole budget, and the stages after the fan-out have only the reserve
-left. An operator who wants a hung shard to end in a WARN answer rather than
-a failed query sets the shard timeout well below the query timeout.
+is left of the fan-out's share of the budget. With both timeouts at their
+defaults a hung shard uses that whole share. A fan-out that starts with less
+than the reserve left of it, a second pass or a fetch of identities or
+values, has the reserve instead and waits until the query's own deadline. An
+operator who wants the work after a hung shard to have more than the reserve
+sets the shard timeout well below the query timeout.
 
 These are safety nets against a shard that never answers. They are not a way
 to buy latency: a timed-out shard is always reported, never presented as a
 complete answer.
 
-The flags `--shard-deadline-ms`, `--stream-finish-settle-us`,
-`--stream-finish-deadline-us` and `--stream-poll-delay-us` and their
-configuration keys no longer exist. Neither the flag parser nor the
-configuration file refuses a name it does not know, so a deployment that
-still sets one of them starts without it taking effect.
+Neither the flag parser nor the configuration file refuses a name it does
+not know. A deployment that sets `--shard-deadline-ms`,
+`--stream-finish-settle-us`, `--stream-finish-deadline-us` or
+`--stream-poll-delay-us`, or a configuration key of those names, starts with
+the timeouts above and nothing says the setting was ignored.
 
 ## Rows kept from a shard that timed out
 
@@ -140,6 +153,20 @@ asking its shard again. A later stage that would need the lost shard for a
 kept row, a stored value or an FP32 rescore, cannot be served for that row.
 The query then fails with `UNAVAILABLE` and names the row and the stage.
 
+## A shard lost on the unary vector route
+
+On the unary vector route a shard returns its rows only when its scan ends,
+and the shards prune against one shared floor meanwhile. A shard that is left
+out after its floor raised the shared one leaves the others pruned against
+rows the answer does not have. That pass is dropped, and the shards that are
+left are asked again without it, inside the time the request has left. A
+shard left out before any floor of its counted costs the pass nothing.
+
+A relay cannot run its own part again, because its parent has already pruned
+against the floors it sent up. A relay that loses a child whose floor counted
+fails its scan with the child's error, and its parent goes on without the
+whole relay.
+
 ## Lexical and hybrid queries
 
 - **BM25.** Scoring uses fleet-wide statistics gathered in a first round. A
@@ -150,10 +177,16 @@ The query then fails with `UNAVAILABLE` and names the row and the stage.
 - **Hybrid.** One call per shard serves the vector leg and the BM25 leg
   together. A shard that fails it is missing from both legs, under
   `QUERY_STAGE_HYBRID`, so the fusion never sees one leg of a shard without
-  the other.
+  the other. The clustered vector backend answers the vector leg for every
+  shard before any shard is asked; the vector rows of a shard that then
+  fails the call are dropped with its BM25 rows.
 - **Reranking.** The shortlist is reordered only once the reranker has
   answered. A reranker that times out or cannot be reached leaves every
-  score and position of the stage before it as it was.
+  score and position of the stage before it as it was, and so does a text
+  fetch that needs a shard the request went on without. A row without text
+  is never sent to the reranker and keeps its place under
+  `MISSING_CANDIDATE`. An answer that does not score each row it was sent
+  exactly once fails the query as an integrity error.
 
 ## Dense execution receipts
 
@@ -173,9 +206,16 @@ is fitted to a fleet that changed under it.
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
-decomposed hybrid, the boolean fan-out, browse, aggregations and
+decomposed hybrid, cascade, the boolean fan-out, browse, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking, lineage reads,
 membership reads, the clustered vector backend, and variants.
+
+Browse, the boolean fan-out, decomposed hybrid and cascade hold the whole
+request to this from their first step. A shard that fails any call of
+theirs, the statistics round included, fails the query with its own error.
+A request that already went on without a shard, one that was unreachable
+when the query pinned its read versions, fails with that shard's error under
+`UNAVAILABLE`, or `DEADLINE_EXCEEDED` for a shard that timed out.
 
 An answer of browse, the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
@@ -223,6 +263,11 @@ Before any shard is searched the coordinator asks each for its vector
 backend. That probe waits the shard timeout, so a relay child that accepts
 connections but never answers holds the query for that long.
 
+A relay does not learn its parent's deadline. It bounds each child by its
+own shard timeout, so it leaves a hung child out only when that timeout is
+shorter than its parent's. Otherwise the parent times the whole relay out
+first.
+
 ## Console
 
 The search console shows a banner above the hits of a WARN answer with the
@@ -241,14 +286,18 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query
-  whatever it accepts.
+  whatever it accepts; a shard lost after its floor raised the shared one,
+  with the rest asked again; boolean, decomposed hybrid and cascade failing
+  at whichever statistics call their shard fails.
+- `tests/query_api/clustered_loss.rs`: a shard lost under the clustered
+  backend is missing from both hybrid legs.
 - `tests/query_api/replica_failover.rs`: complete rows under
   `REPLICA_FAILOVER`, health WARN and CRITICAL and the return to OK, and the
   cursor rule.
 - `tests/rerank_stage2/fallback.rs`: a reranker that refuses, hangs or has
   no text for a row.
 - `tests/relay/child_loss.rs`: a child's issue forwarded through one and two
-  relay levels.
+  relay levels; a child lost after its floor went up takes its relay out.
 - `src/coordinator/stream_run/kept_row_tests.rs`: a row that raised the
   floor is kept after its shard times out, under a paused clock.
 - `src/coordinator/request_entry_tests.rs` and
