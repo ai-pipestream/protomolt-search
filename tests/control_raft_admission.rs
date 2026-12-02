@@ -403,9 +403,7 @@ async fn paused_grant_resumed_within_interval_is_granted() {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
-                let lease = *admission
-                    .lease()
-                    .expect("a raft admission carries its lease");
+                let lease = admission.lease().cloned().expect("a raft lease");
                 admission
                     .authorize(kit::COLLECTION, AccessAction::Ingest)
                     .map(|_| lease)
@@ -423,32 +421,32 @@ async fn paused_grant_resumed_within_interval_is_granted() {
     // The anchor precedes the barrier's send, and the deadline is anchored:
     // grant time played no role in it.
     assert!(
-        granted.anchor >= before && granted.anchor <= paused_at,
+        granted.anchor() >= before && granted.anchor() <= paused_at,
         "the anchor must be taken before the barrier is invoked"
     );
     assert_eq!(
         granted.deadline(),
-        granted.anchor + granted.ttl,
+        granted.anchor() + granted.ttl(),
         "the deadline must be anchor + ttl, not grant + ttl"
     );
     assert!(
-        granted.deadline() <= paused_at + granted.ttl,
+        granted.deadline() <= paused_at + granted.ttl(),
         "the deadline must not be extended by the pause"
     );
     let remaining = granted.deadline().saturating_duration_since(Instant::now());
     assert!(
-        remaining > Duration::ZERO && remaining <= granted.ttl / 2,
+        remaining > Duration::ZERO && remaining <= granted.ttl() / 2,
         "about half the interval must remain: {remaining:?}"
     );
 
     // The granted admission authorizes now and refuses by name once the
     // interval has run out: expiry is scheduled from the anchor, on time.
     host.with_admission("alice", |admission| {
-        let lease = *admission.lease().expect("lease");
+        let lease = admission.lease().cloned().expect("lease");
         admission
             .authorize(kit::COLLECTION, AccessAction::Ingest)
             .expect("the granted admission authorizes");
-        std::thread::sleep(lease.ttl + Duration::from_millis(50));
+        std::thread::sleep(lease.ttl() + Duration::from_millis(50));
         let error = admission.check_fresh().expect_err("past the deadline");
         assert_eq!(error.code(), Code::FailedPrecondition, "{error}");
         assert!(
@@ -488,9 +486,7 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
-                let lease = *admission
-                    .lease()
-                    .expect("a raft admission carries its lease");
+                let lease = admission.lease().cloned().expect("a raft lease");
                 admission
                     .authorize(kit::COLLECTION, AccessAction::Ingest)
                     .map(|_| lease)
@@ -507,7 +503,7 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
     // forgiven.
     assert_eq!(
         granted.deadline(),
-        granted.anchor + granted.ttl,
+        granted.anchor() + granted.ttl(),
         "the deadline must be anchored, not grant-extended"
     );
     let remaining = granted.deadline().saturating_duration_since(Instant::now());
@@ -516,12 +512,12 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
         "the grant must still be inside its interval"
     );
     assert!(
-        remaining < granted.ttl,
+        remaining < granted.ttl(),
         "the elapsed 80% of the interval must be gone: {remaining:?} left of {:?}",
-        granted.ttl
+        granted.ttl()
     );
     assert!(
-        remaining <= granted.ttl / 5 + Duration::from_millis(20),
+        remaining <= granted.ttl() / 5 + Duration::from_millis(20),
         "at most ~20% of the interval may remain: {remaining:?}"
     );
 

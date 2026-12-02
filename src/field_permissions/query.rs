@@ -197,6 +197,7 @@ impl FieldScope {
                 quality: _,
                 execution_mode: _,
                 field,
+                query_text: _,
             })) => {
                 self.vector(field)?;
                 if explain {

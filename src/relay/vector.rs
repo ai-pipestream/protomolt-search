@@ -5,7 +5,7 @@ use tonic::{Request, Response, Status};
 use crate::metrics::Route;
 
 use super::fanout::{fan_out, fan_out_claimed, same_requests, shares_only};
-use super::merge_util::{by_score_then_id, merge_known};
+use super::merge_util::{by_score_then_id, merge_known, route_ids};
 use super::{grpc_timeout, RelayService};
 
 /// The children's vector backends as one: the descriptor and the
@@ -178,4 +178,53 @@ fn merge_splade_shares(
     };
     merged.filter_columns_known = filter_known.unwrap_or_default();
     Ok(merged)
+}
+
+impl RelayService {
+    /// Each id goes to the child whose slot range holds it, as for
+    /// `GetDocuments`; a child asked for none is not asked. Children hold
+    /// disjoint rows, so their scores merge into one list in the order a
+    /// single shard gives: best first, ties by ascending id.
+    pub(super) async fn handle_rescore_matryoshka(
+        &self,
+        request: Request<crate::pb::RescoreMatryoshkaRequest>,
+    ) -> Result<Response<crate::pb::RescoreMatryoshkaResponse>, Status> {
+        crate::metrics::timed(Route::RescoreMatryoshka, request, |request| async move {
+            let timeout = grpc_timeout(request.metadata());
+            let req = request.into_inner();
+            let opened = self.open_children("RescoreMatryoshka", None, 0, &[])?;
+            let ranges = self
+                .ranges_of(&opened.frozen, &opened.children, timeout)
+                .await?;
+            let requests = route_ids(&ranges, &req.doc_ids)?
+                .into_iter()
+                .map(|doc_ids| {
+                    (!doc_ids.is_empty()).then(|| crate::pb::RescoreMatryoshkaRequest {
+                        tier_dim: req.tier_dim,
+                        query: req.query.clone(),
+                        doc_ids,
+                    })
+                })
+                .collect();
+            let shares = fan_out(
+                &opened.frozen,
+                &opened.children,
+                requests,
+                timeout,
+                "rescore matryoshka",
+                |mut link, request| async move { link.rescore_matryoshka(request).await },
+            )
+            .await?;
+            let mut scores: Vec<crate::pb::MatryoshkaScore> = shares
+                .into_iter()
+                .flat_map(|(_, share)| share.scores)
+                .collect();
+            scores.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.doc_id.cmp(&b.doc_id)));
+            self.still_current(&opened.pinned, "RescoreMatryoshka")?;
+            Ok(Response::new(crate::pb::RescoreMatryoshkaResponse {
+                scores,
+            }))
+        })
+        .await
+    }
 }
