@@ -283,31 +283,13 @@ fn a_point_carries_patience_parameters_and_validates_pairs() {
 }
 
 #[test]
-fn a_point_carries_finish_settle_us_and_validates_bounds() {
+fn a_point_that_names_a_finish_settle_window_is_refused() {
     let text = TEXT.replace(
         "candidates = 100\nmeasured_recall_ppm = 990000\n",
         "candidates = 100\nmeasured_recall_ppm = 990000\nfinish_settle_us = 250\n",
     );
-    let policy = DenseExecutionPolicy::parse(&text).unwrap();
-    let again = DenseExecutionPolicy::parse(&policy.to_toml()).unwrap();
-    assert_eq!(again.points(), policy.points());
-    let hit = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap();
-    assert_eq!(hit.point.finish_settle_us, Some(250));
-
-    let zero = text.replace("finish_settle_us = 250", "finish_settle_us = 0");
-    assert!(DenseExecutionPolicy::parse(&zero)
-        .unwrap_err()
-        .contains("finish_settle_us 0 outside"));
-    let huge = text.replace("finish_settle_us = 250", "finish_settle_us = 60000001");
-    assert!(DenseExecutionPolicy::parse(&huge)
-        .unwrap_err()
-        .contains("finish_settle_us 60000001 outside"));
+    let error = DenseExecutionPolicy::parse(&text).unwrap_err();
+    assert!(error.contains("finish_settle_us"), "{error}");
 }
 
 #[test]

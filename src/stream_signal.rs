@@ -166,6 +166,16 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_finish_opcode_is_not_a_signal() {
+        let mut frame = encode_cancel(7);
+        frame[4] = 3;
+        assert_eq!(decode(&frame), None);
+        let mut deadline = frame;
+        deadline[16..20].copy_from_slice(&1.0f32.to_le_bytes());
+        assert_eq!(decode(&deadline), None);
+    }
+
+    #[test]
     fn signed_frames_verify_and_reject_forgeries() {
         let key = crate::security::UdpKey::from_bytes(&[9u8; 32]).unwrap();
         let other = crate::security::UdpKey::from_bytes(&[8u8; 32]).unwrap();
