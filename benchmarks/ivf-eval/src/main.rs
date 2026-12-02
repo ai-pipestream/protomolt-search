@@ -10,7 +10,7 @@ use std::time::Instant;
 use pipestream_search::demo::court::EmbeddingReader;
 use pipestream_search::harness::{fit_calibration, seeded_index};
 use pipestream_search::vector::{
-    QualityContract, ScoreDirection, VectorBackendConfig, VectorBackendDescriptor,
+    PartCounts, QualityContract, ScoreDirection, VectorBackendConfig, VectorBackendDescriptor,
     VectorCapability, VectorError, VectorIndex, VectorProvider, VectorSearchOptions,
     VectorSearchResults, VectorStreamBatch, VectorStreamControl, VectorStreamSummary,
     EMBEDDED_TURBOVEC,
@@ -274,6 +274,9 @@ impl VectorProvider for ExperimentalIvf {
             slots,
             query_count,
             result_count: k,
+            // An IVF probe is neither an exhaustive quantized scan nor a graph
+            // walk, so it reports no per-part counts and no receipt certifies it.
+            parts: PartCounts::default(),
             regimes: Default::default(),
             tail_enumerated_rows: 0,
             patience_stopped: 0,
@@ -997,6 +1000,10 @@ mod tests {
         assert!(!descriptor
             .capabilities
             .contains(&VectorCapability::ExhaustiveCompletion));
+        let all_cells = index
+            .try_search(&corpus.queries[..32], 4, VectorSearchOptions::new())
+            .unwrap();
+        assert_eq!(all_cells.parts, PartCounts::default());
         let allow = vec![true; index.len()];
         assert!(index
             .try_search(
