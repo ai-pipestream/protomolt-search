@@ -110,14 +110,13 @@ pub fn shard_reason(status: &Status) -> QueryIssueReason {
 }
 
 /// Whether a failure that ends a shard's stream says only that the shard,
-/// or the way to it, went away. After the shard's whole answer such a
-/// failure leaves that answer whole; any other is the shard breaking the
-/// protocol of its stream.
+/// or the way to it, went away: `UNAVAILABLE`, `DEADLINE_EXCEEDED`, or any
+/// error the transport raised in place of a status the shard sent. After
+/// the shard's whole answer such a failure leaves that answer whole; any
+/// other is the shard breaking the protocol of its stream.
 pub fn went_away(status: &Status) -> bool {
-    matches!(
-        shard_reason(status),
-        QueryIssueReason::ShardUnavailable | QueryIssueReason::ShardTimeout
-    )
+    std::error::Error::source(status).is_some()
+        || matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded)
 }
 
 /// The reason a failed optional stage is reported under: the shard reasons,

@@ -61,6 +61,34 @@ fn a_call_that_broke_in_transit_counts_as_a_shard_that_is_away() {
 }
 
 #[test]
+fn only_a_shard_or_its_transport_going_away_leaves_a_whole_answer_standing() {
+    let reset = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset by peer");
+    // A reset flood guard's GOAWAY reaches tonic as RESOURCE_EXHAUSTED with
+    // the transport's error behind it.
+    let mut calm = Status::resource_exhausted("h2 protocol error: too many resets");
+    calm.set_source(std::sync::Arc::new(std::io::Error::other(
+        "ENHANCE_YOUR_CALM",
+    )));
+    for away in [
+        Status::unavailable("away"),
+        Status::deadline_exceeded("late"),
+        Status::from_error(Box::new(reset)),
+        calm,
+    ] {
+        assert!(went_away(&away), "{away}");
+    }
+    for broken in [
+        Status::failed_precondition("a read receipt after the certificate"),
+        Status::internal("a message after the certificate"),
+        Status::resource_exhausted("a message over the size limit"),
+        Status::out_of_range("a message over the size limit"),
+        Status::unknown("the shard's own word"),
+    ] {
+        assert!(!went_away(&broken), "{broken}");
+    }
+}
+
+#[test]
 fn a_replica_may_answer_for_every_primary_failure_but_a_refusal() {
     let own = [
         Code::Unavailable,

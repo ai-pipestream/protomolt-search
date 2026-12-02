@@ -10,10 +10,14 @@ use std::sync::{Arc, Mutex};
 
 use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::node::NodeServiceImpl;
-use pipestream_search::pb::{search_shard_response, FloorUpdate, SearchShardResponse};
+use pipestream_search::pb::{
+    search_shard_response, stream_search_request, FloorUpdate, SearchShardResponse,
+    StreamSearchRequest,
+};
 use pipestream_search::MAX_MESSAGE_BYTES;
 use prost::Message;
 use tokio::task::JoinHandle;
+use tonic::body::Body;
 use tonic::codegen::{http, Service};
 use tonic::{Code, Status};
 
@@ -43,6 +47,7 @@ struct Plan {
     every_call: Option<Fault>,
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
+    windows: Vec<Option<u32>>,
 }
 
 /// What a test tells a [`serve_faulty`] node to do with the calls it gets.
@@ -132,6 +137,31 @@ impl Faults {
         plan.by_rpc.clear();
     }
 
+    /// The identity window each `StreamSearch` call that reached the node
+    /// opened with, in the order their first messages arrived: how long
+    /// the call asked the node to hold its rows after its scan, or `None`
+    /// for a call that asked for no identity exchange.
+    pub fn windows(&self) -> Vec<Option<u32>> {
+        self.plan().windows.clone()
+    }
+
+    /// `request` with its first message read for the identity window it
+    /// opens with, which is recorded as the node takes the message.
+    fn watch_window(&self, request: http::Request<Body>) -> http::Request<Body> {
+        use http_body_util::BodyExt;
+        let faults = self.clone();
+        let mut first = true;
+        request.map(|body| {
+            Body::new(body.map_frame(move |frame| {
+                if let Some(data) = frame.data_ref().filter(|_| first) {
+                    first = false;
+                    faults.plan().windows.push(opened_window(data));
+                }
+                frame
+            }))
+        })
+    }
+
     /// How many calls of the RPC named `rpc` arrived, refused ones included.
     pub fn calls(&self, rpc: &str) -> usize {
         self.plan().calls.get(rpc).copied().unwrap_or(0)
@@ -157,7 +187,7 @@ impl Faults {
 impl FloorThenRefuse {
     /// The HTTP response of the answer: one message, then the trailers of
     /// a failed call.
-    async fn answer(self) -> http::Response<tonic::body::Body> {
+    async fn answer(self) -> http::Response<Body> {
         self.peer.wait_for_calls("SearchShard", self.calls).await;
         let message = SearchShardResponse {
             payload: Some(search_shard_response::Payload::FloorUpdate(FloorUpdate {
@@ -174,7 +204,7 @@ impl FloorThenRefuse {
         let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
         http::Response::builder()
             .header("content-type", "application/grpc")
-            .body(tonic::body::Body::new(body))
+            .body(Body::new(body))
             .expect("a static header is valid")
     }
 }
@@ -189,29 +219,37 @@ fn failed_trailers(code: Code, message: &'static str) -> http_body::Frame<bytes:
 
 /// `answer` with its trailers replaced by those of a call failed with
 /// `code`.
-fn failed_at_end(
-    answer: http::Response<tonic::body::Body>,
-    code: Code,
-) -> http::Response<tonic::body::Body> {
+fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
     use http_body_util::BodyExt;
     answer.map(|body| {
         let failed = body.map_frame(move |frame| match frame.into_trailers() {
             Ok(_) => failed_trailers(code, FAILED_AT_END),
             Err(frame) => frame,
         });
-        tonic::body::Body::new(failed)
+        Body::new(failed)
     })
+}
+
+/// The identity window of the `Start` that `frame`, the first frame of a
+/// `StreamSearch` call, carries whole.
+fn opened_window(frame: &[u8]) -> Option<u32> {
+    let message = frame.get(5..).expect("a message follows its 5-byte prefix");
+    let request = StreamSearchRequest::decode(message).expect("one whole message");
+    let Some(stream_search_request::Payload::Start(start)) = request.payload else {
+        panic!("a StreamSearch call opens with its Start");
+    };
+    start.identity_limits.map(|limits| limits.timeout_ms)
 }
 
 /// The start of an answer whose body fails before any message or trailer,
 /// which makes the server reset the call's stream.
-fn broken_answer() -> http::Response<tonic::body::Body> {
+fn broken_answer() -> http::Response<Body> {
     let broken = Status::internal("the answer broke in transit");
     let frames = [Err::<http_body::Frame<bytes::Bytes>, Status>(broken)];
     let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
     http::Response::builder()
         .header("content-type", "application/grpc")
-        .body(tonic::body::Body::new(body))
+        .body(Body::new(body))
         .expect("a static header is valid")
 }
 
@@ -231,9 +269,9 @@ impl<S: tonic::server::NamedService> tonic::server::NamedService for Faulty<S> {
     const NAME: &'static str = S::NAME;
 }
 
-impl<S, B> Service<http::Request<B>> for Faulty<S>
+impl<S> Service<http::Request<Body>> for Faulty<S>
 where
-    S: Service<http::Request<B>, Response = http::Response<tonic::body::Body>>,
+    S: Service<http::Request<Body>, Response = http::Response<Body>>,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
 {
@@ -248,9 +286,14 @@ where
         self.node.poll_ready(context)
     }
 
-    fn call(&mut self, request: http::Request<B>) -> Self::Future {
+    fn call(&mut self, request: http::Request<Body>) -> Self::Future {
         let rpc = request.uri().path().rsplit('/').next().unwrap_or_default();
-        match self.faults.arriving(rpc) {
+        let rpc = rpc.to_string();
+        let request = match rpc.as_str() {
+            "StreamSearch" => self.faults.watch_window(request),
+            _ => request,
+        };
+        match self.faults.arriving(&rpc) {
             Some(Fault::Refuse(code) | Fault::RefuseAfter(_, code)) => {
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })

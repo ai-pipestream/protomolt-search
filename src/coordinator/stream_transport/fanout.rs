@@ -181,7 +181,9 @@ impl StreamFanout {
     /// One delivery as `next_message` returns it. A shard whose summary is
     /// in, on a stream that `ends_at_summary` and so asks it nothing more,
     /// has given its whole answer: its stream going away after that
-    /// changes nothing, and is read as a close.
+    /// changes nothing, and is read as a close. A stream that does not end
+    /// at its summary stays open for the identity exchange, so its close
+    /// breaks the protocol.
     pub(in crate::coordinator) fn message(
         &self,
         inbound: Inbound,
@@ -190,7 +192,12 @@ impl StreamFanout {
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
         match inbound {
             Inbound::Message(shard, message) => Ok(Some((shard, *message))),
-            Inbound::Closed(shard) => closed_after_summary(shard, summaries).map(|()| None),
+            Inbound::Closed(shard) if ends_at_summary => {
+                closed_after_summary(shard, summaries).map(|()| None)
+            }
+            Inbound::Closed(shard) => Err(Status::internal(format!(
+                "shard {shard} closed its stream before its identity exchange"
+            ))),
             Inbound::Failed(shard, error)
                 if ends_at_summary
                     && summaries[shard].is_some()

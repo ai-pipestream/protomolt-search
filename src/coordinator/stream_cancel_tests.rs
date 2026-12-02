@@ -426,3 +426,14 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
         assert_eq!(standing(), late, "shard {asked} was asked");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_close_after_the_certificate_ends_only_a_stream_that_ends_at_its_summary() {
+    let scanned = [Some(StreamSearchSummary::default())];
+    for (ends_at_summary, whole) in [(true, true), (false, false)] {
+        let (mut fanout, tx, _lane) = identity_fanout();
+        tx.send((0, Ok(None))).await.unwrap();
+        let read = fanout.next_message(&scanned, ends_at_summary).await;
+        assert_eq!(read.is_ok(), whole, "{read:?}");
+    }
+}

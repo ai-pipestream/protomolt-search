@@ -231,8 +231,8 @@ impl CoordinatorServiceImpl {
         ((now + left).as_micros().min(u128::from(u64::MAX)) as u64).max(1)
     }
 
-    /// The identity exchange's time limit as the wire carries it: what the
-    /// shard timeout leaves.
+    /// The identity exchange's own time limit: what the shard timeout
+    /// leaves.
     pub(in crate::coordinator) fn identity_timeout_ms(&self) -> u32 {
         let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
         self.fanout_timeout().as_millis().clamp(1, max) as u32

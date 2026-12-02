@@ -276,4 +276,40 @@ async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out()
         health(&coordinator).await,
         (HealthStatus::Warn, vec![WELL, TIMED_OUT])
     );
+    held_to_the_query_deadline(&fleet.shard_0_calls, 300);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decomposed_hybrid_asks_its_shards_to_hold_their_rows_to_the_query_deadline() {
+    let fleet = FaultyFleet::start().await;
+    let request = HybridSearchRequest {
+        text: "zebra".into(),
+        vector: fleet.qvec.clone(),
+        k: 8,
+        legs: Some(HybridLegOptions {
+            fusion_mode: FusionMode::Decomposed as i32,
+            leg_k: 8,
+            ..Default::default()
+        }),
+        include_rerank_candidate: true,
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    };
+    let coordinator = fleet.coordinator();
+    let answer = coordinator.hybrid_search(Request::new(request)).await;
+    let answer = answer.unwrap().into_inner();
+    assert_eq!(answer.status, QueryStatus::Success as i32);
+    held_to_the_query_deadline(&fleet.shard_0_calls, 300);
+}
+
+/// Every stream `calls` saw open asked its node to hold the rows of its
+/// scan for the identity exchange far past the shard timeout: to the query
+/// deadline, which no request here sets below the default.
+fn held_to_the_query_deadline(calls: &Faults, shard_timeout_ms: u32) {
+    let windows = calls.windows();
+    let held = |window: &Option<u32>| window.is_some_and(|ms| ms > 100 * shard_timeout_ms);
+    assert!(
+        !windows.is_empty() && windows.iter().all(held),
+        "{windows:?}"
+    );
 }

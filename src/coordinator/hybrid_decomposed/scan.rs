@@ -159,6 +159,11 @@ impl DecomposedRun<'_> {
     ) -> Result<bool, Status> {
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
+                if self.summaries[shard].is_some() {
+                    return Err(Status::internal(format!(
+                        "shard {shard} sent rows after certifying its scan"
+                    )));
+                }
                 if batch.hits.len() % 12 != 0 {
                     return Err(Status::internal(format!(
                         "shard {shard} sent a misaligned batch of {} bytes",
