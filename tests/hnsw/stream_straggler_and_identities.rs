@@ -14,6 +14,8 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     use std::time::Duration;
 
     const PER_SHARD: usize = 1200;
+    // Bytes per record in a batch without parent ids.
+    const STRIDE: usize = 12;
     let query_vector = unit_vectors(1, DIM, 0x4A5E_0100);
     let mut corpus = unit_vectors(PER_SHARD * 2, DIM, 0x4A5E_0101);
     // Plant the unique global rank-1 hit (exact match = score 1.0) at row 0 of
@@ -160,7 +162,7 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
 
     // 4. `StopStreamSearch` races the end of the walk over gRPC, so either
     //    summary is legal: an abandoned one is never complete, and any other
-    //    is complete and ends the way an unstopped walk does.
+    //    is complete and ends as a walk with no Finish does.
     let mut straggler = NodeServiceClient::connect(addrs[1].clone()).await.unwrap();
     let (stx, srx) = mpsc::channel(4);
     stx.send(StreamSearchRequest {
@@ -183,14 +185,13 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     })
     .await
     .unwrap();
-    const RECORD_BYTES: usize = 12;
     let (mut stop_summary, mut records) = (None, 0u64);
     while let Some(frame) = sresp.message().await.unwrap() {
         match frame.payload {
             Some(stream_search_response::Payload::Summary(s)) => stop_summary = Some(s),
             Some(stream_search_response::Payload::Batch(b)) => {
-                assert_eq!(b.hits.len() % RECORD_BYTES, 0, "whole records only");
-                records += (b.hits.len() / RECORD_BYTES) as u64;
+                assert_eq!(b.hits.len() % STRIDE, 0, "whole records only");
+                records += (b.hits.len() / STRIDE) as u64;
             }
             _ => {}
         }
@@ -205,7 +206,10 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     .map(|reason| reason as i32)
     .contains(&stop_summary.end_reason);
     assert_eq!(stop_summary.completed, !abandoned, "{stop_summary:?}");
-    assert!(abandoned || walk_end, "{stop_summary:?}");
+    assert!(
+        abandoned || walk_end,
+        "a complete summary must end as a walk with no Finish does: {stop_summary:?}"
+    );
     assert_eq!(stop_summary.emitted, records, "{stop_summary:?}");
 
     // 5. Exhaustive `EmbeddedTurboVec` ignores `FinishStreamSearch` and scans
