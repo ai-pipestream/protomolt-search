@@ -199,6 +199,9 @@ impl RaftHost {
     /// while it waits.
     pub(super) async fn seed_boundary(&self) -> Result<(), Status> {
         let metrics = self.raft.metrics().borrow().clone();
+        if metrics.state == openraft::ServerState::Shutdown {
+            return Err(Status::unavailable("seed: raft is shutting down"));
+        }
         if !Self::leads(&metrics) {
             return Err(Self::not_leader(metrics.current_leader));
         }

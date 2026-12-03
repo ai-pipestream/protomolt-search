@@ -78,16 +78,17 @@ async fn raw_client(
 }
 
 /// The running voter that leads with every other running voter's answer
-/// to its replication in its term (each matches its last log entry). A
-/// voter restarted as leader reports `Leader` at once, before its peers
-/// have heard from it, and a peer that restarted after it may elect
-/// another; the first `Leader` seen is not yet the group's.
-async fn acknowledged_leader(cluster: &raft_kit::Voters) -> u64 {
+/// to its replication in its term (each matches its last log entry), and
+/// that term, read together. A voter restarted as leader reports `Leader`
+/// at once, before its peers have heard from it, and a peer that restarted
+/// after it may elect another; the first `Leader` seen is not yet the
+/// group's.
+async fn acknowledged_leader(cluster: &raft_kit::Voters) -> (u64, u64) {
     let nodes = cluster.nodes();
     let acknowledged = |node: u64| {
         let metrics = cluster.host(node).metrics().borrow().clone();
         let last = metrics.last_log_index;
-        metrics.state == openraft::ServerState::Leader
+        let answered = metrics.state == openraft::ServerState::Leader
             && metrics.replication.as_ref().is_some_and(|replication| {
                 nodes.iter().filter(|peer| **peer != node).all(|peer| {
                     replication
@@ -96,12 +97,13 @@ async fn acknowledged_leader(cluster: &raft_kit::Voters) -> u64 {
                         .flatten()
                         .is_some_and(|matching| Some(matching.index) == last)
                 })
-            })
+            });
+        answered.then_some((node, metrics.current_term))
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(leader) = nodes.iter().copied().find(|node| acknowledged(*node)) {
-            return leader;
+        if let Some(found) = nodes.iter().find_map(|node| acknowledged(*node)) {
+            return found;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -120,8 +122,7 @@ async fn acknowledged_leader(cluster: &raft_kit::Voters) -> u64 {
 async fn add_on_the_leader(cluster: &raft_kit::Voters, node: u64, addr: &str) -> u64 {
     let mut refused = 0;
     loop {
-        let leader = acknowledged_leader(cluster).await;
-        let term = cluster.host(leader).metrics().borrow().current_term;
+        let (leader, term) = acknowledged_leader(cluster).await;
         match cluster.host(leader).add_learner(node, addr).await {
             Ok(()) => {
                 eprintln!("add_learner refused {refused} times as not the leader");
