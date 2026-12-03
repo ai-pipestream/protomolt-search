@@ -94,8 +94,8 @@ impl CoordinatorServiceImpl {
     /// refusing what discovery found it serves, which is either a fleet that
     /// changed under the sweep or a refusal discovery cannot see. The fleet
     /// is profiled again to tell them apart: a change fails the sweep
-    /// ABORTED, which a retry on a steady fleet can clear; an unchanged fleet
-    /// keeps the refusal and its code, which a retry would meet again.
+    /// ABORTED, which a retry on a steady fleet can clear. An unchanged
+    /// fleet, or a recheck that cannot finish, leaves the refusal its code.
     pub(super) async fn sweep_failed(
         &self,
         expected: &Fleet,

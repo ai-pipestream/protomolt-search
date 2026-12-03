@@ -120,8 +120,8 @@ async fn an_fp32_truth_run_refused_after_the_warm_up_fails_the_sweep() {
 async fn an_fp32_warm_up_refused_after_the_native_pass_fails_the_sweep() {
     let rig = staged_rig(0x57A6_4003).await;
     // The fleet reported FP32 sidecar support, so the pooled pass runs; its
-    // warm-up refused once that support is gone fails the sweep, where it
-    // once ended it with the native points alone.
+    // warm-up refused once that support is gone fails the sweep and never
+    // leaves it with the native points alone.
     let gate = rig.shard.search_gate.arm(NATIVE_SEARCHES);
     let err = withdraw_while_parked(&rig, vec![10], EXHAUSTIVE, gate).await;
     assert_changed_under_the_sweep(&err, "DENSE_SCORE_PRECISION_FP32 warm-up at k=10");

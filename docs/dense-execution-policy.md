@@ -112,11 +112,12 @@ one.
    (`approximate_p50_us * 1000000 <= exhaustive_p50_us * max_speed_ratio_ppm`).
    Among qualifying points the fastest p50 wins, then fewest `candidates`,
    then `FAST` before `BALANCED`. Nothing is interpolated across keys,
-   precisions, routings, shapes, or hardware. A single-leaf `AUTO` request that names a `selection_k` no point
-   serves (none measured it, or the policy drifted) is answered exhaustively
-   like any other unqualified request; the exhaustive answer has no candidate
-   depth. Without a policy installed there is nothing for the depth to select,
-   and naming it is refused as on any other mode.
+   precisions, routings, shapes, or hardware. A single-leaf `AUTO` request
+   that names a `selection_k` no point serves (none measured it, or the
+   policy drifted) is answered exhaustively like any other unqualified
+   request; the exhaustive answer has no candidate depth. Without a policy
+   installed there is nothing for the depth to select, and naming it is
+   refused as on any other mode.
 5. **Live capability drift.** The live fleet must advertise every capability
    the qualifying point requires (`walks`, `staged_top_k`, `mask_enumeration`,
    `patience_early_stop`, matching native selection precision, and shard-local `FP32` sidecars for quantized `FP32`
@@ -188,19 +189,19 @@ produces the policy:
   is the fleet refusing what discovery found it serves, so the fleet is
   profiled again: if its identity, capabilities, host profiles or hedging
   changed, the sweep fails `ABORTED`, which a retry on a steady fleet can
-  clear; otherwise the refusal keeps its code, since a retry would meet it
-  again. The `fp32_sidecar` capability follows from exhaustive completion,
+  clear. Otherwise, or when that recheck cannot finish, the refusal keeps
+  its code. The `fp32_sidecar` capability follows from exhaustive completion,
   not from a count of sidecar rows, so a shard missing exact-vector sidecars
   fails the `FP32` warm-up with its own "rebuild or backfill" refusal. Each
   truth cell verifies `ExhaustiveCertified` coverage without fallback; each
   candidate technique is measured at depths `k`, `2k`, `4k` and `8k`,
   verifying zero fallback, checking the receipt's output precision and
   candidate depth against the cell, and recording the bound
-  `filter_strategy` from the execution receipt. Native approximate cells invoke in-process
-  `SearchService::query` at `k = depth`, matching the per-shard candidate
-  fetch (`fetch_k = depth`) that served `AUTO` dispatches for
-  `policy_depth = depth` while scoring top-`k` recall in `O(k)` via
-  pre-indexed ground-truth ID sets.
+  `filter_strategy` from the execution receipt. Native approximate cells
+  invoke in-process `SearchService::query` at `k = depth`, matching the
+  per-shard candidate fetch (`fetch_k = depth`) that served `AUTO`
+  dispatches for `policy_depth = depth` while scoring top-`k` recall in
+  `O(k)` via pre-indexed ground-truth ID sets.
 - **Unfiltered Selectivity Scope.** `OptimizeDensePolicy` measures unfiltered
   queries and records `filter_selectivity_ppm_min = filter_selectivity_ppm_max
   = 1_000_000`. On coordinators configured with restrictive
