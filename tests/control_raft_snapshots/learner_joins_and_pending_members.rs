@@ -158,13 +158,15 @@ async fn pending_member_with_an_advanced_log(
     )
     .await
     .expect("the registered peer's appends are taken");
-    let metrics = cluster.member().metrics().borrow().clone();
+    // The durable log, not the metrics: the core answers an append once its
+    // log store has written the entries, and reports its metrics only on
+    // its next turn.
+    let logged = cluster.member().log_entries().unwrap();
     assert_eq!(
-        metrics.last_log_index,
+        logged.last().map(|entry| entry.log_id.index),
         Some(1),
-        "the member's log did not advance: {metrics}"
+        "the member's log did not advance: {logged:?}"
     );
-    assert_eq!(metrics.last_applied, None, "the member applied an entry");
     assert_eq!(cluster.member().applied_position().unwrap(), None);
     assert!(cluster.member().awaiting_snapshot().unwrap());
     assert!(raft_kit::core_running(cluster.member()));
@@ -178,7 +180,13 @@ async fn pending_member_with_an_advanced_log(
 /// purged position and no generation is published. `RaftLogStore` bounds
 /// every purge by the hosted store's applied position (log-and-store agreement), which for this member is nothing, so the log
 /// names no purged position and the start has no snapshot to build.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+///
+/// The runtime has one thread, so the core that `Raft::new` spawns cannot
+/// run until the start awaits it. The start returns only after the core
+/// has published the state it started from, so the first read of the
+/// metrics carries the log and the vote the member held when it stopped,
+/// never the library's placeholder (no log, term 0).
+#[tokio::test(flavor = "current_thread")]
 async fn a_pending_member_with_an_advanced_log_and_no_apply_starts_again() {
     let _serial = serial();
     let group = kit::identity(kit::SEED);
@@ -201,7 +209,13 @@ async fn a_pending_member_with_an_advanced_log_and_no_apply_starts_again() {
             status.message()
         )
     });
-    assert_eq!(member.metrics().borrow().last_log_index, Some(1));
+    let metrics = member.metrics().borrow().clone();
+    assert_eq!(metrics.last_log_index, Some(1), "{metrics}");
+    assert_eq!(
+        raft_kit::current_vote(&member),
+        raft_kit::current_vote(cluster.leader()),
+        "{metrics}"
+    );
     assert_eq!(member.applied_position().unwrap(), None);
     assert!(member.awaiting_snapshot().unwrap());
     assert!(raft_kit::core_running(&member));

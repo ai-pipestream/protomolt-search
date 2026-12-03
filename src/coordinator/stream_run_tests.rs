@@ -267,17 +267,11 @@ fn valid_identity_limits() -> crate::pb::StreamIdentityLimits {
 fn empty_stream_fleets_fail_without_creating_a_zero_capacity_channel() {
     let coordinator = CoordinatorServiceImpl::new(Vec::new());
     let filters = RequestFilters::default();
-    let error = coordinator
-        .open_stream_fanout("empty", &[1.0], None, Some(1), false, &filters)
-        .err()
-        .expect("an empty legacy fleet must return an error instead of panicking");
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.message(), "no shard nodes configured");
     for limits in [None, Some(valid_identity_limits())] {
         let query = StreamOpen::new("empty", &[1.0], None, Some(1), false, &filters, limits)
             .expect("valid stream inputs");
         let error = coordinator
-            .open_stream_context(query)
+            .open_stream_context(query, None)
             .err()
             .expect("empty fleet");
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
@@ -298,7 +292,7 @@ fn stream_open_rejects_nan_before_channels_or_network_setup() {
         &filters,
         None,
     )
-    .and_then(|open| coordinator.open_stream_context(open))
+    .and_then(|open| coordinator.open_stream_context(open, None))
     .err()
     .expect("NaN must fail without a Tokio runtime or a network connection");
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -351,7 +345,7 @@ fn stream_open_refuses_invalid_identity_budgets_before_network_setup() {
             &filters,
             Some(limits),
         )
-        .and_then(|open| coordinator.open_stream_context(open))
+        .and_then(|open| coordinator.open_stream_context(open, None))
         .err()
         .expect("invalid identity limits must fail before opening a channel");
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -373,7 +367,7 @@ fn stream_open_refuses_identity_exchange_on_collapsed_streams() {
         &filters,
         Some(valid_identity_limits()),
     )
-    .and_then(|open| coordinator.open_stream_context(open))
+    .and_then(|open| coordinator.open_stream_context(open, None))
     .err()
     .expect("collapse cannot opt into the row identity protocol");
     assert_eq!(error.code(), tonic::Code::InvalidArgument);

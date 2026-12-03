@@ -218,6 +218,24 @@ impl RaftHost {
         self.snapshot_gates.arm_handoff()
     }
 
+    /// Arm a pause in the seed of the next `add_learner`, once the purge to
+    /// its snapshot is asked for and before the call waits for it.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_seed_purge_gate(&self) -> Arc<super::super::state_machine::AsyncSnapshotGate> {
+        self.snapshot_gates.arm_seed_purge()
+    }
+
+    /// Arm a pause in this node's next log read that starts at `index`. On
+    /// a leader whose own reads are past it, that is the replication to a
+    /// member holding entries up to `index - 1`, held in flight meanwhile.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_log_read_gate(
+        &self,
+        index: u64,
+    ) -> Arc<super::super::state_machine::AsyncSnapshotGate> {
+        self.log_store.arm_read_pause(index)
+    }
+
     /// Number of server-side final-chunk `InstallSnapshot` handlers dropped
     /// before returning a reply.
     #[cfg(any(test, feature = "fault-injection"))]
