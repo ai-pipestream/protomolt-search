@@ -6,9 +6,9 @@
 use super::*;
 use crate::pb::search_service_server::SearchService;
 use crate::pb::{
-    search_query, selection_query, selection_score_strategy, CompositeSearchStrategy,
-    DecomposedScore, DenseQuery, FilterQuery, LexicalQuery, QueryRequest, SearchQuery,
-    SelectionOperator, SelectionQuery, SelectionScoreStrategy,
+    search_query, selection_query, selection_score_strategy, BlendScore, CascadeScore,
+    CompositeSearchStrategy, DecomposedScore, DenseQuery, FilterQuery, LexicalQuery, QueryRequest,
+    QuerySort, RrfScore, SearchQuery, SelectionOperator, SelectionQuery, SelectionScoreStrategy,
 };
 
 fn search(id: &str, query: search_query::Query) -> SelectionQuery {
@@ -31,31 +31,37 @@ fn dense() -> SelectionQuery {
     )
 }
 
-/// The dense leaf and a lexical leaf, fused by the decomposed strategy.
-fn decomposed() -> SelectionQuery {
-    let lexical = search(
+fn lexical() -> SelectionQuery {
+    search(
         "lexical",
         search_query::Query::Lexical(LexicalQuery {
             text: "word".into(),
             analysis: Some(crate::analyzer::body_spec()),
             ..Default::default()
         }),
-    );
+    )
+}
+
+/// The dense and lexical leaves under `strategy`.
+fn composite(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
+    let operator = if matches!(strategy, selection_score_strategy::Strategy::Cascade(_)) {
+        SelectionOperator::Unspecified
+    } else {
+        SelectionOperator::Or
+    };
     SelectionQuery {
         node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-            operator: SelectionOperator::Or as i32,
-            clauses: vec![dense(), lexical],
+            operator: operator as i32,
+            clauses: vec![dense(), lexical()],
             scoring: Some(SelectionScoreStrategy {
-                strategy: Some(selection_score_strategy::Strategy::Decomposed(
-                    DecomposedScore::default(),
-                )),
+                strategy: Some(strategy),
             }),
         })),
     }
 }
 
-/// `selection` under `filter`, with the profile asked for.
-fn profiled(request_id: &str, filter: Filter, selection: SelectionQuery) -> QueryRequest {
+/// `selection` (none for a browse) under `filter`, profiled.
+fn profiled(request_id: &str, filter: Filter, selection: Option<SelectionQuery>) -> QueryRequest {
     let filter = SelectionQuery {
         node: Some(selection_query::Node::Filter(FilterQuery {
             id: "filter".into(),
@@ -69,7 +75,7 @@ fn profiled(request_id: &str, filter: Filter, selection: SelectionQuery) -> Quer
         selection: Some(SelectionQuery {
             node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
                 operator: SelectionOperator::And as i32,
-                clauses: vec![filter, selection],
+                clauses: std::iter::once(filter).chain(selection).collect(),
                 scoring: None,
             })),
         }),
@@ -77,36 +83,84 @@ fn profiled(request_id: &str, filter: Filter, selection: SelectionQuery) -> Quer
     }
 }
 
-/// The streamed shapes, each of which reads its mask at the seam.
-fn shapes() -> Vec<(&'static str, SelectionQuery)> {
-    let mut shapes = vec![("dense", dense())];
+/// The profile's `(shards_total, shards_skipped)` for `request`.
+async fn shard_counts(coordinator: &CoordinatorServiceImpl, request: QueryRequest) -> (u32, u32) {
+    let id = request.request_id.clone();
+    let response = SearchService::query(coordinator, Request::new(request))
+        .await
+        .unwrap_or_else(|e| panic!("{id}: {e}"))
+        .into_inner();
+    assert_eq!(response.hits.len(), 2, "{id}: hits");
+    let profile = response.profile.expect("profile requested");
+    (profile.shards_total, profile.shards_skipped)
+}
+
+/// The shapes whose fan-out reads its mask at a seam keyed by the
+/// request id: the streamed dense leaf and each composite strategy.
+fn seamed() -> Vec<(&'static str, SelectionQuery)> {
+    use selection_score_strategy::Strategy;
+    let mut shapes = vec![
+        ("dense", dense()),
+        ("rrf", composite(Strategy::Rrf(RrfScore::default()))),
+        (
+            "blend",
+            composite(Strategy::ScoreBlend(BlendScore::default())),
+        ),
+        (
+            "cascade",
+            composite(Strategy::Cascade(CascadeScore {
+                gate_id: "dense".into(),
+            })),
+        ),
+    ];
     if cfg!(feature = "net") {
-        shapes.push(("decomposed", decomposed()));
+        let decomposed = composite(Strategy::Decomposed(DecomposedScore::default()));
+        shapes.push(("decomposed", decomposed));
     }
     shapes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_query_profile_counts_the_shards_its_run_skipped() {
-    for (shape, selection) in shapes() {
+    for (shape, selection) in seamed() {
         for case in Case::over(&[RECENT]) {
             let coordinator = local(case.pruning);
             let id = case.id(&format!("profile-{shape}"));
             case.flip(&coordinator, &id);
-            let request = profiled(&id, case.filter, selection.clone());
-            let response = SearchService::query(&coordinator, Request::new(request))
-                .await
-                .unwrap_or_else(|e| panic!("{id}: {e}"))
-                .into_inner();
-            assert_eq!(opened(&id), case.kept(), "{id}: opened");
-            let profile = response.profile.expect("profile requested");
+            let request = profiled(&id, case.filter, Some(selection.clone()));
+            let counts = shard_counts(&coordinator, request).await;
+            // Panics if the request never reached its seam.
+            if let Some(opened) = open_hooks::opened(&id) {
+                assert_eq!(opened, case.kept(), "{id}: opened");
+            }
             let skipped = case.kept().iter().filter(|&&kept| !kept).count() as u32;
-            assert_eq!(
-                (profile.shards_total, profile.shards_skipped),
-                (2, skipped),
-                "{id}: the profile names the shards the run skipped"
-            );
-            assert_eq!(response.hits.len(), 2, "{id}: hits");
+            assert_eq!(counts, (2, skipped), "{id}: the shards the run skipped");
+        }
+    }
+}
+
+/// The routes with no request id to key a seam on report the skips of
+/// the pruning setting they ran under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_unkeyed_routes_count_the_shards_their_fan_out_skipped() {
+    let sorted = |mut request: QueryRequest| {
+        request.sort = vec![QuerySort {
+            column: "year".into(),
+            ..Default::default()
+        }];
+        request
+    };
+    for pruning in [false, true] {
+        let coordinator = local(pruning);
+        let requests = [
+            profiled("lexical", RECENT, Some(lexical())),
+            sorted(profiled("sorted", RECENT, Some(lexical()))),
+            profiled("browse", RECENT, None),
+        ];
+        for request in requests {
+            let id = format!("{} pruning={pruning}", request.request_id);
+            let counts = shard_counts(&coordinator, request).await;
+            assert_eq!(counts, (2, u32::from(pruning)), "{id}");
         }
     }
 }

@@ -133,10 +133,13 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// The clustered provider's per-shard vector legs, filtered under the
+    /// round's own mask.
     async fn hybrid_clustered_vectors(
         &self,
         round: HybridRound<'_>,
         two_level: bool,
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<Vec<(u64, f64)>>, Status> {
         #[cfg(feature = "net")]
         {
@@ -151,18 +154,21 @@ impl CoordinatorServiceImpl {
                 query.legs().leg_k,
                 query.input().filters(),
                 &ranges,
+                mask,
             )
             .await
         }
         #[cfg(not(feature = "net"))]
         {
-            let _ = (round, two_level);
+            let _ = (round, two_level, mask);
             unreachable!("clustered vectors require the net feature")
         }
     }
 
     /// The dense read barrier and shard mask of one hybrid round; a clustered
-    /// provider scans no product shard, so it takes no barrier.
+    /// provider scans no product shard, so it takes no barrier. The mask is
+    /// the round's one reading of `shard_pruning`: both legs and the
+    /// receipt take it.
     fn hybrid_admission(
         &self,
         query: HybridQuery<'_>,
@@ -173,11 +179,15 @@ impl CoordinatorServiceImpl {
         } else {
             self.vector_read_barrier()?
         };
+        #[cfg(test)]
+        open_hooks::reach(query.input().request_id(), open_hooks::Point::BeforeMask);
         let mask = if clustered {
             self.shard_mask(query.input().filters().tree.as_ref())
         } else {
             self.vector_scan_mask(query.input().filters().tree.as_ref())
         };
+        #[cfg(test)]
+        open_hooks::reach(query.input().request_id(), open_hooks::Point::AfterMask);
         Ok((admission, mask))
     }
 
@@ -187,10 +197,11 @@ impl CoordinatorServiceImpl {
         &self,
         round: HybridRound<'_>,
         merged: &mut GlobalHybrid,
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<u32>, Status> {
         let mut vector_counts = vec![0u32; self.node_addrs.len()];
         for (shard, hits) in self
-            .hybrid_clustered_vectors(round, false)
+            .hybrid_clustered_vectors(round, false, mask)
             .await?
             .into_iter()
             .enumerate()
@@ -239,13 +250,14 @@ impl CoordinatorServiceImpl {
         let started = std::time::Instant::now();
         let query = round.query();
         let clustered = self.hybrid_is_clustered();
+        let (admission, mask) = self.hybrid_admission(query, clustered)?;
         let mut merged = GlobalHybrid::default();
         let vector_counts = if clustered {
-            self.collect_clustered_legs(round, &mut merged).await?
+            self.collect_clustered_legs(round, &mut merged, mask.as_ref())
+                .await?
         } else {
             vec![0u32; self.node_addrs.len()]
         };
-        let (admission, mask) = self.hybrid_admission(query, clustered)?;
         let tasks = self.spawn_global_hybrid(round, mask.as_ref(), &admission, clustered)?;
         let mut known = Self::filter_known(query.input().filters(), mask.as_ref());
         let mut shard_debug = Vec::new();
@@ -310,12 +322,13 @@ impl CoordinatorServiceImpl {
         let started = std::time::Instant::now();
         let query = round.query();
         let clustered = self.hybrid_is_clustered();
+        let (admission, mask) = self.hybrid_admission(query, clustered)?;
         let vector_legs = if clustered {
-            self.hybrid_clustered_vectors(round, true).await?
+            self.hybrid_clustered_vectors(round, true, mask.as_ref())
+                .await?
         } else {
             Vec::new()
         };
-        let (admission, mask) = self.hybrid_admission(query, clustered)?;
         let tasks =
             self.spawn_local_hybrid(round, mask.as_ref(), &admission, clustered, &vector_legs)?;
         let mut known = Self::filter_known(query.input().filters(), mask.as_ref());

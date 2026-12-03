@@ -181,14 +181,17 @@ because the leaf predicate that excluded it named the same column.
 `--shard-pruning` (`PIPESTREAM_SEARCH_SHARD_PRUNING`, default on) is the A/B
 switch, live afterwards as the coordinator's `shard_pruning` knob
 (`docs/diagnostics.md`). A streaming search and its relay hop read the
-knob once per request, and the decomposed hybrid once per attempt (a
-retry after stale statistics starts over with a new reading); each opens,
-awaits and reports the shards of its one reading. The profile reports `shards_total`
-and `shards_skipped` next to the segment counters, taken from the mask
-the selection's fan-out read, so they name the shards the run skipped;
-a boolean root resolves each clause on its own shard set and reports
-no plan-level skip. The answer is identical with pruning off, and
-`tests/placement.rs` holds that on every shape.
+knob once per request, and a hybrid once per round, the clustered
+provider's filter pass included (a retry after stale statistics starts
+over with a new reading); each opens, awaits and reports the shards of
+its one reading. The profile reports, next to the segment counters,
+`shards_total` (the shards of the request's topology) and
+`shards_skipped`, counted from the mask the selection's fan-out read, so
+they name the shards the run skipped; a request that asks no shard (no
+query terms, `k = 0`) skips none. A boolean root resolves each clause on
+its own shard set and reports no plan-level skip. The answer is
+identical with pruning off, and `tests/placement.rs` holds that on every
+shape.
 
 ### Implied clauses
 

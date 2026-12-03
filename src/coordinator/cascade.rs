@@ -126,8 +126,7 @@ impl CoordinatorServiceImpl {
                 input.filters(),
             )
             .await?;
-        let mut exec = self.evidence_from_shard_stats(&result.consulted_stats(), 0);
-        exec.shards_skipped = result.shards_skipped.len() as u32;
+        let exec = self.evidence_from_fanout(&result, 0);
         Ok((result, exec))
     }
 

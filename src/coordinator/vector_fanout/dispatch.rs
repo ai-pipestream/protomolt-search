@@ -71,7 +71,11 @@ impl CoordinatorServiceImpl {
 
         let admission = self.vector_read_barrier()?;
         self.ensure_shard_vector_rows().await;
+        #[cfg(test)]
+        open_hooks::reach(request_id, open_hooks::Point::BeforeMask);
         let mask = self.vector_scan_mask(filters.tree.as_ref());
+        #[cfg(test)]
+        open_hooks::reach(request_id, open_hooks::Point::AfterMask);
         let ctx = ShardQueryCtx {
             admission: admission.clone(),
             request_id: Arc::from(request_id),

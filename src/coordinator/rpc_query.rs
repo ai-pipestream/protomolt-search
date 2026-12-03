@@ -239,8 +239,7 @@ impl CoordinatorServiceImpl {
             )
             .await?
         };
-        let mut exec = self.evidence_from_shard_stats(&result.consulted_stats(), rows);
-        exec.shards_skipped = result.shards_skipped.len() as u32;
+        let exec = self.evidence_from_fanout(&result, rows);
         Ok((unary_search_response(request_id, result), exec))
     }
 

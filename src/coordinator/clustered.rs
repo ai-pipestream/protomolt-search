@@ -38,21 +38,39 @@ pub(super) struct ClusteredAllowed {
 }
 
 impl CoordinatorServiceImpl {
-    /// Resolve a product filter into one packed stable-id bitmap per product
-    /// shard for a vector provider that does not own document columns. No
-    /// filter remains `None` and therefore costs no shard pass. An explicitly
-    /// present empty bitmap set is an intentional match-none set and stays
-    /// distinguishable at the provider boundary.
+    /// [`Self::clustered_labels_under`] with this request's one reading of
+    /// the skip mask, and how many product shards that reading skipped.
     #[cfg(feature = "net")]
     pub(super) async fn clustered_allowed_labels(
         &self,
         filters: &RequestFilters,
     ) -> Result<ClusteredAllowed, Status> {
+        let mask = self
+            .document_visibility
+            .is_none()
+            .then(|| self.shard_mask(filters.tree.as_ref()))
+            .flatten();
+        Ok(ClusteredAllowed {
+            labels: self.clustered_labels_under(filters, mask.as_ref()).await?,
+            shards_skipped: mask.map_or(0, |mask| mask.skipped_count()),
+        })
+    }
+
+    /// Resolve a product filter into one packed stable-id bitmap per product
+    /// shard for a vector provider that does not own document columns. No
+    /// filter remains `None` and therefore costs no shard pass. An explicitly
+    /// present empty bitmap set is an intentional match-none set and stays
+    /// distinguishable at the provider boundary. `mask` is the caller's
+    /// reading of the skip mask, so a round that also fans out by it skips
+    /// the same shards in both; a document view consults every shard.
+    #[cfg(feature = "net")]
+    pub(super) async fn clustered_labels_under(
+        &self,
+        filters: &RequestFilters,
+        mask: Option<&crate::placement::ShardMask>,
+    ) -> Result<Option<ClusteredLabelFilter>, Status> {
         if filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none() {
-            return Ok(ClusteredAllowed {
-                labels: None,
-                shards_skipped: 0,
-            });
+            return Ok(None);
         }
 
         if let Some(fields) = &self.field_permissions {
@@ -60,14 +78,10 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
-        let mask = self
-            .document_visibility
-            .is_none()
-            .then(|| self.shard_mask(filters.tree.as_ref()))
-            .flatten();
-        let tasks = self.spawn_filter_bitmaps(filters, mask.as_ref());
+        let mask = mask.filter(|_| self.document_visibility.is_none());
+        let tasks = self.spawn_filter_bitmaps(filters, mask);
 
-        let mut known = Self::filter_known(filters, mask.as_ref());
+        let mut known = Self::filter_known(filters, mask);
         let mut bitmaps = Vec::with_capacity(tasks.len());
         for (shard, task) in tasks {
             let response = task.await.map_err(|error| {
@@ -87,10 +101,7 @@ impl CoordinatorServiceImpl {
         self.check_visibility_columns(&visibility_known)?;
         known.refuse_unknown(filters)?;
         refuse_overlapping_bitmaps(&mut bitmaps)?;
-        Ok(ClusteredAllowed {
-            labels: Some(ClusteredLabelFilter::Bitmaps(bitmaps)),
-            shards_skipped: mask.map_or(0, |mask| mask.skipped_count()),
-        })
+        Ok(Some(ClusteredLabelFilter::Bitmaps(bitmaps)))
     }
 
     #[cfg(feature = "net")]

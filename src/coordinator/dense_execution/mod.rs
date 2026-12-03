@@ -47,6 +47,19 @@ impl CoordinatorServiceImpl {
         cache.get(addr).copied().unwrap_or(1) > 0
     }
 
+    /// The evidence of one unary fan-out: its consulted shards' scan stats,
+    /// and the shards its mask skipped.
+    pub(in crate::coordinator) fn evidence_from_fanout(
+        &self,
+        result: &FanoutResult,
+        rows: u64,
+    ) -> DenseScanExecution {
+        DenseScanExecution {
+            shards_skipped: result.shards_skipped.len() as u32,
+            ..self.evidence_from_shard_stats(&result.consulted_stats(), rows)
+        }
+    }
+
     pub(in crate::coordinator) fn evidence_from_shard_stats(
         &self,
         shard_stats: &[(usize, Option<&ShardScanStats>)],

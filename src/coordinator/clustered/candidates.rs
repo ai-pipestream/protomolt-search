@@ -68,7 +68,7 @@ impl TopKCollector {
         Ok(None)
     }
 
-    fn finish(self) -> ClusteredVectorResult {
+    fn finish(self, shards_skipped: u32) -> ClusteredVectorResult {
         let Self {
             k,
             tie_complete,
@@ -92,7 +92,7 @@ impl TopKCollector {
                 .into_iter()
                 .map(|hit| (hit.vector_id, hit.score))
                 .collect(),
-            shards_skipped: 0,
+            shards_skipped,
         }
     }
 }
@@ -240,10 +240,7 @@ impl CoordinatorServiceImpl {
                 .collect(),
             completion.scoring_fingerprint.clone(),
         );
-        Ok(ClusteredVectorResult {
-            shards_skipped,
-            ..collector.finish()
-        })
+        Ok(collector.finish(shards_skipped))
     }
 
     /// Exact product-shard-local vector legs over one provider stream. The
@@ -256,6 +253,7 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
         ranges: &[ProductLabelRange],
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<Vec<(u64, f64)>>, Status> {
         if k == 0 {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
@@ -264,8 +262,7 @@ impl CoordinatorServiceImpl {
             .clustered_vectors
             .as_ref()
             .expect("clustered local legs require a configured backend");
-        // The hybrid round reports its own mask's skips, not this pass's.
-        let allowed = self.clustered_allowed_labels(filters).await?.labels;
+        let allowed = self.clustered_labels_under(filters, mask).await?;
         let mut stream = backend
             .candidate_stream(request_id, vector.to_vec(), allowed, None)
             .await?;

@@ -1,6 +1,6 @@
-//! Test seams in one streaming request, keyed by its request id: a step
-//! that runs right before or right after the request reads its shard
-//! skip mask, and the shards its stream open then opened.
+//! Test seams in one request, keyed by its request id: a step that runs
+//! right before or right after the request's fan-out reads its shard
+//! skip mask, and the shards a stream open then opened.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
