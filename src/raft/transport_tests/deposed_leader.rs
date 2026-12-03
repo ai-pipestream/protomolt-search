@@ -11,8 +11,13 @@ use crate::raft::state_machine::AsyncSnapshotGate;
 use std::future::Future;
 
 /// Depose `leader`: cut it from the other voters until they elect a
-/// successor, then heal, so the successor's next message carries the later
-/// term the old leader steps down on. Returns the successor.
+/// successor, then heal so that the old leader hears the successor before
+/// the other voters hear it. The successor's later-term append makes the
+/// old leader step down and keeps it following. Had the old leader learned
+/// that term from an answer to its own call instead, its election timer
+/// would start while the successor's replication to it still backs off,
+/// and its election could depose the successor. Returns the successor once
+/// every voter holds the successor's last entry.
 async fn depose(cluster: &Cluster, leader: NodeId) -> NodeId {
     let others: Vec<NodeId> = [1, 2, 3].into_iter().filter(|n| *n != leader).collect();
     cluster.host(leader).isolate(others.iter().copied());
@@ -20,8 +25,30 @@ async fn depose(cluster: &Cluster, leader: NodeId) -> NodeId {
         cluster.host(*other).isolate([leader]);
     }
     let successor = cluster.leader_other_than(leader).await;
-    for host in cluster.hosts.values() {
-        host.heal();
+    // The old leader still cuts the others both ways while they turn deaf
+    // to it; healed, it hears them and they still refuse what it sends.
+    for other in &others {
+        cluster.host(*other).heal();
+        cluster.host(*other).isolate_inbound([leader]);
+    }
+    cluster.host(leader).heal();
+    cluster
+        .host(successor)
+        .wait(Some(Duration::from_secs(30)))
+        .metrics(
+            |metrics| {
+                metrics.state == openraft::ServerState::Leader
+                    && [1, 2, 3]
+                        .into_iter()
+                        .filter(|voter| *voter != successor)
+                        .all(|voter| replicated(metrics, voter) == metrics.last_log_index)
+            },
+            "every voter holds the successor's last entry",
+        )
+        .await
+        .unwrap();
+    for other in &others {
+        cluster.host(*other).heal();
     }
     successor
 }
@@ -196,6 +223,10 @@ async fn a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps
     let install = member.arm_snapshot_install_gate();
     let mut join = Box::pin(cluster.host(leader).add_learner(4, &addr));
     until_gate(join.as_mut(), install.reached(), "learner install").await;
+    // The learner learns the successor's term too: it refuses what the old
+    // leader sends until the deposition is done, so the old leader cannot
+    // learn that term from its answer.
+    member.isolate_inbound([leader]);
     // The entry that adds the learner is committed and applied on the
     // leader: the join is past its write, in the catch-up wait.
     cluster
@@ -212,6 +243,8 @@ async fn a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps
         .await
         .unwrap();
     let successor = depose(&cluster, leader).await;
+    let mut chosen = cluster.host(successor).metrics().borrow().vote;
+    member.heal();
     let error = refusal(join).await;
     assert!(
         error.message().contains("learner caught up")
@@ -221,10 +254,26 @@ async fn a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps
         "{error}"
     );
     install.release();
-    // The learner stays in the membership, and the repeat the refusal
-    // names, on the successor, seeds it.
+    // The learner stays in the membership, and a repeat on the leader the
+    // refusal names seeds it. A leader stalled past the election timeout
+    // can still be deposed while it seeds; it refuses by name, and the
+    // repeat goes to the next leader, at most three times.
     assert!(lists_learner(cluster.host(successor), 4));
-    cluster.host(successor).add_learner(4, &addr).await.unwrap();
+    let mut target = successor;
+    for refused in 0.. {
+        let Err(error) = cluster.host(target).add_learner(4, &addr).await else {
+            eprintln!("the repeat was refused {refused} times as not the leader");
+            break;
+        };
+        // Only a real deposition may refuse: the target's vote moved on.
+        assert_reason(&error, Code::Unavailable, LEASE_NOT_LEADER);
+        let now = cluster.host(target).metrics().borrow().vote;
+        assert_ne!(now, chosen, "refused while still leading: {error}");
+        assert!(refused < 3, "refused {} times: {error}", refused + 1);
+        eprintln!("the repeat on {target} was refused: {error}");
+        target = cluster.leader().await;
+        chosen = cluster.host(target).metrics().borrow().vote;
+    }
     assert!(!member.awaiting_snapshot().unwrap());
     member.shutdown().await.unwrap();
     cluster.shutdown().await;
