@@ -59,6 +59,7 @@ impl CoordinatorServiceImpl {
             write_gate: Arc::new(tokio::sync::RwLock::new(())),
             cutover_guard: Arc::new(Mutex::new(None)),
             cutover_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            membership_id_decodes: Arc::new(AtomicU64::new(0)),
             phrase_index: None,
             query_progress: None,
             surface_lexicon: None,

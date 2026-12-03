@@ -7,7 +7,7 @@ use super::*;
 use common::fit_calibration;
 use pipestream_search::authorization::PolicyAuthority;
 use pipestream_search::collections::CollectionSet;
-use pipestream_search::coordinator::{membership_id_decodes, RequestFilters};
+use pipestream_search::coordinator::RequestFilters;
 use pipestream_search::dense_policy::selectivity_ppm;
 use pipestream_search::exact_vectors::ExactVectorStore;
 use pipestream_search::harness::{fake_ann, seeded_index};
@@ -206,12 +206,13 @@ async fn multi_shard_replica_filtered_auto_selectivity_never_materializes_id_set
     let coordinator =
         base.with_dense_execution_policy(selectivity_band_policy(&live, &[(expected_ppm, 6)]));
     let qvec = unit_vectors(1, DIM, 0x4A5E_8002);
-    let before = membership_id_decodes();
+    // `coordinator` is `base` moved, so the two ID reads above count on it.
+    assert_eq!(coordinator.membership_id_decodes(), 2);
     let outcome = run_query(&coordinator, court_filtered_auto(&qvec))
         .await
         .dense_execution
         .unwrap();
-    assert_eq!(membership_id_decodes(), before);
+    assert_eq!(coordinator.membership_id_decodes(), 2);
     assert!(outcome.policy_qualified && outcome.candidate_depth == 6);
     assert_eq!(outcome.filter_selectivity_ppm, expected_ppm);
 
@@ -330,10 +331,13 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
     let vis_ppm = selectivity_ppm(14, live.corpus_rows);
     let flt_ppm = selectivity_ppm(5, live.corpus_rows);
 
-    let svc = tenant_visibility_service(base.with_dense_execution_policy(selectivity_band_policy(
+    let coordinator = base.with_dense_execution_policy(selectivity_band_policy(
         &live,
         &[(vis_ppm, 4), (flt_ppm, 6)],
-    )));
+    ));
+    // A clone shares the decode count of the coordinator the service runs.
+    let probe = coordinator.clone();
+    let svc = tenant_visibility_service(coordinator);
     let auth_req = |body: QueryRequest| {
         let mut req = Request::new(body);
         req.metadata_mut().insert(
@@ -343,7 +347,7 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
         req
     };
     let qvec = unit_vectors(1, DIM, 0x4A5E_9002);
-    let before = membership_id_decodes();
+    let before = probe.membership_id_decodes();
     let vis_out = svc
         .query(auth_req(dense_request(&qvec, 2, DenseExecutionMode::Auto)))
         .await
@@ -358,7 +362,7 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
         .into_inner()
         .dense_execution
         .unwrap();
-    assert_eq!(membership_id_decodes(), before);
+    assert_eq!(probe.membership_id_decodes(), before);
     assert!(vis_out.policy_qualified && vis_out.candidate_depth == 4);
     assert!(flt_out.policy_qualified && flt_out.candidate_depth == 6);
 }
