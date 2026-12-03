@@ -52,14 +52,6 @@ impl CoordinatorServiceImpl {
         Ok(claim)
     }
 
-    /// Times this coordinator, or a clone of it, decoded membership bitmaps
-    /// into explicit document IDs. Tests read it to prove a path stayed on
-    /// bitmaps; coordinators built separately keep separate counts.
-    #[doc(hidden)]
-    pub fn membership_id_decodes(&self) -> u64 {
-        self.membership_id_decodes.load(AtomicOrdering::Relaxed)
-    }
-
     fn empty_membership_bitmaps(&self) -> CompactMembershipBitmaps {
         CompactMembershipBitmaps::counted_by(Arc::clone(&self.membership_id_decodes))
     }

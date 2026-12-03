@@ -72,6 +72,8 @@ mod vector_fanout;
 mod vector_field_read_tests;
 mod vector_rows;
 
+#[doc(hidden)]
+pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;
@@ -345,8 +347,7 @@ pub struct CoordinatorServiceImpl {
     write_gate: Arc<tokio::sync::RwLock<()>>,
     cutover_guard: Arc<Mutex<Option<CutoverLease>>>,
     cutover_pending: Arc<std::sync::atomic::AtomicBool>,
-    /// Times this coordinator, or a clone of it, decoded membership bitmaps
-    /// into explicit document IDs.
+    /// Shared by clones, so a scoped or pinned copy's decodes count here.
     membership_id_decodes: Arc<AtomicU64>,
     /// Product-owned phrase vocabulary for deriving canonical query terms.
     phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
