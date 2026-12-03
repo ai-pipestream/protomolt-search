@@ -28,18 +28,26 @@ enum Fault {
     RefuseAfter(usize, Code),
     Hang,
     Break,
-    FloorThenRefuse(FloorThenRefuse),
+    FloorFirst(FloorFirst),
     FailAtEnd(Code),
 }
 
-/// A `SearchShard` answer of one floor and then a failure, sent once
-/// `calls` calls of that RPC have arrived at the node behind `peer`.
+/// A `SearchShard` answer of one floor, sent once `calls` calls of that
+/// RPC have arrived at the node behind `peer`, and then the call's end.
 #[derive(Clone)]
-struct FloorThenRefuse {
+struct FloorFirst {
     floor: f32,
-    code: Code,
+    after: AfterFloor,
     peer: Faults,
     calls: usize,
+}
+
+/// How a [`FloorFirst`] answer ends after its floor.
+#[derive(Clone)]
+enum AfterFloor {
+    Refuse(Code),
+    /// Nothing more: the call stays open, as a slow node's does.
+    Hang,
 }
 
 #[derive(Default)]
@@ -67,15 +75,26 @@ impl Faults {
     /// once `calls` calls of that RPC have arrived at the node `peer`
     /// counts for, so the peer is being asked whenever the floor is out.
     pub fn floor_then_refuse(&self, floor: f32, code: Code, peer: &Faults, calls: usize) {
-        let fault = FloorThenRefuse {
+        self.floor_first(floor, AfterFloor::Refuse(code), peer, calls);
+    }
+
+    /// Answer every `SearchShard` call with one floor of `floor` and then
+    /// nothing more, until [`Faults::heal`]: a slow node whose floor is
+    /// already out. The floor leaves as [`Faults::floor_then_refuse`]'s does.
+    pub fn floor_then_hang(&self, floor: f32, peer: &Faults, calls: usize) {
+        self.floor_first(floor, AfterFloor::Hang, peer, calls);
+    }
+
+    fn floor_first(&self, floor: f32, after: AfterFloor, peer: &Faults, calls: usize) {
+        let fault = FloorFirst {
             floor,
-            code,
+            after,
             peer: peer.clone(),
             calls,
         };
         self.plan()
             .by_rpc
-            .insert("SearchShard", Fault::FloorThenRefuse(fault));
+            .insert("SearchShard", Fault::FloorFirst(fault));
     }
 
     async fn wait_for_calls(&self, rpc: &str, calls: usize) {
@@ -185,10 +204,11 @@ impl Faults {
     }
 }
 
-impl FloorThenRefuse {
+impl FloorFirst {
     /// The HTTP response of the answer: one message, then the trailers of
-    /// a failed call.
+    /// a failed call or nothing at all.
     async fn answer(self) -> http::Response<Body> {
+        use tokio_stream::StreamExt;
         self.peer.wait_for_calls("SearchShard", self.calls).await;
         let message = SearchShardResponse {
             payload: Some(search_shard_response::Payload::FloorUpdate(FloorUpdate {
@@ -198,14 +218,20 @@ impl FloorThenRefuse {
         let mut frame = vec![0u8];
         frame.extend((message.encoded_len() as u32).to_be_bytes());
         message.encode(&mut frame).expect("a Vec grows as needed");
-        let frames = [
-            Ok::<_, Status>(http_body::Frame::data(bytes::Bytes::from(frame))),
-            Ok(failed_trailers(self.code, FLOOR_THEN_REFUSED)),
-        ];
-        let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
+        let floor = Ok::<_, Status>(http_body::Frame::data(bytes::Bytes::from(frame)));
+        let body = match self.after {
+            AfterFloor::Refuse(code) => {
+                let frames = [floor, Ok(failed_trailers(code, FLOOR_THEN_REFUSED))];
+                Body::new(http_body_util::StreamBody::new(tokio_stream::iter(frames)))
+            }
+            AfterFloor::Hang => {
+                let frames = tokio_stream::iter([floor]).chain(tokio_stream::pending());
+                Body::new(http_body_util::StreamBody::new(frames))
+            }
+        };
         http::Response::builder()
             .header("content-type", "application/grpc")
-            .body(Body::new(body))
+            .body(body)
             .expect("a static header is valid")
     }
 }
@@ -305,9 +331,7 @@ where
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
-            Some(Fault::FloorThenRefuse(fault)) => {
-                Box::pin(async move { Ok(fault.answer().await) })
-            }
+            Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })

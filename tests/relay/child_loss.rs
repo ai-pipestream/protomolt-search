@@ -226,6 +226,56 @@ async fn a_replica_that_answers_under_a_floor_of_its_failed_primary_is_asked_aga
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_again_alone() {
+    use pipestream_search::coordinator::FanoutLimits;
+    let leaves = leaves().await;
+    let l = &leaves.addrs;
+    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
+    let (other_copy, other_copy_calls) = faulty_leaf(&leaves.corpus, 3).await;
+    let (first, first_leaf) = faulty_leaf(&leaves.corpus, 0).await;
+    let a = relay_over(&[&first, &l[1]]).await;
+    let b = relay_over(&[&l[2], &child]).await;
+    let b_replica = relay_over(&[&l[2], &other_copy]).await;
+    let query = unit_vectors(1, DIM, 0x0C0D_E003);
+    let asked = || first_leaf.calls("SearchShard");
+    let through_the_replica = CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()]);
+    let whole = search(&through_the_replica, &query, true).await.unwrap();
+    assert_eq!(whole.status, QueryStatus::Success as i32);
+    let one_pass = asked();
+    // The hedge waits well past the floor, which goes out as soon as relay
+    // A's first leaf is asked, so the replica always starts under it.
+    let root = CoordinatorServiceImpl::new(vec![a, b])
+        .with_replicas(vec![None, Some(b_replica)])
+        .with_limits(FanoutLimits {
+            hedge_delay: Some(std::time::Duration::from_millis(500)),
+            ..Default::default()
+        });
+
+    // The primary relay sends its child's floor up and then says nothing
+    // more, so the replica relay wins the hedge. No row reaches that floor,
+    // so the pass cannot stand on what the replica and relay A sent under
+    // it: the shard is asked again through its replica alone, and relay A
+    // with it. The primary is not asked again, and nothing failed over.
+    let before = asked();
+    let calls = |faults: &Faults| faults.calls("SearchShard");
+    let (primary_child, replica_child) = (calls(&faults), calls(&other_copy_calls));
+    faults.floor_then_hang(f32::MAX, &first_leaf, before + 1);
+    let answer = search(&root, &query, true).await.unwrap();
+    faults.heal();
+    assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
+    assert_eq!(calls(&faults) - primary_child, 1, "the primary once");
+    assert_eq!(
+        calls(&other_copy_calls) - replica_child,
+        2,
+        "the replica twice"
+    );
+    assert_eq!(bits(&answer.hits), bits(&whole.hits));
+    assert_eq!(answer.status, QueryStatus::Success as i32, "{answer:?}");
+    assert!(answer.issues.is_empty(), "{:?}", answer.issues);
+    assert_eq!(answer.coverage, whole.coverage);
+}
+
 /// Per target of the root's health report, its status and the reason of
 /// the issue standing against it.
 async fn standing(root: &CoordinatorServiceImpl) -> Vec<(i32, i32)> {
