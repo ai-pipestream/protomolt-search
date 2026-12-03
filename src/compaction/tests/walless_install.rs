@@ -256,8 +256,32 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
     assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
     assert!(!default_work_dir(&index_path).exists());
     assert_eq!(served_texts(&node).len(), 120);
+    refuses_to_flush_past_the_marker(&node).await;
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A marker left on disk with nothing pending: the next open rolls back to
+/// the manifest it names, so nothing is flushed, sealed or published
+/// meanwhile.
+async fn refuses_to_flush_past_the_marker(node: &NodeServiceImpl) {
+    let node = node.clone();
+    let refusals = tokio::task::spawn_blocking(move || {
+        let (claim, epoch) = super::failed_commit::publication_claim(&node);
+        [
+            node.flush_index().map(drop),
+            node.seal_tail().map(drop),
+            node.publish_segment_rows_blocking(claim, epoch, &[], Vec::new())
+                .map(drop),
+        ]
+    })
+    .await
+    .unwrap();
+    for status in refusals {
+        let status = status.expect_err("a stranded marker refuses");
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+        assert!(status.message().contains("no cutover pending"), "{status}");
+    }
 }
 
 /// A marker that cannot be read back after a failed write may be this run's,
@@ -286,6 +310,7 @@ async fn an_unreadable_marker_after_a_failed_write_keeps_everything() {
     assert!(default_work_dir(&index_path).exists());
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
     assert_eq!(served_texts(&node).len(), 120);
+    refuses_to_flush_past_the_marker(&node).await;
 
     let status = compact_by_num(&node).await.unwrap_err();
     assert!(

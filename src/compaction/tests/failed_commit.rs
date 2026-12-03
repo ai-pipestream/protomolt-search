@@ -96,7 +96,7 @@ pub(in crate::compaction) async fn refused_while_pending(node: &NodeServiceImpl)
 
 /// A claim a segment publication would hold, and the catalog epoch it
 /// publishes on.
-fn publication_claim(node: &NodeServiceImpl) -> (StatsClaim, u64) {
+pub(super) fn publication_claim(node: &NodeServiceImpl) -> (StatsClaim, u64) {
     let guard = crate::node::read_shard(&node.state);
     let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
         panic!("a segmented shard")
@@ -324,6 +324,43 @@ async fn a_sidecar_the_cutover_cannot_keep_refuses_it_before_the_marker() {
     node.flush_index().unwrap();
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (120, 120));
+    assert_settled(&index_path);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A filesystem that refuses hard links refuses the run before it builds
+/// anything. A dry run writes nothing, so it does not probe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_filesystem_refusing_hard_links_refuses_the_run_before_the_build() {
+    let (index_path, node) = walless_fixture("link-probe", 120);
+    let mut probe = index_path.as_os_str().to_owned();
+    probe.push(format!(".link-probe-{}", std::process::id()));
+    let probe = PathBuf::from(probe);
+    let mut link = probe.clone().into_os_string();
+    link.push(".link");
+    let link = PathBuf::from(link);
+    // A directory where the probe links makes the link fail.
+    std::fs::create_dir(&link).unwrap();
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+    assert!(status.message().contains("as a hard link"), "{status}");
+    assert!(!probe.exists() && !default_work_dir(&index_path).exists());
+    assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+    let worker = node.clone();
+    tokio::task::spawn_blocking(move || {
+        worker.compact_shard(&CompactShardRequest {
+            partition_column: "num".into(),
+            dry_run: true,
+            ..Default::default()
+        })
+    })
+    .await
+    .unwrap()
+    .expect("a dry run does not probe");
+
+    std::fs::remove_dir(&link).unwrap();
+    compact_by_num(&node).await.unwrap();
     assert_settled(&index_path);
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();

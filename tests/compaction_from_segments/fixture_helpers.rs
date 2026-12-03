@@ -87,6 +87,10 @@ pub(super) fn write_rollback_marker(fixture: &RollbackFixture) {
         .to_string(),
     )
     .unwrap();
+    // A flush of the new generation rewrote the sidecar the cutover kept.
+    let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
+    std::fs::write(live, b"rewritten by a flush").unwrap();
+    std::fs::write(kept_sidecar_path(fixture), b"kept by the cutover").unwrap();
 }
 
 fn kept_sidecar_path(fixture: &RollbackFixture) -> PathBuf {
@@ -96,19 +100,23 @@ fn kept_sidecar_path(fixture: &RollbackFixture) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// A live-docs sidecar a flush of the new generation rewrote, beside the
-/// copy the cutover kept.
-pub(super) fn write_rewritten_sidecar(fixture: &RollbackFixture) {
-    let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
-    std::fs::write(live, b"rewritten by a flush").unwrap();
-    std::fs::write(kept_sidecar_path(fixture), b"kept by the cutover").unwrap();
-}
-
-/// The rollback put the kept sidecar back and left no copy.
-pub(super) fn assert_sidecar_restored(fixture: &RollbackFixture) {
+/// The rollback restored the serving manifest and the kept sidecar, and
+/// removed the staged outputs, the marker and both copies.
+pub(super) fn assert_rolled_back(fixture: &RollbackFixture) {
+    assert_eq!(
+        std::fs::read(SegmentCatalog::manifest_path(&fixture.root)).unwrap(),
+        fixture.manifest_bytes,
+        "the serving manifest is restored"
+    );
     let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
     assert_eq!(std::fs::read(live).unwrap(), b"kept by the cutover");
     assert!(!kept_sidecar_path(fixture).exists());
+    assert!(
+        !fixture.staged_dir.exists(),
+        "the staged outputs are removed"
+    );
+    assert!(!fixture.marker_path.exists());
+    assert!(!fixture.backup_path.exists());
 }
 
 /// Append one 3-row lattice source segment (positions, integer column,

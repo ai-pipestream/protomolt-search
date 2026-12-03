@@ -29,9 +29,10 @@ mod prepare;
 impl NodeServiceImpl {
     /// The from-segments compaction of a catalog without a WAL, start to
     /// closing flush. On any failure before the cutover swaps the serving
-    /// state, the live shard is untouched and the staged outputs are removed;
-    /// on a failure before the commit marker is written, the work directory is
-    /// removed too.
+    /// state, the live shard is untouched and the staged outputs are removed,
+    /// unless a marker that cannot be read may be this run's; on a failure
+    /// before the commit marker is written, the work directory is removed
+    /// too.
     pub(super) fn compact_from_segments(
         &self,
         request: &CompactShardRequest,

@@ -25,21 +25,22 @@ pub(super) fn compact_failing_the_removal(fixture: &Fixture) {
 }
 
 fn run_failed_removal() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();
     compact_failing_the_removal(&fixture);
-    let index_path = fixture.config.index_path.as_ref().unwrap();
+    let index_path = fixture.config.index_path.clone().unwrap();
 
     fixture.node.flush_index().unwrap();
     fixture.append(0);
     fixture.node.flush_index().unwrap();
     let texts = sorted_texts(&fixture.node);
     assert_eq!(texts.len(), 3);
-    let reopened = NodeServiceImpl::open(fixture.config.clone(), None).unwrap();
-    assert_eq!(sorted_texts(&reopened), texts);
-    assert_settled(index_path);
+    let config = stop(&mut fixture);
+    fixture.node = NodeServiceImpl::open(config, None).unwrap();
+    assert_eq!(sorted_texts(&fixture.node), texts);
+    assert_settled(&index_path);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -152,8 +153,8 @@ fn run_interrupted_rollbacks() {
         assert_eq!(marker_path(&index_path).is_file(), interrupted);
         assert_rolled_back(&mut fixture, config, &flushed);
         if !interrupted {
-            // Restoring the sidecar, removing the rewritten generation,
-            // restoring the manifest and removing unpublished segments.
+            // Restoring the manifest, removing unpublished segments,
+            // restoring the sidecar and removing the rewritten generation.
             assert_eq!(steps, 5, "a WAL-path rollback has four steps");
             break;
         }
@@ -164,6 +165,134 @@ fn run_interrupted_rollbacks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rollback_interrupted_after_any_step_runs_again_at_the_next_open_on_the_wal_path() {
     tokio::task::spawn_blocking(run_interrupted_rollbacks)
+        .await
+        .unwrap();
+}
+
+/// A marker whose rename landed and whose sync failed, with nothing
+/// pending: a restart serves every row a Flush acked, whether the install
+/// rolled the marker back at once or every Flush refused until the reopen.
+fn run_marker_sync_failure() {
+    let mut fixture = Fixture::new();
+    fixture.append(0);
+    fixture.append(1);
+    fixture.node.flush_index().unwrap();
+    let flushed = sorted_texts(&fixture.node);
+    crate::compaction::recovery::FAIL_MARKER_SYNC.with(|fail| fail.set(true));
+    let status = fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .expect_err("the marker's directory sync fails");
+    assert!(
+        status.message().contains("write the compaction marker"),
+        "{status}"
+    );
+    assert!(fixture
+        .node
+        .state
+        .read()
+        .unwrap()
+        .pending_compaction
+        .is_none());
+
+    fixture.append(0);
+    let acked = match fixture.node.flush_index() {
+        Ok(_) => sorted_texts(&fixture.node),
+        Err(status) => {
+            assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+            assert!(status.message().contains("no cutover pending"), "{status}");
+            flushed
+        }
+    };
+    let config = stop(&mut fixture);
+    assert_rolled_back(&mut fixture, config, &acked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_after_a_failed_marker_sync_serves_every_row_a_flush_acked() {
+    tokio::task::spawn_blocking(run_marker_sync_failure)
+        .await
+        .unwrap();
+}
+
+/// A marker with no manifest copy beside it is a state the cutover never
+/// leaves: the open stops before it changes anything.
+fn run_marker_without_its_copy() {
+    use crate::compaction::recovery::{write_marker, CommitMarker};
+    let mut fixture = Fixture::new();
+    fixture.append(0);
+    fixture.append(1);
+    fixture.node.flush_index().unwrap();
+    fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .unwrap();
+    fixture.append(0);
+    fixture.node.flush_index().unwrap();
+    let config = stop(&mut fixture);
+    let index_path = config.index_path.clone().unwrap();
+    let marker = CommitMarker {
+        format: crate::compaction::MARKER_FORMAT,
+        old_wal_generation: 0,
+        new_wal_generation: 1,
+        walless: false,
+        work_dir: fixture.directory.join("work"),
+        staged_segments: Vec::new(),
+        replaced_segments: Vec::new(),
+        live_docs_kept: false,
+    };
+    write_marker(&index_path, &marker).unwrap();
+    let rewritten = wal::gen_dir(&wal::wal_dir(&index_path), 1);
+    let sidecar = crate::node::live_docs_sidecar_path(&index_path);
+    let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
+    let before = std::fs::read(&manifest).unwrap();
+
+    let refusal = std::panic::catch_unwind(|| crate::compaction::recover_interrupted(&index_path))
+        .expect_err("the open stops");
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(message.contains("resolve by hand"), "{message}");
+    assert!(rewritten.is_dir() && sidecar.is_file() && marker_path(&index_path).is_file());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marker_without_its_manifest_copy_stops_the_open_before_any_change() {
+    tokio::task::spawn_blocking(run_marker_without_its_copy)
+        .await
+        .unwrap();
+}
+
+/// A filesystem that refuses hard links refuses the run before it writes
+/// the new generation.
+fn run_link_probe_refusal() {
+    let fixture = Fixture::new();
+    fixture.append(0);
+    fixture.node.flush_index().unwrap();
+    let index_path = fixture.config.index_path.clone().unwrap();
+    let mut link = index_path.as_os_str().to_owned();
+    link.push(format!(".link-probe-{}.link", std::process::id()));
+    // A directory where the probe links makes the link fail.
+    let link = std::path::PathBuf::from(link);
+    std::fs::create_dir(&link).unwrap();
+    let status = fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .expect_err("the probe fails");
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+    assert!(status.message().contains("as a hard link"), "{status}");
+    assert!(!wal::gen_dir(&wal::wal_dir(&index_path), 1).exists());
+    assert!(!marker_path(&index_path).exists());
+
+    std::fs::remove_dir(&link).unwrap();
+    fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_filesystem_refusing_hard_links_refuses_the_run_on_the_wal_path() {
+    tokio::task::spawn_blocking(run_link_probe_refusal)
         .await
         .unwrap();
 }

@@ -107,8 +107,8 @@ async fn a_rollback_interrupted_after_any_step_runs_again_at_the_next_open() {
         drop(node);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         if !interrupted {
-            // Restoring the sidecar and the manifest, and removing
-            // unpublished segments.
+            // Restoring the manifest, removing unpublished segments and
+            // restoring the sidecar.
             assert_eq!(steps, 4, "a from-segments rollback has three steps");
             break;
         }
