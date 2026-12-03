@@ -231,6 +231,7 @@ impl RaftHost {
         )
         .await
         .map_err(|e| Status::internal(format!("raft start: {e}")))?;
+        Self::await_first_report(&raft).await?;
         Ok(Self {
             raft,
             store: shared,
@@ -265,6 +266,29 @@ impl RaftHost {
             snapshot_gates,
             #[cfg(any(test, feature = "fault-injection"))]
             install_fault,
+        })
+    }
+
+    /// Return once the core has published the state it started from.
+    ///
+    /// `Raft::new` loads the log, the vote and the membership, then spawns
+    /// the core and returns. Its metrics channel starts on the library's
+    /// placeholder (no log, term 0, no vote, no membership) and holds it
+    /// until the core's first report, which the core sends after its
+    /// startup on its own task. Every start goes through here, so a host
+    /// never reports that placeholder: `metrics()`, `member_status` and the
+    /// metrics page read the started state from the moment the start
+    /// returns.
+    ///
+    /// The core reports once its startup has run, and again on its way out
+    /// if that startup fails, so this wait ends without a clock. Only a
+    /// core task that ended without reporting (a panic, or a cancel before
+    /// it ran) drops the sender unseen, and the start refuses then.
+    async fn await_first_report(raft: &Raft<ControlRaft>) -> Result<(), Status> {
+        // A fresh receiver has seen only the placeholder, so `changed`
+        // returns at the first report even if it was sent before this call.
+        raft.metrics().changed().await.map_err(|_| {
+            Status::internal("raft start: the core stopped before it reported its state")
         })
     }
 

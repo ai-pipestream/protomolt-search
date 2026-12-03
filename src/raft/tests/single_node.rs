@@ -52,6 +52,55 @@ async fn a_single_node_host_applies_through_the_log_and_restarts_in_place() {
     );
 }
 
+/// A host started again reports the log, the vote and the membership it
+/// started from on the first read after the start returns. On a runtime with one
+/// thread the core cannot run before the start awaits it, so a start that
+/// did not wait for the core's first report hands back the library's
+/// placeholder metrics (no log, term 0) here on every run.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restarted_host_reports_its_loaded_state_on_the_first_read() {
+    let dir = Directory::new("first-read");
+    let group = identity(7);
+    let host = RaftHost::bootstrap_single(
+        &dir.0,
+        &group,
+        1,
+        "https://node-1:19291",
+        &policy(),
+        &limits(),
+        &config(),
+    )
+    .await
+    .unwrap();
+    // The bootstrap returned on the report that made this node leader, so
+    // the vote and the membership read here are the ones it holds.
+    let leading = host.metrics().borrow().clone();
+    let decision = host
+        .propose_command("alice", &prepare(&group, "phone", "prepare", 1))
+        .await
+        .unwrap();
+    assert_eq!(decision.code, 0, "{}", decision.message);
+    // The durable log, not the metrics: the proposal is answered before
+    // the core reports the entry it appended.
+    let last_index = host.log_entries().unwrap().last().map(|e| e.log_id.index);
+    assert!(last_index.is_some());
+    host.shutdown().await.unwrap();
+
+    let host = RaftHost::start(&dir.0, &group, 1, &config()).await.unwrap();
+    // The start's wait relies on a fresh receiver counting the core's first
+    // report as unseen, whenever it was sent; a library that marked it seen
+    // would fail here rather than leave the start waiting for a later one.
+    assert!(host.metrics().has_changed().unwrap());
+    let started = host.metrics().borrow().clone();
+    assert_eq!(started.last_log_index, last_index, "{started}");
+    assert_eq!(started.vote, leading.vote, "{started}");
+    assert_eq!(
+        started.membership_config, leading.membership_config,
+        "{started}"
+    );
+    host.shutdown().await.unwrap();
+}
+
 /// The direct path is closed and only proposals apply; returns the
 /// prepared owner and the last applied position.
 async fn proposals_apply_through_the_log(
