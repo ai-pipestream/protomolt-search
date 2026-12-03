@@ -211,10 +211,12 @@ refused there (the serving layout or snapshot changed, the catalog's
 publication is uncertain, or the manifest copy or the marker cannot be
 written) answers that refusal and removes its staged outputs and its work
 directory, so the same request runs once the cause is cleared; an uncertain
-publication is settled by reopening the shard. Only the manifest copy may
-stay, which nothing reads without a marker and the next cutover overwrites.
-A publication that fails after the marker rolls back at once, as at open, and
-leaves the work directory.
+publication is settled by reopening the shard. Only the manifest copy and
+the temporary file of a write that failed may stay; nothing reads them
+without a marker. A marker whose rename landed before its directory sync
+failed counts as written and is rolled back at once, before a later seal can
+publish past the manifest copy it would restore. That rollback, like the one
+after a publication that fails past the marker, leaves the work directory.
 
 ### Costs
 

@@ -240,7 +240,7 @@ impl NodeServiceImpl {
     /// Install the staged outputs under the mutation gate, which the caller
     /// keeps through the closing flush; returns the write-lock milliseconds and
     /// the rows carried past the cutoff. `marker_written` is set once the
-    /// install's commit marker is on disk.
+    /// install's commit marker has reached disk.
     fn cut_over_staged_segments(
         &self,
         pre: &SegmentPreflight,

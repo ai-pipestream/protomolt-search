@@ -90,7 +90,21 @@ pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io:
         file.sync_all()?;
     }
     std::fs::rename(&tmp, &path)?;
+    #[cfg(test)]
+    if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
+        return Err(std::io::Error::other(
+            "injected directory sync failure after the marker rename",
+        ));
+    }
     crate::postings::fsync_parent(&path)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails the next [`write_marker`] on this thread after its rename, as a
+    /// directory sync that fails once the marker is in place.
+    pub(super) static FAIL_MARKER_SYNC: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Roll back a cutover whose closing flush never ran: the marker at

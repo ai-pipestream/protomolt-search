@@ -1,14 +1,15 @@
 //! Keep WAL-less publication, serving adoption, and rollback under one fence.
 
 use super::super::recovery::{recover_interrupted, write_marker, CommitMarker, PendingCommit};
-use super::super::{manifest_backup_path, MARKER_FORMAT};
+use super::super::{manifest_backup_path, marker_path, MARKER_FORMAT};
 use super::*;
 use crate::segments::CatalogCutover;
 
 impl NodeServiceImpl {
     /// Publish the prepared cutover and swap the serving state behind the
-    /// commit marker; sets `marker_written` once the marker is on disk.
-    /// A refusal before that point has published nothing.
+    /// commit marker; sets `marker_written` once a marker has reached disk,
+    /// after which a failure is rolled back. A refusal before that point has
+    /// published nothing.
     pub(super) fn install_segments(
         &self,
         pre: &SegmentPreflight,
@@ -40,8 +41,17 @@ fn install_fenced(
     marker_written: &mut bool,
 ) -> Result<(), Status> {
     let marker = prepare_marker(pre, &prepared)?;
-    write_marker(&pre.index_path, &marker)
-        .map_err(|e| Status::internal(format!("write the compaction marker: {e}")))?;
+    if let Err(error) = write_marker(&pre.index_path, &marker) {
+        // A rename that landed before its directory sync failed leaves the
+        // marker on disk. Roll it back now, while nothing is published past
+        // its manifest copy; at a later open the copy would drop every seal
+        // made since.
+        *marker_written = marker_path(&pre.index_path).exists();
+        recover_interrupted(&pre.index_path);
+        return Err(Status::internal(format!(
+            "write the compaction marker: {error}"
+        )));
+    }
     *marker_written = true;
     if let Err(status) = publish_prepared(&mut prepared, cutover) {
         recover_interrupted(&pre.index_path);

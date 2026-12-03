@@ -144,3 +144,17 @@ pub(super) fn segment_tree_bytes(index_path: &Path) -> BTreeMap<String, Vec<u8>>
     }
     out
 }
+
+/// The catalog's `cmp-*` directories the manifest does not publish.
+pub(super) fn unpublished_outputs(index_path: &Path) -> Vec<String> {
+    let root = crate::node::segments_root(index_path);
+    let manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+    let mut left: Vec<String> = std::fs::read_dir(root.join("segments"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("cmp-"))
+        .filter(|name| manifest.segments.iter().all(|s| &s.segment_id != name))
+        .collect();
+    left.sort();
+    left
+}
