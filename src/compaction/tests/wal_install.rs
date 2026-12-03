@@ -1,22 +1,13 @@
-//! What a compaction with a WAL leaves when the directory sync of its commit
-//! marker fails once the marker's rename has landed.
+//! What a compaction with a WAL leaves when writing its commit marker fails
+//! once the cutover holds its fences.
 
-use super::walless_fixture::{served_texts, unpublished_outputs};
+use super::walless_fixture::{served_texts, temp_shard_dir, unpublished_outputs};
 use super::*;
 
-/// A shard with a log over a fresh segment catalog, served in-process, with
-/// rows `row0`..`row{rows - 1}` flushed. Returns the configuration the shard
-/// reopens with.
-fn wal_shard(label: &str, rows: u64) -> (NodeConfig, NodeServiceImpl) {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "psearch-wal-install-{label}-{}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+/// A shard with a log over a fresh, empty segment catalog, served
+/// in-process. Returns the configuration it reopens with.
+fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    let dir = temp_shard_dir(&format!("wal-install-{label}"));
     let sample = crate::harness::unit_vectors(32, 64, 19);
     let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample).unwrap();
     let config = NodeConfig {
@@ -27,24 +18,15 @@ fn wal_shard(label: &str, rows: u64) -> (NodeConfig, NodeServiceImpl) {
     };
     let index = VectorIndex::from_backend_config(64, &backend).unwrap();
     let node = NodeServiceImpl::new(Some(index), config.clone());
-    append_and_flush(&node, "row", rows);
     (config, node)
 }
 
-/// Append rows `{prefix}0`.. with their vectors, then flush, which seals
-/// them into a segment and publishes it. Runs on a blocking thread.
-fn append_and_flush(node: &NodeServiceImpl, prefix: &str, rows: u64) {
+/// Append rows `{prefix}0`.. with their vectors to the tail.
+fn append_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
     let spec = body_spec();
-    let handle = tokio::runtime::Handle::current();
     for i in 0..rows {
         let text = format!("{prefix}{i} common");
-        let analyzed = handle
-            .block_on(crate::analyzer::analyze_document(
-                NATIVE_ANALYSIS_BACKEND,
-                &text,
-                Some(&spec),
-            ))
-            .unwrap();
+        let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
         let document = crate::node::MaterializedDocument {
             doc: AddDocumentsRequest {
                 text,
@@ -59,7 +41,6 @@ fn append_and_flush(node: &NodeServiceImpl, prefix: &str, rows: u64) {
         node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
             .unwrap();
     }
-    node.flush_index().unwrap();
 }
 
 /// Compact on this thread; with `fail_marker_sync` the directory sync of
@@ -72,11 +53,35 @@ fn compact(node: &NodeServiceImpl, fail_marker_sync: bool) -> Result<CompactShar
     result
 }
 
+/// The run failed at its marker write, injected or not.
+fn assert_marker_write_failed(status: &Status) {
+    assert_eq!(status.code(), tonic::Code::Internal, "{status}");
+    assert!(
+        status.message().contains("write the compaction marker"),
+        "{status}"
+    );
+}
+
 fn texts(prefixes: &[(&str, u64)]) -> Vec<String> {
     prefixes
         .iter()
         .flat_map(|&(prefix, rows)| (0..rows).map(move |i| format!("{prefix}{i} common")))
         .collect()
+}
+
+/// Reopen the shard and check it serves `expected`, then compact it and
+/// check the compacted generation serves the same rows.
+fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<String>) {
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    assert_eq!(served_texts(&node), expected);
+    let response = compact(&node, false).unwrap();
+    let rows = expected.len() as u64;
+    assert_eq!((response.rows_before, response.rows_after), (rows, rows));
+    // The compacted generation orders rows by bucket, not by arrival.
+    let (mut compacted, mut expected) = (served_texts(&node), expected);
+    compacted.sort();
+    expected.sort();
+    assert_eq!(compacted, expected);
 }
 
 /// The marker's rename landed and its directory sync failed. The run rolls
@@ -90,16 +95,17 @@ fn texts(prefixes: &[(&str, u64)]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {
     tokio::task::spawn_blocking(|| {
-        let (config, node) = wal_shard("marker-sync-fails", 6);
+        let (config, node) = wal_shard("marker-sync-fails");
+        append_rows(&node, "row", 6);
+        node.flush_index().unwrap();
         let index_path = config.index_path.clone().unwrap();
         let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
         let before = std::fs::read(&manifest).unwrap();
 
         let status = compact(&node, true).unwrap_err();
-        assert_eq!(status.code(), tonic::Code::Internal, "{status}");
+        assert_marker_write_failed(&status);
         assert!(
-            status.message().contains("write the compaction marker")
-                && status.message().contains("injected directory sync failure"),
+            status.message().contains("injected directory sync failure"),
             "{status}"
         );
         assert!(!marker_path(&index_path).exists());
@@ -115,20 +121,76 @@ async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {
         assert_eq!(served_texts(&node), texts(&[("row", 6)]));
         std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
-        append_and_flush(&node, "later", 3);
+        append_rows(&node, "later", 3);
+        node.flush_index().unwrap();
         let all = texts(&[("row", 6), ("later", 3)]);
         assert_eq!(served_texts(&node), all);
         drop(node);
-        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        assert_eq!(served_texts(&node), all);
-        let response = compact(&node, false).unwrap();
-        assert_eq!((response.rows_before, response.rows_after), (9, 9));
-        // The compacted generation orders rows by bucket, not by arrival.
-        let mut compacted = served_texts(&node);
-        compacted.sort();
-        let mut all = all;
-        all.sort();
-        assert_eq!(compacted, all);
+        reopen_serves_and_compacts(&config, all);
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// The same failure on a shard that has never sealed, whose catalog has no
+/// manifest yet: the rollback leaves none either, rather than publish the
+/// default copy the cutover took, which the live catalog never published
+/// and would refuse to flush past until a reopen. The tail's rows are
+/// flushed after the failed run and survive a reopen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_no_manifest() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("marker-sync-fails-unsealed");
+        append_rows(&node, "row", 4);
+        let index_path = config.index_path.clone().unwrap();
+        let root = crate::node::segments_root(&index_path);
+        assert!(!SegmentCatalog::manifest_path(&root).exists());
+
+        let status = compact(&node, true).unwrap_err();
+        assert_marker_write_failed(&status);
+        assert!(!marker_path(&index_path).exists());
+        assert!(!SegmentCatalog::manifest_path(&root).exists());
+        assert!(!manifest_backup_path(&root).exists());
+        assert!(default_work_dir(&index_path).exists());
+        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+
+        node.flush_index().unwrap();
+        assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+        let rows = texts(&[("row", 4)]);
+        assert_eq!(served_texts(&node), rows);
+        drop(node);
+        reopen_serves_and_compacts(&config, rows);
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A marker that cannot be read back after a failed write may be this run's,
+/// so nothing is rolled back and it stays for the open. The run with a WAL
+/// still removes its staged outputs and keeps its work directory, as after
+/// any of its failures, and the published manifest is untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_wal_marker_after_a_failed_write_is_left_for_the_open() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("unreadable-marker");
+        append_rows(&node, "row", 6);
+        node.flush_index().unwrap();
+        let index_path = config.index_path.clone().unwrap();
+        let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
+        let before = std::fs::read(&manifest).unwrap();
+        // A directory at the marker's path: the rename onto it fails, and so
+        // does reading it back.
+        std::fs::create_dir(marker_path(&index_path)).unwrap();
+
+        let status = compact(&node, false).unwrap_err();
+        assert_marker_write_failed(&status);
+        assert!(marker_path(&index_path).is_dir());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+        assert!(default_work_dir(&index_path).exists());
+        assert_eq!(served_texts(&node), texts(&[("row", 6)]));
         drop(node);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
     })
