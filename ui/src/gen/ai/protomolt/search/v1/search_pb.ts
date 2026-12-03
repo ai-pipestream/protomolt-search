@@ -3243,8 +3243,11 @@ export type StreamSearchRequest = Message<"ai.protomolt.search.v1.StreamSearchRe
     case: "floorUpdate";
   } | {
     /**
-     * Abandons the scan: emissions stop, the terminal summary arrives
-     * with `completed = false`, and the stream closes.
+     * Abandons the scan. A shard that reads it before its scan ends stops
+     * emitting, answers `completed = false` and closes the stream. Nothing
+     * orders it against the end of the scan, so a shard that reads it only
+     * afterwards may still certify `completed = true`: the sender must
+     * discard whatever the stream delivers after its Stop.
      *
      * @generated from field: ai.protomolt.search.v1.StopStreamSearch stop = 3;
      */
@@ -3648,8 +3651,9 @@ export const StreamIdentitiesSchema: GenMessage<StreamIdentities> = /*@__PURE__*
 /**
  * Authoritative abandon request for a streaming scan. The coordinator may
  * send a typed UDP CANCEL first to reduce reaction latency, but this gRPC
- * message defines the protocol action. A stopped scan returns
- * `StreamSearchSummary.completed = false` and `end_reason = ABANDONED`.
+ * message defines the protocol action. A scan that reads it before it ends
+ * returns `StreamSearchSummary.completed = false` and `end_reason =
+ * ABANDONED`; one that ends first may still certify `completed = true`.
  *
  * @generated from message ai.protomolt.search.v1.StopStreamSearch
  */
@@ -3796,8 +3800,9 @@ export type StreamSearchSummary = Message<"ai.protomolt.search.v1.StreamSearchSu
    * the floor in effect when its block was scored was emitted. Today that
    * means traversing every logical chunk. A future node may also certify that
    * a bound over every unvisited block is strictly below the inclusive floor.
-   * A coordinator cannot manufacture this value; StopStreamSearch, UDP
-   * CANCEL, or a broken client connection produces false.
+   * A coordinator cannot manufacture this value; a StopStreamSearch or UDP
+   * CANCEL read before the scan ends, or a broken client connection,
+   * produces false.
    *
    * @generated from field: bool completed = 1;
    */

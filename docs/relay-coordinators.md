@@ -48,9 +48,12 @@ The relay's terminal summary is issued only after every child's: sums of
 the children's counts, the union of their column-known flags (the root's
 typo rule reads them), and the one scoring fingerprint every child
 reported. A child error, a child stopping before completing, a missing
-fingerprint, or fingerprints that differ fail the attempt with an error;
-the parent's `Stop` yields `completed = false`. The relay keeps no heap
-and raises no floor of its own, because `StartStreamSearch` carries no k.
+fingerprint, or fingerprints that differ fail the attempt with an error.
+A parent's `Stop` that the relay reads before its last child's summary
+yields `completed = false`; nothing orders it against that summary, so a
+relay that reads it later may still answer complete, as a node may, and
+the parent discards what follows its `Stop`. The relay keeps no heap and
+raises no floor of its own, because `StartStreamSearch` carries no k.
 
 When `identity_limits` is present, the relay also forwards the
 [snapshot-bound identity exchange](dense-identity.md). Child readiness includes
