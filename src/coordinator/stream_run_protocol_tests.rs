@@ -43,9 +43,8 @@ fn row_batch(id: u64) -> Payload {
 }
 
 /// Runs the collection of a two-shard stream whose children send
-/// `messages` in order, then finishes it. The reply lane stays open, so
-/// the loop ends only when it has counted both shards complete or
-/// refused a message.
+/// `messages` in order, then finishes it. The reply lane is closed after
+/// them, so a loop that waits for more fails instead of hanging.
 async fn collect_two_shards(
     collapse: bool,
     messages: Vec<(usize, Payload)>,
@@ -59,6 +58,7 @@ async fn collect_two_shards(
         };
         tx.send((shard, Ok(Some(message)))).await.unwrap();
     }
+    drop(tx);
     let query = StreamQuery {
         request_id: "after-certificate",
         vector: &[1.0],
@@ -69,29 +69,18 @@ async fn collect_two_shards(
     };
     let mut run = StreamRun {
         query,
-        fanout: StreamFanout {
-            scoped: false,
-            readers: tokio::task::JoinSet::new(),
-            merged_rx,
-            floor_txs: vec![None, None],
-            udp_lanes: vec![None, None],
-            udp_socket: None,
-            udp_key: None,
-            udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-        },
+        fanout: StreamFanout::from_merged(merged_rx, 2),
         collector: StreamCollector::new(query.k, collapse),
         completion: StreamCompletion::new(2, None, (None, None), None),
         known: CoordinatorServiceImpl::filter_known(&filters, None),
         identity_limits: query.identity_limits(),
         scoring_fingerprint: None,
     };
-    let result = match run.collect(&coordinator).await {
+    match run.collect(&coordinator).await {
         Ok(()) if collapse => run.finish(&coordinator).await,
         Ok(()) => Ok(StreamRunResult::empty()),
         Err(status) => Err(status),
-    };
-    drop(tx);
-    result
+    }
 }
 
 fn assert_refused(result: Result<StreamRunResult, Status>, message: &str) {
@@ -134,14 +123,18 @@ async fn a_well_behaved_collapse_stream_still_finishes() {
     )
     .await
     .expect("each shard certified once");
-    assert_eq!(result.summaries.len(), 2);
-    assert_eq!(result.hits.len(), 2);
+    assert!(result.summaries.iter().all(|summary| summary.completed));
+    let mut ids: Vec<u64> = result.hits.iter().map(|hit| hit.vector_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [5, 6]);
 }
 
 #[tokio::test]
 async fn a_row_shard_is_refused_after_its_identity_certificate() {
     let second = collect_two_shards(false, vec![(0, row_certificate()), (0, row_certificate())]);
     assert_refused(second.await, "shard 0 sent a second scan certificate");
+    let summary = collect_two_shards(false, vec![(0, row_certificate()), (0, certificate())]);
+    assert_refused(summary.await, "shard 0 sent a second scan certificate");
     let batch = collect_two_shards(false, vec![(1, row_certificate()), (1, row_batch(5))]);
     assert_refused(
         batch.await,

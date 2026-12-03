@@ -89,16 +89,7 @@ fn a_shard_is_refused_after_its_scan_certificate() {
     };
     let claims = [StatsClaim::default()];
     let (_tx, merged_rx) = mpsc::channel(1);
-    let mut fanout = StreamFanout {
-        scoped: false,
-        readers: tokio::task::JoinSet::new(),
-        merged_rx,
-        floor_txs: vec![None, None],
-        udp_lanes: vec![None, None],
-        udp_socket: None,
-        udp_key: None,
-        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let mut fanout = StreamFanout::from_merged(merged_rx, 2);
     let scan = StreamSearchSummary {
         completed: true,
         ..Default::default()

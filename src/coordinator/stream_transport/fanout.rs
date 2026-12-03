@@ -77,6 +77,25 @@ impl StreamFanout {
         Err(status)
     }
 
+    /// A fan-out over `shards` lanes with no signal lanes, fed by
+    /// `merged_rx`, for driving a collection with scripted replies.
+    #[cfg(test)]
+    pub(in crate::coordinator) fn from_merged(
+        merged_rx: mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>,
+        shards: usize,
+    ) -> Self {
+        Self {
+            scoped: false,
+            readers: tokio::task::JoinSet::new(),
+            merged_rx,
+            floor_txs: vec![None; shards],
+            udp_lanes: vec![None; shards],
+            udp_socket: None,
+            udp_key: None,
+            udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        }
+    }
+
     /// The refusal of a message a shard sent after its scan certificate.
     /// The certificate ends the shard's part of a collection: anything
     /// after it would count the shard twice or add rows it never
