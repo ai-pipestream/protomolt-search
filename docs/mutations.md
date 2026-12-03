@@ -154,16 +154,21 @@ compaction aborts with the live shard untouched); a pending cutover whose
 closing flush has not run; a stale commit marker (below); a tail caught
 mid-row.
 
-A stale marker is one left on disk while the node kept running, with no
-cutover pending: its cutover committed (a closing flush that could not
-remove the marker) or never published (a marker write that failed once the
-marker was in place), and the shard serves what `segments.json` lists.
-Writes and flushes go on, so its rollback at the next open ("Crash safety")
-would restore the manifest copy over everything flushed since, and a new run
-would write its own copy over the one that rollback restores. Resolve it by
-hand without restarting the node first: remove the marker and
-`segments.json.pre-compact`; segment directories the marker names that
-`segments.json` does not list are no longer served and can go too.
+A stale marker is one CompactShard refuses as stale: it is on disk while the
+node keeps serving with no cutover pending. Its cutover committed (a closing
+flush that could not remove the marker) or never published (a marker write
+that failed once the marker was in place), and the shard serves what
+`segments.json` lists. Writes and flushes go on, so its rollback at the next
+open ("Crash safety") would restore the manifest copy over everything
+flushed since (or fail the open, once the published outputs it deletes are
+gone), and a new run would write its own copy over the one that rollback
+restores. Resolve it by hand without restarting the node first: remove the
+marker and `segments.json.pre-compact`, then `sync`, so a crash cannot bring
+the marker back. Segment directories the marker names that `segments.json`
+does not list are no longer served; remove them too (a run without a WAL
+refuses an unpublished `cmp-*` directory by name). A rollback that panics
+in the running node is not this case: the node stops answering, no refusal
+is given, and the rollback at the next open is its recovery.
 
 ### A row caught between its two calls
 
@@ -204,7 +209,7 @@ operator archives it (`docs/resharding.md`, retention).
 The cutover writes `<index>.compact-commit` before it renames anything and
 removes it only after the closing flush has put the new generation's images
 on disk; the old generation is retired after that. A marker found at open
-(`recover_generation`) means the closing flush never ran (a stale one, left
+(`recover_interrupted`) means the closing flush never ran (a stale one, left
 while the node ran, is the exception: see the refusals above), and the node
 rolls back: it restores `<index>.snap-old` or removes the compacted generation
 directory, restores `segments.json` from the copy the cutover kept and

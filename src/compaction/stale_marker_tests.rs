@@ -68,7 +68,7 @@ fn refused_by_name(fixture: &Fixture, dry_run: bool) {
 }
 
 fn run_stale_marker() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     strand_the_marker(&fixture);
     // The shard keeps taking writes and flushes; one more row stays in the
     // tail and the log.
@@ -89,8 +89,14 @@ fn run_stale_marker() {
     assert_eq!(sorted_texts(&fixture.node), texts);
 
     // The resolution the refusal names keeps every row, the rows written
-    // after the marker was left included, and the same request then runs.
+    // after the marker was left included: once the tail is flushed too, the
+    // shard opens on all of them and the same request then runs.
     remove_the_stale_marker(index_path);
+    fixture.node.flush_index().unwrap();
+    let stopped = NodeServiceImpl::new(None, NodeConfig::default());
+    drop(std::mem::replace(&mut fixture.node, stopped));
+    fixture.node = NodeServiceImpl::open(fixture.config.clone(), None).unwrap();
+    assert_eq!(sorted_texts(&fixture.node), texts);
     let response = fixture
         .node
         .compact_shard(&CompactShardRequest::default())

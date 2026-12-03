@@ -29,11 +29,14 @@ pub(in crate::compaction) fn segment_dirs(index_path: &Path) -> Vec<String> {
 }
 
 /// The resolution the refusal names: remove the marker and the manifest
-/// copy, with the node still running.
+/// copy, with the node still running, and sync.
 pub(in crate::compaction) fn remove_the_stale_marker(index_path: &Path) {
-    std::fs::remove_file(marker_path(index_path)).unwrap();
-    let root = crate::node::segments_root(index_path);
-    std::fs::remove_file(manifest_backup_path(&root)).unwrap();
+    let marker = marker_path(index_path);
+    std::fs::remove_file(&marker).unwrap();
+    crate::postings::fsync_parent(&marker).unwrap();
+    let copy = manifest_backup_path(&crate::node::segments_root(index_path));
+    std::fs::remove_file(&copy).unwrap();
+    crate::postings::fsync_parent(&copy).unwrap();
 }
 
 fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
@@ -148,12 +151,17 @@ async fn a_marker_with_no_pending_cutover_refuses_a_walless_run() {
     assert_eq!(sorted_texts(&node), texts);
 
     // The resolution the refusal names keeps every row, the rows flushed
-    // after the marker was left included, and the same request then runs.
+    // after the marker was left included: once the tail is flushed too, the
+    // shard opens on all of them and the same request then runs.
     remove_the_stale_marker(&index_path);
+    node.flush_index().unwrap();
+    let config = node.config.clone();
+    drop(node);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    assert_eq!(sorted_texts(&node), texts);
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (124, 124));
     assert_eq!(sorted_texts(&node), texts);
-    let config = node.config.clone();
     drop(node);
     let node = NodeServiceImpl::open(config, None).unwrap();
     assert_eq!(sorted_texts(&node), texts);

@@ -171,8 +171,8 @@ pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> 
         "compaction marker {} is stale: no cutover is pending its closing flush, so its \
          cutover committed or never published and the shard serves what {} lists. A new run \
          would overwrite {}, the manifest copy that marker's rollback restores, and a restart \
-         with the marker in place restores that copy and drops everything flushed since. \
-         Remove the marker and the copy by hand, then retry",
+         with the marker in place rolls back to that copy, which loses what was flushed since \
+         or fails the open. Remove the marker and the copy by hand, then retry",
         marker.display(),
         SegmentCatalog::manifest_path(&root).display(),
         manifest_backup_path(&root).display()
