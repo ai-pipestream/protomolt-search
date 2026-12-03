@@ -25,6 +25,16 @@ impl ProductLabelRange {
 #[cfg(feature = "net")]
 pub(super) struct ClusteredVectorResult {
     pub(super) hits: Vec<(u64, f32)>,
+    /// Product shards the filter pass's placement mask skipped.
+    pub(super) shards_skipped: u32,
+}
+
+/// A product filter resolved for the clustered provider: the labels it
+/// admits, and how many product shards its placement mask skipped.
+#[cfg(feature = "net")]
+pub(super) struct ClusteredAllowed {
+    pub(super) labels: Option<ClusteredLabelFilter>,
+    pub(super) shards_skipped: u32,
 }
 
 impl CoordinatorServiceImpl {
@@ -37,9 +47,12 @@ impl CoordinatorServiceImpl {
     pub(super) async fn clustered_allowed_labels(
         &self,
         filters: &RequestFilters,
-    ) -> Result<Option<ClusteredLabelFilter>, Status> {
+    ) -> Result<ClusteredAllowed, Status> {
         if filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none() {
-            return Ok(None);
+            return Ok(ClusteredAllowed {
+                labels: None,
+                shards_skipped: 0,
+            });
         }
 
         if let Some(fields) = &self.field_permissions {
@@ -74,7 +87,10 @@ impl CoordinatorServiceImpl {
         self.check_visibility_columns(&visibility_known)?;
         known.refuse_unknown(filters)?;
         refuse_overlapping_bitmaps(&mut bitmaps)?;
-        Ok(Some(ClusteredLabelFilter::Bitmaps(bitmaps)))
+        Ok(ClusteredAllowed {
+            labels: Some(ClusteredLabelFilter::Bitmaps(bitmaps)),
+            shards_skipped: mask.map_or(0, |mask| mask.skipped_count()),
+        })
     }
 
     #[cfg(feature = "net")]

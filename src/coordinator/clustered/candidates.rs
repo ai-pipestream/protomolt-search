@@ -92,6 +92,7 @@ impl TopKCollector {
                 .into_iter()
                 .map(|hit| (hit.vector_id, hit.score))
                 .collect(),
+            shards_skipped: 0,
         }
     }
 }
@@ -190,14 +191,20 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
     ) -> Result<ClusteredVectorResult, Status> {
         if k == 0 {
-            return Ok(ClusteredVectorResult { hits: Vec::new() });
+            return Ok(ClusteredVectorResult {
+                hits: Vec::new(),
+                shards_skipped: 0,
+            });
         }
         let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
             Status::failed_precondition("clustered TurboVec backend is not configured")
         })?;
-        let allowed = self.clustered_allowed_labels(filters).await?;
+        let ClusteredAllowed {
+            labels,
+            shards_skipped,
+        } = self.clustered_allowed_labels(filters).await?;
         let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
+            .candidate_stream(request_id, vector.to_vec(), labels, initial_floor)
             .await?;
         let mut collector = TopKCollector {
             k: k as usize,
@@ -233,7 +240,10 @@ impl CoordinatorServiceImpl {
                 .collect(),
             completion.scoring_fingerprint.clone(),
         );
-        Ok(collector.finish())
+        Ok(ClusteredVectorResult {
+            shards_skipped,
+            ..collector.finish()
+        })
     }
 
     /// Exact product-shard-local vector legs over one provider stream. The
@@ -254,7 +264,8 @@ impl CoordinatorServiceImpl {
             .clustered_vectors
             .as_ref()
             .expect("clustered local legs require a configured backend");
-        let allowed = self.clustered_allowed_labels(filters).await?;
+        // The hybrid round reports its own mask's skips, not this pass's.
+        let allowed = self.clustered_allowed_labels(filters).await?.labels;
         let mut stream = backend
             .candidate_stream(request_id, vector.to_vec(), allowed, None)
             .await?;

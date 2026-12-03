@@ -155,8 +155,9 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        let (hits, groups, chunk_floor, parents_colocated) = if req.collapse_parents {
-            let collapsed = self
+        let (hits, groups, chunk_floor, parents_colocated, shards_skipped) = if req.collapse_parents
+        {
+            let (collapsed, shards_skipped) = self
                 .clustered_parent_collapse(&request_id, &req.vector, k, filters)
                 .await?;
             (
@@ -164,6 +165,7 @@ impl CoordinatorServiceImpl {
                 collapsed.groups,
                 collapsed.chunk_floor,
                 collapsed.parents_colocated,
+                shards_skipped,
             )
         } else {
             let result = self
@@ -180,7 +182,7 @@ impl CoordinatorServiceImpl {
                     rerank_candidate: None,
                 })
                 .collect();
-            (hits, Vec::new(), 0.0, false)
+            (hits, Vec::new(), 0.0, false, result.shards_skipped)
         };
         let rows = self
             .clustered_quality_identity()
@@ -201,7 +203,10 @@ impl CoordinatorServiceImpl {
                 chunk_floor,
                 parents_colocated,
             },
-            clustered_scan_execution(rows),
+            DenseScanExecution {
+                shards_skipped,
+                ..clustered_scan_execution(rows)
+            },
         ))
     }
 
@@ -234,7 +239,8 @@ impl CoordinatorServiceImpl {
             )
             .await?
         };
-        let exec = self.evidence_from_shard_stats(&result.consulted_stats(), rows);
+        let mut exec = self.evidence_from_shard_stats(&result.consulted_stats(), rows);
+        exec.shards_skipped = result.shards_skipped.len() as u32;
         Ok((unary_search_response(request_id, result), exec))
     }
 

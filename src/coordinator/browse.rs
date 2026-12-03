@@ -19,6 +19,8 @@ pub struct BrowseAfter {
 pub struct BrowseRows {
     /// Sealed segments the shards consulted and ruled out.
     pub prune: crate::segment_prune::PruneStats,
+    /// Shards the browse's placement mask kept it from.
+    pub shards_skipped: u32,
     /// Global doc ids in final order.
     pub ids: Vec<u64>,
     /// Each row's sort keys in merge form, parallel to `ids` (empty
@@ -91,7 +93,7 @@ impl CoordinatorServiceImpl {
         }
         self.check_visibility_columns(&visibility_known)?;
         fold.refuse_unknown(filters)?;
-        Ok(fold.finish(k))
+        Ok(fold.finish(k, mask.map_or(0, |mask| mask.skipped_count())))
     }
 
     fn spawn_browse_shards(
@@ -296,7 +298,7 @@ impl<'a> BrowseFold<'a> {
         Ok(())
     }
 
-    fn finish(mut self, k: u32) -> BrowseRows {
+    fn finish(mut self, k: u32, shards_skipped: u32) -> BrowseRows {
         let sort = self.sort;
         let descending: Vec<bool> = sort.iter().map(|s| s.descending).collect();
         self.rows
@@ -304,6 +306,7 @@ impl<'a> BrowseFold<'a> {
         self.rows.truncate(k as usize);
         BrowseRows {
             prune: self.prune,
+            shards_skipped,
             ids: self.rows.iter().map(|r| r.id).collect(),
             keys: self.rows.iter().map(|r| r.keys.clone()).collect(),
             values: self.rows.iter().map(|r| r.values.clone()).collect(),

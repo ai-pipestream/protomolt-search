@@ -22,6 +22,8 @@ pub(crate) struct DenseScanExecution {
     pub(crate) fp32_logical_bytes: u64,
     pub(crate) fp32_pages_touched: u64,
     pub(crate) fp32_tasks: u32,
+    /// Shards the fan-out's placement mask kept the request from.
+    pub(crate) shards_skipped: u32,
 }
 
 pub(crate) fn dense_status(error: crate::dense_execution::DenseExecutionError) -> Status {
@@ -183,6 +185,7 @@ impl CoordinatorServiceImpl {
         exec.evidence.shards_finished_early = shards_finished_early;
         exec.evidence.shards_floor_pruned = shards_floor_pruned;
         exec.evidence.rows = rows;
+        exec.shards_skipped = skipped.map_or(0, |mask| mask.iter().filter(|&&s| s).count() as u32);
         exec
     }
 }

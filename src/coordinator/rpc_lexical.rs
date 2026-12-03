@@ -8,41 +8,47 @@ impl CoordinatorServiceImpl {
         request: Request<Bm25SearchRequest>,
     ) -> Result<Response<Bm25SearchResponse>, Status> {
         crate::metrics::timed(Route::Bm25Search, request, |request| async move {
-            self.admit(&request.get_ref().collection)?;
-            if let Some(snapshot) = self.request_snapshot() {
-                return Box::pin(SearchService::bm25_search(
-                    &snapshot,
-                    crate::metrics::nested(request),
-                ))
-                .await;
-            }
-            let req = request.into_inner();
-            let k = self.resolve_k(req.k)?;
-            // Validate HighlightSpec before fan-out so empty fleets refuse identically.
-            if let Some(spec) = req.highlight.as_ref() {
-                crate::highlight::Plan::from_spec(spec)?;
-            }
-            if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
-                return Err(Status::invalid_argument(
-                    "min_score must be finite (NaN and -inf are not valid floors)",
-                ));
-            }
-            // Compile CEL filter and projection expressions once into shard IR.
-            let user_filter = crate::cel::compile_filter(&req.filter)?;
-            let projections = compile_projections(&req.projections)?;
-            if let Some(fields) = &self.field_permissions {
-                fields.bm25(&req, user_filter.as_ref(), &projections)?;
-            }
-            let filter = self.visible_filter(user_filter)?;
-            let mut response = self
-                .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
-                .await?;
-            if let Some(fields) = &self.field_permissions {
-                fields.disclose(&mut response)?;
-            }
-            Ok(Response::new(response))
+            self.bm25_search_with_shards(request.into_inner())
+                .await
+                .map(|(response, _)| Response::new(response))
         })
         .await
+    }
+
+    /// The lexical route past metrics: the response, and how many shards
+    /// the round that answered it skipped by its placement mask.
+    pub(crate) async fn bm25_search_with_shards(
+        &self,
+        req: Bm25SearchRequest,
+    ) -> Result<(Bm25SearchResponse, u32), Status> {
+        self.admit(&req.collection)?;
+        if let Some(snapshot) = self.request_snapshot() {
+            return Box::pin(snapshot.bm25_search_with_shards(req)).await;
+        }
+        let k = self.resolve_k(req.k)?;
+        // Validate HighlightSpec before fan-out so empty fleets refuse identically.
+        if let Some(spec) = req.highlight.as_ref() {
+            crate::highlight::Plan::from_spec(spec)?;
+        }
+        if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
+            return Err(Status::invalid_argument(
+                "min_score must be finite (NaN and -inf are not valid floors)",
+            ));
+        }
+        // Compile CEL filter and projection expressions once into shard IR.
+        let user_filter = crate::cel::compile_filter(&req.filter)?;
+        let projections = compile_projections(&req.projections)?;
+        if let Some(fields) = &self.field_permissions {
+            fields.bm25(&req, user_filter.as_ref(), &projections)?;
+        }
+        let filter = self.visible_filter(user_filter)?;
+        let (mut response, shards_skipped) = self
+            .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
+            .await?;
+        if let Some(fields) = &self.field_permissions {
+            fields.disclose(&mut response)?;
+        }
+        Ok((response, shards_skipped))
     }
 
     async fn execute_bm25_rpc(
@@ -51,7 +57,7 @@ impl CoordinatorServiceImpl {
         k: u32,
         projections: &[crate::pb::CompiledProjection],
         filter: Option<&crate::pb::FilterExpr>,
-    ) -> Result<Bm25SearchResponse, Status> {
+    ) -> Result<(Bm25SearchResponse, u32), Status> {
         let mut prefix_expansions = Vec::new();
         let mut synonym_expansions = Vec::new();
         let expansions = LexicalExpansions {
@@ -77,12 +83,12 @@ impl CoordinatorServiceImpl {
             segments_total: if self.document_visibility.is_some() {
                 0
             } else {
-                prune.segments_total
+                prune.segments.segments_total
             },
             segments_skipped: if self.document_visibility.is_some() {
                 0
             } else {
-                prune.segments_skipped
+                prune.segments.segments_skipped
             },
             hits,
             kth_best,
@@ -94,7 +100,7 @@ impl CoordinatorServiceImpl {
             prefix_expansions,
             synonym_expansions,
         };
-        Ok(response)
+        Ok((response, prune.shards_skipped))
     }
 
     async fn bm25_rpc_route(

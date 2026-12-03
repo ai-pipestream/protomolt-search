@@ -43,7 +43,8 @@ impl DecomposedRun<'_> {
         let ranges = coordinator.product_label_ranges().await?;
         let allowed = coordinator
             .clustered_allowed_labels(input.filters())
-            .await?;
+            .await?
+            .labels;
         let mut stream = backend
             .candidate_stream(
                 input.request_id(),

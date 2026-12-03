@@ -204,25 +204,32 @@ impl CoordinatorServiceImpl {
         Ok(vector_counts)
     }
 
+    /// The round's execution receipt: the vector leg's evidence, and the
+    /// shards the round's mask kept both legs from.
     async fn hybrid_leg_execution(
         &self,
         clustered: bool,
         vector_weight: f32,
         scans: &[(usize, Option<ShardScanStats>)],
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<DenseScanExecution, Status> {
-        if vector_weight == 0.0 {
-            return Ok(DenseScanExecution::default());
-        }
-        if clustered {
+        let exec = if vector_weight == 0.0 {
+            DenseScanExecution::default()
+        } else if clustered {
             let rows = self
                 .clustered_quality_identity()
                 .await?
                 .map_or(0, |id| id.rows);
-            return Ok(clustered_scan_execution(rows));
-        }
-        let refs: Vec<(usize, Option<&ShardScanStats>)> =
-            scans.iter().map(|(s, st)| (*s, st.as_ref())).collect();
-        Ok(self.evidence_from_shard_stats(&refs, 0))
+            clustered_scan_execution(rows)
+        } else {
+            let refs: Vec<(usize, Option<&ShardScanStats>)> =
+                scans.iter().map(|(s, st)| (*s, st.as_ref())).collect();
+            self.evidence_from_shard_stats(&refs, 0)
+        };
+        Ok(DenseScanExecution {
+            shards_skipped: mask.map_or(0, |mask| mask.skipped_count()),
+            ..exec
+        })
     }
 
     pub(super) async fn fanout_hybrid_global_rank(
@@ -284,7 +291,7 @@ impl CoordinatorServiceImpl {
         }
         known.refuse_unknown(query.input().filters())?;
         let exec = self
-            .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans)
+            .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans, mask.as_ref())
             .await?;
         let legs_ms = started.elapsed().as_secs_f32() * 1e3;
         let fusion_started = std::time::Instant::now();
@@ -342,7 +349,7 @@ impl CoordinatorServiceImpl {
         }
         known.refuse_unknown(query.input().filters())?;
         let exec = self
-            .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans)
+            .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans, mask.as_ref())
             .await?;
         let legs_ms = started.elapsed().as_secs_f32() * 1e3;
         let fusion_started = std::time::Instant::now();

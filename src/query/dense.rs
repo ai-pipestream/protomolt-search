@@ -89,6 +89,7 @@ fn record_selection_profile(
     p.selection_ms = ms(started);
     p.segments_total = response.segments_total;
     p.segments_skipped = response.segments_skipped;
+    p.shards_skipped = exec.shards_skipped;
     if exact_fp32 {
         p.rerank_ms = p.selection_ms;
         p.rerank_rows = exec.evidence.fp32_rows_scored;

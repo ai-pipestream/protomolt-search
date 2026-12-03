@@ -95,6 +95,10 @@ impl CoordinatorServiceImpl {
                 let owner = Self::product_owner(&ranges, doc_id)?;
                 shard_hits[owner as usize].1.push((doc_id, score));
             }
+            let exec = DenseScanExecution {
+                shards_skipped: candidates.shards_skipped,
+                ..clustered_scan_execution(rows)
+            };
             return Ok((
                 FanoutResult {
                     shard_stats: vec![None; self.node_addrs.len()],
@@ -109,7 +113,7 @@ impl CoordinatorServiceImpl {
                     shards_skipped: Vec::new(),
                     parents_colocated: false,
                 },
-                clustered_scan_execution(rows),
+                exec,
             ));
         }
         self.ensure_shard_vector_rows().await;
@@ -122,7 +126,8 @@ impl CoordinatorServiceImpl {
                 input.filters(),
             )
             .await?;
-        let exec = self.evidence_from_shard_stats(&result.consulted_stats(), 0);
+        let mut exec = self.evidence_from_shard_stats(&result.consulted_stats(), 0);
+        exec.shards_skipped = result.shards_skipped.len() as u32;
         Ok((result, exec))
     }
 
