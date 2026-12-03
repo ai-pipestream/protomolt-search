@@ -151,11 +151,19 @@ past the preflight, and so does a run without one whose install began); a work d
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
-closing flush has not run; a commit marker on disk with no cutover pending
-(a closing flush that could not remove it, or a marker write that failed
-once the marker was in place, leaves one; a new run would write its own
-manifest copy over the one that marker's rollback restores, so the marker
-is resolved by hand first); a tail caught mid-row.
+closing flush has not run; a stale commit marker (below); a tail caught
+mid-row.
+
+A stale marker is one left on disk while the node kept running, with no
+cutover pending: its cutover committed (a closing flush that could not
+remove the marker) or never published (a marker write that failed once the
+marker was in place), and the shard serves what `segments.json` lists.
+Writes and flushes go on, so its rollback at the next open ("Crash safety")
+would restore the manifest copy over everything flushed since, and a new run
+would write its own copy over the one that rollback restores. Resolve it by
+hand without restarting the node first: remove the marker and
+`segments.json.pre-compact`; segment directories the marker names that
+`segments.json` does not list are no longer served and can go too.
 
 ### A row caught between its two calls
 
@@ -196,8 +204,9 @@ operator archives it (`docs/resharding.md`, retention).
 The cutover writes `<index>.compact-commit` before it renames anything and
 removes it only after the closing flush has put the new generation's images
 on disk; the old generation is retired after that. A marker found at open
-(`recover_generation`) means the closing flush never ran, and the node rolls
-back: it restores `<index>.snap-old` or removes the compacted generation
+(`recover_generation`) means the closing flush never ran (a stale one, left
+while the node ran, is the exception: see the refusals above), and the node
+rolls back: it restores `<index>.snap-old` or removes the compacted generation
 directory, restores `segments.json` from the copy the cutover kept and
 removes the staged segments, removes the rewritten WAL generation, and
 removes the marker — every rename undone where it happened and skipped

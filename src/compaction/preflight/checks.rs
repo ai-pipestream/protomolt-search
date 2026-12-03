@@ -6,6 +6,7 @@ use tonic::Status;
 
 use crate::node::{Bm25Shard, ShardState};
 use crate::pb::CompactShardRequest;
+use crate::segments::SegmentCatalog;
 use crate::vector::VectorIndex;
 
 use super::super::{default_work_dir, manifest_backup_path, marker_path, MidRow};
@@ -150,9 +151,10 @@ pub(super) fn resolve_empty_work_dir(
     Ok(work_dir)
 }
 
-/// Refuse a commit marker on disk while no cutover is pending its closing
-/// flush: this run did not write it, and the run's own manifest copy would
-/// replace the one that marker's rollback restores at the next open.
+/// Refuse a stale commit marker: one on disk while no cutover is pending its
+/// closing flush. Its cutover committed or never published, so the live
+/// manifest is the truth; a run would write its own manifest copy over the
+/// one that marker's rollback restores.
 pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> {
     let marker = marker_path(index_path);
     let on_disk = marker.try_exists().map_err(|e| {
@@ -164,14 +166,16 @@ pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> 
     if !on_disk {
         return Ok(());
     }
-    let copy = manifest_backup_path(&crate::node::segments_root(index_path));
+    let root = crate::node::segments_root(index_path);
     Err(Status::failed_precondition(format!(
-        "compaction marker {} is on disk but no cutover is pending its closing flush (a \
-         closing flush that could not remove it, or a marker write that failed once the \
-         marker was in place, left it); a new run would overwrite {}, the manifest copy that \
-         marker's rollback restores — resolve the marker by hand before compacting",
+        "compaction marker {} is stale: no cutover is pending its closing flush, so its \
+         cutover committed or never published and the shard serves what {} lists. A new run \
+         would overwrite {}, the manifest copy that marker's rollback restores, and a restart \
+         with the marker in place restores that copy and drops everything flushed since. \
+         Remove the marker and the copy by hand, then retry",
         marker.display(),
-        copy.display()
+        SegmentCatalog::manifest_path(&root).display(),
+        manifest_backup_path(&root).display()
     )))
 }
 

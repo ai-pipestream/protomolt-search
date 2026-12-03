@@ -1,16 +1,32 @@
-//! A commit marker that stays on disk with no cutover pending refuses the
-//! next run on the WAL path before it writes anything.
+//! A commit marker left on disk with no cutover pending refuses the next run
+//! on the WAL path before it writes anything, and removing it by hand keeps
+//! every row.
 
-use super::pending_snapshot::{pending_cutover, recovery_files};
+use super::pending_snapshot::pending_cutover;
 use super::*;
+use crate::compaction::tests::stale_marker::{
+    recovery_files, remove_the_stale_marker, segment_dirs,
+};
 use crate::compaction::{default_work_dir, marker_path};
-use std::path::Path;
 
-fn segment_dirs(index_path: &Path) -> std::collections::BTreeSet<String> {
-    std::fs::read_dir(crate::node::segments_root(index_path).join("segments"))
+/// Every row's text, sorted: a rollback or a compaction relabels rows.
+fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
+    use crate::pb::node_service_server::NodeService;
+    let rows = crate::node::physical_rows(&node.state.read().unwrap());
+    let mut texts: Vec<String> = tokio::runtime::Handle::current()
+        .block_on(
+            node.get_documents(tonic::Request::new(crate::pb::GetDocumentsRequest {
+                doc_ids: (0..rows).collect(),
+            })),
+        )
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect()
+        .into_inner()
+        .documents
+        .into_iter()
+        .map(|doc| doc.text)
+        .collect();
+    texts.sort();
+    texts
 }
 
 /// Leave the marker of a cut-over run on disk with no commit pending, as a
@@ -37,40 +53,52 @@ fn strand_the_marker(fixture: &Fixture) {
     std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
 }
 
+fn refused_by_name(fixture: &Fixture, dry_run: bool) {
+    let status = fixture
+        .node
+        .compact_shard(&CompactShardRequest {
+            dry_run,
+            ..Default::default()
+        })
+        .expect_err("a marker on disk with no pending cutover refuses the run");
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+    let marker = marker_path(fixture.config.index_path.as_ref().unwrap());
+    let marker = marker.display().to_string();
+    assert!(status.message().contains(&marker), "{status}");
+}
+
 fn run_stale_marker() {
     let fixture = Fixture::new();
     strand_the_marker(&fixture);
+    // The shard keeps taking writes and flushes; one more row stays in the
+    // tail and the log.
+    fixture.append(1);
+    fixture.node.flush_index().unwrap();
+    fixture.append(0);
     let index_path = fixture.config.index_path.as_ref().unwrap();
     let files = recovery_files(index_path);
     let segments = segment_dirs(index_path);
-    let texts = Fixture::texts(&fixture.node);
-    for dry_run in [false, true] {
-        let status = fixture
-            .node
-            .compact_shard(&CompactShardRequest {
-                dry_run,
-                ..Default::default()
-            })
-            .expect_err("a marker on disk with no pending cutover refuses the run");
-        assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
-        let marker = marker_path(index_path).display().to_string();
-        assert!(status.message().contains(&marker), "{status}");
-    }
+    let texts = sorted_texts(&fixture.node);
+    assert_eq!(texts.len(), 4);
+
+    refused_by_name(&fixture, false);
+    refused_by_name(&fixture, true);
     assert_eq!(recovery_files(index_path), files);
     assert_eq!(segment_dirs(index_path), segments);
     assert!(!default_work_dir(index_path).exists());
-    assert_eq!(Fixture::texts(&fixture.node), texts);
+    assert_eq!(sorted_texts(&fixture.node), texts);
 
-    // The marker's rollback at the next open still finds the manifest copy
-    // it was written with, so the shard opens on every row (under the labels
-    // of the generation it returns to).
+    // The resolution the refusal names keeps every row, the rows written
+    // after the marker was left included, and the same request then runs.
+    remove_the_stale_marker(index_path);
+    let response = fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .unwrap();
+    assert_eq!(response.rows_after, 4);
+    assert_eq!(sorted_texts(&fixture.node), texts);
     let reopened = NodeServiceImpl::open(fixture.config.clone(), None).unwrap();
-    assert!(!marker_path(index_path).exists());
-    let mut reopened_texts = Fixture::texts(&reopened);
-    let mut texts = texts;
-    reopened_texts.sort();
-    texts.sort();
-    assert_eq!(reopened_texts, texts);
+    assert_eq!(sorted_texts(&reopened), texts);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

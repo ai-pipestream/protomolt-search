@@ -46,7 +46,7 @@ pub(super) fn pending_cutover(fixture: &Fixture) -> PathBuf {
     obstruction
 }
 
-pub(super) fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let root = crate::node::segments_root(index_path);
     [
         SegmentCatalog::manifest_path(&root),
