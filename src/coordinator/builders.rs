@@ -4,9 +4,9 @@ mod knobs;
 
 use super::*;
 
-/// A coordinator's count of membership ID decodes. Only a constructor here
-/// makes one and a clone shares it, so no copy of a coordinator can count
-/// apart from the coordinator it was copied from.
+/// A coordinator's count of membership ID decodes. Only the builders make
+/// one and it has no `Default`, so a clone always shares its owner's count;
+/// a copy counts elsewhere only if handed another coordinator's.
 #[derive(Clone)]
 pub(super) struct IdDecodes(Arc<AtomicU64>);
 
