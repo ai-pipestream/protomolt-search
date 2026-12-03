@@ -8,6 +8,8 @@ pub(crate) struct RecordedCallMeta {
     pub(crate) priorities: Vec<String>,
     pub(crate) has_timeout: Vec<bool>,
     pub(crate) compiled_idf_bytes: Vec<u8>,
+    /// `(language, name)` of every corpus statistics header received.
+    pub(crate) corpus_headers: Vec<(String, String)>,
 }
 
 pub(crate) struct LoopbackVocabServer {
@@ -22,7 +24,11 @@ impl LoopbackVocabServer {
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        let want = format!("Bearer {}", self.expected_bearer);
+        let want = if self.expected_bearer.is_empty() {
+            String::new()
+        } else {
+            format!("Bearer {}", self.expected_bearer)
+        };
         if auth != want {
             return Err(Status::unauthenticated("missing or invalid bearer token"));
         }
@@ -141,6 +147,8 @@ impl TurboVocabularyService for LoopbackVocabServer {
         while let Some(frame) = stream.next().await {
             match frame?.frame {
                 Some(import_corpus_statistics_request::Frame::Header(h)) => {
+                    let header = (h.language.clone(), h.name.clone());
+                    self.recorded.lock().unwrap().corpus_headers.push(header);
                     language = h.language;
                     name = h.name;
                     doc_count = h.doc_count;
