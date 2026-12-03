@@ -3244,10 +3244,10 @@ export type StreamSearchRequest = Message<"ai.protomolt.search.v1.StreamSearchRe
   } | {
     /**
      * Abandons the scan. A shard that reads it before its scan ends stops
-     * emitting, answers `completed = false` and closes the stream. Nothing
-     * orders it against the end of the scan, so a shard that reads it only
-     * afterwards may still certify `completed = true`: the sender must
-     * discard whatever the stream delivers after its Stop.
+     * at its next check, answers `completed = false` and closes the
+     * stream. Nothing orders it against the end of the scan, so a shard
+     * that reads it only afterwards may still certify `completed = true`:
+     * the sender must discard whatever the stream delivers after its Stop.
      *
      * @generated from field: ai.protomolt.search.v1.StopStreamSearch stop = 3;
      */

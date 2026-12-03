@@ -1716,10 +1716,10 @@ message StreamSearchRequest {
     // calibration block; floors only rise (lower values are ignored).
     FloorUpdate floor_update = 2;
     // Abandons the scan. A shard that reads it before its scan ends stops
-    // emitting, answers `completed = false` and closes the stream. Nothing
-    // orders it against the end of the scan, so a shard that reads it only
-    // afterwards may still certify `completed = true`: the sender must
-    // discard whatever the stream delivers after its Stop.
+    // at its next check, answers `completed = false` and closes the
+    // stream. Nothing orders it against the end of the scan, so a shard
+    // that reads it only afterwards may still certify `completed = true`:
+    // the sender must discard whatever the stream delivers after its Stop.
     StopStreamSearch stop = 3;
     // Only after IdentityReady, exactly once. Select the final winning IDs
     // from this stream's scan snapshot; an empty selection releases it.

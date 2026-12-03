@@ -113,8 +113,8 @@ impl StreamSignals {
 #[cfg(feature = "net")]
 /// Fold one typed UDP signal into its stream state. Anything malformed or
 /// addressed to an unknown token is dropped. A UDP cancel is advisory only:
-/// it makes the node return `completed = false`, and the authoritative gRPC
-/// stream carries the matching `StopStreamSearch`.
+/// a node that reads it before its scan ends returns `completed = false`, and
+/// the authoritative gRPC stream carries the matching `StopStreamSearch`.
 pub(in crate::node) fn apply_stream_datagram(
     signals: &std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>,
     key: Option<&crate::security::UdpKey>,
