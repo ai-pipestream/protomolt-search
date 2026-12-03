@@ -273,9 +273,11 @@ impl CoordinatorServiceImpl {
         self.ensure_shard_vector_rows().await;
         // The request's one reading of `shard_pruning`: the open, the
         // completion state and the evidence all take this mask.
+        #[cfg(test)]
+        open_hooks::reach(query.request_id, open_hooks::Point::BeforeMask);
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
         #[cfg(test)]
-        open_hooks::run_after_mask(query.request_id);
+        open_hooks::reach(query.request_id, open_hooks::Point::AfterMask);
         let known = Self::filter_known(query.filters, mask.as_ref());
         let fanout = self.open_stream_context(open, mask.as_ref())?;
         let collector = StreamCollector::new(query.k, query.collapse);

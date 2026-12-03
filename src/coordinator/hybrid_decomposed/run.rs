@@ -28,9 +28,17 @@ pub(super) struct DecomposedRun<'a> {
 
 impl<'a> DecomposedRun<'a> {
     pub(super) fn new(coordinator: &CoordinatorServiceImpl, round: HybridRound<'a>) -> Self {
+        #[cfg(test)]
+        open_hooks::reach(
+            round.query().input().request_id(),
+            open_hooks::Point::BeforeMask,
+        );
         let mask = coordinator.vector_scan_mask(round.query().input().filters().tree.as_ref());
         #[cfg(test)]
-        open_hooks::run_after_mask(round.query().input().request_id());
+        open_hooks::reach(
+            round.query().input().request_id(),
+            open_hooks::Point::AfterMask,
+        );
         let known =
             CoordinatorServiceImpl::filter_known(round.query().input().filters(), mask.as_ref());
         let shards = coordinator.node_addrs.len();

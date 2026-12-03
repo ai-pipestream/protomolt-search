@@ -1,7 +1,7 @@
-//! One skip set per streaming request: `shard_pruning` changes
-//! after the request fixed which shards the placement tree skips and
-//! before the stream opens, and the request still opens, awaits and
-//! reports exactly that set.
+//! One skip set per streaming request: `shard_pruning` changes right
+//! before or right after the request reads which shards the placement
+//! tree skips, and the request still opens, awaits and reports the
+//! shards of its one reading, with the filter each of them was sent.
 
 use super::*;
 use crate::node::{Bm25Shard, NodeConfig, NodeServiceImpl};
@@ -9,11 +9,34 @@ use crate::node::{Bm25Shard, NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::placement::{Placement, PlacementNodeConfig, PlacementTreeConfig};
 use crate::postings::{AnalyzedDoc, Bm25Store, ColumnKind};
+use open_hooks::Point;
 
 const DIM: usize = 16;
 const K: u32 = 4;
+
+/// A filter whose answer is two rows, pruned or not.
+#[derive(Clone, Copy)]
+struct Filter {
+    name: &'static str,
+    cel: &'static str,
+    /// The shards pruning skips for it.
+    skips: [bool; 2],
+}
+
 /// Skips shard 0 (the rows before 2000) when pruning is on.
-const RECENT: &str = "year >= 2000";
+const RECENT: Filter = Filter {
+    name: "recent",
+    cel: "year >= 2000",
+    skips: [true, false],
+};
+
+/// Skips no shard, but shard 0's leaf implies it, so pruning sends
+/// shard 0 no filter and counts the clause as resolved there.
+const OLD: Filter = Filter {
+    name: "old",
+    cel: "year < 2000",
+    skips: [false, false],
+};
 
 /// A shard holding one row per year, each with the word "word".
 fn shard(offset: u64, years: &[i64]) -> NodeServiceImpl {
@@ -75,19 +98,67 @@ fn local(pruning: bool) -> CoordinatorServiceImpl {
     placed(CoordinatorServiceImpl::with_local_nodes(nodes), pruning)
 }
 
-/// Flip `shard_pruning` on `coordinator` right after the request
-/// `request_id` read it, before its stream opens.
-fn flip_after_mask(coordinator: &CoordinatorServiceImpl, request_id: &str) {
-    let knobs = Arc::clone(coordinator.knobs());
-    let flipped = (!knobs.shard_pruning()).to_string();
-    open_hooks::after_mask(request_id, move || {
-        knobs.set("shard_pruning", &flipped).unwrap();
-    });
+/// One case: a filter, the starting `shard_pruning`, and the point in
+/// the request where it flips.
+#[derive(Clone, Copy)]
+struct Case {
+    filter: Filter,
+    pruning: bool,
+    point: Point,
 }
 
-/// The shards a request opens and awaits when it skips under `pruning`.
-fn kept(pruning: bool) -> Vec<bool> {
-    vec![!pruning, true]
+impl Case {
+    /// Each filter, from each starting setting, flipped at each point.
+    fn over(filters: &[Filter]) -> Vec<Case> {
+        let mut cases = Vec::new();
+        for &filter in filters {
+            for pruning in [false, true] {
+                for point in [Point::BeforeMask, Point::AfterMask] {
+                    cases.push(Case {
+                        filter,
+                        pruning,
+                        point,
+                    });
+                }
+            }
+        }
+        cases
+    }
+
+    fn id(self, path: &str) -> String {
+        let Case {
+            filter,
+            pruning,
+            point,
+        } = self;
+        format!("mask-{path}-{}-{pruning}-{point:?}", filter.name)
+    }
+
+    /// The setting the request's one reading sees: already flipped when
+    /// the flip comes before it.
+    fn read(self) -> bool {
+        self.pruning != (self.point == Point::BeforeMask)
+    }
+
+    /// The shards that reading opens, awaits and reports.
+    fn kept(self) -> Vec<bool> {
+        let read = self.read();
+        self.filter.skips.map(|skip| !(skip && read)).to_vec()
+    }
+
+    fn consulted(self) -> usize {
+        self.kept().into_iter().filter(|&kept| kept).count()
+    }
+
+    /// Flip `shard_pruning` on `coordinator` at this case's point of the
+    /// request `request_id`.
+    fn flip(self, coordinator: &CoordinatorServiceImpl, request_id: &str) {
+        let knobs = Arc::clone(coordinator.knobs());
+        let flipped = (!self.pruning).to_string();
+        open_hooks::at(request_id, self.point, move || {
+            knobs.set("shard_pruning", &flipped).unwrap();
+        });
+    }
 }
 
 /// What the stream open of `request_id` opened.
@@ -96,17 +167,17 @@ fn opened(request_id: &str) -> Vec<bool> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_streamed_search_keeps_the_skip_set_it_started_with() {
+async fn a_streamed_search_keeps_the_skip_set_it_read() {
     for collapse in [false, true] {
-        for pruning in [false, true] {
-            let coordinator = local(pruning);
-            let id = format!("mask-stream-{collapse}-{pruning}");
-            flip_after_mask(&coordinator, &id);
+        for case in Case::over(&[RECENT, OLD]) {
+            let coordinator = local(case.pruning);
+            let id = case.id(if collapse { "collapse" } else { "rows" });
+            case.flip(&coordinator, &id);
             let request = SearchRequest {
                 request_id: id.clone(),
                 k: K,
                 vector: vec![0.25; DIM],
-                filter: RECENT.into(),
+                filter: case.filter.cel.into(),
                 collapse_parents: collapse,
                 ..Default::default()
             };
@@ -114,11 +185,13 @@ async fn a_streamed_search_keeps_the_skip_set_it_started_with() {
                 .search_with_evidence(request, false)
                 .await
                 .unwrap_or_else(|e| panic!("{id}: {e}"));
-            assert_eq!(opened(&id), kept(pruning), "{id}: opened");
+            assert_eq!(opened(&id), case.kept(), "{id}: opened");
             // The evidence lists the shards the run consulted, no more.
-            let consulted = kept(pruning).into_iter().filter(|&kept| kept).count();
-            assert_eq!(exec.evidence.shards.len(), consulted, "{id}: evidence");
-            // Shard 1's two rows answer either way.
+            assert_eq!(
+                exec.evidence.shards.len(),
+                case.consulted(),
+                "{id}: evidence"
+            );
             let hits = if collapse {
                 response.groups.len()
             } else {
@@ -132,17 +205,17 @@ async fn a_streamed_search_keeps_the_skip_set_it_started_with() {
 #[cfg(feature = "net")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
-    for pruning in [false, true] {
-        let coordinator = local(pruning);
-        let id = format!("mask-decomposed-{pruning}");
-        flip_after_mask(&coordinator, &id);
+    for case in Case::over(&[RECENT]) {
+        let coordinator = local(case.pruning);
+        let id = case.id("decomposed");
+        case.flip(&coordinator, &id);
         let request = HybridSearchRequest {
             text: "word".into(),
             vector: vec![0.25; DIM],
             analysis: Some(crate::analyzer::body_spec()),
             ..Default::default()
         };
-        let filters = RequestFilters::compile(&[], RECENT).unwrap();
+        let filters = RequestFilters::compile(&[], case.filter.cel).unwrap();
         let legs = HybridLegs {
             leg_k: K,
             vector_weight: 1.0,
@@ -158,19 +231,23 @@ async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
             .fanout_hybrid_with_terms(query)
             .await
             .unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(opened(&id), kept(pruning), "{id}: opened");
-        let consulted = kept(pruning).into_iter().filter(|&kept| kept).count();
-        assert_eq!(exec.evidence.shards.len(), consulted, "{id}: evidence");
+        assert_eq!(opened(&id), case.kept(), "{id}: opened");
+        assert_eq!(
+            exec.evidence.shards.len(),
+            case.consulted(),
+            "{id}: evidence"
+        );
         assert_eq!(hits.len(), 2, "{id}: hits");
     }
 }
 
-/// One relayed `StreamSearch` of the recent rows, read to the relay's
-/// summary; the request lane stays open until then.
+/// One relayed `StreamSearch` of the rows `filter` admits, read to the
+/// relay's summary; the request lane stays open until then.
 #[cfg(feature = "net")]
 async fn relay_scan(
     relay: &str,
     request_id: &str,
+    filter: Filter,
     collapse: bool,
 ) -> Result<StreamSearchSummary, Status> {
     let mut client = NodeServiceClient::connect(relay.to_string()).await.unwrap();
@@ -179,7 +256,7 @@ async fn relay_scan(
         vector: vec![0.25; DIM],
         candidate_depth: Some(K),
         collapse_parents: collapse,
-        filter: crate::cel::compile_filter(RECENT).unwrap(),
+        filter: crate::cel::compile_filter(filter.cel).unwrap(),
         ..Default::default()
     };
     let (lane, requests) = mpsc::channel(1);
@@ -212,17 +289,24 @@ async fn a_relay_awaits_the_children_it_opened() {
         tasks.push(task);
     }
     for collapse in [false, true] {
-        for pruning in [false, true] {
-            let coordinator = placed(CoordinatorServiceImpl::new(children.clone()), pruning);
-            let id = format!("mask-relay-{collapse}-{pruning}");
-            flip_after_mask(&coordinator, &id);
+        for case in Case::over(&[RECENT]) {
+            let coordinator = placed(CoordinatorServiceImpl::new(children.clone()), case.pruning);
+            let id = case.id(if collapse {
+                "relay-collapse"
+            } else {
+                "relay-rows"
+            });
+            case.flip(&coordinator, &id);
             let (relay, _service, task) = crate::harness::start_relay_over(coordinator).await;
-            let summary = relay_scan(&relay, &id, collapse)
+            let summary = relay_scan(&relay, &id, case.filter, collapse)
                 .await
                 .unwrap_or_else(|e| panic!("{id}: {e}"));
             assert!(summary.completed, "{id}: completed");
-            assert_eq!(opened(&id), kept(pruning), "{id}: opened");
-            assert_eq!(summary.emitted, 2, "{id}: shard 1's rows");
+            assert_eq!(opened(&id), case.kept(), "{id}: opened");
+            assert_eq!(summary.emitted, 2, "{id}: the filter's two rows");
+            // The one leaf resolves: on the shard holding `year`, or by
+            // the placement leaf that skipped or implied it.
+            assert_eq!(summary.filter_columns_known, [true], "{id}: known");
             task.abort();
         }
     }

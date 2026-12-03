@@ -9,6 +9,8 @@ use tokio::sync::watch;
 use tokio::time::Sleep;
 use tonic::Status;
 
+#[cfg(test)]
+use crate::coordinator::open_hooks;
 use crate::coordinator::{RequestFilters, ShardVectorRowProbe, StreamFanout, StreamOpen};
 use crate::pb::{stream_search_response, StreamSearchResponse, StreamSearchSummary};
 use crate::placement::ShardMask;
@@ -76,11 +78,13 @@ pub(super) async fn relay_stream(
     }
     // One reading of `shard_pruning` seeds both the children opened and
     // the summaries awaited.
+    #[cfg(test)]
+    open_hooks::reach(&args.start.request_id, open_hooks::Point::BeforeMask);
     let mask = args
         .coordinator
         .vector_scan_mask(args.filters.tree.as_ref());
     #[cfg(test)]
-    crate::coordinator::open_hooks::run_after_mask(&args.start.request_id);
+    open_hooks::reach(&args.start.request_id, open_hooks::Point::AfterMask);
     let mut fanout = open_fanout(&args, mask.as_ref())?;
     let mut state = ForwardState::new(&args, mask.as_ref(), n);
     let mut lanes = Lanes {
