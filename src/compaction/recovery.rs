@@ -84,12 +84,15 @@ pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io:
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
+    let mut file = std::fs::File::create(&tmp)?;
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
+        // The temporary file is this call's own; left behind, a restart
+        // under another pid would never write over it.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    std::fs::rename(&tmp, &path)?;
     #[cfg(test)]
     if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
         return Err(std::io::Error::other(

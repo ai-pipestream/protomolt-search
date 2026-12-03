@@ -258,3 +258,40 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
+
+/// A marker that cannot be read back after a failed write may be this run's,
+/// so the run neither rolls it back nor cleans up: the staged outputs, the
+/// work directory and the manifest stay as they are, the marker write leaves
+/// no temporary file, and the next run is refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_marker_after_a_failed_write_keeps_everything() {
+    let (index_path, node) = walless_fixture("unreadable-marker", 120);
+    let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
+    let before = std::fs::read(&manifest).unwrap();
+    // A directory at the marker's path: the rename onto it fails, and so
+    // does reading it back.
+    std::fs::create_dir(marker_path(&index_path)).unwrap();
+    let mut tmp = marker_path(&index_path).into_os_string();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Internal, "{status}");
+    assert!(
+        status.message().contains("write the compaction marker"),
+        "{status}"
+    );
+    assert!(!PathBuf::from(tmp).exists());
+    assert_ne!(unpublished_outputs(&index_path), Vec::<String>::new());
+    assert!(default_work_dir(&index_path).exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(served_texts(&node).len(), 120);
+
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert!(
+        status.message().contains("compaction work directory")
+            && status.message().contains("is not empty"),
+        "{status}"
+    );
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
