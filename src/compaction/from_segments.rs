@@ -28,9 +28,10 @@ mod prepare;
 
 impl NodeServiceImpl {
     /// The from-segments compaction of a catalog without a WAL, start to
-    /// closing flush. On any failure before the cutover commits, the live
-    /// shard is untouched and the staged outputs are removed; on a failure
-    /// before the commit marker is written, the work directory is removed too.
+    /// closing flush. On any failure before the cutover swaps the serving
+    /// state, the live shard is untouched and the staged outputs are removed;
+    /// on a failure before the commit marker is written, the work directory is
+    /// removed too.
     pub(super) fn compact_from_segments(
         &self,
         request: &CompactShardRequest,
@@ -54,6 +55,7 @@ impl NodeServiceImpl {
                 ..Default::default()
             });
         }
+        super::probe_hard_links(&pre.index_path)?;
         std::fs::create_dir_all(&pre.work_dir)
             .map_err(|e| Status::internal(format!("mkdir {}: {e}", pre.work_dir.display())))?;
         let mut marker_written = false;
@@ -123,6 +125,9 @@ impl NodeServiceImpl {
             let guard = crate::node::read_shard(&self.state);
             (crate::node::physical_rows(&guard), guard.stats_epoch)
         };
+        #[cfg(test)]
+        segment_staging_hook::run(Point::ClosingFlush, self, &pre.index_path)
+            .map_err(|error| Status::internal(format!("closing flush hook: {error}")))?;
         let closing = Instant::now();
         self.closing_flush()?;
         let closing_flush_ms = closing.elapsed().as_millis() as u64;

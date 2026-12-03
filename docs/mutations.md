@@ -191,54 +191,68 @@ operator archives it (`docs/resharding.md`, retention).
 
 ### Crash safety
 
-The cutover writes `<index>.compact-commit` before it renames anything and
-removes it only after the closing flush has put the new generation's images
-on disk; the old generation is retired after that. A marker found at open
-(`recover_generation`) means the closing flush never ran, and the node rolls
-back: it restores `<index>.snap-old` or removes the compacted generation
-directory, restores `segments.json` from the copy the cutover kept and
-removes the staged segments, removes the rewritten WAL generation, and
-removes the marker — every rename undone where it happened and skipped
-where it did not. The generation it returns to is the one the shard was on,
-which holds everything that was ever flushed: the product's durability point
-is `Flush`, and the closing flush is the first flush of the new generation.
-Rows acked between the cutover and that flush are lost by a crash in that
-window exactly as un-flushed ingest always is. The work directory is left
+The cutover writes `<index>.compact-commit` before it renames anything.
+Removing that marker, with the directory sync after it, is the commit: the
+closing flush runs it once the new generation's images are on disk, and the
+commit then retires the replaced segments (the superseded WAL generation
+stays as history, as above). A marker found at open (`recover_interrupted`)
+means the cutover never committed, and the node rolls back: it puts back the
+live-docs sidecar the cutover kept, removes the rewritten WAL generation,
+restores `segments.json` from the copy the cutover kept, removes every
+segment directory that manifest does not publish (the staged outputs and
+whatever the new generation sealed), and removes the marker last. Each step
+is undone where it happened and skipped where it did not, so a rollback that
+is itself interrupted runs again at the next open. The generation it returns
+to is the one the shard was on, which holds every row a Flush acked: the
+product's durability point is `Flush`, and no Flush acks until the cutover
+commits. Rows ingested between the cutover and the commit are lost by a
+rollback exactly as un-flushed ingest always is. The work directory is left
 for inspection after a rollback and refused by name until removed.
 
-The cutover also keeps the live-docs sidecar it found, as
-`<index>.live.pre-compact`, and the rollback puts it back: every flush of
-the new generation rewrites the sidecar for that generation's rows.
+The cutover keeps the live-docs sidecar it found as
+`<index>.live.pre-compact`, a hard link taken under the shard's write lock:
+every flush of the new generation replaces the sidecar by rename for that
+generation's rows, and the link keeps the bytes the rollback puts back.
+Without a sidecar to keep, the rollback removes any a flush wrote since. The
+index directory must therefore support hard links; compaction probes for
+them before it builds anything and refuses by name where they are missing.
 
 Before the marker nothing is published. A run without a WAL whose install is
 refused there (the serving layout or snapshot changed, the catalog's
-publication is uncertain, or the manifest copy or the marker cannot be
-written) answers that refusal and removes its staged outputs and its work
-directory, so the same request runs once the cause is cleared; an uncertain
-publication is settled by reopening the shard. Only the manifest copy, the
-kept sidecar and the temporary file of a write that failed may stay; nothing
-reads them without a marker. A marker whose rename landed before its directory sync
+publication is uncertain, or the sidecar cannot be kept, or the manifest
+copy or the marker cannot be written) answers that refusal and removes its
+staged outputs and its work directory, so the same request runs once the
+cause is cleared; an uncertain publication is settled by reopening the
+shard. Only the kept sidecar, the manifest copy and the temporary file of a
+write that failed may stay; nothing reads them without a marker, and the
+next cutover replaces them. A marker whose rename landed before its directory sync
 failed counts as written and is rolled back at once, before a later seal can
 publish past the manifest copy it would restore. That rollback, like the one
 after a publication that fails past the marker, leaves the work directory. A
 marker on disk that is not the run's own is left in place, and an operator
 has to resolve it before the shard reopens: its rollback would restore the
-manifest copy this run just wrote. A marker that cannot be read keeps the
-staged outputs and the work directory, so the next run is refused by name.
+manifest copy and the sidecar copy this run just wrote. A marker that cannot
+be read keeps the staged outputs and the work directory, so the next run is
+refused by name.
 
-Removing the marker, with the directory sync after it, is the commit. A
-closing flush that cannot remove the marker, or cannot sync once it has,
-fails and leaves the cutover pending. It has already sealed the tail and
-rewritten the sidecar, and every later Flush does the same before it
-retries the removal and the sync; none answers success until one commits,
-so no Flush acks a row the next open could roll back. Until then
-compaction, snapshot installs, segment publication and WAL reads refuse,
-and a restart rolls back to the generation the cutover replaced. A marker
-gone before the commit removed it refuses the commit: something else
-resolved the cutover, and a reopen settles what the shard serves. Once a
-Flush commits, the replaced segments, the manifest copy and the sidecar
-copy are retired, a failure there only logged; the work directory stays
-and refuses the next compaction until it is removed.
+A closing flush that cannot commit fails and leaves the cutover pending,
+whether it failed before the commit or could not remove the marker or sync
+once it had. It may already have sealed the tail and rewritten the sidecar,
+and every later Flush does the same before it retries the commit; none
+answers success until one commits, so no Flush acks a row the next open
+could roll back. A retried sync relies on the filesystem failing a sync
+again while the removal is not yet durable, as a journaling filesystem does.
+Until the commit, compaction, snapshot installs, segment publication and WAL
+reads refuse, and a restart rolls back to the generation the cutover
+replaced. WAL reads also refuse in the moment between any cutover and its
+closing flush; their callers retry on their next pass. A marker gone before
+the commit removed it (removed by hand, or by a removal whose error arrived
+after the unlink landed, as a network filesystem can report) leaves no way
+to tell what is live: every Flush fails, naming the marker, until the shard
+is reopened, and the reopen serves what is on disk. Once a Flush commits,
+the replaced segments, the manifest copy and the sidecar copy are retired, a
+failure there only logged; the work directory stays and refuses the next
+compaction until it is removed.
 
 ### Costs
 
@@ -249,8 +263,7 @@ and refuses the next compaction until it is removed.
 - Peak disk is the old generation plus the new: the work directory holds
   the dense image (or staged segments) and the rewritten WAL generation
   until cutover, and the old image, catalog entries, and WAL generation stay
-  until the closing flush retires them (the WAL generation stays until
-  archived).
+  until the commit retires them (the WAL generation stays until archived).
 - The write-lock window includes the live WAL fence, the shadow WAL fsync,
   the marker, three or four renames, and the state swap. No records or analysis
   run under that lock; all post-cutoff records are applied during unlocked tail

@@ -247,3 +247,28 @@ pub(in crate::compaction) fn probe_same_filesystem(
         ))
     })
 }
+
+/// Probe for hard links beside the index before anything is built: the
+/// cutover keeps the live-docs sidecar by linking it.
+pub(in crate::compaction) fn probe_hard_links(index_path: &Path) -> Result<(), Status> {
+    let mut name = index_path.as_os_str().to_owned();
+    name.push(format!(".link-probe-{}", std::process::id()));
+    let probe = PathBuf::from(&name);
+    name.push(".link");
+    let link = PathBuf::from(name);
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&probe, b"probe")
+        .map_err(|e| Status::internal(format!("write {}: {e}", probe.display())))?;
+    let linked = std::fs::hard_link(&probe, &link);
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_file(&probe);
+    linked.map_err(|e| {
+        Status::failed_precondition(format!(
+            "a compaction cutover keeps the live-docs sidecar {} as a hard link, and the \
+             filesystem holding it refused one ({} -> {}: {e})",
+            crate::node::live_docs_sidecar_path(index_path).display(),
+            probe.display(),
+            link.display()
+        ))
+    })
+}

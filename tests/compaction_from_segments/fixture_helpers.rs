@@ -70,25 +70,45 @@ pub(super) fn rollback_fixture() -> RollbackFixture {
 }
 
 /// Write the interrupted-cutover marker naming the staged and replaced
-/// segment ids.
+/// segment ids, and a live-docs sidecar the cutover kept.
 pub(super) fn write_rollback_marker(fixture: &RollbackFixture) {
     std::fs::write(
         &fixture.marker_path,
         serde_json::json!({
-            "format": 1,
-            "layout": "segments",
+            "format": 2,
             "old_wal_generation": 0,
             "new_wal_generation": 0,
             "walless": true,
             "work_dir": fixture.dir.join("work"),
-            "previous_snapshot": false,
-            "legacy_files": [],
             "staged_segments": ["cmp-000007-0000"],
             "replaced_segments": ["seg-00000001"],
+            "live_docs_kept": true,
         })
         .to_string(),
     )
     .unwrap();
+}
+
+fn kept_sidecar_path(fixture: &RollbackFixture) -> PathBuf {
+    let mut name =
+        pipestream_search::node::live_docs_sidecar_path(&fixture.index_path).into_os_string();
+    name.push(".pre-compact");
+    PathBuf::from(name)
+}
+
+/// A live-docs sidecar a flush of the new generation rewrote, beside the
+/// copy the cutover kept.
+pub(super) fn write_rewritten_sidecar(fixture: &RollbackFixture) {
+    let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
+    std::fs::write(live, b"rewritten by a flush").unwrap();
+    std::fs::write(kept_sidecar_path(fixture), b"kept by the cutover").unwrap();
+}
+
+/// The rollback put the kept sidecar back and left no copy.
+pub(super) fn assert_sidecar_restored(fixture: &RollbackFixture) {
+    let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
+    assert_eq!(std::fs::read(live).unwrap(), b"kept by the cutover");
+    assert!(!kept_sidecar_path(fixture).exists());
 }
 
 /// Append one 3-row lattice source segment (positions, integer column,

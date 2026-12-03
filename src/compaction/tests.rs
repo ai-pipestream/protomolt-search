@@ -17,6 +17,7 @@ use prost::Message;
 use std::sync::Arc;
 
 pub(in crate::compaction) mod failed_commit;
+mod pending_restart;
 mod shadow_flush;
 mod walless;
 mod walless_fixture;

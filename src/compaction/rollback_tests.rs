@@ -1,6 +1,9 @@
 //! The live-docs sidecar a cutover keeps comes back on a rollback, however
 //! far the new generation got.
 
+use std::path::PathBuf;
+
+use super::super::recovery::keep_live_docs;
 use super::*;
 
 /// A shard directory with a sidecar holding `bytes`, or none.
@@ -83,5 +86,30 @@ fn keeping_replaces_a_copy_an_earlier_commit_left() {
     flush_sidecar(&index_path, b"after");
     restore_live_docs(&index_path, &marker(true));
     assert_eq!(sidecar(&index_path).as_deref(), Some(&b"current"[..]));
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A marker from another build's format is refused by its format, before
+/// the fields this build's rollback needs are read.
+#[test]
+fn a_marker_of_another_format_is_refused_by_its_format() {
+    let index_path = shard_with_sidecar("format", Some(b"before"));
+    let older = serde_json::json!({
+        "format": 1,
+        "old_wal_generation": 0,
+        "new_wal_generation": 0,
+        "walless": true,
+        "work_dir": index_path.with_extension("work"),
+        "staged_segments": [],
+        "replaced_segments": [],
+    });
+    std::fs::write(marker_path(&index_path), older.to_string()).unwrap();
+    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("has format 1 and this build rolls back only format"),
+        "{message}"
+    );
+    assert!(marker_path(&index_path).is_file());
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
