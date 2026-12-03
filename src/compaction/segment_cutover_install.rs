@@ -47,9 +47,10 @@ fn install_fenced(
     if let Err(error) = write_marker(&pre.index_path, &marker) {
         // A rename that landed before its directory sync failed leaves this
         // marker on disk. Roll it back now, while nothing is published past
-        // its manifest copy; at a later open the copy would drop every seal
-        // made since. Another run's marker is not this run's to roll back,
-        // and one that cannot be read keeps everything for the open.
+        // its manifest copy; left for the open, it would make every Flush
+        // and seal refuse until then. Another run's marker is not this
+        // run's to roll back, and one that cannot be read keeps everything
+        // for the open.
         let landed = marker_on_disk(&pre.index_path, &marker);
         *marker_written = landed != Some(false);
         if landed == Some(true) {

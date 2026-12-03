@@ -138,6 +138,9 @@ impl NodeServiceImpl {
         let sealed = self.seal_tail_with(mode)?;
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
+        // The seal checked under a lock it has since dropped; a cutover may
+        // have left its marker in between, and this lock covers the ack.
+        self.check_no_stranded_marker(&guard)?;
         let num_vectors = guard.index.as_ref().map_or(0, |i| i.len() as u64);
         let num_documents = guard.bm25.as_ref().map_or(0, |b| b.doc_count());
         // The sealed view comes first: a documents-only segment holds

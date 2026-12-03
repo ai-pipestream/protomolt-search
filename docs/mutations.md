@@ -201,14 +201,17 @@ manifest copy the cutover kept over `segments.json`, removes every segment
 directory that manifest does not publish (the staged outputs, whatever the
 new generation sealed, and staging temporaries), puts back the live-docs
 sidecar the cutover kept, removes the rewritten WAL generation, removes the
-marker, and then the manifest copy. Each step is undone where it happened and
-skipped where it did not, so a rollback that is itself interrupted runs
-again at the next open. A marker that cannot be read, one of another format,
-or one without its manifest copy (a state the cutover never leaves) stops
-the open before anything changes. The generation the rollback returns to is
+marker, and then the manifest copy. Every step can run again (the manifest
+is rewritten from the copy, and the other steps skip what is already
+undone), so a rollback that is itself interrupted runs again at the next
+open; an open with no marker removes a manifest copy left behind. A marker
+that cannot be read, one of another format, or one without a manifest copy
+that parses (a state the cutover never leaves) stops the open before
+anything changes. The generation the rollback returns to is
 the one the shard was on, which holds every row a Flush acked: the product's
-durability point is `Flush`, and no Flush acks until the cutover commits,
-nor while a marker is on disk with no cutover pending. Rows ingested between
+durability point is `Flush`, and no Flush acks and no WAL read serves a
+record until the cutover commits, nor while a marker is on disk with no
+cutover pending. Rows ingested between
 the cutover and the commit are lost by a rollback exactly as un-flushed
 ingest always is. The work directory is left for inspection after a rollback
 and refused by name until removed.
@@ -228,21 +231,24 @@ publication is uncertain, or the sidecar cannot be kept, or the manifest
 copy or the marker cannot be written) answers that refusal and removes its
 staged outputs and its work directory, so the same request runs once the
 cause is cleared; an uncertain publication is settled by reopening the
-shard. Only the kept sidecar and the manifest copy may stay, which nothing
-reads without a marker and the next cutover replaces, and the copy's
-temporary file `segments.json.pre-compact.tmp-<pid>` after a write that
-failed, which nothing reads and a run under another process id leaves
-alone. A marker whose rename landed before its directory sync failed counts
-as written and is rolled back at once, before a later seal can
-publish past the manifest copy it would restore. That rollback, like the one
-after a publication that fails past the marker, leaves the work directory. A
+shard. Only the kept sidecar and the manifest copy may stay (nothing reads
+them without a marker, the next open removes the copy, and the next cutover
+replaces both), and the copy's temporary file
+`segments.json.pre-compact.tmp-<pid>` after a write that failed, which
+nothing reads and a run under another process id leaves alone. On this path
+a marker whose rename landed before its directory sync failed counts as
+written and is rolled back at once, so the shard keeps flushing; a run with
+a WAL leaves that marker in place, and the refusals below hold until a
+reopen rolls it back. The rollback at once, like the one after a publication that
+fails past the marker, leaves the work directory. A
 marker on disk that is not the run's own is left in place, and an operator
 has to resolve it before the shard reopens: its rollback would restore the
 manifest copy and the sidecar copy this run just wrote. A marker that cannot
 be read keeps the staged outputs and the work directory, so the next run is
 refused by name. While any marker is on disk with no cutover pending,
-Flush, seals, segment publication and snapshot installs refuse, naming it,
-because the next open rolls the shard back to the manifest it names.
+Flush, seals, segment publication, snapshot installs and WAL reads refuse,
+naming it, because the next open rolls the shard back to the manifest it
+names, or stops if it cannot read the marker.
 
 A closing flush that cannot commit fails and leaves the cutover pending,
 whether it failed before the commit or could not remove the marker or sync

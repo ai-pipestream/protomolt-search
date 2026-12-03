@@ -52,7 +52,7 @@ async fn a_failed_marker_removal_loses_no_row_a_later_flush_acked_on_the_wal_pat
 
 /// A WAL read while the commit is pending: the records it would hand out
 /// live in the generation the next open would remove.
-fn read_wal_from(node: &NodeServiceImpl, generation: u64) -> Result<(), Status> {
+pub(super) fn read_wal_from(node: &NodeServiceImpl, generation: u64) -> Result<(), Status> {
     use crate::pb::node_service_server::NodeService;
     tokio::runtime::Handle::current()
         .block_on(
@@ -150,12 +150,14 @@ fn run_interrupted_rollbacks() {
         })
         .is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
-        assert_eq!(marker_path(&index_path).is_file(), interrupted);
+        // The marker goes in the last step but one; the copy, after it.
+        assert_eq!(marker_path(&index_path).is_file(), interrupted && steps < 5);
         assert_rolled_back(&mut fixture, config, &flushed);
         if !interrupted {
             // Restoring the manifest, removing unpublished segments,
-            // restoring the sidecar and removing the rewritten generation.
-            assert_eq!(steps, 5, "a WAL-path rollback has four steps");
+            // restoring the sidecar, removing the rewritten generation and
+            // removing the marker.
+            assert_eq!(steps, 6, "a WAL-path rollback has five steps");
             break;
         }
         steps += 1;
@@ -295,4 +297,49 @@ async fn a_filesystem_refusing_hard_links_refuses_the_run_on_the_wal_path() {
     tokio::task::spawn_blocking(run_link_probe_refusal)
         .await
         .unwrap();
+}
+
+/// A sidecar the cutover cannot keep refuses the run before its marker:
+/// nothing is copied, moved or left pending, and the run goes through once
+/// the cause is cleared.
+fn run_keep_refused() {
+    let fixture = Fixture::new();
+    fixture.append(0);
+    fixture.node.flush_index().unwrap();
+    let index_path = fixture.config.index_path.clone().unwrap();
+    let live = crate::node::live_docs_sidecar_path(&index_path);
+    let _ = std::fs::remove_file(&live);
+    // A directory cannot be hard-linked.
+    std::fs::create_dir(&live).unwrap();
+    let status = fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .expect_err("the keep fails");
+    assert!(
+        status.message().contains("keep the live-docs sidecar"),
+        "{status}"
+    );
+    let root = crate::node::segments_root(&index_path);
+    assert!(!super::super::manifest_backup_path(&root).exists());
+    assert!(!marker_path(&index_path).exists());
+    assert!(!wal::gen_dir(&wal::wal_dir(&index_path), 1).exists());
+    assert!(fixture
+        .node
+        .state
+        .read()
+        .unwrap()
+        .pending_compaction
+        .is_none());
+
+    std::fs::remove_dir(&live).unwrap();
+    std::fs::remove_dir_all(crate::compaction::default_work_dir(&index_path)).unwrap();
+    fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sidecar_the_cutover_cannot_keep_refuses_it_before_the_marker_on_the_wal_path() {
+    tokio::task::spawn_blocking(run_keep_refused).await.unwrap();
 }

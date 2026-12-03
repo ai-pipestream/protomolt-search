@@ -37,6 +37,10 @@ async fn pending_after_more_seals(node: &NodeServiceImpl, appended: usize) {
     node.flush_index()
         .expect_err("a Flush retries the pending commit");
     assert_eq!(FAIL_COMMIT.with(std::cell::Cell::take), None);
+    // A staging temporary a crash left, which no manifest publishes.
+    let index_path = node.config.index_path.as_ref().unwrap();
+    let segments = crate::node::segments_root(index_path).join("segments");
+    std::fs::create_dir(segments.join(".tmp-0-0-0")).unwrap();
 }
 
 /// The reopened shard serves `flushed`, holds nothing a rollback left, and
@@ -100,16 +104,17 @@ async fn a_rollback_interrupted_after_any_step_runs_again_at_the_next_open() {
         })
         .is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
-        assert_eq!(marker_path(&index_path).is_file(), interrupted);
+        // The marker goes in the last step but one; the copy, after it.
+        assert_eq!(marker_path(&index_path).is_file(), interrupted && steps < 4);
 
         let node = NodeServiceImpl::open(config, None).unwrap();
         assert_rolled_back(&node, &index_path, &flushed);
         drop(node);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         if !interrupted {
-            // Restoring the manifest, removing unpublished segments and
-            // restoring the sidecar.
-            assert_eq!(steps, 4, "a from-segments rollback has three steps");
+            // Restoring the manifest, removing unpublished segments,
+            // restoring the sidecar and removing the marker.
+            assert_eq!(steps, 5, "a from-segments rollback has four steps");
             break;
         }
         steps += 1;

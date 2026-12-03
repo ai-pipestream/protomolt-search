@@ -73,13 +73,15 @@ impl NodeServiceImpl {
             Status::failed_precondition("this shard has no WAL; live catch-up is unavailable")
         })?;
         // The next open would roll a pending cutover back and remove the
-        // generation these records live in.
+        // generation these records live in, or roll a stranded marker's
+        // cutover back and cut off the records past its manifest.
         if guard.pending_compaction.is_some() {
             return Err(Status::failed_precondition(
                 "a compaction cutover is pending its closing flush on this shard; call Flush \
                  before reading the WAL",
             ));
         }
+        self.check_no_stranded_marker(&guard)?;
         if req.generation != wal.generation() {
             return Err(Status::failed_precondition(format!(
                 "WAL generation mismatch: requested {}, live {}",

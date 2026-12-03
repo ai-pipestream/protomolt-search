@@ -156,11 +156,12 @@ impl NodeServiceImpl {
     }
 
     /// Refuse while a compaction commit marker is on disk with no cutover
-    /// pending: an install that could not roll its marker back (or an
-    /// operator) left it, and the next open rolls the shard back to the
-    /// manifest it names. A seal (and so a Flush, which freezes its tail
-    /// first), a publication or a snapshot install now would ack or publish
-    /// what that open discards.
+    /// pending: an install that failed past its marker and did not roll it
+    /// back (or an operator) left it. The next open rolls the shard back to
+    /// the manifest it names, or stops if it cannot read the marker; either
+    /// way a seal (and so a Flush, which freezes its tail first), a
+    /// publication or a snapshot install now would ack or publish what that
+    /// open does not serve.
     pub(in crate::node) fn check_no_stranded_marker(
         &self,
         guard: &ShardState,
@@ -181,8 +182,9 @@ impl NodeServiceImpl {
         if on_disk {
             return Err(Status::failed_precondition(format!(
                 "compaction marker {} is on disk with no cutover pending: the next open rolls \
-                 this shard back to the manifest it names, so nothing is flushed, sealed or \
-                 published until the shard is reopened",
+                 this shard back to the manifest it names, or stops if it cannot read the \
+                 marker, so nothing is flushed, sealed, published or read from the WAL until \
+                 the shard is reopened",
                 marker.display()
             )));
         }

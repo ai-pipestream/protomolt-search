@@ -113,3 +113,26 @@ fn a_marker_of_another_format_is_refused_by_its_format() {
     assert!(marker_path(&index_path).is_file());
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
+
+/// A manifest copy that does not parse stops the rollback before it
+/// writes anything over the live manifest.
+#[test]
+fn a_manifest_copy_that_does_not_parse_stops_the_rollback_before_any_change() {
+    let index_path = shard_with_sidecar("torn-copy", Some(b"before"));
+    let root = crate::node::segments_root(&index_path);
+    std::fs::create_dir_all(&root).unwrap();
+    let live = SegmentCatalog::manifest_path(&root);
+    std::fs::write(&live, b"the compacted manifest").unwrap();
+    std::fs::write(manifest_backup_path(&root), b"{ torn").unwrap();
+    super::super::recovery::write_marker(&index_path, &marker(true)).unwrap();
+    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("does not parse") && message.contains("resolve by hand"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read(&live).unwrap(), b"the compacted manifest");
+    assert_eq!(sidecar(&index_path).unwrap(), b"before");
+    assert!(marker_path(&index_path).is_file());
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}

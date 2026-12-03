@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::segments::SegmentCatalog;
+use crate::segments::{SegmentCatalog, SegmentSetManifest};
 use crate::wal;
 
 use super::recovery::CommitMarker;
@@ -15,32 +15,31 @@ use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FOR
 /// Roll back a cutover that never committed: the marker at
 /// `<index path>.compact-commit` names what moved. The shard returns to
 /// the generation the compaction replaced, which holds every row a Flush
-/// acked: no Flush acks while a cutover is pending, and none while a
-/// marker is on disk without one. Every step is undone where it happened
-/// and skipped where it did not, and the marker goes last, so a rollback
-/// that is itself interrupted runs again at the next open. Runs when a
-/// persisted shard opens; a shard without a marker is untouched. Loud on
-/// stderr; a marker it cannot read, or a state the cutover cannot
-/// produce, is a hard stop that changes nothing.
+/// acked: no Flush acks, and no WAL read serves a record, while a cutover
+/// is pending or while a marker is on disk without one. Every step can run
+/// again (the manifest is rewritten from the copy, the other steps skip
+/// what is already undone), and the marker goes last but for the copy, so
+/// a rollback that is itself interrupted runs again at the next open.
+/// Runs when a persisted shard opens; a shard without a marker only loses
+/// a manifest copy left behind. Loud on stderr; a marker it cannot read,
+/// or a state the cutover cannot produce, is a hard stop that changes
+/// nothing.
 pub fn recover_interrupted(index_path: &Path) {
     let path = marker_path(index_path);
+    let root = crate::node::segments_root(index_path);
+    let copy = manifest_backup_path(&root);
     if !path.exists() {
+        // Nothing reads the copy without a marker: a commit whose retire
+        // failed, or a rollback cut short past its marker, left it.
+        if copy.exists() {
+            retire_copy(&copy);
+        }
         return;
     }
     let marker = read_marker(&path);
-    let root = crate::node::segments_root(index_path);
-    let copy = manifest_backup_path(&root);
-    if !copy.exists() {
-        // The copy is written before the marker and removed only after it,
-        // by the commit or by this rollback.
-        panic!(
-            "compaction rollback: {} exists but {} does not; the on-disk state is not one the \
-             cutover protocol produces — resolve by hand",
-            path.display(),
-            copy.display()
-        );
-    }
-    restore_manifest(&root, &copy);
+    let kept = read_copy(&path, &copy);
+    announce(&path, &marker);
+    restore_manifest(&root, &kept);
     step_done();
     remove_unpublished_segments(&root);
     step_done();
@@ -52,19 +51,24 @@ pub fn recover_interrupted(index_path: &Path) {
     }
     must("remove the marker", std::fs::remove_file(&path));
     must("fsync", crate::postings::fsync_parent(&path));
-    // Without the marker nothing reads the copy, and the next cutover
-    // writes its own over it.
-    if let Err(error) = std::fs::remove_file(&copy) {
-        eprintln!(
-            "compaction: removing {} failed ({error}); remove it by hand",
-            copy.display()
-        );
-    }
+    step_done();
+    retire_copy(&copy);
     eprintln!(
         "compaction: rolled back; the work directory {} was left for inspection and a retry \
          refuses it until it is removed",
         marker.work_dir.display()
     );
+}
+
+/// Remove a manifest copy no marker names. Only logged on failure: the
+/// next open, or the next cutover's own copy, replaces it.
+fn retire_copy(copy: &Path) {
+    if let Err(error) = std::fs::remove_file(copy) {
+        eprintln!(
+            "compaction: removing {} failed ({error}); remove it by hand",
+            copy.display()
+        );
+    }
 }
 
 fn must(what: &str, result: std::io::Result<()>) {
@@ -73,8 +77,8 @@ fn must(what: &str, result: std::io::Result<()>) {
     }
 }
 
-/// Read and announce the marker; one that cannot be read, or that another
-/// build's format wrote, is a hard stop.
+/// Read the marker; one that cannot be read, or that another build's
+/// format wrote, is a hard stop.
 fn read_marker(path: &Path) -> CommitMarker {
     #[derive(Deserialize)]
     struct Format {
@@ -93,8 +97,39 @@ fn read_marker(path: &Path) -> CommitMarker {
             path.display()
         );
     }
-    let marker: CommitMarker =
-        serde_json::from_slice(&bytes).unwrap_or_else(|error| unreadable(path, error));
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| unreadable(path, error))
+}
+
+/// The manifest copy the marker's cutover kept, read and parsed before
+/// anything changes. The copy is written before the marker and removed
+/// only after it, so a marker without a copy that parses is a state the
+/// cutover never leaves, and a hard stop.
+fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
+    let bytes = match std::fs::read(copy) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            impossible(marker, format!("{} does not", copy.display()))
+        }
+        Err(error) => panic!("compaction rollback: read {}: {error}", copy.display()),
+    };
+    if let Err(error) = serde_json::from_slice::<SegmentSetManifest>(&bytes) {
+        impossible(
+            marker,
+            format!("{} does not parse ({error})", copy.display()),
+        );
+    }
+    bytes
+}
+
+fn impossible(marker: &Path, copy_state: String) -> ! {
+    panic!(
+        "compaction rollback: {} exists but {copy_state}; the on-disk state is not one the \
+         cutover protocol produces — resolve by hand",
+        marker.display()
+    )
+}
+
+fn announce(path: &Path, marker: &CommitMarker) {
     if marker.walless {
         eprintln!(
             "compaction: {} names a from-segments cutover that never committed; rolling back to \
@@ -110,7 +145,6 @@ fn read_marker(path: &Path) -> CommitMarker {
             marker.old_wal_generation
         );
     }
-    marker
 }
 
 fn unreadable(path: &Path, error: serde_json::Error) -> ! {
@@ -163,20 +197,18 @@ fn remove_rewritten_generation(index_path: &Path, marker: &CommitMarker) {
     sync_dir(&wal_dir);
 }
 
-/// Write the kept manifest copy over the live manifest. The copy stays
-/// until the marker is gone, so a rollback cut short finds it again.
-fn restore_manifest(root: &Path, copy: &Path) {
+/// Write the kept manifest copy's bytes over the live manifest. The copy
+/// stays until the marker is gone, so a rollback cut short finds it again.
+fn restore_manifest(root: &Path, kept: &[u8]) {
+    use std::io::Write;
     let live = SegmentCatalog::manifest_path(root);
     let mut tmp = live.clone().into_os_string();
     tmp.push(".rollback");
     let tmp = PathBuf::from(tmp);
     must(
-        "copy the kept manifest",
-        std::fs::copy(copy, &tmp).map(drop),
-    );
-    must(
-        "sync the restored manifest",
-        std::fs::File::open(&tmp).and_then(|file| file.sync_all()),
+        "write the kept manifest",
+        std::fs::File::create(&tmp)
+            .and_then(|mut file| file.write_all(kept).and_then(|()| file.sync_all())),
     );
     must(
         "restore the segment set manifest",

@@ -118,18 +118,23 @@ async fn pending_compaction_refuses_segment_snapshot_until_closing_flush() {
         .unwrap();
 }
 
-/// A marker on disk with no cutover pending refuses a snapshot install as
-/// it refuses a Flush: the next open rolls back to the manifest it names.
+/// A marker on disk with no cutover pending refuses a snapshot install, a
+/// Flush and a WAL read, the one after a refused Flush synced the log
+/// included: the next open rolls back to the manifest the marker names.
 fn run_stranded_marker_snapshot() {
+    use super::failed_commit::read_wal_from;
     let (_donor, repository) = exported_snapshot();
     let recipient = Fixture::new();
     recipient.append(0);
     recipient.node.flush_index().unwrap();
     let index_path = recipient.config.index_path.as_ref().unwrap();
     std::fs::write(marker_path(index_path), b"left by a failed install").unwrap();
+    recipient.append(1);
     for status in [
         install_from(&recipient.node, &repository),
         recipient.node.flush_index().map(drop),
+        read_wal_from(&recipient.node, 0),
+        read_wal_from(&recipient.node, 0),
     ] {
         let status = status.expect_err("a stranded marker refuses");
         assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
@@ -138,7 +143,7 @@ fn run_stranded_marker_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stranded_marker_refuses_a_snapshot_install() {
+async fn a_stranded_marker_refuses_a_snapshot_install_a_flush_and_wal_reads() {
     tokio::task::spawn_blocking(run_stranded_marker_snapshot)
         .await
         .unwrap();
