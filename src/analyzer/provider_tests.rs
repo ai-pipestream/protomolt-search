@@ -142,3 +142,62 @@ async fn native_provider_refuses_sidecar_only_capabilities() {
     .expect("quality is not served by minimal native backend");
     assert_eq!(layer.code(), tonic::Code::FailedPrecondition);
 }
+
+#[test]
+fn turbo_inprocess_provider_keeps_english_abbreviations_inside_a_sentence() {
+    let text = "Dr. Jane Smith arrived at 5 p.m. on Jan. 5, 2024. She left at noon.";
+    let doc = analyze_document_turbo(
+        text,
+        None,
+        SessionLayers {
+            sentences: true,
+            ..SessionLayers::default()
+        },
+    )
+    .unwrap();
+    let sentences: Vec<&str> = doc.fields[0]
+        .sentences
+        .as_ref()
+        .expect("the turbo provider stores sentence spans")
+        .iter()
+        .map(|&(start, end)| &text[start as usize..end as usize])
+        .collect();
+    assert_eq!(
+        sentences,
+        [
+            "Dr. Jane Smith arrived at 5 p.m. on Jan. 5, 2024.",
+            "She left at noon."
+        ]
+    );
+}
+
+#[test]
+fn turbo_inprocess_nlp_pass_breaks_sentences_as_english() {
+    let text = "I do not hate Mr. Smith. I love him.";
+    let sentiment = |language: &str| {
+        turbo_client::OnePassDocumentNlp::builder()
+            .with_language(language)
+            .build()
+            .unwrap()
+            .analyze(text)
+            .unwrap()
+            .sentiment
+            .probability
+    };
+    assert_ne!(
+        sentiment("en"),
+        sentiment("eng"),
+        "the text must score differently when \"Mr.\" ends a sentence"
+    );
+    let doc = analyze_document_turbo(
+        text,
+        None,
+        SessionLayers {
+            nlp_columns: true,
+            ..SessionLayers::default()
+        },
+    )
+    .unwrap();
+    let nlp = doc.nlp.expect("the NLP projection is retained");
+    assert_eq!(nlp.sentiment.probability, sentiment("en"));
+}

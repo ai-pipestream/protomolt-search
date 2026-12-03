@@ -113,6 +113,15 @@ fn the_corpus_fingerprint_is_pinned() {
 }
 
 #[test]
+fn the_turbo_corpus_fingerprint_is_pinned() {
+    let fingerprint = turbo_field_config(None).unwrap().fingerprint();
+    assert_eq!(
+        fingerprint.id64, 0xbcc3_61b0_4ad5_d44c,
+        "the in-process turbo analysis of the corpus changed"
+    );
+}
+
+#[test]
 fn the_corpus_analyzer_folds_accents_and_skips_the_pdf_steps() {
     let filters = body_spec().char_filters;
     assert!(filters.contains(&CHAR_FILTER_ACCENT_FOLD));
