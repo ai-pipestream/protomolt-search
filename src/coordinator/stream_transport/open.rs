@@ -103,11 +103,7 @@ impl CoordinatorServiceImpl {
         }
         self.check_vector_scan(query.filters, query.collapse_parents)?;
         let admission = self.vector_read_barrier()?;
-        if admission.is_some() && mask.is_some() {
-            // The read barrier opens only once every shard admits, so a
-            // skipped shard would hold the opened ones forever.
-            return Err(Status::internal("a scoped vector scan takes no skip mask"));
-        }
+        check_open_mask(n_nodes, admission.is_some(), mask)?;
         let udp_socket = self.floor_socket().cloned();
         let (merged_tx, merged_rx) = mpsc::channel(4 * n_nodes);
         let mut floor_txs = Vec::with_capacity(n_nodes);
@@ -168,4 +164,28 @@ impl CoordinatorServiceImpl {
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         })
     }
+}
+
+/// Refuse a skip mask the open cannot follow: any mask on a scoped scan,
+/// whose read barrier opens only once every shard admits, so a skipped
+/// shard would hold the opened ones forever; and a mask over another
+/// number of shards than the fan-out's.
+fn check_open_mask(
+    n_nodes: usize,
+    scoped: bool,
+    mask: Option<&crate::placement::ShardMask>,
+) -> Result<(), Status> {
+    let Some(mask) = mask else {
+        return Ok(());
+    };
+    if scoped {
+        return Err(Status::internal("a scoped vector scan takes no skip mask"));
+    }
+    if mask.skipped.len() != n_nodes || mask.implied.len() != n_nodes {
+        return Err(Status::internal(format!(
+            "a skip mask over {} shards for a fan-out over {n_nodes}",
+            mask.skipped.len()
+        )));
+    }
+    Ok(())
 }
