@@ -180,7 +180,10 @@ because the leaf predicate that excluded it named the same column.
 
 `--shard-pruning` (`PIPESTREAM_SEARCH_SHARD_PRUNING`, default on) is the A/B
 switch, live afterwards as the coordinator's `shard_pruning` knob
-(`docs/diagnostics.md`). The profile reports `shards_total` and
+(`docs/diagnostics.md`). A streaming search, its relay hop and the
+decomposed hybrid read the knob once per request and open, await and
+report the shards of that one reading, so a change applies from the next
+request. The profile reports `shards_total` and
 `shards_skipped` for the plan's filter next to the segment counters; a
 boolean root resolves each clause on its own shard set and reports no
 plan-level skip. The answer is identical with pruning off, and

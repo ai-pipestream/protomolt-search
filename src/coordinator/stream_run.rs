@@ -26,6 +26,10 @@ pub(super) struct StreamRunResult {
     pub shards_floor_pruned: u32,
     /// Whether every consulted shard's summary answered `parents_colocated`.
     pub parents_colocated: bool,
+    /// The shards the request's placement mask skipped, as the stream
+    /// opened and the completion state waited by them; `None` when nothing
+    /// was masked.
+    pub skipped: Option<Vec<bool>>,
 }
 
 impl StreamRunResult {
@@ -39,6 +43,7 @@ impl StreamRunResult {
             shards_finished_early: 0,
             shards_floor_pruned: 0,
             parents_colocated: false,
+            skipped: None,
         }
     }
 }
@@ -101,6 +106,7 @@ struct StreamCompletion {
     last_floor: f32,
     floors_sent: u64,
     colocation: crate::colocation::FleetColocation,
+    skipped: Option<Vec<bool>>,
 }
 
 enum StreamLoopStep {
@@ -140,6 +146,7 @@ impl StreamCompletion {
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
             floors_sent: 0,
             colocation: crate::colocation::FleetColocation::new(n_nodes, skipped),
+            skipped: skipped.map(<[bool]>::to_vec),
         }
     }
 
@@ -209,6 +216,7 @@ impl StreamCompletion {
         result.shards_floor_pruned = count_shards_floor_pruned(&result.summaries);
         result.floors_sent = self.floors_sent;
         result.parents_colocated = self.colocation.proven();
+        result.skipped = self.skipped;
         result
     }
 }
@@ -263,11 +271,13 @@ impl CoordinatorServiceImpl {
         }
         let open = query.open_context()?;
         self.ensure_shard_vector_rows().await;
+        // The request's one reading of `shard_pruning`: the open, the
+        // completion state and the evidence all take this mask.
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
         #[cfg(test)]
         open_hooks::run_after_mask(query.request_id);
         let known = Self::filter_known(query.filters, mask.as_ref());
-        let fanout = self.open_stream_context(open)?;
+        let fanout = self.open_stream_context(open, mask.as_ref())?;
         let collector = StreamCollector::new(query.k, query.collapse);
         let completion = StreamCompletion::new(
             self.node_addrs.len(),
