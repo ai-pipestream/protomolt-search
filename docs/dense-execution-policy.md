@@ -172,7 +172,12 @@ produces the policy:
   exact-vector sidecars are available, reranked `FP32`), the coordinator runs
   an untimed exhaustive warm-up `Query` before timing `k` bands (default 10,
   100, 1,000 and 10,000 within `max_k.min(corpus_rows)`; a `k` the request
-  names above that limit is refused, not dropped). Each truth cell
+  names above that limit is refused, not dropped). A fleet that refuses the
+  `FP32` warm-up with `FAILED_PRECONDITION` does not serve `FP32`, and the
+  sweep keeps its native points alone. After a pass's warm-up was served,
+  every error in that pass fails the sweep, and a truth run's error names
+  its `k`: a pass never ends with points for some `k` and none for the
+  rest. Each truth cell
   verifies `ExhaustiveCertified` coverage without fallback; each candidate
   technique is measured at depths `k`, `2k`, `4k` and `8k`, verifying zero
   fallback, checking the receipt's output precision and candidate depth

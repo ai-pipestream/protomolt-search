@@ -31,8 +31,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// Abort a sweep under way once a hedge delay is live. The code differs
-    /// from the refusal before a sweep because a precision pass reads
-    /// FAILED_PRECONDITION as a fleet that does not serve that precision.
+    /// from the refusal before a sweep: this fleet changed under a sweep
+    /// that had started, which a retry on a steady fleet can measure.
     pub(super) fn abort_if_hedged(&self) -> Result<(), Status> {
         self.hedged_replicas()
             .map_or(Ok(()), |why| Err(Status::aborted(why)))

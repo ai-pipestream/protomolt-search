@@ -78,6 +78,21 @@ fn build_point(
     })
 }
 
+/// A truth run's error, naming the `k` the pass stopped at. Only the warm-up
+/// reads FAILED_PRECONDITION as a fleet that does not serve the pass's
+/// precision: after the warm-up was served, a refusal at a later `k` would
+/// otherwise end the pass with points for the earlier `k` alone.
+fn truth_failed(status: Status, k: u32, precision: DenseScorePrecision) -> Status {
+    Status::new(
+        status.code(),
+        format!(
+            "{} (the exhaustive {} truth run at k={k})",
+            status.message(),
+            precision.as_str_name()
+        ),
+    )
+}
+
 impl CoordinatorServiceImpl {
     pub(super) async fn sweep(
         &self,
@@ -171,18 +186,12 @@ impl CoordinatorServiceImpl {
                 output_precision: pass.output_precision,
                 pooled_fp32: false,
             };
-            let truth_run = match run(self, queries, &truth_spec, pass.deadline).await {
-                Ok(Some(run)) => run,
-                Ok(None) => {
-                    sweep.truncated = true;
-                    return Ok(());
-                }
-                Err(status)
-                    if pass.pooled_fp32 && status.code() == tonic::Code::FailedPrecondition =>
-                {
-                    return Ok(());
-                }
-                Err(err) => return Err(err),
+            let Some(truth_run) = run(self, queries, &truth_spec, pass.deadline)
+                .await
+                .map_err(|status| truth_failed(status, k, pass.output_precision))?
+            else {
+                sweep.truncated = true;
+                return Ok(());
             };
             if Instant::now() >= pass.deadline {
                 sweep.truncated = true;

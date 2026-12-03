@@ -216,8 +216,8 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     coordinator.knobs().set("hedge_delay_ms", "50").unwrap();
     let _ = release.send(());
 
-    // ABORTED, not FAILED_PRECONDITION: a precision pass skips itself on the
-    // latter, and a sweep cut short that way would install as complete.
+    // ABORTED, not the FAILED_PRECONDITION of the refusal below: the fleet
+    // changed under a sweep that had started.
     let err = in_flight.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Code::Aborted, "{err}");
     assert!(err.message().contains("hedges to replicas"), "{err}");
