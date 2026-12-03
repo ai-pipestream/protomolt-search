@@ -44,9 +44,7 @@ impl PendingCommit {
     /// returned — the commit already happened and nothing that remains
     /// can be mistaken for live state.
     pub(crate) fn complete(self) -> std::io::Result<()> {
-        let path = marker_path(&self.index_path);
-        std::fs::remove_file(&path)?;
-        crate::postings::fsync_parent(&path)?;
+        remove_marker(&marker_path(&self.index_path))?;
         let retire_dir = |dir: &Path| {
             if dir.exists() {
                 if let Err(error) = std::fs::remove_dir_all(dir) {
@@ -74,6 +72,43 @@ impl PendingCommit {
         retire_file(&manifest_backup_path(&root));
         Ok(())
     }
+}
+
+/// Remove the marker and sync its directory: the commit point.
+fn remove_marker(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    let fault = FAIL_COMMIT.with(std::cell::Cell::take);
+    #[cfg(test)]
+    if fault == Some(CommitFault::Removal) {
+        return Err(std::io::Error::other(
+            "injected failure removing the marker",
+        ));
+    }
+    std::fs::remove_file(path)?;
+    #[cfg(test)]
+    if fault == Some(CommitFault::DirectorySync) {
+        return Err(std::io::Error::other(
+            "injected directory sync failure after the marker removal",
+        ));
+    }
+    crate::postings::fsync_parent(path)
+}
+
+/// Where a test fails the next commit on its thread.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommitFault {
+    /// The marker's removal fails and the marker stays.
+    Removal,
+    /// The removal lands and the directory sync after it fails.
+    DirectorySync,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails the next [`PendingCommit::complete`] on this thread at the given step.
+    pub(super) static FAIL_COMMIT: std::cell::Cell<Option<CommitFault>> =
+        const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io::Result<()> {
