@@ -225,13 +225,14 @@ async fn stream_without_start_is_refused() {
     );
 }
 
-/// Stop is cancellation, never completion: even when the node receives it on
-/// the authoritative gRPC lane, the terminal summary cannot certify the scan.
+/// Over gRPC `Stop` races the end of the scan: either summary is legal, a
+/// mixed one is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn grpc_stop_returns_an_incomplete_node_certificate() {
+async fn grpc_stop_ends_in_a_consistent_summary() {
     use pipestream_search::pb::node_service_client::NodeServiceClient;
     use pipestream_search::pb::{
-        stream_search_request, StartStreamSearch, StopStreamSearch, StreamSearchRequest,
+        stream_search_request, StartStreamSearch, StopStreamSearch, StreamEndReason,
+        StreamSearchRequest,
     };
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
@@ -277,14 +278,12 @@ async fn grpc_stop_returns_an_incomplete_node_certificate() {
             break summary;
         }
     };
-    assert!(
-        !summary.completed,
-        "a stopped scan cannot certify exactness"
-    );
-    assert!(
-        summary.blocks_scanned < 8,
-        "Stop arrived only after the whole scan completed: {summary:?}"
-    );
+    if summary.completed {
+        assert_eq!(summary.end_reason, StreamEndReason::Exhausted as i32);
+        assert_eq!(summary.blocks_scanned, 8, "{summary:?}");
+    } else {
+        assert_eq!(summary.end_reason, StreamEndReason::Abandoned as i32);
+    }
 }
 
 /// A shard at or above 32,768 rows takes turbovec's bit-planes layout. The
