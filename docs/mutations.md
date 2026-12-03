@@ -211,16 +211,24 @@ refused there (the serving layout or snapshot changed, the catalog's
 publication is uncertain, or the manifest copy or the marker cannot be
 written) answers that refusal and removes its staged outputs and its work
 directory, so the same request runs once the cause is cleared; an uncertain
-publication is settled by reopening the shard. Only the manifest copy and
-the temporary file of a write that failed may stay; nothing reads them
-without a marker. A marker whose rename landed before its directory sync
-failed counts as written and is rolled back at once, before a later seal can
-publish past the manifest copy it would restore. That rollback, like the one
-after a publication that fails past the marker, leaves the work directory. A
-marker on disk that is not the run's own is left in place, and an operator
-has to resolve it before the shard reopens: its rollback would restore the
-manifest copy this run just wrote. A marker that cannot be read keeps the
-staged outputs and the work directory, so the next run is refused by name.
+publication is settled by reopening the shard. A run with a WAL refused there
+removes its staged outputs and, as after any of its failures, leaves the work
+directory. Only the manifest copy and the temporary file of a write that
+failed may stay; nothing reads them without a marker.
+
+On both paths, a marker whose rename landed before its directory sync failed
+counts as written and is rolled back at once, while the cutover still holds
+its fences. Left for the next open, its rollback would restore the manifest
+copy over every segment sealed since, and with a WAL the open would then
+truncate those rows' records from the log as well. That rollback, like the
+one after a publication that fails past the marker, leaves the work
+directory. A marker on disk that is not the run's own is left in place, and
+an operator has to resolve it before the shard reopens: its rollback would
+restore the manifest copy this run just wrote. A marker that cannot be read
+is left for the open too. A run without a WAL then keeps its staged outputs
+and its work directory, so the next run is refused by name; a run with a WAL
+removes its staged outputs and leaves the work directory, as after any of its
+failures.
 
 ### Costs
 
