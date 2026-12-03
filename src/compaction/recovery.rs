@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::segments::SegmentCatalog;
+use crate::segments::{SegmentCatalog, SegmentSetManifest};
 use crate::wal;
 
 use super::{manifest_backup_path, marker_path, MARKER_FORMAT};
@@ -230,10 +230,17 @@ fn read_marker(path: &Path) -> CommitMarker {
 fn roll_back_segments(index_path: &Path, path: &Path, marker: &CommitMarker) {
     let root = crate::node::segments_root(index_path);
     let backup = manifest_backup_path(&root);
-    if backup.exists() {
+    let manifest = SegmentCatalog::manifest_path(&root);
+    if backup.exists() && copies_no_manifest(&manifest, &backup) {
+        // Restoring would publish a manifest the catalog never had.
+        must(
+            "remove the segment set manifest copy",
+            std::fs::remove_file(&backup),
+        );
+    } else if backup.exists() {
         must(
             "restore the segment set manifest",
-            std::fs::rename(&backup, SegmentCatalog::manifest_path(&root)),
+            std::fs::rename(&backup, &manifest),
         );
     } else if !marker.staged_segments.is_empty() {
         // The backup is written before the marker and removed only
@@ -252,4 +259,16 @@ fn roll_back_segments(index_path: &Path, path: &Path, marker: &CommitMarker) {
             must("remove a staged segment", std::fs::remove_dir_all(&dir));
         }
     }
+}
+
+/// Whether `backup` stands for a catalog that had no manifest: the cutover
+/// copies a missing manifest as the default one, and only its publication
+/// would have put a manifest in place since. Any doubt restores the copy.
+fn copies_no_manifest(manifest: &Path, backup: &Path) -> bool {
+    let absent = manifest.try_exists().is_ok_and(|exists| !exists);
+    absent
+        && std::fs::read(backup)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<SegmentSetManifest>(&bytes).ok())
+            .is_some_and(|copy| copy == SegmentSetManifest::default())
 }

@@ -16,6 +16,7 @@ use crate::vector::EMBEDDED_TURBOVEC;
 use prost::Message;
 use std::sync::Arc;
 
+mod manifest_rollback;
 mod shadow_flush;
 mod wal_install;
 mod walless;
