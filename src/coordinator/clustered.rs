@@ -43,15 +43,22 @@ impl CoordinatorServiceImpl {
     #[cfg(feature = "net")]
     pub(super) async fn clustered_allowed_labels(
         &self,
+        request_id: &str,
         filters: &RequestFilters,
     ) -> Result<ClusteredAllowed, Status> {
+        #[cfg(test)]
+        open_hooks::reach(request_id, open_hooks::Point::BeforeMask);
         let mask = self
             .document_visibility
             .is_none()
             .then(|| self.shard_mask(filters.tree.as_ref()))
             .flatten();
+        #[cfg(test)]
+        open_hooks::reach(request_id, open_hooks::Point::AfterMask);
         Ok(ClusteredAllowed {
-            labels: self.clustered_labels_under(filters, mask.as_ref()).await?,
+            labels: self
+                .clustered_labels_under(request_id, filters, mask.as_ref())
+                .await?,
             shards_skipped: mask.map_or(0, |mask| mask.skipped_count()),
         })
     }
@@ -66,6 +73,7 @@ impl CoordinatorServiceImpl {
     #[cfg(feature = "net")]
     pub(super) async fn clustered_labels_under(
         &self,
+        request_id: &str,
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<ClusteredLabelFilter>, Status> {
@@ -80,6 +88,15 @@ impl CoordinatorServiceImpl {
         let mut visibility_known = vec![false; scope.column_count()];
         let mask = mask.filter(|_| self.document_visibility.is_none());
         let tasks = self.spawn_filter_bitmaps(filters, mask);
+        #[cfg(test)]
+        open_hooks::record_opened(
+            request_id,
+            (0..self.node_addrs.len())
+                .map(|shard| tasks.iter().any(|(asked, _)| *asked == shard))
+                .collect(),
+        );
+        #[cfg(not(test))]
+        let _ = request_id;
 
         let mut known = Self::filter_known(filters, mask);
         let mut bitmaps = Vec::with_capacity(tasks.len());

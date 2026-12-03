@@ -167,8 +167,9 @@ impl CoordinatorServiceImpl {
 
     /// The dense read barrier and shard mask of one hybrid round; a clustered
     /// provider scans no product shard, so it takes no barrier. The mask is
-    /// the round's one reading of `shard_pruning`: both legs and the
-    /// receipt take it.
+    /// the round's one reading of `shard_pruning`: both legs, the clustered
+    /// provider's filter pass, the known-column handshake and the receipt
+    /// take it.
     fn hybrid_admission(
         &self,
         query: HybridQuery<'_>,

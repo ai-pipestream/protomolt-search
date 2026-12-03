@@ -350,4 +350,6 @@ async fn a_relay_awaits_the_children_it_opened() {
     }
 }
 
+#[cfg(feature = "net")]
+mod clustered;
 mod profile;

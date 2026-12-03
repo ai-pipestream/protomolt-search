@@ -1,14 +1,16 @@
 //! Test seams in one request, keyed by its request id: a step that runs
 //! right before or right after the request's fan-out reads its shard
-//! skip mask, and the shards a stream open then opened.
+//! skip mask, and the shards its first fan-out then asked (a stream open
+//! or the clustered provider's filter pass).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 type Step = Box<dyn FnOnce() + Send>;
 
-/// Where a request runs its step: right before its one reading of the
-/// skip mask, or right after it.
+/// Where a request runs its step: right before its reading of the skip
+/// mask, or right after it. A retry that reads again reaches the point
+/// again, but the step runs once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Point {
     BeforeMask,
@@ -62,7 +64,9 @@ pub(crate) fn reach(request_id: &str, point: Point) {
     }
 }
 
-pub(super) fn record_opened(request_id: &str, opened: Vec<bool>) {
+/// Record which shards the request `request_id` asked, if a seam waits
+/// on it; the first fan-out to ask is the one recorded.
+pub(crate) fn record_opened(request_id: &str, opened: Vec<bool>) {
     if let Some(seam) = SEAMS.lock().unwrap().get_mut(request_id) {
         seam.opened.get_or_insert(opened);
     }

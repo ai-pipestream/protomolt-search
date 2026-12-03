@@ -178,7 +178,7 @@ impl CoordinatorServiceImpl {
         let ClusteredAllowed {
             labels,
             shards_skipped,
-        } = self.clustered_allowed_labels(filters).await?;
+        } = self.clustered_allowed_labels(request_id, filters).await?;
         let mut stream = backend
             .candidate_stream(request_id, vector.to_vec(), labels, None)
             .await?;

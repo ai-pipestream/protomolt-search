@@ -42,7 +42,7 @@ impl DecomposedRun<'_> {
             .expect("clustered route selected");
         let ranges = coordinator.product_label_ranges().await?;
         let allowed = coordinator
-            .clustered_labels_under(input.filters(), self.mask.as_ref())
+            .clustered_labels_under(input.request_id(), input.filters(), self.mask.as_ref())
             .await?;
         let mut stream = backend
             .candidate_stream(

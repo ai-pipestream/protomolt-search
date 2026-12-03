@@ -202,7 +202,7 @@ impl CoordinatorServiceImpl {
         let ClusteredAllowed {
             labels,
             shards_skipped,
-        } = self.clustered_allowed_labels(filters).await?;
+        } = self.clustered_allowed_labels(request_id, filters).await?;
         let mut stream = backend
             .candidate_stream(request_id, vector.to_vec(), labels, initial_floor)
             .await?;
@@ -262,7 +262,9 @@ impl CoordinatorServiceImpl {
             .clustered_vectors
             .as_ref()
             .expect("clustered local legs require a configured backend");
-        let allowed = self.clustered_labels_under(filters, mask).await?;
+        let allowed = self
+            .clustered_labels_under(request_id, filters, mask)
+            .await?;
         let mut stream = backend
             .candidate_stream(request_id, vector.to_vec(), allowed, None)
             .await?;

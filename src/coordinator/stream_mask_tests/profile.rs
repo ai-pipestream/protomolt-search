@@ -20,12 +20,12 @@ fn search(id: &str, query: search_query::Query) -> SelectionQuery {
     }
 }
 
-fn dense() -> SelectionQuery {
+pub(super) fn dense() -> SelectionQuery {
     search(
         "dense",
         search_query::Query::Dense(DenseQuery {
             vector: vec![0.25; DIM],
-            execution_mode: crate::pb::DenseExecutionMode::Exhaustive as i32,
+            execution_mode: crate::pb::DenseExecutionMode::Balanced as i32,
             ..Default::default()
         }),
     )
@@ -43,7 +43,7 @@ fn lexical() -> SelectionQuery {
 }
 
 /// The dense and lexical leaves under `strategy`.
-fn composite(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
+pub(super) fn composite(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
     let operator = if matches!(strategy, selection_score_strategy::Strategy::Cascade(_)) {
         SelectionOperator::Unspecified
     } else {
@@ -61,7 +61,11 @@ fn composite(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
 }
 
 /// `selection` (none for a browse) under `filter`, profiled.
-fn profiled(request_id: &str, filter: Filter, selection: Option<SelectionQuery>) -> QueryRequest {
+pub(super) fn profiled(
+    request_id: &str,
+    filter: Filter,
+    selection: Option<SelectionQuery>,
+) -> QueryRequest {
     let filter = SelectionQuery {
         node: Some(selection_query::Node::Filter(FilterQuery {
             id: "filter".into(),
@@ -84,7 +88,10 @@ fn profiled(request_id: &str, filter: Filter, selection: Option<SelectionQuery>)
 }
 
 /// The profile's `(shards_total, shards_skipped)` for `request`.
-async fn shard_counts(coordinator: &CoordinatorServiceImpl, request: QueryRequest) -> (u32, u32) {
+pub(super) async fn shard_counts(
+    coordinator: &CoordinatorServiceImpl,
+    request: QueryRequest,
+) -> (u32, u32) {
     let id = request.request_id.clone();
     let response = SearchService::query(coordinator, Request::new(request))
         .await
