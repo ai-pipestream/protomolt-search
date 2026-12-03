@@ -77,6 +77,65 @@ async fn raw_client(
     RaftTransportClient::new(endpoint.connect().await.unwrap())
 }
 
+/// The running voter that leads with every other running voter's answer
+/// to its replication in its term (each matches its last log entry). A
+/// voter restarted as leader reports `Leader` at once, before its peers
+/// have heard from it, and a peer that restarted after it may elect
+/// another; the first `Leader` seen is not yet the group's.
+async fn acknowledged_leader(cluster: &raft_kit::Voters) -> u64 {
+    let nodes = cluster.nodes();
+    let acknowledged = |node: u64| {
+        let metrics = cluster.host(node).metrics().borrow().clone();
+        let last = metrics.last_log_index;
+        metrics.state == openraft::ServerState::Leader
+            && metrics.replication.as_ref().is_some_and(|replication| {
+                nodes.iter().filter(|peer| **peer != node).all(|peer| {
+                    replication
+                        .get(peer)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|matching| Some(matching.index) == last)
+                })
+            })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(leader) = nodes.iter().copied().find(|node| acknowledged(*node)) {
+            return leader;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no acknowledged leader within 10 s"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `add_learner` on the acknowledged leader; returns the leader that
+/// added the member. A leader can still be deposed by an election while
+/// it seeds: it refuses by name (`lease.not_leader`), and the call is
+/// repeated on the next acknowledged leader, at most 5 times, the count
+/// printed. Any other error fails the test.
+async fn add_on_the_leader(cluster: &raft_kit::Voters, node: u64, addr: &str) -> u64 {
+    let mut refused = 0;
+    loop {
+        let leader = acknowledged_leader(cluster).await;
+        match cluster.host(leader).add_learner(node, addr).await {
+            Ok(()) => {
+                eprintln!("add_learner refused {refused} times as not the leader");
+                return leader;
+            }
+            Err(error)
+                if refused < 5 && reasons::reason_of(&error) == Some(reasons::LEASE_NOT_LEADER) =>
+            {
+                eprintln!("add_learner on {leader}: {error}");
+                refused += 1;
+            }
+            Err(error) => panic!("add_learner on {leader} after {refused} refusals: {error}"),
+        }
+    }
+}
+
 /// Rotation: node 3 is removed, rebound to the node-4 fixture
 /// certificate as its new identity, re-prepared and re-added, and serves
 /// again; a call under the old certificate is rejected by name at every
@@ -177,12 +236,7 @@ async fn a_member_rotated_to_a_new_certificate_serves_again() {
     .unwrap();
     assert!(host.awaiting_snapshot().unwrap());
     let addr = host.advertised_addr().unwrap().to_string();
-    let leader = cluster.leader().await;
-    cluster
-        .host(leader)
-        .add_learner(rotated, &addr)
-        .await
-        .unwrap();
+    let leader = add_on_the_leader(&cluster, rotated, &addr).await;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while host.awaiting_snapshot().unwrap() {
         assert!(

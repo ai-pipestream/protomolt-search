@@ -9,6 +9,12 @@ impl RaftHost {
     /// first, so the learner is seeded by the verified image rather than
     /// by replaying onto its own genesis.
     ///
+    /// A member that does not lead, or stops leading while it seeds or
+    /// waits for the learner, refuses at once by name (`Unavailable`,
+    /// `lease.not_leader`, naming the leader it knows): none of those waits
+    /// can end on a member that no longer leads. A refusal before the
+    /// membership entry is written leaves the membership as it was.
+    ///
     /// A rejection the learner's service answers meanwhile is returned at
     /// once with the learner's code; a failure of the transport between
     /// the nodes is not a rejection and is retried with backoff inside the
@@ -60,17 +66,6 @@ impl RaftHost {
         // code: waiting out the timeout would hide it. The learner stays
         // in the membership and the leader keeps retrying with backoff.
         let mut rejections = self.peer_rejections.as_ref().map(PeerRejections::subscribe);
-        let wait = self.raft.wait(Some(Duration::from_secs(60)));
-        let caught_up = wait.metrics(
-            |metrics| {
-                metrics
-                    .replication
-                    .as_ref()
-                    .and_then(|replication| replication.get(&node_id).copied().flatten())
-                    .is_some_and(|matching| matching >= added)
-            },
-            "learner caught up",
-        );
         let rejected = async {
             match rejections.as_mut() {
                 Some(rejections) => Self::rejection_from(rejections, node_id, started).await,
@@ -78,9 +73,7 @@ impl RaftHost {
             }
         };
         tokio::select! {
-            outcome = caught_up => outcome
-                .map(|_| ())
-                .map_err(|e| Status::unavailable(format!("learner {node_id} did not catch up: {e}"))),
+            outcome = self.learner_caught_up(node_id, added) => outcome,
             rejection = rejected => Err(Status::new(
                 rejection.code,
                 format!(
@@ -99,6 +92,73 @@ impl RaftHost {
     /// operator's.
     pub fn verify_published_image(&self) -> Result<Option<u64>, Status> {
         self.published.verify()
+    }
+
+    /// Wait until `node_id` holds the membership entry `added` that added
+    /// it. Only a leader replicates to it, so the wait refuses by name once
+    /// this member stops leading; the learner stays in the membership.
+    #[cfg(feature = "tls")]
+    async fn learner_caught_up(
+        &self,
+        node_id: NodeId,
+        added: openraft::LogId<NodeId>,
+    ) -> Result<(), Status> {
+        self.wait_while_leading(
+            Duration::from_secs(60),
+            |metrics| {
+                metrics
+                    .replication
+                    .as_ref()
+                    .and_then(|replication| replication.get(&node_id).copied().flatten())
+                    .is_some_and(|matching| matching >= added)
+            },
+            "learner caught up",
+        )
+        .await
+        .map_err(|refusal| {
+            reasons::carry(
+                &refusal,
+                Status::unavailable(format!(
+                    "{}; learner {node_id} stays in the membership",
+                    refusal.message()
+                )),
+            )
+        })?
+        .map_err(|e| Status::unavailable(format!("learner {node_id} did not catch up: {e}")))
+    }
+
+    /// Wait up to `window` for `done`, ending early once this member stops
+    /// leading: the library takes up a purge it deferred while leading
+    /// (a replication still held the entries) only on a later replication
+    /// answer or build, and a member that steps down gets neither, nor
+    /// does it replicate to a learner. `Ok(Err(_))` is the window running
+    /// out; `Err` is the refusal naming the leader this member knows.
+    async fn wait_while_leading(
+        &self,
+        window: Duration,
+        done: impl Fn(&RaftMetrics<NodeId, BasicNode>) -> bool + Send + Sync,
+        what: &str,
+    ) -> Result<Result<(), openraft::metrics::WaitError>, Status> {
+        let ended = self
+            .raft
+            .wait(Some(window))
+            .metrics(|metrics| done(metrics) || !Self::leads(metrics), what)
+            .await;
+        match ended {
+            Ok(metrics) if done(&metrics) => Ok(Ok(())),
+            Ok(metrics) => Err(reasons::reason(
+                Status::unavailable(format!(
+                    "not the leader; leader is {:?} (this member stopped leading while waiting for {what})",
+                    metrics.current_leader
+                )),
+                reasons::LEASE_NOT_LEADER,
+            )),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    fn leads(metrics: &RaftMetrics<NodeId, BasicNode>) -> bool {
+        metrics.state == openraft::ServerState::Leader
     }
 
     /// The first rejection `node_id` answers at or after `since`.
@@ -124,14 +184,13 @@ impl RaftHost {
     }
 
     /// A snapshot at the current applied position with the log purged up
-    /// to it: the boundary every new member is seeded from.
+    /// to it: the boundary every new member is seeded from. Leader only,
+    /// refused by name on a member that does not lead or stops leading
+    /// while it waits.
     pub(super) async fn seed_boundary(&self) -> Result<(), Status> {
         let metrics = self.raft.metrics().borrow().clone();
-        if metrics.state != openraft::ServerState::Leader {
-            return Err(Status::unavailable(format!(
-                "not the leader; leader is {:?}",
-                metrics.current_leader
-            )));
+        if !Self::leads(&metrics) {
+            return Err(Self::not_leader(metrics.current_leader));
         }
         let applied = metrics
             .last_applied
@@ -152,13 +211,13 @@ impl RaftHost {
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             loop {
                 self.trigger_snapshot().await?;
-                let wait = self.raft.wait(Some(Duration::from_secs(2)));
-                match wait
-                    .metrics(
+                match self
+                    .wait_while_leading(
+                        Duration::from_secs(2),
                         |metrics| metrics.snapshot.is_some_and(|snapshot| snapshot >= applied),
                         "seed snapshot at or past the applied position",
                     )
-                    .await
+                    .await?
                 {
                     Ok(_) => break,
                     Err(openraft::metrics::WaitError::Timeout(..))
@@ -181,14 +240,13 @@ impl RaftHost {
                 .purge_log(snapshot.index)
                 .await
                 .map_err(|e| Status::internal(format!("purge log: {e}")))?;
-            self.raft
-                .wait(Some(Duration::from_secs(60)))
-                .metrics(
-                    |metrics| metrics.purged.is_some_and(|purged| purged >= snapshot),
-                    "seed purge to the snapshot",
-                )
-                .await
-                .map_err(|e| Status::unavailable(format!("seed purge: {e}")))?;
+            self.wait_while_leading(
+                Duration::from_secs(60),
+                |metrics| metrics.purged.is_some_and(|purged| purged >= snapshot),
+                "seed purge to the snapshot",
+            )
+            .await?
+            .map_err(|e| Status::unavailable(format!("seed purge: {e}")))?;
         }
         Ok(())
     }
