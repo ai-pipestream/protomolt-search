@@ -159,7 +159,8 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     );
 
     // 4. `StopStreamSearch` races the end of the walk over gRPC, so either
-    //    summary is legal; an abandoned one is never complete.
+    //    summary is legal: an abandoned one is never complete, and any other
+    //    is complete and ends the way an unstopped walk does.
     let mut straggler = NodeServiceClient::connect(addrs[1].clone()).await.unwrap();
     let (stx, srx) = mpsc::channel(4);
     stx.send(StreamSearchRequest {
@@ -182,17 +183,29 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     })
     .await
     .unwrap();
+    const RECORD_BYTES: usize = 12;
     let (mut stop_summary, mut records) = (None, 0u64);
     while let Some(frame) = sresp.message().await.unwrap() {
         match frame.payload {
             Some(stream_search_response::Payload::Summary(s)) => stop_summary = Some(s),
-            Some(stream_search_response::Payload::Batch(b)) => records += b.hits.len() as u64 / 12,
+            Some(stream_search_response::Payload::Batch(b)) => {
+                assert_eq!(b.hits.len() % RECORD_BYTES, 0, "whole records only");
+                records += (b.hits.len() / RECORD_BYTES) as u64;
+            }
             _ => {}
         }
     }
     let stop_summary = stop_summary.expect("StopStreamSearch must yield terminal Summary");
     let abandoned = stop_summary.end_reason == StreamEndReason::Abandoned as i32;
+    let walk_end = [
+        StreamEndReason::WalkConverged,
+        StreamEndReason::FloorPruned,
+        StreamEndReason::Exhausted,
+    ]
+    .map(|reason| reason as i32)
+    .contains(&stop_summary.end_reason);
     assert_eq!(stop_summary.completed, !abandoned, "{stop_summary:?}");
+    assert!(abandoned || walk_end, "{stop_summary:?}");
     assert_eq!(stop_summary.emitted, records, "{stop_summary:?}");
 
     // 5. Exhaustive `EmbeddedTurboVec` ignores `FinishStreamSearch` and scans

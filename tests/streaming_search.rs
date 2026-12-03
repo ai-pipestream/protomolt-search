@@ -30,6 +30,8 @@ const SHARD_ROWS: usize = 2 * CHUNK;
 const N_SHARDS: usize = 3;
 const N: usize = N_SHARDS * SHARD_ROWS;
 const K: u32 = 10;
+/// Bytes per record in a batch without parent ids.
+const RECORD_BYTES: usize = 12;
 
 /// Three unseeded shard nodes spanning two emission chunks each, plus
 /// the monolithic reference built the same way. No calibration seed is
@@ -277,8 +279,8 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
         match message.payload {
             Some(stream_search_response::Payload::Summary(summary)) => break summary,
             Some(stream_search_response::Payload::Batch(batch)) => {
-                assert_eq!(batch.hits.len() % 12, 0, "whole records only");
-                records += batch.hits.len() as u64 / 12;
+                assert_eq!(batch.hits.len() % RECORD_BYTES, 0, "whole records only");
+                records += (batch.hits.len() / RECORD_BYTES) as u64;
             }
             other => panic!("unexpected stream message: {other:?}"),
         }
