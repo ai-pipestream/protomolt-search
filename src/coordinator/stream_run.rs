@@ -323,3 +323,7 @@ impl CoordinatorServiceImpl {
 #[cfg(test)]
 #[path = "stream_run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_run_protocol_tests.rs"]
+mod protocol_tests;

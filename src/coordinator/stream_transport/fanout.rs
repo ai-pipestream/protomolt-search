@@ -77,6 +77,23 @@ impl StreamFanout {
         Err(status)
     }
 
+    /// The refusal of a message a shard sent after its scan certificate.
+    /// The certificate ends the shard's part of a collection: anything
+    /// after it would count the shard twice or add rows it never
+    /// certified.
+    pub(crate) fn after_certificate(shard: usize, message: &StreamSearchResponse) -> Status {
+        Status::internal(match message.payload {
+            Some(
+                stream_search_response::Payload::Summary(_)
+                | stream_search_response::Payload::IdentityReady(_),
+            ) => format!("shard {shard} sent a second scan certificate"),
+            Some(stream_search_response::Payload::Batch(_)) => {
+                format!("shard {shard} sent a candidate batch after its scan certificate")
+            }
+            _ => format!("shard {shard} sent a message after its scan certificate"),
+        })
+    }
+
     pub(crate) fn mark_completed(&mut self, shard: usize) {
         self.floor_txs[shard] = None;
         self.udp_lanes[shard] = None;

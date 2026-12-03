@@ -52,14 +52,14 @@ impl StreamRun<'_> {
         shard: usize,
         message: StreamSearchResponse,
     ) -> Result<(), Status> {
+        if self.completion.summaries[shard].is_some() {
+            return Err(StreamFanout::after_certificate(shard, &message));
+        }
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
                 return self.batch(coordinator, shard, &batch.hits);
             }
             Some(stream_search_response::Payload::IdentityReady(ready)) if !self.query.collapse => {
-                if self.completion.summaries[shard].is_some() {
-                    return Err(Status::internal("duplicate IdentityReady"));
-                }
                 ready
                     .scan
                     .ok_or_else(|| Status::internal("IdentityReady has no scan certificate"))?
@@ -101,9 +101,6 @@ impl StreamRun<'_> {
         shard: usize,
         bytes: &[u8],
     ) -> Result<(), Status> {
-        if !self.query.collapse && self.completion.summaries[shard].is_some() {
-            return Err(Status::internal("candidate batch after IdentityReady"));
-        }
         let update = self.collector.batch(shard, bytes, self.query.k)?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);

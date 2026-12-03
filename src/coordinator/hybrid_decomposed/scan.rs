@@ -163,6 +163,9 @@ impl DecomposedRun<'_> {
         message: StreamSearchResponse,
         identities: bool,
     ) -> Result<bool, Status> {
+        if self.summaries[shard].is_some() {
+            return Err(StreamFanout::after_certificate(shard, &message));
+        }
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
                 if batch.hits.len() % 12 != 0 {
