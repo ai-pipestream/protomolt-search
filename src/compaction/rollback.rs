@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::segments::{SegmentCatalog, SegmentSetManifest};
+use crate::segments::SegmentCatalog;
 use crate::wal;
 
 use super::recovery::CommitMarker;
@@ -28,7 +28,10 @@ pub fn recover_interrupted(index_path: &Path) {
     let path = marker_path(index_path);
     let root = crate::node::segments_root(index_path);
     let copy = manifest_backup_path(&root);
-    if !path.exists() {
+    let present = path.try_exists().unwrap_or_else(|error| {
+        panic!("compaction rollback: check for {}: {error}", path.display())
+    });
+    if !present {
         // Nothing reads the copy without a marker: a commit whose retire
         // failed, or a rollback cut short past its marker, left it.
         if copy.exists() {
@@ -61,7 +64,7 @@ pub fn recover_interrupted(index_path: &Path) {
 }
 
 /// Remove a manifest copy no marker names. Only logged on failure: the
-/// next open, or the next cutover's own copy, replaces it.
+/// next open removes it, and the next cutover writes its own over it.
 fn retire_copy(copy: &Path) {
     if let Err(error) = std::fs::remove_file(copy) {
         eprintln!(
@@ -112,7 +115,7 @@ fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
         }
         Err(error) => panic!("compaction rollback: read {}: {error}", copy.display()),
     };
-    if let Err(error) = serde_json::from_slice::<SegmentSetManifest>(&bytes) {
+    if let Err(error) = SegmentCatalog::parse_manifest(&bytes) {
         impossible(
             marker,
             format!("{} does not parse ({error})", copy.display()),

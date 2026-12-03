@@ -152,6 +152,8 @@ fn run_interrupted_rollbacks() {
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
         // The marker goes in the last step but one; the copy, after it.
         assert_eq!(marker_path(&index_path).is_file(), interrupted && steps < 5);
+        let copy = super::super::manifest_backup_path(&crate::node::segments_root(&index_path));
+        assert_eq!(copy.is_file(), interrupted);
         assert_rolled_back(&mut fixture, config, &flushed);
         if !interrupted {
             // Restoring the manifest, removing unpublished segments,

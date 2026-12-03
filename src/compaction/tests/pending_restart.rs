@@ -106,6 +106,8 @@ async fn a_rollback_interrupted_after_any_step_runs_again_at_the_next_open() {
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
         // The marker goes in the last step but one; the copy, after it.
         assert_eq!(marker_path(&index_path).is_file(), interrupted && steps < 4);
+        let copy = manifest_backup_path(&crate::node::segments_root(&index_path));
+        assert_eq!(copy.is_file(), interrupted);
 
         let node = NodeServiceImpl::open(config, None).unwrap();
         assert_rolled_back(&node, &index_path, &flushed);

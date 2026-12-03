@@ -239,9 +239,9 @@ nothing reads and a run under another process id leaves alone. On this path
 a marker whose rename landed before its directory sync failed counts as
 written and is rolled back at once, so the shard keeps flushing; a run with
 a WAL leaves that marker in place, and the refusals below hold until a
-reopen rolls it back. The rollback at once, like the one after a publication that
-fails past the marker, leaves the work directory. A
-marker on disk that is not the run's own is left in place, and an operator
+reopen rolls it back. The rollback at once, like the one after a
+publication that fails past the marker, leaves the work directory. A marker
+on disk that is not the run's own is left in place, and an operator
 has to resolve it before the shard reopens: its rollback would restore the
 manifest copy and the sidecar copy this run just wrote. A marker that cannot
 be read keeps the staged outputs and the work directory, so the next run is
