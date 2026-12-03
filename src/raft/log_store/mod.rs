@@ -54,6 +54,9 @@ struct Inner {
     // crash target, `tests/control_raft_crash_faults.rs`).
     #[cfg(any(test, feature = "fault-injection"))]
     fault: Mutex<Option<crate::source_authority::ExitFault>>,
+    // A pause armed for the next entry read that starts at this index.
+    #[cfg(any(test, feature = "fault-injection"))]
+    read_pause: Mutex<Option<(u64, crate::raft::snapshot_gates::AsyncSnapshotPause)>>,
     // Dropped last after `database` and `_file_lock` close their file
     // descriptors and release the exclusive OS lock.
     released: tokio::sync::watch::Sender<()>,

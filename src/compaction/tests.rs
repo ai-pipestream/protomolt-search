@@ -20,6 +20,7 @@ mod shadow_flush;
 pub(in crate::compaction) mod stale_marker;
 mod walless;
 mod walless_fixture;
+mod walless_install;
 
 #[tokio::test]
 async fn a_reserved_cutover_yields_writers_without_blocking_reads() {

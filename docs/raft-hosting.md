@@ -447,6 +447,22 @@ never through files. The member lifecycle table follows the procedure.
    the marker is gone with it. (`src/raft/transport_tests.rs`,
    `three_voters_replicate_and_learners_are_seeded_by_snapshot`, fails if
    the seed installs an unverified image.)
+   A member that does not lead, or stops leading while it builds the
+   seed snapshot, purges to it or waits for the learner, MUST refuse at
+   once (`Unavailable`, `lease.not_leader`, naming the leader it knows).
+   Two of those waits would never end there: the library takes up a
+   purge it deferred for an in-flight replication only on that
+   replication's answer or on a later build, and a member that steps
+   down gets neither; nor does it replicate to the learner. A refusal
+   before the membership entry is written leaves the membership as it
+   was; one after leaves the learner in it, and the call is repeated on
+   the leader. A core that stops meanwhile is not a refusal: the call
+   fails naming the shutdown. (`src/raft/transport_tests/deposed_leader.rs`,
+   `a_leader_deposed_while_its_seed_purge_is_deferred_refuses_by_name`,
+   `a_leader_deposed_while_its_seed_waits_for_the_snapshot_refuses_by_name`
+   and
+   `a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps_the_learner`,
+   fail if a deposed leader waits on or the refusal is not named.)
 3. `promote(learners)` MUST upgrade the named learners to voters
    (`AddVoterIds`; the operator promotes once they are caught up, and the
    host checks nothing about catch-up itself); `remove_member(node_id)`
@@ -648,7 +664,10 @@ certificate:
    the survivors still bind the node id to the old certificate.
 4. Re-prepare the member's state and re-add it (`prepare_member`,
    `add_learner` with the node's certificate registered, seed by the
-   verified snapshot, `promote`).
+   verified snapshot, `promote`). The restarts of step 3 can move the
+   leadership: send `add_learner` to the leader the other members have
+   answered, and repeat it on the new leader if it is refused as
+   `lease.not_leader`.
 
 After step 3 a call under the old certificate MUST be rejected by name
 at every listener (`Unauthenticated`,
