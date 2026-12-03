@@ -180,6 +180,11 @@ impl CoordinatorServiceImpl {
                 .run(),
             );
         }
+        #[cfg(test)]
+        super::open_hooks::record_opened(
+            query.request_id,
+            floor_txs.iter().map(Option::is_some).collect(),
+        );
         Ok(StreamFanout {
             scoped: admission.is_some(),
             readers,

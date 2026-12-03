@@ -74,6 +74,8 @@ pub(super) async fn relay_stream(
         return Ok(());
     }
     let mask = args.coordinator.shard_mask(args.filters.tree.as_ref());
+    #[cfg(test)]
+    crate::coordinator::open_hooks::run_after_mask(&args.start.request_id);
     let mut fanout = open_fanout(&args)?;
     let mut state = ForwardState::new(&args, mask.as_ref(), n);
     let mut lanes = Lanes {

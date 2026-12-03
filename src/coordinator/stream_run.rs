@@ -264,6 +264,8 @@ impl CoordinatorServiceImpl {
         let open = query.open_context()?;
         self.ensure_shard_vector_rows().await;
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
+        #[cfg(test)]
+        open_hooks::run_after_mask(query.request_id);
         let known = Self::filter_known(query.filters, mask.as_ref());
         let fanout = self.open_stream_context(open)?;
         let collector = StreamCollector::new(query.k, query.collapse);
