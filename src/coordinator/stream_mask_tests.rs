@@ -206,29 +206,35 @@ async fn a_streamed_search_keeps_the_skip_set_it_read() {
 async fn a_stream_open_refuses_a_mask_over_other_shards() {
     let coordinator = local(true);
     let filters = RequestFilters::compile(&[], RECENT.cel).unwrap();
-    let open = StreamOpen::new(
-        "mask-length",
-        &[0.25; DIM],
-        None,
-        Some(K),
-        false,
-        &filters,
-        None,
-    );
-    let mask = crate::placement::ShardMask {
-        skipped: vec![false],
-        known: Vec::new(),
-        implied: vec![Vec::new()],
-    };
-    let error = coordinator
-        .open_stream_context(open.unwrap(), Some(&mask))
-        .err()
-        .expect("one shard's mask for two shards");
-    assert_eq!(error.code(), tonic::Code::Internal);
-    assert_eq!(
-        error.message(),
-        "a skip mask over 1 shards for a fan-out over 2"
-    );
+    // Each half of the mask on its own, then both, is off by one shard.
+    for (skipped, implied) in [(2, 1), (1, 2), (1, 1)] {
+        let open = StreamOpen::new(
+            "mask-length",
+            &[0.25; DIM],
+            None,
+            Some(K),
+            false,
+            &filters,
+            None,
+        );
+        let mask = crate::placement::ShardMask {
+            skipped: vec![false; skipped],
+            known: Vec::new(),
+            implied: vec![Vec::new(); implied],
+        };
+        let error = coordinator
+            .open_stream_context(open.unwrap(), Some(&mask))
+            .err()
+            .unwrap_or_else(|| panic!("{skipped} and {implied} entries for two shards"));
+        assert_eq!(error.code(), tonic::Code::Internal);
+        assert_eq!(
+            error.message(),
+            format!(
+                "a skip mask with {skipped} skip flags and {implied} implied-clause lists \
+                 for a fan-out over 2 shards"
+            )
+        );
+    }
 }
 
 #[cfg(feature = "net")]
@@ -333,8 +339,8 @@ async fn a_relay_awaits_the_children_it_opened() {
             assert!(summary.completed, "{id}: completed");
             assert_eq!(opened(&id), case.kept(), "{id}: opened");
             assert_eq!(summary.emitted, 2, "{id}: the filter's two rows");
-            // The one leaf resolves: on the shard holding `year`, or by
-            // the placement leaf that skipped or implied it.
+            // Shard 1 holds `year`, so the filter's one leaf resolves
+            // whichever shards were opened.
             assert_eq!(summary.filter_columns_known, [true], "{id}: known");
             task.abort();
         }

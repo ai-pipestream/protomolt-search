@@ -40,9 +40,14 @@ pub(crate) fn at(request_id: &str, point: Point, step: impl FnOnce() + Send + 's
 }
 
 /// Which shards the stream open of `request_id` opened, if it opened one;
-/// clears the seam.
+/// clears the seam. Panics if the request never reached the point its
+/// step waited at, since a step that never ran tests nothing.
 pub(crate) fn opened(request_id: &str) -> Option<Vec<bool>> {
-    SEAMS.lock().unwrap().remove(request_id)?.opened
+    let seam = SEAMS.lock().unwrap().remove(request_id)?;
+    if let Some((point, _)) = seam.step {
+        panic!("{request_id} never reached {point:?}");
+    }
+    seam.opened
 }
 
 /// The request `request_id` is at `point`: run its step if it waits there.

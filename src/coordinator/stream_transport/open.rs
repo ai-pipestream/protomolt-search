@@ -181,10 +181,11 @@ fn check_open_mask(
     if scoped {
         return Err(Status::internal("a scoped vector scan takes no skip mask"));
     }
-    if mask.skipped.len() != n_nodes || mask.implied.len() != n_nodes {
+    let (skipped, implied) = (mask.skipped.len(), mask.implied.len());
+    if skipped != n_nodes || implied != n_nodes {
         return Err(Status::internal(format!(
-            "a skip mask over {} shards for a fan-out over {n_nodes}",
-            mask.skipped.len()
+            "a skip mask with {skipped} skip flags and {implied} implied-clause lists \
+             for a fan-out over {n_nodes} shards"
         )));
     }
     Ok(())
