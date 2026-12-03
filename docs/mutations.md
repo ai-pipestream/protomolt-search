@@ -164,13 +164,14 @@ that failed once the marker was in place), and the shard serves what
 open ("Crash safety") would restore the manifest copy under a live-doc
 overlay written since: rows flushed since can be lost, rows deleted before
 the cutover can come back, or the open fails. A new run would write its own
-copy over the one that rollback restores. Resolve it by hand without restarting the node first: remove the
-marker and `segments.json.pre-compact`, then `sync`, so a crash cannot bring
-the marker back. Segment directories the marker names that `segments.json`
-does not list are no longer served; remove them too (a run without a WAL
-refuses an unpublished `cmp-*` directory by name). A rollback that panics
-in the running node is not this case: the node stops answering and no
-refusal is given.
+copy over the one that rollback restores. Resolve it by hand without
+restarting the node first: remove the marker and
+`segments.json.pre-compact`, then `sync`, so a crash cannot bring the marker
+back. Segment directories the marker names that `segments.json` does not
+list are no longer served; remove them too (a run without a WAL refuses an
+unpublished `cmp-*` directory by name). A rollback that panics in the
+running node is not this case: the node stops answering and no refusal is
+given.
 
 ### A row caught between its two calls
 
@@ -235,11 +236,13 @@ without a marker. A marker whose rename landed before its directory sync
 failed counts as written and is rolled back at once, before a later seal can
 publish past the manifest copy it would restore. That rollback, like the one
 after a publication that fails past the marker, leaves the work directory. A
-marker on disk that is not the run's own (the preflight refuses one that is
-there before the run, so it appeared during the run) is left in place, and
-an operator has to resolve it before the shard reopens: its rollback would
-restore the manifest copy this run just wrote. A marker that cannot be read
-keeps the staged outputs and the work directory. Either one stays on disk,
+marker on disk that is not the run's own (the preflight refuses one already
+there and nothing else in the node writes one during a run, so only
+something outside the node could have put it there; the check is defense
+in depth) is left in place, and an operator has to resolve it before the
+shard reopens: its rollback would restore the manifest copy this run just
+wrote. A marker that cannot be read keeps the staged outputs and the work
+directory. Either one stays on disk,
 so the next run refuses it as a stale marker.
 
 ### Costs

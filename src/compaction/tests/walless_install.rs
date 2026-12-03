@@ -236,9 +236,9 @@ async fn assert_refused_as_stale(node: &NodeServiceImpl, index_path: &Path) {
     );
 }
 
-/// A marker that is not this run's (another run's, a commit whose marker
-/// removal failed, appearing once the run is past its preflight) is not this
-/// run's to roll back: a marker write that fails before its rename leaves
+/// A marker that is not this run's (put there from outside the node once the
+/// run is past its preflight; defense in depth) is not this run's to roll
+/// back: a marker write that fails before its rename leaves
 /// that marker, and the published segments it names, as they were, and
 /// still takes its own staged outputs and work directory with it. The next
 /// run refuses the marker as stale.
