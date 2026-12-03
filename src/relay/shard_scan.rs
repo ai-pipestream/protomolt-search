@@ -39,6 +39,7 @@ pub(super) struct ShardScan {
     pub(super) done: Vec<bool>,
     pub(super) remaining: usize,
     pub(super) known: KnownFlags,
+    pub(super) colocation: crate::colocation::FleetColocation,
     pub(super) mask: Option<crate::placement::ShardMask>,
 }
 
@@ -223,8 +224,8 @@ fn add_part_and_fp32_stats(
 }
 
 impl ShardScan {
-    /// A child's terminal list: once per child, its flags and counters
-    /// merged, its hits added to the union.
+    /// A child's terminal list: once per child, its flags, counters and
+    /// colocation answer merged, its hits added to the union.
     fn accept_done(
         &mut self,
         child: usize,
@@ -244,6 +245,7 @@ impl ShardScan {
             &share.geo_columns_known,
             &share.filter_columns_known,
         )?;
+        self.colocation.answer(child, share.parents_colocated);
         let nonempty = self.child_nonempty[child]
             || !share.hits.is_empty()
             || share.stats.as_ref().is_some_and(|s| {

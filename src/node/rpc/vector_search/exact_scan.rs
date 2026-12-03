@@ -229,5 +229,6 @@ pub(super) fn run_exact_fp32_shard_scan(
         rerank_candidates,
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
+        parents_colocated: false,
     })
 }

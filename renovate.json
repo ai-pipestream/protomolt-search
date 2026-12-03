@@ -22,7 +22,7 @@
     {
       "matchManagers": ["cargo"],
       "matchFileNames": ["Cargo.toml", "benchmarks/ann/Cargo.toml"],
-      "matchPackageNames": ["turbo-client", "turbo-sha256"],
+      "matchDepNames": ["turbo-client", "turbo-sha256"],
       "groupName": "turboembed"
     }
   ]

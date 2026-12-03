@@ -10,6 +10,9 @@ pub(in crate::coordinator) struct ShardDispatch {
     done_rx: mpsc::Receiver<ShardReply>,
     _workers: tokio::task::JoinSet<()>,
     pub(in crate::coordinator) known: FilterKnown,
+    /// The consulted shards' colocation answers; a collapse fan-out folds
+    /// each terminal reply in.
+    pub(in crate::coordinator) colocation: crate::colocation::FleetColocation,
     /// Shards the mask did not skip; each sends exactly one reply.
     pub(in crate::coordinator) active: usize,
     pub(in crate::coordinator) hedges: Arc<AtomicU64>,
@@ -86,6 +89,10 @@ impl CoordinatorServiceImpl {
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
         let known = Self::filter_known(filters, mask.as_ref());
+        let colocation = crate::colocation::FleetColocation::new(
+            n_nodes,
+            mask.as_ref().map(|mask| mask.skipped.as_slice()),
+        );
         let active = (0..n_nodes)
             .filter(|shard| !mask.as_ref().is_some_and(|m| m.skipped[*shard]))
             .count();
@@ -113,6 +120,7 @@ impl CoordinatorServiceImpl {
             done_rx,
             _workers: workers,
             known,
+            colocation,
             active,
             hedges,
             hedge_wins,

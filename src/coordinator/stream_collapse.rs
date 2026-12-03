@@ -32,6 +32,7 @@ impl CoordinatorServiceImpl {
             floors_sent: result.floors_sent,
             shards_finished_early: result.shards_finished_early,
             shards_floor_pruned: result.shards_floor_pruned,
+            parents_colocated: result.parents_colocated,
         })
     }
 }
