@@ -171,7 +171,10 @@ impl CoordinatorServiceImpl {
                 queries.len()
             )));
         }
-        let sweep = self.sweep(&fleet, &queries, &ks, sweep_deadline).await?;
+        let sweep = match self.sweep(&fleet, &queries, &ks, sweep_deadline).await {
+            Ok(sweep) => sweep,
+            Err(status) => return Err(self.sweep_failed(&fleet, status, deadline).await),
+        };
         if !sweep.truncated && !sweep.points.is_empty() {
             self.verify_unchanged_fleet(&fleet, deadline).await?;
         }

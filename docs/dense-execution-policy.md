@@ -5,12 +5,11 @@ measured evidence: a version-2 policy, bound to one provider, score space,
 corpus generation, shard mutation state, hardware profile and execution shape,
 that names the request keys at which an approximate technique met the policy's
 recall target and measured faster than the exhaustive selection by a fixed
-margin. Without a
-qualifying point `AUTO` runs the exhaustive technique at the requested
-precision and reports why in `dense_execution.fallback_reason`. Explicit
-`BALANCED` and `FAST` never consult a policy: they run versioned built-in
-presets and report `policy_qualified = false` with no measured-recall claim
-([Query API](query-api.md#dense-execution-contract)).
+margin. Without a qualifying point `AUTO` runs the exhaustive technique at the
+requested precision and reports why in `dense_execution.fallback_reason`.
+Explicit `BALANCED` and `FAST` never consult a policy: they run versioned
+built-in presets and report `policy_qualified = false` with no measured-recall
+claim ([Query API](query-api.md#dense-execution-contract)).
 
 ## The policy document
 
@@ -111,10 +110,9 @@ one.
    `measured_recall_ppm >= target_recall_ppm`, **and** its approximate
    technique measured faster than the exhaustive one by the document's margin
    (`approximate_p50_us * 1000000 <= exhaustive_p50_us * max_speed_ratio_ppm`).
-   Among qualifying points the
-   fastest p50 wins, then fewest `candidates`, then `FAST` before `BALANCED`.
-   Nothing is interpolated across keys, precisions, routings, shapes, or
-   hardware. A single-leaf `AUTO` request that names a `selection_k` no point
+   Among qualifying points the fastest p50 wins, then fewest `candidates`,
+   then `FAST` before `BALANCED`. Nothing is interpolated across keys,
+   precisions, routings, shapes, or hardware. A single-leaf `AUTO` request that names a `selection_k` no point
    serves (none measured it, or the policy drifted) is answered exhaustively
    like any other unqualified request; the exhaustive answer has no candidate
    depth. Without a policy installed there is nothing for the depth to select,
@@ -179,22 +177,26 @@ produces the policy:
   (`INVALID_ARGUMENT`), because each cell qualifies on worst-query recall and
   serves on a p50 that over a handful of queries is noise.
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
-  fleet discovery reported exact-vector sidecars, reranked `FP32`), the
-  coordinator runs an untimed exhaustive warm-up `Query` before timing `k`
-  bands (default 10, 100, 1,000 and 10,000 within `max_k.min(corpus_rows)`;
-  a `k` the request names above that limit is refused, not dropped). The
-  native warm-up is the sweep's first query, and its refusal keeps its code:
-  it says what this fleet cannot measure. Every error after it fails the
-  sweep and names the pass, the step and its `k`; a `FAILED_PRECONDITION`
-  there is the fleet changing under a sweep that had started, so it fails
-  with `ABORTED`. A pass never ends with points for some `k` and none for
-  the rest, and a sweep never ends with one pass's points alone. Each truth
-  cell
-  verifies `ExhaustiveCertified` coverage without fallback; each candidate
-  technique is measured at depths `k`, `2k`, `4k` and `8k`, verifying zero
-  fallback, checking the receipt's output precision and candidate depth
-  against the cell, and recording the bound `filter_strategy` from the
-  execution receipt. Native approximate cells invoke in-process
+  fleet discovery reported the `fp32_sidecar` capability, reranked `FP32`),
+  the coordinator runs an untimed exhaustive warm-up `Query` before timing
+  `k` bands (default 10, 100, 1,000 and 10,000 within
+  `max_k.min(corpus_rows)`; a `k` the request names above that limit is
+  refused, not dropped). Every error fails the sweep and names the pass, the
+  step (warm-up, truth run, or a cell's mode, technique and depth) and its
+  `k`. A pass never ends with points for some `k` and none for the rest, and
+  a sweep never ends with one pass's points alone. A `FAILED_PRECONDITION`
+  is the fleet refusing what discovery found it serves, so the fleet is
+  profiled again: if its identity, capabilities, host profiles or hedging
+  changed, the sweep fails `ABORTED`, which a retry on a steady fleet can
+  clear; otherwise the refusal keeps its code, since a retry would meet it
+  again. The `fp32_sidecar` capability follows from exhaustive completion,
+  not from a count of sidecar rows, so a shard missing exact-vector sidecars
+  fails the `FP32` warm-up with its own "rebuild or backfill" refusal. Each
+  truth cell verifies `ExhaustiveCertified` coverage without fallback; each
+  candidate technique is measured at depths `k`, `2k`, `4k` and `8k`,
+  verifying zero fallback, checking the receipt's output precision and
+  candidate depth against the cell, and recording the bound
+  `filter_strategy` from the execution receipt. Native approximate cells invoke in-process
   `SearchService::query` at `k = depth`, matching the per-shard candidate
   fetch (`fetch_k = depth`) that served `AUTO` dispatches for
   `policy_depth = depth` while scoring top-`k` recall in `O(k)` via

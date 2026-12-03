@@ -78,36 +78,39 @@ fn build_point(
     })
 }
 
-/// The exhaustive run a pass's error stopped at.
+/// Where in a pass an error stopped it.
 #[derive(Clone, Copy)]
 enum Step {
     WarmUp,
     Truth,
+    Cell {
+        depth: u32,
+        mode: Mode,
+        technique: DenseTechnique,
+    },
 }
 
-/// A pass's error, naming the step and `k` it stopped at. The sweep's first
-/// query, the native pass's warm-up, says what this fleet cannot measure and
-/// keeps its code. A refusal after it is the fleet changing under a sweep
-/// that had started, since the pooled FP32 pass runs only on capabilities
-/// the fleet reported: ABORTED, which a retry on a steady fleet can clear,
-/// never a pass that ends early with the points it had.
-fn pass_failed(status: Status, step: Step, k: u32, pass: &PrecisionPass) -> Status {
-    let first_query = matches!(step, Step::WarmUp) && !pass.pooled_fp32;
-    let code = match status.code() {
-        tonic::Code::FailedPrecondition if !first_query => tonic::Code::Aborted,
-        code => code,
-    };
-    let name = match step {
-        Step::WarmUp => "warm-up",
-        Step::Truth => "exhaustive truth run",
+/// A pass's error, naming the precision, the step and the `k` it stopped
+/// at. The code stays the error's own: whether a refusal is the fleet
+/// changing under the sweep is for the fleet, profiled again, to say.
+fn pass_failed(status: Status, step: Step, k: u32, precision: DenseScorePrecision) -> Status {
+    let precision = precision.as_str_name();
+    let at = match step {
+        Step::WarmUp => format!("the {precision} warm-up at k={k}"),
+        Step::Truth => format!("the {precision} exhaustive truth run at k={k}"),
+        Step::Cell {
+            depth,
+            mode,
+            technique,
+        } => format!(
+            "the {precision} {} {} cell at k={k}, depth {depth}",
+            mode.as_str_name(),
+            technique.as_str_name()
+        ),
     };
     Status::with_metadata(
-        code,
-        format!(
-            "{} (the {} {name} at k={k})",
-            status.message(),
-            pass.output_precision.as_str_name()
-        ),
+        status.code(),
+        format!("{} ({at})", status.message()),
         status.metadata().clone(),
     )
 }
@@ -168,7 +171,7 @@ impl CoordinatorServiceImpl {
             pass.deadline,
         )
         .await
-        .map_err(|status| pass_failed(status, Step::WarmUp, first_k, &pass))?;
+        .map_err(|status| pass_failed(status, Step::WarmUp, first_k, pass.output_precision))?;
         sweep.truncated |= !served;
         Ok(served)
     }
@@ -202,7 +205,7 @@ impl CoordinatorServiceImpl {
             };
             let Some(truth_run) = run(self, queries, &truth_spec, pass.deadline)
                 .await
-                .map_err(|status| pass_failed(status, Step::Truth, k, &pass))?
+                .map_err(|status| pass_failed(status, Step::Truth, k, pass.output_precision))?
             else {
                 sweep.truncated = true;
                 return Ok(());
@@ -224,7 +227,15 @@ impl CoordinatorServiceImpl {
                         output_precision: pass.output_precision,
                         pooled_fp32: pass.pooled_fp32,
                     };
-                    let Some(approximate) = run(self, queries, &spec, pass.deadline).await? else {
+                    let step = Step::Cell {
+                        depth,
+                        mode: cand.mode,
+                        technique: cand.technique,
+                    };
+                    let Some(approximate) = run(self, queries, &spec, pass.deadline)
+                        .await
+                        .map_err(|status| pass_failed(status, step, k, pass.output_precision))?
+                    else {
                         sweep.truncated = true;
                         return Ok(());
                     };

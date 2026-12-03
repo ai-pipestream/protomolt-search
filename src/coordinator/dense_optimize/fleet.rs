@@ -90,6 +90,35 @@ impl CoordinatorServiceImpl {
         })
     }
 
+    /// The error a sweep ends with. A FAILED_PRECONDITION is the fleet
+    /// refusing what discovery found it serves, which is either a fleet that
+    /// changed under the sweep or a refusal discovery cannot see. The fleet
+    /// is profiled again to tell them apart: a change fails the sweep
+    /// ABORTED, which a retry on a steady fleet can clear; an unchanged fleet
+    /// keeps the refusal and its code, which a retry would meet again.
+    pub(super) async fn sweep_failed(
+        &self,
+        expected: &Fleet,
+        status: Status,
+        deadline: Instant,
+    ) -> Status {
+        if status.code() != tonic::Code::FailedPrecondition {
+            return status;
+        }
+        match self.verify_unchanged_fleet(expected, deadline).await {
+            Err(changed) if changed.code() == tonic::Code::Aborted => Status::with_metadata(
+                tonic::Code::Aborted,
+                format!(
+                    "{}; the sweep stopped at: {}",
+                    changed.message(),
+                    status.message()
+                ),
+                status.metadata().clone(),
+            ),
+            _ => status,
+        }
+    }
+
     /// Re-verify `LiveIdentity`, the provider capabilities the sweep chose its
     /// passes and techniques from, and normalized shard `DenseHostProfile`s
     /// within `deadline` before returning or installing sweep evidence.

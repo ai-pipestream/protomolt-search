@@ -140,6 +140,10 @@ async fn ann_without_exhaustive_baseline_refuses_optimize_cleanly() {
     let err = SearchService::optimize_dense_policy(&coordinator, Request::new(req))
         .await
         .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    // The fleet did not change, so its refusal keeps its code: a retry
+    // would meet it again.
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err}");
+    assert!(err.message().contains("warm-up at k=10"), "{err}");
+    assert!(!err.message().contains("during sweep"), "{err}");
     handle.abort();
 }
