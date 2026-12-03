@@ -40,8 +40,9 @@ const OLD: Filter = Filter {
 
 /// Shard 0's leaf implies the first clause, so pruning sends shard 0
 /// only the second, and its one flag stands for the request's second
-/// leaf. Only shard 0 holds `era`: read in the wrong order, no shard
-/// resolves `era` and the request is refused.
+/// leaf. Only shard 0 holds `era`: a flag read in the wrong order
+/// leaves `era` unresolved, which the coordinator refuses and the
+/// relay reports in its summary.
 const ERA: Filter = Filter {
     name: "era",
     cel: "year < 2000 && era >= 0",
@@ -49,18 +50,19 @@ const ERA: Filter = Filter {
 };
 
 /// A shard holding one row per year, each with the word "word", and
-/// each of `columns` (`year`, then `era` when named) set from the year.
+/// each of `columns` (`year`, `era`) set from the year.
 fn shard(offset: u64, years: &[i64], columns: &[&str]) -> NodeServiceImpl {
     let mut store = Bm25Store::new().with_columns(ColumnKind::Integer, columns);
     for (row, &year) in years.iter().enumerate() {
         let row = row as u32;
         let body = AnalyzedDoc::body(vec![("word".into(), 1, vec![(0, 4)])], 1);
         store.add_document(row, "word".into(), body);
-        for (column, value) in [year, year - 1900]
-            .into_iter()
-            .take(columns.len())
-            .enumerate()
-        {
+        for (column, &name) in columns.iter().enumerate() {
+            let value = match name {
+                "year" => year,
+                "era" => year - 1900,
+                other => panic!("no value for column {other}"),
+            };
             store.set_integer(column, row, value);
         }
     }
@@ -305,8 +307,9 @@ async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
     }
 }
 
-/// Every fusion mode maps a shard's known flags over the tree that
-/// shard was sent, pruned by its placement leaf or not.
+/// The global-rank, two-level and decomposed fusions each map a shard's
+/// known flags over the tree that shard was sent, pruned by its
+/// placement leaf or not.
 #[cfg(feature = "net")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_hybrid_fusion_reads_flags_over_the_tree_a_shard_was_sent() {
