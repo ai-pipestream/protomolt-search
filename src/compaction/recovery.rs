@@ -99,6 +99,16 @@ pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io:
     crate::postings::fsync_parent(&path)
 }
 
+/// Whether the marker on disk is `marker`: `Some(false)` when there is none
+/// or it is another run's, `None` when it cannot be read.
+pub(super) fn marker_on_disk(index_path: &Path, marker: &CommitMarker) -> Option<bool> {
+    match std::fs::read(marker_path(index_path)) {
+        Ok(bytes) => Some(serde_json::to_vec_pretty(marker).is_ok_and(|ours| ours == bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Fails the next [`write_marker`] on this thread after its rename, as a

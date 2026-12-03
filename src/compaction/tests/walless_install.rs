@@ -211,3 +211,50 @@ async fn a_marker_that_cannot_be_written_leaves_nothing_staged() {
 async fn a_marker_whose_sync_fails_rolls_back_before_later_seals() {
     a_marker_step_that_fails(MarkerFault::MarkerSync, "marker-sync-fails").await;
 }
+
+/// A marker another run left on disk (a commit whose marker removal failed)
+/// is not this run's to roll back: a marker write that fails before its
+/// rename leaves that marker, and the published segments it names, as they
+/// were, and still takes its own staged outputs and work directory with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
+    use super::super::recovery::{write_marker, CommitMarker};
+    let (index_path, node) = walless_fixture("foreign-marker", 120);
+    let root = crate::node::segments_root(&index_path);
+    let manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+    let live = manifest.segments[0].segment_id.clone();
+    let foreign = CommitMarker {
+        format: MARKER_FORMAT,
+        old_wal_generation: 0,
+        new_wal_generation: 0,
+        walless: true,
+        work_dir: index_path.with_extension("earlier-compact"),
+        staged_segments: vec![live.clone()],
+        replaced_segments: Vec::new(),
+    };
+    write_marker(&index_path, &foreign).unwrap();
+    let foreign_bytes = std::fs::read(marker_path(&index_path)).unwrap();
+    let mut tmp = marker_path(&index_path).into_os_string();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    std::fs::create_dir(&tmp).unwrap();
+
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert!(
+        status.message().contains("write the compaction marker"),
+        "{status}"
+    );
+    assert_eq!(
+        std::fs::read(marker_path(&index_path)).unwrap(),
+        foreign_bytes
+    );
+    assert!(SegmentCatalog::segment_dir(&root, &live).exists());
+    assert_eq!(
+        SegmentCatalog::read_manifest(&root).unwrap().unwrap(),
+        manifest
+    );
+    assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+    assert!(!default_work_dir(&index_path).exists());
+    assert_eq!(served_texts(&node).len(), 120);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}

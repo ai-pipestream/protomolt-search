@@ -215,7 +215,8 @@ publication is settled by reopening the shard. Only the manifest copy and
 the temporary file of a write that failed may stay; nothing reads them
 without a marker. A marker whose rename landed before its directory sync
 failed counts as written and is rolled back at once, before a later seal can
-publish past the manifest copy it would restore. That rollback, like the one
+publish past the manifest copy it would restore; a marker on disk that is not
+the run's own is left for the next open. That rollback, like the one
 after a publication that fails past the marker, leaves the work directory.
 
 ### Costs
