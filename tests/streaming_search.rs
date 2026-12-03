@@ -231,8 +231,8 @@ async fn stream_without_start_is_refused() {
 async fn grpc_stop_ends_in_a_consistent_summary() {
     use pipestream_search::pb::node_service_client::NodeServiceClient;
     use pipestream_search::pb::{
-        stream_search_request, StartStreamSearch, StopStreamSearch, StreamEndReason,
-        StreamSearchRequest,
+        stream_search_request, stream_search_response, StartStreamSearch, StopStreamSearch,
+        StreamEndReason, StreamSearchRequest,
     };
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
@@ -270,14 +270,20 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
     .unwrap();
     drop(tx);
 
+    let mut records = 0u64;
     let summary = loop {
         let message = inbound.message().await.unwrap().expect("terminal summary");
-        if let Some(pipestream_search::pb::stream_search_response::Payload::Summary(summary)) =
-            message.payload
-        {
-            break summary;
+        match message.payload {
+            Some(stream_search_response::Payload::Summary(summary)) => break summary,
+            Some(stream_search_response::Payload::Batch(batch)) => {
+                assert_eq!(batch.hits.len() % 12, 0, "whole records only");
+                records += batch.hits.len() as u64 / 12;
+            }
+            other => panic!("unexpected stream message: {other:?}"),
         }
     };
+    assert_eq!(summary.emitted, records, "{summary:?}");
+    assert!(summary.blocks_scanned <= 8, "{summary:?}");
     if summary.completed {
         assert_eq!(summary.end_reason, StreamEndReason::Exhausted as i32);
         assert_eq!(summary.blocks_scanned, 8, "{summary:?}");

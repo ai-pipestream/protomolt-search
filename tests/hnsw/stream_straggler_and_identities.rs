@@ -158,8 +158,8 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
         StreamEndReason::Deadline as i32
     );
 
-    // 4. `StopStreamSearch` still means abandon (`completed = false`,
-    //    `StreamEndReason::Abandoned`).
+    // 4. `StopStreamSearch` races the end of the walk over gRPC, so either
+    //    summary is legal; an abandoned one is never complete.
     let mut straggler = NodeServiceClient::connect(addrs[1].clone()).await.unwrap();
     let (stx, srx) = mpsc::channel(4);
     stx.send(StreamSearchRequest {
@@ -189,8 +189,8 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
         }
     }
     let stop_summary = stop_summary.expect("StopStreamSearch must yield terminal Summary");
-    assert!(!stop_summary.completed);
-    assert_eq!(stop_summary.end_reason, StreamEndReason::Abandoned as i32);
+    let abandoned = stop_summary.end_reason == StreamEndReason::Abandoned as i32;
+    assert_eq!(stop_summary.completed, !abandoned, "{stop_summary:?}");
 
     // 5. Exhaustive `EmbeddedTurboVec` ignores `FinishStreamSearch` and scans
     //    every block to `StreamEndReason::Exhausted`.
