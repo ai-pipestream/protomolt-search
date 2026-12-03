@@ -1,6 +1,6 @@
 //! Run `OptimizeDensePolicy` against a live coordinator: the coordinator
 //! measures its fleet's dense techniques on its own hardware and returns the
-//! version-2 policy, which this tool writes to `--out`; `--install` also has
+//! policy, which this tool writes to `--out`; `--install` also has
 //! the coordinator replace the file at its `--dense-execution-policy` path and
 //! serve it. A sweep that reaches `--max-runtime-ms` fails and writes nothing.
 //! Supply a representative held-out sample of at least 64 queries; the

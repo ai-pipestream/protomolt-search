@@ -120,7 +120,7 @@ fn bytes_this_version_does_not_write_are_refused() {
     // finish_settle_us = 250, floor_greediness_ppm = 1, floor_clamp_min = 8.
     let removed: [&[u8]; 3] = [&[0x48, 0xFA, 0x01], &[0x50, 0x01], &[0x58, 0x08]];
     let unknown_trailer = [canonical.as_slice(), &[0xF8, 0x06, 0x01]].concat();
-    let repeated_scalar = [canonical.as_slice(), &[0x08, 0x02]].concat();
+    let repeated_scalar = [canonical.as_slice(), &[0x08, FORMAT_VERSION as u8]].concat();
     let mut cases: Vec<Vec<u8>> = removed
         .iter()
         .map(|suffix| with_point_suffix(&doc, suffix))
@@ -144,7 +144,10 @@ type Mutation = Box<dyn Fn(&mut DenseExecutionPolicyDocument)>;
 
 fn malformed_header_cases() -> Vec<(Mutation, &'static str)> {
     vec![
-        (Box::new(|d| d.format_version = 1), "format_version"),
+        (
+            Box::new(|d| d.format_version = FORMAT_VERSION - 1),
+            "an earlier policy is not read",
+        ),
         (Box::new(|d| d.policy_id.clear()), "policy_id"),
         (Box::new(|d| d.policy_id = "   ".into()), "policy_id"),
         (

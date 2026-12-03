@@ -1,7 +1,7 @@
 # Dense execution policy
 
 `DENSE_EXECUTION_MODE_AUTO` selects an approximate technique only through
-measured evidence: a version-2 policy, bound to one provider, score space,
+measured evidence: a version-3 policy, bound to one provider, score space,
 corpus generation, shard mutation state, hardware profile and execution shape,
 that names the request keys at which an approximate technique met the policy's
 recall target and measured faster than the exhaustive selection by a fixed
@@ -18,14 +18,16 @@ A coordinator loads one policy with `--dense-execution-policy=<path>` (or
 file is a binary `DenseExecutionPolicyDocument` protobuf (`search.proto`),
 fingerprinted by SHA-256 of its bytes and persisted atomically via
 `OpenOptions::create_new` on a unique `.tmp.<pid>.<seq>` file, `sync_all`,
-`rename`, and a mandatory parent-directory `sync_all`. Across the dense v2
-upgrade, `format_version` is `2` and requires the full v2 field set
-(coordinators, relays, nodes, and policy artifacts upgrade together). Loading
+`rename`, and a mandatory parent-directory `sync_all`. `format_version` is
+`3` and requires the full field set (coordinators, relays, nodes, and policy
+artifacts upgrade together). Loading
 is strict and fails startup by name. A configured path with no file there
 fails startup too: a coordinator told to serve a policy never starts without
 one.
 
-- `format_version` must be `2`; the version-1 TOML schema is refused at load.
+- `format_version` must be `3`. Earlier versions are refused at load: the
+  version-1 TOML schema, and version 2, which predates the speed rule below.
+  Rebuild such a file as **First policy** describes.
 - The file is exactly the bytes this version writes for the document. A file
   carrying any other field (a control an earlier build put on a point, say)
   is refused, never loaded with that field dropped.
@@ -40,9 +42,8 @@ one.
   this build's: `max_speed_ratio_ppm` is `900000` (a point's approximate p50
   is at most 90% of its exhaustive p50) and `min_measured_queries` is `64`,
   which `measured_queries` meets. A document built under another rule is
-  refused, and a coordinator started with one does not start: a policy file
-  written before these two fields existed carries `0` for both. Rebuild it
-  as **First policy** below describes.
+  refused, and a coordinator started with one does not start; rebuild it as
+  **First policy** below describes.
 - Every point names `mode` (`BALANCED` or `FAST`), `technique`
   (`HNSW_WALK` or `BITPLANE_STAGED`), `selection_precision` and
   `output_precision` (`FP32` or `QUANTIZED`), `filter_strategy` (`SPEED` or

@@ -14410,7 +14410,7 @@ export const DenseHostProfileSchema: GenMessage<DenseHostProfile> = /*@__PURE__*
   messageDesc(file_ai_protomolt_search_v1_search, 256);
 
 /**
- * The version-2 dense execution policy document, persisted as binary
+ * The dense execution policy document, persisted as binary
  * protobuf. It binds measured evidence to one provider, score space,
  * corpus generation and shape; AUTO selects approximation only through a
  * point whose measured recall meets `target_recall_ppm`.
@@ -14419,7 +14419,8 @@ export const DenseHostProfileSchema: GenMessage<DenseHostProfile> = /*@__PURE__*
  */
 export type DenseExecutionPolicyDocument = Message<"ai.protomolt.search.v1.DenseExecutionPolicyDocument"> & {
   /**
-   * Must be 2.
+   * Must be 3: version 2 predates max_speed_ratio_ppm and
+   * min_measured_queries and is not read.
    *
    * @generated from field: uint32 format_version = 1;
    */
@@ -23529,7 +23530,7 @@ export const SearchService: GenService<{
   /**
    * Measure the dense techniques this fleet serves on its own hardware,
    * against the exhaustive technique for the same sample queries, and
-   * return (or install) the version-2 policy AUTO routes through. Admin.
+   * return (or install) the policy AUTO routes through. Admin.
    *
    * @generated from rpc ai.protomolt.search.v1.SearchService.OptimizeDensePolicy
    */

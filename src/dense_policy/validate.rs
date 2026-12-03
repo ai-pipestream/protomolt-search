@@ -1,4 +1,4 @@
-//! Strict validation of a version-2 policy document.
+//! Strict validation of a policy document at this build's format version.
 
 use crate::pb::{
     DenseExecutionMode as Mode, DenseExecutionPolicyDocument, DenseExecutionShape as Shape,
@@ -8,11 +8,16 @@ use crate::pb::{
 
 use super::{FORMAT_VERSION, MAX_SPEED_RATIO_PPM, MIN_MEASURED_QUERIES, UNFILTERED_PPM};
 
-/// Refuse anything but a complete, unambiguous version-2 document.
+/// How a policy this build refuses is replaced.
+const REBUILD: &str = "To measure the fleet again, start the coordinator without the \
+                       policy, write a new one with OptimizeDensePolicy, and restart with it";
+
+/// Refuse anything but a complete, unambiguous document at this version.
 pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
     if doc.format_version != FORMAT_VERSION {
         return Err(format!(
-            "format_version {} is not {FORMAT_VERSION}; the version-1 TOML schema is not read",
+            "format_version {} is not {FORMAT_VERSION}; an earlier policy is not read. \
+             {REBUILD}",
             doc.format_version
         ));
     }
@@ -84,9 +89,7 @@ fn speed_rule(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
     {
         return Err(format!(
             "max_speed_ratio_ppm {} and min_measured_queries {} are not this server's rule \
-             ({MAX_SPEED_RATIO_PPM} and {MIN_MEASURED_QUERIES}); measure the fleet again: \
-             start the coordinator without the policy, write a new one with \
-             OptimizeDensePolicy, and restart with it",
+             ({MAX_SPEED_RATIO_PPM} and {MIN_MEASURED_QUERIES}). {REBUILD}",
             doc.max_speed_ratio_ppm, doc.min_measured_queries
         ));
     }

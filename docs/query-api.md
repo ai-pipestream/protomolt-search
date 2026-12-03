@@ -300,7 +300,7 @@ precision they are ranked; the two are independent.
   hops, `SPEED` routing) and refuses where the provider has none. It is never
   replaced by another mode.
 - `AUTO` lets the coordinator choose. It approximates only through a
-  qualifying point of the installed version-2 policy
+  qualifying point of the installed policy
   ([Dense execution policy](dense-execution-policy.md)); otherwise it runs
   the exhaustive technique at the requested precision and says why in
   `fallback_reason`.

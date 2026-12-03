@@ -3,10 +3,11 @@
 //! space, that says at which request keys an approximate technique met the
 //! policy's recall target against the exhaustive selection.
 //!
-//! The document is the version-2 `DenseExecutionPolicyDocument` protobuf,
-//! persisted as its binary encoding and fingerprinted by SHA-256 of those
-//! bytes. [`DenseExecutionPolicy::decode`] validates it strictly: any other
-//! format version (including the version-1 TOML schema), an unknown enum,
+//! The document is the `DenseExecutionPolicyDocument` protobuf at
+//! [`FORMAT_VERSION`], persisted as its binary encoding and fingerprinted by
+//! SHA-256 of those bytes. [`DenseExecutionPolicy::decode`] validates it
+//! strictly: any other format version (including the version-1 TOML schema
+//! and version 2, which predates the speed rule), an unknown enum,
 //! an inverted band, a half-set control pair or a duplicate key refuses.
 //! Its identity is checked against the live cluster before any point is
 //! consulted, and a mismatch names the field. A request qualifies only at a
@@ -38,7 +39,7 @@ pub use slot::PolicySlot;
 
 pub use qualify::{Qualification, Qualified, RequestKey};
 
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The share of the exhaustive technique's p50, in parts per million, that a
 /// point's approximate p50 may reach and still serve: a point must win by a

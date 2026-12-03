@@ -4,7 +4,7 @@
 //! where the provider has no balanced technique; FAST never substitutes;
 //! a configured ANN provider walks under a built-in preset that claims no
 //! measured recall, and FP32 pool rescoring never certifies coverage; AUTO
-//! approximates only through a version-2 policy bound to the live identity.
+//! approximates only through a policy bound to the live identity.
 
 mod common;
 
@@ -144,7 +144,7 @@ fn load_policy(tag: &str, bytes: &[u8]) -> Result<DenseExecutionPolicy, String> 
     policy
 }
 
-/// A version-2 document for the fake ANN fixture: k=3 walked at depth 5.
+/// A policy document for the fake ANN fixture: k=3 walked at depth 5.
 fn fake_policy(fingerprint: &str, corpus_fp: &str, generation: u64) -> Vec<u8> {
     use prost::Message;
     let host = pipestream_search::dense_policy::local_host_profile();
@@ -376,7 +376,11 @@ async fn a_configured_ann_provider_walks_under_a_preset_and_never_certifies() {
 async fn auto_approximates_only_through_a_bound_version_two_policy() {
     let fixture = start_fixture(2, true).await;
     let v1 = b"format_version = 1\npolicy_id = \"court-ann-v1\"\n";
-    assert!(load_policy("v1", v1).unwrap_err().contains("version-2"));
+    let version = format!(
+        "version-{}",
+        pipestream_search::dense_policy::FORMAT_VERSION
+    );
+    assert!(load_policy("v1", v1).unwrap_err().contains(&version));
     let leaf = || dense_leaf(&fixture.query_vector, Mode::Auto, Precision::Auto);
     let corpus_fp = fixture
         .coordinator

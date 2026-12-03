@@ -1,6 +1,6 @@
 //! `OptimizeDensePolicy`: measure the dense techniques this fleet serves on
 //! its own hardware against the exhaustive technique for the same sample
-//! queries, through the coordinator's `Query` route, and write the version-2
+//! queries, through the coordinator's `Query` route, and write the
 //! policy `AUTO` routes through.
 
 mod fleet;
