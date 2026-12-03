@@ -171,7 +171,7 @@ fn run() -> Result<Completion, Failed> {
     if !embedded_turbovec_stages(ROWS, 4, TV_DIM) {
         return Ok(Completion::ignored_with(
             "this host does not search a 4-bit TurboVec image in stages \
-             (AVX-512 F/BW/VBMI/VNNI or aarch64 dotprod, with the TURBOVEC_* gates on)",
+             (turbovec has no bit-plane kernel for this CPU, or a TURBOVEC_* gate is off)",
         ));
     }
     tokio::runtime::Builder::new_multi_thread()
