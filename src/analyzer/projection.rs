@@ -149,7 +149,9 @@ fn projected_money(n: &SearchNumericTemporalColumns) -> Vec<turbo_client::MoneyH
         .map(|m| turbo_client::MoneyHit {
             spans: utf8_only_spans(m.span_start, m.span_end),
             currency: m.currency.clone(),
-            amount_f64: m.amount_f64,
+            // Absent when the exact decimal exceeds f64 range; NaN keeps
+            // plain_amount intact while preventing materialization from indexing 0.0.
+            amount_f64: m.amount_f64.unwrap_or(f64::NAN),
             plain_amount: m.plain_amount.clone(),
             per: m.per.clone(),
             ecb_converted: m.ecb_converted,
@@ -163,7 +165,9 @@ fn projected_quantities(n: &SearchNumericTemporalColumns) -> Vec<turbo_client::Q
         .map(|q| turbo_client::QuantityHit {
             spans: utf8_only_spans(q.span_start, q.span_end),
             unit: q.unit.clone(),
-            value_f64: q.value_f64,
+            // Absent when the exact decimal exceeds f64 range; NaN keeps
+            // plain_value intact while preventing materialization from indexing 0.0.
+            value_f64: q.value_f64.unwrap_or(f64::NAN),
             plain_value: q.plain_value.clone(),
             is_percent: q.is_percent,
         })
@@ -173,13 +177,21 @@ fn projected_quantities(n: &SearchNumericTemporalColumns) -> Vec<turbo_client::Q
 fn projected_temporals(n: &SearchNumericTemporalColumns) -> Vec<turbo_client::TemporalHit> {
     n.temporals
         .iter()
-        .map(|t| turbo_client::TemporalHit {
-            spans: utf8_only_spans(t.span_start, t.span_end),
-            granularity: t.granularity.clone(),
-            origin: t.origin.clone(),
-            iso: t.iso.clone(),
-            start_epoch_seconds: t.start_epoch_seconds,
-            end_epoch_seconds: t.end_epoch_seconds,
+        .filter_map(|t| {
+            // Unset epoch bounds mark an unrepresentable calendar year and must not become epoch 0.
+            let (Some(start_epoch_seconds), Some(end_epoch_seconds)) =
+                (t.start_epoch_seconds, t.end_epoch_seconds)
+            else {
+                return None;
+            };
+            Some(turbo_client::TemporalHit {
+                spans: utf8_only_spans(t.span_start, t.span_end),
+                granularity: t.granularity.clone(),
+                origin: t.origin.clone(),
+                iso: t.iso.clone(),
+                start_epoch_seconds,
+                end_epoch_seconds,
+            })
         })
         .collect()
 }
@@ -271,4 +283,103 @@ fn projected_sketch(proj: &SearchDocumentProjection) -> turbo_client::DocumentSk
             simhash: 0,
             minhash: Vec::new(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use turbo_client::proto::result::{
+        SearchMoneyValue, SearchNumericTemporalColumns, SearchQuantityValue, SearchTemporalRange,
+    };
+
+    use super::{projected_money, projected_quantities, projected_temporals};
+
+    #[test]
+    fn projected_money_and_quantities_map_absent_float_to_nan() {
+        let cols = SearchNumericTemporalColumns {
+            money: vec![
+                SearchMoneyValue {
+                    span_start: 0,
+                    span_end: 4,
+                    currency: "USD".to_string(),
+                    amount_f64: None,
+                    plain_amount: "1e400".to_string(),
+                    per: String::new(),
+                    ecb_converted: false,
+                },
+                SearchMoneyValue {
+                    span_start: 5,
+                    span_end: 8,
+                    currency: "EUR".to_string(),
+                    amount_f64: Some(12.5),
+                    plain_amount: "12.5".to_string(),
+                    per: String::new(),
+                    ecb_converted: true,
+                },
+            ],
+            quantities: vec![
+                SearchQuantityValue {
+                    span_start: 9,
+                    span_end: 13,
+                    unit: "m".to_string(),
+                    value_f64: None,
+                    plain_value: "1e400".to_string(),
+                    is_percent: false,
+                },
+                SearchQuantityValue {
+                    span_start: 14,
+                    span_end: 17,
+                    unit: "kg".to_string(),
+                    value_f64: Some(3.25),
+                    plain_value: "3.25".to_string(),
+                    is_percent: false,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let money = projected_money(&cols);
+        assert_eq!(money.len(), 2);
+        assert!(!money[0].amount_f64.is_finite());
+        assert_eq!(money[0].plain_amount, "1e400");
+        assert_eq!(money[1].amount_f64, 12.5);
+
+        let quantities = projected_quantities(&cols);
+        assert_eq!(quantities.len(), 2);
+        assert!(!quantities[0].value_f64.is_finite());
+        assert_eq!(quantities[0].plain_value, "1e400");
+        assert_eq!(quantities[1].value_f64, 3.25);
+    }
+
+    #[test]
+    fn projected_temporals_drop_unrepresentable_ranges() {
+        let cols = SearchNumericTemporalColumns {
+            temporals: vec![
+                SearchTemporalRange {
+                    span_start: 0,
+                    span_end: 5,
+                    granularity: "year".to_string(),
+                    origin: "explicit".to_string(),
+                    iso: "999999".to_string(),
+                    start_epoch_seconds: None,
+                    end_epoch_seconds: None,
+                },
+                SearchTemporalRange {
+                    span_start: 6,
+                    span_end: 10,
+                    granularity: "year".to_string(),
+                    origin: "explicit".to_string(),
+                    iso: "2026".to_string(),
+                    start_epoch_seconds: Some(1_767_225_600),
+                    end_epoch_seconds: Some(1_798_761_600),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let hits = projected_temporals(&cols);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].iso, "2026");
+        assert_eq!(hits[0].start_epoch_seconds, 1_767_225_600);
+        assert_eq!(hits[0].end_epoch_seconds, 1_798_761_600);
+    }
 }
