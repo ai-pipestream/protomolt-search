@@ -70,9 +70,9 @@ fn a_pass_in_which_a_graph_walk_ended_at_the_floor_or_on_patience_does_not_stand
     }
 }
 
-/// A pass over two shards whose terminal replies are `replies`, with the
+/// A pass over `N` shards whose terminal replies are `replies`, with the
 /// raises its copies recorded.
-fn pass(replies: Vec<ShardReply>, raised: [Raised; 2]) -> ShardDispatch {
+fn pass<const N: usize>(replies: Vec<ShardReply>, raised: [Raised; N]) -> ShardDispatch {
     let (done_tx, done_rx) = mpsc::channel(replies.len());
     let active = replies.len();
     for reply in replies {
@@ -83,7 +83,7 @@ fn pass(replies: Vec<ShardReply>, raised: [Raised; 2]) -> ShardDispatch {
         _workers: tokio::task::JoinSet::new(),
         raised: Arc::new(raised.into()),
         known: CoordinatorServiceImpl::filter_known(&RequestFilters::default(), None),
-        colocation: crate::colocation::FleetColocation::new(2, None),
+        colocation: crate::colocation::FleetColocation::new(N, None),
         active,
         hedges: Arc::default(),
         hedge_wins: Arc::default(),
@@ -213,4 +213,45 @@ async fn the_passes_a_fan_out_drops_are_counted_into_the_one_that_stands() {
     assert_eq!(hedges(&standing.hedge_wins), 1, "and its win");
     let (passes, other_copy) = crate::metrics::dense_passes_dropped_totals();
     assert!(passes > totals.0 && other_copy > totals.1, "on the page");
+}
+
+/// Shard 0 answers 0.9 and 0.5. Shard 1's replica answers 0.8 and 0.3
+/// under `other`, a floor its primary raised. Shard 2 raised the floor to
+/// 0.85 and is lost, so the pass, which keeps two rows, is dropped. Whether
+/// it counts as dropped under the other copy.
+async fn dropped_beside_a_lost_shard(other: f32) -> bool {
+    let shards = ["http://a", "http://b", "http://c"].map(String::from);
+    let lenient = crate::coordinator::request_policy::RequestAsks {
+        allow_partial_results: Some(true),
+        ..Default::default()
+    };
+    let coordinator = CoordinatorServiceImpl::new(shards.to_vec())
+        .enter_request(lenient, None)
+        .unwrap()
+        .expect("a fresh coordinator serves no request yet");
+    let (first, elapsed, by_primary) = answered(0, &[0.9, 0.5], (0, 0));
+    let (shard, _, mut by_replica) = answered(1, &[0.8, 0.3], (0, 0));
+    by_replica.by_replica = true;
+    let raised = [Raised::default(), Raised::default(), Raised::default()];
+    raised[1].note(Leg::Primary, other);
+    raised[2].note(Leg::Primary, 0.85);
+    let replies = vec![
+        (first, elapsed, Ok(by_primary)),
+        (shard, elapsed, Ok(by_replica)),
+        (2, elapsed, Err(Status::unavailable("away"))),
+    ];
+    let mut alone = AskedAlone::default();
+    let mut pass = pass(replies, raised);
+    let replied = pass.replies(&coordinator, Some(2), &mut alone).await;
+    let replied = replied.expect("a lenient request goes on without shard 2");
+    assert!(replied.is_none(), "0.8 is not above 0.85");
+    pass.under_other_copy
+}
+
+#[tokio::test]
+async fn a_pass_counts_as_dropped_under_the_other_copy_only_when_its_floor_alone_drops_it() {
+    let lost_only = dropped_beside_a_lost_shard(0.7).await;
+    assert!(!lost_only, "0.9 and 0.8 both outrank 0.7");
+    let both = dropped_beside_a_lost_shard(0.8).await;
+    assert!(both, "0.8 is not above 0.8 either");
 }

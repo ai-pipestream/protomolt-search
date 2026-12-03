@@ -105,8 +105,8 @@ pub struct FanoutResult {
     pub hedge_wins: u64,
     /// Passes this fan-out dropped and ran again because a shard it went
     /// on without, or the copy of a shard whose answer it did not take,
-    /// had raised the floor; and how many of them a floor of such a copy
-    /// was among the causes of.
+    /// had raised the floor; and how many of them the floors of such
+    /// copies would have dropped on their own.
     pub passes_dropped: u64,
     pub passes_dropped_other_copy: u64,
     pub rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,

@@ -193,8 +193,8 @@ pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 12] = [
     ),
     (
         "turbovec_dense_passes_dropped_other_copy_total",
-        "Of those, the passes a floor of a shard's other copy dropped: what a winning hedge \
-         or a failover under that copy's floor cost.",
+        "Of those, the passes the floors of shards' other copies would have dropped on their \
+         own: what winning hedges and failovers under those floors cost.",
         &DENSE_PASSES_DROPPED_OTHER_COPY,
     ),
 ];
@@ -295,8 +295,8 @@ pub fn dense_policy_drift_total() -> u64 {
 }
 
 /// Count one unary vector pass dropped and run again; `other_copy` when
-/// a floor of the copy of a shard whose answer it did not take was among
-/// the floors that dropped it.
+/// the floors of the copies of shards whose answers it did not take would
+/// have dropped it on their own.
 pub fn record_dense_pass_dropped(other_copy: bool) {
     DENSE_PASSES_DROPPED.fetch_add(1, Ordering::Relaxed);
     if other_copy {
@@ -305,7 +305,7 @@ pub fn record_dense_pass_dropped(other_copy: bool) {
 }
 
 /// Process-wide counts of dropped unary vector passes: all of them, and
-/// those a floor of a shard's other copy dropped.
+/// those the floors of shards' other copies would have dropped on their own.
 pub fn dense_passes_dropped_totals() -> (u64, u64) {
     (
         DENSE_PASSES_DROPPED.load(Ordering::Relaxed),

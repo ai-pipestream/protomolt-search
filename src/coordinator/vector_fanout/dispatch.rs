@@ -82,8 +82,8 @@ impl AskedAlone {
 }
 
 /// The passes of a fan-out that it dropped and ran again: how many, how
-/// many of them a floor of a shard's other copy was among the causes of,
-/// and the hedges they fired and won. Carried into the pass that stands,
+/// many of them the floors of shards' other copies would have dropped on
+/// their own, and the hedges they fired and won. Carried into the pass that stands,
 /// which reports the fan-out as a whole.
 #[derive(Clone, Copy, Default)]
 pub(in crate::coordinator) struct DroppedPasses {
@@ -131,8 +131,9 @@ pub(in crate::coordinator) struct ShardDispatch {
     pub(in crate::coordinator) shard_wall_ms: Vec<(u32, f32)>,
     /// Shards the mask skipped, in shard order.
     pub(in crate::coordinator) skipped: Vec<u32>,
-    /// Whether this pass could not stand under a floor of the copy of a
-    /// shard whose answer it did not take.
+    /// Whether this pass could not stand under the floors of the copies
+    /// of shards whose answers it did not take alone, whatever the shards
+    /// it lost raised.
     under_other_copy: bool,
     /// The passes of this fan-out dropped before this one stood.
     pub(in crate::coordinator) dropped: DroppedPasses,
@@ -157,6 +158,7 @@ impl ShardDispatch {
         let mut answered = Vec::with_capacity(self.active);
         let mut pruned_under = f32::NEG_INFINITY;
         let mut under_the_other_copy = Vec::new();
+        let mut by_other_copies = f32::NEG_INFINITY;
         for _ in 0..self.active {
             let Some((shard, elapsed, reply)) = self.done_rx.recv().await else {
                 return Err(Status::internal("fan-out completed without all shards"));
@@ -167,6 +169,7 @@ impl ShardDispatch {
                     let by_the_other = raised.by(reply.leg().other());
                     if by_the_other > f32::NEG_INFINITY {
                         pruned_under = pruned_under.max(by_the_other);
+                        by_other_copies = by_other_copies.max(by_the_other);
                         let asked = (reply.leg(), reply.other_error.clone());
                         under_the_other_copy.push((shard, asked));
                     }
@@ -184,7 +187,7 @@ impl ShardDispatch {
             coordinator.require_an_answer()?;
         }
         if !stands_without_the_lost(&answered, pruned_under, top) {
-            self.under_other_copy = !under_the_other_copy.is_empty();
+            self.under_other_copy = !stands_without_the_lost(&answered, by_other_copies, top);
             alone.0.extend(under_the_other_copy);
             return Ok(None);
         }
