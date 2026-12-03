@@ -68,7 +68,7 @@ header:
   u64 texts_off, text_index_off, lineages_off   <- shared sections, unchanged
   field table, n_fields entries:
     u16 name_len + name bytes                    <- field name from the schema
-    u64 analysis_fingerprint                     <- hash of the AnalysisSpec
+    u64 analysis_fingerprint                     <- hash of the AnalysisSpec + sentence language
     u64 total_length_f                           <- avgdl_f numerator
     u64 doc_lengths_off_f
     u64 postings_off_f

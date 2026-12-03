@@ -107,7 +107,7 @@ fn every_field_of_the_spec_changes_the_fingerprint() {
 fn the_corpus_fingerprint_is_pinned() {
     assert_eq!(
         analysis_fingerprint(Some(&body_spec())),
-        0x55eb_d3a6_febd_2ac3,
+        0xcc7e_2e4f_fbdc_8187,
         "the corpus analyzer fingerprint changed"
     );
 }
@@ -117,7 +117,7 @@ fn the_turbo_corpus_fingerprint_is_pinned() {
     let fingerprint = turbo_field_config(None).unwrap().fingerprint();
     assert_eq!(
         fingerprint.id64, 0xbcc3_61b0_4ad5_d44c,
-        "the in-process turbo analysis of the corpus changed"
+        "the turbo analysis config of the corpus spec changed"
     );
 }
 

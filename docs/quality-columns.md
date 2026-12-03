@@ -104,9 +104,10 @@ disagree" is impossible-state evidence, not a clean document.
   identity — the pruning math is untouched
   (`docs/score-functions.md`).
 - **Nothing on `AnalysisSpec`.** The analysis fingerprint
-  (`b"turbovec.analysis.v1"`) pins TERM IDENTITY. Noise scoring does
-  not change a single term, so folding the quality flags into the spec
-  would have invalidated every shard ever built (fingerprint domain
+  (`b"turbovec.analysis.v2"`) pins TERM IDENTITY and the corpus
+  sentence language replays re-derive sentence spans with. Noise
+  scoring does not change a single term, so folding the quality
+  flags into the spec would have invalidated every shard ever built (fingerprint domain
   bump, fleet-wide rebuild) for a change that cannot affect what
   matches. `QualitySpec` lives on `AddDocumentsRequest` instead, next
   to the other per-document column values.

@@ -41,11 +41,13 @@ pub fn cased_body_spec() -> AnalysisSpec {
     }
 }
 
-/// The corpus language as a BCP 47 tag. Every lexical field, the NLP pass,
-/// and rerank highlighting break sentences in it, and exported corpus
-/// statistics carry it. Its primary subtag selects turboembed's abbreviation
-/// inventory, so "Dr." and "p.m." stay inside a sentence; a three-letter
-/// ISO 639-3 code selects none.
+/// The corpus language as a BCP 47 tag. The in-process turbo analyzer
+/// breaks sentences in it for every lexical field and the NLP pass, rerank
+/// highlighting asks for it, and exported corpus statistics carry it. Its
+/// primary subtag selects turboembed's abbreviation inventory, so "Dr." and
+/// "Jan." stay inside a sentence; a three-letter ISO 639-3 code selects none.
+/// The native analyzer splits at line breaks and ignores it, and a
+/// turbo-kserve sidecar breaks sentences with its own language.
 pub const CORPUS_LANGUAGE: &str = "en";
 
 /// Named corpus analyzers for CLIs and configuration.
@@ -66,7 +68,10 @@ pub fn analyzer_by_name(name: &str) -> Result<Option<AnalysisSpec>, String> {
 /// Every name [`analyzer_by_name`] accepts.
 pub const ANALYZER_NAMES: &[&str] = &["ingest", "folded", "cased", "server"];
 
-/// Stable 64-bit FNV-1a identity of an [`AnalysisSpec`] persisted in `.bm25` headers.
+/// Stable 64-bit FNV-1a identity of the analysis a stored field was built
+/// under, persisted in `.bm25` headers: the [`AnalysisSpec`] and the
+/// [`CORPUS_LANGUAGE`] its sentences were broken in. Replays and replicas
+/// re-analyze logged text, so the language is part of what must match.
 pub fn analysis_fingerprint(spec: Option<&AnalysisSpec>) -> u64 {
     fn eat(hash: &mut u64, bytes: &[u8]) {
         for byte in bytes {
@@ -76,7 +81,9 @@ pub fn analysis_fingerprint(spec: Option<&AnalysisSpec>) -> u64 {
     }
     let Some(spec) = spec else { return 0 };
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    eat(&mut hash, b"turbovec.analysis.v1");
+    eat(&mut hash, b"turbovec.analysis.v2");
+    eat(&mut hash, &(CORPUS_LANGUAGE.len() as u32).to_le_bytes());
+    eat(&mut hash, CORPUS_LANGUAGE.as_bytes());
     for value in [
         spec.tokenizer,
         spec.stemmer,
