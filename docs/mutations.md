@@ -194,7 +194,7 @@ operator archives it (`docs/resharding.md`, retention).
 The cutover writes `<index>.compact-commit` before it renames anything and
 removes it only after the closing flush has put the new generation's images
 on disk; the old generation is retired after that. A marker found at open
-(`recover_generation`) means the closing flush never ran, and the node rolls
+(`recover_interrupted`) means the closing flush never ran, and the node rolls
 back: it restores `<index>.snap-old` or removes the compacted generation
 directory, restores `segments.json` from the copy the cutover kept (a
 catalog that had no manifest is left without one) and removes the staged
