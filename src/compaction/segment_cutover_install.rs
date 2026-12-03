@@ -1,7 +1,7 @@
 //! Keep WAL-less publication, serving adoption, and rollback under one fence.
 
 use super::super::recovery::{
-    marker_on_disk, recover_interrupted, write_marker, CommitMarker, PendingCommit,
+    keep_live_docs, marker_on_disk, recover_interrupted, write_marker, CommitMarker, PendingCommit,
 };
 use super::super::{manifest_backup_path, MARKER_FORMAT};
 use super::*;
@@ -80,6 +80,7 @@ fn install_fenced(
         pending_compaction: Some(PendingCommit {
             index_path: pre.index_path.clone(),
             marker,
+            marker_removed: false,
         }),
     };
     state.advance_stats_epoch();
@@ -98,6 +99,8 @@ fn prepare_marker(
         .unwrap_or_default();
     crate::segments::write_manifest_file(&manifest_backup_path(&root), &current)
         .map_err(Status::internal)?;
+    let live_docs_kept = keep_live_docs(&pre.index_path)
+        .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
     Ok(CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: 0,
@@ -106,6 +109,7 @@ fn prepare_marker(
         work_dir: pre.work_dir.clone(),
         staged_segments: prepared.staged_ids.clone(),
         replaced_segments: prepared.replaced_ids.clone(),
+        live_docs_kept,
     })
 }
 

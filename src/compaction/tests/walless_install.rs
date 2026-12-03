@@ -212,7 +212,7 @@ async fn a_marker_whose_sync_fails_rolls_back_before_later_seals() {
     a_marker_step_that_fails(MarkerFault::MarkerSync, "marker-sync-fails").await;
 }
 
-/// A marker another run left on disk (a commit whose marker removal failed)
+/// A marker another run left on disk (one an operator has yet to resolve)
 /// is not this run's to roll back: a marker write that fails before its
 /// rename leaves that marker, and the published segments it names, as they
 /// were, and still takes its own staged outputs and work directory with it.
@@ -231,6 +231,7 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
         work_dir: index_path.with_extension("earlier-compact"),
         staged_segments: vec![live.clone()],
         replaced_segments: Vec::new(),
+        live_docs_kept: false,
     };
     write_marker(&index_path, &foreign).unwrap();
     let foreign_bytes = std::fs::read(marker_path(&index_path)).unwrap();

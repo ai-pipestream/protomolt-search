@@ -49,7 +49,7 @@ const STALLED_TAIL_PASSES: u64 = 8;
 /// Concurrent analysis streams the build and tail open per spec.
 const ANALYSIS_STREAMS: usize = 2;
 /// The commit marker's format, for a reader that finds a newer one.
-const MARKER_FORMAT: u32 = 1;
+const MARKER_FORMAT: u32 = 2;
 
 /// The analyzer the build and the tail share: [`crate::reshard::Analyzer`]
 /// over the node's own backend.
@@ -81,6 +81,14 @@ pub fn marker_path(index_path: &Path) -> PathBuf {
 /// rollback, beside the live one.
 fn manifest_backup_path(root: &Path) -> PathBuf {
     let mut name = SegmentCatalog::manifest_path(root).as_os_str().to_owned();
+    name.push(".pre-compact");
+    PathBuf::from(name)
+}
+
+/// The live-docs sidecar as the cutover found it, kept beside the live one
+/// for a rollback to restore.
+fn live_docs_backup_path(index_path: &Path) -> PathBuf {
+    let mut name = crate::node::live_docs_sidecar_path(index_path).into_os_string();
     name.push(".pre-compact");
     PathBuf::from(name)
 }

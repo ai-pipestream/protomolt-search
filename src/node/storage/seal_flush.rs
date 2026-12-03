@@ -201,9 +201,10 @@ impl NodeServiceImpl {
     fn complete_flush(&self, guard: &mut ShardState) -> Result<(), Status> {
         // Finalize any pending compaction cutover now that its images are
         // durable. A commit that fails stays pending and this Flush acks
-        // nothing: the next Flush retries it, and the pending cutover keeps
-        // refusing what would write past the marker the next open rolls back.
-        if let Some(pending) = guard.pending_compaction.as_ref() {
+        // nothing, since the next open would roll the cutover back: the
+        // next Flush retries it, and compaction, snapshot installs, segment
+        // publication and WAL reads keep refusing until one commits.
+        if let Some(pending) = guard.pending_compaction.as_mut() {
             pending
                 .complete()
                 .map_err(|e| Status::internal(format!("complete compaction cutover: {e}")))?;

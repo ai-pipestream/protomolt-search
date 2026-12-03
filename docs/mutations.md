@@ -206,14 +206,18 @@ Rows acked between the cutover and that flush are lost by a crash in that
 window exactly as un-flushed ingest always is. The work directory is left
 for inspection after a rollback and refused by name until removed.
 
+The cutover also keeps the live-docs sidecar it found, as
+`<index>.live.pre-compact`, and the rollback puts it back: every flush of
+the new generation rewrites the sidecar for that generation's rows.
+
 Before the marker nothing is published. A run without a WAL whose install is
 refused there (the serving layout or snapshot changed, the catalog's
 publication is uncertain, or the manifest copy or the marker cannot be
 written) answers that refusal and removes its staged outputs and its work
 directory, so the same request runs once the cause is cleared; an uncertain
-publication is settled by reopening the shard. Only the manifest copy and
-the temporary file of a write that failed may stay; nothing reads them
-without a marker. A marker whose rename landed before its directory sync
+publication is settled by reopening the shard. Only the manifest copy, the
+kept sidecar and the temporary file of a write that failed may stay; nothing
+reads them without a marker. A marker whose rename landed before its directory sync
 failed counts as written and is rolled back at once, before a later seal can
 publish past the manifest copy it would restore. That rollback, like the one
 after a publication that fails past the marker, leaves the work directory. A
@@ -224,11 +228,17 @@ staged outputs and the work directory, so the next run is refused by name.
 
 Removing the marker, with the directory sync after it, is the commit. A
 closing flush that cannot remove the marker, or cannot sync once it has,
-fails and leaves the cutover pending: compaction, snapshot installs and
-segment publication keep refusing, and every later Flush retries the
-removal and the sync before it answers success. No Flush acks a row while
-the marker could still roll the cutover back at the next open. The
-replaced segments and the manifest copy are retired once a Flush commits.
+fails and leaves the cutover pending. It has already sealed the tail and
+rewritten the sidecar, and every later Flush does the same before it
+retries the removal and the sync; none answers success until one commits,
+so no Flush acks a row the next open could roll back. Until then
+compaction, snapshot installs, segment publication and WAL reads refuse,
+and a restart rolls back to the generation the cutover replaced. A marker
+gone before the commit removed it refuses the commit: something else
+resolved the cutover, and a reopen settles what the shard serves. Once a
+Flush commits, the replaced segments, the manifest copy and the sidecar
+copy are retired, a failure there only logged; the work directory stays
+and refuses the next compaction until it is removed.
 
 ### Costs
 

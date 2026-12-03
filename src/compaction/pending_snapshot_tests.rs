@@ -1,49 +1,23 @@
 //! A failed closing Flush keeps snapshot installation behind compaction recovery.
 
+use super::failed_commit::compact_failing_the_removal;
 use super::*;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{install_snapshot_from_request::Source, InstallSnapshotFromRequest};
 use std::path::{Path, PathBuf};
 
-fn pending_cutover(fixture: &Fixture) -> PathBuf {
+/// A cutover left pending by a closing flush that cannot remove its marker.
+fn pending_cutover(fixture: &Fixture) {
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();
-    let PreflightKind::Wal(pre) = fixture
-        .node
-        .preflight_at_row_boundary(&CompactShardRequest::default())
-        .unwrap()
-    else {
-        panic!("WAL preflight")
-    };
-    std::fs::create_dir_all(&pre.work_dir).unwrap();
-    let obstruction = crate::node::live_docs_sidecar_path(&pre.index_path);
-    let handle = tokio::runtime::Handle::current();
-    let mut analyze = fixture.node.analyzer(&handle);
-    let mut obstructed = false;
-    let mut flush_shadow = |shadow: &mut Shadow| {
-        NodeServiceImpl::flush_compaction_shadow(shadow)?;
-        if !obstructed {
-            std::fs::remove_file(&obstruction).unwrap();
-            std::fs::create_dir(&obstruction).unwrap();
-            obstructed = true;
-        }
-        Ok(())
-    };
-    let error = fixture
-        .node
-        .build_and_cut_over_with_shadow_flush(&pre, 256, &mut *analyze, &mut flush_shadow)
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::Internal);
-    assert!(error.message().contains(&obstruction.display().to_string()));
+    compact_failing_the_removal(fixture);
     let guard = fixture.node.state.read().unwrap();
     assert!(
         guard.pending_compaction.is_some(),
         "the cutover reached serving state"
     );
     assert_eq!(guard.wal.as_ref().unwrap().generation(), 1);
-    assert!(marker_path(&pre.index_path).is_file());
-    obstruction
 }
 
 fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -83,8 +57,7 @@ fn run_pending_snapshot() {
     let repository = donor.directory.join("repository");
     donor.node.export_snapshot_blocking(&repository).unwrap();
     let recipient = Fixture::new();
-    let obstruction = pending_cutover(&recipient);
-    std::fs::remove_dir(&obstruction).unwrap();
+    pending_cutover(&recipient);
     let index_path = recipient.config.index_path.as_ref().unwrap();
     let files = recovery_files(index_path);
     let serving = serving_identity(&recipient.node);

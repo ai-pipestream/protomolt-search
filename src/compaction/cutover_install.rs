@@ -1,6 +1,8 @@
 //! Commit a caught-up shadow while holding the serving and catalog fences.
 
-use super::super::recovery::{recover_interrupted, write_marker, CommitMarker, PendingCommit};
+use super::super::recovery::{
+    keep_live_docs, recover_interrupted, write_marker, CommitMarker, PendingCommit,
+};
 use super::super::{manifest_backup_path, MARKER_FORMAT};
 use super::*;
 use crate::segments::{CatalogCutover, SegmentCatalog};
@@ -51,6 +53,7 @@ impl NodeServiceImpl {
         shadow.state.pending_compaction = Some(PendingCommit {
             index_path: pre.index_path.clone(),
             marker,
+            marker_removed: false,
         });
         shadow.state.stats_epoch = live.stats_epoch;
         shadow.state.advance_stats_epoch();
@@ -66,6 +69,8 @@ fn prepare_marker(pre: &Preflight, shadow: &Shadow) -> Result<CommitMarker, Stat
         .unwrap_or_default();
     crate::segments::write_manifest_file(&manifest_backup_path(&root), &current)
         .map_err(Status::internal)?;
+    let live_docs_kept = keep_live_docs(&pre.index_path)
+        .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
     Ok(CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: pre.cutoff_generation,
@@ -78,6 +83,7 @@ fn prepare_marker(pre: &Preflight, shadow: &Shadow) -> Result<CommitMarker, Stat
             .into_iter()
             .map(|segment| segment.segment_id)
             .collect(),
+        live_docs_kept,
     })
 }
 

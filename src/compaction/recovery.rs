@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::segments::SegmentCatalog;
 use crate::wal;
 
-use super::{manifest_backup_path, marker_path, MARKER_FORMAT};
+use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FORMAT};
 
 /// The on-disk commit marker (`<index path>.compact-commit`): written
 /// and fsynced before the cutover renames anything, removed by the
@@ -28,6 +28,9 @@ pub(super) struct CommitMarker {
     /// replace, by id.
     pub(super) staged_segments: Vec<String>,
     pub(super) replaced_segments: Vec<String>,
+    /// Whether the cutover kept the live-docs sidecar it found; without
+    /// one there was none, and a rollback removes any a flush wrote since.
+    pub(super) live_docs_kept: bool,
 }
 
 /// A cutover that has swapped state and files but not yet run its
@@ -36,6 +39,9 @@ pub(super) struct CommitMarker {
 pub(crate) struct PendingCommit {
     pub(super) index_path: PathBuf,
     pub(super) marker: CommitMarker,
+    /// Set once this commit has removed the marker, so a retry after a
+    /// failed directory sync only syncs.
+    pub(super) marker_removed: bool,
 }
 
 impl PendingCommit {
@@ -45,8 +51,8 @@ impl PendingCommit {
     /// next open could still roll the cutover back. Retirement failures are
     /// logged, not returned — the commit already happened and nothing that
     /// remains can be mistaken for live state.
-    pub(crate) fn complete(&self) -> std::io::Result<()> {
-        remove_marker(&marker_path(&self.index_path))?;
+    pub(crate) fn complete(&mut self) -> std::io::Result<()> {
+        self.remove_marker()?;
         let retire_dir = |dir: &Path| {
             if dir.exists() {
                 if let Err(error) = std::fs::remove_dir_all(dir) {
@@ -72,33 +78,68 @@ impl PendingCommit {
             retire_dir(&SegmentCatalog::segment_dir(&root, id));
         }
         retire_file(&manifest_backup_path(&root));
+        retire_file(&live_docs_backup_path(&self.index_path));
         Ok(())
+    }
+
+    /// Remove the marker and sync its directory: the commit point. A
+    /// marker gone before this commit removed it means something else
+    /// resolved the cutover, so the commit refuses rather than retire
+    /// what a rollback may have made live again. The retry after a failed
+    /// sync relies on the filesystem failing a sync again while the
+    /// removal is not durable, as a journaling filesystem does.
+    fn remove_marker(&mut self) -> std::io::Result<()> {
+        let path = marker_path(&self.index_path);
+        if !self.marker_removed {
+            #[cfg(test)]
+            injected(CommitFault::Removal)?;
+            std::fs::remove_file(&path).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("remove the commit marker {}: {error}", path.display()),
+                )
+            })?;
+            self.marker_removed = true;
+        }
+        #[cfg(test)]
+        injected(CommitFault::DirectorySync)?;
+        crate::postings::fsync_parent(&path)
     }
 }
 
-/// Remove the marker and sync its directory: the commit point. A retry
-/// after a failed sync finds the marker gone and syncs again.
-fn remove_marker(path: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    let fault = FAIL_COMMIT.with(std::cell::Cell::take);
-    #[cfg(test)]
-    if fault == Some(CommitFault::Removal) {
-        return Err(std::io::Error::other(
-            "injected failure removing the marker",
-        ));
-    }
-    match std::fs::remove_file(path) {
+/// Keep the live-docs sidecar as the cutover finds it, for a rollback to
+/// restore: the closing flush and every Flush after it rewrite it for the
+/// new generation's rows. A flush replaces the sidecar by rename, so a
+/// hard link keeps the bytes the cutover found. Returns whether there was
+/// one to keep.
+pub(super) fn keep_live_docs(index_path: &Path) -> std::io::Result<bool> {
+    let live = crate::node::live_docs_sidecar_path(index_path);
+    let kept = live_docs_backup_path(index_path);
+    // A copy a committed cutover failed to retire.
+    match std::fs::remove_file(&kept) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    #[cfg(test)]
-    if fault == Some(CommitFault::DirectorySync) {
-        return Err(std::io::Error::other(
-            "injected directory sync failure after the marker removal",
-        ));
+    let found = match std::fs::hard_link(&live, &kept) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    crate::postings::fsync_parent(&kept)?;
+    Ok(found)
+}
+
+/// A test's injected failure at `step`, once, when one is armed there.
+#[cfg(test)]
+fn injected(step: CommitFault) -> std::io::Result<()> {
+    if FAIL_COMMIT.with(|fail| fail.get() == Some(step)) {
+        FAIL_COMMIT.with(|fail| fail.set(None));
+        return Err(std::io::Error::other(format!(
+            "injected commit failure at {step:?}"
+        )));
     }
-    crate::postings::fsync_parent(path)
+    Ok(())
 }
 
 /// Where a test fails the next commit on its thread.
@@ -177,6 +218,7 @@ pub fn recover_interrupted(index_path: &Path) {
     }
     let marker = read_marker(&path);
     roll_back_segments(index_path, &path, &marker);
+    restore_live_docs(index_path, &marker);
     if !marker.walless {
         let new_gen = wal::gen_dir(&wal::wal_dir(index_path), marker.new_wal_generation);
         if new_gen.exists() {
@@ -237,6 +279,36 @@ fn read_marker(path: &Path) -> CommitMarker {
     marker
 }
 
+/// Put back the live-docs sidecar the cutover found: a flush of the new
+/// generation rewrote it for rows the rollback removes.
+fn restore_live_docs(index_path: &Path, marker: &CommitMarker) {
+    let live = crate::node::live_docs_sidecar_path(index_path);
+    let kept = live_docs_backup_path(index_path);
+    if marker.live_docs_kept {
+        // Gone once an interrupted rollback has put it back.
+        if kept.exists() {
+            must(
+                "restore the live-docs sidecar",
+                std::fs::rename(&kept, &live),
+            );
+        }
+        // Renaming a link onto another link of the same file, as when no
+        // flush ran since the cutover, leaves both names.
+        if kept.exists() {
+            must(
+                "remove the kept live-docs sidecar",
+                std::fs::remove_file(&kept),
+            );
+        }
+    } else if live.exists() {
+        must(
+            "remove the live-docs sidecar the new generation wrote",
+            std::fs::remove_file(&live),
+        );
+    }
+    must("fsync", crate::postings::fsync_parent(&live));
+}
+
 fn roll_back_segments(index_path: &Path, path: &Path, marker: &CommitMarker) {
     let root = crate::node::segments_root(index_path);
     let backup = manifest_backup_path(&root);
@@ -263,3 +335,7 @@ fn roll_back_segments(index_path: &Path, path: &Path, marker: &CommitMarker) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod tests;

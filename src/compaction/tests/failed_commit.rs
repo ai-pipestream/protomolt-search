@@ -1,5 +1,7 @@
 //! A closing flush whose commit fails keeps the cutover pending until a
-//! later Flush completes it, so a reopen serves every row a Flush acked.
+//! later Flush completes it, so a reopen serves every row a Flush acked:
+//! the new generation's once a Flush commits, the replaced one's after a
+//! restart while the commit is pending.
 
 use std::collections::BTreeSet;
 
@@ -54,31 +56,47 @@ async fn refused_while_pending(node: &NodeServiceImpl) {
     );
 }
 
-/// The committed end state: no marker, no manifest copy, and on disk only
-/// the segments the live manifest publishes.
-pub(in crate::compaction) fn assert_committed(index_path: &Path) {
-    let root = crate::node::segments_root(index_path);
-    assert!(!marker_path(index_path).exists());
-    assert!(!manifest_backup_path(&root).exists());
-    let published: BTreeSet<String> = SegmentCatalog::read_manifest(&root)
+fn published_segments(index_path: &Path) -> BTreeSet<String> {
+    SegmentCatalog::read_manifest(&crate::node::segments_root(index_path))
         .unwrap()
         .unwrap()
         .segments
         .into_iter()
         .map(|segment| segment.segment_id)
-        .collect();
-    let on_disk: BTreeSet<String> = std::fs::read_dir(root.join("segments"))
+        .collect()
+}
+
+fn segments_on_disk(index_path: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(crate::node::segments_root(index_path).join("segments"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
+        .collect()
+}
+
+/// What a rollback restores is still on disk: the manifest copy, the
+/// live-docs copy, and every segment published before the run.
+fn assert_rollback_inputs_kept(index_path: &Path, before: &BTreeSet<String>) {
+    let root = crate::node::segments_root(index_path);
+    assert!(manifest_backup_path(&root).is_file());
+    assert!(live_docs_backup_path(index_path).is_file());
+    assert!(segments_on_disk(index_path).is_superset(before));
+}
+
+/// The committed end state: no marker or copies, and on disk only the
+/// segments the live manifest publishes.
+pub(in crate::compaction) fn assert_committed(index_path: &Path) {
+    assert!(!marker_path(index_path).exists());
+    assert!(!manifest_backup_path(&crate::node::segments_root(index_path)).exists());
+    assert!(!live_docs_backup_path(index_path).exists());
     assert_eq!(
-        on_disk, published,
+        segments_on_disk(index_path),
+        published_segments(index_path),
         "the commit retires every replaced segment"
     );
 }
 
 /// Every served text, sorted: a compaction relabels rows.
-fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
+pub(in crate::compaction) fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
     let mut texts = served_texts(node);
     texts.sort();
     texts
@@ -138,11 +156,13 @@ async fn a_failed_marker_removal_loses_no_row_a_later_flush_acked() {
 /// too, and the next Flush that commits retires what the cutover replaced.
 async fn a_failed_commit_stays_pending(fault: CommitFault, label: &str) {
     let (index_path, node) = walless_fixture(label, 120);
+    let before = published_segments(&index_path);
     compact_failing_the_commit(&node, fault).await;
     assert_eq!(
         marker_path(&index_path).is_file(),
         fault == CommitFault::Removal
     );
+    assert_rollback_inputs_kept(&index_path, &before);
     refused_while_pending(&node).await;
 
     FAIL_COMMIT.with(|fail| fail.set(Some(fault)));
@@ -155,6 +175,7 @@ async fn a_failed_commit_stays_pending(fault: CommitFault, label: &str) {
         "{status}"
     );
     refused_while_pending(&node).await;
+    assert_rollback_inputs_kept(&index_path, &before);
 
     let texts = sorted_texts(&node);
     node.flush_index().unwrap();
@@ -172,4 +193,60 @@ async fn a_failed_marker_removal_stays_pending_until_a_flush_commits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_sync_after_the_marker_removal_stays_pending_until_a_flush_commits() {
     a_failed_commit_stays_pending(CommitFault::DirectorySync, "pending-sync").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marker_gone_before_the_commit_removed_it_refuses_to_retire() {
+    let (index_path, node) = walless_fixture("vanished-marker", 120);
+    let before = published_segments(&index_path);
+    compact_failing_the_commit(&node, CommitFault::Removal).await;
+    std::fs::remove_file(marker_path(&index_path)).unwrap();
+    let status = node
+        .flush_index()
+        .expect_err("the commit never removed the marker");
+    let marker = marker_path(&index_path).display().to_string();
+    assert!(status.message().contains(&marker), "{status}");
+    assert_rollback_inputs_kept(&index_path, &before);
+    refused_while_pending(&node).await;
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// Restart with the commit still failing after `appended` more rows were
+/// sealed by a Flush that answered the failure: the open rolls back to
+/// the rows flushed before the run, a flushed delete included.
+async fn a_restart_while_pending_rolls_back(appended: usize, label: &str) {
+    let (index_path, node) = walless_fixture(label, 120);
+    {
+        let mut guard = crate::node::write_shard(&node.state);
+        node.delete_documents_locked(&mut guard, &[3], None)
+            .unwrap();
+    }
+    node.flush_index().unwrap();
+    let flushed = sorted_texts(&node);
+    assert_eq!(flushed.len(), 119);
+    compact_failing_the_commit(&node, CommitFault::Removal).await;
+    append_rows(&node, 0..appended);
+    FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::Removal)));
+    node.flush_index()
+        .expect_err("a Flush retries the pending commit");
+    assert_eq!(FAIL_COMMIT.with(std::cell::Cell::take), None);
+
+    let config = node.config.clone();
+    drop(node);
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    assert_eq!(sorted_texts(&node), flushed);
+    assert!(!marker_path(&index_path).exists());
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_commit_is_pending_keeps_a_flushed_delete() {
+    a_restart_while_pending_rolls_back(0, "restart-delete").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_commit_is_pending_drops_only_unacked_rows() {
+    a_restart_while_pending_rolls_back(5, "restart-rows").await;
 }
