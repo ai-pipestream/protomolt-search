@@ -127,11 +127,12 @@ fn error_chain(error: impl std::error::Error) -> String {
     text
 }
 
-/// The HTTPS connector: rustls with `ring` (the provider tonic links),
-/// the web's roots plus the cluster CA from `--tls-ca`, HTTP/1.1.
-/// `ClientConfig::builder()` takes the process-default provider, or
-/// installs the one the rustls crate features name: `ring` alone in this
-/// tree (`Cargo.toml`), with rustls's safe default protocol versions.
+/// The HTTPS connector: rustls over the process-default provider, the
+/// web's roots plus the cluster CA from `--tls-ca`, HTTP/1.1.
+/// `ClientConfig::builder()` takes the provider an embedder installed, or
+/// installs the one the rustls crate features name (`ring`, the provider
+/// tonic links; the only one in `Cargo.lock`), with rustls's safe default
+/// protocol versions (TLS 1.2 and 1.3).
 #[cfg(feature = "tls")]
 fn https_connector(
 ) -> Result<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>
@@ -219,5 +220,20 @@ mod tests {
     #[test]
     fn the_https_connector_builds_over_the_ring_provider() {
         https_connector().unwrap();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let suites = |list: &[rustls::SupportedCipherSuite]| -> Vec<_> {
+            list.iter().map(|s| s.suite()).collect()
+        };
+        assert_eq!(
+            suites(&provider.cipher_suites),
+            suites(rustls::crypto::ring::DEFAULT_CIPHER_SUITES)
+        );
+        let groups = |list: &[&dyn rustls::crypto::SupportedKxGroup]| -> Vec<_> {
+            list.iter().map(|g| g.name()).collect()
+        };
+        assert_eq!(
+            groups(&provider.kx_groups),
+            groups(rustls::crypto::ring::DEFAULT_KX_GROUPS)
+        );
     }
 }

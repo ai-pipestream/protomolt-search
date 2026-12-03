@@ -132,8 +132,9 @@ run by a node worker.
 The `url` source is hyper's HTTP/1.1 client over hyper-util's connector,
 the client tonic already links; `http-body-util` streams the body to
 disk frame by frame. HTTPS goes through `hyper-rustls` over rustls 0.23
-with `ring`, the provider tonic's `tls` feature already puts in the
-tree — there is no second TLS stack. The trust store is the public web
+with the process-default provider: `ring`, the provider tonic's `tls`
+feature already puts in the tree, unless an embedder installs another —
+there is no second TLS stack. The trust store is the public web
 roots (`webpki-roots`) plus the cluster CA installed with `--tls-ca`
 (`docs/security.md`), parsed with `rustls-pki-types`, so a repository
 behind an internal certificate is reachable without pointing the node
