@@ -10,9 +10,10 @@ use tonic::Status;
 use super::{CoordinatorServiceImpl, MembershipSet};
 use crate::stats_identity::StatsClaim;
 
-/// Times `coordinator`, or a clone of it, decoded membership bitmaps into
-/// explicit document IDs. Tests read it to prove a path stayed on bitmaps;
-/// coordinators built separately keep separate counts.
+/// Test instrumentation, not a metric: times `coordinator`, or a clone of it,
+/// decoded membership bitmaps into explicit document IDs. Tests read it to
+/// prove a path stayed on bitmaps; coordinators built separately keep
+/// separate counts.
 #[doc(hidden)]
 pub fn membership_id_decodes(coordinator: &CoordinatorServiceImpl) -> u64 {
     coordinator.membership_id_decodes.load(Ordering::Relaxed)

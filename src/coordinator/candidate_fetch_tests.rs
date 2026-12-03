@@ -1,4 +1,5 @@
-//! Authorization checks for membership and candidate retrieval.
+//! Authorization checks for membership and candidate retrieval, and the
+//! owner's count of ID decodes through the copies those checks run on.
 
 use super::*;
 use crate::pb::*;
@@ -367,7 +368,7 @@ async fn candidate_fetch_enforces_authority_fields_and_documents_before_disclosu
 }
 
 #[tokio::test]
-async fn id_decodes_through_scoped_and_pinned_copies_count_on_the_owner() {
+async fn id_decodes_through_scoped_pinned_and_field_copies_count_on_the_owner() {
     let owner = CoordinatorServiceImpl::with_local_nodes(two_audience_shards().await).with_bm25(
         Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
         Default::default(),
@@ -386,4 +387,7 @@ async fn id_decodes_through_scoped_and_pinned_copies_count_on_the_owner() {
     let (pinned, _) = scoped.pin_read_versions().await.unwrap();
     pinned.filter_membership(&all).await.unwrap();
     assert_eq!(membership_id_decodes(&owner), 4);
+    let field = pinned.for_vector_field("").unwrap();
+    field.vector_membership("").await.unwrap();
+    assert_eq!(membership_id_decodes(&owner), 5);
 }
