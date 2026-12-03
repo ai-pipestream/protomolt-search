@@ -17,6 +17,7 @@ use prost::Message;
 use std::sync::Arc;
 
 mod shadow_flush;
+mod wal_install;
 mod walless;
 mod walless_fixture;
 mod walless_install;
