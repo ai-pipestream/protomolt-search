@@ -53,7 +53,7 @@ impl CoordinatorServiceImpl {
     }
 
     fn empty_membership_bitmaps(&self) -> CompactMembershipBitmaps {
-        CompactMembershipBitmaps::counted_by(Arc::clone(&self.membership_id_decodes))
+        CompactMembershipBitmaps::counted_by(self.membership_id_decodes.shared())
     }
 
     /// Resolve the live document universe, or one CEL/geo predicate, without

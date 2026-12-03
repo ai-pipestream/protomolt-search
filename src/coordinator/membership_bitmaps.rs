@@ -16,7 +16,7 @@ use crate::stats_identity::StatsClaim;
 /// separate counts.
 #[doc(hidden)]
 pub fn membership_id_decodes(coordinator: &CoordinatorServiceImpl) -> u64 {
-    coordinator.membership_id_decodes.load(Ordering::Relaxed)
+    coordinator.membership_id_decodes.get()
 }
 
 /// One validated non-empty shard bitmap in wire LSB-first packing.
