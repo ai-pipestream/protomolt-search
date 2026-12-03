@@ -1,5 +1,6 @@
 use super::walless_fixture::{
-    bound_walless_catalog, compact_by_num, segment_tree_bytes, served_texts, walless_fixture,
+    bound_walless_catalog, compact_by_num, open_walless, segment_tree_bytes, served_texts,
+    walless_fixture,
 };
 use super::*;
 
@@ -206,6 +207,99 @@ async fn a_half_written_row_at_the_catch_up_refuses_and_leaves_nothing_staged() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_half_written_row_at_the_cutover_seal_refuses_and_leaves_nothing_staged() {
     a_half_written_row_at(segment_staging_hook::Point::CutoverSeal, "half-row-cutover").await;
+}
+
+/// Leave the live catalog's publication uncertain, as a manifest whose
+/// rename landed and whose directory sync failed leaves it.
+fn leave_the_live_publication_uncertain(node: &NodeServiceImpl) -> Result<(), String> {
+    let guard = crate::node::read_shard(&node.state);
+    let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+        return Err("a segmented fixture".into());
+    };
+    crate::segments::FAIL_SET_SYNC.with(|fail| fail.set(true));
+    match shard.catalog().commit_current(shard.snapshot().epoch() + 1) {
+        Ok(_) => Err("the injected manifest sync failure did not fire".into()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// An install the cutover fence refuses before the commit marker (here an
+/// uncertain catalog publication) published nothing and leaves no rollback
+/// to run, so the run takes its staged outputs and its work directory with
+/// it. The retry after the reopen that settles the publication needs no
+/// step by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_refused_before_its_marker_leaves_nothing_staged() {
+    let (index_path, node) = walless_fixture("install-before-marker", 120);
+    segment_staging_hook::install_at(
+        segment_staging_hook::Point::CutoverSeal,
+        index_path.clone(),
+        leave_the_live_publication_uncertain,
+    );
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Aborted, "{status}");
+    assert!(
+        status
+            .message()
+            .contains("uncertain catalog publication cannot enter compaction cutover"),
+        "{status}"
+    );
+    assert!(!marker_path(&index_path).exists());
+    assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+    assert!(!default_work_dir(&index_path).exists());
+    assert_eq!(served_texts(&node).len(), 120);
+
+    drop(node);
+    let node = open_walless(&index_path);
+    let response = compact_by_num(&node).await.unwrap();
+    assert_eq!((response.rows_before, response.rows_after), (120, 120));
+    assert_eq!(served_texts(&node).len(), 120);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// The other side of the marker: a publication that fails once the marker
+/// is written rolls back at once (the manifest the cutover kept, the staged
+/// outputs removed, the marker removed), and the work directory stays for
+/// inspection, refused by name until it is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_failed_after_the_marker_rolls_back_and_keeps_the_work_dir() {
+    let (index_path, node) = walless_fixture("publish-after-marker", 120);
+    let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
+    let before = std::fs::read(&manifest).unwrap();
+    // The next manifest the compaction thread writes is the cutover's own
+    // publication: the backup and the marker are other files.
+    segment_staging_hook::install_at(
+        segment_staging_hook::Point::CutoverSeal,
+        index_path.clone(),
+        |_| {
+            crate::segments::FAIL_SET_SYNC.with(|fail| fail.set(true));
+            Ok(())
+        },
+    );
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Internal, "{status}");
+    assert!(
+        status.message().contains("publish the compacted set"),
+        "{status}"
+    );
+    assert!(!marker_path(&index_path).exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+    assert!(default_work_dir(&index_path).exists());
+    assert_eq!(served_texts(&node).len(), 120);
+
+    let status = compact_by_num(&node).await.unwrap_err();
+    assert!(
+        status.message().contains("a previous compaction left it"),
+        "{status}"
+    );
+    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+    let response = compact_by_num(&node).await.unwrap();
+    assert_eq!((response.rows_before, response.rows_after), (120, 120));
+    assert_eq!(served_texts(&node).len(), 120);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
 fn derived_declaration(name: &str) -> Arc<crate::derived::Declaration> {

@@ -31,13 +31,11 @@ pub(super) fn bound_walless_catalog(label: &str) -> PathBuf {
     index_path
 }
 
-/// Bound, WAL-less, segmented catalog served in-process (the shape produced for
-/// re-placement split children).
-pub(super) fn walless_fixture(label: &str, rows: usize) -> (PathBuf, NodeServiceImpl) {
-    let index_path = bound_walless_catalog(label);
-    let node = NodeServiceImpl::open(
+/// The node the fixture serves its catalog with, opened from disk.
+pub(super) fn open_walless(index_path: &Path) -> NodeServiceImpl {
+    NodeServiceImpl::open(
         NodeConfig {
-            index_path: Some(index_path.clone()),
+            index_path: Some(index_path.to_path_buf()),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             wal: false,
             integer_fields: vec!["num".into()],
@@ -45,7 +43,14 @@ pub(super) fn walless_fixture(label: &str, rows: usize) -> (PathBuf, NodeService
         },
         None,
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// Bound, WAL-less, segmented catalog served in-process (the shape produced for
+/// re-placement split children).
+pub(super) fn walless_fixture(label: &str, rows: usize) -> (PathBuf, NodeServiceImpl) {
+    let index_path = bound_walless_catalog(label);
+    let node = open_walless(&index_path);
     let sample = crate::harness::unit_vectors(rows.max(64), 64, 7);
     let config =
         VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample[..64 * 64]).unwrap();
