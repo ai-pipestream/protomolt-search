@@ -199,11 +199,15 @@ impl NodeServiceImpl {
     /// Complete a pending compaction cutover, log the flush marker, and
     /// record whether the files now hold everything the shard serves.
     fn complete_flush(&self, guard: &mut ShardState) -> Result<(), Status> {
-        // Finalize any pending compaction cutover now that its images are durable.
-        if let Some(pending) = guard.pending_compaction.take() {
+        // Finalize any pending compaction cutover now that its images are
+        // durable. A commit that fails stays pending and this Flush acks
+        // nothing: the next Flush retries it, and the pending cutover keeps
+        // refusing what would write past the marker the next open rolls back.
+        if let Some(pending) = guard.pending_compaction.as_ref() {
             pending
                 .complete()
                 .map_err(|e| Status::internal(format!("complete compaction cutover: {e}")))?;
+            guard.pending_compaction = None;
         }
         // Durability point reached: the log was fsynced above, then the
         // indexes hit disk. The marker records that a flush happened;

@@ -40,10 +40,12 @@ pub(crate) struct PendingCommit {
 
 impl PendingCommit {
     /// Commit: remove the marker (the commit point, fsynced), then retire
-    /// what the marker lists. Retirement failures are logged, not
-    /// returned — the commit already happened and nothing that remains
-    /// can be mistaken for live state.
-    pub(crate) fn complete(self) -> std::io::Result<()> {
+    /// what the marker lists. An error leaves the commit to retry: the
+    /// marker is still on disk, or its removal is not yet durable, so the
+    /// next open could still roll the cutover back. Retirement failures are
+    /// logged, not returned — the commit already happened and nothing that
+    /// remains can be mistaken for live state.
+    pub(crate) fn complete(&self) -> std::io::Result<()> {
         remove_marker(&marker_path(&self.index_path))?;
         let retire_dir = |dir: &Path| {
             if dir.exists() {
@@ -74,7 +76,8 @@ impl PendingCommit {
     }
 }
 
-/// Remove the marker and sync its directory: the commit point.
+/// Remove the marker and sync its directory: the commit point. A retry
+/// after a failed sync finds the marker gone and syncs again.
 fn remove_marker(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     let fault = FAIL_COMMIT.with(std::cell::Cell::take);
@@ -84,7 +87,11 @@ fn remove_marker(path: &Path) -> std::io::Result<()> {
             "injected failure removing the marker",
         ));
     }
-    std::fs::remove_file(path)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     #[cfg(test)]
     if fault == Some(CommitFault::DirectorySync) {
         return Err(std::io::Error::other(

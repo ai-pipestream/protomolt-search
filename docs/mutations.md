@@ -222,6 +222,14 @@ has to resolve it before the shard reopens: its rollback would restore the
 manifest copy this run just wrote. A marker that cannot be read keeps the
 staged outputs and the work directory, so the next run is refused by name.
 
+Removing the marker, with the directory sync after it, is the commit. A
+closing flush that cannot remove the marker, or cannot sync once it has,
+fails and leaves the cutover pending: compaction, snapshot installs and
+segment publication keep refusing, and every later Flush retries the
+removal and the sync before it answers success. No Flush acks a row while
+the marker could still roll the cutover back at the next open. The
+replaced segments and the manifest copy are retired once a Flush commits.
+
 ### Costs
 
 - The build reads the whole log and re-analyzes every live document (one
