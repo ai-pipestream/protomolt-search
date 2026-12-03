@@ -35,6 +35,12 @@ pub(super) fn techniques(caps: &ProviderCaps) -> Vec<CandidateTechnique> {
     out
 }
 
+/// Whether a sweep measures a pooled FP32 pass after the native one: on a
+/// quantized fleet that reported FP32 sidecar support.
+fn measures_pooled_fp32(caps: &ProviderCaps) -> bool {
+    caps.native == DenseScorePrecision::Quantized && caps.fp32_sidecar
+}
+
 fn depths(k: u32, limit: u32) -> Vec<u32> {
     (0..4)
         .map(|shift| k.saturating_mul(1 << shift))
@@ -136,10 +142,7 @@ impl CoordinatorServiceImpl {
         };
         self.sweep_precision_pass(fleet, queries, ks, native_pass, &mut sweep)
             .await?;
-        if !sweep.truncated
-            && fleet.caps.native == DenseScorePrecision::Quantized
-            && fleet.caps.fp32_sidecar
-        {
+        if !sweep.truncated && measures_pooled_fp32(&fleet.caps) {
             let fp32_pass = PrecisionPass {
                 precision_req: DensePrecisionRequest::Fp32,
                 output_precision: DenseScorePrecision::Fp32,
@@ -251,5 +254,38 @@ impl CoordinatorServiceImpl {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quantized(fp32_sidecar: bool) -> ProviderCaps {
+        ProviderCaps {
+            provider: "quantized".into(),
+            native: DenseScorePrecision::Quantized,
+            exhaustive_scan: true,
+            uncertified_scan: false,
+            fp32_sidecar,
+            walks: false,
+            enumerates: false,
+            staged: true,
+            patience: false,
+            floor_pruning: false,
+            candidate_stream: true,
+            rows: 100,
+        }
+    }
+
+    #[test]
+    fn only_a_quantized_fleet_with_fp32_sidecars_measures_a_pooled_fp32_pass() {
+        assert!(measures_pooled_fp32(&quantized(true)));
+        assert!(!measures_pooled_fp32(&quantized(false)));
+        let fp32 = ProviderCaps {
+            native: DenseScorePrecision::Fp32,
+            ..quantized(true)
+        };
+        assert!(!measures_pooled_fp32(&fp32));
     }
 }
