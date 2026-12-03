@@ -373,7 +373,7 @@ async fn a_configured_ann_provider_walks_under_a_preset_and_never_certifies() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn auto_approximates_only_through_a_bound_version_two_policy() {
+async fn auto_approximates_only_through_a_bound_policy() {
     let fixture = start_fixture(2, true).await;
     let v1 = b"format_version = 1\npolicy_id = \"court-ann-v1\"\n";
     let version = format!(

@@ -1445,8 +1445,9 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
 - **2026-11-20 — Dense execution policy v2, staged bit-plane selection, and
   `OptimizeDensePolicy`.** `DenseExecutionPolicy` loads version-3 binary
   `DenseExecutionPolicyDocument` protobuf files (`--dense-execution-policy` /
-  `dense_execution_policy`, refusing retired version-1 TOML files; upgrade the
-  full v2 stack together), binding recall- and latency-qualified `AUTO` points
+  `dense_execution_policy`, refusing retired version-1 TOML files and
+  version-2 documents written before the speed rule; upgrade the full dense
+  v2 stack together), binding recall- and latency-qualified `AUTO` points
   (`HNSW_WALK` and `BITPLANE_STAGED`, `approximate_p50_us` at most
   `max_speed_ratio_ppm`, 90%, of `exhaustive_p50_us` over at least 64 sample
   queries, plus sequential single-query QPS) to both deduplicated homogeneous shard

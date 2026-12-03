@@ -146,7 +146,7 @@ fn malformed_header_cases() -> Vec<(Mutation, &'static str)> {
     vec![
         (
             Box::new(|d| d.format_version = FORMAT_VERSION - 1),
-            "an earlier policy is not read",
+            "the only version this build reads",
         ),
         (Box::new(|d| d.policy_id.clear()), "policy_id"),
         (Box::new(|d| d.policy_id = "   ".into()), "policy_id"),

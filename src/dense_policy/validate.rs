@@ -16,7 +16,7 @@ const REBUILD: &str = "To measure the fleet again, start the coordinator without
 pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
     if doc.format_version != FORMAT_VERSION {
         return Err(format!(
-            "format_version {} is not {FORMAT_VERSION}; an earlier policy is not read. \
+            "format_version {} is not {FORMAT_VERSION}, the only version this build reads. \
              {REBUILD}",
             doc.format_version
         ));

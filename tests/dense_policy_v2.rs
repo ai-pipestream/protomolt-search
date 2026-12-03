@@ -1,4 +1,4 @@
-//! Integration tests for version-2 dense execution policy qualification,
+//! Integration tests for dense execution policy qualification,
 //! patience early-stopping across Unary and Streaming shapes, and fail-closed
 //! `AUTO -> EXHAUSTIVE` fallback on corpus mutations and same-row-count swaps.
 
