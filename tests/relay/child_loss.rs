@@ -274,6 +274,28 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     assert_eq!(answer.status, QueryStatus::Success as i32, "{answer:?}");
     assert!(answer.issues.is_empty(), "{:?}", answer.issues);
     assert_eq!(answer.coverage, whole.coverage);
+
+    // The public fan-out counters include the hedge that led to the retry.
+    let (primary_child, replica_child) = (calls(&faults), calls(&other_copy_calls));
+    faults.floor_then_hang(f32::MAX, &first_leaf, asked() + 1);
+    let measured = root
+        .fanout_search(
+            "retried-hedge-counter",
+            &query,
+            K,
+            false,
+            &Default::default(),
+        )
+        .await;
+    faults.heal();
+    let measured = measured.unwrap();
+    assert_eq!(calls(&faults) - primary_child, 1, "the primary once");
+    assert_eq!(
+        calls(&other_copy_calls) - replica_child,
+        2,
+        "the replica twice"
+    );
+    assert_eq!((measured.hedges_fired, measured.hedge_wins), (1, 1));
 }
 
 /// Per target of the root's health report, its status and the reason of

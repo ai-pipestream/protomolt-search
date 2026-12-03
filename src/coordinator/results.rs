@@ -99,8 +99,8 @@ pub struct FanoutResult {
     /// Per-shard wall time in milliseconds as measured at the
     /// coordinator (shard index, ms), in completion order.
     pub shard_wall_ms: Vec<(u32, f32)>,
-    /// Hedge legs launched during this fan-out, and how many of them
-    /// returned before their primary.
+    /// Hedge legs launched during this fan-out, including discarded passes,
+    /// and how many of them returned before their primary.
     pub hedges_fired: u64,
     pub hedge_wins: u64,
     pub rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,

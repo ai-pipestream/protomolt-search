@@ -202,8 +202,13 @@ impl CoordinatorServiceImpl {
     ) -> Result<(ShardDispatch, Vec<ShardDone>), Status> {
         let top = (!ask.collapse).then_some(ask.k as usize);
         let mut alone = AskedAlone::default();
+        // A discarded pass still fired its hedges, so keep the counters with the fan-out.
+        let hedges = Arc::new(AtomicU64::new(0));
+        let hedge_wins = Arc::new(AtomicU64::new(0));
         loop {
-            let mut scan = self.dispatch_vector_shards(ask, &alone).await?;
+            let mut scan = self
+                .dispatch_vector_shards(ask, &alone, &hedges, &hedge_wins)
+                .await?;
             if let Some(replies) = scan.replies(self, top, &mut alone).await? {
                 return Ok((scan, replies));
             }
@@ -216,6 +221,8 @@ impl CoordinatorServiceImpl {
         &self,
         ask: &VectorAsk<'_>,
         alone: &AskedAlone,
+        hedges: &Arc<AtomicU64>,
+        hedge_wins: &Arc<AtomicU64>,
     ) -> Result<ShardDispatch, Status> {
         let filters = ask.filters;
         let n_nodes = self.node_addrs.len();
@@ -242,8 +249,8 @@ impl CoordinatorServiceImpl {
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
             raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
-            hedges: Arc::new(AtomicU64::new(0)),
-            hedge_wins: Arc::new(AtomicU64::new(0)),
+            hedges: Arc::clone(hedges),
+            hedge_wins: Arc::clone(hedge_wins),
             terms: self.fanout_terms(),
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
