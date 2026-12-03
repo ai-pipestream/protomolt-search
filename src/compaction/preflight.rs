@@ -12,8 +12,8 @@ use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::CompactShardRequest;
 
 use self::checks::{
-    check_tail_row_alignment, check_unclaimed_staged_segments, extract_column_tables,
-    provider_descriptor, resolve_empty_work_dir, resolve_hnsw_sources,
+    check_no_stranded_marker, check_tail_row_alignment, check_unclaimed_staged_segments,
+    extract_column_tables, provider_descriptor, resolve_empty_work_dir, resolve_hnsw_sources,
     resolve_wal_partition_column, shard_field_fingerprints, validate_partition_integer_column,
     validate_wal_preconditions,
 };
@@ -53,6 +53,7 @@ impl NodeServiceImpl {
                 "a compaction cutover is pending its closing flush on this shard; call Flush",
             ));
         }
+        check_no_stranded_marker(&index_path)?;
         let Some(wal) = guard.wal.as_ref() else {
             return self
                 .preflight_segments(request, &guard, &index_path)

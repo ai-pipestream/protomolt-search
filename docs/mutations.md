@@ -151,7 +151,11 @@ past the preflight, and so does a run without one whose install began); a work d
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
-closing flush has not run; a tail caught mid-row.
+closing flush has not run; a commit marker on disk with no cutover pending
+(a closing flush that could not remove it, or a marker write that failed
+once the marker was in place, leaves one; a new run would write its own
+manifest copy over the one that marker's rollback restores, so the marker
+is resolved by hand first); a tail caught mid-row.
 
 ### A row caught between its two calls
 

@@ -8,7 +8,7 @@ use crate::node::{Bm25Shard, ShardState};
 use crate::pb::CompactShardRequest;
 use crate::vector::VectorIndex;
 
-use super::super::{default_work_dir, MidRow};
+use super::super::{default_work_dir, manifest_backup_path, marker_path, MidRow};
 
 pub(super) fn shard_field_fingerprints(shard: &Bm25Shard) -> (Vec<String>, Vec<u64>) {
     (0..shard.field_count())
@@ -148,6 +148,31 @@ pub(super) fn resolve_empty_work_dir(
         )));
     }
     Ok(work_dir)
+}
+
+/// Refuse a commit marker on disk while no cutover is pending its closing
+/// flush: this run did not write it, and the run's own manifest copy would
+/// replace the one that marker's rollback restores at the next open.
+pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> {
+    let marker = marker_path(index_path);
+    let on_disk = marker.try_exists().map_err(|e| {
+        Status::internal(format!(
+            "check for the compaction marker {}: {e}",
+            marker.display()
+        ))
+    })?;
+    if !on_disk {
+        return Ok(());
+    }
+    let copy = manifest_backup_path(&crate::node::segments_root(index_path));
+    Err(Status::failed_precondition(format!(
+        "compaction marker {} is on disk but no cutover is pending its closing flush (a \
+         closing flush that could not remove it, or a marker write that failed once the \
+         marker was in place, left it); a new run would overwrite {}, the manifest copy that \
+         marker's rollback restores — resolve the marker by hand before compacting",
+        marker.display(),
+        copy.display()
+    )))
 }
 
 pub(super) fn check_unclaimed_staged_segments<F>(

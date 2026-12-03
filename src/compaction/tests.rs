@@ -17,6 +17,7 @@ use prost::Message;
 use std::sync::Arc;
 
 mod shadow_flush;
+mod stale_marker;
 mod walless;
 mod walless_fixture;
 

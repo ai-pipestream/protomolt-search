@@ -5,7 +5,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{install_snapshot_from_request::Source, InstallSnapshotFromRequest};
 use std::path::{Path, PathBuf};
 
-fn pending_cutover(fixture: &Fixture) -> PathBuf {
+pub(super) fn pending_cutover(fixture: &Fixture) -> PathBuf {
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();
@@ -46,7 +46,7 @@ fn pending_cutover(fixture: &Fixture) -> PathBuf {
     obstruction
 }
 
-fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(super) fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let root = crate::node::segments_root(index_path);
     [
         SegmentCatalog::manifest_path(&root),
