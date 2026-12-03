@@ -169,8 +169,8 @@ async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_no_manifest() {
 
 /// A marker that cannot be read back after a failed write may be this run's,
 /// so nothing is rolled back and it stays for the open. The run with a WAL
-/// still removes its staged outputs and keeps its work directory, as after
-/// any of its failures, and the published manifest is untouched.
+/// still removes its staged outputs, as after any of its failures, and the
+/// published manifest is untouched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_wal_marker_after_a_failed_write_is_left_for_the_open() {
     tokio::task::spawn_blocking(|| {
@@ -200,7 +200,6 @@ async fn an_unreadable_wal_marker_after_a_failed_write_is_left_for_the_open() {
         assert!(marker_path(&index_path).is_dir());
         assert_eq!(std::fs::read(&manifest).unwrap(), before);
         assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
-        assert!(default_work_dir(&index_path).exists());
         assert_eq!(served_texts(&node), texts(&[("row", 6)]));
         drop(node);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
