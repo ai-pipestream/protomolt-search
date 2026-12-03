@@ -8,7 +8,7 @@ use pipestream_search::pb::OptimizeDensePolicyRequest;
 use tonic::{Code, Request};
 
 use super::rig::{parked, start_shard_with};
-use super::unit_vectors;
+use super::{unit_vectors, SAMPLE};
 
 const TV_DIM: usize = 32;
 
@@ -25,19 +25,19 @@ async fn an_fp32_truth_run_refused_after_the_warm_up_fails_the_sweep() {
     let coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()])
         .with_dense_execution_policy_at(path.clone(), None);
 
-    // One query at k = 10, then k = 100. Only the FP32 pass's staged cells
-    // rescore, one ExactVectorRescore call each, and at k = 10 they run at
-    // depths 10, 20, 40 and 80. While the fourth is parked the shard stops
-    // advertising exhaustive completion, so the next query, the FP32 truth
-    // run at k = 100, is refused FAILED_PRECONDITION.
-    let (entered, release) = shard.rescore_gate.arm(4);
+    // k = 10, then k = 100. Only the FP32 pass's staged cells rescore, one
+    // ExactVectorRescore call per sample query, and at k = 10 they run at
+    // depths 10, 20, 40 and 80. While the last of those calls is parked the
+    // shard stops advertising exhaustive completion, so the next query, the
+    // FP32 truth run at k = 100, is refused FAILED_PRECONDITION.
+    let (entered, release) = shard.rescore_gate.arm(4 * SAMPLE);
     let c1 = coordinator.clone();
     let req = OptimizeDensePolicyRequest {
         policy_id: "fp32-pass".into(),
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,
         k: vec![10, 100],
-        query_vectors: unit_vectors(1, TV_DIM, 0x57A6_4002),
+        query_vectors: unit_vectors(SAMPLE, TV_DIM, 0x57A6_4002),
         max_runtime_ms: 120_000,
         install: true,
         ..Default::default()

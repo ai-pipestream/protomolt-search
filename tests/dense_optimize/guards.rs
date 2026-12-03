@@ -12,7 +12,7 @@ use pipestream_search::pb::{DenseExecutionMode as Mode, DensePrecisionRequest};
 use tonic::{Code, Request};
 
 use super::rig::{parked, start_controlled_shard};
-use super::{auto_query, optimize_request, send_vectors, unit_vectors, DIM};
+use super::{auto_query, optimize_request, send_vectors, unit_vectors, DIM, SAMPLE};
 
 #[tokio::test]
 async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_never_installs() {
@@ -30,14 +30,15 @@ async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_n
     // or channel would let the clock jump straight to the deadline.
     tokio::time::pause();
 
-    // For 1 sample query at k=[10]: call 1 = warmup, call 2 = truth, call 3 = cell 1
-    // (depth=10 Balanced), call 4 = cell 2 (depth=10 Fast). Park on call 4 so
-    // exactly 1 cell has finished when max_runtime_ms expires with install=true.
-    let (entered_after_one, _release_after_one) = shard.search_gate.arm(4);
+    // At k=[10], one search per sample query: call 1 is the warm-up, then
+    // the truth run, cell 1 (depth 10 BALANCED) and cell 2 (depth 10 FAST)
+    // take SAMPLE calls each. Park on cell 2's first call so exactly 1 cell
+    // has finished when max_runtime_ms expires with install=true.
+    let (entered_after_one, _release_after_one) = shard.search_gate.arm(2 + 2 * SAMPLE);
     let c1 = coordinator.clone();
     let mut partial = optimize_request(true);
     partial.k = vec![10];
-    partial.query_vectors = unit_vectors(1, DIM, 0x0971_0043);
+    partial.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_0043);
     partial.max_runtime_ms = 5_000;
     let mut one_cell = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c1, Request::new(partial)).await
@@ -113,7 +114,7 @@ async fn single_flight_and_mid_sweep_corpus_mutation_abort_without_installing() 
     let c1 = coordinator.clone();
     let mut slow_req = optimize_request(true);
     slow_req.k = vec![10];
-    slow_req.query_vectors = unit_vectors(1, DIM, 0x0971_0055);
+    slow_req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_0055);
     let slow_clone = slow_req.clone();
     let mut first = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c1, Request::new(slow_clone)).await
@@ -152,7 +153,7 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
     let c1 = coordinator.clone();
     let mut req = optimize_request(true);
     req.k = vec![10];
-    req.query_vectors = unit_vectors(1, DIM, 0x0971_00AA);
+    req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_00AA);
     let mut in_flight =
         tokio::spawn(
             async move { SearchService::optimize_dense_policy(&c1, Request::new(req)).await },
@@ -177,7 +178,7 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
     shard.fail_search.store(true, Ordering::SeqCst);
     let mut fail_req = optimize_request(false);
     fail_req.k = vec![10];
-    fail_req.query_vectors = unit_vectors(1, DIM, 0x0971_00BB);
+    fail_req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_00BB);
     let err = SearchService::optimize_dense_policy(&coordinator, Request::new(fail_req))
         .await
         .unwrap_err();
@@ -207,7 +208,7 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     let c1 = coordinator.clone();
     let mut req = optimize_request(true);
     req.k = vec![10];
-    req.query_vectors = unit_vectors(1, DIM, 0x0971_00C2);
+    req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_00C2);
     let mut in_flight =
         tokio::spawn(
             async move { SearchService::optimize_dense_policy(&c1, Request::new(req)).await },

@@ -4,7 +4,8 @@
 measured evidence: a version-2 policy, bound to one provider, score space,
 corpus generation, shard mutation state, hardware profile and execution shape,
 that names the request keys at which an approximate technique met the policy's
-recall target and measured faster than the exhaustive selection. Without a
+recall target and measured faster than the exhaustive selection by a fixed
+margin. Without a
 qualifying point `AUTO` runs the exhaustive technique at the requested
 precision and reports why in `dense_execution.fallback_reason`. Explicit
 `BALANCED` and `FAST` never consult a policy: they run versioned built-in
@@ -31,11 +32,16 @@ one.
   is refused, never loaded with that field dropped.
 - `policy_id`, `embedding_model`, `provider_backend`,
   `scoring_fingerprint`, `corpus_fingerprint` and `hardware_fingerprint`
-  are non-empty (after trimming); `corpus_rows`, `dimensions`,
-  `measured_queries` and `node_count` are positive; `hosts` is non-empty and
+  are non-empty (after trimming); `corpus_rows`, `dimensions` and
+  `node_count` are positive; `hosts` is non-empty and
   lists `node_count` profiled `DenseHostProfile` entries whose canonical digest
   equals `hardware_fingerprint`; `deleted_docs <= corpus_rows`;
   `target_recall_ppm` is in `1..=1000000`.
+- The document states the speed rule its points serve under, and it must be
+  this build's: `max_speed_ratio_ppm` is `900000` (a point's approximate p50
+  is at most 90% of its exhaustive p50) and `min_measured_queries` is `64`,
+  which `measured_queries` meets. A document built under another rule is
+  refused; re-run `OptimizeDensePolicy` to rebuild it.
 - Every point names `mode` (`BALANCED` or `FAST`), `technique`
   (`HNSW_WALK` or `BITPLANE_STAGED`), `selection_precision` and
   `output_precision` (`FP32` or `QUANTIZED`), `filter_strategy` (`SPEED` or
@@ -101,8 +107,9 @@ one.
    `RRF`/`SCORE_BLEND`/`CASCADE` composite leg rounds) match the request, any
    explicit `selection_k` equals `candidates`,
    `measured_recall_ppm >= target_recall_ppm`, **and** its approximate
-   technique measured faster than the exhaustive one
-   (`approximate_p50_us < exhaustive_p50_us`). Among qualifying points the
+   technique measured faster than the exhaustive one by the document's margin
+   (`approximate_p50_us * 1000000 <= exhaustive_p50_us * max_speed_ratio_ppm`).
+   Among qualifying points the
    fastest p50 wins, then fewest `candidates`, then `FAST` before `BALANCED`.
    Nothing is interpolated across keys, precisions, routings, shapes, or
    hardware. A single-leaf `AUTO` request that names a `selection_k` no point
@@ -166,8 +173,9 @@ the CLI) measures a homogeneous shard fleet under a single-flight guard and
 produces the policy:
 
 - **Sample.** Supply representative held-out sample query vectors at the
-  fleet's dimension (at least 64 queries is recommended, as each cell
-  qualifies on worst-query recall).
+  fleet's dimension, at least 64 of them: a sweep with fewer is refused
+  (`INVALID_ARGUMENT`), because each cell qualifies on worst-query recall and
+  serves on a p50 that over a handful of queries is noise.
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
   exact-vector sidecars are available, reranked `FP32`), the coordinator runs
   an untimed exhaustive warm-up `Query` before timing `k` bands (default 10,
@@ -204,13 +212,14 @@ produces the policy:
   live, so every measured query and the sweep's end ask again, and a delay
   switched on mid-sweep ends it with `ABORTED`. A replica that takes over
   after its primary fails mid-sweep is not detected.
-- **Latency is one pass.** Each cell is timed once, sequentially, over the
-  sample queries on a live fleet. `AUTO` serves a point only when its
-  `approximate_p50_us` is below its `exhaustive_p50_us`, with no margin and no
-  minimum sample count, so two sweeps of one fleet can disagree on which
-  near-tie points serve. Timing never changes a point's measured recall, but
-  it picks which qualifying point answers: the technique and the depth, each
-  at its own measured recall at or above the target.
+- **Latency is one pass, with a margin.** Each cell is timed once,
+  sequentially, over at least 64 sample queries on a live fleet. `AUTO`
+  serves a point only when its `approximate_p50_us` is at most 90% of its
+  `exhaustive_p50_us`, so a point that won by noise does not serve. Two
+  sweeps of one fleet can still disagree on a point whose two p50s sit near
+  that line. Timing never changes a point's measured recall, but it picks
+  which qualifying point answers: the technique and the depth, each at its
+  own measured recall at or above the target.
 - **Bound & Recheck.** `max_runtime_ms` bounds fleet discovery, warm-up, every
   in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
   that reaches `max_runtime_ms` before finishing every cell never installs a

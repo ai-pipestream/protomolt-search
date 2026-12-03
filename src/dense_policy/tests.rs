@@ -43,12 +43,14 @@ pub(super) fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDoc
         deleted_docs: 0,
         corpus_fingerprint: "corpus-fp-v1".into(),
         dimensions: 16,
-        measured_queries: 32,
+        measured_queries: MIN_MEASURED_QUERIES,
         target_recall_ppm: 950_000,
         points,
         hardware_fingerprint: fleet_fingerprint(&hosts),
         node_count: 1,
         hosts,
+        max_speed_ratio_ppm: MAX_SPEED_RATIO_PPM,
+        min_measured_queries: MIN_MEASURED_QUERIES,
     }
 }
 
@@ -167,6 +169,18 @@ fn malformed_header_cases() -> Vec<(Mutation, &'static str)> {
         (Box::new(|d| d.deleted_docs = 1001), "deleted_docs"),
         (Box::new(|d| d.target_recall_ppm = 0), "target_recall_ppm"),
         (Box::new(|d| d.points.clear()), "at least one point"),
+        (
+            Box::new(|d| d.max_speed_ratio_ppm = 1_000_000),
+            "max_speed_ratio_ppm 1000000",
+        ),
+        (
+            Box::new(|d| d.min_measured_queries = 8),
+            "min_measured_queries 8",
+        ),
+        (
+            Box::new(|d| d.measured_queries = MIN_MEASURED_QUERIES - 1),
+            "measured_queries 63 is below",
+        ),
     ]
 }
 
@@ -386,7 +400,10 @@ fn a_point_that_meets_recall_but_measured_slower_routes_to_exhaustive() {
     let Qualification::Unqualified(reason) = policy.qualify(key(10, 0, UNFILTERED_PPM)) else {
         panic!("slower than exhaustive")
     };
-    assert!(reason.contains("faster"), "{reason}");
+    assert!(
+        reason.contains("at most 900000 ppm of the exhaustive technique's p50"),
+        "{reason}"
+    );
     let policy =
         DenseExecutionPolicy::from_document(document(vec![fewer_but_slower, deeper_but_faster]))
             .unwrap();
@@ -397,6 +414,30 @@ fn a_point_that_meets_recall_but_measured_slower_routes_to_exhaustive() {
         hit.point.candidates, 80,
         "fastest p50 (15 us) wins over fewer candidates (20 at 60 us)"
     );
+}
+
+#[test]
+fn a_point_serves_only_when_it_wins_by_the_margin() {
+    let at_margin = |approximate_p50_us| DensePolicyPoint {
+        approximate_p50_us,
+        approximate_p99_us: approximate_p50_us,
+        exhaustive_p50_us: 1_000,
+        exhaustive_p99_us: 1_000,
+        ..point(10, 40, 990_000)
+    };
+    let narrow = DenseExecutionPolicy::from_document(document(vec![at_margin(901)])).unwrap();
+    assert!(
+        matches!(
+            narrow.qualify(key(10, 0, UNFILTERED_PPM)),
+            Qualification::Unqualified(_)
+        ),
+        "901 us against 1,000 us is a win by noise"
+    );
+    let clear = DenseExecutionPolicy::from_document(document(vec![at_margin(900)])).unwrap();
+    let Qualification::Qualified(hit) = clear.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("900 us is 90% of 1,000 us")
+    };
+    assert_eq!(hit.point.approximate_p50_us, 900);
 }
 
 #[test]

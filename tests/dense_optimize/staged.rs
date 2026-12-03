@@ -12,7 +12,7 @@ use pipestream_search::pb::{
 };
 use tonic::Request;
 
-use super::{auto_query, send_vectors, unit_vectors};
+use super::{auto_query, send_vectors, unit_vectors, SAMPLE};
 use crate::common::policy::{assert_auto_follows, with_staged_faster};
 
 async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl, dim: usize) {
@@ -60,7 +60,7 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,
         k: vec![10],
-        query_vectors: unit_vectors(4, TV_DIM, 0x57A6_2002),
+        query_vectors: unit_vectors(SAMPLE, TV_DIM, 0x57A6_2002),
         max_runtime_ms: 120_000,
         install: true,
         ..Default::default()
@@ -132,7 +132,7 @@ async fn ann_without_exhaustive_baseline_refuses_optimize_cleanly() {
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,
         k: vec![10],
-        query_vectors: unit_vectors(2, ANN_DIM, 0x57A6_3002),
+        query_vectors: unit_vectors(SAMPLE, ANN_DIM, 0x57A6_3002),
         max_runtime_ms: 30_000,
         install: false,
         ..Default::default()

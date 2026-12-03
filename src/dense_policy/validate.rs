@@ -6,7 +6,7 @@ use crate::pb::{
     DenseTechnique as Technique,
 };
 
-use super::{FORMAT_VERSION, UNFILTERED_PPM};
+use super::{FORMAT_VERSION, MAX_SPEED_RATIO_PPM, MIN_MEASURED_QUERIES, UNFILTERED_PPM};
 
 /// Refuse anything but a complete, unambiguous version-2 document.
 pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
@@ -28,9 +28,10 @@ pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String>
             return Err(format!("{name} is empty"));
         }
     }
-    if doc.dimensions == 0 || doc.corpus_rows == 0 || doc.measured_queries == 0 {
-        return Err("dimensions, corpus_rows and measured_queries must be positive".into());
+    if doc.dimensions == 0 || doc.corpus_rows == 0 {
+        return Err("dimensions and corpus_rows must be positive".into());
     }
+    speed_rule(doc)?;
     if doc.deleted_docs > doc.corpus_rows {
         return Err(format!(
             "deleted_docs {} exceeds corpus_rows {}",
@@ -73,6 +74,27 @@ pub(super) fn document(doc: &DenseExecutionPolicyDocument) -> Result<(), String>
         self::point(point, doc.corpus_rows).map_err(|why| format!("point {index}: {why}"))?;
     }
     bands_and_duplicates(&doc.points)
+}
+
+/// The document was built under this server's speed rule and sample floor;
+/// a point qualified under another rule is not served under this one.
+fn speed_rule(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
+    if doc.max_speed_ratio_ppm != MAX_SPEED_RATIO_PPM
+        || doc.min_measured_queries != MIN_MEASURED_QUERIES
+    {
+        return Err(format!(
+            "max_speed_ratio_ppm {} and min_measured_queries {} are not this server's rule \
+             ({MAX_SPEED_RATIO_PPM} and {MIN_MEASURED_QUERIES}); re-run OptimizeDensePolicy",
+            doc.max_speed_ratio_ppm, doc.min_measured_queries
+        ));
+    }
+    if doc.measured_queries < doc.min_measured_queries {
+        return Err(format!(
+            "measured_queries {} is below min_measured_queries {}",
+            doc.measured_queries, doc.min_measured_queries
+        ));
+    }
+    Ok(())
 }
 
 fn enums(point: &DensePolicyPoint) -> Result<(), String> {

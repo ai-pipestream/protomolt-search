@@ -73,10 +73,8 @@ fn validate(req: &OptimizeDensePolicyRequest) -> Result<(), Status> {
     if req.k.contains(&0) {
         return Err(refuse("k values must be positive"));
     }
-    if req.query_vectors.is_empty() || req.query_vectors.iter().any(|v| !v.is_finite()) {
-        return Err(refuse(
-            "at least one finite sample query vector is required",
-        ));
+    if req.query_vectors.iter().any(|v| !v.is_finite()) {
+        return Err(refuse("sample query vectors must be finite"));
     }
     Ok(())
 }
@@ -155,6 +153,14 @@ impl CoordinatorServiceImpl {
         }
         let ks = resolve_ks(&req.k, limit)?;
         let queries: Vec<Vec<f32>> = req.query_vectors.chunks(dim).map(<[f32]>::to_vec).collect();
+        let floor = crate::dense_policy::MIN_MEASURED_QUERIES;
+        if queries.len() < floor as usize {
+            return Err(refuse(format!(
+                "{} sample queries; a sweep measures at least {floor}, as one cell's p50 \
+                 over fewer is noise",
+                queries.len()
+            )));
+        }
         let sweep = self.sweep(&fleet, &queries, &ks, sweep_deadline).await?;
         if !sweep.truncated && !sweep.points.is_empty() {
             self.verify_unchanged_fleet(&fleet, deadline).await?;
@@ -207,6 +213,8 @@ impl CoordinatorServiceImpl {
             hardware_fingerprint: crate::dense_policy::fleet_fingerprint(&hosts),
             node_count: hosts.len() as u32,
             hosts,
+            max_speed_ratio_ppm: crate::dense_policy::MAX_SPEED_RATIO_PPM,
+            min_measured_queries: crate::dense_policy::MIN_MEASURED_QUERIES,
         };
         let policy = crate::dense_policy::DenseExecutionPolicy::from_document(document)
             .map_err(Status::internal)?;

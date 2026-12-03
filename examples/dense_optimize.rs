@@ -3,8 +3,8 @@
 //! version-2 policy, which this tool writes to `--out`; `--install` also has
 //! the coordinator replace the file at its `--dense-execution-policy` path and
 //! serve it. A sweep that reaches `--max-runtime-ms` fails and writes nothing.
-//! Supply a representative held-out sample (at least 64 queries is
-//! recommended, as each cell qualifies on worst-query recall).
+//! Supply a representative held-out sample of at least 64 queries; the
+//! coordinator refuses a smaller one.
 //!
 //! ```text
 //! dense_optimize --coord=http://127.0.0.1:59291 \

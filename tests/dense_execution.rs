@@ -160,7 +160,7 @@ fn fake_policy(fingerprint: &str, corpus_fp: &str, generation: u64) -> Vec<u8> {
         deleted_docs: 0,
         corpus_fingerprint: corpus_fp.into(),
         dimensions: DIM as u32,
-        measured_queries: 16,
+        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
         target_recall_ppm: 950_000,
         hardware_fingerprint: pipestream_search::dense_policy::fleet_fingerprint(&hosts),
         node_count: 2,
@@ -185,6 +185,8 @@ fn fake_policy(fingerprint: &str, corpus_fp: &str, generation: u64) -> Vec<u8> {
             exhaustive_qps: 100.0,
             ..Default::default()
         }],
+        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
+        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
     }
     .encode_to_vec()
 }

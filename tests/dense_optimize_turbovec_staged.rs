@@ -9,7 +9,7 @@ use common::policy::{assert_auto_follows, with_staged_faster};
 use common::{start_node, unit_vectors};
 use libtest_mimic::{Arguments, Completion, Failed, Trial};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
+use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES};
 use pipestream_search::harness::{fit_calibration, seeded_index};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -134,7 +134,7 @@ async fn run_staged_turbovec_optimize() {
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,
         k: vec![10],
-        query_vectors: unit_vectors(4, TV_DIM, 0x7B04_0002),
+        query_vectors: unit_vectors(MIN_MEASURED_QUERIES as usize, TV_DIM, 0x7B04_0002),
         max_runtime_ms: 120_000,
         install: true,
         ..Default::default()
