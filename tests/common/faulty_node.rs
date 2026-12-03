@@ -30,6 +30,11 @@ enum Fault {
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
+    /// Pass the call to the node this long after it arrives.
+    SlowStart(std::time::Duration),
+    /// Pass the call to the node and hold its answer back this long once
+    /// it carries more than floors.
+    SlowAnswer(std::time::Duration),
 }
 
 /// A `SearchShard` answer of one floor, sent once `calls` calls of that
@@ -149,6 +154,20 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
     }
 
+    /// Pass every call of the RPC named `rpc` to the node `delay` after it
+    /// arrives, until [`Faults::heal`]: a node that is slow before its work.
+    pub fn slow_start(&self, rpc: &'static str, delay: std::time::Duration) {
+        self.plan().by_rpc.insert(rpc, Fault::SlowStart(delay));
+    }
+
+    /// Pass every call of the RPC named `rpc` to the node and hold back its
+    /// first frame that carries more than floor updates by `delay`, until
+    /// [`Faults::heal`]: a node whose work is done and whose floors are out,
+    /// and whose answer is slow.
+    pub fn slow_answer(&self, rpc: &'static str, delay: std::time::Duration) {
+        self.plan().by_rpc.insert(rpc, Fault::SlowAnswer(delay));
+    }
+
     /// Answer every call again.
     pub fn heal(&self) {
         let mut plan = self.plan();
@@ -257,6 +276,63 @@ fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Bod
     })
 }
 
+/// `answer` with everything after its leading floor updates held back by
+/// `delay`: the floors go out as the node sends them, and the rest of the
+/// answer waits, though the node sent it in the same frame.
+fn slow_answer(answer: http::Response<Body>, delay: std::time::Duration) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut held = false;
+            while let Some(frame) = body.frame().await {
+                let frame = match frame.map(http_body::Frame::into_data) {
+                    Ok(Ok(data)) if !held && leading_floors(&data) < data.len() => {
+                        held = true;
+                        let floors = leading_floors(&data);
+                        let sent = Ok(http_body::Frame::data(data.slice(..floors)));
+                        if floors > 0 && tx.send(sent).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(delay).await;
+                        Ok(http_body::Frame::data(data.slice(floors..)))
+                    }
+                    Ok(Ok(data)) => Ok(http_body::Frame::data(data)),
+                    Ok(Err(frame)) => Ok(frame),
+                    Err(error) => Err(error),
+                };
+                if tx.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
+
+/// How many bytes of whole `SearchShard` floor updates `frame` opens with.
+fn leading_floors(frame: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(prefix) = frame.get(at + 1..at + 5) {
+        let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
+        let message = frame.get(at + 5..end);
+        let floor = message
+            .and_then(|message| SearchShardResponse::decode(message).ok())
+            .is_some_and(|answer| {
+                matches!(
+                    answer.payload,
+                    Some(search_shard_response::Payload::FloorUpdate(_))
+                )
+            });
+        if !floor {
+            break;
+        }
+        at = end;
+    }
+    at
+}
+
 /// The identity window of the `Start` that `frame`, the first frame of a
 /// `StreamSearch` call, carries whole, whatever follows it in the frame.
 fn opened_window(frame: &[u8]) -> Option<u32> {
@@ -335,6 +411,17 @@ where
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
+            }
+            Some(Fault::SlowStart(delay)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move {
+                    tokio::time::sleep(delay).await;
+                    answer.await
+                })
+            }
+            Some(Fault::SlowAnswer(delay)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
             None => Box::pin(self.node.call(request)),
         }
