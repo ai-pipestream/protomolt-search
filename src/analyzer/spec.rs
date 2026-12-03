@@ -70,8 +70,9 @@ pub const ANALYZER_NAMES: &[&str] = &["ingest", "folded", "cased", "server"];
 
 /// Stable 64-bit FNV-1a identity of the analysis a stored field was built
 /// under, persisted in `.bm25` headers: the [`AnalysisSpec`] and the
-/// [`CORPUS_LANGUAGE`] its sentences were broken in. Replays and replicas
-/// re-analyze logged text, so the language is part of what must match.
+/// [`CORPUS_LANGUAGE`] the in-process turbo analyzer breaks sentences in.
+/// Replays and replicas re-analyze logged text, so the language is part of
+/// what must match.
 pub fn analysis_fingerprint(spec: Option<&AnalysisSpec>) -> u64 {
     fn eat(hash: &mut u64, bytes: &[u8]) {
         for byte in bytes {
