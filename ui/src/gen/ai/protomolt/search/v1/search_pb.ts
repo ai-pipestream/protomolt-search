@@ -14576,8 +14576,8 @@ export type OptimizeDensePolicyRequest = Message<"ai.protomolt.search.v1.Optimiz
   k: number[];
 
   /**
-   * Sample queries, concatenated at the fleet's dimension; at least the
-   * policy's min_measured_queries.
+   * Sample queries, concatenated at the fleet's dimension: at least as many
+   * as the min_measured_queries this server writes into its documents.
    *
    * @generated from field: repeated float query_vectors = 6;
    */

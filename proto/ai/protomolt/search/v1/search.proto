@@ -6418,8 +6418,8 @@ message OptimizeDensePolicyRequest {
   // k bands to measure. Empty: 10, 100, 1000 and 10000 that fit the corpus
   // and the coordinator's max_k. A k named here above either is refused.
   repeated uint32 k = 5;
-  // Sample queries, concatenated at the fleet's dimension; at least the
-  // policy's min_measured_queries.
+  // Sample queries, concatenated at the fleet's dimension: at least as many
+  // as the min_measured_queries this server writes into its documents.
   repeated float query_vectors = 6;
   // Required bound on the sweep's wall time. A sweep that reaches it fails
   // with DEADLINE_EXCEEDED naming how many cells finished: no policy is

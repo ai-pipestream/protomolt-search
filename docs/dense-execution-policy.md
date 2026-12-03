@@ -41,7 +41,9 @@ one.
   this build's: `max_speed_ratio_ppm` is `900000` (a point's approximate p50
   is at most 90% of its exhaustive p50) and `min_measured_queries` is `64`,
   which `measured_queries` meets. A document built under another rule is
-  refused; re-run `OptimizeDensePolicy` to rebuild it.
+  refused, and a coordinator started with one does not start: a policy file
+  written before these two fields existed carries `0` for both. Rebuild it
+  as **First policy** below describes.
 - Every point names `mode` (`BALANCED` or `FAST`), `technique`
   (`HNSW_WALK` or `BITPLANE_STAGED`), `selection_precision` and
   `output_precision` (`FP32` or `QUANTIZED`), `filter_strategy` (`SPEED` or

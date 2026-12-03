@@ -170,16 +170,14 @@ fn malformed_header_cases() -> Vec<(Mutation, &'static str)> {
         (Box::new(|d| d.target_recall_ppm = 0), "target_recall_ppm"),
         (Box::new(|d| d.points.clear()), "at least one point"),
         (
-            Box::new(|d| d.max_speed_ratio_ppm = 1_000_000),
-            "max_speed_ratio_ppm 1000000",
+            Box::new(|d| (d.max_speed_ratio_ppm, d.min_measured_queries) = (0, 0)),
+            "max_speed_ratio_ppm 0 and min_measured_queries 0 are not this server's rule",
         ),
-        (
-            Box::new(|d| d.min_measured_queries = 8),
-            "min_measured_queries 8",
-        ),
+        (Box::new(|d| d.max_speed_ratio_ppm = 0), "server's rule"),
+        (Box::new(|d| d.min_measured_queries = 0), "server's rule"),
         (
             Box::new(|d| d.measured_queries = MIN_MEASURED_QUERIES - 1),
-            "measured_queries 63 is below",
+            "is below min_measured_queries",
         ),
     ]
 }
@@ -426,13 +424,9 @@ fn a_point_serves_only_when_it_wins_by_the_margin() {
         ..point(10, 40, 990_000)
     };
     let narrow = DenseExecutionPolicy::from_document(document(vec![at_margin(901)])).unwrap();
-    assert!(
-        matches!(
-            narrow.qualify(key(10, 0, UNFILTERED_PPM)),
-            Qualification::Unqualified(_)
-        ),
-        "901 us against 1,000 us is a win by noise"
-    );
+    let Qualification::Unqualified(_) = narrow.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("901 us against 1,000 us is a win by noise")
+    };
     let clear = DenseExecutionPolicy::from_document(document(vec![at_margin(900)])).unwrap();
     let Qualification::Qualified(hit) = clear.qualify(key(10, 0, UNFILTERED_PPM)) else {
         panic!("900 us is 90% of 1,000 us")

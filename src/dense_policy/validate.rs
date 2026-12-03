@@ -84,7 +84,9 @@ fn speed_rule(doc: &DenseExecutionPolicyDocument) -> Result<(), String> {
     {
         return Err(format!(
             "max_speed_ratio_ppm {} and min_measured_queries {} are not this server's rule \
-             ({MAX_SPEED_RATIO_PPM} and {MIN_MEASURED_QUERIES}); re-run OptimizeDensePolicy",
+             ({MAX_SPEED_RATIO_PPM} and {MIN_MEASURED_QUERIES}); measure the fleet again: \
+             start the coordinator without the policy, write a new one with \
+             OptimizeDensePolicy, and restart with it",
             doc.max_speed_ratio_ppm, doc.min_measured_queries
         ));
     }

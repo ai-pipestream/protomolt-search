@@ -17,7 +17,7 @@
 //! `--queries` is a raw little-endian f32 rows file of `--dim` columns; the
 //! first `--sample` rows are sent.
 
-use pipestream_search::dense_policy::DenseExecutionPolicy;
+use pipestream_search::dense_policy::{DenseExecutionPolicy, MIN_MEASURED_QUERIES};
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::OptimizeDensePolicyRequest;
 use pipestream_search::security::ToolClient;
@@ -64,7 +64,7 @@ fn read_queries(path: &str, dim: usize, sample: usize) -> Result<Vec<f32>, Error
 async fn main() -> Result<(), Error> {
     let coord = required("coord")?;
     let dim: usize = number("dim", None)?;
-    let sample: usize = number("sample", Some(64))?;
+    let sample: usize = number("sample", Some(MIN_MEASURED_QUERIES as usize))?;
     let ks = match arg("k") {
         Some(list) => list
             .split(',')
