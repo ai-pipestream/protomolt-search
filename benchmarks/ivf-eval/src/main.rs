@@ -10,7 +10,7 @@ use std::time::Instant;
 use pipestream_search::demo::court::EmbeddingReader;
 use pipestream_search::harness::{fit_calibration, seeded_index};
 use pipestream_search::vector::{
-    QualityContract, ScoreDirection, VectorBackendConfig, VectorBackendDescriptor,
+    PartCounts, QualityContract, ScoreDirection, VectorBackendConfig, VectorBackendDescriptor,
     VectorCapability, VectorError, VectorIndex, VectorProvider, VectorSearchOptions,
     VectorSearchResults, VectorStreamBatch, VectorStreamControl, VectorStreamSummary,
     EMBEDDED_TURBOVEC,
@@ -191,7 +191,7 @@ impl VectorProvider for ExperimentalIvf {
                 self.dimension
             )));
         }
-        if vectors.len() % dimension != 0 {
+        if !vectors.len().is_multiple_of(dimension) {
             return Err(VectorError::new(format!(
                 "vector buffer length {} is not a multiple of dimension {dimension}",
                 vectors.len()
@@ -224,7 +224,7 @@ impl VectorProvider for ExperimentalIvf {
                 "experimental IVF has no dense-mask search; post-filtering an ANN top-k cannot certify the allowed top-k",
             ));
         }
-        if queries.len() % self.dimension != 0 {
+        if !queries.len().is_multiple_of(self.dimension) {
             return Err(VectorError::new(format!(
                 "query buffer length {} is not a multiple of dimension {}",
                 queries.len(),
@@ -274,6 +274,12 @@ impl VectorProvider for ExperimentalIvf {
             slots,
             query_count,
             result_count: k,
+            // Configured ANN without exhaustive completion claims no technique, even
+            // at nprobe = nlist, so a searched index counts in `total` alone.
+            parts: PartCounts {
+                total: u32::from(query_count > 0 && !self.index.is_empty()),
+                ..Default::default()
+            },
             regimes: Default::default(),
             tail_enumerated_rows: 0,
             patience_stopped: 0,
@@ -610,27 +616,25 @@ fn memory_value(field: &str) -> Option<u64> {
 fn benchmark_cell(
     engine: &str,
     index: &VectorIndex,
-    queries: &[f32],
-    dimension: usize,
+    corpus: &Corpus,
     k: usize,
     truth: &[Vec<Ranked>],
-    warmup: usize,
-    iterations: usize,
+    args: &Args,
 ) -> Result<Value, Error> {
-    for _ in 0..warmup {
-        index.try_search(queries, k, VectorSearchOptions::new())?;
+    for _ in 0..args.warmup {
+        index.try_search(&corpus.queries, k, VectorSearchOptions::new())?;
     }
-    let mut batches = Vec::with_capacity(iterations);
+    let mut batches = Vec::with_capacity(args.iterations);
     let mut last = None;
-    for _ in 0..iterations {
+    for _ in 0..args.iterations {
         let started = Instant::now();
-        let result = index.try_search(queries, k, VectorSearchOptions::new())?;
+        let result = index.try_search(&corpus.queries, k, VectorSearchOptions::new())?;
         batches.push(started.elapsed().as_secs_f64());
         last = Some(result);
     }
-    let mut singles = Vec::with_capacity(iterations * truth.len());
-    for _ in 0..iterations {
-        for query in queries.chunks_exact(dimension) {
+    let mut singles = Vec::with_capacity(args.iterations * truth.len());
+    for _ in 0..args.iterations {
+        for query in corpus.queries.chunks_exact(corpus.dimensions) {
             let started = Instant::now();
             index.try_search(query, k, VectorSearchOptions::new())?;
             singles.push(started.elapsed().as_secs_f64() * 1e3);
@@ -816,12 +820,10 @@ fn main() -> Result<(), Error> {
         cells.push(benchmark_cell(
             EMBEDDED_TURBOVEC,
             &flat,
-            &corpus.queries,
-            corpus.dimensions,
+            &corpus,
             k,
             &truth,
-            args.warmup,
-            args.iterations,
+            &args,
         )?);
     }
     let filtered_k = max_k.min(filtered_truth[0].len());
@@ -867,16 +869,8 @@ fn main() -> Result<(), Error> {
         };
         control.set_nprobe(nprobe);
         for &k in &args.ks {
-            let mut cell = benchmark_cell(
-                "experimental-turbovec-ivf",
-                &ivf,
-                &corpus.queries,
-                corpus.dimensions,
-                k,
-                &truth,
-                args.warmup,
-                args.iterations,
-            )?;
+            let mut cell =
+                benchmark_cell("experimental-turbovec-ivf", &ivf, &corpus, k, &truth, &args)?;
             cell["nprobe"] = json!(nprobe);
             cell["all_cells"] = json!(nprobe == nlist);
             cells.push(cell);
@@ -966,30 +960,43 @@ fn main() -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    /// A 32-dimension synthetic corpus with two queries over four topics.
+    fn test_corpus(vectors: usize) -> Corpus {
+        let args = Args {
+            source: SourceKind::Synthetic,
+            input: None,
+            out: PathBuf::from("unused"),
+            vectors,
+            dimensions: Some(32),
+            topics: 4,
+            queries: 2,
+            ks: vec![4],
+            nprobes: vec![Probe::All],
+            warmup: 0,
+            iterations: 1,
+            filter_modulus: 2,
+            bit_width: 4,
+            fit_threshold: 8,
+            product_revision: "test".into(),
+        };
+        synthetic_corpus(&args, 32)
+    }
+
+    /// One searched part with no technique claimed.
+    fn searched() -> PartCounts {
+        PartCounts {
+            total: 1,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn adapter_declares_ann_and_refuses_unsupported_surfaces() {
         let (provider, _) = ExperimentalIvf::new(32, 4, 4, 8).unwrap();
         let mut index = VectorIndex::from_provider(provider);
-        let corpus = synthetic_corpus(
-            &Args {
-                source: SourceKind::Synthetic,
-                input: None,
-                out: PathBuf::from("unused"),
-                vectors: 32,
-                dimensions: Some(32),
-                topics: 4,
-                queries: 2,
-                ks: vec![4],
-                nprobes: vec![Probe::All],
-                warmup: 0,
-                iterations: 1,
-                filter_modulus: 2,
-                bit_width: 4,
-                fit_threshold: 8,
-                product_revision: "test".into(),
-            },
-            32,
-        );
+        let corpus = test_corpus(32);
+        let empty = index.try_search(&corpus.queries[..32], 4, VectorSearchOptions::new());
+        assert_eq!(empty.unwrap().parts, PartCounts::default());
         index.add(&corpus.values, 32).unwrap();
         index.prepare().unwrap();
         let descriptor = index.descriptor();
@@ -997,6 +1004,10 @@ mod tests {
         assert!(!descriptor
             .capabilities
             .contains(&VectorCapability::ExhaustiveCompletion));
+        let all_cells = index
+            .try_search(&corpus.queries[..32], 4, VectorSearchOptions::new())
+            .unwrap();
+        assert_eq!(all_cells.parts, searched());
         let allow = vec![true; index.len()];
         assert!(index
             .try_search(
@@ -1023,24 +1034,7 @@ mod tests {
     fn short_probe_rows_are_padded_to_the_provider_shape() {
         let (provider, control) = ExperimentalIvf::new(32, 4, 16, 16).unwrap();
         let mut index = VectorIndex::from_provider(provider);
-        let args = Args {
-            source: SourceKind::Synthetic,
-            input: None,
-            out: PathBuf::from("unused"),
-            vectors: 64,
-            dimensions: Some(32),
-            topics: 4,
-            queries: 2,
-            ks: vec![32],
-            nprobes: vec![Probe::Count(1)],
-            warmup: 0,
-            iterations: 1,
-            filter_modulus: 2,
-            bit_width: 4,
-            fit_threshold: 16,
-            product_revision: "test".into(),
-        };
-        let corpus = synthetic_corpus(&args, 32);
+        let corpus = test_corpus(64);
         index.add(&corpus.values, 32).unwrap();
         index.prepare().unwrap();
         control.set_nprobe(1);
@@ -1051,6 +1045,7 @@ mod tests {
         assert_eq!(results.result_count, 32);
         assert_eq!(results.slots.len(), 64);
         assert!(results.slots.contains(&-1));
+        assert_eq!(results.parts, searched());
 
         let filtered = index
             .try_search(
