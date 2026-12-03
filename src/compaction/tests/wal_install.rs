@@ -180,11 +180,22 @@ async fn an_unreadable_wal_marker_after_a_failed_write_is_left_for_the_open() {
         let index_path = config.index_path.clone().unwrap();
         let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
         let before = std::fs::read(&manifest).unwrap();
-        // A directory at the marker's path: the rename onto it fails, and so
-        // does reading it back.
+        let PreflightKind::Wal(pre) = node
+            .preflight_at_row_boundary(&CompactShardRequest::default())
+            .unwrap()
+        else {
+            panic!("a shard with a WAL preflights to the log path")
+        };
+        std::fs::create_dir_all(&pre.work_dir).unwrap();
+        // Planted after the preflight, so only the marker write meets it: a
+        // directory at the marker's path, which the rename onto it and the
+        // read back both fail on.
         std::fs::create_dir(marker_path(&index_path)).unwrap();
 
-        let status = compact(&node, false).unwrap_err();
+        let handle = tokio::runtime::Handle::current();
+        let status = node
+            .build_and_cut_over(&pre, 256, &mut node.analyzer(&handle))
+            .unwrap_err();
         assert_marker_write_failed(&status);
         assert!(marker_path(&index_path).is_dir());
         assert_eq!(std::fs::read(&manifest).unwrap(), before);

@@ -195,11 +195,11 @@ The cutover writes `<index>.compact-commit` before it renames anything and
 removes it only after the closing flush has put the new generation's images
 on disk; the old generation is retired after that. A marker found at open
 (`recover_interrupted`) means the closing flush never ran, and the node rolls
-back: it restores `<index>.snap-old` or removes the compacted generation
-directory, restores `segments.json` from the copy the cutover kept (a
-catalog that had no manifest is left without one) and removes the staged
-segments, removes the rewritten WAL generation, and removes the marker —
-every rename undone where it happened and skipped where it did not. The
+back: it restores `segments.json` from the copy the cutover kept (a catalog
+that had no manifest is left without one if the cutover had not published
+yet, and with an empty one if it had), removes the staged segments and the
+rewritten WAL generation, and removes the marker — every rename undone
+where it happened and skipped where it did not. The
 generation it returns to is the one the shard was on, which holds everything
 that was ever flushed: the product's durability point is `Flush`, and the
 closing flush is the first flush of the new generation.
