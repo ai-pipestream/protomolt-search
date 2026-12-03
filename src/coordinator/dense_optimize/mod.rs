@@ -73,6 +73,16 @@ fn validate(req: &OptimizeDensePolicyRequest) -> Result<(), Status> {
     if req.k.contains(&0) {
         return Err(refuse("k values must be positive"));
     }
+    // Every query holds at least one float, so this refuses before the lock
+    // and the fleet are touched; the exact count needs the fleet's dimension.
+    let floor = crate::dense_policy::MIN_MEASURED_QUERIES as usize;
+    if req.query_vectors.len() < floor {
+        return Err(refuse(format!(
+            "query_vectors holds {} floats, fewer than the {floor} sample queries a sweep \
+             measures",
+            req.query_vectors.len()
+        )));
+    }
     if req.query_vectors.iter().any(|v| !v.is_finite()) {
         return Err(refuse("sample query vectors must be finite"));
     }

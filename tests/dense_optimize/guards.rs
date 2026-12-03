@@ -1,6 +1,6 @@
-//! Runtime bounds, truncated-sweep refusal, single-flight locking, corpus
-//! mutation aborts, and post-sweep host-profile verification ordered via
-//! `oneshot` barriers and paused Tokio clocks.
+//! Runtime bounds, the sample floor, truncated-sweep refusal, single-flight
+//! locking, corpus mutation aborts, and post-sweep host-profile verification
+//! ordered via `oneshot` barriers and paused Tokio clocks.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -236,5 +236,36 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     assert!(err.message().contains("hedges to replicas"), "{err}");
     assert_eq!(shard.search_gate.calls.load(Ordering::SeqCst), searches);
     let _ = std::fs::remove_dir_all(dir);
+    shard.handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn too_few_sample_queries_are_refused_before_any_search() {
+    let shard = start_controlled_shard(0x0971_00D1).await;
+    let coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()]);
+    let mut empty = optimize_request(false);
+    empty.query_vectors.clear();
+    let err = SearchService::optimize_dense_policy(&coordinator, Request::new(empty))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err}");
+    assert!(
+        err.message()
+            .contains(&format!("fewer than the {SAMPLE} sample queries")),
+        "{err}"
+    );
+
+    let mut short = optimize_request(false);
+    short.query_vectors = unit_vectors(SAMPLE - 1, DIM, 0x0971_00D2);
+    let err = SearchService::optimize_dense_policy(&coordinator, Request::new(short))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err}");
+    let floor = format!(
+        "{} sample queries; a sweep measures at least {SAMPLE}",
+        SAMPLE - 1
+    );
+    assert!(err.message().contains(&floor), "{err}");
+    assert_eq!(shard.search_gate.calls.load(Ordering::SeqCst), 0);
     shard.handle.abort();
 }
