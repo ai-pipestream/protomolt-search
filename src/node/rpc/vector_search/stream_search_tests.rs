@@ -140,9 +140,9 @@ async fn open_held_stream(
 }
 
 fn records(batches: &[StreamSearchBatch]) -> u64 {
-    let bytes: usize = batches.iter().map(|b| b.hits.len()).sum();
-    assert_eq!(bytes % STRIDE, 0, "whole records only");
-    (bytes / STRIDE) as u64
+    let whole = |b: &StreamSearchBatch| b.hits.len().is_multiple_of(STRIDE);
+    assert!(batches.iter().all(whole), "whole records only");
+    batches.iter().map(|b| (b.hits.len() / STRIDE) as u64).sum()
 }
 
 /// Without `Stop` the same held stream runs to a complete summary.
@@ -154,10 +154,15 @@ async fn an_unstopped_stream_certifies_the_whole_scan() {
         let (done, later) = rest.expect("the scan ended");
         assert_eq!(later.len(), scan.chunks() - 1, "{scan:?}");
         assert!(done.completed, "{scan:?}");
-        assert_eq!(done.end_reason, StreamEndReason::Exhausted as i32);
+        assert_eq!(
+            done.end_reason,
+            StreamEndReason::Exhausted as i32,
+            "{scan:?}"
+        );
         assert_eq!(done.blocks_scanned, scan.chunks() as u64, "{scan:?}");
         assert_eq!(done.emitted, ROWS as u64, "{scan:?}");
-        assert_eq!(done.emitted, records(&[first]) + records(&later));
+        let sent = records(&[first]) + records(&later);
+        assert_eq!(done.emitted, sent, "{scan:?}");
         stream.await.unwrap();
     }
 }
@@ -181,10 +186,15 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_summary() {
             "{scan:?}: Stop did not end the held scan: {done:?}"
         );
         assert!(!done.completed, "{scan:?}");
-        assert_eq!(done.end_reason, StreamEndReason::Abandoned as i32);
+        assert_eq!(
+            done.end_reason,
+            StreamEndReason::Abandoned as i32,
+            "{scan:?}"
+        );
         let chunks = 1 + later.len() as u64;
         assert_eq!(done.blocks_scanned, chunks, "{scan:?}: a batch per chunk");
-        assert_eq!(done.emitted, records(&[first]) + records(&later));
+        let sent = records(&[first]) + records(&later);
+        assert_eq!(done.emitted, sent, "{scan:?}");
         stream.await.unwrap();
     }
 }

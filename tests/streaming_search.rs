@@ -226,7 +226,8 @@ async fn stream_without_start_is_refused() {
 }
 
 /// Over gRPC `Stop` races the end of the scan: either summary is legal, a
-/// mixed one is not.
+/// mixed one is not. That a `Stop` read before the scan ends stops it is
+/// pinned by the handler's own tests, which hold the scan open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grpc_stop_ends_in_a_consistent_summary() {
     use pipestream_search::pb::node_service_client::NodeServiceClient;

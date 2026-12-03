@@ -136,11 +136,11 @@ The result is still exact, and that claim is structural rather than
 statistical. Every node ends its stream with a node-issued completion frame,
 the coordinator answers only after all frames arrive with `completed=true`,
 and candidates that were emitted before a floor passed them are filtered at
-the merge. A node certifies `completed=true` only for a scan that ran to its
-end; a `Stop` can lose the race with that end, so the coordinator discards
-whatever a stream delivers after it sent `Stop`. The distributed
-answer is bitwise identical to running the same query on one machine, and the
-test suite pins that equivalence.
+the merge. A node certifies `completed=true` only for a scan that ended
+without reading `Stop`; a `Stop` can lose the race with that end, so the
+coordinator discards whatever a stream delivers after it sent `Stop`. The
+distributed answer is bitwise identical to running the same query on one
+machine, and the test suite pins that equivalence.
 
 Cancellation is not early completion. A node may eventually finish before
 visiting every remaining vector block only when the engine can prove that an

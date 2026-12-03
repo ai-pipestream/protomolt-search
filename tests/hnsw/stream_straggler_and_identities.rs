@@ -182,15 +182,18 @@ async fn finish_stream_search_flushes_straggler_resolves_identities_and_protects
     })
     .await
     .unwrap();
-    let mut stop_summary = None;
+    let (mut stop_summary, mut records) = (None, 0u64);
     while let Some(frame) = sresp.message().await.unwrap() {
-        if let Some(stream_search_response::Payload::Summary(s)) = frame.payload {
-            stop_summary = Some(s);
+        match frame.payload {
+            Some(stream_search_response::Payload::Summary(s)) => stop_summary = Some(s),
+            Some(stream_search_response::Payload::Batch(b)) => records += b.hits.len() as u64 / 12,
+            _ => {}
         }
     }
     let stop_summary = stop_summary.expect("StopStreamSearch must yield terminal Summary");
     let abandoned = stop_summary.end_reason == StreamEndReason::Abandoned as i32;
     assert_eq!(stop_summary.completed, !abandoned, "{stop_summary:?}");
+    assert_eq!(stop_summary.emitted, records, "{stop_summary:?}");
 
     // 5. Exhaustive `EmbeddedTurboVec` ignores `FinishStreamSearch` and scans
     //    every block to `StreamEndReason::Exhausted`.

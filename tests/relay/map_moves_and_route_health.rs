@@ -236,7 +236,10 @@ async fn a_child_error_fails_the_attempt_and_a_stop_yields_an_incomplete_summary
     .await
     .expect("Stop ends the held attempt")
     .unwrap();
-    assert!(!summary.completed, "a parent's Stop is never a completion");
+    assert!(
+        !summary.completed,
+        "a Stop read while a child is held is never a completion"
+    );
     assert_eq!(
         summary.end_reason,
         pipestream_search::pb::StreamEndReason::Abandoned as i32
