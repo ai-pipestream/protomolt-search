@@ -122,6 +122,13 @@ struct EmbeddedTurboVec {
     index: TurboQuantIndex,
 }
 
+/// Whether an owned image of `rows` rows at `bits` and `dim` is searched in
+/// stages on this host: at least [`STAGED_MIN_ROWS`] rows, in a geometry
+/// with a bit-plane layout this host's kernels read.
+pub(super) fn stages(rows: usize, bits: usize, dim: usize) -> bool {
+    rows >= STAGED_MIN_ROWS && bit_planes_eligible(bits, dim)
+}
+
 impl EmbeddedTurboVec {
     fn capabilities(&self) -> Vec<VectorCapability> {
         let mut capabilities = vec![
@@ -142,16 +149,14 @@ impl EmbeddedTurboVec {
         capabilities
     }
 
-    /// An owned image of at least [`STAGED_MIN_ROWS`] rows at a supported
-    /// bit-width and dimension geometry on a host whose kernels read bit
-    /// planes is searched in stages unless exhaustive search is required.
+    /// An owned image is searched in stages unless exhaustive search is
+    /// required, when [`stages`] holds for its shape on this host.
     fn staged_eligible(&self) -> bool {
         !self.index.is_mapped()
-            && self.index.len() >= STAGED_MIN_ROWS
             && self
                 .index
                 .dim_opt()
-                .is_some_and(|dim| bit_planes_eligible(self.index.bit_width(), dim))
+                .is_some_and(|dim| stages(self.index.len(), self.index.bit_width(), dim))
     }
 
     fn payload(&self) -> ConfigPayload {
