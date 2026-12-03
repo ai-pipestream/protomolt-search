@@ -1,10 +1,14 @@
 //! End-to-end verification for `OptimizeDensePolicy` sweeps, atomic installs,
-//! hardware fingerprints, relays, staged bit-plane routing, runtime guards, and
-//! startup against the policy path.
+//! hardware fingerprints, relays, staged bit-plane routing, runtime guards,
+//! the FP32 pass, and startup against the policy path.
 
 mod common;
+#[path = "dense_optimize/fp32_pass.rs"]
+mod fp32_pass;
 #[path = "dense_optimize/guards.rs"]
 mod guards;
+#[path = "dense_optimize/rig.rs"]
+mod rig;
 #[path = "dense_optimize/staged.rs"]
 mod staged;
 #[path = "dense_optimize/startup.rs"]
