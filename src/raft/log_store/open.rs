@@ -110,6 +110,8 @@ impl RaftLogStore {
                 _file_lock: file,
                 #[cfg(any(test, feature = "fault-injection"))]
                 fault: Mutex::new(None),
+                #[cfg(any(test, feature = "fault-injection"))]
+                read_pause: Mutex::new(None),
                 released: tokio::sync::watch::Sender::new(()),
             }),
         })
@@ -127,6 +129,40 @@ impl RaftLogStore {
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn arm_purge_exit_fault(&self, fault: crate::source_authority::ExitFault) {
         *self.inner.fault.lock().unwrap() = Some(fault);
+    }
+
+    /// Arm a pause in the next entry read that starts at `index`. Only a
+    /// replication to a member holding entries up to `index - 1` reads from
+    /// there once the leader's own reads are past it, so the pause holds
+    /// that replication in flight with nothing else stopped.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) fn arm_read_pause(
+        &self,
+        index: u64,
+    ) -> Arc<crate::raft::snapshot_gates::AsyncSnapshotGate> {
+        let (gate, pause) = crate::raft::snapshot_gates::AsyncSnapshotGate::pair();
+        *self.inner.read_pause.lock().unwrap() = Some((index, pause));
+        gate
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(super) async fn pause_read(&self, start: std::ops::Bound<&u64>) {
+        let start = match start {
+            std::ops::Bound::Included(index) => *index,
+            std::ops::Bound::Excluded(index) => index + 1,
+            std::ops::Bound::Unbounded => 0,
+        };
+        let pause = {
+            let mut slot = self.inner.read_pause.lock().unwrap();
+            if slot.as_ref().is_some_and(|(index, _)| *index == start) {
+                slot.take().map(|(_, pause)| pause)
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            pause.pause().await;
+        }
     }
 
     #[cfg(any(test, feature = "fault-injection"))]

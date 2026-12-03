@@ -1,11 +1,14 @@
 //! A join on a leader that is deposed while it seeds or while its learner
-//! catches up: none of those waits can end on a member that no longer
-//! leads, so `add_learner` refuses by name at once instead of waiting out
-//! its window. Each test holds the join at a gate, deposes the leader
-//! meanwhile, and only then lets the gate go.
+//! catches up refuses by name at once. A purge the library deferred while
+//! the member led, and the learner's catch-up, would otherwise never end
+//! there; the seed snapshot would end once its build landed. Each test
+//! holds the join at a gate, deposes the leader meanwhile, and only then
+//! lets the gate go.
 
 use super::*;
 use crate::raft::reasons::LEASE_NOT_LEADER;
+use crate::raft::state_machine::AsyncSnapshotGate;
+use std::future::Future;
 
 /// Depose `leader`: cut it from the other voters until they elect a
 /// successor, then heal, so the successor's next message carries the later
@@ -23,6 +26,31 @@ async fn depose(cluster: &Cluster, leader: NodeId) -> NodeId {
     successor
 }
 
+/// Drive `join` until `reached` resolves; a join that ends first, or a
+/// gate not reached inside 30 s, fails the test by name.
+async fn until_gate<J: Future<Output = Result<(), tonic::Status>>>(
+    join: std::pin::Pin<&mut J>,
+    reached: impl Future<Output = ()>,
+    gate: &str,
+) {
+    tokio::select! {
+        outcome = join => panic!("the join ended before the {gate} gate: {outcome:?}"),
+        reached = tokio::time::timeout(Duration::from_secs(30), reached) => {
+            reached.unwrap_or_else(|_| panic!("the {gate} gate was not reached inside 30 s"))
+        }
+    }
+}
+
+/// The refusal a deposed leader answers once its join is let go.
+async fn refusal<J: Future<Output = Result<(), tonic::Status>>>(join: J) -> tonic::Status {
+    let error = tokio::time::timeout(Duration::from_secs(30), join)
+        .await
+        .expect("the deposed leader answered inside 30 s")
+        .unwrap_err();
+    assert_reason(&error, Code::Unavailable, LEASE_NOT_LEADER);
+    error
+}
+
 /// Whether `host`'s current membership lists `node` as a learner.
 fn lists_learner(host: &RaftHost, node: NodeId) -> bool {
     host.metrics()
@@ -31,6 +59,95 @@ fn lists_learner(host: &RaftHost, node: NodeId) -> bool {
         .membership()
         .learner_ids()
         .any(|id| id == node)
+}
+
+/// The position the leader's replication to `to` has matched, by index.
+fn replicated(
+    metrics: &openraft::RaftMetrics<NodeId, openraft::BasicNode>,
+    to: NodeId,
+) -> Option<u64> {
+    let matching = metrics.replication.as_ref()?.get(&to).copied().flatten();
+    matching.map(|id| id.index)
+}
+
+/// Hold the leader's replication to learner `node` in flight: cut the
+/// learner off while two entries commit on the voters, then pause the
+/// leader's next read from the first entry the learner lacks. Only that
+/// replication reads from there; it stays in flight while paused.
+async fn hold_replication(
+    cluster: &mut Cluster,
+    leader: NodeId,
+    node: NodeId,
+) -> Arc<AsyncSnapshotGate> {
+    let caught_up = cluster
+        .host(leader)
+        .wait(Some(Duration::from_secs(30)))
+        .metrics(
+            |metrics| replicated(metrics, node) == metrics.last_log_index,
+            "the learner holds the leader's last entry",
+        )
+        .await
+        .unwrap();
+    let held = caught_up.last_log_index.unwrap();
+    cluster.host(leader).isolate([node]);
+    cluster.propose_prepare("phone-b").await;
+    let last = cluster.propose_prepare("phone-c").await;
+    cluster
+        .host(leader)
+        .wait(Some(Duration::from_secs(30)))
+        .metrics(
+            |metrics| {
+                [1, 2, 3]
+                    .into_iter()
+                    .all(|voter| replicated(metrics, voter) >= Some(last))
+            },
+            "every voter holds the last entry",
+        )
+        .await
+        .unwrap();
+    let read = cluster.host(leader).arm_log_read_gate(held + 1);
+    tokio::time::timeout(Duration::from_secs(30), read.reached())
+        .await
+        .expect("the replication to the learner read again inside 30 s");
+    read
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_deposed_while_its_seed_purge_is_deferred_refuses_by_name() {
+    let mut cluster = three_voters("deposed-purge").await;
+    cluster.join(4).await;
+    let leader = cluster.leader().await;
+    let read = hold_replication(&mut cluster, leader, 4).await;
+    let addr = cluster.host(4).advertised_addr().unwrap().to_string();
+    let purge = cluster.host(leader).arm_seed_purge_gate();
+    // A repeated join for learner 4 seeds again: the purge to its fresh
+    // snapshot is asked for while this member leads and is deferred, since
+    // the held replication still reads entries below the snapshot.
+    let mut join = Box::pin(cluster.host(leader).add_learner(4, &addr));
+    until_gate(join.as_mut(), purge.reached(), "seed purge").await;
+    depose(&cluster, leader).await;
+    cluster
+        .host(leader)
+        .wait(Some(Duration::from_secs(30)))
+        .metrics(
+            |metrics| metrics.state != openraft::ServerState::Leader,
+            "the old leader steps down",
+        )
+        .await
+        .unwrap();
+    purge.release();
+    let error = refusal(join).await;
+    assert!(
+        error
+            .message()
+            .contains("stopped leading while waiting for seed purge"),
+        "{error}"
+    );
+    // The purge was never taken up: the wait could not have ended.
+    let metrics = cluster.host(leader).metrics().borrow().clone();
+    assert!(metrics.purged < metrics.snapshot, "{metrics:?}");
+    read.release();
+    cluster.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -42,21 +159,11 @@ async fn a_leader_deposed_while_its_seed_waits_for_the_snapshot_refuses_by_name(
     let build = cluster.host(leader).arm_snapshot_build_gate();
     // The seed refuses before it dials the learner, so no learner runs:
     // node 4 is registered, its address is never used.
-    let (joined, successor) = tokio::join!(
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            cluster.host(leader).add_learner(4, "127.0.0.1:9"),
-        ),
-        async {
-            // The seed's own build is parked: the seed is in its wait.
-            build.reached().await;
-            depose(&cluster, leader).await
-        }
-    );
-    let error = joined
-        .expect("the deposed leader answered inside 30 s")
-        .unwrap_err();
-    assert_reason(&error, Code::Unavailable, LEASE_NOT_LEADER);
+    let mut join = Box::pin(cluster.host(leader).add_learner(4, "127.0.0.1:9"));
+    until_gate(join.as_mut(), build.reached(), "seed build").await;
+    let successor = depose(&cluster, leader).await;
+    // The build is still held, so only the refusal can end the wait.
+    let error = refusal(join).await;
     assert!(
         error
             .message()
@@ -87,35 +194,25 @@ async fn a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps
     let addr = member.advertised_addr().unwrap().to_string();
     // The learner cannot catch up while its seed install is parked.
     let install = member.arm_snapshot_install_gate();
-    let (joined, successor) = tokio::join!(
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            cluster.host(leader).add_learner(4, &addr),
-        ),
-        async {
-            install.reached().await;
-            // The entry that adds the learner is committed and applied on
-            // the leader: the join is past its write, in the catch-up wait.
-            cluster
-                .host(leader)
-                .wait(Some(Duration::from_secs(30)))
-                .metrics(
-                    |metrics| {
-                        let membership = &metrics.membership_config;
-                        membership.membership().learner_ids().any(|id| id == 4)
-                            && metrics.last_applied >= *membership.log_id()
-                    },
-                    "the learner's membership entry applied on the leader",
-                )
-                .await
-                .unwrap();
-            depose(&cluster, leader).await
-        }
-    );
-    let error = joined
-        .expect("the deposed leader answered inside 30 s")
-        .unwrap_err();
-    assert_reason(&error, Code::Unavailable, LEASE_NOT_LEADER);
+    let mut join = Box::pin(cluster.host(leader).add_learner(4, &addr));
+    until_gate(join.as_mut(), install.reached(), "learner install").await;
+    // The entry that adds the learner is committed and applied on the
+    // leader: the join is past its write, in the catch-up wait.
+    cluster
+        .host(leader)
+        .wait(Some(Duration::from_secs(30)))
+        .metrics(
+            |metrics| {
+                let membership = &metrics.membership_config;
+                membership.membership().learner_ids().any(|id| id == 4)
+                    && metrics.last_applied >= *membership.log_id()
+            },
+            "the learner's membership entry applied on the leader",
+        )
+        .await
+        .unwrap();
+    let successor = depose(&cluster, leader).await;
+    let error = refusal(join).await;
     assert!(
         error.message().contains("learner caught up")
             && error

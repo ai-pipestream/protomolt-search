@@ -113,13 +113,15 @@ async fn acknowledged_leader(cluster: &raft_kit::Voters) -> u64 {
 
 /// `add_learner` on the acknowledged leader; returns the leader that
 /// added the member. A leader can still be deposed by an election while
-/// it seeds: it refuses by name (`lease.not_leader`), and the call is
-/// repeated on the next acknowledged leader, at most 5 times, the count
-/// printed. Any other error fails the test.
+/// it seeds: it refuses by name (`lease.not_leader`) and must by then have
+/// seen a later term, and the call is repeated on the next acknowledged
+/// leader, at most 5 times, the count printed. Any other error fails the
+/// test.
 async fn add_on_the_leader(cluster: &raft_kit::Voters, node: u64, addr: &str) -> u64 {
     let mut refused = 0;
     loop {
         let leader = acknowledged_leader(cluster).await;
+        let term = cluster.host(leader).metrics().borrow().current_term;
         match cluster.host(leader).add_learner(node, addr).await {
             Ok(()) => {
                 eprintln!("add_learner refused {refused} times as not the leader");
@@ -128,6 +130,8 @@ async fn add_on_the_leader(cluster: &raft_kit::Voters, node: u64, addr: &str) ->
             Err(error)
                 if refused < 5 && reasons::reason_of(&error) == Some(reasons::LEASE_NOT_LEADER) =>
             {
+                let now = cluster.host(leader).metrics().borrow().current_term;
+                assert!(now > term, "refused in term {term}, still {now}: {error}");
                 eprintln!("add_learner on {leader}: {error}");
                 refused += 1;
             }

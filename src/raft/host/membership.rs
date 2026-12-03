@@ -11,8 +11,9 @@ impl RaftHost {
     ///
     /// A member that does not lead, or stops leading while it seeds or
     /// waits for the learner, refuses at once by name (`Unavailable`,
-    /// `lease.not_leader`, naming the leader it knows): none of those waits
-    /// can end on a member that no longer leads. A refusal before the
+    /// `lease.not_leader`, naming the leader it knows). Two of those waits
+    /// would never end there: a purge the library deferred while this
+    /// member led, and the learner's catch-up. A refusal before the
     /// membership entry is written leaves the membership as it was.
     ///
     /// A rejection the learner's service answers meanwhile is returned at
@@ -128,11 +129,12 @@ impl RaftHost {
     }
 
     /// Wait up to `window` for `done`, ending early once this member stops
-    /// leading: the library takes up a purge it deferred while leading
-    /// (a replication still held the entries) only on a later replication
-    /// answer or build, and a member that steps down gets neither, nor
-    /// does it replicate to a learner. `Ok(Err(_))` is the window running
-    /// out; `Err` is the refusal naming the leader this member knows.
+    /// leading. The library takes up a purge it deferred while leading (a
+    /// replication still held the entries) only on that replication's
+    /// answer or a later build, and a member that steps down gets neither;
+    /// nor does it replicate to a learner. `Ok(Err(_))` is the wait's own
+    /// end: the window ran out or the core stopped. `Err` is the refusal
+    /// naming the leader this member knows.
     async fn wait_while_leading(
         &self,
         window: Duration,
@@ -146,13 +148,21 @@ impl RaftHost {
             .await;
         match ended {
             Ok(metrics) if done(&metrics) => Ok(Ok(())),
-            Ok(metrics) => Err(reasons::reason(
-                Status::unavailable(format!(
-                    "not the leader; leader is {:?} (this member stopped leading while waiting for {what})",
-                    metrics.current_leader
-                )),
-                reasons::LEASE_NOT_LEADER,
-            )),
+            // A stopped core reports itself as `Shutdown` with its last
+            // leader unchanged, often this member: not a refusal to retry.
+            Ok(metrics) if metrics.state == openraft::ServerState::Shutdown => {
+                Ok(Err(openraft::metrics::WaitError::ShuttingDown))
+            }
+            Ok(metrics) => {
+                let refusal = Self::not_leader(metrics.current_leader);
+                Err(reasons::carry(
+                    &refusal,
+                    Status::unavailable(format!(
+                        "{} (this member stopped leading while waiting for {what})",
+                        refusal.message()
+                    )),
+                ))
+            }
             Err(e) => Ok(Err(e)),
         }
     }
@@ -240,6 +250,8 @@ impl RaftHost {
                 .purge_log(snapshot.index)
                 .await
                 .map_err(|e| Status::internal(format!("purge log: {e}")))?;
+            #[cfg(any(test, feature = "fault-injection"))]
+            self.snapshot_gates.pause_seed_purge().await;
             self.wait_while_leading(
                 Duration::from_secs(60),
                 |metrics| metrics.purged.is_some_and(|purged| purged >= snapshot),

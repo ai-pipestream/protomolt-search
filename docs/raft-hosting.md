@@ -449,19 +449,20 @@ never through files. The member lifecycle table follows the procedure.
    the seed installs an unverified image.)
    A member that does not lead, or stops leading while it builds the
    seed snapshot, purges to it or waits for the learner, MUST refuse at
-   once (`Unavailable`, `lease.not_leader`, naming the leader it knows)
-   instead of waiting out the window: none of those waits ends on a
-   member that no longer leads (the library takes up a purge it deferred
-   for an in-flight replication only on that replication's answer or on
-   a later build, and a member that steps down gets neither). A refusal
+   once (`Unavailable`, `lease.not_leader`, naming the leader it knows).
+   Two of those waits would never end there: the library takes up a
+   purge it deferred for an in-flight replication only on that
+   replication's answer or on a later build, and a member that steps
+   down gets neither; nor does it replicate to the learner. A refusal
    before the membership entry is written leaves the membership as it
    was; one after leaves the learner in it, and the call is repeated on
-   the leader. (`src/raft/transport_tests/deposed_leader.rs`,
+   the leader. A core that stops meanwhile is not a refusal: the call
+   fails naming the shutdown. (`src/raft/transport_tests/deposed_leader.rs`,
+   `a_leader_deposed_while_its_seed_purge_is_deferred_refuses_by_name`,
    `a_leader_deposed_while_its_seed_waits_for_the_snapshot_refuses_by_name`
    and
    `a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps_the_learner`,
-   fail if a deposed leader waits out the window or the refusal is not
-   named.)
+   fail if a deposed leader waits on or the refusal is not named.)
 3. `promote(learners)` MUST upgrade the named learners to voters
    (`AddVoterIds`; the operator promotes once they are caught up, and the
    host checks nothing about catch-up itself); `remove_member(node_id)`
