@@ -78,18 +78,37 @@ fn build_point(
     })
 }
 
-/// A truth run's error, naming the `k` the pass stopped at. Only the warm-up
-/// reads FAILED_PRECONDITION as a fleet that does not serve the pass's
-/// precision: after the warm-up was served, a refusal at a later `k` would
-/// otherwise end the pass with points for the earlier `k` alone.
-fn truth_failed(status: Status, k: u32, precision: DenseScorePrecision) -> Status {
-    Status::new(
-        status.code(),
+/// The exhaustive run a pass's error stopped at.
+#[derive(Clone, Copy)]
+enum Step {
+    WarmUp,
+    Truth,
+}
+
+/// A pass's error, naming the step and `k` it stopped at. The sweep's first
+/// query, the native pass's warm-up, says what this fleet cannot measure and
+/// keeps its code. A refusal after it is the fleet changing under a sweep
+/// that had started, since the pooled FP32 pass runs only on capabilities
+/// the fleet reported: ABORTED, which a retry on a steady fleet can clear,
+/// never a pass that ends early with the points it had.
+fn pass_failed(status: Status, step: Step, k: u32, pass: &PrecisionPass) -> Status {
+    let first_query = matches!(step, Step::WarmUp) && !pass.pooled_fp32;
+    let code = match status.code() {
+        tonic::Code::FailedPrecondition if !first_query => tonic::Code::Aborted,
+        code => code,
+    };
+    let name = match step {
+        Step::WarmUp => "warm-up",
+        Step::Truth => "exhaustive truth run",
+    };
+    Status::with_metadata(
+        code,
         format!(
-            "{} (the exhaustive {} truth run at k={k})",
+            "{} (the {} {name} at k={k})",
             status.message(),
-            precision.as_str_name()
+            pass.output_precision.as_str_name()
         ),
+        status.metadata().clone(),
     )
 }
 
@@ -114,7 +133,10 @@ impl CoordinatorServiceImpl {
         };
         self.sweep_precision_pass(fleet, queries, ks, native_pass, &mut sweep)
             .await?;
-        if !sweep.truncated && fleet.caps.native == DenseScorePrecision::Quantized {
+        if !sweep.truncated
+            && fleet.caps.native == DenseScorePrecision::Quantized
+            && fleet.caps.fp32_sidecar
+        {
             let fp32_pass = PrecisionPass {
                 precision_req: DensePrecisionRequest::Fp32,
                 output_precision: DenseScorePrecision::Fp32,
@@ -137,7 +159,7 @@ impl CoordinatorServiceImpl {
         let (Some(first_q), Some(&first_k)) = (queries.first(), ks.first()) else {
             return Ok(false);
         };
-        match warmup(
+        let served = warmup(
             self,
             first_q,
             first_k,
@@ -146,17 +168,9 @@ impl CoordinatorServiceImpl {
             pass.deadline,
         )
         .await
-        {
-            Ok(true) => Ok(true),
-            Ok(false) => {
-                sweep.truncated = true;
-                Ok(false)
-            }
-            Err(status) if pass.pooled_fp32 && status.code() == tonic::Code::FailedPrecondition => {
-                Ok(false)
-            }
-            Err(err) => Err(err),
-        }
+        .map_err(|status| pass_failed(status, Step::WarmUp, first_k, &pass))?;
+        sweep.truncated |= !served;
+        Ok(served)
     }
 
     async fn sweep_precision_pass(
@@ -188,7 +202,7 @@ impl CoordinatorServiceImpl {
             };
             let Some(truth_run) = run(self, queries, &truth_spec, pass.deadline)
                 .await
-                .map_err(|status| truth_failed(status, k, pass.output_precision))?
+                .map_err(|status| pass_failed(status, Step::Truth, k, &pass))?
             else {
                 sweep.truncated = true;
                 return Ok(());

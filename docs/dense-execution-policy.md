@@ -177,15 +177,17 @@ produces the policy:
   (`INVALID_ARGUMENT`), because each cell qualifies on worst-query recall and
   serves on a p50 that over a handful of queries is noise.
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
-  exact-vector sidecars are available, reranked `FP32`), the coordinator runs
-  an untimed exhaustive warm-up `Query` before timing `k` bands (default 10,
-  100, 1,000 and 10,000 within `max_k.min(corpus_rows)`; a `k` the request
-  names above that limit is refused, not dropped). A fleet that refuses the
-  `FP32` warm-up with `FAILED_PRECONDITION` does not serve `FP32`, and the
-  sweep keeps its native points alone. After a pass's warm-up was served,
-  every error in that pass fails the sweep, and a truth run's error names
-  its `k`: a pass never ends with points for some `k` and none for the
-  rest. Each truth cell
+  fleet discovery reported exact-vector sidecars, reranked `FP32`), the
+  coordinator runs an untimed exhaustive warm-up `Query` before timing `k`
+  bands (default 10, 100, 1,000 and 10,000 within `max_k.min(corpus_rows)`;
+  a `k` the request names above that limit is refused, not dropped). The
+  native warm-up is the sweep's first query, and its refusal keeps its code:
+  it says what this fleet cannot measure. Every error after it fails the
+  sweep and names the pass, the step and its `k`; a `FAILED_PRECONDITION`
+  there is the fleet changing under a sweep that had started, so it fails
+  with `ABORTED`. A pass never ends with points for some `k` and none for
+  the rest, and a sweep never ends with one pass's points alone. Each truth
+  cell
   verifies `ExhaustiveCertified` coverage without fallback; each candidate
   technique is measured at depths `k`, `2k`, `4k` and `8k`, verifying zero
   fallback, checking the receipt's output precision and candidate depth
@@ -224,10 +226,11 @@ produces the policy:
   in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
   that reaches `max_runtime_ms` before finishing every cell never installs a
   policy (even when `install = true`) and fails with `DEADLINE_EXCEEDED` naming
-  how many cells finished. After a complete sweep, `LiveIdentity` and
-  normalized shard `DenseHostProfile`s are re-verified within the deadline and
-  abort with `ABORTED` if concurrent mutations or hardware changes occurred
-  mid-sweep.
+  how many cells finished. After a complete sweep, `LiveIdentity`, the
+  provider capabilities the sweep chose its passes and techniques from, and
+  normalized shard `DenseHostProfile`s are re-verified within the deadline
+  and abort with `ABORTED` if concurrent mutations, capability changes or
+  hardware changes occurred mid-sweep.
 - **Install.** With `install`, `PolicySlot::install` serializes persistence
   under an async mutex, writes and fsyncs the policy on the blocking pool
   without holding the serving `RwLock` write guard, and swaps the serving `Arc`

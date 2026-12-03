@@ -90,7 +90,8 @@ impl CoordinatorServiceImpl {
         })
     }
 
-    /// Re-verify both `LiveIdentity` and normalized shard `DenseHostProfile`s
+    /// Re-verify `LiveIdentity`, the provider capabilities the sweep chose its
+    /// passes and techniques from, and normalized shard `DenseHostProfile`s
     /// within `deadline` before returning or installing sweep evidence.
     pub(super) async fn verify_unchanged_fleet(
         &self,
@@ -112,6 +113,12 @@ impl CoordinatorServiceImpl {
         if post.identity != expected.identity {
             return Err(Status::aborted(
                 "optimize dense policy: corpus mutated during sweep; retry on quiescent corpus",
+            ));
+        }
+        if post.caps != expected.caps {
+            return Err(Status::aborted(
+                "optimize dense policy: shard capabilities changed during sweep; retry on a \
+                 steady fleet",
             ));
         }
         self.abort_if_hedged()?;
