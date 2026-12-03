@@ -53,7 +53,7 @@ async fn a_single_node_host_applies_through_the_log_and_restarts_in_place() {
 }
 
 /// A host started again reports the log, the vote and the membership it
-/// loaded on the first read after the start returns. On a runtime with one
+/// started from on the first read after the start returns. On a runtime with one
 /// thread the core cannot run before the start awaits it, so a start that
 /// did not wait for the core's first report hands back the library's
 /// placeholder metrics (no log, term 0) here on every run.
@@ -87,6 +87,10 @@ async fn a_restarted_host_reports_its_loaded_state_on_the_first_read() {
     host.shutdown().await.unwrap();
 
     let host = RaftHost::start(&dir.0, &group, 1, &config()).await.unwrap();
+    // The start's wait relies on a fresh receiver counting the core's first
+    // report as unseen, whenever it was sent; a library that marked it seen
+    // would fail here rather than leave the start waiting for a later one.
+    assert!(host.metrics().has_changed().unwrap());
     let started = host.metrics().borrow().clone();
     assert_eq!(started.last_log_index, last_index, "{started}");
     assert_eq!(started.vote, leading.vote, "{started}");

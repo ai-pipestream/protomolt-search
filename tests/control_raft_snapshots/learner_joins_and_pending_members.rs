@@ -158,16 +158,15 @@ async fn pending_member_with_an_advanced_log(
     )
     .await
     .expect("the registered peer's appends are taken");
-    // The core answers an append before its next metrics report, so the
-    // answer alone does not order a read of the metrics: wait for the
-    // report that carries the appended log (the bound only ends a failure).
-    let metrics = cluster
-        .member()
-        .wait(Some(std::time::Duration::from_secs(30)))
-        .metrics(|m| m.last_log_index == Some(1), "the appended log")
-        .await
-        .unwrap_or_else(|e| panic!("the member's log did not advance: {e}"));
-    assert_eq!(metrics.last_applied, None, "the member applied an entry");
+    // The durable log, not the metrics: the core answers an append once its
+    // log store has written the entries, and reports its metrics only on
+    // its next turn.
+    let logged = cluster.member().log_entries().unwrap();
+    assert_eq!(
+        logged.last().map(|entry| entry.log_id.index),
+        Some(1),
+        "the member's log did not advance: {logged:?}"
+    );
     assert_eq!(cluster.member().applied_position().unwrap(), None);
     assert!(cluster.member().awaiting_snapshot().unwrap());
     assert!(raft_kit::core_running(cluster.member()));
@@ -181,7 +180,13 @@ async fn pending_member_with_an_advanced_log(
 /// purged position and no generation is published. `RaftLogStore` bounds
 /// every purge by the hosted store's applied position (log-and-store agreement), which for this member is nothing, so the log
 /// names no purged position and the start has no snapshot to build.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+///
+/// The runtime has one thread, so the core that `Raft::new` spawns cannot
+/// run until the start awaits it. The start returns only after the core
+/// has published the state it started from, so the first read of the
+/// metrics carries the log and the vote the member held when it stopped,
+/// never the library's placeholder (no log, term 0).
+#[tokio::test(flavor = "current_thread")]
 async fn a_pending_member_with_an_advanced_log_and_no_apply_starts_again() {
     let _serial = serial();
     let group = kit::identity(kit::SEED);
@@ -204,43 +209,17 @@ async fn a_pending_member_with_an_advanced_log_and_no_apply_starts_again() {
             status.message()
         )
     });
-    assert_eq!(member.metrics().borrow().last_log_index, Some(1));
+    let metrics = member.metrics().borrow().clone();
+    assert_eq!(metrics.last_log_index, Some(1), "{metrics}");
+    assert_eq!(
+        raft_kit::current_vote(&member),
+        raft_kit::current_vote(cluster.leader()),
+        "{metrics}"
+    );
     assert_eq!(member.applied_position().unwrap(), None);
     assert!(member.awaiting_snapshot().unwrap());
     assert!(raft_kit::core_running(&member));
     assert!(raft_kit::published_generation(cluster.member_dir.path()).is_none());
-    cluster.member = Some(member);
-    cluster.shutdown().await;
-}
-
-/// The start in the test above, on a runtime with one thread, where the
-/// core that `Raft::new` spawns cannot run until the start awaits it. The
-/// start returns only after the core has published the state it loaded, so
-/// the first read sees the log and the vote the member held when it
-/// stopped, never the library's placeholder (no log, term 0). A start that
-/// did not wait for that report hands back the placeholder here on every
-/// run, where a runtime with more threads shows it only now and then.
-#[tokio::test(flavor = "current_thread")]
-async fn a_member_started_again_reports_its_loaded_log_on_the_first_read() {
-    let _serial = serial();
-    let group = kit::identity(kit::SEED);
-    let (mut cluster, listen) =
-        pending_member_with_an_advanced_log("pending-log-first-read", &group).await;
-    let vote = cluster.member().metrics().borrow().vote;
-
-    cluster.stop_member().await;
-    let member = RaftHost::start_member(
-        cluster.member_dir.path(),
-        &group,
-        raft_kit::MEMBER_ID,
-        &raft_kit::host_config(),
-        raft_kit::transport(raft_kit::MEMBER_ID, &cluster.directory, listen),
-    )
-    .await
-    .unwrap_or_else(|status| panic!("the member did not start again: {status:?}"));
-    let metrics = member.metrics().borrow().clone();
-    assert_eq!(metrics.last_log_index, Some(1), "{metrics}");
-    assert_eq!(metrics.vote, vote, "{metrics}");
     cluster.member = Some(member);
     cluster.shutdown().await;
 }

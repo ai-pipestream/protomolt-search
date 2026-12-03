@@ -301,15 +301,16 @@ never creates. The networked forms are `bootstrap_cluster` (the first
 member, listening), `prepare_member` (the durable state of a member that
 will join, see below) and `start_member` (a prepared member, or any member
 restarting, listening on its recorded address). Every start returns only
-after the Raft core has published the state it loaded, so the first read of
-`metrics()`, `member_status` or the `/metrics` page shows the loaded log,
+after the Raft core has published the state it started from, so the first
+read of `metrics()`, `member_status` or the `/metrics` page shows that log,
 vote and membership, never the library's empty placeholder
 (`src/raft/tests/single_node.rs`, "a restarted host reports its loaded
-state on the first read"; `tests/control_raft_snapshots.rs`, "a member
-started again reports its loaded log on the first read"). The host MUST
-admit proposals the way the direct paths did — a `ConfirmReady` needs the managed binding
-(`propose_confirm_ready`); a control install is pure data and needs no
-holder (`propose_install`) — then write them through `Raft::client_write` and
+state on the first read"; `tests/control_raft_snapshots.rs`, "a pending
+member with an advanced log and no apply starts again"). The host MUST
+admit proposals the way the direct paths did — a `ConfirmReady` needs the
+managed binding (`propose_confirm_ready`); a control install is pure data
+and needs no holder (`propose_install`) — then write them through
+`Raft::client_write` and
 return the committed reply. (`src/raft/tests.rs`, "the general proposal
 path refuses a readiness confirmation" and "stale and unauthorized
 proposals are recorded outcomes", fail if an unbound proposal applies.)
