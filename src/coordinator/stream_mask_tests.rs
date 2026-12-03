@@ -161,7 +161,7 @@ impl Case {
     }
 }
 
-/// What the stream open of `request_id` opened.
+/// Which shards the first fan-out of `request_id` asked.
 fn opened(request_id: &str) -> Vec<bool> {
     open_hooks::opened(request_id).expect("the request opened a fan-out")
 }

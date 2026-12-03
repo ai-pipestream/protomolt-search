@@ -25,7 +25,7 @@ struct Seam {
 static SEAMS: Mutex<BTreeMap<String, Seam>> = Mutex::new(BTreeMap::new());
 
 /// Run `step` when the request `request_id` reaches `point`, and record
-/// which shards its stream open opens.
+/// which shards its first fan-out asks.
 pub(crate) fn at(request_id: &str, point: Point, step: impl FnOnce() + Send + 'static) {
     let seam = Seam {
         step: Some((point, Box::new(step))),
@@ -41,7 +41,7 @@ pub(crate) fn at(request_id: &str, point: Point, step: impl FnOnce() + Send + 's
     assert!(fresh, "one seam per request id");
 }
 
-/// Which shards the stream open of `request_id` opened, if it opened one;
+/// Which shards the first fan-out of `request_id` asked, if one recorded;
 /// clears the seam. Panics if the request never reached the point its
 /// step waited at, since a step that never ran tests nothing.
 pub(crate) fn opened(request_id: &str) -> Option<Vec<bool>> {
