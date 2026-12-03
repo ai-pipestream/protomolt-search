@@ -195,7 +195,10 @@ async fn a_child_error_fails_the_attempt_and_a_stop_yields_an_incomplete_summary
         err.message()
     );
 
-    let relay_addr = relay_over(&[&l0]).await;
+    // A child held before it answers keeps the relay's attempt open, so the
+    // relay reads the parent's Stop before it could have completed.
+    let hold = capability_probe::Peer::start("StreamSearch").await;
+    let relay_addr = relay_over(&[&l0, &hold.addr]).await;
     let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
@@ -207,18 +210,37 @@ async fn a_child_error_fails_the_attempt_and_a_stop_yields_an_incomplete_summary
     })
     .await
     .unwrap();
-    tx.send(StreamSearchRequest {
-        payload: Some(stream_search_request::Payload::Stop(StopStreamSearch {})),
-    })
-    .await
-    .unwrap();
     let mut inbound = client
         .stream_search(ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner();
-    let summary = read_until_summary_or_error(&mut inbound).await.unwrap();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), inbound.message())
+        .await
+        .expect("the live child's batch arrives while the other is held")
+        .unwrap()
+        .expect("a batch");
+    assert!(matches!(
+        first.payload,
+        Some(stream_search_response::Payload::Batch(_))
+    ));
+    tx.send(StreamSearchRequest {
+        payload: Some(stream_search_request::Payload::Stop(StopStreamSearch {})),
+    })
+    .await
+    .unwrap();
+    let summary = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read_until_summary_or_error(&mut inbound),
+    )
+    .await
+    .expect("Stop ends the held attempt")
+    .unwrap();
     assert!(!summary.completed, "a parent's Stop is never a completion");
+    assert_eq!(
+        summary.end_reason,
+        pipestream_search::pb::StreamEndReason::Abandoned as i32
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
