@@ -41,6 +41,13 @@ pub fn cased_body_spec() -> AnalysisSpec {
     }
 }
 
+/// The corpus language as a BCP 47 tag. Every lexical field, the NLP pass,
+/// and rerank highlighting break sentences in it, and exported corpus
+/// statistics carry it. Its primary subtag selects turboembed's abbreviation
+/// inventory, so "Dr." and "p.m." stay inside a sentence; a three-letter
+/// ISO 639-3 code selects none.
+pub const CORPUS_LANGUAGE: &str = "en";
+
 /// Named corpus analyzers for CLIs and configuration.
 pub fn analyzer_by_name(name: &str) -> Result<Option<AnalysisSpec>, String> {
     Ok(match name {

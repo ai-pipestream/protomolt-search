@@ -94,7 +94,8 @@ pub struct RerankSpec {
     pub max_snippets_per_candidate: usize,
     /// Stored text field name reported on emitted [`Snippet`] messages.
     pub field: String,
-    /// ISO 639-3 sentence segmentation language code (e.g. `"eng"`).
+    /// Sentence segmentation language as a BCP 47 tag
+    /// ([`crate::analyzer::CORPUS_LANGUAGE`] by default).
     pub language: String,
     /// When `true`, adds `DocLineage.span_start` onto emitted snippet and
     /// highlight UTF-8 byte offsets so chunk hits project directly onto their
@@ -113,7 +114,7 @@ impl RerankSpec {
             highlight_top_k: 10,
             max_snippets_per_candidate: 2,
             field: "body".to_string(),
-            language: "eng".to_string(),
+            language: crate::analyzer::CORPUS_LANGUAGE.to_string(),
             compose_parent_lineage_offsets: false,
             backend,
         }
