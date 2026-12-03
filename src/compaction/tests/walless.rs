@@ -1,5 +1,6 @@
 use super::walless_fixture::{
-    bound_walless_catalog, compact_by_num, segment_tree_bytes, served_texts, walless_fixture,
+    bound_walless_catalog, compact_by_num, segment_tree_bytes, served_texts, unpublished_outputs,
+    walless_fixture,
 };
 use super::*;
 
@@ -117,20 +118,6 @@ async fn an_interrupted_walless_build_leaves_the_serving_catalog_untouched() {
     drop(clean_node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
     std::fs::remove_dir_all(clean_path.parent().unwrap()).unwrap();
-}
-
-/// The catalog's `cmp-*` directories the manifest does not publish.
-fn unpublished_outputs(index_path: &Path) -> Vec<String> {
-    let root = crate::node::segments_root(index_path);
-    let manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
-    let mut left: Vec<String> = std::fs::read_dir(root.join("segments"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("cmp-"))
-        .filter(|name| manifest.segments.iter().all(|s| &s.segment_id != name))
-        .collect();
-    left.sort();
-    left
 }
 
 /// Install a hook at `point` that appends a document without its vector.

@@ -143,7 +143,7 @@ impl CoordinatorServiceImpl {
         .map(Some)
     }
 
-    pub(super) fn vector_scan_mask(
+    pub(crate) fn vector_scan_mask(
         &self,
         filter: Option<&crate::pb::FilterExpr>,
     ) -> Option<crate::placement::ShardMask> {

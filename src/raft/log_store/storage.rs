@@ -7,6 +7,8 @@ impl RaftLogReader<ControlRaft> for RaftLogStore {
         &mut self,
         range: RB,
     ) -> Result<Vec<Entry<ControlRaft>>, StorageError<NodeId>> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.pause_read(range.start_bound()).await;
         let tx = self
             .inner
             .database
