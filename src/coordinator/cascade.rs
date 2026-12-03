@@ -106,6 +106,8 @@ impl CoordinatorServiceImpl {
                     hits: Vec::new(),
                     hedges_fired: 0,
                     hedge_wins: 0,
+                    passes_dropped: 0,
+                    passes_dropped_other_copy: 0,
                     rerank_candidates: HashMap::new(),
                     shards_skipped: Vec::new(),
                     parents_colocated: false,

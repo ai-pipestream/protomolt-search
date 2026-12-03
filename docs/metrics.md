@@ -214,6 +214,20 @@ which the node's lease renewal reports in a bounded window
     turbovec_documents_added_total
     turbovec_vectors_added_total
 
+### Dense fan-out passes
+
+    turbovec_dense_passes_dropped_total             unary vector passes run again
+    turbovec_dense_passes_dropped_other_copy_total  of those, under a shard's other copy
+
+A unary vector pass is dropped and run again when a shard it went on
+without, or the copy of a shard whose answer it did not take, had raised
+the floor and the answer cannot show that nothing under that floor was
+lost (`docs/query-status.md`). The second counter is what winning hedges
+and failovers under the other copy's floor cost: compare its rate with
+the hedges a coordinator fires. `FanoutResult` carries both counts per
+fan-out, beside `hedges_fired` and `hedge_wins`, which count the hedges
+of every pass the fan-out ran.
+
 ### Per-shard gauges
 
 Labeled by `slot_offset` (the shard's name in the global id space):

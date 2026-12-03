@@ -133,7 +133,7 @@ pub struct Reading {
 
 /// The process-wide scan and ingest counters, in page order: name,
 /// help text, the atomic.
-pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 10] = [
+pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 12] = [
     (
         "turbovec_scan_chunk_calls_total",
         "Per-chunk kernel calls made by vector scans.",
@@ -184,6 +184,18 @@ pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 10] = [
         "turbovec_dense_policy_drift_total",
         "Dense AUTO queries that fell back due to policy identity, hardware, or capability drift",
         &DENSE_POLICY_DRIFT,
+    ),
+    (
+        "turbovec_dense_passes_dropped_total",
+        "Unary vector fan-out passes run again because a shard the pass went on without, or \
+         the copy of a shard whose answer it did not take, had raised the floor.",
+        &DENSE_PASSES_DROPPED,
+    ),
+    (
+        "turbovec_dense_passes_dropped_other_copy_total",
+        "Of those, the passes a floor of a shard's other copy dropped: what a winning hedge \
+         or a failover under that copy's floor cost.",
+        &DENSE_PASSES_DROPPED_OTHER_COPY,
     ),
 ];
 
@@ -268,6 +280,8 @@ static SCAN_ACTIVE_NANOS: AtomicU64 = AtomicU64::new(0);
 static DOCUMENTS_ADDED: AtomicU64 = AtomicU64::new(0);
 static VECTORS_ADDED: AtomicU64 = AtomicU64::new(0);
 static DENSE_POLICY_DRIFT: AtomicU64 = AtomicU64::new(0);
+static DENSE_PASSES_DROPPED: AtomicU64 = AtomicU64::new(0);
+static DENSE_PASSES_DROPPED_OTHER_COPY: AtomicU64 = AtomicU64::new(0);
 
 /// Count one AUTO dense query falling back to exhaustive execution due to
 /// policy identity or hardware drift.
@@ -278,6 +292,25 @@ pub fn record_dense_policy_drift() {
 /// Process-wide count of AUTO dense policy drift fallbacks.
 pub fn dense_policy_drift_total() -> u64 {
     DENSE_POLICY_DRIFT.load(Ordering::Relaxed)
+}
+
+/// Count one unary vector pass dropped and run again; `other_copy` when
+/// a floor of the copy of a shard whose answer it did not take was among
+/// the floors that dropped it.
+pub fn record_dense_pass_dropped(other_copy: bool) {
+    DENSE_PASSES_DROPPED.fetch_add(1, Ordering::Relaxed);
+    if other_copy {
+        DENSE_PASSES_DROPPED_OTHER_COPY.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Process-wide counts of dropped unary vector passes: all of them, and
+/// those a floor of a shard's other copy dropped.
+pub fn dense_passes_dropped_totals() -> (u64, u64) {
+    (
+        DENSE_PASSES_DROPPED.load(Ordering::Relaxed),
+        DENSE_PASSES_DROPPED_OTHER_COPY.load(Ordering::Relaxed),
+    )
 }
 
 /// Fold one completed vector scan's stats into the process totals.

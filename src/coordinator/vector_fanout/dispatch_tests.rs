@@ -91,6 +91,8 @@ fn pass(replies: Vec<ShardReply>, raised: [Raised; 2]) -> ShardDispatch {
         shard_stats: Vec::new(),
         shard_wall_ms: Vec::new(),
         skipped: Vec::new(),
+        under_other_copy: false,
+        dropped: DroppedPasses::default(),
     }
 }
 
@@ -171,4 +173,44 @@ async fn a_shard_tied_to_one_copy_is_asked_through_that_copy_alone() {
         panic!("a shard tied to no copy is asked through both");
     };
     assert!(is(&asked, &primary) && is(&beside, &replica));
+}
+
+#[tokio::test]
+async fn the_passes_a_fan_out_drops_are_counted_into_the_one_that_stands() {
+    let coordinator = CoordinatorServiceImpl::new(vec!["http://a".into(), "http://b".into()]);
+    // Shard 1's replica answers 0.8 and 0.3 under a floor of 0.8 its
+    // primary raised: two rows are kept, and 0.8 is not above that floor.
+    let replies = || {
+        let (first, elapsed, by_primary) = answered(0, &[0.9, 0.5], (0, 0));
+        let (shard, _, mut by_replica) = answered(1, &[0.8, 0.3], (0, 0));
+        by_replica.by_replica = true;
+        vec![
+            (first, elapsed, Ok(by_primary)),
+            (shard, elapsed, Ok(by_replica)),
+        ]
+    };
+    let raised = [Raised::default(), Raised::default()];
+    raised[1].note(Leg::Primary, 0.8);
+    let mut alone = AskedAlone::default();
+    let totals = crate::metrics::dense_passes_dropped_totals();
+    let mut dropped = DroppedPasses::default();
+    let mut first = pass(replies(), raised);
+    first.hedges.fetch_add(1, AtomicOrdering::Relaxed);
+    first.hedge_wins.fetch_add(1, AtomicOrdering::Relaxed);
+    let replied = first.replies(&coordinator, Some(2), &mut alone).await;
+    assert!(replied.expect("no shard failed").is_none(), "dropped");
+    dropped.note(&first);
+
+    let unraised = [Raised::default(), Raised::default()];
+    let mut standing = pass(replies(), unraised);
+    let replied = standing.replies(&coordinator, Some(2), &mut alone).await;
+    assert!(replied.expect("no shard failed").is_some(), "stands");
+    dropped.carry_into(&mut standing);
+    let counted = (standing.dropped.passes, standing.dropped.other_copy);
+    assert_eq!(counted, (1, 1));
+    let hedges = |counter: &AtomicU64| counter.load(AtomicOrdering::Relaxed);
+    assert_eq!(hedges(&standing.hedges), 1, "the dropped pass's hedge");
+    assert_eq!(hedges(&standing.hedge_wins), 1, "and its win");
+    let (passes, other_copy) = crate::metrics::dense_passes_dropped_totals();
+    assert!(passes > totals.0 && other_copy > totals.1, "on the page");
 }

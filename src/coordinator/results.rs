@@ -99,10 +99,16 @@ pub struct FanoutResult {
     /// Per-shard wall time in milliseconds as measured at the
     /// coordinator (shard index, ms), in completion order.
     pub shard_wall_ms: Vec<(u32, f32)>,
-    /// Hedge legs launched during this fan-out, and how many of them
-    /// returned before their primary.
+    /// Hedge legs launched during this fan-out, in every pass it ran, and
+    /// how many of them returned before their primary.
     pub hedges_fired: u64,
     pub hedge_wins: u64,
+    /// Passes this fan-out dropped and ran again because a shard it went
+    /// on without, or the copy of a shard whose answer it did not take,
+    /// had raised the floor; and how many of them a floor of such a copy
+    /// was among the causes of.
+    pub passes_dropped: u64,
+    pub passes_dropped_other_copy: u64,
     pub rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,
     /// Shards the placement mask skipped. Each still has an empty entry in
     /// `shard_hits` and a `None` in `shard_stats`, but none was consulted.

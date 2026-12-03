@@ -260,9 +260,13 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     let before = asked();
     let calls = |faults: &Faults| faults.calls("SearchShard");
     let (primary_child, replica_child) = (calls(&faults), calls(&other_copy_calls));
+    let dropped = pipestream_search::metrics::dense_passes_dropped_totals;
+    let (passes, other_copy) = dropped();
     faults.floor_then_hang(f32::MAX, &first_leaf, before + 1);
     let answer = search(&root, &query, true).await.unwrap();
     faults.heal();
+    let counted = dropped();
+    assert!(counted.0 > passes && counted.1 > other_copy, "{counted:?}");
     assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
     assert_eq!(calls(&faults) - primary_child, 1, "the primary once");
     assert_eq!(
