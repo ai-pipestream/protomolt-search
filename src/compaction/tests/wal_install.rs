@@ -86,8 +86,8 @@ fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<String>) {
 
 /// The marker's rename landed and its directory sync failed. The run rolls
 /// the marker back at once, while the cutover still holds every fence: left
-/// on disk, the next open would restore the manifest copy it names over every
-/// seal made since, and the log would then be cut back to that copy's rows.
+/// on disk, it would make every Flush and seal refuse until the next open
+/// rolled it back.
 /// The live generation and the published set stay as they were, the staged
 /// outputs are removed, and the work directory stays, as after any failed run
 /// with a WAL. Seals made after the failed run survive a reopen, and the next

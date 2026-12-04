@@ -172,7 +172,7 @@ pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> 
          serves what {} lists and no Flush acks a row while the marker is there. A new run \
          would overwrite {}, the manifest copy that marker's rollback restores, and a restart \
          with the marker in place rolls back to that copy and can drop the rows written since. \
-         Remove the marker and the copy by hand, then retry",
+         Remove the marker and the copy by hand and sync their directories, then retry",
         marker.display(),
         SegmentCatalog::manifest_path(&root).display(),
         manifest_backup_path(&root).display()

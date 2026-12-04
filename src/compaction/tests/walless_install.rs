@@ -142,8 +142,8 @@ fn seal_five_more_rows(node: &NodeServiceImpl) {
 
 /// A run whose marker step fails at `fault` leaves no marker and no staged
 /// output; only a marker that reached disk rolls back, which keeps the work
-/// directory. Seals made after the failed run survive a reopen, and the
-/// next compaction runs.
+/// directory. Seals made after the failed run survive a reopen, which
+/// removes a kept sidecar left behind, and the next compaction runs.
 async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     let (index_path, node) = walless_fixture(name, 120);
     let blocker = match fault {
@@ -177,6 +177,10 @@ async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     let rolled_back = matches!(fault, MarkerFault::MarkerSync);
     assert_eq!(default_work_dir(&index_path).exists(), rolled_back);
     assert_eq!(served_texts(&node).len(), 120);
+    // A run refused before its marker leaves the sidecar it kept, which
+    // nothing reads without a marker; the rollback put it back.
+    let kept = live_docs_backup_path(&index_path);
+    assert_eq!(kept.exists(), !rolled_back);
     if let Some(blocker) = blocker {
         std::fs::remove_dir(blocker).unwrap();
     }
@@ -188,6 +192,10 @@ async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     assert_eq!(served_texts(&node).len(), 125);
     drop(node);
     let node = open_walless(&index_path);
+    assert!(
+        !kept.exists(),
+        "an open with no marker removes a kept sidecar"
+    );
     assert_eq!(served_texts(&node).len(), 125);
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (125, 125));
@@ -205,8 +213,8 @@ async fn a_marker_that_cannot_be_written_leaves_nothing_staged() {
     a_marker_step_that_fails(MarkerFault::MarkerFile, "marker-fails").await;
 }
 
-/// The rename landed, so the marker is rolled back before any later seal
-/// can publish past the manifest copy it would restore.
+/// The rename landed, so the marker is rolled back at once: left on disk, it
+/// would make every Flush and seal refuse until the next open rolled it back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_marker_whose_sync_fails_rolls_back_before_later_seals() {
     a_marker_step_that_fails(MarkerFault::MarkerSync, "marker-sync-fails").await;

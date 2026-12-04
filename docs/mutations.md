@@ -164,9 +164,9 @@ publication, snapshot install and WAL read refuses while the marker is
 there, so no row is acked that its rollback at the next open would drop. A
 new run would write its own copy over the one that rollback restores.
 Resolve it by hand without restarting the node first, since a restart rolls
-back to what the marker names (or stops on one it cannot read) and can drop the
-rows written since: remove the marker and `segments.json.pre-compact`, then
-`sync`, so a crash cannot bring the marker back. The shard then flushes
+back to what the marker names (or stops on one it cannot read) and can drop
+the rows written since: remove the marker and `segments.json.pre-compact`,
+then `sync`, so a crash cannot bring the marker back. The shard then flushes
 again and keeps every row it serves; a kept `<index>.live.pre-compact` may
 stay, since nothing reads it without a marker and the next open removes it.
 Segment directories the marker names that `segments.json` does not list are

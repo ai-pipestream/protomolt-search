@@ -156,8 +156,9 @@ impl NodeServiceImpl {
     }
 
     /// Refuse while a compaction commit marker is on disk with no cutover
-    /// pending: an install that failed past its marker and did not roll it
-    /// back (or an operator) left it. The next open rolls the shard back to
+    /// pending: an install whose marker write failed and left a marker it
+    /// cannot read or that is not its own, or something outside the node,
+    /// left it. The next open rolls the shard back to
     /// the manifest it names, or stops if it cannot read the marker; either
     /// way a seal (and so a Flush, which freezes its tail first), a
     /// publication or a snapshot install now would ack or publish what that
