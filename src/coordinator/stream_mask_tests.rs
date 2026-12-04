@@ -237,6 +237,31 @@ async fn a_stream_open_refuses_a_mask_over_other_shards() {
     }
 }
 
+#[tokio::test]
+async fn a_streamed_search_refuses_a_mask_over_other_shards_before_reading_it() {
+    let mut coordinator = local(true);
+    // The placement codes one shard of two, so the mask covers one.
+    coordinator.placement_codes.truncate(1);
+    let filters = RequestFilters::compile(&[], RECENT.cel).unwrap();
+    let error = coordinator
+        .run_stream_query(super::stream_run::StreamQuery {
+            request_id: "mask-length-run",
+            vector: &[0.25; DIM],
+            k: K,
+            initial_floor: None,
+            filters: &filters,
+            collapse: false,
+        })
+        .await
+        .err()
+        .expect("a mask over one of two shards");
+    assert_eq!(error.code(), tonic::Code::Internal, "{error}");
+    assert_eq!(
+        error.message(),
+        "a skip mask with 1 skip flags and 1 implied-clause lists for a fan-out over 2 shards"
+    );
+}
+
 #[cfg(feature = "net")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
