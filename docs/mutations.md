@@ -214,13 +214,14 @@ removes it only after the closing flush has put the new generation's images
 on disk; the old generation is retired after that. A marker found at open
 (`recover_interrupted`) means the closing flush never ran (a stale one, left
 while the node ran, is the exception: see the refusals above), and the node
-rolls back: it restores `<index>.snap-old` or removes the compacted generation
-directory, restores `segments.json` from the copy the cutover kept and
-removes the staged segments, removes the rewritten WAL generation, and
-removes the marker — every rename undone where it happened and skipped
-where it did not. The generation it returns to is the one the shard was on,
-which holds everything that was ever flushed: the product's durability point
-is `Flush`, and the closing flush is the first flush of the new generation.
+rolls back: it restores `segments.json` from the copy the cutover kept (a
+catalog that had no manifest is left without one if the cutover had not
+published yet, and with an empty one if it had), removes the staged segments
+and the rewritten WAL generation, and removes the marker — every rename
+undone where it happened and skipped where it did not. The generation it
+returns to is the one the shard was on, which holds everything that was ever
+flushed: the product's durability point is `Flush`, and the closing flush is
+the first flush of the new generation.
 Rows acked between the cutover and that flush are lost by a crash in that
 window exactly as un-flushed ingest always is. The work directory is left
 for inspection after a rollback and refused by name until removed.
@@ -230,20 +231,27 @@ refused there (the serving layout or snapshot changed, the catalog's
 publication is uncertain, or the manifest copy or the marker cannot be
 written) answers that refusal and removes its staged outputs and its work
 directory, so the same request runs once the cause is cleared; an uncertain
-publication is settled by reopening the shard. Only the manifest copy and
-the temporary file of a write that failed may stay; nothing reads them
-without a marker. A marker whose rename landed before its directory sync
-failed counts as written and is rolled back at once, before a later seal can
-publish past the manifest copy it would restore. That rollback, like the one
-after a publication that fails past the marker, leaves the work directory. A
-marker on disk that is not the run's own (the preflight refuses one already
-there and nothing else in the node writes one during a run, so only
-something outside the node could have put it there; the check is defense
-in depth) is left in place, and an operator has to resolve it before the
-shard reopens: its rollback would restore the manifest copy this run just
-wrote. A marker that cannot be read keeps the staged outputs and the work
-directory. Either one stays on disk,
-so the next run refuses it as a stale marker.
+publication is settled by reopening the shard. A run with a WAL refused there
+removes its staged outputs and, as after any of its failures, leaves the work
+directory. Only the manifest copy and the temporary file of a write that
+failed may stay; nothing reads them without a marker.
+
+On both paths, a marker whose rename landed before its directory sync failed
+counts as written and is rolled back at once, while the cutover still holds
+its fences. Left for the next open, its rollback would restore the manifest
+copy over every segment sealed since, and with a WAL the open would then
+truncate those rows' records from the log as well. That rollback, like the
+one after a publication that fails past the marker, leaves the work
+directory. A marker on disk that is not the run's own (the preflight refuses
+one already there and nothing else in the node writes one during a run, so
+only something outside the node could have put it there; the check is
+defense in depth) is left in place, and an operator has to resolve it before
+the shard reopens: its rollback would restore the manifest copy this run just
+wrote. A marker that cannot be read is left for the open too. Either one
+stays on disk, so the next run refuses it as a stale marker. A run without a
+WAL also keeps its staged outputs and its work directory; a run with a WAL
+removes its staged outputs and leaves the work directory, as after any of its
+failures.
 
 ### Costs
 

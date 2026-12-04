@@ -1,6 +1,8 @@
 //! Commit a caught-up shadow while holding the serving and catalog fences.
 
-use super::super::recovery::{recover_interrupted, write_marker, CommitMarker, PendingCommit};
+use super::super::recovery::{
+    recover_interrupted, write_marker_or_roll_back, CommitMarker, PendingCommit,
+};
 use super::super::{manifest_backup_path, MARKER_FORMAT};
 use super::*;
 use crate::segments::{CatalogCutover, SegmentCatalog};
@@ -40,8 +42,9 @@ impl NodeServiceImpl {
         cutover: &CatalogCutover<'_>,
     ) -> Result<ShardState, Status> {
         let marker = prepare_marker(pre, shadow)?;
-        write_marker(&pre.index_path, &marker)
-            .map_err(|e| Status::internal(format!("write the compaction marker: {e}")))?;
+        // Whether a marker landed changes nothing here: the caller removes
+        // the staged outputs after any failure and keeps the work directory.
+        write_marker_or_roll_back(&pre.index_path, &marker).map_err(|failed| failed.status)?;
         let result = move_shadow_generation(pre, shadow)
             .and_then(|()| publish_segment_shadow(shadow, live, cutover));
         if let Err(status) = result {
