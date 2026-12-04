@@ -61,6 +61,10 @@ mod signals;
 #[cfg(test)]
 mod stream_cancel_tests;
 mod stream_collapse;
+#[cfg(test)]
+mod stream_mask_tests;
+#[cfg(test)]
+pub(crate) use stream_transport::open_hooks;
 mod stream_run;
 mod stream_search;
 mod stream_transport;

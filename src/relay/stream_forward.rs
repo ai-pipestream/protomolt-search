@@ -9,10 +9,13 @@ use tokio::sync::watch;
 use tokio::time::Sleep;
 use tonic::Status;
 
+#[cfg(test)]
+use crate::coordinator::open_hooks;
 use crate::coordinator::{
     closed_after_summary, Inbound, RequestFilters, ShardVectorRowProbe, StreamFanout, StreamOpen,
 };
 use crate::pb::{stream_search_response, QueryStatus, StreamSearchResponse, StreamSearchSummary};
+use crate::placement::ShardMask;
 
 use super::stream_search::{await_vector_rows, sync_map_changes};
 use super::stream_state::{send_summary, ForwardState, StreamArgs};
@@ -79,8 +82,16 @@ pub(super) async fn relay_stream(
     }
     args.coordinator
         .settle_silent_shards(probe, probed.elapsed())?;
-    let mask = args.coordinator.shard_mask(args.filters.tree.as_ref());
-    let mut fanout = open_fanout(&args)?;
+    // One reading of `shard_pruning` seeds both the children opened and
+    // the summaries awaited.
+    #[cfg(test)]
+    open_hooks::reach(&args.start.request_id, open_hooks::Point::BeforeMask);
+    let mask = args
+        .coordinator
+        .vector_scan_mask(args.filters.tree.as_ref());
+    #[cfg(test)]
+    open_hooks::reach(&args.start.request_id, open_hooks::Point::AfterMask);
+    let mut fanout = open_fanout(&args, mask.as_ref())?;
     let mut state = ForwardState::new(&args, mask.as_ref(), n);
     let mut lanes = Lanes {
         floor_rx: args.signals.floor.subscribe(),
@@ -137,7 +148,7 @@ fn discovery_summary(
     }
 }
 
-fn open_fanout(args: &StreamArgs) -> Result<StreamFanout, Status> {
+fn open_fanout(args: &StreamArgs, mask: Option<&ShardMask>) -> Result<StreamFanout, Status> {
     let start = &args.start;
     let open = StreamOpen::new(
         &start.request_id,
@@ -148,12 +159,12 @@ fn open_fanout(args: &StreamArgs) -> Result<StreamFanout, Status> {
         &args.filters,
         start.identity_limits,
     )?;
-    args.coordinator
-        .open_stream_context(if start.inline_identities {
-            open.with_inline_identities()?
-        } else {
-            open
-        })
+    let open = if start.inline_identities {
+        open.with_inline_identities()?
+    } else {
+        open
+    };
+    args.coordinator.open_stream_context(open, mask)
 }
 
 /// The next thing the loop reacts to, in priority order: the parent's

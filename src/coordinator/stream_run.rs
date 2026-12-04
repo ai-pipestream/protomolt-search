@@ -27,6 +27,10 @@ pub(super) struct StreamRunResult {
     pub shards_floor_pruned: u32,
     /// Whether every consulted shard's summary answered `parents_colocated`.
     pub parents_colocated: bool,
+    /// The shards the request's placement mask skipped, as the stream
+    /// opened and the completion state waited by them; `None` when nothing
+    /// was masked.
+    pub skipped: Option<Vec<bool>>,
 }
 
 impl StreamRunResult {
@@ -39,6 +43,7 @@ impl StreamRunResult {
             floors_sent: 0,
             shards_floor_pruned: 0,
             parents_colocated: false,
+            skipped: None,
         }
     }
 }
@@ -116,6 +121,7 @@ struct StreamCompletion {
     last_floor: f32,
     floors_sent: u64,
     colocation: crate::colocation::FleetColocation,
+    skipped: Option<Vec<bool>>,
 }
 
 impl StreamCompletion {
@@ -147,7 +153,14 @@ impl StreamCompletion {
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
             floors_sent: 0,
             colocation: crate::colocation::FleetColocation::new(n_nodes, Some(&ruled_out)),
+            skipped: None,
         }
+    }
+
+    /// Keep the skip set the fan-out opens by, for the evidence.
+    fn opened_by(mut self, mask: Option<&crate::placement::ShardMask>) -> Self {
+        self.skipped = mask.map(|mask| mask.skipped.clone());
+        self
     }
 
     /// The certificates a shard's stream may still follow: a stream that
@@ -213,6 +226,7 @@ impl StreamCompletion {
         result.shards_floor_pruned = count_shards_floor_pruned(&result.summaries);
         result.floors_sent = self.floors_sent;
         result.parents_colocated = self.colocation.proven();
+        result.skipped = self.skipped;
         result
     }
 }
@@ -278,7 +292,20 @@ impl CoordinatorServiceImpl {
         self.ensure_shard_vector_rows().await?;
         let timeout_ms = self.identity_window_ms();
         let open = query.open_context(timeout_ms)?;
+        // The request's one reading of `shard_pruning`: the open, the
+        // completion state and the evidence all take this mask.
+        #[cfg(test)]
+        open_hooks::reach(query.request_id, open_hooks::Point::BeforeMask);
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
+        #[cfg(test)]
+        open_hooks::reach(query.request_id, open_hooks::Point::AfterMask);
+        // The completion state indexes the mask before the open would
+        // check it.
+        super::stream_transport::check_open_mask(
+            self.node_addrs.len(),
+            self.scoped_vector_scan(),
+            mask.as_ref(),
+        )?;
         let known = Self::filter_known(query.filters, mask.as_ref());
         let completion = StreamCompletion::new(
             self.node_addrs.len(),
@@ -290,8 +317,9 @@ impl CoordinatorServiceImpl {
                 }
             },
             query.initial_floor,
-        );
-        let fanout = self.open_stream_context(open)?;
+        )
+        .opened_by(mask.as_ref());
+        let fanout = self.open_stream_context(open, mask.as_ref())?;
         let mut run = StreamRun {
             query,
             fanout,

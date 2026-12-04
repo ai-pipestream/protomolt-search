@@ -245,37 +245,32 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         rows: u64,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        let mask = self.vector_scan_mask(filters.tree.as_ref());
-        let skipped = mask.as_ref().map(|m| m.skipped.as_slice());
-        if req.collapse_parents {
-            let doc = self
-                .fanout_stream_search_collapse(&request_id, &req.vector, k, filters)
-                .await?;
-            let exec = self.evidence_from_summaries(
-                &doc.summaries,
-                skipped,
-                rows,
-                doc.shards_floor_pruned,
-            );
-            let mut response = stream_search_response(request_id, &doc.summaries, doc.hits);
-            response.groups = doc.groups;
-            response.chunk_floor = doc.chunk_floor;
-            response.shards_floor_pruned = doc.shards_floor_pruned;
-            // Only a collapse stream claims colocation.
-            response.parents_colocated = doc.parents_colocated;
-            return Ok((response, exec));
-        }
-        let streamed = self
-            .fanout_stream_search(&request_id, &req.vector, k, None, filters)
+        let collapse = req.collapse_parents;
+        let run = self
+            .run_stream_query(super::stream_run::StreamQuery {
+                request_id: &request_id,
+                vector: &req.vector,
+                k,
+                initial_floor: None,
+                filters,
+                collapse,
+            })
             .await?;
+        // The run's own skip set: evidence names the shards it consulted.
         let exec = self.evidence_from_summaries(
-            &streamed.summaries,
-            skipped,
+            &run.summaries,
+            run.skipped.as_deref(),
             rows,
-            streamed.shards_floor_pruned,
+            run.shards_floor_pruned,
         );
-        let mut response = stream_search_response(request_id, &streamed.summaries, streamed.hits);
-        response.shards_floor_pruned = streamed.shards_floor_pruned;
+        let mut response = stream_search_response(request_id, &run.summaries, run.hits);
+        response.shards_floor_pruned = run.shards_floor_pruned;
+        if collapse {
+            response.groups = run.groups;
+            response.chunk_floor = run.chunk_floor;
+            // Only a collapse stream claims colocation.
+            response.parents_colocated = run.parents_colocated;
+        }
         Ok((response, exec))
     }
 }
