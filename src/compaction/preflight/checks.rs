@@ -6,9 +6,10 @@ use tonic::Status;
 
 use crate::node::{Bm25Shard, ShardState};
 use crate::pb::CompactShardRequest;
+use crate::segments::SegmentCatalog;
 use crate::vector::VectorIndex;
 
-use super::super::{default_work_dir, MidRow};
+use super::super::{default_work_dir, manifest_backup_path, marker_path, MidRow};
 
 pub(super) fn shard_field_fingerprints(shard: &Bm25Shard) -> (Vec<String>, Vec<u64>) {
     (0..shard.field_count())
@@ -148,6 +149,35 @@ pub(super) fn resolve_empty_work_dir(
         )));
     }
     Ok(work_dir)
+}
+
+/// Refuse a stale commit marker: one on disk while no cutover is pending its
+/// closing flush. Its cutover committed or never published, so the live
+/// manifest is the truth; a run would write its own manifest copy over the
+/// one that marker's rollback restores.
+pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> {
+    let marker = marker_path(index_path);
+    let on_disk = marker.try_exists().map_err(|e| {
+        Status::internal(format!(
+            "check for the compaction marker {}: {e}",
+            marker.display()
+        ))
+    })?;
+    if !on_disk {
+        return Ok(());
+    }
+    let root = crate::node::segments_root(index_path);
+    Err(Status::failed_precondition(format!(
+        "compaction marker {} is stale: no cutover is pending its closing flush, so its \
+         cutover committed or never published and the shard serves what {} lists. A new run \
+         would overwrite {}, the manifest copy that marker's rollback restores, and a restart \
+         with the marker in place rolls back to that copy: rows flushed since can be lost, rows \
+         deleted before the cutover can come back, or the open fails. Remove the marker and the \
+         copy by hand, then retry",
+        marker.display(),
+        SegmentCatalog::manifest_path(&root).display(),
+        manifest_backup_path(&root).display()
+    )))
 }
 
 pub(super) fn check_unclaimed_staged_segments<F>(

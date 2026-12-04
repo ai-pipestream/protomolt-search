@@ -17,6 +17,7 @@ use prost::Message;
 use std::sync::Arc;
 
 mod shadow_flush;
+pub(in crate::compaction) mod stale_marker;
 mod walless;
 mod walless_fixture;
 mod walless_install;

@@ -5,7 +5,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{install_snapshot_from_request::Source, InstallSnapshotFromRequest};
 use std::path::{Path, PathBuf};
 
-fn pending_cutover(fixture: &Fixture) -> PathBuf {
+pub(super) fn pending_cutover(fixture: &Fixture) -> PathBuf {
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();
