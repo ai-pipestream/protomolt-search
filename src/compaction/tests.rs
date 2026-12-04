@@ -16,8 +16,10 @@ use crate::vector::EMBEDDED_TURBOVEC;
 use prost::Message;
 use std::sync::Arc;
 
+mod manifest_rollback;
 mod shadow_flush;
 pub(in crate::compaction) mod stale_marker;
+mod wal_install;
 mod walless;
 mod walless_fixture;
 mod walless_install;
