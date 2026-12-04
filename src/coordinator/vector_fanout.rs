@@ -392,6 +392,8 @@ fn best_rows(
         shard_wall_ms: scan.shard_wall_ms,
         hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
         hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
+        passes_dropped: scan.dropped.passes,
+        passes_dropped_other_copy: scan.dropped.other_copy,
         rerank_candidates,
         shards_skipped: scan.skipped,
         parents_colocated: false,

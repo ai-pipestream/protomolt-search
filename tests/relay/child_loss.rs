@@ -260,9 +260,13 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     let before = asked();
     let calls = |faults: &Faults| faults.calls("SearchShard");
     let (primary_child, replica_child) = (calls(&faults), calls(&other_copy_calls));
+    let dropped = pipestream_search::metrics::dense_passes_dropped_totals;
+    let (passes, other_copy) = dropped();
     faults.floor_then_hang(f32::MAX, &first_leaf, before + 1);
     let answer = search(&root, &query, true).await.unwrap();
     faults.heal();
+    let counted = dropped();
+    assert!(counted.0 > passes && counted.1 > other_copy, "{counted:?}");
     assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
     assert_eq!(calls(&faults) - primary_child, 1, "the primary once");
     assert_eq!(
@@ -274,6 +278,24 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     assert_eq!(answer.status, QueryStatus::Success as i32, "{answer:?}");
     assert!(answer.issues.is_empty(), "{:?}", answer.issues);
     assert_eq!(answer.coverage, whole.coverage);
+
+    // The fan-out's own counts include the pass it dropped, and the hedge
+    // that pass fired and won.
+    let (primary_child, replica_child) = (calls(&faults), calls(&other_copy_calls));
+    faults.floor_then_hang(f32::MAX, &first_leaf, asked() + 1);
+    let filters = pipestream_search::coordinator::RequestFilters::default();
+    let measured = root
+        .fanout_search("hedged", &query, K, false, &filters)
+        .await;
+    faults.heal();
+    let measured = measured.unwrap();
+    assert_eq!(calls(&faults) - primary_child, 1, "the primary once");
+    let replica_asked = calls(&other_copy_calls) - replica_child;
+    assert_eq!(replica_asked, 2, "the replica twice");
+    let hedged = (measured.hedges_fired, measured.hedge_wins);
+    assert_eq!(hedged, (1, 1), "fired and won in the dropped pass");
+    let dropped = (measured.passes_dropped, measured.passes_dropped_other_copy);
+    assert_eq!(dropped, (1, 1), "dropped under the primary's floor");
 }
 
 /// Per target of the root's health report, its status and the reason of

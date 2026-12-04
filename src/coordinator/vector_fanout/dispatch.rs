@@ -81,6 +81,37 @@ impl AskedAlone {
     }
 }
 
+/// The passes of a fan-out that it dropped and ran again: how many, how
+/// many of them the floors of shards' other copies would have dropped on
+/// their own, and the hedges they fired and won. Carried into the pass that stands,
+/// which reports the fan-out as a whole.
+#[derive(Clone, Copy, Default)]
+pub(in crate::coordinator) struct DroppedPasses {
+    pub(in crate::coordinator) passes: u64,
+    pub(in crate::coordinator) other_copy: u64,
+    hedges: u64,
+    hedge_wins: u64,
+}
+
+impl DroppedPasses {
+    /// Count `scan`, a pass that could not stand.
+    fn note(&mut self, scan: &ShardDispatch) {
+        self.passes += 1;
+        self.other_copy += u64::from(scan.under_other_copy);
+        self.hedges += scan.hedges.load(AtomicOrdering::Relaxed);
+        self.hedge_wins += scan.hedge_wins.load(AtomicOrdering::Relaxed);
+        crate::metrics::record_dense_pass_dropped(scan.under_other_copy);
+    }
+
+    /// Hand the dropped passes to `scan`, the pass that stood.
+    fn carry_into(self, scan: &mut ShardDispatch) {
+        scan.hedges.fetch_add(self.hedges, AtomicOrdering::Relaxed);
+        scan.hedge_wins
+            .fetch_add(self.hedge_wins, AtomicOrdering::Relaxed);
+        scan.dropped = self;
+    }
+}
+
 /// One vector fan-out in flight. The workers abort when this drops.
 pub(in crate::coordinator) struct ShardDispatch {
     done_rx: mpsc::Receiver<ShardReply>,
@@ -100,6 +131,12 @@ pub(in crate::coordinator) struct ShardDispatch {
     pub(in crate::coordinator) shard_wall_ms: Vec<(u32, f32)>,
     /// Shards the mask skipped, in shard order.
     pub(in crate::coordinator) skipped: Vec<u32>,
+    /// Whether this pass could not stand under the floors of the copies
+    /// of shards whose answers it did not take alone, whatever the shards
+    /// it lost raised.
+    under_other_copy: bool,
+    /// The passes of this fan-out dropped before this one stood.
+    pub(in crate::coordinator) dropped: DroppedPasses,
 }
 
 impl ShardDispatch {
@@ -121,6 +158,7 @@ impl ShardDispatch {
         let mut answered = Vec::with_capacity(self.active);
         let mut pruned_under = f32::NEG_INFINITY;
         let mut under_the_other_copy = Vec::new();
+        let mut by_other_copies = f32::NEG_INFINITY;
         for _ in 0..self.active {
             let Some((shard, elapsed, reply)) = self.done_rx.recv().await else {
                 return Err(Status::internal("fan-out completed without all shards"));
@@ -131,6 +169,7 @@ impl ShardDispatch {
                     let by_the_other = raised.by(reply.leg().other());
                     if by_the_other > f32::NEG_INFINITY {
                         pruned_under = pruned_under.max(by_the_other);
+                        by_other_copies = by_other_copies.max(by_the_other);
                         let asked = (reply.leg(), reply.other_error.clone());
                         under_the_other_copy.push((shard, asked));
                     }
@@ -148,6 +187,7 @@ impl ShardDispatch {
             coordinator.require_an_answer()?;
         }
         if !stands_without_the_lost(&answered, pruned_under, top) {
+            self.under_other_copy = !stands_without_the_lost(&answered, by_other_copies, top);
             alone.0.extend(under_the_other_copy);
             return Ok(None);
         }
@@ -202,11 +242,14 @@ impl CoordinatorServiceImpl {
     ) -> Result<(ShardDispatch, Vec<ShardDone>), Status> {
         let top = (!ask.collapse).then_some(ask.k as usize);
         let mut alone = AskedAlone::default();
+        let mut dropped = DroppedPasses::default();
         loop {
             let mut scan = self.dispatch_vector_shards(ask, &alone).await?;
             if let Some(replies) = scan.replies(self, top, &mut alone).await? {
+                dropped.carry_into(&mut scan);
                 return Ok((scan, replies));
             }
+            dropped.note(&scan);
         }
     }
 
@@ -280,6 +323,8 @@ impl CoordinatorServiceImpl {
             shard_stats,
             shard_wall_ms,
             skipped,
+            under_other_copy: false,
+            dropped: DroppedPasses::default(),
         })
     }
 
