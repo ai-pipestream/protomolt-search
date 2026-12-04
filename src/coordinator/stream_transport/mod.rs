@@ -5,6 +5,8 @@ use super::*;
 mod fanout;
 mod identities;
 mod open;
+#[cfg(test)]
+pub(crate) mod open_hooks;
 mod reader;
 mod signals;
 

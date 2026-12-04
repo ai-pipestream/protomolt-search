@@ -145,9 +145,11 @@ generation binding — `docs/replay-from-segments.md`
 has the path and its qualification); a generation that began with preexisting
 state its log does not hold (a snapshot install's; compaction would drop the
 image); a compaction already running on the shard; no analysis backend; a non-empty work directory or a leftover
-staged segment (a run without a WAL removes its own work directory when it
-stops before its install begins; a run with a WAL leaves it after any failure
-past the preflight, and so does a run without one whose install began); a work directory on another filesystem; a compacted store
+staged segment (a run without a WAL removes its own work directory and
+staged outputs when it stops before its commit marker is written, an install
+the cutover refuses included; a run with a WAL leaves the work directory after
+any failure past the preflight, and so does a run without one once its marker
+is written); a work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
@@ -203,6 +205,22 @@ is `Flush`, and the closing flush is the first flush of the new generation.
 Rows acked between the cutover and that flush are lost by a crash in that
 window exactly as un-flushed ingest always is. The work directory is left
 for inspection after a rollback and refused by name until removed.
+
+Before the marker nothing is published. A run without a WAL whose install is
+refused there (the serving layout or snapshot changed, the catalog's
+publication is uncertain, or the manifest copy or the marker cannot be
+written) answers that refusal and removes its staged outputs and its work
+directory, so the same request runs once the cause is cleared; an uncertain
+publication is settled by reopening the shard. Only the manifest copy and
+the temporary file of a write that failed may stay; nothing reads them
+without a marker. A marker whose rename landed before its directory sync
+failed counts as written and is rolled back at once, before a later seal can
+publish past the manifest copy it would restore. That rollback, like the one
+after a publication that fails past the marker, leaves the work directory. A
+marker on disk that is not the run's own is left in place, and an operator
+has to resolve it before the shard reopens: its rollback would restore the
+manifest copy this run just wrote. A marker that cannot be read keeps the
+staged outputs and the work directory, so the next run is refused by name.
 
 ### Costs
 

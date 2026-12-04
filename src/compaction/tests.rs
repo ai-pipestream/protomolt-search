@@ -19,6 +19,7 @@ use std::sync::Arc;
 mod shadow_flush;
 mod walless;
 mod walless_fixture;
+mod walless_install;
 
 #[tokio::test]
 async fn a_reserved_cutover_yields_writers_without_blocking_reads() {
