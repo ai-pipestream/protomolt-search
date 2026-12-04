@@ -378,6 +378,8 @@ pub struct CoordinatorServiceImpl {
     write_gate: Arc<tokio::sync::RwLock<()>>,
     cutover_guard: Arc<Mutex<Option<CutoverLease>>>,
     cutover_pending: Arc<std::sync::atomic::AtomicBool>,
+    /// Shared by every clone, so any copy's decodes count here.
+    membership_id_decodes: builders::IdDecodes,
     /// Product-owned phrase vocabulary for deriving canonical query terms.
     phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     /// Request-local observer installed only by public QueryStream. A watch

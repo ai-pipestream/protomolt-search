@@ -52,6 +52,10 @@ impl CoordinatorServiceImpl {
         Ok(claim)
     }
 
+    fn empty_membership_bitmaps(&self) -> CompactMembershipBitmaps {
+        CompactMembershipBitmaps::counted_by(self.membership_id_decodes.shared())
+    }
+
     /// Resolve the live document universe, or one CEL/geo predicate, without
     /// paging through `max_k`-sized browse responses.
     pub async fn filter_membership(
@@ -102,10 +106,8 @@ impl CoordinatorServiceImpl {
             ));
         }
         let mut known = Self::filter_known(filters, mask.as_ref());
-        let mut merged = CompactMembershipBitmaps {
-            epochs: vec![StatsClaim::default(); self.node_addrs.len()],
-            ..Default::default()
-        };
+        let mut merged = self.empty_membership_bitmaps();
+        merged.epochs = vec![StatsClaim::default(); self.node_addrs.len()];
         for (shard, task) in tasks {
             let response = task.await.map_err(|error| {
                 Status::internal(format!("filter membership task failed: {error}"))
@@ -164,7 +166,7 @@ impl CoordinatorServiceImpl {
                 asked.answer("lexical membership", call).await
             }));
         }
-        let mut merged = CompactMembershipBitmaps::default();
+        let mut merged = self.empty_membership_bitmaps();
         for (shard, task) in tasks.into_iter().enumerate() {
             let response = task.await.map_err(|error| {
                 Status::internal(format!("lexical membership task failed: {error}"))
@@ -220,7 +222,7 @@ impl CoordinatorServiceImpl {
                 asked.answer("vector membership", call).await
             }));
         }
-        let mut merged = CompactMembershipBitmaps::default();
+        let mut merged = self.empty_membership_bitmaps();
         let mut held_binding = None;
         for (shard, task) in tasks.into_iter().enumerate() {
             let response = task.await.map_err(|error| {
