@@ -102,6 +102,7 @@ impl EmbeddedSearch {
             )
             .with_phrase_index(config.phrase_index)
             .with_limits(config.fanout_limits)
+            .with_allow_partial_results(config.allow_partial_results)
             .with_stream_search(config.stream_search)
             .with_bm25_stream(config.bm25_stream)
             .with_max_k(config.max_k)

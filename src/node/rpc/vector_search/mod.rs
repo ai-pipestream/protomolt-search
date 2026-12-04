@@ -103,6 +103,11 @@ pub(super) fn build_search_shard_done(
         geo_columns_known: payload.geo_columns_known,
         filter_columns_known: payload.filter_columns_known,
         parents_colocated: payload.parents_colocated,
+        // A shard answers Done only for a search it finished; a relay
+        // counts its children and names the ones it went on without.
+        status: crate::pb::QueryStatus::Success as i32,
+        coverage: None,
+        issues: Vec::new(),
     }
 }
 

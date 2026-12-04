@@ -188,6 +188,7 @@ impl CoordinatorServiceImpl {
                 .map_err(|e| Status::internal(format!("boolean evaluation task failed: {e}")))??;
             self.fold_boolean_response(&mut fold, shard, response)?;
         }
+        self.every_shard_answered(mask.as_ref());
         fold.refuse_unknown()?;
         self.check_visibility_columns(&fold.visibility_known)?;
         let BooleanFold {
@@ -312,18 +313,10 @@ impl CoordinatorServiceImpl {
                 continue;
             };
             let mut client = self.node_client(&self.node_addrs[shard])?;
-            let deadline = self.limits.shard_deadline;
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {
                 let call = client.evaluate_boolean(request);
-                let response = match deadline {
-                    Some(limit) => tokio::time::timeout(limit, call)
-                        .await
-                        .map_err(|_| {
-                            Status::deadline_exceeded("boolean evaluation shard deadline exceeded")
-                        })?
-                        .map(tonic::Response::into_inner),
-                    None => call.await.map(tonic::Response::into_inner),
-                }?;
+                let response = asked.answer("boolean evaluation", call).await?;
                 Ok::<_, Status>((shard, response))
             }));
         }

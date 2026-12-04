@@ -104,6 +104,8 @@ input.invalid, textarea.invalid { border-color: var(--bad); outline: 1px solid v
 .hidden { display: none !important; }
 .note { color: var(--soft); font-size: 12px; padding: 6px 8px; border-left: 3px solid var(--rule); margin: 6px 0; }
 .error { color: var(--bad); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+.warn-banner { color: var(--warn); font-size: 12px; padding: 6px 8px; border: 1px solid var(--warn); border-left-width: 3px; margin: 6px 0; }
+.warn-banner ul { margin: 4px 0 0; padding-left: 18px; font-family: var(--mono); }
 
 .querybox { display: flex; gap: 6px; align-items: center; }
 .querybox input { width: 100%; font-size: 14px; padding: 6px 8px; }

@@ -35,14 +35,7 @@ impl CoordinatorServiceImpl {
         stages: &[crate::pb::ScoreStage],
         epochs: &[StatsClaim],
     ) -> Result<FetchedValues, Status> {
-        if epochs.len() != self.node_addrs.len() || epochs.iter().any(|claim| claim.epoch == 0) {
-            return Err(Status::failed_precondition(
-                "candidate fetch requires one complete selection claim per node",
-            ));
-        }
-        for claim in epochs {
-            StatsClaim::required(claim.epoch, &claim.incarnation())?;
-        }
+        self.require_selection_claims(epochs, "candidate fetch")?;
         self.fetch_values_impl(ids, projections, stages, Some(epochs), false)
             .await
     }
@@ -64,18 +57,32 @@ impl CoordinatorServiceImpl {
                 "document identity disclosure is not granted",
             ));
         }
-        if epochs.len() != self.node_addrs.len() || epochs.iter().any(|claim| claim.epoch == 0) {
-            return Err(Status::failed_precondition(
-                "identity fetch requires one complete selection claim per node",
-            ));
-        }
-        for claim in epochs {
-            StatsClaim::required(claim.epoch, &claim.incarnation())?;
-        }
+        self.require_selection_claims(epochs, "identity fetch")?;
         Ok(self
             .fetch_values_impl(ids, &[], &[], Some(epochs), true)
             .await?
             .identities)
+    }
+
+    /// One complete selection claim per node the request still asks. A
+    /// shard the request went on without holds no claim and is not read.
+    fn require_selection_claims(&self, epochs: &[StatsClaim], what: &str) -> Result<(), Status> {
+        let complete = epochs.len() == self.node_addrs.len()
+            && epochs
+                .iter()
+                .enumerate()
+                .all(|(shard, claim)| self.shard_lost(shard) || claim.epoch != 0);
+        if !complete {
+            return Err(Status::failed_precondition(format!(
+                "{what} requires one complete selection claim per node"
+            )));
+        }
+        for (shard, claim) in epochs.iter().enumerate() {
+            if !self.shard_lost(shard) {
+                StatsClaim::required(claim.epoch, &claim.incarnation())?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn fetch_values_impl(
@@ -116,6 +123,9 @@ impl CoordinatorServiceImpl {
         {
             return Ok(out);
         }
+        if !projections.is_empty() || !stages.is_empty() {
+            self.refuse_kept_rows(ids, "stored values")?;
+        }
         let fetch = ValuesFetch {
             ids,
             projections,
@@ -140,6 +150,8 @@ impl CoordinatorServiceImpl {
         fold.finish()
     }
 
+    /// One fetch per shard the request still asks. A shard that fails here
+    /// fails the query: rows of it are already in the answer.
     fn spawn_value_fetches(
         &self,
         fetch: ValuesFetch<'_>,
@@ -152,7 +164,11 @@ impl CoordinatorServiceImpl {
             include_identities,
         } = fetch;
         let mut tasks = tokio::task::JoinSet::new();
+        let deadline = self.fanout_deadline();
         for (shard, node) in self.node_addrs.iter().enumerate() {
+            if self.shard_lost(shard) {
+                continue;
+            }
             let claim = epochs.map_or(StatsClaim::default(), |epochs| epochs[shard]);
             let request = crate::pb::FetchValuesRequest {
                 candidate_ids: ids.to_vec(),
@@ -164,11 +180,10 @@ impl CoordinatorServiceImpl {
                 expected_stats_incarnation: claim.incarnation(),
             };
             let mut client = self.node_client(node)?;
+            let asked = self.shard_call(shard, deadline);
             tasks.spawn(async move {
-                (
-                    shard,
-                    client.fetch_values(request).await.map(|r| r.into_inner()),
-                )
+                let call = client.fetch_values(request);
+                (shard, asked.answer("value fetch", call).await)
             });
         }
         Ok(tasks)

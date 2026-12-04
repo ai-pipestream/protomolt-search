@@ -29,10 +29,11 @@ async fn public_query_stream_is_exact_certified_and_retry_stable() {
         ),
     ] {
         let unary = query(&coordinator, request.clone()).await.unwrap();
-        let events = streamed_query(&coordinator, Some(request.clone()), 0).await;
+        let events = streamed_query(&coordinator, Some(request.clone())).await;
         let (revisions, completion) = stream_parts(&events);
-        assert!(
-            completion.completed,
+        assert_eq!(
+            completion.status,
+            pipestream_search::pb::QueryStatus::Success as i32,
             "{name}: terminal failure: {completion:?}"
         );
         assert_eq!(completion.error_code, 0);
@@ -93,9 +94,12 @@ async fn public_query_stream_is_exact_certified_and_retry_stable() {
 
         // Timing may conflate intermediate replacement snapshots, but the
         // authoritative content and score-space identities are retry-stable.
-        let retry = streamed_query(&coordinator, Some(request), 0).await;
+        let retry = streamed_query(&coordinator, Some(request)).await;
         let (retry_revisions, retry_completion) = stream_parts(&retry);
-        assert!(retry_completion.completed);
+        assert_eq!(
+            retry_completion.status,
+            pipestream_search::pb::QueryStatus::Success as i32
+        );
         assert_eq!(
             retry_revisions.last().unwrap().content_fingerprint,
             final_revision.content_fingerprint,
@@ -111,10 +115,13 @@ async fn public_query_stream_is_exact_certified_and_retry_stable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_query_stream_errors_are_terminal_not_partial_success() {
     let (coordinator, _qvec, _handles) = start_fleet().await;
-    let events = streamed_query(&coordinator, None, 0).await;
+    let events = streamed_query(&coordinator, None).await;
     let (revisions, completion) = stream_parts(&events);
     assert_eq!(revisions.len(), 1);
-    assert!(!completion.completed);
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Failed as i32
+    );
     assert!(completion.response.is_none());
     assert_eq!(completion.final_revision, 1);
     assert_eq!(completion.error_code, tonic::Code::InvalidArgument as u32);
@@ -131,13 +138,16 @@ async fn public_query_stream_missing_shard_cannot_certify_completion() {
             request_id: "stream-missing-shard".into(),
             k: 5,
             selection: Some(dense_leaf("vec", &qvec)),
+            query_timeout_ms: Some(1_000),
             ..Default::default()
         }),
-        1_000,
     )
     .await;
     let (_, completion) = stream_parts(&events);
-    assert!(!completion.completed);
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Failed as i32
+    );
     assert!(completion.response.is_none());
     assert_ne!(completion.error_code, 0);
     assert!(!completion.error_message.is_empty());
@@ -158,9 +168,16 @@ async fn public_query_stream_deadline_and_client_drop_cancel_analysis() {
         ..Default::default()
     };
 
-    let events = streamed_query(&coordinator, Some(request()), 25).await;
+    let hurried = QueryRequest {
+        query_timeout_ms: Some(25),
+        ..request()
+    };
+    let events = streamed_query(&coordinator, Some(hurried)).await;
     let (_, completion) = stream_parts(&events);
-    assert!(!completion.completed);
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Failed as i32
+    );
     assert!(completion.response.is_none());
     assert_eq!(completion.error_code, tonic::Code::DeadlineExceeded as u32);
 
@@ -180,7 +197,6 @@ async fn public_query_stream_deadline_and_client_drop_cancel_analysis() {
         .query_stream(Request::new(QueryStreamRequest {
             collection: String::new(),
             query: Some(request()),
-            timeout_ms: 0,
         }))
         .await
         .unwrap()

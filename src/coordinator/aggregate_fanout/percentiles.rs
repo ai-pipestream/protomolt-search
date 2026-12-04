@@ -148,6 +148,7 @@ impl CoordinatorServiceImpl {
             .is_none()
             .then(|| self.shard_mask(filters.tree.as_ref()))
             .flatten();
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             if mask.as_ref().is_some_and(|m| m.skipped[shard]) {
@@ -186,13 +187,13 @@ impl CoordinatorServiceImpl {
                 }
             };
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    client?
-                        .quantile_counts(request)
-                        .await
-                        .map(|r| r.into_inner())
+                    let mut client = client?;
+                    let call = client.quantile_counts(request);
+                    asked.answer("quantile counts", call).await
                 }),
             ));
         }

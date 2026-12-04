@@ -7,7 +7,7 @@ use crate::pb::{install_snapshot_from_request::Source, InstallSnapshotFromReques
 use std::path::{Path, PathBuf};
 
 /// A cutover left pending by a closing flush that cannot remove its marker.
-fn pending_cutover(fixture: &Fixture) {
+pub(super) fn pending_cutover(fixture: &Fixture) {
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();

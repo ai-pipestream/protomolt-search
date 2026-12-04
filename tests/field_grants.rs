@@ -26,6 +26,8 @@ mod dictionaries_phrases_and_numerics;
 mod document_visibility_views;
 #[path = "field_grants/integer_map_grants.rs"]
 mod integer_map_grants;
+#[path = "field_grants/partial_answers.rs"]
+mod partial_answers;
 #[path = "field_grants/policy_and_lexical_disclosure.rs"]
 mod policy_and_lexical_disclosure;
 #[path = "field_grants/streaming_boolean_and_revocation.rs"]

@@ -227,7 +227,7 @@ fn hybrid_receipts_cannot_be_silently_accepted_without_admission() {
     assert_eq!(error.message(), "mismatch");
     let claim = StatsClaim::from_wire(9, &[7; 32]).unwrap();
     let admission =
-        crate::vector_read::VectorReadBarrier::new("body".into(), None, vec![claim]).unwrap();
+        crate::vector_read::VectorReadBarrier::new("body".into(), None, vec![Some(claim)]).unwrap();
     assert_eq!(
         super::hybrid::accept_hybrid_receipt(&Some(admission), 0, None, "missing")
             .unwrap_err()
@@ -248,6 +248,8 @@ fn cascade_tie_pool_survives_split_shards_and_reranking_keeps_candidates() {
         shard_wall_ms: Vec::new(),
         hedges_fired: 0,
         hedge_wins: 0,
+        passes_dropped: 0,
+        passes_dropped_other_copy: 0,
         rerank_candidates: HashMap::new(),
         shards_skipped: Vec::new(),
         parents_colocated: false,

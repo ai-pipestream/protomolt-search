@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::segments::SegmentCatalog;
 
+use super::rollback::recover_interrupted;
 use super::{live_docs_backup_path, manifest_backup_path, marker_path};
 
 /// The on-disk commit marker (`<index path>.compact-commit`): written
@@ -201,9 +202,41 @@ pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io:
     crate::postings::fsync_parent(&path)
 }
 
+/// A commit marker the cutover could not write.
+pub(super) struct MarkerNotWritten {
+    /// The refusal the run answers.
+    pub(super) status: tonic::Status,
+    /// Whether a marker that may be this run's reached disk: its own, rolled
+    /// back already, or one that cannot be read and stays for the open.
+    pub(super) landed: bool,
+}
+
+/// Write `marker` for a cutover that holds every fence and has published
+/// nothing yet. A rename that lands before its directory sync fails leaves
+/// the marker on disk; it is rolled back here, before the caller lets go of
+/// its fences, since left for the open it would make every Flush and seal
+/// refuse until then. Another run's marker is not this run's to roll back,
+/// and one that cannot be read is left for the open.
+pub(super) fn write_marker_or_roll_back(
+    index_path: &Path,
+    marker: &CommitMarker,
+) -> Result<(), MarkerNotWritten> {
+    let Err(error) = write_marker(index_path, marker) else {
+        return Ok(());
+    };
+    let landed = marker_on_disk(index_path, marker);
+    if landed == Some(true) {
+        recover_interrupted(index_path);
+    }
+    Err(MarkerNotWritten {
+        status: tonic::Status::internal(format!("write the compaction marker: {error}")),
+        landed: landed != Some(false),
+    })
+}
+
 /// Whether the marker on disk is `marker`: `Some(false)` when there is none
 /// or it is another run's, `None` when it cannot be read.
-pub(super) fn marker_on_disk(index_path: &Path, marker: &CommitMarker) -> Option<bool> {
+fn marker_on_disk(index_path: &Path, marker: &CommitMarker) -> Option<bool> {
     match std::fs::read(marker_path(index_path)) {
         Ok(bytes) => Some(serde_json::to_vec_pretty(marker).is_ok_and(|ours| ours == bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),

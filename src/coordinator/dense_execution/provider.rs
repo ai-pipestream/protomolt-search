@@ -13,7 +13,6 @@ pub(super) struct DenseProviderFacts {
     pub(super) enumerates: bool,
     pub(super) supports_patience: bool,
     pub(super) supports_floor_pruning: bool,
-    pub(super) supports_stream: bool,
     pub(super) dimensions: u32,
     /// 32 for providers that score original FP32 rows.
     pub(super) bits_per_dimension: u32,
@@ -52,7 +51,6 @@ impl DenseProviderFacts {
             enumerates: false,
             supports_patience: false,
             supports_floor_pruning: false,
-            supports_stream: true,
             dimensions: identity.dimensions,
             bits_per_dimension: 0,
             staged: false,
@@ -93,7 +91,6 @@ struct ShardFactsFold {
     enumerates: bool,
     supports_patience: bool,
     supports_floor_pruning: bool,
-    supports_stream: bool,
     dimensions: Option<u32>,
     bits_per_dimension: Option<u32>,
     staged: bool,
@@ -117,7 +114,6 @@ impl ShardFactsFold {
             enumerates: true,
             supports_patience: true,
             supports_floor_pruning: true,
-            supports_stream: true,
             dimensions: None,
             bits_per_dimension: None,
             staged: true,
@@ -166,7 +162,6 @@ impl ShardFactsFold {
         self.staged &= advertises(&descriptor, "staged_top_k");
         self.supports_patience &= advertises(&descriptor, "patience_early_stop");
         self.supports_floor_pruning &= advertises(&descriptor, "floor_pruning");
-        self.supports_stream &= advertises(&descriptor, "candidate_stream");
 
         hold_uniform(
             &mut self.provider,
@@ -217,7 +212,6 @@ impl ShardFactsFold {
             enumerates: self.enumerates && configured,
             supports_patience: self.supports_patience && configured,
             supports_floor_pruning: self.supports_floor_pruning && configured,
-            supports_stream: self.supports_stream && configured,
             dimensions: self.dimensions.unwrap_or_default(),
             bits_per_dimension: self.bits_per_dimension.unwrap_or_default(),
             staged: self.staged && configured,
@@ -288,26 +282,29 @@ fn shard_quality_contract(
 }
 
 impl CoordinatorServiceImpl {
-    /// Read every shard's vector backend and fold them into one provider
-    /// identity, refusing any disagreement between shards.
+    /// Read the vector backend of every shard the request still asks and
+    /// fold them into one provider identity, refusing any disagreement
+    /// between shards.
     pub(super) async fn shard_dense_facts(&self) -> Result<DenseProviderFacts, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for addr in &self.node_addrs {
-            let mut client = self.node_client(addr)?;
-            let addr = addr.clone();
-            tasks.push(tokio::spawn(async move {
-                client
-                    .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                    .await
-                    .map(|resp| (addr, resp.into_inner()))
-            }));
+        let backends = self
+            .ask_shards(
+                crate::pb::QueryStage::Admission,
+                "dense execution preflight",
+                0..self.node_addrs.len(),
+                |_, mut client| async move {
+                    client
+                        .get_vector_backend(crate::pb::GetVectorBackendRequest {})
+                        .await
+                },
+            )
+            .await?;
+        if backends.is_empty() {
+            self.require_an_answer()?;
         }
 
         let mut fold = ShardFactsFold::new();
-        for (shard_idx, task) in tasks.into_iter().enumerate() {
-            let (addr, backend) = task.await.map_err(|error| {
-                Status::internal(format!("dense execution preflight failed: {error}"))
-            })??;
+        for (shard, backend) in backends {
+            let addr = &self.node_addrs[shard];
             fold.hosts.push(backend.host.clone().unwrap_or_default());
             fold.rows = fold
                 .rows
@@ -319,7 +316,7 @@ impl CoordinatorServiceImpl {
                 .ok_or_else(|| {
                     Status::internal("dense execution preflight deleted_docs overflow")
                 })?;
-            fold.absorb_state(shard_idx, &addr, &backend)?;
+            fold.absorb_state(shard, addr, &backend)?;
             let descriptor = backend.descriptor.ok_or_else(|| {
                 Status::failed_precondition(
                     "dense execution preflight found an unconfigured vector shard",
@@ -328,7 +325,7 @@ impl CoordinatorServiceImpl {
             self.shard_vector_rows
                 .lock()
                 .expect("shard vector row cache poisoned")
-                .insert(addr, backend.num_vectors);
+                .insert(addr.clone(), backend.num_vectors);
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }

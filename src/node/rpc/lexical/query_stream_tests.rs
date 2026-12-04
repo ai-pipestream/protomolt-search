@@ -118,14 +118,14 @@ async fn certificate(cancelled: bool) -> Bm25StreamCompletion {
 #[tokio::test]
 async fn a_raised_flag_is_never_certified() {
     let done = certificate(true).await;
-    assert!(!done.completed);
+    assert_eq!(done.status, crate::pb::QueryStatus::Warn as i32);
     assert!(done.response.is_none(), "a stopped scan has no response");
 }
 
 #[tokio::test]
 async fn an_uncancelled_scan_certifies_its_response() {
     let done = certificate(false).await;
-    assert!(done.completed);
+    assert!(done.certified());
     assert!(!done.scoring_fingerprint.is_empty());
     let response = done.response.expect("certified response");
     assert_eq!(response.hits.len(), 2);
@@ -192,7 +192,7 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
         later_batches, 2,
         "the scan was held open by its third batch"
     );
-    assert!(!done.completed);
+    assert_eq!(done.status, crate::pb::QueryStatus::Warn as i32);
     assert!(done.response.is_none(), "a stopped scan has no response");
     stream.await.unwrap();
 }

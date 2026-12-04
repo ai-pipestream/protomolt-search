@@ -3,18 +3,20 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use tonic::Status;
 
-use super::MembershipSet;
+use super::{CoordinatorServiceImpl, MembershipSet};
 use crate::stats_identity::StatsClaim;
 
-static MEMBERSHIP_ID_DECODES: AtomicU64 = AtomicU64::new(0);
-
-/// Total calls that materialized a `BTreeSet<u64>` from wire membership bitmaps.
+/// Test instrumentation, not a metric: times `coordinator`, or a clone of it,
+/// decoded membership bitmaps into explicit document IDs. Tests read it to
+/// prove a path stayed on bitmaps; coordinators built separately keep
+/// separate counts.
 #[doc(hidden)]
-pub fn membership_id_decodes() -> u64 {
-    MEMBERSHIP_ID_DECODES.load(Ordering::Relaxed)
+pub fn membership_id_decodes(coordinator: &CoordinatorServiceImpl) -> u64 {
+    coordinator.membership_id_decodes.get()
 }
 
 /// One validated non-empty shard bitmap in wire LSB-first packing.
@@ -26,15 +28,28 @@ pub(crate) struct ShardBitmap {
 }
 
 /// Validated disjoint shard bitmaps gathered across one distributed read.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct CompactMembershipBitmaps {
     pub(crate) shards: Vec<ShardBitmap>,
     pub(crate) epochs: Vec<StatsClaim>,
     pub(crate) wire_bytes: u64,
     pub(crate) prune: crate::segment_prune::PruneStats,
+    /// Owner's count of ID decodes; clones share it, so a decode of a copy counts too.
+    id_decodes: Arc<AtomicU64>,
 }
 
 impl CompactMembershipBitmaps {
+    /// Empty bitmaps whose ID decodes are added to `id_decodes`.
+    pub(crate) fn counted_by(id_decodes: Arc<AtomicU64>) -> Self {
+        Self {
+            shards: Vec::new(),
+            epochs: Vec::new(),
+            wire_bytes: 0,
+            prune: Default::default(),
+            id_decodes,
+        }
+    }
+
     pub(crate) fn push_validated(
         &mut self,
         response: crate::pb::MembershipBitmapResponse,
@@ -136,7 +151,7 @@ impl CompactMembershipBitmaps {
 
     /// Materialize the `BTreeSet<u64>` when a caller requires explicit IDs.
     pub(crate) fn into_membership_set(self) -> MembershipSet {
-        MEMBERSHIP_ID_DECODES.fetch_add(1, Ordering::Relaxed);
+        self.id_decodes.fetch_add(1, Ordering::Relaxed);
         let mut ids = BTreeSet::new();
         for shard in self.shards {
             let limit = shard.label_count as usize;
@@ -242,9 +257,14 @@ mod tests {
         }
     }
 
+    fn counted(decodes: &Arc<AtomicU64>) -> CompactMembershipBitmaps {
+        CompactMembershipBitmaps::counted_by(Arc::clone(decodes))
+    }
+
     #[test]
     fn compact_bitmaps_match_id_set_across_unaligned_and_multi_shard_splits() {
-        let mut vectors = CompactMembershipBitmaps::default();
+        let decodes = Arc::new(AtomicU64::new(0));
+        let mut vectors = counted(&decodes);
         vectors
             .push_validated(pack_range(0, 137, |id| id.is_multiple_of(3) || id % 7 == 1))
             .unwrap();
@@ -255,7 +275,7 @@ mod tests {
             .push_validated(pack_range(500, 71, |id| id.is_multiple_of(2)))
             .unwrap();
 
-        let mut filters = CompactMembershipBitmaps::default();
+        let mut filters = counted(&decodes);
         filters
             .push_validated(pack_range(11, 219, |id| {
                 id % 2 == 1 || id.is_multiple_of(11)
@@ -271,13 +291,32 @@ mod tests {
         let flt_ids = filters.into_membership_set().ids;
         assert_eq!(vec_count, vec_ids.len() as u64);
         assert_eq!(intersection, vec_ids.intersection(&flt_ids).count() as u64);
+        assert_eq!(decodes.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn an_id_decode_counts_on_its_owner_even_through_a_copy() {
+        let mine = Arc::new(AtomicU64::new(0));
+        let other = Arc::new(AtomicU64::new(0));
+        let mut bitmaps = counted(&mine);
+        bitmaps
+            .push_validated(pack_range(0, 16, |id| id < 3))
+            .unwrap();
+        assert_eq!(bitmaps.clone().into_membership_set().ids.len(), 3);
+        assert_eq!(mine.load(Ordering::Relaxed), 1);
+        counted(&other).into_membership_set();
+        assert_eq!(bitmaps.into_membership_set().ids.len(), 3);
+        assert_eq!(mine.load(Ordering::Relaxed), 2);
+        assert_eq!(other.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn large_bitmap_intersection_never_materializes_ids() {
         const LABELS: u64 = 8_000_000;
-        let before = membership_id_decodes();
-        let mut a = CompactMembershipBitmaps::default();
+        // Both bitmaps report to a counter only this test holds, so a decode
+        // in a test running alongside cannot reach it.
+        let decodes = Arc::new(AtomicU64::new(0));
+        let mut a = counted(&decodes);
         a.push_validated(MembershipBitmapResponse {
             base_label: 0,
             label_count: LABELS,
@@ -285,7 +324,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let mut b = CompactMembershipBitmaps::default();
+        let mut b = counted(&decodes);
         b.push_validated(MembershipBitmapResponse {
             base_label: 0,
             label_count: LABELS,
@@ -296,6 +335,6 @@ mod tests {
         assert_eq!(a.count_ones(), 4_000_000);
         // 0b1010_0101 & 0b0011_1101 == 0b0010_0101 (3 bits per byte * 1_000_000 bytes).
         assert_eq!(a.count_intersection(&b), 3_000_000);
-        assert_eq!(membership_id_decodes(), before);
+        assert_eq!(decodes.load(Ordering::Relaxed), 0);
     }
 }

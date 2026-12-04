@@ -387,8 +387,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nodes_nosharing = node_list("nodes-nosharing");
     let replicas = replica_list("replicas", nodes_sharing.len());
     let hedges = hedge_list();
-    let shard_deadline: u64 = arg_or("shard-deadline-ms", "0").parse()?;
-    let shard_deadline = (shard_deadline > 0).then(|| Duration::from_millis(shard_deadline));
+    let shard_timeout = Duration::from_millis(arg_or("shard-timeout-ms", "120000").parse()?);
     let data_dir = arg_or("data-dir", DEFAULT_DATA_DIR);
     let ks: Vec<u32> = arg_or("k", "10,100,1000,10000")
         .split(',')
@@ -450,8 +449,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut reference: Option<Vec<(u64, u32)>> = None;
         for &hedge in &hedges {
             let limits = FanoutLimits {
-                shard_deadline,
+                shard_timeout,
                 hedge_delay: hedge,
+                ..Default::default()
             };
             let cell = run_cell(
                 &nodes_sharing,

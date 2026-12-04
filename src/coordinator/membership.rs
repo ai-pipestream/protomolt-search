@@ -52,6 +52,10 @@ impl CoordinatorServiceImpl {
         Ok(claim)
     }
 
+    fn empty_membership_bitmaps(&self) -> CompactMembershipBitmaps {
+        CompactMembershipBitmaps::counted_by(self.membership_id_decodes.shared())
+    }
+
     /// Resolve the live document universe, or one CEL/geo predicate, without
     /// paging through `max_k`-sized browse responses.
     pub async fn filter_membership(
@@ -91,21 +95,19 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
             };
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    client?
-                        .resolve_filter_bitmap(request)
-                        .await
-                        .map(|response| response.into_inner())
+                    let mut client = client?;
+                    let call = client.resolve_filter_bitmap(request);
+                    asked.answer("filter membership", call).await
                 }),
             ));
         }
         let mut known = Self::filter_known(filters, mask.as_ref());
-        let mut merged = CompactMembershipBitmaps {
-            epochs: vec![StatsClaim::default(); self.node_addrs.len()],
-            ..Default::default()
-        };
+        let mut merged = self.empty_membership_bitmaps();
+        merged.epochs = vec![StatsClaim::default(); self.node_addrs.len()];
         for (shard, task) in tasks {
             let response = task.await.map_err(|error| {
                 Status::internal(format!("filter membership task failed: {error}"))
@@ -150,21 +152,21 @@ impl CoordinatorServiceImpl {
             });
         }
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for node in &self.node_addrs {
+        for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
             let request = crate::pb::LexicalBitmapRequest {
                 visibility: self.document_visibility.clone(),
                 analysis_fingerprint,
                 terms: terms.clone(),
             };
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {
-                client?
-                    .resolve_lexical_bitmap(request)
-                    .await
-                    .map(|response| response.into_inner())
+                let mut client = client?;
+                let call = client.resolve_lexical_bitmap(request);
+                asked.answer("lexical membership", call).await
             }));
         }
-        let mut merged = CompactMembershipBitmaps::default();
+        let mut merged = self.empty_membership_bitmaps();
         for (shard, task) in tasks.into_iter().enumerate() {
             let response = task.await.map_err(|error| {
                 Status::internal(format!("lexical membership task failed: {error}"))
@@ -207,20 +209,20 @@ impl CoordinatorServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for node in &self.node_addrs {
+        for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
             let request = crate::pb::VectorBitmapRequest {
                 visibility: self.document_visibility.clone(),
                 field: field.to_string(),
             };
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {
-                client?
-                    .resolve_vector_bitmap(request)
-                    .await
-                    .map(|response| response.into_inner())
+                let mut client = client?;
+                let call = client.resolve_vector_bitmap(request);
+                asked.answer("vector membership", call).await
             }));
         }
-        let mut merged = CompactMembershipBitmaps::default();
+        let mut merged = self.empty_membership_bitmaps();
         let mut held_binding = None;
         for (shard, task) in tasks.into_iter().enumerate() {
             let response = task.await.map_err(|error| {

@@ -92,7 +92,8 @@ pub(crate) struct VectorReadBarrier {
     field: String,
     visibility: Option<DocumentVisibility>,
     scope: VisibilityScope,
-    claims: Vec<StatsClaim>,
+    /// Each shard's admitted version; `None` for a shard the read leaves out.
+    claims: Vec<Option<StatsClaim>>,
     receipts: Mutex<Receipts>,
     ready: watch::Sender<Option<Result<(), Status>>>,
 }
@@ -100,19 +101,19 @@ impl VectorReadBarrier {
     pub(crate) fn new(
         field: String,
         visibility: Option<DocumentVisibility>,
-        claims: Vec<StatsClaim>,
+        claims: Vec<Option<StatsClaim>>,
     ) -> Result<Arc<Self>, Status> {
-        if claims.is_empty() {
+        if claims.iter().all(Option::is_none) {
             return Err(Status::failed_precondition(
                 "vector read has no admitted shards",
             ));
         }
-        for claim in &claims {
+        for claim in claims.iter().flatten() {
             StatsClaim::required(claim.epoch, &claim.incarnation())?;
         }
         let scope = VisibilityScope::new(visibility.as_ref())?;
         let receipts = Receipts {
-            seen: vec![false; claims.len()],
+            seen: claims.iter().map(Option::is_none).collect(),
             binding: None,
             known: vec![false; scope.column_count()],
         };
@@ -125,7 +126,10 @@ impl VectorReadBarrier {
             ready: watch::channel(None).0,
         }))
     }
-    pub(crate) async fn admit<M: ScanReadFrame, S>(
+    /// Read and accept the shard's receipt, the first frame of its stream.
+    /// The caller settles a failure: it leaves the shard out with
+    /// [`Self::excuse`] or closes the barrier with [`Self::fail`].
+    pub(crate) async fn receipt<M: ScanReadFrame, S>(
         &self,
         shard: usize,
         stream: &mut S,
@@ -134,23 +138,18 @@ impl VectorReadBarrier {
         S: tokio_stream::Stream<Item = Result<M, Status>> + Unpin,
     {
         use tokio_stream::StreamExt;
-        let result = async {
-            let first = stream.next().await.transpose()?.ok_or_else(|| {
+        let first =
+            stream.next().await.transpose()?.ok_or_else(|| {
                 Status::failed_precondition("vector stream closed before ReadReady")
             })?;
-            self.accept(shard, &first.receipt()?)?;
-            self.wait().await
-        }
-        .await;
-        if let Err(error) = &result {
-            self.fail(error.clone());
-        }
-        result
+        self.accept(shard, &first.receipt()?)
     }
     pub(crate) fn context(&self, shard: usize) -> Result<VectorReadContext, Status> {
         let claim = self
             .claims
             .get(shard)
+            .copied()
+            .flatten()
             .ok_or_else(|| Status::internal("vector read shard is outside admission"))?;
         Ok(VectorReadContext {
             field: self.field.clone(),
@@ -169,6 +168,47 @@ impl VectorReadBarrier {
             }
         });
     }
+    /// Leave a shard out of the read. The barrier opens once every other
+    /// shard's receipt is in; a shard whose receipt is already in is
+    /// unaffected.
+    pub(crate) fn excuse(&self, shard: usize) {
+        let result = (|| {
+            let mut held = self
+                .receipts
+                .lock()
+                .map_err(|_| Status::internal("vector receipt lock poisoned"))?;
+            if held.seen.get(shard) != Some(&false) {
+                return Ok(());
+            }
+            held.seen[shard] = true;
+            self.open_when_all_seen(&held)
+        })();
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
+    /// Open the barrier once no receipt is outstanding. A failure on
+    /// another stream remains terminal, even when the last valid receipt
+    /// arrives concurrently with it.
+    fn open_when_all_seen(&self, held: &Receipts) -> Result<(), Status> {
+        if !held.seen.iter().all(|seen| *seen) {
+            return Ok(());
+        }
+        if held.known.iter().any(|known| !known) {
+            return Err(Status::failed_precondition(
+                "document grant references a column unavailable in this collection",
+            ));
+        }
+        self.ready.send_if_modified(|state| {
+            if state.is_none() {
+                *state = Some(Ok(()));
+                true
+            } else {
+                false
+            }
+        });
+        Ok(())
+    }
     pub(crate) fn accept(&self, shard: usize, receipt: &VectorReadReceipt) -> Result<(), Status> {
         let result = (|| {
             let mut held = self
@@ -185,7 +225,7 @@ impl VectorReadBarrier {
                 &receipt.visibility_columns_known,
             )?;
             let claim = StatsClaim::required(receipt.stats_epoch, &receipt.stats_incarnation)?;
-            if self.claims.get(shard) != Some(&claim) {
+            if self.claims.get(shard) != Some(&Some(claim)) {
                 return Err(Status::failed_precondition(
                     "vector scan does not match its admitted physical version",
                 ));
@@ -199,24 +239,7 @@ impl VectorReadBarrier {
                 *known |= present;
             }
             held.seen[shard] = true;
-            if held.seen.iter().all(|seen| *seen) {
-                if held.known.iter().any(|known| !known) {
-                    return Err(Status::failed_precondition(
-                        "document grant references a column unavailable in this collection",
-                    ));
-                }
-                // A failure on another stream remains terminal, even when
-                // this last valid receipt arrives concurrently with it.
-                self.ready.send_if_modified(|state| {
-                    if state.is_none() {
-                        *state = Some(Ok(()));
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
-            Ok(())
+            self.open_when_all_seen(&held)
         })();
         if let Err(error) = &result {
             self.fail(error.clone());

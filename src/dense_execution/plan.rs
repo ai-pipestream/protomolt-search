@@ -90,7 +90,6 @@ pub(crate) struct ProviderCaps {
     pub(crate) staged: bool,
     pub(crate) patience: bool,
     pub(crate) floor_pruning: bool,
-    pub(crate) candidate_stream: bool,
     /// Physical rows across the fleet.
     pub(crate) rows: u64,
 }

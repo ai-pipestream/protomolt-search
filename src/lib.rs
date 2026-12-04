@@ -154,6 +154,7 @@ pub(crate) mod query;
 mod query_cursor;
 mod query_disclosure;
 mod query_identity;
+pub mod query_status;
 mod rangefacet;
 pub(crate) mod rankdiff;
 pub(crate) mod source_archive;

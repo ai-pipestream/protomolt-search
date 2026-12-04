@@ -59,10 +59,10 @@ impl CoordinatorServiceImpl {
         let mut fresh = false;
         loop {
             let globals = self.fused_stats(&plan.stats_fields, fresh).await?;
-            if globals.known_shards[plan.leg] != self.node_addrs.len() {
+            if globals.known_shards[plan.leg] != globals.shards {
                 return Err(Status::failed_precondition(format!(
                     "phrase field {:?} exists on only {}/{} shards; phrase search requires a complete rebuilt generation",
-                    index.phrase_field(), globals.known_shards[plan.leg], self.node_addrs.len())));
+                    index.phrase_field(), globals.known_shards[plan.leg], globals.shards)));
             }
             let claims = globals.epochs.clone();
             let stats = timing.started.elapsed();

@@ -14,14 +14,25 @@ generation and, when the reachable shards do not score in one space, names each
 provider kind and scoring fingerprint seen and which shards serve them. A fleet
 in that state is rejected on search and routed ingest until it is repaired.
 
+Each target and the fleet carry a `HealthStatus`: `OK`, `WARN` or `CRITICAL`. A
+target the probe cannot reach is CRITICAL. A reachable target is WARN while a
+query issue stands against its shard (a timeout, an unavailable shard, or a
+replica that answered for it), and returns to OK once the shard's primary has
+answered both a health probe and a query cleanly. The fleet takes the worst
+status among its targets, except that a shard with one reachable copy is WARN.
+
 Useful settings:
 
 - `--max-k` (default 10000) is the coordinator's heap guardrail. `k = 0` on any
   route selects it; a `k` above it is rejected, not clamped. `--max-k=0` is
   itself rejected, since it would reject every query.
-- `--shard-deadline-ms` (0 is off) bounds one query's entire per-shard attempt. A
-  shard that exceeds it fails the query with DEADLINE_EXCEEDED instead of
-  stalling it.
+- `--shard-timeout-ms` and `--query-timeout-ms` (120000 each) are the safety
+  timeouts on one query's entire per-shard attempt and on the whole query. A
+  shard that exceeds its timeout is left out of a `QUERY_STATUS_WARN` answer
+  that names it. With `--allow-partial-results=false`, or
+  `allow_partial_results = false` on the request, it fails the query with
+  DEADLINE_EXCEEDED instead. They are a guard against a shard that never
+  answers, not a latency control; see `docs/query-status.md`.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall
