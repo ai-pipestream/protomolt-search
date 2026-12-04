@@ -299,6 +299,13 @@ impl CoordinatorServiceImpl {
         let mask = self.vector_scan_mask(query.filters.tree.as_ref());
         #[cfg(test)]
         open_hooks::reach(query.request_id, open_hooks::Point::AfterMask);
+        // The completion state indexes the mask before the open would
+        // check it.
+        super::stream_transport::check_open_mask(
+            self.node_addrs.len(),
+            self.scoped_vector_scan(),
+            mask.as_ref(),
+        )?;
         let known = Self::filter_known(query.filters, mask.as_ref());
         let completion = StreamCompletion::new(
             self.node_addrs.len(),

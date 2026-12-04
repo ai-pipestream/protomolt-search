@@ -107,8 +107,11 @@ impl CoordinatorServiceImpl {
     /// Stop, and each stream gets a UDP token so both signals reach the
     /// shard first on the fast lossy lane and then on the gRPC stream.
     /// `mask` is the request's own skip set from `vector_scan_mask`; the
-    /// open reads no knob, so a caller that seeds its completion state from
-    /// the same mask waits for exactly the shards opened here.
+    /// open reads no knob. It also leaves out the shards the request has
+    /// lost by now, so a caller that seeds its completion state from the
+    /// same mask and lost set waits for exactly the shards opened here,
+    /// unless the request loses a shard between the two reads: that shard
+    /// has no reader and counts as late at the fan-out deadline.
     pub(crate) fn open_stream_context(
         &self,
         query: StreamOpen<'_>,
@@ -191,10 +194,10 @@ impl CoordinatorServiceImpl {
 }
 
 /// Refuse a skip mask the open cannot follow: any mask on a scoped scan,
-/// whose read barrier opens only once every shard admits, so a skipped
-/// shard would hold the opened ones forever; and a mask over another
-/// number of shards than the fan-out's.
-fn check_open_mask(
+/// whose read barrier opens only once every shard the request has not
+/// lost admits, so a skipped shard would hold the opened ones forever;
+/// and a mask over another number of shards than the fan-out's.
+pub(in crate::coordinator) fn check_open_mask(
     n_nodes: usize,
     scoped: bool,
     mask: Option<&crate::placement::ShardMask>,
