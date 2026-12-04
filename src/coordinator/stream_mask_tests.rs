@@ -237,6 +237,31 @@ async fn a_stream_open_refuses_a_mask_over_other_shards() {
     }
 }
 
+#[tokio::test]
+async fn a_streamed_search_refuses_a_mask_over_other_shards_before_reading_it() {
+    let mut coordinator = local(true);
+    // The placement codes one shard of two, so the mask covers one.
+    coordinator.placement_codes.truncate(1);
+    let filters = RequestFilters::compile(&[], RECENT.cel).unwrap();
+    let error = coordinator
+        .run_stream_query(super::stream_run::StreamQuery {
+            request_id: "mask-length-run",
+            vector: &[0.25; DIM],
+            k: K,
+            initial_floor: None,
+            filters: &filters,
+            collapse: false,
+        })
+        .await
+        .err()
+        .expect("a mask over one of two shards");
+    assert_eq!(error.code(), tonic::Code::Internal, "{error}");
+    assert_eq!(
+        error.message(),
+        "a skip mask with 1 skip flags and 1 implied-clause lists for a fan-out over 2 shards"
+    );
+}
+
 #[cfg(feature = "net")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
@@ -336,7 +361,8 @@ async fn a_relay_awaits_the_children_it_opened() {
             let summary = relay_scan(&relay, &id, case.filter, collapse)
                 .await
                 .unwrap_or_else(|e| panic!("{id}: {e}"));
-            assert!(summary.completed, "{id}: completed");
+            let whole = crate::pb::QueryStatus::Success as i32;
+            assert_eq!(summary.status, whole, "{id}: whole");
             assert_eq!(opened(&id), case.kept(), "{id}: opened");
             assert_eq!(summary.emitted, 2, "{id}: the filter's two rows");
             // Shard 1 holds `year`, so the filter's one leaf resolves

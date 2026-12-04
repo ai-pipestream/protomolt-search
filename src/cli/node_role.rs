@@ -100,9 +100,6 @@ fn open_shard_node(
     if let Some(ref nlp_spec) = cfg.turbo_nlp_columns {
         node = node.with_nlp_columns(nlp_spec.clone());
     }
-    if let Some(us) = cfg.stream_poll_delay_us.filter(|&us| us > 0) {
-        node = node.with_stream_poll_delay(std::time::Duration::from_micros(us));
-    }
     Ok(node)
 }
 

@@ -42,7 +42,7 @@ impl CoordinatorServiceImpl {
             return Ok((Vec::new(), None, DenseScanExecution::default()));
         }
         if !self.hybrid_is_clustered() && query.legs().vector_weight > 0.0 {
-            self.ensure_shard_vector_rows().await;
+            self.ensure_shard_vector_rows().await?;
         }
         let total_started = std::time::Instant::now();
         let (terms, analysis_ms) = self.analyze_hybrid_input(input, true).await?;
@@ -92,6 +92,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<(Vec<HybridHit>, Option<HybridDebug>, f32, DenseScanExecution), Status> {
         let started = std::time::Instant::now();
         let fingerprint = crate::analyzer::analysis_fingerprint(query.input().spec());
+        if query.legs().fusion_mode == FusionMode::Decomposed {
+            self.require_every_shard("decomposed hybrid")?;
+        }
         let mut fresh = false;
         loop {
             let (global, claims) = self.body_stats(terms, fresh).await?;
@@ -242,11 +245,17 @@ impl CoordinatorServiceImpl {
         let tasks = self.spawn_global_hybrid(round, mask.as_ref(), &admission, clustered)?;
         let mut known = Self::filter_known(query.input().filters(), mask.as_ref());
         let mut shard_debug = Vec::new();
+        let mut answered = 0;
+        let rows =
+            |legs: &crate::pb::ShardLegsResponse| legs.vector_hits.len() + legs.bm25_hits.len();
         let mut scans = Vec::new();
         for task in tasks {
-            let (shard, rpc_ms, response) = task
-                .await
-                .map_err(|error| Status::internal(format!("shard legs task failed: {error}")))??;
+            let Some((shard, elapsed, response)) =
+                self.hybrid_reply(task, &admission, rows).await?
+            else {
+                continue;
+            };
+            answered += 1;
             if !clustered {
                 accept_hybrid_receipt(
                     &admission,
@@ -263,7 +272,7 @@ impl CoordinatorServiceImpl {
             if query.debug() {
                 shard_debug.push(HybridShardDebug {
                     shard,
-                    rpc_ms,
+                    rpc_ms: elapsed.as_secs_f32() * 1e3,
                     vector_hits: if clustered {
                         vector_counts[shard as usize]
                     } else {
@@ -279,9 +288,10 @@ impl CoordinatorServiceImpl {
             }
             merged.collect_raw(shard, response.bm25_hits, false);
         }
-        if let Some(admission) = &admission {
-            admission.wait().await?;
+        if clustered {
+            merged.forget_shards(|shard| self.shard_lost(shard as usize));
         }
+        self.hybrid_round_closed(&admission, answered).await?;
         known.refuse_unknown(query.input().filters())?;
         let exec = self
             .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans)
@@ -315,21 +325,23 @@ impl CoordinatorServiceImpl {
         let mut shard_debug = Vec::new();
         let mut lists = Vec::new();
         let mut scans = Vec::new();
-        let task_name = if clustered {
-            "shard legs"
-        } else {
-            "hybrid shard"
+        let rows = |reply: &LocalHybridReply| match reply {
+            LocalHybridReply::Clustered { response, vector } => {
+                vector.len() + response.bm25_hits.len()
+            }
+            LocalHybridReply::Plain(response) => response.hits.len(),
         };
         for task in tasks {
-            let (shard, rpc_ms, reply) = task
-                .await
-                .map_err(|error| Status::internal(format!("{task_name} task failed: {error}")))??;
+            let Some((shard, elapsed, reply)) = self.hybrid_reply(task, &admission, rows).await?
+            else {
+                continue;
+            };
             let (hits, scan) =
                 unpack_two_level_reply(shard, reply, query, &admission, &mut known, &mut scans)?;
             if query.debug() {
                 shard_debug.push(HybridShardDebug {
                     shard,
-                    rpc_ms,
+                    rpc_ms: elapsed.as_secs_f32() * 1e3,
                     vector_hits: hits.iter().filter(|hit| hit.vector_rank.is_some()).count() as u32,
                     bm25_hits: hits.iter().filter(|hit| hit.bm25_rank.is_some()).count() as u32,
                     scan,
@@ -337,9 +349,7 @@ impl CoordinatorServiceImpl {
             }
             lists.push((shard, hits));
         }
-        if let Some(admission) = &admission {
-            admission.wait().await?;
-        }
+        self.hybrid_round_closed(&admission, lists.len()).await?;
         known.refuse_unknown(query.input().filters())?;
         let exec = self
             .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans)

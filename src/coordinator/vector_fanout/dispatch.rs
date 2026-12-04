@@ -1,19 +1,97 @@
 //! Shared dispatch of one unary vector fan-out and its reply stream.
 
 use super::*;
+use crate::coordinator::request_entry::ShardReport;
+use crate::coordinator::stream_transport::shard_failure;
+use crate::pb::QueryStage;
 
-type ShardReply = (u32, f32, Result<SearchShardDone, Status>);
+type ShardReply = (u32, Duration, Result<hedge::ShardAnswered, Status>);
+
+/// Whether the answers of a pass stand without the shards it lost and the
+/// copies whose answers it did not take. Those raised the shared floor as
+/// high as `pruned_under`, and the shards that answered dropped rows under
+/// it that only their rows outranked. None of those rows can reach the best
+/// `top` when that many answered rows score above it. Two kinds of pass
+/// stand only when nothing of the kind raised the floor: one that keeps
+/// groups, not rows, and one in which a graph walk ended at the floor or on
+/// patience, since rows above the floor may lie beyond a candidate the walk
+/// skipped under it. A walk that skipped under the floor and then ran out
+/// of patience reports only the patience, so either ending counts.
+fn stands_without_the_lost(
+    answered: &[(u32, Duration, hedge::ShardAnswered)],
+    pruned_under: f32,
+    top: Option<usize>,
+) -> bool {
+    if pruned_under == f32::NEG_INFINITY {
+        return true;
+    }
+    let walk_may_have_skipped = |(_, _, answer): &(u32, Duration, hedge::ShardAnswered)| {
+        let stats = answer.done.stats.as_ref();
+        stats.is_some_and(|stats| stats.floor_pruned > 0 || stats.patience_stopped > 0)
+    };
+    let Some(top) = top.filter(|_| !answered.iter().any(walk_may_have_skipped)) else {
+        return false;
+    };
+    let lists = answered.iter().map(|(shard, _, answer)| {
+        let rows = answer.done.hits.iter();
+        (*shard, rows.map(|hit| (hit.vector_id, hit.score)).collect())
+    });
+    let best = crate::merge::merge_topk(lists, top);
+    best.len() == top && best.last().is_some_and(|hit| hit.score > pruned_under)
+}
+
+/// A shard, how long it took in milliseconds, and its terminal list.
+pub(in crate::coordinator) type ShardDone = (u32, f32, SearchShardDone);
+
+/// What a vector fan-out asks of every shard, in each of its passes.
+pub(in crate::coordinator) struct VectorAsk<'a> {
+    pub(in crate::coordinator) request_id: &'a str,
+    pub(in crate::coordinator) vector: &'a [f32],
+    pub(in crate::coordinator) k: u32,
+    pub(in crate::coordinator) tie_complete: bool,
+    /// Keep the best row of each parent, not the best rows.
+    pub(in crate::coordinator) collapse: bool,
+    pub(in crate::coordinator) filters: &'a RequestFilters,
+}
+
+/// Per shard, the copy the later passes of a fan-out ask alone, with the
+/// error of its other copy when that one had failed. A pass dropped over a
+/// floor of the copy that did not answer leaves the shard here: asked
+/// again as a pair, its copies could end the same way.
+#[derive(Default)]
+pub(in crate::coordinator) struct AskedAlone(HashMap<u32, (Leg, Option<Status>)>);
+
+impl AskedAlone {
+    /// The copies of `shard` a pass asks.
+    fn copies(
+        &self,
+        shard: u32,
+        primary: crate::link::NodeLink,
+        replica: Option<crate::link::NodeLink>,
+    ) -> hedge::Copies {
+        match (self.0.get(&shard), replica) {
+            (Some((Leg::Replica, primary_error)), Some(replica)) => {
+                hedge::Copies::Alone(Leg::Replica, replica, primary_error.clone())
+            }
+            (Some((Leg::Primary, replica_error)), _) => {
+                hedge::Copies::Alone(Leg::Primary, primary, replica_error.clone())
+            }
+            (_, replica) => hedge::Copies::Both(primary, replica),
+        }
+    }
+}
 
 /// One vector fan-out in flight. The workers abort when this drops.
 pub(in crate::coordinator) struct ShardDispatch {
-    admission: Option<Arc<crate::vector_read::VectorReadBarrier>>,
     done_rx: mpsc::Receiver<ShardReply>,
     _workers: tokio::task::JoinSet<()>,
+    raised: Arc<Vec<Raised>>,
     pub(in crate::coordinator) known: FilterKnown,
     /// The consulted shards' colocation answers; a collapse fan-out folds
     /// each terminal reply in.
     pub(in crate::coordinator) colocation: crate::colocation::FleetColocation,
-    /// Shards the mask did not skip; each sends exactly one reply.
+    /// Shards this pass asks: those the mask did not skip and the request
+    /// has not gone on without. Each sends exactly one reply.
     pub(in crate::coordinator) active: usize,
     pub(in crate::coordinator) hedges: Arc<AtomicU64>,
     pub(in crate::coordinator) hedge_wins: Arc<AtomicU64>,
@@ -25,100 +103,174 @@ pub(in crate::coordinator) struct ShardDispatch {
 }
 
 impl ShardDispatch {
-    /// The next shard's terminal reply with its filter flags merged; a shard
-    /// failure or a lost worker ends the fan-out.
-    pub(in crate::coordinator) async fn next_done(
+    /// Every shard's terminal reply in arrival order, each with its filter
+    /// flags merged and its answer reported to the request. A shard the
+    /// request goes on without sends none. `None` when this pass cannot
+    /// stand and the shards that are left must be asked again: without a
+    /// shard it lost, or under a floor of the copy of a shard that did not
+    /// give that shard's answer, which is judged as a lost shard's floor is
+    /// and leaves the shard in `alone`. `top` is the number of rows the
+    /// caller keeps, where it keeps the best rows and not the best groups.
+    /// Any other shard failure, or a lost worker, ends the fan-out.
+    pub(in crate::coordinator) async fn replies(
         &mut self,
-    ) -> Result<(u32, f32, SearchShardDone), Status> {
-        match self.done_rx.recv().await {
-            Some((shard, wall_ms, Ok(done))) => {
-                self.known.merge_shard(
-                    shard as usize,
-                    &done.geo_columns_known,
-                    &done.filter_columns_known,
-                )?;
-                Ok((shard, wall_ms, done))
+        coordinator: &CoordinatorServiceImpl,
+        top: Option<usize>,
+        alone: &mut AskedAlone,
+    ) -> Result<Option<Vec<ShardDone>>, Status> {
+        let mut answered = Vec::with_capacity(self.active);
+        let mut pruned_under = f32::NEG_INFINITY;
+        let mut under_the_other_copy = Vec::new();
+        for _ in 0..self.active {
+            let Some((shard, elapsed, reply)) = self.done_rx.recv().await else {
+                return Err(Status::internal("fan-out completed without all shards"));
+            };
+            let raised = &self.raised[shard as usize];
+            match reply {
+                Ok(reply) => {
+                    let by_the_other = raised.by(reply.leg().other());
+                    if by_the_other > f32::NEG_INFINITY {
+                        pruned_under = pruned_under.max(by_the_other);
+                        let asked = (reply.leg(), reply.other_error.clone());
+                        under_the_other_copy.push((shard, asked));
+                    }
+                    answered.push((shard, elapsed, reply));
+                }
+                Err(e)
+                    if coordinator.lose_shard(shard as usize, QueryStage::Dense, &e, elapsed) =>
+                {
+                    pruned_under = pruned_under.max(raised.by_either());
+                }
+                Err(e) => return Err(shard_failure(shard as usize, &e)),
             }
-            Some((shard, _, Err(e))) => Err(Status::new(
-                if self.admission.is_some() {
-                    e.code()
-                } else {
-                    tonic::Code::Internal
-                },
-                format!("shard {shard} failed: {e}"),
-            )),
-            None => Err(Status::internal("fan-out completed without all shards")),
         }
+        if answered.is_empty() && self.active > 0 {
+            coordinator.require_an_answer()?;
+        }
+        if !stands_without_the_lost(&answered, pruned_under, top) {
+            alone.0.extend(under_the_other_copy);
+            return Ok(None);
+        }
+        let mut done = Vec::with_capacity(answered.len());
+        for (shard, elapsed, reply) in answered {
+            done.push(self.accept(coordinator, shard, elapsed, reply)?);
+        }
+        Ok(Some(done))
+    }
+
+    /// Merge one answer's filter flags and report it to the request.
+    fn accept(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: u32,
+        elapsed: Duration,
+        mut answered: hedge::ShardAnswered,
+    ) -> Result<ShardDone, Status> {
+        let done = &mut answered.done;
+        self.known.merge_shard(
+            shard as usize,
+            &done.geo_columns_known,
+            &done.filter_columns_known,
+        )?;
+        coordinator.shard_reported(
+            shard as usize,
+            done.status,
+            done.coverage.take(),
+            std::mem::take(&mut done.issues),
+        )?;
+        if let Some(primary_error) = answered.primary_error() {
+            coordinator.shard_failed_over(shard as usize, QueryStage::Dense, primary_error);
+        }
+        coordinator.shard_answered(ShardReport {
+            shard: shard as usize,
+            stage: QueryStage::Dense,
+            by_replica: answered.by_replica,
+            rows: answered.done.hits.len() as u64,
+            elapsed,
+        });
+        Ok((shard, elapsed.as_secs_f32() * 1e3, answered.done))
     }
 }
 
 impl CoordinatorServiceImpl {
+    /// Ask the shards until a pass stands; its dispatch and every shard's
+    /// terminal reply. A pass that cannot stand runs again over the shards
+    /// that are left, each asked through the copies `replies` left it.
+    pub(in crate::coordinator) async fn standing_vector_pass(
+        &self,
+        ask: &VectorAsk<'_>,
+    ) -> Result<(ShardDispatch, Vec<ShardDone>), Status> {
+        let top = (!ask.collapse).then_some(ask.k as usize);
+        let mut alone = AskedAlone::default();
+        loop {
+            let mut scan = self.dispatch_vector_shards(ask, &alone).await?;
+            if let Some(replies) = scan.replies(self, top, &mut alone).await? {
+                return Ok((scan, replies));
+            }
+        }
+    }
+
     /// Start one `SearchShard` attempt (hedged, deadline-bound) per shard the
     /// mask keeps.
-    pub(in crate::coordinator) async fn dispatch_vector_shards(
+    async fn dispatch_vector_shards(
         &self,
-        request_id: &str,
-        vector: &[f32],
-        k: u32,
-        tie_complete: bool,
-        collapse: bool,
-        filters: &RequestFilters,
+        ask: &VectorAsk<'_>,
+        alone: &AskedAlone,
     ) -> Result<ShardDispatch, Status> {
+        let filters = ask.filters;
         let n_nodes = self.node_addrs.len();
         if n_nodes == 0 {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
 
-        let admission = self.vector_read_barrier()?;
-        self.ensure_shard_vector_rows().await;
+        self.ensure_shard_vector_rows().await?;
         let mask = self.vector_scan_mask(filters.tree.as_ref());
+        let asked = |shard: usize| mask.as_ref().is_none_or(|mask| !mask.skipped[shard]);
+        if !(0..n_nodes).any(|shard| asked(shard) && !self.shard_lost(shard)) {
+            self.require_an_answer()?;
+        }
         let ctx = ShardQueryCtx {
-            admission: admission.clone(),
-            request_id: Arc::from(request_id),
-            vector: Arc::new(vector.to_vec()),
-            k,
-            tie_complete,
-            collapse,
+            admission: self.vector_read_barrier()?,
+            request_id: Arc::from(ask.request_id),
+            vector: Arc::new(ask.vector.to_vec()),
+            k: ask.k,
+            tie_complete: ask.tie_complete,
+            collapse: ask.collapse,
             filters: Arc::new(filters.clone()),
             shard_filters: Arc::new(self.shard_filter_trees(filters, mask.as_ref())),
             shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask.as_ref())),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
+            raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
             hedges: Arc::new(AtomicU64::new(0)),
             hedge_wins: Arc::new(AtomicU64::new(0)),
+            terms: self.fanout_terms(),
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
+        let raised = Arc::clone(&ctx.raised);
         let known = Self::filter_known(filters, mask.as_ref());
+        // A shard the request already goes on without answers nothing, so
+        // the fold stays unproven for it.
         let colocation = crate::colocation::FleetColocation::new(
             n_nodes,
             mask.as_ref().map(|mask| mask.skipped.as_slice()),
         );
-        let active = (0..n_nodes)
-            .filter(|shard| !mask.as_ref().is_some_and(|m| m.skipped[*shard]))
-            .count();
+        let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
+        let workers = self.spawn_shard_workers(&ctx, mask.as_ref(), alone, done_tx)?;
+        let active = workers.len();
 
-        let (done_tx, done_rx) =
-            mpsc::channel::<(u32, f32, Result<SearchShardDone, Status>)>(n_nodes);
-        let workers = self.spawn_shard_workers(&ctx, mask.as_ref(), done_tx)?;
-
-        let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = Vec::with_capacity(n_nodes);
-        let mut shard_stats: Vec<Option<ShardScanStats>> = Vec::with_capacity(n_nodes);
-        let mut shard_wall_ms: Vec<(u32, f32)> = Vec::with_capacity(n_nodes);
-        let mut skipped = Vec::new();
         // A skipped shard is a shard with no matching row: no hits, no
         // stats, no wall time.
-        for shard in 0..n_nodes {
-            if mask.as_ref().is_some_and(|m| m.skipped[shard]) {
-                shard_hits.push((shard as u32, Vec::new()));
-                shard_stats.push(None);
-                shard_wall_ms.push((shard as u32, 0.0));
-                skipped.push(shard as u32);
-            }
-        }
+        let skipped: Vec<u32> = (0..n_nodes as u32)
+            .filter(|shard| !asked(*shard as usize))
+            .collect();
+        let shard_hits = skipped.iter().map(|shard| (*shard, Vec::new())).collect();
+        let shard_stats = vec![None; skipped.len()];
+        let shard_wall_ms = skipped.iter().map(|shard| (*shard, 0.0)).collect();
         Ok(ShardDispatch {
-            admission,
             done_rx,
             _workers: workers,
+            raised,
             known,
             colocation,
             active,
@@ -131,17 +283,19 @@ impl CoordinatorServiceImpl {
         })
     }
 
-    /// One hedged worker per kept shard; each sends its terminal reply on
-    /// `done_tx`, which closes once every worker has.
+    /// One hedged worker per shard the mask keeps and the request has not
+    /// already gone on without; each sends its terminal reply on `done_tx`,
+    /// which closes once every worker has.
     fn spawn_shard_workers(
         &self,
         ctx: &ShardQueryCtx,
         mask: Option<&crate::placement::ShardMask>,
+        alone: &AskedAlone,
         done_tx: mpsc::Sender<ShardReply>,
     ) -> Result<tokio::task::JoinSet<()>, Status> {
         let mut workers = tokio::task::JoinSet::new();
         for shard in 0..self.node_addrs.len() {
-            if mask.is_some_and(|m| m.skipped[shard]) {
+            if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
             let primary = self.node_client(&self.node_addrs[shard])?;
@@ -149,21 +303,25 @@ impl CoordinatorServiceImpl {
                 Some(addr) => Some(self.node_client(addr)?),
                 None => None,
             };
+            let copies = alone.copies(shard as u32, primary, replica);
             let ctx = ctx.clone();
-            let limits = self.limits();
+            let hedge_delay = self.knobs.hedge_delay();
             let done_tx = done_tx.clone();
             workers.spawn(async move {
                 let t0 = std::time::Instant::now();
-                let admission = ctx.admission.clone();
-                let result =
-                    run_shard_with_hedge(shard as u32, primary, replica, ctx, limits).await;
+                let (admission, terms) = (ctx.admission.clone(), ctx.terms.clone());
+                let run = hedge::run_shard_with_hedge(shard as u32, copies, ctx, hedge_delay);
+                let result = run.await;
                 if let (Some(admission), Err(error)) = (admission, &result) {
-                    admission.fail(error.clone());
+                    terms.settle(&admission, shard, error);
                 }
-                let wall_ms = t0.elapsed().as_secs_f32() * 1e3;
-                let _ = done_tx.send((shard as u32, wall_ms, result)).await;
+                let _ = done_tx.send((shard as u32, t0.elapsed(), result)).await;
             });
         }
         Ok(workers)
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;

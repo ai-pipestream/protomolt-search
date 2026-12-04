@@ -139,7 +139,6 @@ impl ParentCollapse {
             chunk_floor,
             summaries: Vec::new(),
             floors_sent: self.floors_sent,
-            shards_finished_early: 0,
             shards_floor_pruned: 0,
             // The clustered provider serves rows no shard scan answered for.
             parents_colocated: false,
@@ -162,19 +161,13 @@ impl CoordinatorServiceImpl {
                 chunk_floor: f32::NEG_INFINITY,
                 summaries: Vec::new(),
                 floors_sent: 0,
-                shards_finished_early: 0,
                 shards_floor_pruned: 0,
                 parents_colocated: false,
             });
         }
-        let backend = self
-            .clustered_vectors
-            .as_ref()
-            .expect("clustered parent route is selected only with a backend");
         let ranges = self.product_label_ranges().await?;
-        let allowed = self.clustered_allowed_labels(filters).await?;
-        let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), allowed, None)
+        let mut stream = self
+            .open_clustered_stream(request_id, vector, filters, None)
             .await?;
         let mut collapse = ParentCollapse {
             k: k as usize,

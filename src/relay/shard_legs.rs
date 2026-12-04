@@ -52,7 +52,7 @@ impl RelayService {
                 })
                 .transpose()?;
             if req.k > 0 && !req.vector.is_empty() {
-                opened.frozen.ensure_shard_vector_rows().await;
+                opened.frozen.ensure_shard_vector_rows().await?;
             }
             let child_nonempty: Vec<bool> = (0..opened.children.len())
                 .map(|i| opened.frozen.shard_is_nonempty(i))

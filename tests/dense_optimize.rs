@@ -199,17 +199,6 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn optimize_refuses_a_fleet_whose_answers_a_timer_decides() {
     let (addrs, handles) = graph_fleet().await;
-    // A stream a finish window ends on a timer is never measured.
-    let windowed = CoordinatorServiceImpl::new(addrs.clone())
-        .with_stream_search(true)
-        .with_stream_finish_deadline(Some(std::time::Duration::from_secs(30)));
-    let refused =
-        SearchService::optimize_dense_policy(&windowed, Request::new(optimize_request(false)))
-            .await
-            .unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert!(refused.message().contains("finish window"), "{refused}");
-
     // A hedge races a replica nobody profiled against its primary.
     let hedged = CoordinatorServiceImpl::new(addrs.clone())
         .with_replicas(vec![Some(addrs[1].clone()), None])

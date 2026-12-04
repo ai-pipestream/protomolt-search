@@ -19,8 +19,6 @@ pub(super) struct Base<'a> {
     pub(super) coordinator: &'a CoordinatorServiceImpl,
     pub(super) req: &'a QueryRequest,
     pub(super) plan: &'a Plan<'a>,
-    /// The Stage-2 deadline in epoch microseconds; `0` is unbounded.
-    pub(super) finish_deadline_us: u64,
     pub(super) t_total: Instant,
 }
 

@@ -36,19 +36,12 @@ impl DecomposedRun<'_> {
         initial_floor: Option<f32>,
     ) -> Result<(), Status> {
         let input = self.round.query().input();
-        let backend = coordinator
-            .clustered_vectors
-            .as_ref()
-            .expect("clustered route selected");
         let ranges = coordinator.product_label_ranges().await?;
-        let allowed = coordinator
-            .clustered_allowed_labels(input.filters())
-            .await?;
-        let mut stream = backend
-            .candidate_stream(
+        let mut stream = coordinator
+            .open_clustered_stream(
                 input.request_id(),
-                input.vector().to_vec(),
-                allowed,
+                input.vector(),
+                input.filters(),
                 initial_floor,
             )
             .await?;
@@ -93,7 +86,7 @@ impl DecomposedRun<'_> {
         coordinator: &CoordinatorServiceImpl,
         initial_floor: Option<f32>,
     ) -> Result<(), Status> {
-        coordinator.ensure_shard_vector_rows().await;
+        coordinator.ensure_shard_vector_rows().await?;
         let input = self.round.query().input();
         let limits =
             input
@@ -102,7 +95,7 @@ impl DecomposedRun<'_> {
                 .then_some(crate::pb::StreamIdentityLimits {
                     max_rows: input.k(),
                     max_response_bytes: 32 * 1024 * 1024,
-                    timeout_ms: 60_000,
+                    timeout_ms: coordinator.identity_window_ms(),
                 });
         let open = StreamOpen::new(
             input.request_id(),
@@ -119,15 +112,18 @@ impl DecomposedRun<'_> {
         for (shard, summary) in self.summaries.iter_mut().enumerate() {
             if self.mask.as_ref().is_some_and(|mask| mask.skipped[shard]) {
                 *summary = Some(StreamSearchSummary {
-                    completed: true,
+                    status: crate::pb::QueryStatus::Success as i32,
                     ..Default::default()
                 });
                 remaining -= 1;
             }
         }
         let terminal = self.summaries.clone();
+        fanout.admitted().await;
+        let deadline = coordinator.fanout_deadline();
         while remaining > 0 {
-            let (shard, message) = match fanout.next_message(&self.summaries).await {
+            let next = fanout.next_message_by(deadline, &self.summaries, limits.is_none());
+            let (shard, message) = match next.await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => continue,
                 Err(error) => return fanout.cancel_with(error).await,
@@ -165,6 +161,11 @@ impl DecomposedRun<'_> {
     ) -> Result<bool, Status> {
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
+                if self.summaries[shard].is_some() {
+                    return Err(Status::internal(format!(
+                        "shard {shard} sent rows after certifying its scan"
+                    )));
+                }
                 if batch.hits.len() % 12 != 0 {
                     return Err(Status::internal(format!(
                         "shard {shard} sent a misaligned batch of {} bytes",
@@ -189,9 +190,14 @@ impl DecomposedRun<'_> {
             Some(_) => return Err(Status::internal("unexpected identity exchange on stream")),
             None => return Ok(false),
         };
-        if !summary.completed {
+        if !summary.certified() {
             return Err(Status::internal(format!(
                 "shard {shard} stopped before completing its scan"
+            )));
+        }
+        if self.summaries[shard].is_some() {
+            return Err(Status::internal(format!(
+                "shard {shard} certified its scan twice"
             )));
         }
         self.known.merge_shard(

@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tonic::codegen::{http, Service};
 
+const FAILED: i32 = pipestream_search::pb::QueryStatus::Failed as i32;
+
 #[derive(Default)]
 struct RouteGate {
     route: Option<&'static str>,
@@ -375,6 +377,17 @@ fn public_query() -> pipestream_search::pb::QueryRequest {
     }
 }
 
+/// [`public_query`] as a stream request under a query timeout.
+fn timed_stream(query_timeout_ms: Option<u32>) -> pipestream_search::pb::QueryStreamRequest {
+    pipestream_search::pb::QueryStreamRequest {
+        query: Some(pipestream_search::pb::QueryRequest {
+            query_timeout_ms,
+            ..public_query()
+        }),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn public_query_value_fetch_keeps_the_preselection_lifetime() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
@@ -428,11 +441,7 @@ async fn final_query_validation_rejects_a_retry_that_changed_the_read_generation
             use tokio_stream::StreamExt;
             let mut stream = SearchService::query_stream(
                 &coordinator,
-                tonic::Request::new(QueryStreamRequest {
-                    query: Some(public_query()),
-                    timeout_ms: 10000,
-                    ..Default::default()
-                }),
+                tonic::Request::new(timed_stream(Some(10_000))),
             )
             .await
             .unwrap()
@@ -447,7 +456,7 @@ async fn final_query_validation_rejects_a_retry_that_changed_the_read_generation
                 }
             }
             let done = completion.unwrap();
-            assert!(!done.completed);
+            assert_eq!(done.status, FAILED);
             assert!(done.response.is_none());
             assert_eq!(done.error_code, tonic::Code::FailedPrecondition as u32);
             assert!(done.error_message.contains("query data changed"));
@@ -501,17 +510,17 @@ async fn cursor_rejects_a_new_lifetime_even_when_ids_and_scores_are_unchanged() 
 }
 
 #[tokio::test]
-async fn query_pins_a_reachable_replica_for_selection_values_and_cursor_continuation() {
+async fn query_pins_a_reachable_replica_for_selection_and_values_under_a_failover_warning() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
     let (replica, _, handle) = start(node(&["rust", "rust"]).await).await;
     let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let unavailable = format!("http://{}", unused.local_addr().unwrap());
     drop(unused);
-    let coordinator = coordinator(unavailable)
+    let coordinator = coordinator(unavailable.clone())
         .with_replicas(vec![Some(replica)])
         .with_limits(pipestream_search::coordinator::FanoutLimits {
-            shard_deadline: Some(std::time::Duration::from_secs(2)),
-            hedge_delay: None,
+            shard_timeout: std::time::Duration::from_secs(2),
+            ..Default::default()
         });
     let mut query = public_query();
     query.sort = vec![QuerySort {
@@ -523,18 +532,17 @@ async fn query_pins_a_reachable_replica_for_selection_values_and_cursor_continua
         name: "boost".into(),
         expression: "boost".into(),
     }];
-    let first = SearchService::query(&coordinator, tonic::Request::new(query.clone()))
+    let page = SearchService::query(&coordinator, tonic::Request::new(query))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(first.hits[0].doc_id, 0);
-    assert_eq!(first.hits[0].projected.len(), 1);
-    query.cursor = first.next_cursor;
-    let next = SearchService::query(&coordinator, tonic::Request::new(query))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(next.hits[0].doc_id, 1);
+    assert_eq!(page.hits[0].doc_id, 0);
+    assert_eq!(page.hits[0].projected.len(), 1);
+    assert_eq!(page.status, QueryStatus::Warn as i32);
+    let failover = QueryIssueReason::ReplicaFailover as i32;
+    let issues: Vec<_> = page.issues.iter().map(|i| (i.reason, &i.target)).collect();
+    assert_eq!(issues, vec![(failover, &unavailable)]);
+    assert!(page.next_cursor.is_empty(), "only a complete answer pages");
     handle.abort();
     let _ = handle.await;
 }
@@ -552,17 +560,11 @@ async fn query_stream_deadline_includes_the_initial_version_probe() {
         }
     });
     let coordinator = coordinator(address);
-    let mut stream = SearchService::query_stream(
-        &coordinator,
-        tonic::Request::new(QueryStreamRequest {
-            query: Some(public_query()),
-            timeout_ms: 20,
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+    let mut stream =
+        SearchService::query_stream(&coordinator, tonic::Request::new(timed_stream(Some(20))))
+            .await
+            .unwrap()
+            .into_inner();
     let completion = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
         while let Some(message) = stream.next().await {
             if let query_stream_response::Payload::Completion(done) =
@@ -575,7 +577,7 @@ async fn query_stream_deadline_includes_the_initial_version_probe() {
     })
     .await
     .unwrap();
-    assert!(!completion.completed);
+    assert_eq!(completion.status, FAILED);
     assert!(completion.response.is_none());
     assert_eq!(completion.error_code, tonic::Code::DeadlineExceeded as u32);
     server.abort();
@@ -716,11 +718,7 @@ async fn stream_identity_reads_obey_deadlines_and_client_drop_without_stalling_e
         *service.fetch_gate.lock().unwrap() = Some(gate.clone());
         let mut stream = SearchService::query_stream(
             &coordinator,
-            tonic::Request::new(QueryStreamRequest {
-                query: Some(public_query()),
-                timeout_ms: if deadline { 500 } else { 0 },
-                ..Default::default()
-            }),
+            tonic::Request::new(timed_stream(deadline.then_some(500))),
         )
         .await
         .unwrap()
@@ -748,7 +746,7 @@ async fn stream_identity_reads_obey_deadlines_and_client_drop_without_stalling_e
             let Some(query_stream_response::Payload::Completion(done)) = event.payload else {
                 panic!("identity lookup emitted a hit before it completed")
             };
-            assert!(!done.completed);
+            assert_eq!(done.status, FAILED);
             assert!(done.response.is_none());
             assert_eq!(done.error_code, tonic::Code::DeadlineExceeded as u32);
             assert!(stream.next().await.is_none());

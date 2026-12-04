@@ -118,9 +118,9 @@ skipped floor only defers pruning.
 
 **Pooled channels, deadlines, hedged retries.** One lazily-established
 HTTP/2 channel per node serves every concurrent query (per-query
-connection setup was pure overhead on the fan-out path). Per-shard
-deadlines (`shard_deadline_ms`) convert a stalled shard into a fast
-failure, and shards with a configured replica get a hedged second
+connection setup was pure overhead on the fan-out path). The shard
+safety timeout (`shard_timeout_ms`) turns a stalled shard into a named
+`SHARD_TIMEOUT` issue or a failed query, and shards with a configured replica get a hedged second
 search after `hedge_delay_ms` — first success wins, and exactness makes
 the two answers interchangeable, so a hedge can never cost correctness.
 It can cost throughput: a latency-triggered hedge selects for the

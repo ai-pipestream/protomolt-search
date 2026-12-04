@@ -84,11 +84,11 @@ impl<'a> DecomposedRun<'a> {
                 true,
             );
             let mut client = coordinator.node_client(node)?;
+            let asked = coordinator.shard_call(shard, coordinator.fanout_deadline());
             tasks.push(tokio::spawn(async move {
-                client
-                    .shard_legs(request)
-                    .await
-                    .map(|response| (shard as u32, response.into_inner()))
+                let call = client.shard_legs(request);
+                let response = asked.answer("hybrid lexical leg", call).await?;
+                Ok((shard as u32, response))
             }));
         }
         Ok(tasks)

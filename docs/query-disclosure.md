@@ -18,6 +18,14 @@ unavailable, not measured zero:
   live filter selectivity, both selectivity bounds and the enumerate threshold
   in its policy point, and the filter regime counts (searches per segment).
 
+`status`, the shard counts and `timed_out` of `coverage`, and the `reason`,
+`stage` and `shard` of each issue are never withheld: a restricted caller
+still learns that its answer is partial and why. An issue's `target` (a
+shard address), `detail` (the error as it was received) and `rows_retained`
+are emptied, and `shard_stats` is cleared, because they describe the fleet
+and rows the caller may not be entitled to count. See
+[query status](query-status.md).
+
 The response retains authorized hits, ranks, scores, groups, aggregates,
 projections and other field-authorized content. It also retains request and
 cursor continuity, served topology generation, requested/resolved traversal,

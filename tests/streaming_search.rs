@@ -110,7 +110,10 @@ async fn streaming_matches_monolithic_and_fanout_exactly() {
 
         assert_eq!(streamed.summaries.len(), N_SHARDS);
         for (shard, summary) in streamed.summaries.iter().enumerate() {
-            assert!(summary.completed, "query {qi}: shard {shard} not completed");
+            assert!(
+                summary.certified(),
+                "query {qi}: shard {shard} not completed"
+            );
             assert_eq!(
                 summary.blocks_scanned,
                 (SHARD_ROWS / CHUNK) as u64,
@@ -160,7 +163,7 @@ async fn streaming_matches_on_seeded_default_cluster() {
             .await
             .expect("classic fanout");
         assert_eq!(got, bits(&fanout.hits), "query {qi}: streaming != fan-out");
-        assert!(streamed.summaries.iter().all(|s| s.completed));
+        assert!(streamed.summaries.iter().all(|s| s.certified()));
     }
     cluster.shutdown().await;
 }
@@ -277,8 +280,9 @@ async fn grpc_stop_returns_an_incomplete_node_certificate() {
             break summary;
         }
     };
-    assert!(
-        !summary.completed,
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32,
         "a stopped scan cannot certify exactness"
     );
     assert!(

@@ -1,6 +1,6 @@
 //! Batching, exact scalar rescoring, and mid-stream control hook for HNSW streaming search.
 
-use crate::vector::{VectorStreamBatch, VectorStreamControl, VectorStreamEndReason};
+use crate::vector::{VectorStreamBatch, VectorStreamControl};
 
 use super::graph::Hook;
 
@@ -16,13 +16,12 @@ const STREAM_FIRST_FLUSH_ROWS: usize = 8;
 /// Streaming walk hook: rescores every allowed row with the scalar scorer,
 /// buffers hits at or above the floor, emits batches ordered score descending
 /// then row ascending, polls `control` after each expansion, and applies
-/// raised floors, hop-boundary early finish, or stop decisions.
+/// raised floors or stop decisions.
 pub(super) struct StreamHook<'a> {
     pub(super) query_index: usize,
     pub(super) query: &'a [f32],
     pub(super) node_to_row: Option<&'a [u32]>,
     pub(super) floor: &'a mut f32,
-    pub(super) allow_early_finish: bool,
     pub(super) hops: usize,
     pub(super) flushed_once: bool,
     pub(super) scores: Vec<f32>,
@@ -30,7 +29,6 @@ pub(super) struct StreamHook<'a> {
     pub(super) sink: &'a mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
     pub(super) control: &'a mut dyn FnMut() -> VectorStreamControl,
     pub(super) stopped: bool,
-    pub(super) finish_reason: Option<VectorStreamEndReason>,
     pub(super) emitted: usize,
 }
 
@@ -41,7 +39,6 @@ impl<'a> StreamHook<'a> {
         query: &'a [f32],
         node_to_row: Option<&'a [u32]>,
         floor: &'a mut f32,
-        allow_early_finish: bool,
         sink: &'a mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &'a mut dyn FnMut() -> VectorStreamControl,
     ) -> Self {
@@ -50,7 +47,6 @@ impl<'a> StreamHook<'a> {
             query,
             node_to_row,
             floor,
-            allow_early_finish,
             hops: 0,
             flushed_once: false,
             scores: Vec::with_capacity(STREAM_BATCH_ROWS),
@@ -58,7 +54,6 @@ impl<'a> StreamHook<'a> {
             sink,
             control,
             stopped: false,
-            finish_reason: None,
             emitted: 0,
         }
     }
@@ -69,15 +64,6 @@ impl<'a> StreamHook<'a> {
             VectorStreamControl::RaiseFloor(raised) => {
                 if raised > *self.floor {
                     *self.floor = raised;
-                }
-            }
-            VectorStreamControl::Finish { deadline } => {
-                if self.allow_early_finish && self.finish_reason.is_none() {
-                    self.finish_reason = Some(if deadline {
-                        VectorStreamEndReason::Deadline
-                    } else {
-                        VectorStreamEndReason::FinishRequested
-                    });
                 }
             }
             VectorStreamControl::Stop => self.stopped = true,
@@ -145,19 +131,18 @@ impl Hook for StreamHook<'_> {
 
     fn hop(&mut self) -> bool {
         self.hops += 1;
-        if !self.stopped && self.finish_reason.is_none() {
+        if !self.stopped {
             let decision = (self.control)();
             self.apply(decision);
         }
         if !self.stopped
-            && self.finish_reason.is_none()
             && !self.flushed_once
             && self.hops >= STREAM_FIRST_FLUSH_HOPS
             && self.scores.len() >= STREAM_FIRST_FLUSH_ROWS
         {
             self.flush();
         }
-        !self.stopped && self.finish_reason.is_none()
+        !self.stopped
     }
 
     #[inline]

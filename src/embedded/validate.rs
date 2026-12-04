@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::{
     EmbeddedDocumentCatalogConfig, EmbeddedError, EmbeddedSearchConfig, EmbeddedShardConfig,
@@ -58,6 +59,19 @@ fn validate_limits(config: &EmbeddedSearchConfig) -> Result<(), EmbeddedError> {
         return Err(EmbeddedError::InvalidConfig(
             "embedded max_rerank_bytes must be positive".to_string(),
         ));
+    }
+    let limits = config.fanout_limits;
+    validate_safety_timeout("shard_timeout", limits.shard_timeout)?;
+    validate_safety_timeout("query_timeout", limits.query_timeout)
+}
+
+/// A safety timeout within what a request may itself ask.
+fn validate_safety_timeout(name: &str, timeout: Duration) -> Result<(), EmbeddedError> {
+    let max = crate::coordinator::MAX_TIMEOUT_MS;
+    if !(1..=u128::from(max)).contains(&timeout.as_millis()) {
+        return Err(EmbeddedError::InvalidConfig(format!(
+            "embedded {name} must be 1 ms to {max} ms, got {timeout:?}"
+        )));
     }
     Ok(())
 }
@@ -159,4 +173,47 @@ pub(super) fn first_existing_artifact(index_path: &Path) -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|path| path.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordinator::{FanoutLimits, MAX_TIMEOUT_MS};
+
+    fn limits(shard_ms: u64, query_ms: u64) -> EmbeddedSearchConfig {
+        let mut config = EmbeddedSearchConfig::single(EmbeddedShardConfig::in_memory(0));
+        config.fanout_limits = FanoutLimits {
+            shard_timeout: Duration::from_millis(shard_ms),
+            query_timeout: Duration::from_millis(query_ms),
+            hedge_delay: None,
+        };
+        config
+    }
+
+    #[test]
+    fn a_safety_timeout_outside_what_a_request_may_ask_is_refused() {
+        let max = u64::from(MAX_TIMEOUT_MS);
+        for (mut config, named) in [
+            (limits(0, 1), "shard_timeout"),
+            (limits(max + 1, 1), "shard_timeout"),
+            (limits(1, 0), "query_timeout"),
+            (limits(1, max + 1), "query_timeout"),
+        ] {
+            let error = validate_config(&mut config).expect_err("out of range");
+            assert!(matches!(error, EmbeddedError::InvalidConfig(_)));
+            assert!(error.to_string().contains(named), "{error}");
+        }
+        for mut config in [limits(1, 1), limits(max, max)] {
+            validate_config(&mut config).expect("within range");
+        }
+    }
+
+    #[test]
+    fn the_default_configuration_runs_under_the_two_minute_timeouts_and_accepts_a_partial_answer() {
+        let config = EmbeddedSearchConfig::single(EmbeddedShardConfig::in_memory(0));
+        let two_minutes = Duration::from_millis(120_000);
+        assert_eq!(config.fanout_limits.shard_timeout, two_minutes);
+        assert_eq!(config.fanout_limits.query_timeout, two_minutes);
+        assert!(config.allow_partial_results);
+    }
 }

@@ -178,7 +178,13 @@ async fn a_failed_certificate_cannot_carry_results_or_be_followed_by_hits() {
     let failed = pb::QueryStreamResponse {
         payload: Some(pb::query_stream_response::Payload::Completion(
             pb::QueryStreamCompletion {
-                completed: false,
+                status: pb::QueryStatus::Failed as i32,
+                issues: vec![pb::QueryIssue {
+                    reason: pb::QueryIssueReason::IntegrityError as i32,
+                    target: "SECRET".into(),
+                    detail: "SECRET".into(),
+                    ..Default::default()
+                }],
                 response: Some(pb::QueryResponse {
                     executed: "SECRET".into(),
                     ..Default::default()
@@ -212,7 +218,15 @@ async fn a_failed_certificate_cannot_carry_results_or_be_followed_by_hits() {
     let Some(pb::query_stream_response::Payload::Completion(end)) = event.payload else {
         panic!("completion")
     };
-    assert!(!end.completed);
+    assert_eq!(end.status, pb::QueryStatus::Failed as i32);
+    assert_eq!(
+        end.issues,
+        vec![pb::QueryIssue {
+            reason: pb::QueryIssueReason::IntegrityError as i32,
+            ..Default::default()
+        }],
+        "the reason of a failure is disclosed, the fleet behind it is not"
+    );
     assert!(end.response.is_none() && end.scoring_fingerprints.is_empty());
     assert_eq!(end.final_revision, 4);
     assert_eq!(end.error_code, Code::FailedPrecondition as u32);
@@ -223,7 +237,7 @@ async fn a_failed_certificate_cannot_carry_results_or_be_followed_by_hits() {
 #[tokio::test]
 async fn successful_certificates_cannot_smuggle_error_details() {
     let mut completion = pb::QueryStreamCompletion {
-        completed: true,
+        status: pb::QueryStatus::Success as i32,
         response: Some(pb::QueryResponse::default()),
         ..Default::default()
     };
