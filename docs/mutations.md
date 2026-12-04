@@ -153,7 +153,25 @@ is written); a work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
-closing flush has not run; a tail caught mid-row.
+closing flush has not run; a stale commit marker (below); a tail caught
+mid-row.
+
+A stale marker is one CompactShard refuses as stale: it is on disk while the
+node keeps serving with no cutover pending. Its cutover committed (a closing
+flush that could not remove the marker) or never published (a marker write
+that failed once the marker was in place), and the shard serves what
+`segments.json` lists. Writes and flushes go on, so its rollback at the next
+open ("Crash safety") would restore the manifest copy under a live-doc
+overlay written since: rows flushed since can be lost, rows deleted before
+the cutover can come back, or the open fails. A new run would write its own
+copy over the one that rollback restores. Resolve it by hand without
+restarting the node first: remove the marker and
+`segments.json.pre-compact`, then `sync`, so a crash cannot bring the marker
+back. Segment directories the marker names that `segments.json` does not
+list are no longer served; remove them too (a run without a WAL refuses an
+unpublished `cmp-*` directory by name). A rollback that panics in the
+running node is not this case: the node stops answering and no refusal is
+given.
 
 ### A row caught between its two calls
 
@@ -194,8 +212,9 @@ operator archives it (`docs/resharding.md`, retention).
 The cutover writes `<index>.compact-commit` before it renames anything and
 removes it only after the closing flush has put the new generation's images
 on disk; the old generation is retired after that. A marker found at open
-(`recover_generation`) means the closing flush never ran, and the node rolls
-back: it restores `<index>.snap-old` or removes the compacted generation
+(`recover_interrupted`) means the closing flush never ran (a stale one, left
+while the node ran, is the exception: see the refusals above), and the node
+rolls back: it restores `<index>.snap-old` or removes the compacted generation
 directory, restores `segments.json` from the copy the cutover kept and
 removes the staged segments, removes the rewritten WAL generation, and
 removes the marker — every rename undone where it happened and skipped
@@ -217,10 +236,14 @@ without a marker. A marker whose rename landed before its directory sync
 failed counts as written and is rolled back at once, before a later seal can
 publish past the manifest copy it would restore. That rollback, like the one
 after a publication that fails past the marker, leaves the work directory. A
-marker on disk that is not the run's own is left in place, and an operator
-has to resolve it before the shard reopens: its rollback would restore the
-manifest copy this run just wrote. A marker that cannot be read keeps the
-staged outputs and the work directory, so the next run is refused by name.
+marker on disk that is not the run's own (the preflight refuses one already
+there and nothing else in the node writes one during a run, so only
+something outside the node could have put it there; the check is defense
+in depth) is left in place, and an operator has to resolve it before the
+shard reopens: its rollback would restore the manifest copy this run just
+wrote. A marker that cannot be read keeps the staged outputs and the work
+directory. Either one stays on disk,
+so the next run refuses it as a stale marker.
 
 ### Costs
 
