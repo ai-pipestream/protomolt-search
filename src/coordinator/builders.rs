@@ -4,6 +4,22 @@ mod knobs;
 
 use super::*;
 
+/// A coordinator's count of membership ID decodes. Only the builders make
+/// one and it has no `Default`, so a clone always shares its owner's count;
+/// a copy counts elsewhere only if handed another coordinator's.
+#[derive(Clone)]
+pub(super) struct IdDecodes(Arc<AtomicU64>);
+
+impl IdDecodes {
+    pub(super) fn shared(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.0)
+    }
+
+    pub(super) fn get(&self) -> u64 {
+        self.0.load(AtomicOrdering::Relaxed)
+    }
+}
+
 impl CoordinatorServiceImpl {
     /// A coordinator over the given shard nodes (fan-out order = shard
     /// index for merge tie-breaks).
@@ -59,6 +75,7 @@ impl CoordinatorServiceImpl {
             write_gate: Arc::new(tokio::sync::RwLock::new(())),
             cutover_guard: Arc::new(Mutex::new(None)),
             cutover_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            membership_id_decodes: IdDecodes(Arc::new(AtomicU64::new(0))),
             phrase_index: None,
             query_progress: None,
             surface_lexicon: None,
