@@ -127,8 +127,10 @@ fn error_chain(error: impl std::error::Error) -> String {
     text
 }
 
-/// The HTTPS connector: rustls with `ring` (the provider tonic links),
-/// the web's roots plus the cluster CA from `--tls-ca`, HTTP/1.1.
+/// The HTTPS connector: rustls with its process provider, which rustls
+/// takes from the one backend the build enables, `ring` (the provider
+/// tonic links), and the web's roots plus the cluster CA from `--tls-ca`,
+/// HTTP/1.1.
 #[cfg(feature = "tls")]
 fn https_connector(
 ) -> Result<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>
@@ -144,13 +146,9 @@ fn https_connector(
                 .map_err(|e| format!("cluster CA certificate: {e}"))?;
         }
     }
-    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| format!("TLS protocol versions: {e}"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok(hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(config)
         .https_or_http()
