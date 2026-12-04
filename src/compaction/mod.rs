@@ -80,7 +80,7 @@ pub fn marker_path(index_path: &Path) -> PathBuf {
 
 /// The copy of the segment-set manifest a segmented cutover keeps for
 /// rollback, beside the live one.
-fn manifest_backup_path(root: &Path) -> PathBuf {
+pub(crate) fn manifest_backup_path(root: &Path) -> PathBuf {
     let mut name = SegmentCatalog::manifest_path(root).as_os_str().to_owned();
     name.push(".pre-compact");
     PathBuf::from(name)

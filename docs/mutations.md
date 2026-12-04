@@ -153,7 +153,26 @@ is written); a work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
-commit has not landed; a tail caught mid-row.
+commit has not landed; a stale commit marker (below); a tail caught mid-row.
+
+A stale marker is one CompactShard refuses as stale: it is on disk while the
+node keeps serving with no cutover pending. The node leaves one only after a
+marker write that failed and left a marker it cannot read or that is not its
+own ("Crash safety"); otherwise something outside the node put it there. The
+shard serves what `segments.json` lists, and every Flush, seal, segment
+publication, snapshot install and WAL read refuses while the marker is
+there, so no row is acked that its rollback at the next open would drop. A
+new run would write its own copy over the one that rollback restores.
+Resolve it by hand without restarting the node first, since a restart rolls
+back to what the marker names (or stops on one it cannot read) and can drop the
+rows written since: remove the marker and `segments.json.pre-compact`, then
+`sync`, so a crash cannot bring the marker back. The shard then flushes
+again and keeps every row it serves; a kept `<index>.live.pre-compact` may
+stay, since nothing reads it without a marker and the next open removes it.
+Segment directories the marker names that `segments.json` does not list are
+not served; remove them too (a run without a WAL refuses an unpublished
+`cmp-*` directory by name). A rollback that panics in the running node is
+not this case: the node stops answering and no refusal is given.
 
 ### A row caught between its two calls
 
@@ -196,25 +215,27 @@ Removing that marker, with the directory sync after it, is the commit: the
 closing flush runs it once the new generation's images are on disk, and the
 commit then retires the replaced segments (the superseded WAL generation
 stays as history, as above). A marker found at open (`recover_interrupted`)
-means the cutover never committed, and the node rolls back: it writes the
-manifest copy the cutover kept over `segments.json`, removes every segment
-directory that manifest does not publish (the staged outputs, whatever the
-new generation sealed, and staging temporaries), puts back the live-docs
-sidecar the cutover kept, removes the rewritten WAL generation, removes the
-marker, and then the manifest copy. Every step can run again (the manifest
-is rewritten from the copy, and the other steps skip what is already
-undone), so a rollback that is itself interrupted runs again at the next
-open; an open with no marker removes a manifest copy left behind. A marker
-that cannot be read, one of another format, or one without a manifest copy
-that parses (a state the cutover never leaves) stops the open before
-anything changes. The generation the rollback returns to is
-the one the shard was on, which holds every row a Flush acked: the product's
+means a cutover never committed (a stale one, left while the node ran, is
+resolved by hand instead: see the refusals above), and the node rolls back:
+it writes the manifest copy the cutover kept over `segments.json` (a catalog
+that had no manifest is left without one if the cutover had not published
+yet, and gets an empty one if it had), removes every segment directory that
+manifest does not publish (the staged outputs, whatever the new generation
+sealed, and staging temporaries), puts back the live-docs sidecar the
+cutover kept, removes the rewritten WAL generation, removes the marker, and
+then the manifest copy. Every step can run again (the manifest is rewritten
+from the copy, and the other steps skip what is already undone), so a
+rollback that is itself interrupted runs again at the next open; an open
+with no marker removes a manifest copy or a kept sidecar left behind. A
+marker that cannot be read, one of another format, or one without a
+manifest copy that parses (a state the cutover never leaves) stops the open
+before anything changes. The generation the rollback returns to is the one
+the shard was on, which holds every row a Flush acked: the product's
 durability point is `Flush`, and no Flush acks and no WAL read serves a
 record until the cutover commits, nor while a marker is on disk with no
-cutover pending. Rows ingested between
-the cutover and the commit are lost by a rollback exactly as un-flushed
-ingest always is. The work directory is left for inspection after a rollback
-and refused by name until removed.
+cutover pending. Rows ingested between the cutover and the commit are lost
+by a rollback exactly as un-flushed ingest always is. The work directory is
+left for inspection after a rollback and refused by name until removed.
 
 The cutover keeps the live-docs sidecar it found as
 `<index>.live.pre-compact`, a hard link taken under the shard's write lock:
@@ -227,28 +248,34 @@ where they are missing.
 
 Before the marker nothing is published. A run without a WAL whose install is
 refused there (the serving layout or snapshot changed, the catalog's
-publication is uncertain, or the sidecar cannot be kept, or the manifest
-copy or the marker cannot be written) answers that refusal and removes its
-staged outputs and its work directory, so the same request runs once the
-cause is cleared; an uncertain publication is settled by reopening the
-shard. Only the kept sidecar and the manifest copy may stay (nothing reads
-them without a marker, the next open removes the copy, and the next cutover
-replaces both), and the copy's temporary file
+publication is uncertain, the sidecar cannot be kept, or the manifest copy
+or the marker cannot be written) answers that refusal and removes its staged
+outputs and its work directory, so the same request runs once the cause is
+cleared; an uncertain publication is settled by reopening the shard. A run
+with a WAL refused there removes its staged outputs and, as after any of its
+failures, leaves the work directory. Only the kept sidecar and the manifest
+copy may stay (nothing reads them without a marker, the next open removes
+both, and the next cutover replaces both), and the copy's temporary file
 `segments.json.pre-compact.tmp-<pid>` after a write that failed, which
-nothing reads and a run under another process id leaves alone. On this path
-a marker whose rename landed before its directory sync failed counts as
-written and is rolled back at once, so the shard keeps flushing; a run with
-a WAL leaves that marker in place, and the refusals below hold until a
-reopen rolls it back. The rollback at once, like the one after a
-publication that fails past the marker, leaves the work directory. A marker
-on disk that is not the run's own is left in place, and an operator
-has to resolve it before the shard reopens: its rollback would restore the
-manifest copy and the sidecar copy this run just wrote. A marker that cannot
-be read keeps the staged outputs and the work directory, so the next run is
-refused by name. While any marker is on disk with no cutover pending,
-Flush, seals, segment publication, snapshot installs and WAL reads refuse,
-naming it, because the next open rolls the shard back to the manifest it
-names, or stops if it cannot read the marker.
+nothing reads and a run under another process id leaves alone.
+
+On both paths, a marker whose rename landed before its directory sync failed
+counts as written and is rolled back at once, while the cutover still holds
+its fences; left for the next open, it would make every Flush and seal
+refuse until then. That rollback, like the one after a publication that
+fails past the marker, leaves the work directory. A marker on disk that is
+not the run's own (the preflight refuses one already there and nothing else
+in the node writes one during a run, so only something outside the node
+could have put it there; the check is defense in depth) is left in place:
+its rollback would restore the manifest copy and the sidecar copy this run
+just wrote. A marker that cannot be read is left in place too, and a run
+without a WAL keeps its staged outputs and its work directory after one, so
+the next run is refused by name. Either marker stays on disk as a stale
+marker (above), for an operator to resolve before the shard reopens. While
+any marker is on disk with no cutover pending, Flush, seals, segment
+publication, snapshot installs and WAL reads refuse, naming it, because the
+next open rolls the shard back to the manifest it names, or stops if it
+cannot read the marker.
 
 A closing flush that cannot commit fails and leaves the cutover pending,
 whether it failed before the commit or could not remove the marker or sync
