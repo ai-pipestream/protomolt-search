@@ -22,6 +22,8 @@ pub(crate) struct DenseScanExecution {
     pub(crate) fp32_logical_bytes: u64,
     pub(crate) fp32_pages_touched: u64,
     pub(crate) fp32_tasks: u32,
+    /// Shards the fan-out's placement mask kept the request from.
+    pub(crate) shards_skipped: u32,
 }
 
 pub(crate) fn dense_status(error: crate::dense_execution::DenseExecutionError) -> Status {
@@ -43,6 +45,19 @@ impl CoordinatorServiceImpl {
             .lock()
             .expect("shard vector row cache poisoned");
         cache.get(addr).copied().unwrap_or(1) > 0
+    }
+
+    /// The evidence of one unary fan-out: its consulted shards' scan stats,
+    /// and the shards its mask skipped.
+    pub(in crate::coordinator) fn evidence_from_fanout(
+        &self,
+        result: &FanoutResult,
+        rows: u64,
+    ) -> DenseScanExecution {
+        DenseScanExecution {
+            shards_skipped: result.shards_skipped.len() as u32,
+            ..self.evidence_from_shard_stats(&result.consulted_stats(), rows)
+        }
     }
 
     pub(in crate::coordinator) fn evidence_from_shard_stats(
@@ -181,6 +196,7 @@ impl CoordinatorServiceImpl {
         exec.evidence.regimes = regimes.to_proto();
         exec.evidence.shards_floor_pruned = shards_floor_pruned;
         exec.evidence.rows = rows;
+        exec.shards_skipped = skipped.map_or(0, |mask| mask.iter().filter(|&&s| s).count() as u32);
         exec
     }
 }

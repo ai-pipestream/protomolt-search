@@ -149,6 +149,7 @@ pub(crate) use aggregate_plan::CompiledAggregate;
 use aggregate_plan::FacetedHits;
 pub use aggregate_plan::FetchedValues;
 pub(crate) use aggregate_plan::PctMerge;
+use aggregate_plan::RoundPrune;
 pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;

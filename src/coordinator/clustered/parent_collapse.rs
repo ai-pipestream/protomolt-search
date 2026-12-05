@@ -147,15 +147,17 @@ impl ParentCollapse {
 }
 
 impl CoordinatorServiceImpl {
+    /// The top-k parents from the clustered provider, and how many product
+    /// shards the filter pass's placement mask skipped.
     pub(in crate::coordinator) async fn clustered_parent_collapse(
         &self,
         request_id: &str,
         vector: &[f32],
         k: u32,
         filters: &RequestFilters,
-    ) -> Result<CollapseStreamResult, Status> {
+    ) -> Result<(CollapseStreamResult, u32), Status> {
         if k == 0 {
-            return Ok(CollapseStreamResult {
+            let empty = CollapseStreamResult {
                 hits: Vec::new(),
                 groups: Vec::new(),
                 chunk_floor: f32::NEG_INFINITY,
@@ -163,11 +165,13 @@ impl CoordinatorServiceImpl {
                 floors_sent: 0,
                 shards_floor_pruned: 0,
                 parents_colocated: false,
-            });
+            };
+            return Ok((empty, 0));
         }
         let ranges = self.product_label_ranges().await?;
+        let mask = self.clustered_mask(request_id, filters);
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, None)
+            .open_clustered_stream(request_id, vector, filters, mask.as_ref(), None)
             .await?;
         let mut collapse = ParentCollapse {
             k: k as usize,
@@ -196,7 +200,8 @@ impl CoordinatorServiceImpl {
                 collapse.labels.len()
             )));
         }
-        Ok(collapse.finish())
+        let shards_skipped = mask.map_or(0, |mask| mask.skipped_count());
+        Ok((collapse.finish(), shards_skipped))
     }
 }
 

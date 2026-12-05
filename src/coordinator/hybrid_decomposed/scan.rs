@@ -42,6 +42,7 @@ impl DecomposedRun<'_> {
                 input.request_id(),
                 input.vector(),
                 input.filters(),
+                self.mask.as_ref(),
                 initial_floor,
             )
             .await?;
