@@ -71,15 +71,6 @@ pub(super) fn summed_patience_stopped(summaries: &[StreamSearchSummary]) -> u32 
     })
 }
 
-pub(super) fn count_shards_finished_early(summaries: &[StreamSearchSummary]) -> u32 {
-    summaries
-        .iter()
-        .filter(|summary| {
-            crate::vector::VectorStreamEndReason::from_proto(summary.end_reason).is_early_finish()
-        })
-        .count() as u32
-}
-
 pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u32 {
     summaries
         .iter()
@@ -89,18 +80,6 @@ pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u3
                     == crate::vector::VectorStreamEndReason::FloorPruned
         })
         .count() as u32
-}
-
-/// Quorum of active shards that must report scan completion before the
-/// coordinator arms its top-`k` stillness settle window: never self-triggers
-/// on a single-shard scan (`1`), `1` on 2 shards, and `floor(3*N/4)` clamped
-/// to `[1, N-1]` on larger fleets (`3` on 4, `6` on 8-9, `12` on 16).
-pub(super) fn finish_quorum(active_shards: usize) -> usize {
-    if active_shards <= 1 {
-        1
-    } else {
-        (active_shards * 3 / 4).max(1).min(active_shards - 1)
-    }
 }
 
 /// Outcome of one coordinator fan-out: the merged global top-k plus the
@@ -120,10 +99,16 @@ pub struct FanoutResult {
     /// Per-shard wall time in milliseconds as measured at the
     /// coordinator (shard index, ms), in completion order.
     pub shard_wall_ms: Vec<(u32, f32)>,
-    /// Hedge legs launched during this fan-out, and how many of them
-    /// returned before their primary.
+    /// Hedge legs launched during this fan-out, in every pass it ran, and
+    /// how many of them returned before their primary.
     pub hedges_fired: u64,
     pub hedge_wins: u64,
+    /// Passes this fan-out dropped and ran again because a shard it went
+    /// on without, or the copy of a shard whose answer it did not take,
+    /// had raised the floor; and how many of them the floors of such
+    /// copies would have dropped on their own.
+    pub passes_dropped: u64,
+    pub passes_dropped_other_copy: u64,
     pub rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,
     /// Shards the placement mask skipped. Each still has an empty entry in
     /// `shard_hits` and a `None` in `shard_stats`, but none was consulted.
@@ -160,13 +145,11 @@ pub struct CollapseStreamResult {
     /// One ULP below the k-th best parent score, or -inf when fewer
     /// than k parents exist.
     pub chunk_floor: f32,
-    /// Every shard's terminal summary (all certified `completed`).
+    /// Every shard's terminal summary. A shard the request went on without
+    /// has a stand-in that says so.
     pub summaries: Vec<StreamSearchSummary>,
     /// Parent-floor raises pushed to the fleet.
     pub floors_sent: u64,
-    /// Shards whose walk ended cleanly via `FinishStreamSearch` (`FINISH_REQUESTED`
-    /// or `DEADLINE`).
-    pub shards_finished_early: u32,
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,
@@ -180,14 +163,11 @@ pub struct StreamFanoutResult {
     /// Merged global top-k, in the same total order as
     /// [`FanoutResult::hits`].
     pub hits: Vec<ScoredHit>,
-    /// Per-shard terminal summaries, shard order; every one certified
-    /// `completed`.
+    /// Per-shard terminal summaries, shard order. A shard the request went
+    /// on without has a stand-in that says so.
     pub summaries: Vec<StreamSearchSummary>,
     /// Floor raises this coordinator broadcast.
     pub floors_sent: u64,
-    /// Shards whose walk ended cleanly via `FinishStreamSearch` (`FINISH_REQUESTED`
-    /// or `DEADLINE`).
-    pub shards_finished_early: u32,
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,

@@ -88,7 +88,7 @@ impl DecomposedRun<'_> {
                 .then_with(|| a.0.cmp(&b.0))
         });
         ranked.truncate(self.bounds.k);
-        self.resolve_candidates(&ranked).await?;
+        self.resolve_candidates(coordinator, &ranked).await?;
         Ok(ranked
             .into_iter()
             .map(|(doc, shard, vector, bm25, fused)| HybridHit {
@@ -109,6 +109,7 @@ impl DecomposedRun<'_> {
 
     pub(super) async fn resolve_candidates(
         &mut self,
+        coordinator: &CoordinatorServiceImpl,
         ranked: &[RankedCandidate],
     ) -> Result<(), Status> {
         if let Some(mut session) = self.identity.take() {
@@ -127,7 +128,7 @@ impl DecomposedRun<'_> {
                     &hits,
                     &self.summaries,
                     &mut session.terminal,
-                    &session.limits,
+                    &coordinator.exchange_limits(&session.limits),
                 )
                 .await?;
             for ((_, doc), candidate) in candidates {

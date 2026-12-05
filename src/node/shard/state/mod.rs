@@ -125,8 +125,9 @@ pub(crate) struct ShardState {
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
     pub(crate) stats_incarnation: crate::stats_identity::StatsIncarnation,
-    /// Compaction cutover awaiting its closing flush; rolls back on restart
-    /// until `Flush` retires its marker.
+    /// Compaction cutover awaiting its commit, which its closing flush runs
+    /// and every later `Flush` retries; rolls back on restart until a Flush
+    /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
 }
 

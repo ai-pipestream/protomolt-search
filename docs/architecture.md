@@ -134,12 +134,14 @@ a successful result, which is why this narrow lane is allowed to be UDP.
 
 The result is still exact, and that claim is structural rather than
 statistical. Every node ends its stream with a node-issued completion frame,
-the coordinator answers only after all frames arrive with `completed=true`,
-and candidates that were emitted before a floor passed them are filtered at
-the merge. A node certifies `completed=true` only for a scan that ended
-without reading `Stop`; a `Stop` can lose the race with that end, so the
-coordinator discards whatever a stream delivers after it sent `Stop`. The
-distributed answer is bitwise identical to running the same query on one
+the coordinator answers `QUERY_STATUS_SUCCESS` only after all frames arrive
+with that status, and candidates that were emitted before a floor passed them
+are filtered at the merge. A node certifies `QUERY_STATUS_SUCCESS` only for a
+scan that ended without reading `Stop`; a `Stop` can lose the race with that
+end, so the coordinator discards whatever a stream delivers after it sent
+`Stop`, and cancellation never yields a success. An answer without a shard is
+`QUERY_STATUS_WARN` and names the shard ([query status](query-status.md)).
+The distributed answer is bitwise identical to running the same query on one
 machine, and the test suite pins that equivalence.
 
 Cancellation is not early completion. A node may eventually finish before
@@ -151,7 +153,7 @@ upper bound over every unvisited block is below the current inclusive floor:
 \]
 
 That proof is node-local and would still produce a node-issued
-`completed=true`. The current TurboVec streaming API exposes live floor control
+`QUERY_STATUS_SUCCESS`. The current TurboVec streaming API exposes live floor control
 but no remaining-range bound, so nodes currently traverse every logical scan
 chunk of each segment they open unless cancelled. Since 2026-09-05 a sealed
 segment whose column summary rules out the request's filter is not opened at
@@ -175,7 +177,8 @@ Beyond plain vector search, the coordinator owns:
   evaluation; exactness is what makes a single query usable as evidence
 - guardrails: a configurable max_k bounds every client-facing depth, and a
   request above it is refused with both numbers named rather than clamped;
-  per-shard deadlines and hedged replica retries bound tail latency
+  a per-shard safety timeout names a shard that never answers, and hedged
+  replica retries bound tail latency
 
 The public `Query` API owns selection, boosts, generic scoring, projections,
 and paging. `QueryStream` runs that same contract while exposing replacement

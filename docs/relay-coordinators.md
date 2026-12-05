@@ -48,12 +48,21 @@ The relay's terminal summary is issued only after every child's: sums of
 the children's counts, the union of their column-known flags (the root's
 typo rule reads them), and the one scoring fingerprint every child
 reported. A child error, a child stopping before completing, a missing
-fingerprint, or fingerprints that differ fail the attempt with an error.
-A parent's `Stop` that the relay reads before its last child's summary
-yields `completed = false`; nothing orders it against that summary, so a
-relay that reads it later may still answer complete, as a node may, and
-the parent discards what follows its `Stop`. The relay keeps no heap and
-raises no floor of its own, because `StartStreamSearch` carries no k.
+fingerprint, or fingerprints that differ fail the attempt with the child's
+own error code. A parent's `Stop` that the relay reads before its last
+child's summary yields `QUERY_STATUS_WARN`; nothing orders it against that
+summary, so a relay that reads it later may still answer
+`QUERY_STATUS_SUCCESS`, as a node may, and the parent discards what follows
+its `Stop`. The relay keeps no heap and raises no floor of its own, because
+`StartStreamSearch` carries no k.
+
+When the parent's Start sets `allow_partial_results`, a child that cannot
+be reached, runs out of capacity or does not finish inside the relay's shard
+timeout is left out instead: the relay goes on with the other children and
+its summary reports `QUERY_STATUS_WARN`, a `coverage` that counts the leaf
+shards below it, and one issue per child it went on without, with that
+child's address. The batches the child had already sent stay with the
+parent. Any other child error still fails the attempt.
 
 When `identity_limits` is present, the relay also forwards the
 [snapshot-bound identity exchange](dense-identity.md). Child readiness includes
@@ -138,6 +147,11 @@ it does over leaves, and with `tie_complete` the union holds every
 child's boundary tie group, so the cascade's score-defined pool is the
 same set it is over leaves. A child error, a child closing before
 `Done`, the parent's deadline, or a map move fails the attempt by name.
+As on `StreamSearch`, a parent that sets `allow_partial_results` gets the
+other children's lists with a WARN status, the leaf coverage and one issue
+per child left out. The relay's metadata routes have no such form, so a
+child that is already down when a query starts takes the whole relay out
+at the parent's admission ([query status](query-status.md#relays)).
 
 `VectorRescore` and `ExactVectorRescore`. Each candidate id is routed to
 the child whose slot range holds it; an id in no child's range is
@@ -331,9 +345,11 @@ fused routes are the composed path), the `stats_fields` /
 folds in the root's shard order and a union of values is not a sum of
 counts; the fold-state approach of `AggregateShard` would serve them and
 has not been applied), bitmap routes over children whose slot ranges are
-not contiguous (the contiguity rule stands), recursive ingest, and a
-wider statistics contract past `u32`. Each is a separate gate with its
-own equivalence test.
+not contiguous (the contiguity rule stands), recursive ingest, a
+wider statistics contract past `u32`, and a partial form of the metadata
+routes (vector backend, statistics, health), without which a child that is
+down when a query starts takes its whole relay out of the answer. Each is
+a separate gate with its own equivalence test.
 
 Reference: `tests/relay.rs` (flat, one-level, and two-level execution
 bit for bit, ties across relays, an initial floor, the token and the

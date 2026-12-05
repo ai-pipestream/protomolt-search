@@ -1,4 +1,4 @@
-use super::{args, config_flag, temp_file};
+use super::{args, config_flag, temp_file, with};
 use crate::config::{parse, Role};
 
 #[test]
@@ -322,4 +322,51 @@ fn a_blank_dense_execution_policy_is_refused_everywhere() {
     ]))
     .unwrap_err();
     assert!(refused(&cli_err), "{cli_err}");
+}
+
+#[test]
+fn the_safety_timeouts_and_partial_answers_are_read_from_the_file_and_yield_to_flags() {
+    let node = ["--role=node", "--demo-vectors=10"];
+    let path = temp_file(
+        "pipestream_search_safety_timeouts",
+        "shard_timeout_ms = 2500\nquery_timeout_ms = 9000\nallow_partial_results = false\n",
+    );
+    let from_file = parse(&with(&node, &[&config_flag(&path)])).unwrap();
+    let overridden = parse(&with(
+        &node,
+        &[
+            &config_flag(&path),
+            "--shard-timeout-ms=700",
+            "--allow-partial-results=true",
+        ],
+    ))
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(from_file.shard_timeout_ms, 2500);
+    assert_eq!(from_file.query_timeout_ms, 9000);
+    assert!(!from_file.allow_partial_results);
+    assert_eq!(overridden.shard_timeout_ms, 700);
+    assert_eq!(overridden.query_timeout_ms, 9000);
+    assert!(overridden.allow_partial_results);
+
+    for (stem, refused, names) in [
+        (
+            "pipestream_search_shard_timeout_zero",
+            "shard_timeout_ms = 0\n",
+            "--shard-timeout-ms must be 1 to 3600000, got 0",
+        ),
+        (
+            "pipestream_search_query_timeout_long",
+            "query_timeout_ms = 3600001\n",
+            "--query-timeout-ms must be 1 to 3600000, got 3600001",
+        ),
+    ] {
+        let path = temp_file(stem, refused);
+        let parsed = parse(&with(&node, &[&config_flag(&path)]));
+        let _ = std::fs::remove_file(&path);
+        let error = parsed
+            .err()
+            .unwrap_or_else(|| panic!("{refused} was accepted"));
+        assert!(error.to_string().contains(names), "{refused}: {error}");
+    }
 }

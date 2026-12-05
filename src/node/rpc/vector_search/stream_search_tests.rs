@@ -5,7 +5,7 @@
 use super::super::exact_scan::EXACT_SCAN_CHUNK_ROWS;
 use super::*;
 use crate::exact_vectors::ExactVectorStore;
-use crate::pb::{FloorUpdate, StopStreamSearch, StreamEndReason, StreamSearchBatch};
+use crate::pb::{FloorUpdate, QueryStatus, StopStreamSearch, StreamEndReason, StreamSearchBatch};
 use crate::vector::{VectorIndex, EMBEDDED_TURBOVEC};
 use stream_search_request::Payload as Inbound;
 use stream_search_response::Payload as Outbound;
@@ -153,7 +153,7 @@ async fn an_unstopped_stream_certifies_the_whole_scan() {
         let rest = tokio::time::timeout(HANDLER_WAIT, terminal(&mut rx)).await;
         let (done, later) = rest.expect("the scan ended");
         assert_eq!(later.len(), scan.chunks() - 1, "{scan:?}");
-        assert!(done.completed, "{scan:?}");
+        assert_eq!(done.status, QueryStatus::Success as i32, "{scan:?}");
         assert_eq!(
             done.end_reason,
             StreamEndReason::Exhausted as i32,
@@ -185,7 +185,7 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_summary() {
             later.len() <= 2,
             "{scan:?}: Stop did not end the held scan: {done:?}"
         );
-        assert!(!done.completed, "{scan:?}");
+        assert_eq!(done.status, QueryStatus::Warn as i32, "{scan:?}");
         assert_eq!(
             done.end_reason,
             StreamEndReason::Abandoned as i32,

@@ -78,9 +78,10 @@ impl CoordinatorServiceImpl {
             {
                 request.set_timeout(remaining);
             }
+            let mark = coordinator.shard_mark(shard);
             let task = tasks.spawn(async move {
                 let reply = link.rescore_matryoshka(request).await;
-                (shard, reply.map(tonic::Response::into_inner))
+                (shard, mark.noted(reply.map(tonic::Response::into_inner)))
             });
             asked.push((shard, task.id()));
         }
@@ -287,9 +288,10 @@ impl CoordinatorServiceImpl {
             {
                 request.set_timeout(remaining);
             }
+            let mark = self.shard_mark(shard);
             let task = tasks.spawn(async move {
                 let reply = link.score_splade(request).await;
-                (shard, reply.map(tonic::Response::into_inner))
+                (shard, mark.noted(reply.map(tonic::Response::into_inner)))
             });
             asked.push((shard, task.id()));
         }

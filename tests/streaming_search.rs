@@ -112,7 +112,10 @@ async fn streaming_matches_monolithic_and_fanout_exactly() {
 
         assert_eq!(streamed.summaries.len(), N_SHARDS);
         for (shard, summary) in streamed.summaries.iter().enumerate() {
-            assert!(summary.completed, "query {qi}: shard {shard} not completed");
+            assert!(
+                summary.certified(),
+                "query {qi}: shard {shard} not completed"
+            );
             assert_eq!(
                 summary.blocks_scanned,
                 (SHARD_ROWS / CHUNK) as u64,
@@ -162,7 +165,7 @@ async fn streaming_matches_on_seeded_default_cluster() {
             .await
             .expect("classic fanout");
         assert_eq!(got, bits(&fanout.hits), "query {qi}: streaming != fan-out");
-        assert!(streamed.summaries.iter().all(|s| s.completed));
+        assert!(streamed.summaries.iter().all(|s| s.certified()));
     }
     cluster.shutdown().await;
 }
@@ -234,8 +237,8 @@ async fn stream_without_start_is_refused() {
 async fn grpc_stop_ends_in_a_consistent_summary() {
     use pipestream_search::pb::node_service_client::NodeServiceClient;
     use pipestream_search::pb::{
-        stream_search_request, stream_search_response, StartStreamSearch, StopStreamSearch,
-        StreamEndReason, StreamSearchRequest,
+        stream_search_request, stream_search_response, QueryStatus, StartStreamSearch,
+        StopStreamSearch, StreamEndReason, StreamSearchRequest,
     };
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
@@ -287,10 +290,11 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
     };
     assert_eq!(summary.emitted, records, "{summary:?}");
     assert!(summary.blocks_scanned <= 8, "{summary:?}");
-    if summary.completed {
+    if summary.status == QueryStatus::Success as i32 {
         assert_eq!(summary.end_reason, StreamEndReason::Exhausted as i32);
         assert_eq!(summary.blocks_scanned, 8, "{summary:?}");
     } else {
+        assert_eq!(summary.status, QueryStatus::Warn as i32, "{summary:?}");
         assert_eq!(summary.end_reason, StreamEndReason::Abandoned as i32);
     }
 }

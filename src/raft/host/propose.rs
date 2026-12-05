@@ -9,10 +9,9 @@ impl RaftHost {
         what: E,
     ) -> Status {
         match error {
-            RaftError::APIError(ClientWriteError::ForwardToLeader(forward)) => reasons::reason(
-                Status::unavailable(format!("not the leader; leader is {:?}", forward.leader_id)),
-                reasons::LEASE_NOT_LEADER,
-            ),
+            RaftError::APIError(ClientWriteError::ForwardToLeader(forward)) => {
+                Self::not_leader(forward.leader_id)
+            }
             RaftError::APIError(ClientWriteError::ChangeMembershipError(change)) => {
                 reasons::reason(
                     Status::failed_precondition(format!("{what}: {change}")),
@@ -21,6 +20,15 @@ impl RaftHost {
             }
             other => Status::unavailable(format!("{what}: {other}")),
         }
+    }
+
+    /// The refusal of a leader-only call on a member that does not lead,
+    /// naming the leader it knows.
+    pub(super) fn not_leader(leader: Option<NodeId>) -> Status {
+        reasons::reason(
+            Status::unavailable(format!("not the leader; leader is {leader:?}")),
+            reasons::LEASE_NOT_LEADER,
+        )
     }
 
     /// Submit an admitted proposal and wait for its committed reply. Private:

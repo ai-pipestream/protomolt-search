@@ -7,14 +7,15 @@ use super::exact_scan::{
     vector_row_ranges, EXACT_SCAN_CHUNK_ROWS,
 };
 use super::stream_scan::{
-    build_scan_identities, emit_stream_batch, poll_stream_control, StreamScanCtx, StreamScanResult,
+    build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
+    BatchPacking, StreamScanCtx, StreamScanResult,
 };
 use super::validate_query_dim;
 
 struct ExactStreamLoop<'a> {
     ctx: &'a StreamScanCtx,
     exact: &'a ExactVectorStore,
-    parents: Option<&'a ParentMap>,
+    packing: BatchPacking<'a>,
     allow: Option<&'a crate::boolean_bits::Bits>,
     ranges: &'a [(usize, usize)],
     parallel: usize,
@@ -77,7 +78,7 @@ fn score_and_emit_chunk(
         slots: &scratch.batch_slots,
     };
     Ok(
-        emit_stream_batch(&batch, run.ctx, run.parents, &mut out.emitted_slots)
+        emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots)
             == VectorStreamControl::Stop,
     )
 }
@@ -101,7 +102,6 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
             let ctl = poll_stream_control(
                 &run.ctx.scan_signals,
                 run.ctx.stream_poll_delay,
-                false,
                 run.ctx.share_floors,
                 &mut floor_now,
                 &mut out.raises,
@@ -135,15 +135,18 @@ fn build_exact_stream_summary(
     prune: crate::segment_prune::PruneStats,
     known: (Vec<bool>, Vec<bool>),
     scoring_fingerprint: String,
-    completed: bool,
+    certified: bool,
 ) -> StreamSearchSummary {
-    let end_reason = if completed {
+    let end_reason = if certified {
         crate::pb::StreamEndReason::Exhausted as i32
     } else {
         crate::pb::StreamEndReason::Abandoned as i32
     };
     StreamSearchSummary {
-        completed,
+        status: crate::query_status::scan_status(certified) as i32,
+        // One shard reports only its own scan; a relay counts its children.
+        coverage: None,
+        issues: Vec::new(),
         emitted: totals.emitted,
         blocks_scanned: totals.blocks,
         floor_raises_applied: totals.raises,
@@ -160,7 +163,7 @@ fn build_exact_stream_summary(
         parts_total: parts.total,
         parts_skipped: parts.skipped,
         parts_walked: 0,
-        parts_enumerated: if completed { parts.enumerated } else { 0 },
+        parts_enumerated: if certified { parts.enumerated } else { 0 },
         parts_scanned: 0,
         parts_staged: 0,
         fp32_rows_scored: totals.fp32_rows,
@@ -206,13 +209,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         ctx.start.read_context.as_ref(),
         ctx.segment_pruning,
     )?;
-    if let Some(receipt) = receipt {
-        ctx.scan_tx
-            .blocking_send(Ok(StreamSearchResponse {
-                payload: Some(stream_search_response::Payload::ReadReady(receipt)),
-            }))
-            .map_err(|_| Status::cancelled("scoped scan response closed"))?;
-    }
+    ctx.send_read_receipt(receipt)?;
     let known = filter_known_flags(
         guard.bm25.as_ref(),
         &ctx.start.geo_filters,
@@ -221,16 +218,26 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
     let ranges = vector_row_ranges(&guard, rows);
     let admitted = admitted_vector_rows(&ranges, allow.as_ref());
     let parts = exact_part_counts(&guard, rows, allow.as_ref());
+    let inline_identities = ctx
+        .start
+        .inline_identities
+        .then(|| scan_identity_snapshot(&guard))
+        .transpose()?;
     let totals = stream_exact_chunks(ExactStreamLoop {
         ctx: &ctx,
         exact,
-        parents: parents.as_ref(),
+        packing: BatchPacking {
+            slot_offset: ctx.slot_offset,
+            parents: parents.as_ref(),
+            identities: inline_identities.as_ref(),
+            include_rerank_candidate: ctx.start.include_rerank_candidate,
+        },
         allow: allow.as_ref(),
         ranges: &ranges,
         parallel,
     })?;
-    let completed = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
-    if completed && totals.fp32_rows != admitted {
+    let certified = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
+    if certified && totals.fp32_rows != admitted {
         return Err(Status::internal(format!(
             "exact FP32 stream scan scored {} rows, expected {admitted} admitted live vector rows",
             totals.fp32_rows
@@ -250,7 +257,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         })
         .transpose()?;
     let mut terminal =
-        build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, completed);
+        build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     Ok((terminal, identities))

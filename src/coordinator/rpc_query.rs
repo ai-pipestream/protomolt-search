@@ -18,15 +18,6 @@ impl CoordinatorServiceImpl {
                 .await;
             }
             let grpc_budget = crate::relay::grpc_timeout(request.metadata());
-            let finish_deadline_us = grpc_budget.map_or(0, |dur| {
-                let now_us = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_micros() as u64;
-                now_us
-                    .saturating_add(dur.as_micros().min(u128::from(u64::MAX)) as u64)
-                    .max(1)
-            });
             let access = request
                 .extensions()
                 .get::<crate::pb::AccessDecision>()
@@ -34,7 +25,7 @@ impl CoordinatorServiceImpl {
             let request = request.into_inner();
             self.require_topology_generation(request.required_topology_generation)?;
             let response = self
-                .execute_query(request, access.as_ref(), finish_deadline_us)
+                .execute_query(request, access.as_ref(), grpc_budget)
                 .await?;
             Ok(Response::new(response))
         })
@@ -48,22 +39,35 @@ impl CoordinatorServiceImpl {
         request: Request<SearchRequest>,
     ) -> Result<Response<SearchResponse>, Status> {
         crate::metrics::timed(Route::Search, request, |request| async move {
-            self.search_with_evidence(request.into_inner(), false)
-                .await
-                .map(|(resp, _)| Response::new(resp))
+            self.admit(&request.get_ref().collection)?;
+            if let Some(snapshot) = self.request_snapshot() {
+                return Box::pin(SearchService::search(
+                    &snapshot,
+                    crate::metrics::nested(request),
+                ))
+                .await;
+            }
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
+            let req = request.into_inner();
+            let asks = request_policy::RequestAsks::from(&req);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let (mut response, _) = scoped.search_with_evidence(req, false).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
+                Ok(Response::new(response))
+            })
+            .await
         })
         .await
     }
 
+    /// The vector search of an admitted request, with what its scan did.
+    /// Narrows the search to its vector field and pins its read versions,
+    /// each by running the search again on the narrowed clone.
     pub(crate) async fn search_with_evidence(
         &self,
         mut req: SearchRequest,
         exact_fp32_scan: bool,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        self.admit(&req.collection)?;
-        if let Some(snapshot) = self.request_snapshot() {
-            return Box::pin(snapshot.search_with_evidence(req, exact_fp32_scan)).await;
-        }
         if !req.field.is_empty() {
             let scoped = self.for_vector_field(&req.field)?;
             req.field.clear();
@@ -112,12 +116,11 @@ impl CoordinatorServiceImpl {
         };
         let mut filters = search_filters(&req, k)?;
         filters.exact_fp32_scan = exact_fp32_scan;
-        let _ = self.resolve_finish_windows(&filters)?;
         self.check_vector_scan(&filters, req.collapse_parents)?;
         let rows = if !self.has_clustered_vectors() {
-            self.fleet_vector_identity(true).await?.rows
+            self.search_vector_identity().await?.rows
         } else if exact_fp32_scan {
-            self.ensure_shard_vector_rows().await;
+            self.ensure_shard_vector_rows().await?;
             self.clustered_quality_identity()
                 .await?
                 .map_or(0, |id| id.rows)
@@ -155,6 +158,8 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
+        // The backend's one index answers with the rows of every shard.
+        self.require_every_shard("the clustered vector backend")?;
         let (hits, groups, chunk_floor, parents_colocated) = if req.collapse_parents {
             let collapsed = self
                 .clustered_parent_collapse(&request_id, &req.vector, k, filters)
@@ -188,18 +193,12 @@ impl CoordinatorServiceImpl {
             .map_or(0, |id| id.rows);
         Ok((
             SearchResponse {
-                filter_regimes: None,
-                tail_enumerated_rows: 0,
-                patience_stopped: 0,
-                shards_finished_early: 0,
-                shards_floor_pruned: 0,
-                segments_total: 0,
-                segments_skipped: 0,
                 request_id,
                 hits,
                 groups,
                 chunk_floor,
                 parents_colocated,
+                ..Default::default()
             },
             clustered_scan_execution(rows),
         ))
@@ -213,10 +212,7 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         rows: u64,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        let use_streaming = self.stream_search
-            || filters.finish_settle_us.is_some()
-            || filters.finish_deadline_us.is_some();
-        if use_streaming {
+        if self.stream_search {
             return self
                 .search_shards_streaming(request_id, req, k, filters, rows)
                 .await;
@@ -238,6 +234,9 @@ impl CoordinatorServiceImpl {
         Ok((unary_search_response(request_id, result), exec))
     }
 
+    /// Document mode on a streaming coordinator aggregates parents here
+    /// from tagged chunk emissions, and the response carries the chunk
+    /// groups of each parent.
     async fn search_shards_streaming(
         &self,
         request_id: String,
@@ -246,54 +245,33 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         rows: u64,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        let mask = self.vector_scan_mask(filters.tree.as_ref());
-        let skipped = mask.as_ref().map(|m| m.skipped.as_slice());
-        if req.collapse_parents {
-            let doc = self
-                .fanout_stream_search_collapse(&request_id, &req.vector, k, filters)
-                .await?;
-            let exec = self.evidence_from_summaries(
-                &doc.summaries,
-                skipped,
-                rows,
-                doc.shards_finished_early,
-                doc.shards_floor_pruned,
-            );
-            let mut response = stream_search_response(
-                request_id,
-                &doc.summaries,
-                doc.hits,
-                doc.groups,
-                doc.chunk_floor,
-                doc.shards_finished_early,
-                doc.shards_floor_pruned,
-            );
-            // Only a collapse stream claims colocation.
-            response.parents_colocated = doc.parents_colocated;
-            return Ok((response, exec));
-        }
-        let streamed = self
-            .fanout_stream_search(&request_id, &req.vector, k, None, filters)
+        let collapse = req.collapse_parents;
+        let run = self
+            .run_stream_query(super::stream_run::StreamQuery {
+                request_id: &request_id,
+                vector: &req.vector,
+                k,
+                initial_floor: None,
+                filters,
+                collapse,
+            })
             .await?;
+        // The run's own skip set: evidence names the shards it consulted.
         let exec = self.evidence_from_summaries(
-            &streamed.summaries,
-            skipped,
+            &run.summaries,
+            run.skipped.as_deref(),
             rows,
-            streamed.shards_finished_early,
-            streamed.shards_floor_pruned,
+            run.shards_floor_pruned,
         );
-        Ok((
-            stream_search_response(
-                request_id,
-                &streamed.summaries,
-                streamed.hits,
-                Vec::new(),
-                0.0,
-                streamed.shards_finished_early,
-                streamed.shards_floor_pruned,
-            ),
-            exec,
-        ))
+        let mut response = stream_search_response(request_id, &run.summaries, run.hits);
+        response.shards_floor_pruned = run.shards_floor_pruned;
+        if collapse {
+            response.groups = run.groups;
+            response.chunk_floor = run.chunk_floor;
+            // Only a collapse stream claims colocation.
+            response.parents_colocated = run.parents_colocated;
+        }
+        Ok((response, exec))
     }
 }
 
@@ -301,24 +279,14 @@ fn stream_search_response(
     request_id: String,
     summaries: &[StreamSearchSummary],
     hits: Vec<ScoredHit>,
-    groups: Vec<crate::pb::ParentGroup>,
-    chunk_floor: f32,
-    shards_finished_early: u32,
-    shards_floor_pruned: u32,
 ) -> SearchResponse {
     SearchResponse {
         filter_regimes: summed_filter_regimes(summaries),
         tail_enumerated_rows: summed_tail_enumerated_rows(summaries),
         patience_stopped: summed_patience_stopped(summaries),
-        shards_finished_early,
-        shards_floor_pruned,
-        segments_total: 0,
-        segments_skipped: 0,
         request_id,
         hits,
-        groups,
-        chunk_floor,
-        parents_colocated: false,
+        ..Default::default()
     }
 }
 
@@ -331,8 +299,6 @@ fn raw_search_controls(req: &SearchRequest) -> crate::dense_execution::RawDenseC
         enumerate_max_rows: req.enumerate_max_rows,
         patience_saturation_ppm: req.patience_saturation_ppm,
         patience_hops: req.patience_hops,
-        finish_settle_us: req.finish_settle_us,
-        finish_deadline_us: req.finish_deadline_us,
         floor_prune: req.floor_prune,
         floor_greediness_ppm: req.floor_greediness_ppm,
         floor_clamp_min: req.floor_clamp_min,
@@ -349,8 +315,6 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.staged_selection = req.staged_selection;
     filters.patience_saturation_ppm = req.patience_saturation_ppm;
     filters.patience_hops = req.patience_hops;
-    filters.finish_settle_us = req.finish_settle_us;
-    filters.finish_deadline_us = req.finish_deadline_us;
     filters.floor_prune = req.floor_prune;
     filters.floor_k = Some(k);
     filters.floor_greediness_ppm = req.floor_greediness_ppm;
@@ -390,7 +354,6 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         filter_regimes: regimes.to_proto(),
         tail_enumerated_rows,
         patience_stopped,
-        shards_finished_early: 0,
         shards_floor_pruned,
         segments_total,
         segments_skipped,
@@ -399,6 +362,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         groups: Vec::new(),
         chunk_floor: 0.0,
         parents_colocated: result.parents_colocated,
+        ..Default::default()
     }
 }
 
@@ -408,14 +372,36 @@ impl CoordinatorServiceImpl {
         request: Request<crate::pb::PhraseSearchRequest>,
     ) -> Result<Response<Bm25SearchResponse>, Status> {
         crate::metrics::timed(Route::PhraseSearch, request, |request| async move {
-        self.admit(&request.get_ref().collection)?;
-        if let Some(snapshot) = self.request_snapshot() {
-                return Box::pin(SearchService::phrase_search(&snapshot, crate::metrics::nested(request))).await;
-        }
-        let request = request.into_inner();
-        let base = request
-            .base
-            .ok_or_else(|| Status::invalid_argument("PhraseSearchRequest.base is required"))?;
+            self.admit(&request.get_ref().collection)?;
+            if let Some(snapshot) = self.request_snapshot() {
+                return Box::pin(SearchService::phrase_search(
+                    &snapshot,
+                    crate::metrics::nested(request),
+                ))
+                .await;
+            }
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
+            let request = request.into_inner();
+            let base = request
+                .base
+                .ok_or_else(|| Status::invalid_argument("PhraseSearchRequest.base is required"))?;
+            let options = request.options.unwrap_or_default();
+            let asks = request_policy::RequestAsks::from(&base);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let mut response = scoped.phrase_search_in_scope(base, options).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
+                Ok(Response::new(response))
+            })
+            .await
+        })
+        .await
+    }
+
+    async fn phrase_search_in_scope(
+        &self,
+        base: Bm25SearchRequest,
+        options: crate::pb::PhraseSearchOptions,
+    ) -> Result<Bm25SearchResponse, Status> {
         let k = self.resolve_k(base.k)?;
         if base.min_score.is_nan() || base.min_score == f32::NEG_INFINITY {
             return Err(Status::invalid_argument(
@@ -431,7 +417,6 @@ impl CoordinatorServiceImpl {
                 "phrase max-group scoring is not yet certified with score stages, stats, cardinality, or projections; use filters and facets, or issue an ordinary Bm25Search",
             ));
         }
-        let options = request.options.unwrap_or_default();
         let weight_per_token = if options.weight_per_token == 0.0 {
             1.0
         } else {
@@ -453,7 +438,7 @@ impl CoordinatorServiceImpl {
         } else {
             0.0
         };
-        Ok(Response::new(Bm25SearchResponse {
+        Ok(Bm25SearchResponse {
             execution_details_redacted: false,
             field_details_redacted: false,
             segments_total: 0,
@@ -467,8 +452,7 @@ impl CoordinatorServiceImpl {
             phrase_routing: Vec::new(),
             prefix_expansions: Vec::new(),
             synonym_expansions: Vec::new(),
-        }))
+            ..Default::default()
         })
-        .await
     }
 }

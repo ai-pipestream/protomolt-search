@@ -171,7 +171,6 @@ fn stream_completions(handle: u64, query: QueryRequest) -> usize {
     let stream_request = QueryStreamRequest {
         collection: String::new(),
         query: Some(query),
-        timeout_ms: 0,
     };
     let stream: MobileQueryStreamOpenResponse = payload(&query_stream_open_bytes(
         handle,

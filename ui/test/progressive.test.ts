@@ -107,7 +107,7 @@ describe('progressive search over Connect', () => {
 
 describe('the SSE fallback', () => {
   const sse = () =>
-    streamed([': keepalive\n\n', 'event: message\ndata: {"completion":{"completed":true}}\n\n', 'event: end\ndata: {}\n\n'])
+    streamed([': keepalive\n\n', 'event: message\ndata: {"completion":{"status":"QUERY_STATUS_SUCCESS"}}\n\n', 'event: end\ndata: {}\n\n'])
 
   test('a transport failure before the first message replays the request over SSE', async () => {
     const bff = createBff(

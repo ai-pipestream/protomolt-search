@@ -49,9 +49,14 @@ pub struct ShardSpec {
 
 /// Start the shard's node and load it, returning its address and abort guard.
 pub async fn start_shard(spec: ShardSpec) -> (String, ShardGuard) {
-    let (addr, handle) = start_empty_node(spec.config).await;
-    let guard = ShardGuard(handle);
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let (addr, handle) = start_empty_node(spec.config.clone()).await;
+    load_shard(&addr, spec).await;
+    (addr, ShardGuard(handle))
+}
+
+/// Load a node that is already serving at `addr` with what `spec` holds.
+pub async fn load_shard(addr: &str, spec: ShardSpec) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     if let Some(backend) = spec.backend {
         client.configure_vector_backend(backend).await.unwrap();
     }
@@ -69,5 +74,4 @@ pub async fn start_shard(spec: ShardSpec) -> (String, ShardGuard) {
             .await
             .unwrap();
     }
-    (addr, guard)
 }

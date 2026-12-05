@@ -69,8 +69,10 @@ impl ErrorScope {
     }
 
     fn completion(self, completion: &mut pb::QueryStreamCompletion) -> Result<(), Status> {
+        let answered = completion.answered();
         let pb::QueryStreamCompletion {
-            completed,
+            status: _,
+            issues,
             response,
             final_revision: _,
             scoring_fingerprints,
@@ -78,19 +80,33 @@ impl ErrorScope {
             error_message,
             error_disclosure,
         } = completion;
-        if *completed {
-            if response.is_none()
-                || *error_code != 0
-                || !error_message.is_empty()
-                || error_disclosure.is_some()
-            {
-                return Err(self.status(Status::internal("malformed successful query completion")));
+        if answered {
+            let Some(response) = response.as_mut().filter(|_| {
+                *error_code == 0
+                    && error_message.is_empty()
+                    && error_disclosure.is_none()
+                    && issues.is_empty()
+            }) else {
+                return Err(self.status(Status::internal("malformed answered query completion")));
+            };
+            // A partial answer keeps its rows, its status and the reason,
+            // stage and shard of each issue. What an issue says of the
+            // fleet is withheld like the error text of a failed query.
+            if self.0 {
+                response
+                    .issues
+                    .iter_mut()
+                    .for_each(crate::query_status::redact_issue);
+                response.shard_stats.clear();
             }
             return Ok(());
         }
         if !self.0 {
             return Ok(());
         }
+        issues
+            .iter_mut()
+            .for_each(crate::query_status::redact_issue);
         let reason = error_disclosure
             .as_ref()
             .filter(|_| *error_code == Code::PermissionDenied as u32)

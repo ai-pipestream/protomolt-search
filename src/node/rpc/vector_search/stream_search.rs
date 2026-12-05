@@ -32,11 +32,6 @@ fn spawn_stream_pump(
                     return Ok(None);
                 }
                 Some(Ok(StreamSearchRequest {
-                    payload: Some(stream_search_request::Payload::Finish(f)),
-                })) => {
-                    pump_signals.request_finish(f.deadline);
-                }
-                Some(Ok(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::ResolveIdentities(selection)),
                 })) => {
                     if !identity_enabled || !pump_ready.load(AtomicOrdering::Acquire) {
@@ -74,7 +69,7 @@ async fn run_identity_step(
     ctx: IdentityExchangeCtx,
     summary: &mut StreamSearchSummary,
 ) -> Result<(), Status> {
-    if !summary.completed {
+    if !summary.certified() {
         if pump.is_finished() {
             pump.await
                 .map_err(|e| Status::internal(format!("identity request task failed: {e}")))??;
@@ -111,7 +106,7 @@ async fn run_identity_step(
                 .map_err(|_| Status::cancelled("identity response stream closed"))?;
         }
         None => {
-            summary.completed = false;
+            summary.status = crate::pb::QueryStatus::Warn as i32;
             summary.end_reason = crate::pb::StreamEndReason::Abandoned as i32;
         }
     }
@@ -140,6 +135,11 @@ async fn read_validated_stream_start(
     };
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
+    }
+    if start.inline_identities && start.collapse_parents {
+        return Err(Status::invalid_argument(
+            "collapse streams do not carry inline identities",
+        ));
     }
     let timeout = start
         .identity_limits

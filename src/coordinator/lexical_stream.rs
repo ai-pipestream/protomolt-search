@@ -195,7 +195,7 @@ impl LexicalStream {
         &self,
         completion: crate::pb::Bm25StreamCompletion,
     ) -> Result<Bm25StreamShardResult, Status> {
-        if !completion.completed {
+        if !completion.certified() {
             return Err(Status::cancelled(format!(
                 "shard {}: BM25 scan did not complete",
                 self.shard

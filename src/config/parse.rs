@@ -49,7 +49,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
     let placement = resolve_placement(o, &file)?;
     let membership = parse_membership(o, &file, topology.role)?;
     let limits = resolve_limits(o, &file, dim)?;
-    let stream = resolve_stream(o, &file)?;
+    let stream = resolve_stream(o, &file);
     let lexical = resolve_lexical(o, &file)?;
     let columns = parse_column_fields(o, &file, placement.placement_column.as_ref())?;
     let phrases = parse_phrase_fields(o, &file, &columns)?;
@@ -69,13 +69,12 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         shard_set => [shards, vocab_window_docs, vocab_top_k];
         scan => [chunk_blocks, share_floors, block_max, segment_pruning, shard_pruning,
             coalesce, scan_parallel, rerank_parallel];
-        floors => [floor_delta, floor_warmup_chunks, floor_min_interval_ms, shard_deadline_ms,
-            hedge_delay_ms];
+        floors => [floor_delta, floor_warmup_chunks, floor_min_interval_ms, shard_timeout_ms,
+            query_timeout_ms, allow_partial_results, hedge_delay_ms];
         placement => [placement_column, placement_leaf, placement_tree, derived];
         limits => [max_message_bytes, max_k, signal_batch, max_rerank_bytes, demo_query,
             query_dim, save_on_shutdown];
-        stream => [stream_search, stream_finish_settle_us, stream_finish_deadline_us,
-            stream_poll_delay_us, relay, bm25_stream];
+        stream => [stream_search, relay, bm25_stream];
         lexical => [analysis_addr, bm25_k1, bm25_b, dense_quality_profile, synonyms,
             dense_execution_policy];
         columns => [bm25_fields, facet_fields, numeric_fields, map_facet_fields,

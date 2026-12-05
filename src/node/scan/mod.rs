@@ -57,9 +57,6 @@ pub(in crate::node) fn raise_floor_cell(cell: &std::sync::atomic::AtomicU32, flo
 pub(in crate::node) struct StreamSignals {
     pub(in crate::node) floor: std::sync::atomic::AtomicU32,
     pub(in crate::node) cancelled: std::sync::atomic::AtomicBool,
-    /// `0` = running, `1` = coordinator settle finish (`deadline = false`),
-    /// `2` = coordinator deadline finish (`deadline = true`).
-    pub(in crate::node) finish_state: std::sync::atomic::AtomicU8,
     /// The newest signed sequence applied to this stream; a datagram
     /// at or behind it is a replay and is ignored.
     pub(in crate::node) last_seq: std::sync::atomic::AtomicU32,
@@ -71,22 +68,7 @@ impl StreamSignals {
         Self {
             floor: std::sync::atomic::AtomicU32::new(initial_floor.to_bits()),
             cancelled: std::sync::atomic::AtomicBool::new(false),
-            finish_state: std::sync::atomic::AtomicU8::new(0),
             last_seq: std::sync::atomic::AtomicU32::new(0),
-        }
-    }
-
-    pub(in crate::node) fn request_finish(&self, deadline: bool) {
-        let code = if deadline { 2 } else { 1 };
-        self.finish_state
-            .fetch_max(code, std::sync::atomic::Ordering::AcqRel);
-    }
-
-    pub(in crate::node) fn finish_state(&self) -> Option<bool> {
-        match self.finish_state.load(std::sync::atomic::Ordering::Acquire) {
-            1 => Some(false),
-            2 => Some(true),
-            _ => None,
         }
     }
 
@@ -113,7 +95,7 @@ impl StreamSignals {
 #[cfg(feature = "net")]
 /// Fold one typed UDP signal into its stream state. Anything malformed or
 /// addressed to an unknown token is dropped. A UDP cancel is advisory only:
-/// a node that reads it before its scan ends returns `completed = false`, and
+/// a node that reads it before its scan ends returns `QUERY_STATUS_WARN`, and
 /// the authoritative gRPC stream carries the matching `StopStreamSearch`.
 pub(in crate::node) fn apply_stream_datagram(
     signals: &std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>,
@@ -130,8 +112,7 @@ pub(in crate::node) fn apply_stream_datagram(
     };
     let token = match signal {
         Some(crate::stream_signal::StreamSignal::RaiseFloor { token, .. })
-        | Some(crate::stream_signal::StreamSignal::Cancel { token })
-        | Some(crate::stream_signal::StreamSignal::Finish { token, .. }) => token,
+        | Some(crate::stream_signal::StreamSignal::Cancel { token }) => token,
         None => return,
     };
     let state = signals
@@ -155,9 +136,6 @@ pub(in crate::node) fn apply_stream_datagram(
             state
                 .cancelled
                 .store(true, std::sync::atomic::Ordering::Release);
-        }
-        crate::stream_signal::StreamSignal::Finish { deadline, .. } => {
-            state.request_finish(deadline);
         }
     }
 }

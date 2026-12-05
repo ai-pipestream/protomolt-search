@@ -233,7 +233,7 @@ async fn assert_decomposed_avoids_staged(coordinator: &CoordinatorServiceImpl, q
 }
 
 async fn assert_hybrid_raw_shape_controls(coordinator: &CoordinatorServiceImpl, qvec: &[f32]) {
-    let hybrid = |mode: FusionMode, staged: bool, settle: Option<u32>| HybridSearchRequest {
+    let hybrid = |mode: FusionMode, staged: bool| HybridSearchRequest {
         text: "appellate review".into(),
         vector: qvec.to_vec(),
         k: 5,
@@ -243,29 +243,20 @@ async fn assert_hybrid_raw_shape_controls(coordinator: &CoordinatorServiceImpl, 
             ..Default::default()
         }),
         staged_selection: staged,
-        finish_settle_us: settle,
         ..Default::default()
     };
     let dec_err = coordinator
-        .hybrid_search(Request::new(hybrid(FusionMode::Decomposed, true, None)))
+        .hybrid_search(Request::new(hybrid(FusionMode::Decomposed, true)))
         .await
         .unwrap_err();
     assert_eq!(dec_err.code(), tonic::Code::FailedPrecondition);
 
     let rrf_ok = coordinator
-        .hybrid_search(Request::new(hybrid(FusionMode::GlobalRank, true, None)))
+        .hybrid_search(Request::new(hybrid(FusionMode::GlobalRank, true)))
         .await
         .unwrap()
         .into_inner();
     assert!(!rrf_ok.hits.is_empty());
-
-    for mode in [FusionMode::GlobalRank, FusionMode::Decomposed] {
-        let settle_err = coordinator
-            .hybrid_search(Request::new(hybrid(mode, false, Some(250))))
-            .await
-            .unwrap_err();
-        assert_eq!(settle_err.code(), tonic::Code::FailedPrecondition);
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

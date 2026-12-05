@@ -300,10 +300,17 @@ one voter with no transport; `RaftHost::start` opens existing state and
 never creates. The networked forms are `bootstrap_cluster` (the first
 member, listening), `prepare_member` (the durable state of a member that
 will join, see below) and `start_member` (a prepared member, or any member
-restarting, listening on its recorded address). The host MUST admit proposals
-the way the direct paths did — a `ConfirmReady` needs the managed binding
-(`propose_confirm_ready`); a control install is pure data and needs no
-holder (`propose_install`) — then write them through `Raft::client_write` and
+restarting, listening on its recorded address). Every start returns only
+after the Raft core has published the state it started from, so the first
+read of `metrics()`, `member_status` or the `/metrics` page shows that log,
+vote and membership, never the library's empty placeholder
+(`src/raft/tests/single_node.rs`, "a restarted host reports its loaded
+state on the first read"; `tests/control_raft_snapshots.rs`, "a pending
+member with an advanced log and no apply starts again"). The host MUST
+admit proposals the way the direct paths did — a `ConfirmReady` needs the
+managed binding (`propose_confirm_ready`); a control install is pure data
+and needs no holder (`propose_install`) — then write them through
+`Raft::client_write` and
 return the committed reply. (`src/raft/tests.rs`, "the general proposal
 path refuses a readiness confirmation" and "stale and unauthorized
 proposals are recorded outcomes", fail if an unbound proposal applies.)
@@ -447,6 +454,22 @@ never through files. The member lifecycle table follows the procedure.
    the marker is gone with it. (`src/raft/transport_tests.rs`,
    `three_voters_replicate_and_learners_are_seeded_by_snapshot`, fails if
    the seed installs an unverified image.)
+   A member that does not lead, or stops leading while it builds the
+   seed snapshot, purges to it or waits for the learner, MUST refuse at
+   once (`Unavailable`, `lease.not_leader`, naming the leader it knows).
+   Two of those waits would never end there: the library takes up a
+   purge it deferred for an in-flight replication only on that
+   replication's answer or on a later build, and a member that steps
+   down gets neither; nor does it replicate to the learner. A refusal
+   before the membership entry is written leaves the membership as it
+   was; one after leaves the learner in it, and the call is repeated on
+   the leader. A core that stops meanwhile is not a refusal: the call
+   fails naming the shutdown. (`src/raft/transport_tests/deposed_leader.rs`,
+   `a_leader_deposed_while_its_seed_purge_is_deferred_refuses_by_name`,
+   `a_leader_deposed_while_its_seed_waits_for_the_snapshot_refuses_by_name`
+   and
+   `a_leader_deposed_while_its_learner_catches_up_refuses_by_name_and_keeps_the_learner`,
+   fail if a deposed leader waits on or the refusal is not named.)
 3. `promote(learners)` MUST upgrade the named learners to voters
    (`AddVoterIds`; the operator promotes once they are caught up, and the
    host checks nothing about catch-up itself); `remove_member(node_id)`
@@ -648,7 +671,10 @@ certificate:
    the survivors still bind the node id to the old certificate.
 4. Re-prepare the member's state and re-add it (`prepare_member`,
    `add_learner` with the node's certificate registered, seed by the
-   verified snapshot, `promote`).
+   verified snapshot, `promote`). The restarts of step 3 can move the
+   leadership: send `add_learner` to the leader the other members have
+   answered, and repeat it on the new leader if it is refused as
+   `lease.not_leader`.
 
 After step 3 a call under the old certificate MUST be rejected by name
 at every listener (`Unauthenticated`,

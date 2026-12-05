@@ -38,26 +38,51 @@ opts into a bounded selection after scanning:
    certificate, early close, unexpected message or failed child aborts the query.
 
 The node supports this exchange for ordinary and parent-tagged scans. The
-plain dense coordinator opts in; collapsed/decomposed collectors continue to
-use the legacy protocol pending their own identity integration.
+plain dense coordinator opts in only when the request asks for rerank
+candidates, which the exchange returns with each selected row; its
+identities travel with the batches (below). The decomposed hybrid collector
+opts in for identities. Collapsed collectors continue to use the legacy
+protocol pending their own identity integration.
 
 Without `identity_limits`, nodes preserve `Batch* -> Summary`. A stopped scan
-returns `completed=false` without readiness. Stop during the identity wait also
-returns an incomplete terminal summary. Closing the request stream before
+returns `QUERY_STATUS_WARN` without readiness. Stop during the identity wait
+also returns an incomplete terminal summary. Closing the request stream before
 selection cancels an opted-in exchange. After selection is accepted, dropping
 the response stream cancels the remaining work.
 
-An upgraded plain dense coordinator requires the handshake. An older node or
+A coordinator that opted in requires the handshake. An older node or
 relay that ignores the field and sends a terminal summary is refused, not
 mistaken for a corpus whose identities are absent. Upgrade nodes/relays before
 using that coordinator path. Stored-index formats are unchanged.
 
+## Identity inline with each batch
+
+The exchange above resolves identities only after every shard has finished
+its scan. A query may have to present rows from a shard that never finishes,
+so the plain dense coordinator sets `StartStreamSearch.inline_identities` on
+every row stream it opens: each `Batch` then carries one `DocumentIdentity`
+per record, in record order, read from the snapshot the scan scores. An
+entry with an empty key is a row with no imported identity. A batch whose
+identity count differs from its record count is refused.
+
+The coordinator holds the identity of each row for as long as the row is in
+its heap, at most 32 MiB in all, and presents a row from a shard that later
+times out or fails with the identity it arrived with, without asking that
+shard again ([query status](query-status.md)). Inline identities are not
+served together with `collapse_parents`.
+
+This costs wire bytes on every streamed candidate, not only on the winners:
+a packed record is 12 bytes, a row without an imported identity adds 2, and
+a row with one adds its key plus about 10 bytes. The cost on a real corpus
+has not been measured.
+
 ## Bounds and consistency
 
 Request limits must be positive. Server maxima are 1,000,000 selected rows,
-64 MiB for the encoded identity response, and 60 seconds after scanning.
-The plain coordinator requests k rows, 32 MiB and 60 seconds per child, and
-also enforces 32 MiB for the combined encoded identity rows.
+64 MiB for the encoded identity response, and 3,600,000 ms after scanning.
+The plain coordinator requests k rows, 32 MiB and what the request's shard
+timeout leaves per child, and also enforces 32 MiB for the combined encoded
+identity rows.
 Oversized results error as a whole, never silently truncate identities. These
 bounds do not replace transport message limits or the overall query deadline.
 
