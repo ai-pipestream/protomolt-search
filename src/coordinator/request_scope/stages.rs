@@ -188,10 +188,8 @@ mod tests {
 
     const RELAY: &str = "http://shard-a";
 
-    /// One run: shard 0 is a relay that answers without a shard below it
-    /// that timed out, and shard 1 times out after sending 2 rows the
-    /// answer keeps.
-    fn run_with_relay_and_kept_rows(scope: &RequestScope, first: bool) {
+    /// The relay on shard 0 reports that a shard below it timed out.
+    fn relay_reports_a_child_timeout(scope: &RequestScope) {
         let below = crate::pb::QueryCoverage {
             shards_planned: 2,
             shards_complete: 1,
@@ -209,6 +207,13 @@ mod tests {
         };
         let warn = QueryStatus::Warn as i32;
         scope.below(0, warn, Some(below), vec![child]).unwrap();
+    }
+
+    /// One run: shard 0 is a relay that answers without a shard below it
+    /// that timed out, and shard 1 times out after sending 2 rows the
+    /// answer keeps.
+    fn run_with_relay_and_kept_rows(scope: &RequestScope, first: bool) {
+        relay_reports_a_child_timeout(scope);
         scope.answered(super::super::ShardAnswer {
             shard: 0,
             stage: QueryStage::Dense,
@@ -277,5 +282,42 @@ mod tests {
         assert_eq!(stats, vec![0, 1]);
         assert_eq!(outcome.coverage.shards_planned, 3);
         assert_eq!(outcome.coverage.shards_missing, 2);
+    }
+
+    /// A relay still asked takes its report of a timeout below it with the
+    /// dropped run; one the request lost keeps what it said before, so the
+    /// timeout it reported stays explained.
+    #[test]
+    fn a_relays_report_goes_with_the_run_unless_the_relay_was_lost() {
+        let asked_again = scope(RequestAsks::default());
+        relay_reports_a_child_timeout(&asked_again);
+        assert!(asked_again.outcome().coverage.timed_out);
+        asked_again.forget_dropped_run();
+        let outcome = asked_again.outcome();
+        assert!(!outcome.coverage.timed_out, "the relay is asked again");
+        assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+
+        let lost = scope(RequestAsks::default());
+        relay_reports_a_child_timeout(&lost);
+        lost.lose(ShardLoss {
+            shard: 0,
+            stage: QueryStage::Lexical,
+            error: &Status::unavailable("relay away"),
+            target: RELAY,
+            rows: 0,
+            retained: Vec::new(),
+            elapsed: std::time::Duration::from_millis(40),
+        });
+        lost.forget_dropped_run();
+        let outcome = lost.outcome();
+        assert!(
+            outcome.coverage.timed_out,
+            "the lost relay's timeout stands"
+        );
+        let reasons: Vec<_> = outcome.issues.iter().map(|issue| issue.reason).collect();
+        let timeout = QueryIssueReason::ShardTimeout as i32;
+        let unavailable = QueryIssueReason::ShardUnavailable as i32;
+        assert!(reasons.contains(&timeout), "{reasons:?}");
+        assert!(reasons.contains(&unavailable), "{reasons:?}");
     }
 }

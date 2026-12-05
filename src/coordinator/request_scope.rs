@@ -216,8 +216,12 @@ impl RequestScope {
         } else {
             Coverage::Missing
         };
+        // What a relay said of the shards below it before it was lost now
+        // belongs to its loss, which no dropped run takes away.
         state.below[loss.shard] = None;
         state.timed_out |= std::mem::take(&mut state.relay_timed_out[loss.shard]);
+        let relayed = std::mem::take(&mut state.relayed[loss.shard]);
+        state.issues.extend(relayed);
         state.lost_targets.insert(loss.target.to_string());
         state
             .retained
