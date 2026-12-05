@@ -184,3 +184,27 @@ fn a_manifest_copy_that_does_not_parse_stops_the_rollback_before_any_change() {
     assert!(marker_path(&index_path).is_file());
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
+
+/// A `segments/` entry whose type cannot be read stops the rollback with
+/// its name, and stays on disk; one whose type reads is removed.
+#[test]
+fn an_unreadable_segment_entry_stops_the_rollback_by_name() {
+    let index_path = shard_with_sidecar("entry-type", None);
+    let root = crate::node::segments_root(&index_path);
+    let staged = root.join("segments").join("seg-staged");
+    std::fs::create_dir_all(&staged).unwrap();
+
+    FAIL_ENTRY_TYPE.with(|fail| fail.set(true));
+    let refusal =
+        std::panic::catch_unwind(|| remove_unpublished_segments(&root, None)).unwrap_err();
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("read the type of") && message.contains("seg-staged"),
+        "{message}"
+    );
+    assert!(staged.is_dir(), "an entry it cannot read stays on disk");
+
+    remove_unpublished_segments(&root, None);
+    assert!(!staged.exists(), "an unpublished segment it can read goes");
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
