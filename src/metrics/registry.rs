@@ -289,6 +289,11 @@ pub fn record_dense_policy_drift() {
     DENSE_POLICY_DRIFT.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Process-wide count of AUTO dense policy drift fallbacks.
+pub fn dense_policy_drift_total() -> u64 {
+    DENSE_POLICY_DRIFT.load(Ordering::Relaxed)
+}
+
 /// Count one unary vector pass dropped and run again; `other_copy` when
 /// the floors of the copies of shards whose answers it did not take would
 /// have dropped it on their own.
