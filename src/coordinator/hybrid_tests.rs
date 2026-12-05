@@ -248,6 +248,8 @@ fn cascade_tie_pool_survives_split_shards_and_reranking_keeps_candidates() {
         shard_wall_ms: Vec::new(),
         hedges_fired: 0,
         hedge_wins: 0,
+        passes_dropped: 0,
+        passes_dropped_other_copy: 0,
         rerank_candidates: HashMap::new(),
         shards_skipped: Vec::new(),
         parents_colocated: false,
