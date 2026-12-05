@@ -154,11 +154,15 @@ impl CoordinatorServiceImpl {
     where
         Fut: Future<Output = Result<T, Status>>,
     {
+        // The body runs boxed, as in the metrics seam: a request's future
+        // is tens of kilobytes, and an unoptimized build copies one held by
+        // value through this frame's stack.
         let Some(entered) = self.enter_request(asks, grpc_budget)? else {
-            return body(self.clone()).await;
+            return Box::pin(body(self.clone())).await;
         };
         let scope = Arc::clone(entered.entered()?);
-        match tokio::time::timeout_at(scope.query_deadline(), body(entered)).await {
+        let work = Box::pin(body(entered));
+        match tokio::time::timeout_at(scope.query_deadline(), work).await {
             Ok(answer) => answer.map_err(crate::query_status::passed_on),
             Err(_) => Err(Status::deadline_exceeded(format!(
                 "the query exceeded its {}ms timeout",
