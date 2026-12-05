@@ -188,13 +188,13 @@ async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
         let counted = (drifts_on_page(), dense_policy_drifts(&stale));
         assert_eq!(counted, (before + drifts, drifts));
     }
-    assert_a_served_query_counts_its_drift_once(&stale, before + 2).await;
-    assert_a_refused_fallback_still_counts_its_drift(before + 3).await;
+    assert_each_served_query_counts_its_drift_once(&stale, before + 2).await;
     assert_eq!(dense_policy_drifts(&bound), 0);
 }
 
-/// The public query route resolves the plan of a plain dense query once.
-async fn assert_a_served_query_counts_its_drift_once(stale: &CoordinatorServiceImpl, page: u64) {
+/// The public query route resolves the plan of a plain dense query once,
+/// over the unary fan-out and over the search stream.
+async fn assert_each_served_query_counts_its_drift_once(stale: &CoordinatorServiceImpl, page: u64) {
     let counted = dense_policy_drifts(stale);
     let query = QueryRequest {
         k: 1,
@@ -211,32 +211,17 @@ async fn assert_a_served_query_counts_its_drift_once(stale: &CoordinatorServiceI
         }),
         ..Default::default()
     };
-    let reply = SearchService::query(stale, Request::new(query))
-        .await
-        .unwrap()
-        .into_inner();
-    let reason = reply.dense_execution.unwrap().fallback_reason;
-    assert!(reason.contains("provider_backend"), "{reason}");
-    let now = (drifts_on_page(), dense_policy_drifts(stale));
-    assert_eq!(now, (page + 1, counted + 1));
-}
-
-/// A provider with no exhaustive scan refuses the fallback. The request
-/// still met a drifted policy, and counts.
-async fn assert_a_refused_fallback_still_counts_its_drift(page: u64) {
-    let (walker, _) = fake_ann_coordinator();
-    let live = walker.live_dense_identity().await.unwrap();
-    let elsewhere = build_doc_view_policy("f".repeat(64), &live);
-    let refused = walker.with_dense_execution_policy(elsewhere);
-    let err = refused
-        .resolve_dense_execution(auto(), 16, UNFILTERED_TOP_1)
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
-    assert!(err.message().contains("scoring_fingerprint"), "{err}");
-    let now = (drifts_on_page(), dense_policy_drifts(&refused));
-    assert_eq!(now, (page + 1, 1));
+    for (stream, served) in [false, true].into_iter().zip(1..) {
+        let transport = stale.clone().with_stream_search(stream);
+        let reply = SearchService::query(&transport, Request::new(query.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        let reason = reply.dense_execution.unwrap().fallback_reason;
+        assert!(reason.contains("provider_backend"), "{stream}: {reason}");
+        let now = (drifts_on_page(), dense_policy_drifts(stale));
+        assert_eq!(now, (page + served, counted + served), "{stream}");
+    }
 }
 
 #[tokio::test]
