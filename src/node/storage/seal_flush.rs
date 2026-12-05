@@ -138,6 +138,9 @@ impl NodeServiceImpl {
         let sealed = self.seal_tail_with(mode)?;
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
+        // The seal checked under a lock it has since dropped; a cutover may
+        // have left its marker in between, and this lock covers the ack.
+        self.check_no_stranded_marker(&guard)?;
         let num_vectors = guard.index.as_ref().map_or(0, |i| i.len() as u64);
         let num_documents = guard.bm25.as_ref().map_or(0, |b| b.doc_count());
         // The sealed view comes first: a documents-only segment holds
@@ -199,11 +202,16 @@ impl NodeServiceImpl {
     /// Complete a pending compaction cutover, log the flush marker, and
     /// record whether the files now hold everything the shard serves.
     fn complete_flush(&self, guard: &mut ShardState) -> Result<(), Status> {
-        // Finalize any pending compaction cutover now that its images are durable.
-        if let Some(pending) = guard.pending_compaction.take() {
+        // Finalize any pending compaction cutover now that its images are
+        // durable. A commit that fails stays pending and this Flush acks
+        // nothing, since the next open would roll the cutover back: the
+        // next Flush retries it, and compaction, snapshot installs, segment
+        // publication and WAL reads keep refusing until one commits.
+        if let Some(pending) = guard.pending_compaction.as_mut() {
             pending
                 .complete()
                 .map_err(|e| Status::internal(format!("complete compaction cutover: {e}")))?;
+            guard.pending_compaction = None;
         }
         // Durability point reached: the log was fsynced above, then the
         // indexes hit disk. The marker records that a flush happened;

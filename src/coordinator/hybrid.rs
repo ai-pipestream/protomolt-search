@@ -392,7 +392,11 @@ fn unpack_two_level_reply(
                 response.read_receipt.as_ref(),
                 "hybrid fusion read receipt mismatch",
             )?;
-            known.merge(&response.geo_columns_known, &response.filter_columns_known)?;
+            known.merge_shard(
+                shard as usize,
+                &response.geo_columns_known,
+                &response.filter_columns_known,
+            )?;
             scans.push((shard as usize, response.vector_scan));
             (response.hits, response.vector_scan)
         }
