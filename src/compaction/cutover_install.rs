@@ -1,12 +1,12 @@
 //! Commit a caught-up shadow while holding the serving and catalog fences.
 
 use super::super::recovery::{
-    keep_live_docs, write_marker_or_roll_back, CommitMarker, PendingCommit,
+    keep_live_docs, keep_manifest, write_marker_or_roll_back, CommitMarker, PendingCommit,
 };
 use super::super::rollback::recover_interrupted;
-use super::super::{manifest_backup_path, MARKER_FORMAT};
+use super::super::MARKER_FORMAT;
 use super::*;
-use crate::segments::{CatalogCutover, SegmentCatalog};
+use crate::segments::CatalogCutover;
 use crate::vector::VectorIndex;
 use crate::wal;
 
@@ -67,12 +67,8 @@ impl NodeServiceImpl {
 fn prepare_marker(pre: &Preflight, shadow: &Shadow) -> Result<CommitMarker, Status> {
     let live_docs_kept = keep_live_docs(&pre.index_path)
         .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
-    let root = crate::node::segments_root(&pre.index_path);
-    let current = SegmentCatalog::read_manifest(&root)
-        .map_err(Status::internal)?
-        .unwrap_or_default();
-    crate::segments::write_manifest_file(&manifest_backup_path(&root), &current)
-        .map_err(Status::internal)?;
+    let kept =
+        keep_manifest(&crate::node::segments_root(&pre.index_path)).map_err(Status::internal)?;
     Ok(CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: pre.cutoff_generation,
@@ -80,12 +76,13 @@ fn prepare_marker(pre: &Preflight, shadow: &Shadow) -> Result<CommitMarker, Stat
         walless: false,
         work_dir: pre.work_dir.clone(),
         staged_segments: shadow.staged.iter().map(|s| s.segment_id.clone()).collect(),
-        replaced_segments: current
-            .segments
-            .into_iter()
-            .map(|segment| segment.segment_id)
+        replaced_segments: kept
+            .iter()
+            .flat_map(|manifest| &manifest.segments)
+            .map(|segment| segment.segment_id.clone())
             .collect(),
         live_docs_kept,
+        manifest_kept: kept.is_some(),
     })
 }
 
@@ -128,6 +125,12 @@ fn publish_segment_shadow(
     let published = cutover
         .commit_current(epoch)
         .map_err(|e| Status::internal(format!("publish the compacted set: {e}")))?;
+    #[cfg(test)]
+    if FAIL_ADOPTION.with(|fail| fail.replace(false)) {
+        return Err(Status::internal(
+            "injected adoption failure after the publication",
+        ));
+    }
     if let Some(Bm25Shard::Segmented(shard)) = shadow.state.bm25.as_mut() {
         shard
             .republish_cutover(published.clone(), cutover)
@@ -144,6 +147,14 @@ fn publish_segment_shadow(
             .map_err(|e| Status::internal(format!("adopt compacted vectors: {e}")))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails the next cutover on this thread once its publication is
+    /// durable, as an adoption of the compacted set that fails.
+    pub(in crate::compaction) static FAIL_ADOPTION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, feature = "net"))]

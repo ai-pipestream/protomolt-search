@@ -1,11 +1,12 @@
 //! Exercise WAL replay across live catalog advancement and rejected cutovers.
 
-use super::super::super::{marker_path, PreflightKind};
+use super::super::super::{manifest_backup_path, marker_path, PreflightKind};
 use super::*;
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::node::NodeConfig;
 use crate::pb::{AddDocumentsRequest, CompactShardRequest};
 use crate::postings::AnalyzedDoc;
+use crate::segments::SegmentCatalog;
 use crate::vector::EMBEDDED_TURBOVEC;
 
 struct Fixture {
