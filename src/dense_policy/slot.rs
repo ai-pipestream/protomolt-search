@@ -11,8 +11,8 @@ use super::DenseExecutionPolicy;
 /// starts after it; `optimize_lock` guards single-flight `OptimizeDensePolicy`
 /// sweeps across all clones, and `install_lock` serializes background disk
 /// persistence with the in-memory `Arc` swap without blocking `current()`.
-/// The slot also counts the `AUTO` requests that found its policy drifted,
-/// apart from those any other slot's policy drifted under.
+/// The slot also counts each `AUTO` plan resolved while its policy had
+/// drifted, apart from the plans any other slot's policy drifted under.
 #[derive(Debug, Default)]
 pub struct PolicySlot {
     current: RwLock<Option<Arc<DenseExecutionPolicy>>>,
@@ -44,7 +44,7 @@ impl PolicySlot {
         self.path.as_deref()
     }
 
-    /// Count one `AUTO` request that found the policy served from this slot
+    /// Count one `AUTO` plan resolved while the policy served from this slot
     /// no longer describes the live fleet: on the process metric and on this
     /// slot, always together.
     pub(crate) fn record_drift(&self) {

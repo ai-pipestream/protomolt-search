@@ -1,5 +1,5 @@
 //! Dense execution policy qualification under document views, and the
-//! count of requests whose policy drifted.
+//! count of plans resolved under a drifted policy.
 
 use super::*;
 
@@ -134,8 +134,14 @@ fn auto() -> crate::dense_execution::DenseRequest {
     }
 }
 
+fn drifts_on_page() -> u64 {
+    let page = crate::metrics::render(&[]);
+    crate::metrics::sample(&page, "turbovec_dense_policy_drift_total ")
+}
+
 /// The metrics page and the coordinator's own count move together, once for
-/// each request whose policy drifted and not at all for one it qualifies.
+/// each plan resolved under a drifted policy and not at all for one the
+/// policy qualifies.
 #[tokio::test]
 async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
     // The page is process-wide. Its exact deltas hold only in a process
@@ -148,11 +154,7 @@ async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
     ) {
         return;
     }
-    let on_page = || {
-        let page = crate::metrics::render(&[]);
-        crate::metrics::sample(&page, "turbovec_dense_policy_drift_total ")
-    };
-    let before = on_page();
+    let before = drifts_on_page();
 
     let (walker, fingerprint) = fake_ann_coordinator();
     let live = walker.live_dense_identity().await.unwrap();
@@ -163,7 +165,7 @@ async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
         .unwrap()
         .outcome;
     assert!(qualified.policy_qualified, "{}", qualified.fallback_reason);
-    assert_eq!((on_page(), dense_policy_drifts(&bound)), (before, 0));
+    assert_eq!((drifts_on_page(), dense_policy_drifts(&bound)), (before, 0));
 
     // A shard that scans every row, under a policy measured on the graph
     // provider.
@@ -183,10 +185,58 @@ async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
         );
         let reason = &fallback.fallback_reason;
         assert!(reason.contains("provider_backend"), "{reason}");
-        let counted = (on_page(), dense_policy_drifts(&stale));
+        let counted = (drifts_on_page(), dense_policy_drifts(&stale));
         assert_eq!(counted, (before + drifts, drifts));
     }
+    assert_a_served_query_counts_its_drift_once(&stale, before + 2).await;
+    assert_a_refused_fallback_still_counts_its_drift(before + 3).await;
     assert_eq!(dense_policy_drifts(&bound), 0);
+}
+
+/// The public query route resolves the plan of a plain dense query once.
+async fn assert_a_served_query_counts_its_drift_once(stale: &CoordinatorServiceImpl, page: u64) {
+    let counted = dense_policy_drifts(stale);
+    let query = QueryRequest {
+        k: 1,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Search(SearchQuery {
+                id: "dense".into(),
+                query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "semantic".into(),
+                    vector: vec![0.25; 16],
+                    execution_mode: DenseExecutionMode::Auto as i32,
+                    ..Default::default()
+                })),
+            })),
+        }),
+        ..Default::default()
+    };
+    let reply = SearchService::query(stale, Request::new(query))
+        .await
+        .unwrap()
+        .into_inner();
+    let reason = reply.dense_execution.unwrap().fallback_reason;
+    assert!(reason.contains("provider_backend"), "{reason}");
+    let now = (drifts_on_page(), dense_policy_drifts(stale));
+    assert_eq!(now, (page + 1, counted + 1));
+}
+
+/// A provider with no exhaustive scan refuses the fallback. The request
+/// still met a drifted policy, and counts.
+async fn assert_a_refused_fallback_still_counts_its_drift(page: u64) {
+    let (walker, _) = fake_ann_coordinator();
+    let live = walker.live_dense_identity().await.unwrap();
+    let elsewhere = build_doc_view_policy("f".repeat(64), &live);
+    let refused = walker.with_dense_execution_policy(elsewhere);
+    let err = refused
+        .resolve_dense_execution(auto(), 16, UNFILTERED_TOP_1)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(err.message().contains("scoring_fingerprint"), "{err}");
+    let now = (drifts_on_page(), dense_policy_drifts(&refused));
+    assert_eq!(now, (page + 1, 1));
 }
 
 #[tokio::test]
