@@ -697,8 +697,8 @@ throughout the path; this is not a mixed-version capability negotiation.
 specifications, zero identities, k=0 requests, empty bound shards, optional-field
 restart, all five hybrid modes, Boolean queries, sorting, boosts, cached-stat
 reuse, and unary flat/fused BM25 plus streamed flat BM25 through two relay
-levels. The existing multi-field error still explains that a mismatch scores
-different term identities.
+levels. The existing multi-field error names the causes of a mismatch: term
+identity or the corpus sentence language.
 
 The full foundation objective remains open. Configurable projections for the
 remaining protobuf shapes, document/field grants across all disclosure paths,
