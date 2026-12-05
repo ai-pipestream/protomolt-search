@@ -80,7 +80,13 @@ async fn a_clustered_query_asks_and_counts_the_shards_of_its_one_reading() {
             // The filter bitmap pass asked the shards of the one reading.
             assert_eq!(opened(&id), case.kept(), "{id}: bitmap pass");
             let skipped = case.kept().iter().filter(|&&kept| !kept).count() as u32;
-            assert_eq!(counts, (2, skipped), "{id}: the shards the run skipped");
+            // The coverage plans the shards of that reading, those the filter
+            // pass asked.
+            assert_eq!(
+                counts,
+                (2, skipped, 2 - skipped),
+                "{id}: the shards the run skipped"
+            );
         }
     }
 }

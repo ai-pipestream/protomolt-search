@@ -87,19 +87,21 @@ pub(super) fn profiled(
     }
 }
 
-/// The profile's `(shards_total, shards_skipped)` for `request`.
+/// The profile's `(shards_total, shards_skipped)` for `request`, and the
+/// shards its coverage counts as planned.
 pub(super) async fn shard_counts(
     coordinator: &CoordinatorServiceImpl,
     request: QueryRequest,
-) -> (u32, u32) {
+) -> (u32, u32, u32) {
     let id = request.request_id.clone();
     let response = SearchService::query(coordinator, Request::new(request))
         .await
         .unwrap_or_else(|e| panic!("{id}: {e}"))
         .into_inner();
     assert_eq!(response.hits.len(), 2, "{id}: hits");
+    let planned = response.coverage.expect("coverage").shards_planned;
     let profile = response.profile.expect("profile requested");
-    (profile.shards_total, profile.shards_skipped)
+    (profile.shards_total, profile.shards_skipped, planned)
 }
 
 /// The shapes whose fan-out reads its mask at a seam keyed by the
@@ -141,7 +143,11 @@ async fn a_query_profile_counts_the_shards_its_run_skipped() {
                 assert_eq!(opened, case.kept(), "{id}: opened");
             }
             let skipped = case.kept().iter().filter(|&&kept| !kept).count() as u32;
-            assert_eq!(counts, (2, skipped), "{id}: the shards the run skipped");
+            assert_eq!(
+                counts,
+                (2, skipped, 2 - skipped),
+                "{id}: the shards the run skipped"
+            );
         }
     }
 }
@@ -171,7 +177,11 @@ async fn a_dropped_pass_asks_again_by_the_one_reading() {
             // Panics unless a pass was dropped and the flip ran after it.
             assert_eq!(opened(&id), case.kept(), "{id}: the first pass");
             let skipped = case.kept().iter().filter(|&&kept| !kept).count() as u32;
-            assert_eq!(counts, (2, skipped), "{id}: the shards the run skipped");
+            assert_eq!(
+                counts,
+                (2, skipped, 2 - skipped),
+                "{id}: the shards the run skipped"
+            );
         }
     }
 }
@@ -197,7 +207,8 @@ async fn the_unkeyed_routes_count_the_shards_their_fan_out_skipped() {
         for request in requests {
             let id = format!("{} pruning={pruning}", request.request_id);
             let counts = shard_counts(&coordinator, request).await;
-            assert_eq!(counts, (2, u32::from(pruning)), "{id}");
+            let skipped = u32::from(pruning);
+            assert_eq!(counts, (2, skipped, 2 - skipped), "{id}");
         }
     }
 }
