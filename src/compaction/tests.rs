@@ -21,6 +21,7 @@ mod manifest_rollback;
 mod pending_restart;
 mod shadow_flush;
 pub(in crate::compaction) mod stale_marker;
+mod unsealed_rollback;
 mod wal_install;
 mod walless;
 mod walless_fixture;
