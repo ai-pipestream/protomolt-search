@@ -313,6 +313,13 @@ dropping them would leave a hole no other shard can fill. The shard counts as
 `shards_partial`, and its issue's `rows_retained` says how many of its rows
 the response keeps.
 
+A query that runs its selection again at a greater depth drops the first
+run's rows, those kept from such a shard among them. The shard is not asked
+again: it counts as `shards_missing`, its issue's `rows_retained` is zero,
+and each of its `shard_stats` entries is `FAILED`. The shards the next run
+asks again report anew, so each is listed once: their statistics, and what
+a relay says of the shards below it, are those of the run that stands.
+
 A shard whose stream goes away after it certified its scan, on a stream
 that asks it nothing more, has answered in full: a failure that says only
 that the shard or the way to it is gone (`UNAVAILABLE`, `DEADLINE_EXCEEDED`,
