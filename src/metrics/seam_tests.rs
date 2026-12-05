@@ -14,7 +14,7 @@ use crate::test_support::ForkGuarded;
 /// which `marker` identifies, returns false so the test body runs. The
 /// child must report exactly one test run: a name that matched nothing
 /// would otherwise pass without testing anything.
-fn reexecuted_alone(marker: &str, test: &str, what: &str) -> bool {
+pub(crate) fn reexecuted_alone(marker: &str, test: &str, what: &str) -> bool {
     if std::env::var_os(marker).is_some() {
         return false;
     }

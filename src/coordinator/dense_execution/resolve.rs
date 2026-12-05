@@ -243,8 +243,9 @@ impl CoordinatorServiceImpl {
         key: DenseRequestKey<'_>,
         streaming: bool,
     ) -> Result<PolicyDecision, Status> {
+        let slot = &self.dense_execution_policy;
         if let Err(drift) = check_policy_drift(policy, facts) {
-            return auto_drift_fallback(request, caps, drift, 0);
+            return auto_drift_fallback(slot, request, caps, drift, 0);
         }
         if let Some(reason) = unmeasured_route(key) {
             return unqualified(request, caps, reason.to_string(), 0);
@@ -275,7 +276,7 @@ impl CoordinatorServiceImpl {
                         selectivity_ppm,
                     }),
                     Err(crate::dense_execution::DenseExecutionError::FailedPrecondition(drift)) => {
-                        auto_drift_fallback(request, caps, drift, selectivity_ppm)
+                        auto_drift_fallback(slot, request, caps, drift, selectivity_ppm)
                     }
                     Err(err) => Err(dense_status(err)),
                 }
@@ -314,13 +315,17 @@ fn unqualified(
     })
 }
 
+/// The plan of an AUTO request whose policy drifted from the live fleet: the
+/// exhaustive plan, carrying the drift, which is counted on the slot that
+/// served the policy.
 fn auto_drift_fallback(
+    slot: &crate::dense_policy::PolicySlot,
     request: DenseRequest,
     caps: &ProviderCaps,
     drift: String,
     selectivity_ppm: u32,
 ) -> Result<PolicyDecision, Status> {
-    crate::metrics::record_dense_policy_drift();
+    slot.record_drift();
     eprintln!("warning: {drift}; AUTO falling back to exhaustive execution");
     let mut plan = crate::dense_execution::resolve(request, caps).map_err(|err| {
         dense_status(

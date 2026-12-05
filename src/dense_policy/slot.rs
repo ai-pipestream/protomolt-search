@@ -1,6 +1,7 @@
 //! The policy a coordinator serves, replaceable while it serves.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::DenseExecutionPolicy;
@@ -10,12 +11,15 @@ use super::DenseExecutionPolicy;
 /// starts after it; `optimize_lock` guards single-flight `OptimizeDensePolicy`
 /// sweeps across all clones, and `install_lock` serializes background disk
 /// persistence with the in-memory `Arc` swap without blocking `current()`.
+/// The slot also counts the `AUTO` requests that found its policy drifted,
+/// apart from those any other slot's policy drifted under.
 #[derive(Debug, Default)]
 pub struct PolicySlot {
     current: RwLock<Option<Arc<DenseExecutionPolicy>>>,
     path: Option<PathBuf>,
     optimize_lock: tokio::sync::Mutex<()>,
     install_lock: tokio::sync::Mutex<()>,
+    drifts: AtomicU64,
 }
 
 impl PolicySlot {
@@ -25,6 +29,7 @@ impl PolicySlot {
             path,
             optimize_lock: tokio::sync::Mutex::new(()),
             install_lock: tokio::sync::Mutex::new(()),
+            drifts: AtomicU64::new(0),
         }
     }
 
@@ -37,6 +42,19 @@ impl PolicySlot {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// Count one `AUTO` request that found the policy served from this slot
+    /// no longer describes the live fleet: on the process metric and on this
+    /// slot, always together.
+    pub(crate) fn record_drift(&self) {
+        self.drifts.fetch_add(1, Ordering::Relaxed);
+        crate::metrics::record_dense_policy_drift();
+    }
+
+    /// Drifts recorded on this slot.
+    pub(crate) fn drifts(&self) -> u64 {
+        self.drifts.load(Ordering::Relaxed)
     }
 
     /// Claim single-flight execution for an `OptimizeDensePolicy` sweep.

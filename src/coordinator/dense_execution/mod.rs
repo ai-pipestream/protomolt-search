@@ -24,6 +24,15 @@ pub(crate) struct DenseScanExecution {
     pub(crate) fp32_tasks: u32,
 }
 
+/// Test instrumentation, not a metric: `AUTO` requests on which
+/// `coordinator`, or a clone of it, found the policy it serves drifted from
+/// the live fleet. The process metric counts every coordinator's drifts as
+/// one total; a coordinator given a policy of its own counts apart.
+#[doc(hidden)]
+pub fn dense_policy_drifts(coordinator: &CoordinatorServiceImpl) -> u64 {
+    coordinator.dense_execution_policy.drifts()
+}
+
 pub(crate) fn dense_status(error: crate::dense_execution::DenseExecutionError) -> Status {
     use crate::dense_execution::DenseExecutionError as Err;
     match error {

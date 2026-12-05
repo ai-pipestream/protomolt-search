@@ -1,4 +1,5 @@
-//! Dense execution policy qualification under document views.
+//! Dense execution policy qualification under document views, and the
+//! count of requests whose policy drifted.
 
 use super::*;
 
@@ -56,8 +57,9 @@ fn build_doc_view_policy(
     .unwrap()
 }
 
-#[tokio::test]
-async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() {
+/// A coordinator over one shard that walks a graph, and that shard's
+/// scoring fingerprint.
+fn fake_ann_coordinator() -> (CoordinatorServiceImpl, String) {
     let node = node(0, false);
     let fingerprint = {
         let mut guard = crate::node::write_shard(&node.state);
@@ -66,15 +68,25 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
         guard.index = Some(crate::harness::fake_ann::fake_ann_index(index));
         fingerprint
     };
-    let probe = CoordinatorServiceImpl::with_local_nodes(vec![node]);
+    (
+        CoordinatorServiceImpl::with_local_nodes(vec![node]),
+        fingerprint,
+    )
+}
+
+const UNFILTERED_TOP_1: DenseRequestKey<'static> = DenseRequestKey {
+    k: 1,
+    candidate_depth: 0,
+    route_mode: crate::coordinator::DenseRouteMode::SingleLeaf,
+    filters: None,
+};
+
+#[tokio::test]
+async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() {
+    let (probe, fingerprint) = fake_ann_coordinator();
     let live = probe.live_dense_identity().await.unwrap();
     let owner = probe.with_dense_execution_policy(build_doc_view_policy(fingerprint, &live));
-    let key = DenseRequestKey {
-        k: 1,
-        candidate_depth: 0,
-        route_mode: crate::coordinator::DenseRouteMode::SingleLeaf,
-        filters: None,
-    };
+    let key = UNFILTERED_TOP_1;
     let unrestricted = owner
         .resolve_dense_execution(auto(), 16, key)
         .await
@@ -120,6 +132,61 @@ fn auto() -> crate::dense_execution::DenseRequest {
         precision: crate::pb::DensePrecisionRequest::Auto,
         filter_strategy: crate::pb::DenseFilterStrategy::Default,
     }
+}
+
+/// The metrics page and the coordinator's own count move together, once for
+/// each request whose policy drifted and not at all for one it qualifies.
+#[tokio::test]
+async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
+    // The page is process-wide. Its exact deltas hold only in a process
+    // where no other test resolves a drifted policy.
+    if crate::metrics::reexecuted_alone(
+        "PSEARCH_TEST_ISOLATED_POLICY_DRIFT",
+        "coordinator::vector_field_read_tests::dense_policy_tests::\
+         a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator",
+        "policy drift metric",
+    ) {
+        return;
+    }
+    let on_page = || {
+        let page = crate::metrics::render(&[]);
+        crate::metrics::sample(&page, "turbovec_dense_policy_drift_total ")
+    };
+    let before = on_page();
+
+    let (walker, fingerprint) = fake_ann_coordinator();
+    let live = walker.live_dense_identity().await.unwrap();
+    let bound = walker.with_dense_execution_policy(build_doc_view_policy(fingerprint, &live));
+    let qualified = bound
+        .resolve_dense_execution(auto(), 16, UNFILTERED_TOP_1)
+        .await
+        .unwrap()
+        .outcome;
+    assert!(qualified.policy_qualified, "{}", qualified.fallback_reason);
+    assert_eq!((on_page(), dense_policy_drifts(&bound)), (before, 0));
+
+    // A shard that scans every row, under a policy measured on the graph
+    // provider.
+    let scanner = CoordinatorServiceImpl::with_local_nodes(vec![node(0, false)]);
+    let live = scanner.live_dense_identity().await.unwrap();
+    let policy = build_doc_view_policy(live.scoring_fingerprint.clone(), &live);
+    let stale = scanner.with_dense_execution_policy(policy);
+    for drifts in 1..=2 {
+        let fallback = stale
+            .resolve_dense_execution(auto(), 16, UNFILTERED_TOP_1)
+            .await
+            .unwrap()
+            .outcome;
+        assert_eq!(
+            fallback.resolved_mode,
+            DenseExecutionMode::Exhaustive as i32
+        );
+        let reason = &fallback.fallback_reason;
+        assert!(reason.contains("provider_backend"), "{reason}");
+        let counted = (on_page(), dense_policy_drifts(&stale));
+        assert_eq!(counted, (before + drifts, drifts));
+    }
+    assert_eq!(dense_policy_drifts(&bound), 0);
 }
 
 #[tokio::test]

@@ -40,14 +40,16 @@ mod snapshot;
 mod registry_tests;
 #[cfg(test)]
 mod seam_tests;
+#[cfg(test)]
+pub(crate) use {registry_tests::sample, seam_tests::reexecuted_alone};
 
 pub use gauges::{
     GaugeProvider, MemberGaugeProvider, MemberGauges, PeerRejectionGauges, ShardGauges,
 };
 pub use registry::{
-    add_ingested, dense_passes_dropped_totals, dense_policy_drift_total, read, read_with_member,
-    record_dense_pass_dropped, record_dense_policy_drift, record_scan, record_scan_pass,
-    scan_pass_totals, HistogramReading, Reading,
+    add_ingested, dense_passes_dropped_totals, read, read_with_member, record_dense_pass_dropped,
+    record_dense_policy_drift, record_scan, record_scan_pass, scan_pass_totals, HistogramReading,
+    Reading,
 };
 pub use render::{render, render_reading, render_with_member, write_metric, write_metric_seconds};
 pub use routes::Route;
