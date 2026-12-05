@@ -9,8 +9,8 @@ use super::routes::REQUEST_ROUTES;
 use super::{inc_request, nested, render, timed, timed_stream, Route};
 use crate::test_support::ForkGuarded;
 
-/// Runs the named test alone in a child process, where the process-wide
-/// registry sees no other test's traffic, and returns true. In that child,
+/// Runs the named test alone in a child process, where no other test moves
+/// the process-wide state it reads, and returns true. In that child,
 /// which `marker` identifies, returns false so the test body runs. The
 /// child must report exactly one test run: a name that matched nothing
 /// would otherwise pass without testing anything.

@@ -68,8 +68,7 @@ fn round_trips_through_bytes_and_fingerprints_them() {
     let bytes = doc.encode_to_vec();
     let policy = DenseExecutionPolicy::decode(&bytes).unwrap();
     assert_eq!(policy.fingerprint(), turbo_sha256::sha256(&bytes).to_hex());
-    let dir = std::env::temp_dir().join(format!("dense-policy-v2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::save_tests::scratch("v2");
     let path = dir.join("policy.binpb");
     policy.save(&path).unwrap();
     let loaded = DenseExecutionPolicy::load(&path).unwrap();

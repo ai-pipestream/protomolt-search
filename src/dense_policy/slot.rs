@@ -95,13 +95,13 @@ mod tests {
     use std::task::Poll;
     use std::time::Duration;
 
+    use super::super::save_tests::scratch;
     use super::super::tests::{document, point};
     use super::{DenseExecutionPolicy, PolicySlot};
 
     #[tokio::test]
     async fn an_install_whose_caller_went_away_still_serves_what_it_saved() {
-        let dir = std::env::temp_dir().join(format!("dense-slot-drop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("slot-drop");
         let path = dir.join("policy.binpb");
         let slot = Arc::new(PolicySlot::new(None, Some(path.clone())));
         let policy =
@@ -131,8 +131,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_slot_installs_keep_serving_and_persisted_fingerprints_identical() {
-        let dir = std::env::temp_dir().join(format!("dense-slot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("slot");
         let path = dir.join("policy.binpb");
         let slot = Arc::new(PolicySlot::new(None, Some(path.clone())));
         let running = Arc::new(AtomicBool::new(true));
