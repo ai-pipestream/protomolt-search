@@ -101,6 +101,16 @@ async fn collapse_rows_after_a_summary_are_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_empty_collapse_message_after_a_summary_is_refused() {
+    let empty = StreamSearchResponse { payload: None };
+    let late = vec![(0, certified_scan(0)), (0, empty)];
+    assert_refused(
+        collect(true, late).await,
+        "shard 0 sent a message after certifying its scan",
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_well_behaved_collapse_stream_still_finishes() {
     let messages = vec![
         (0, parent_row(5)),
