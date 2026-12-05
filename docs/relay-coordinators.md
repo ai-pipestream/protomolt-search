@@ -49,9 +49,12 @@ the children's counts, the union of their column-known flags (the root's
 typo rule reads them), and the one scoring fingerprint every child
 reported. A child error, a child stopping before completing, a missing
 fingerprint, or fingerprints that differ fail the attempt with the child's
-own error code; the parent's `Stop` yields `QUERY_STATUS_WARN`. The relay
-keeps no heap and raises no floor of its own, because `StartStreamSearch`
-carries no k.
+own error code. A parent's `Stop` that the relay reads before its last
+child's summary yields `QUERY_STATUS_WARN`; nothing orders it against that
+summary, so a relay that reads it later may still answer
+`QUERY_STATUS_SUCCESS`, as a node may, and the parent discards what follows
+its `Stop`. The relay keeps no heap and raises no floor of its own, because
+`StartStreamSearch` carries no k.
 
 When the parent's Start sets `allow_partial_results`, a child that cannot
 be reached, runs out of capacity or does not finish inside the relay's shard
