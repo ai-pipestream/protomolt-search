@@ -1,22 +1,32 @@
-//! What a rollback does with the cutover's manifest copy, depending on
-//! whether the catalog has a manifest on disk.
+//! What a rollback does with the live manifest: the marker says whether the
+//! cutover kept a copy to write back or found no manifest to keep.
 
-use super::super::recovery::{write_marker, CommitMarker};
+use super::super::recovery::{keep_manifest, write_marker, CommitMarker};
 use super::walless_fixture::temp_shard_dir;
 use super::*;
 use crate::segments::SegmentSetManifest;
 
-/// An interrupted cutover's marker and manifest copy (`copy`) over a catalog
-/// root whose manifest is `on_disk`; returns the index path.
+fn at_epoch(epoch: u64) -> SegmentSetManifest {
+    SegmentSetManifest {
+        epoch,
+        ..SegmentSetManifest::default()
+    }
+}
+
+/// An interrupted cutover's marker over a catalog root whose manifest is
+/// `on_disk`, with the manifest copy the cutover kept, if it kept one;
+/// returns the index path.
 fn interrupted(
     label: &str,
-    copy: &SegmentSetManifest,
+    kept: Option<&SegmentSetManifest>,
     on_disk: Option<&SegmentSetManifest>,
 ) -> PathBuf {
     let index_path = temp_shard_dir(label).join("shard.tv");
     let root = crate::node::segments_root(&index_path);
     std::fs::create_dir_all(&root).unwrap();
-    crate::segments::write_manifest_file(&manifest_backup_path(&root), copy).unwrap();
+    if let Some(kept) = kept {
+        crate::segments::write_manifest_file(&manifest_backup_path(&root), kept).unwrap();
+    }
     if let Some(on_disk) = on_disk {
         crate::segments::write_manifest_file(&SegmentCatalog::manifest_path(&root), on_disk)
             .unwrap();
@@ -30,91 +40,105 @@ fn interrupted(
         staged_segments: Vec::new(),
         replaced_segments: Vec::new(),
         live_docs_kept: false,
+        manifest_kept: kept.is_some(),
     };
     write_marker(&index_path, &marker).unwrap();
     index_path
 }
 
-/// The default copy the cutover takes of a missing manifest: the catalog
-/// had none, so the rollback leaves none.
-#[test]
-fn a_default_copy_over_a_catalog_without_a_manifest_is_removed() {
-    let copy = SegmentSetManifest::default();
-    let index_path = interrupted("rollback-default-copy", &copy, None);
-    let root = crate::node::segments_root(&index_path);
-    recover_interrupted(&index_path);
-    assert!(!marker_path(&index_path).exists());
+/// The rollback ended: no marker or copy is left, and the live manifest is
+/// `expected`.
+fn assert_rolled_back_to(index_path: &Path, expected: Option<&SegmentSetManifest>) {
+    let root = crate::node::segments_root(index_path);
+    assert!(!marker_path(index_path).exists());
     assert!(!manifest_backup_path(&root).exists());
-    assert!(!SegmentCatalog::manifest_path(&root).exists());
+    assert_eq!(
+        SegmentCatalog::read_manifest(&root).unwrap().as_ref(),
+        expected
+    );
+}
+
+/// The cutover copies a manifest that is there and writes nothing for a
+/// catalog that has published none.
+#[test]
+fn keeping_copies_only_a_manifest_that_is_there() {
+    let root = temp_shard_dir("keep-manifest").join("shard.tv.segments");
+    std::fs::create_dir_all(&root).unwrap();
+    assert_eq!(keep_manifest(&root).unwrap(), None);
+    assert!(!manifest_backup_path(&root).exists());
+
+    let published = at_epoch(3);
+    crate::segments::write_manifest_file(&SegmentCatalog::manifest_path(&root), &published)
+        .unwrap();
+    assert_eq!(keep_manifest(&root).unwrap().as_ref(), Some(&published));
+    let copy = std::fs::read(manifest_backup_path(&root)).unwrap();
+    assert_eq!(SegmentCatalog::parse_manifest(&copy).unwrap(), published);
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+/// The cutover found no manifest and published its own before it failed.
+/// The rollback removes that one: the catalog returns to having published
+/// nothing, which is what the serving catalog still expects on disk.
+#[test]
+fn a_manifest_published_over_a_catalog_that_had_none_is_removed() {
+    let index_path = interrupted("rollback-published-over-none", None, Some(&at_epoch(1)));
+    recover_interrupted(&index_path);
+    assert_rolled_back_to(&index_path, None);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
-/// A copy of a published manifest while none is on disk is not a state the
-/// cutover produces. The rollback restores the copy rather than conclude the
-/// catalog was empty, which would hide its segments and, with a WAL, cut the
-/// log back to no rows at the open.
+/// The cutover found no manifest and failed before it published one: the
+/// rollback has none to remove and leaves none.
 #[test]
-fn a_published_copy_over_a_catalog_without_a_manifest_is_restored() {
-    let copy = SegmentSetManifest {
-        epoch: 7,
-        ..SegmentSetManifest::default()
-    };
-    let index_path = interrupted("rollback-published-copy", &copy, None);
-    let root = crate::node::segments_root(&index_path);
+fn a_catalog_that_had_no_manifest_and_got_none_is_left_without_one() {
+    let index_path = interrupted("rollback-none-over-none", None, None);
     recover_interrupted(&index_path);
-    assert!(!marker_path(&index_path).exists());
-    assert!(!manifest_backup_path(&root).exists());
-    assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), Some(copy));
+    assert_rolled_back_to(&index_path, None);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
-/// A default copy under a manifest the cutover published (an open after a
-/// crash past the publication over a catalog that had none) is restored as
-/// every copy is: the published manifest names the staged outputs the
-/// rollback removes.
+/// A kept copy is written back whatever it holds and whatever is on disk.
+/// A copy equal to the default manifest stands for a catalog that had
+/// published exactly that, not for one that had published nothing: the
+/// marker tells the two apart, the copy's content does not. A copy with no
+/// manifest on disk is not a state the cutover produces, and is restored
+/// rather than read as an empty catalog, which with a WAL would cut the log
+/// back to no rows at the open.
 #[test]
-fn a_default_copy_under_a_published_manifest_is_restored() {
-    let copy = SegmentSetManifest::default();
-    let published = SegmentSetManifest {
-        epoch: 1,
-        ..SegmentSetManifest::default()
-    };
-    let index_path = interrupted("rollback-over-publication", &copy, Some(&published));
-    let root = crate::node::segments_root(&index_path);
-    recover_interrupted(&index_path);
-    assert!(!marker_path(&index_path).exists());
-    assert!(!manifest_backup_path(&root).exists());
-    assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), Some(copy));
-    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+fn a_kept_copy_is_restored_whatever_it_holds() {
+    for kept in [SegmentSetManifest::default(), at_epoch(7)] {
+        for on_disk in [None, Some(at_epoch(9))] {
+            let index_path = interrupted("rollback-kept-copy", Some(&kept), on_disk.as_ref());
+            recover_interrupted(&index_path);
+            assert_rolled_back_to(&index_path, Some(&kept));
+            std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+        }
+    }
 }
 
-/// A rollback cut short after any of its steps over a catalog that had no
-/// manifest keeps the copy until the marker is gone, so the next open finds
-/// it again and finishes, still without a manifest.
+/// A rollback to no manifest cut short after any of its steps runs again at
+/// the next open and ends in the same place: the manifest goes in the first
+/// step and stays gone, and the marker, which says there was none, stays
+/// until the last.
 #[test]
-fn a_default_copy_outlives_a_rollback_cut_short_after_any_step() {
+fn a_rollback_to_no_manifest_cut_short_after_any_step_runs_again() {
     use crate::compaction::rollback::INTERRUPT_ROLLBACK;
-    let copy = SegmentSetManifest::default();
     let mut steps = 1;
     loop {
-        let label = format!("rollback-default-copy-cut-{steps}");
-        let index_path = interrupted(&label, &copy, None);
+        let label = format!("rollback-to-none-cut-{steps}");
+        let index_path = interrupted(&label, None, Some(&at_epoch(1)));
         let root = crate::node::segments_root(&index_path);
         INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
         let cut_short = std::panic::catch_unwind(|| recover_interrupted(&index_path)).is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
-        // The marker goes in the last step; the copy, after it.
         assert_eq!(marker_path(&index_path).exists(), cut_short && steps < 4);
-        assert_eq!(manifest_backup_path(&root).exists(), cut_short);
         assert!(!SegmentCatalog::manifest_path(&root).exists());
 
         recover_interrupted(&index_path);
-        assert!(!marker_path(&index_path).exists());
-        assert!(!manifest_backup_path(&root).exists());
-        assert!(!SegmentCatalog::manifest_path(&root).exists());
+        assert_rolled_back_to(&index_path, None);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         if !cut_short {
-            // Restoring the manifest, removing unpublished segments,
+            // Removing the manifest, removing unpublished segments,
             // restoring the sidecar and removing the marker.
             assert_eq!(steps, 5, "a rollback without a WAL has four steps");
             break;

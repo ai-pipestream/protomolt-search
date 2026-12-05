@@ -154,7 +154,7 @@ pub(super) fn resolve_empty_work_dir(
 /// Refuse a stale commit marker: one on disk while no cutover is pending its
 /// closing flush. The shard serves what the live manifest lists and no Flush
 /// acks a row while the marker is there; a run would write its own manifest
-/// copy over the one that marker's rollback restores.
+/// copy over any that marker's rollback restores.
 pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> {
     let marker = marker_path(index_path);
     let on_disk = marker.try_exists().map_err(|e| {
@@ -170,9 +170,10 @@ pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> 
     Err(Status::failed_precondition(format!(
         "compaction marker {} is stale: no cutover is pending its closing flush, so the shard \
          serves what {} lists and no Flush acks a row while the marker is there. A new run \
-         would overwrite {}, the manifest copy that marker's rollback restores, and a restart \
-         with the marker in place rolls back to that copy and can drop the rows written since. \
-         Remove the marker and the copy by hand and sync their directories, then retry",
+         would overwrite {}, the manifest copy that marker's rollback restores where its \
+         cutover kept one, and a restart with the marker in place rolls back to the catalog \
+         that cutover found and can drop the rows written since. Remove the marker, and the \
+         copy if there is one, by hand and sync their directories, then retry",
         marker.display(),
         SegmentCatalog::manifest_path(&root).display(),
         manifest_backup_path(&root).display()

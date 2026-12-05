@@ -32,48 +32,120 @@ fn assert_back_to_no_manifest(node: &NodeServiceImpl, index_path: &Path) {
     assert_eq!(generation, Some(0));
 }
 
-/// The cutover's publication lands, the rename before a directory sync
-/// that fails, and the run rolls back while it still holds its fences. The
-/// catalog had no manifest and the live catalog still expects none, so the
-/// rollback leaves none: with one in place every later Flush would refuse
-/// until a reopen, which drops the rows no Flush could ack. The rows the
-/// tail held and the rows written after the failed run flush and survive a
-/// reopen.
+/// How the cutover fails once its manifest is on disk.
+#[derive(Clone, Copy, Debug)]
+enum AfterPublication {
+    /// The manifest's rename lands and its directory sync fails.
+    ManifestSync,
+    /// The publication is durable and adopting the compacted set fails.
+    Adoption,
+}
+
+/// Compact on this thread with the cutover failing at `fault`. Nothing has
+/// sealed and the marker is another file, so the next manifest the thread
+/// writes is the cutover's publication.
+fn compact_failing(node: &NodeServiceImpl, fault: AfterPublication) -> Status {
+    use super::super::cutover::FAIL_ADOPTION;
+    use crate::segments::FAIL_SET_SYNC;
+    let armed = match fault {
+        AfterPublication::ManifestSync => &FAIL_SET_SYNC,
+        AfterPublication::Adoption => &FAIL_ADOPTION,
+    };
+    armed.with(|fail| fail.set(true));
+    let status = node
+        .compact_shard(&CompactShardRequest::default())
+        .expect_err("the cutover fails past its publication");
+    assert!(
+        !armed.with(std::cell::Cell::take),
+        "the cutover took the injected fault"
+    );
+    assert_eq!(status.code(), tonic::Code::Internal, "{status}");
+    let expected = match fault {
+        AfterPublication::ManifestSync => "injected directory sync failure",
+        AfterPublication::Adoption => "injected adoption failure",
+    };
+    assert!(status.message().contains(expected), "{status}");
+    status
+}
+
+/// The cutover's manifest reaches disk and the run then fails and rolls
+/// back while it still holds its fences. The catalog had no manifest and
+/// the serving catalog still expects none, so the rollback leaves none:
+/// with one in place every later Flush would refuse until a reopen, which
+/// drops the rows no Flush could ack. The rows the tail held and the rows
+/// written after the failed run flush and survive a reopen.
+fn run_failure_after_publication(fault: AfterPublication) {
+    let (config, node) = wal_shard(&format!("unsealed-{fault:?}"));
+    append_rows(&node, "row", 4);
+    let index_path = config.index_path.clone().unwrap();
+    let root = crate::node::segments_root(&index_path);
+    assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), None);
+
+    compact_failing(&node, fault);
+    assert_back_to_no_manifest(&node, &index_path);
+    assert_eq!(served_texts(&node), texts(&[("row", 4)]));
+    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+
+    append_rows(&node, "later", 2);
+    node.flush_index().unwrap();
+    let all = texts(&[("row", 4), ("later", 2)]);
+    assert_eq!(served_texts(&node), all);
+    drop(node);
+    reopen_serves_and_compacts(&config, all);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_publication_landed_before_a_failure_on_an_unsealed_shard_leaves_no_manifest() {
+    tokio::task::spawn_blocking(|| run_failure_after_publication(AfterPublication::ManifestSync))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_publication_before_a_failure_on_an_unsealed_shard_leaves_no_manifest() {
+    tokio::task::spawn_blocking(|| run_failure_after_publication(AfterPublication::Adoption))
+        .await
+        .unwrap();
+}
+
+/// A restart while the cutover of a shard that never sealed is pending its
+/// commit: the open rolls back to a catalog without a manifest. No Flush
+/// acked a row before the run, so the reopened shard serves none, as after
+/// any restart without a Flush, and it flushes from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_an_unsealed_shards_commit_is_pending_rolls_back_to_no_manifest() {
+    use super::super::recovery::{CommitFault, FAIL_COMMIT};
     tokio::task::spawn_blocking(|| {
-        let (config, node) = wal_shard("unsealed-publication-sync");
+        let (config, node) = wal_shard("unsealed-pending-restart");
         append_rows(&node, "row", 4);
         let index_path = config.index_path.clone().unwrap();
         let root = crate::node::segments_root(&index_path);
-        assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), None);
-
-        // The next manifest this thread writes is the cutover's publication:
-        // nothing has sealed, and the marker is another file.
-        crate::segments::FAIL_SET_SYNC.with(|fail| fail.set(true));
+        FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::Removal)));
         let status = node
             .compact_shard(&CompactShardRequest::default())
-            .unwrap_err();
+            .expect_err("the closing flush fails its commit");
+        assert_eq!(FAIL_COMMIT.with(std::cell::Cell::take), None);
         assert!(
-            !crate::segments::FAIL_SET_SYNC.with(std::cell::Cell::take),
-            "the publication took the injected fault"
-        );
-        assert_eq!(status.code(), tonic::Code::Internal, "{status}");
-        assert!(
-            status.message().contains("publish the compacted set")
-                && status.message().contains("injected directory sync failure"),
+            status.message().contains("complete compaction cutover"),
             "{status}"
         );
-        assert_back_to_no_manifest(&node, &index_path);
-        assert_eq!(served_texts(&node), texts(&[("row", 4)]));
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
-
-        append_rows(&node, "later", 2);
-        node.flush_index().unwrap();
-        let all = texts(&[("row", 4), ("later", 2)]);
-        assert_eq!(served_texts(&node), all);
+        assert!(marker_path(&index_path).is_file());
+        assert!(!manifest_backup_path(&root).exists());
+        let published = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+        assert_eq!(published.segments.len(), segment_dirs(&index_path).len());
         drop(node);
-        reopen_serves_and_compacts(&config, all);
+
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_back_to_no_manifest(&node, &index_path);
+        assert_eq!(served_texts(&node), Vec::<String>::new());
+        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+        append_rows(&node, "later", 3);
+        node.flush_index().unwrap();
+        drop(node);
+        let node = NodeServiceImpl::open(config, None).unwrap();
+        assert_eq!(served_texts(&node), texts(&[("later", 3)]));
+        drop(node);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
     })
     .await

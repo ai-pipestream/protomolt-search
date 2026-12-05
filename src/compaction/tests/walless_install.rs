@@ -266,6 +266,7 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
         staged_segments: vec![live.clone()],
         replaced_segments: Vec::new(),
         live_docs_kept: false,
+        manifest_kept: true,
     };
     // The marker as write_marker lays it down, held until the cutover.
     write_marker(&index_path, &foreign).unwrap();

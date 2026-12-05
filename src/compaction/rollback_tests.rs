@@ -43,6 +43,7 @@ fn marker(live_docs_kept: bool) -> CommitMarker {
         staged_segments: Vec::new(),
         replaced_segments: Vec::new(),
         live_docs_kept,
+        manifest_kept: true,
     }
 }
 
@@ -95,19 +96,20 @@ fn keeping_replaces_a_copy_an_earlier_commit_left() {
 fn a_marker_of_another_format_is_refused_by_its_format() {
     let index_path = shard_with_sidecar("format", Some(b"before"));
     let older = serde_json::json!({
-        "format": 1,
+        "format": 2,
         "old_wal_generation": 0,
         "new_wal_generation": 0,
         "walless": true,
         "work_dir": index_path.with_extension("work"),
         "staged_segments": [],
         "replaced_segments": [],
+        "live_docs_kept": true,
     });
     std::fs::write(marker_path(&index_path), older.to_string()).unwrap();
     let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
     let message = refusal.downcast_ref::<String>().unwrap();
     assert!(
-        message.contains("has format 1 and this build rolls back only format"),
+        message.contains("has format 2 and this build rolls back only format"),
         "{message}"
     );
     assert!(marker_path(&index_path).is_file());

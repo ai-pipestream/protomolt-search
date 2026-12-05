@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::segments::{SegmentCatalog, SegmentSetManifest};
+use crate::segments::SegmentCatalog;
 use crate::wal;
 
 use super::recovery::CommitMarker;
@@ -17,9 +17,10 @@ use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FOR
 /// the generation the compaction replaced, which holds every row a Flush
 /// acked: no Flush acks, and no WAL read serves a record, while a cutover
 /// is pending or while a marker is on disk without one. Every step can run
-/// again (the manifest is rewritten from the copy, the other steps skip
-/// what is already undone), and the marker goes last but for the copy, so
-/// a rollback that is itself interrupted runs again at the next open.
+/// again (the manifest is rewritten from the copy, or stays removed where
+/// the cutover found none, and the other steps skip what is already
+/// undone), and the marker goes last but for the copy, so a rollback that
+/// is itself interrupted runs again at the next open.
 /// Runs when a persisted shard opens; a shard without a marker only loses
 /// the copies a cutover left behind. Loud on stderr; a marker it cannot read,
 /// or a state the cutover cannot produce, is a hard stop that changes
@@ -43,9 +44,9 @@ pub fn recover_interrupted(index_path: &Path) {
         return;
     }
     let marker = read_marker(&path);
-    let kept = read_copy(&path, &copy);
+    let kept = marker.manifest_kept.then(|| read_copy(&path, &copy));
     announce(&path, &marker);
-    restore_manifest(&root, &kept);
+    restore_manifest(&root, kept.as_deref());
     step_done();
     remove_unpublished_segments(&root);
     step_done();
@@ -58,7 +59,9 @@ pub fn recover_interrupted(index_path: &Path) {
     must("remove the marker", std::fs::remove_file(&path));
     must("fsync", crate::postings::fsync_parent(&path));
     step_done();
-    retire_copy(&copy);
+    if kept.is_some() {
+        retire_copy(&copy);
+    }
     eprintln!(
         "compaction: rolled back; the work directory {} was left for inspection and a retry \
          refuses it until it is removed",
@@ -108,8 +111,8 @@ fn read_marker(path: &Path) -> CommitMarker {
 
 /// The manifest copy the marker's cutover kept, read and parsed before
 /// anything changes. The copy is written before the marker and removed
-/// only after it, so a marker without a copy that parses is a state the
-/// cutover never leaves, and a hard stop.
+/// only after it, so a marker that names a copy without one that parses is
+/// a state the cutover never leaves, and a hard stop.
 fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
     let bytes = match std::fs::read(copy) {
         Ok(bytes) => bytes,
@@ -203,16 +206,24 @@ fn remove_rewritten_generation(index_path: &Path, marker: &CommitMarker) {
     sync_dir(&wal_dir);
 }
 
-/// Write the kept manifest copy's bytes over the live manifest, unless the
-/// catalog had none. The copy stays until the marker is gone, so a
-/// rollback cut short finds it again.
-fn restore_manifest(root: &Path, kept: &[u8]) {
+/// Return the live manifest to what the cutover found. The kept copy's
+/// bytes are written over it, and the copy stays until the marker is gone,
+/// so a rollback cut short finds it again. Without a copy the catalog had
+/// published no manifest, and the one the cutover published is removed:
+/// the serving catalog still expects none, and refuses to publish over a
+/// manifest it never wrote.
+fn restore_manifest(root: &Path, kept: Option<&[u8]>) {
     use std::io::Write;
     let live = SegmentCatalog::manifest_path(root);
-    if copies_no_manifest(&live, kept) {
-        // Writing it would publish a manifest the catalog never had.
+    let Some(kept) = kept else {
+        match std::fs::remove_file(&live) {
+            // Not published yet, or a rollback cut short removed it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            removed => must("remove the manifest the cutover published", removed),
+        }
+        sync_dir(root);
         return;
-    }
+    };
     let mut tmp = live.clone().into_os_string();
     tmp.push(".rollback");
     let tmp = PathBuf::from(tmp);
@@ -228,19 +239,10 @@ fn restore_manifest(root: &Path, kept: &[u8]) {
     must("fsync", crate::postings::fsync_parent(&live));
 }
 
-/// Whether `kept` stands for a catalog that had no manifest: the cutover
-/// copies a missing manifest as the default one, and only its publication
-/// would have put a manifest in place since. Any doubt restores the copy.
-fn copies_no_manifest(live: &Path, kept: &[u8]) -> bool {
-    live.try_exists().is_ok_and(|exists| !exists)
-        && SegmentCatalog::parse_manifest(kept)
-            .is_ok_and(|copy| copy == SegmentSetManifest::default())
-}
-
-/// Remove every segment directory the restored manifest does not publish:
+/// Remove every segment directory the restored catalog does not publish:
 /// the staged outputs, whatever the new generation sealed before a commit
 /// that never came (the restored epoch hands those ids out again), and
-/// staging temporaries.
+/// staging temporaries. A catalog restored to no manifest publishes none.
 fn remove_unpublished_segments(root: &Path) {
     let published: BTreeSet<String> = SegmentCatalog::read_manifest(root)
         .unwrap_or_else(|error| panic!("compaction rollback: read the segment set: {error}"))
@@ -269,7 +271,7 @@ fn remove_unpublished_segments(root: &Path) {
             continue;
         }
         eprintln!(
-            "compaction: rollback removes {}, which the restored manifest does not publish",
+            "compaction: rollback removes {}, which the restored catalog does not publish",
             entry.path().display()
         );
         must(
