@@ -159,3 +159,26 @@ fn an_unreadable_segment_entry_stops_the_rollback_by_name() {
     assert!(!staged.exists(), "an unpublished segment it can read goes");
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn absent_marker_cleanup_syncs_its_parent_before_removing_either_copy() {
+    use crate::compaction::recovery::{CommitFault, FAIL_COMMIT};
+    let index = shard_with_sidecar("absent-sync", Some(b"flushed"));
+    let root = crate::node::segments_root(&index);
+    std::fs::create_dir_all(&root).unwrap();
+    let copy = manifest_backup_path(&root);
+    std::fs::write(&copy, b"saved manifest").unwrap();
+    keep_live_docs(&index).unwrap();
+    FAIL_COMMIT.with(|fault| fault.set(Some(CommitFault::SyncIo)));
+    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index)).unwrap_err();
+    assert!(refusal
+        .downcast_ref::<String>()
+        .unwrap()
+        .contains("before retiring copies"));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"saved manifest");
+    assert_eq!(
+        std::fs::read(live_docs_backup_path(&index)).unwrap(),
+        b"flushed"
+    );
+    std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
+}

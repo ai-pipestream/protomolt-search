@@ -70,7 +70,7 @@ fn install_fenced(
         pending_compaction: Some(PendingCommit {
             index_path: pre.index_path.clone(),
             marker,
-            marker_removed: false,
+            settlement: Default::default(),
         }),
     };
     state.advance_stats_epoch();

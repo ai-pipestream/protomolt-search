@@ -345,3 +345,30 @@ fn run_keep_refused() {
 async fn a_sidecar_the_cutover_cannot_keep_refuses_it_before_the_marker_on_the_wal_path() {
     tokio::task::spawn_blocking(run_keep_refused).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_commit_keeps_both_wal_generations_and_refuses_the_feed() {
+    tokio::task::spawn_blocking(|| {
+        let fixture = Fixture::new();
+        fixture.append(0);
+        fixture.node.flush_index().unwrap();
+        FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::SyncIo)));
+        let error = fixture
+            .node
+            .compact_shard(&CompactShardRequest::default())
+            .unwrap_err();
+        assert!(
+            error.message().contains("settlement is uncertain"),
+            "{error}"
+        );
+        assert!(fixture.node.flush_index().is_err());
+        let status = read_wal_from(&fixture.node, 1).unwrap_err();
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+        let dir = wal::wal_dir(fixture.config.index_path.as_ref().unwrap());
+        for generation in [0, 1] {
+            assert!(wal::gen_dir(&dir, generation).is_dir());
+        }
+    })
+    .await
+    .unwrap();
+}

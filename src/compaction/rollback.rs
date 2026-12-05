@@ -28,16 +28,19 @@ pub fn recover_interrupted(index_path: &Path) {
     let path = marker_path(index_path);
     let root = crate::node::segments_root(index_path);
     let copy = manifest_backup_path(&root);
-    let present = path.try_exists().unwrap_or_else(|error| {
-        panic!("compaction rollback: check for {}: {error}", path.display())
-    });
-    if !present {
-        // Nothing reads the copies without a marker: a commit whose retire
-        // failed, an install refused before its marker, or a rollback cut
-        // short past its marker left them.
-        for leftover in [copy, live_docs_backup_path(index_path)] {
-            if leftover.exists() {
-                retire_copy(&leftover);
+    super::refuse_unsettled(index_path).unwrap_or_else(|reason| panic!("{reason}"));
+    if !entry_present(&path) {
+        let sidecar = live_docs_backup_path(index_path);
+        let leftovers = [copy, sidecar].map(|path| (entry_present(&path), path));
+        if leftovers.iter().any(|(present, _)| *present) {
+            must(
+                "sync the marker directory before retiring copies",
+                super::settlement::sync_marker_parent(&path),
+            );
+            for (present, leftover) in leftovers {
+                if present {
+                    retire_copy(&leftover);
+                }
             }
         }
         return;
@@ -55,8 +58,10 @@ pub fn recover_interrupted(index_path: &Path) {
         remove_rewritten_generation(index_path, &marker);
         step_done();
     }
-    must("remove the marker", std::fs::remove_file(&path));
-    must("fsync", crate::postings::fsync_parent(&path));
+    must(
+        "settle rollback",
+        super::settlement::Settlement::default().finish(index_path, &marker),
+    );
     step_done();
     retire_copy(&copy);
     eprintln!(
@@ -74,6 +79,14 @@ fn retire_copy(copy: &Path) {
             "compaction: removing {} failed ({error}); remove it by hand",
             copy.display()
         );
+    }
+}
+
+fn entry_present(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("compaction rollback: check for {}: {error}", path.display()),
     }
 }
 

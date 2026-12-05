@@ -10,6 +10,8 @@ mod from_segments;
 mod preflight;
 mod recovery;
 mod rollback;
+mod settlement;
+pub(crate) use settlement::refuse_unsettled;
 mod shadow;
 #[cfg(all(test, feature = "net"))]
 mod tests;

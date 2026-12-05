@@ -55,7 +55,7 @@ impl NodeServiceImpl {
         shadow.state.pending_compaction = Some(PendingCommit {
             index_path: pre.index_path.clone(),
             marker,
-            marker_removed: false,
+            settlement: Default::default(),
         });
         shadow.state.stats_epoch = live.stats_epoch;
         shadow.state.advance_stats_epoch();
