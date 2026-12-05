@@ -83,6 +83,10 @@ async fn distributed_range_facets_are_exact_and_boundary_correct() {
             synonyms: Vec::new(),
             synonyms_off: false,
             pre_analyzed_terms: Vec::new(),
+            allow_partial_results: None,
+            shard_timeout_ms: None,
+            query_timeout_ms: None,
+            include_shard_stats: false,
         }),
     )
     .await

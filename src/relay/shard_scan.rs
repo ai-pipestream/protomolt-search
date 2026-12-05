@@ -4,11 +4,13 @@
 use tokio::sync::mpsc;
 use tonic::Status;
 
+use crate::coordinator::{CoordinatorServiceImpl, ShardReport};
 use crate::pb::{
-    search_shard_request, search_shard_response, FloorUpdate, SearchShardRequest,
+    search_shard_request, search_shard_response, FloorUpdate, QueryStage, SearchShardRequest,
     SearchShardResponse, ShardScanStats,
 };
 
+use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{add_count, add_count32, KnownFlags};
 
@@ -37,10 +39,14 @@ pub(super) struct ShardScan {
     pub(super) hits: Vec<crate::pb::ScoredHit>,
     pub(super) stats: Option<ShardScanStats>,
     pub(super) done: Vec<bool>,
+    /// Children the relay went on without; what they still send is ignored.
+    pub(super) left_out: Vec<bool>,
+    pub(super) floors: FloorsSeen,
     pub(super) remaining: usize,
     pub(super) known: KnownFlags,
     pub(super) colocation: crate::colocation::FleetColocation,
     pub(super) mask: Option<crate::placement::ShardMask>,
+    pub(super) started: std::time::Instant,
 }
 
 pub(super) fn clear_part_counts(stats: &mut ShardScanStats) {
@@ -224,12 +230,14 @@ fn add_part_and_fp32_stats(
 }
 
 impl ShardScan {
-    /// A child's terminal list: once per child, its flags, counters and
-    /// colocation answer merged, its hits added to the union.
+    /// A child's terminal list: once per child, what it says of its own
+    /// answer taken over, its flags, counters and colocation answer merged,
+    /// its hits added to the union.
     fn accept_done(
         &mut self,
+        coordinator: &CoordinatorServiceImpl,
         child: usize,
-        share: crate::pb::SearchShardDone,
+        mut share: crate::pb::SearchShardDone,
     ) -> Result<(), Status> {
         if self.done[child] {
             return Err(Status::internal(format!(
@@ -237,6 +245,19 @@ impl ShardScan {
                 self.children[child]
             )));
         }
+        coordinator.shard_reported(
+            child,
+            share.status,
+            share.coverage.take(),
+            std::mem::take(&mut share.issues),
+        )?;
+        coordinator.shard_answered(ShardReport {
+            shard: child,
+            stage: QueryStage::Dense,
+            by_replica: false,
+            rows: share.hits.len() as u64,
+            elapsed: self.started.elapsed(),
+        });
         self.done[child] = true;
         self.remaining -= 1;
         self.known.merge(
@@ -266,6 +287,37 @@ impl ShardScan {
         Ok(())
     }
 
+    /// A child failed or timed out before its terminal list. The relay
+    /// goes on without it when its parent accepts a partial answer, the
+    /// error is one a child may be left out for, and no floor of the
+    /// child's counted; otherwise the error ends the scan.
+    pub(super) fn child_failed(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        child: usize,
+        error: Status,
+    ) -> Result<(), Status> {
+        let waited = self.started.elapsed();
+        if self.done[child] || !coordinator.lose_shard(child, QueryStage::Dense, &error, waited) {
+            return Err(error);
+        }
+        if self.floors.counted(child) {
+            return Err(Status::new(
+                error.code(),
+                format!(
+                    "relay: child {child} ({}) failed after other shards pruned against its \
+                     floor, so the relay cannot answer without it: {}",
+                    self.children[child],
+                    error.message()
+                ),
+            ));
+        }
+        self.left_out[child] = true;
+        self.done[child] = true;
+        self.remaining -= 1;
+        Ok(())
+    }
+
     pub(super) fn finish_stats(&mut self) -> Option<ShardScanStats> {
         let mut stats = self.stats.take();
         if self.missing_parts {
@@ -282,16 +334,20 @@ impl ShardScan {
 pub(super) async fn on_shard_event(
     event: ShardEvent,
     scan: &mut ShardScan,
+    coordinator: &CoordinatorServiceImpl,
     senders: &[Option<mpsc::Sender<SearchShardRequest>>],
     tx: &ParentTx,
 ) -> Result<bool, Status> {
     use search_shard_request::Payload as Down;
     use search_shard_response::Payload as Up;
     match event {
+        // Whatever a child the relay went on without still had queued.
+        ShardEvent::Child(child, _) if scan.left_out[child] => Ok(true),
         ShardEvent::Parent(Some(Ok(SearchShardRequest {
             payload: Some(Down::FloorUpdate(update)),
         }))) => {
             if !update.floor.is_nan() {
+                scan.floors.parent_sent(update.floor);
                 for sender in senders.iter().flatten() {
                     // Floors are monotone: a raise a full channel drops is
                     // superseded by the next, and a closed child is done.
@@ -311,11 +367,12 @@ pub(super) async fn on_shard_event(
             status.message()
         ))),
         ShardEvent::Child(
-            _,
+            child,
             Ok(Some(SearchShardResponse {
                 payload: Some(Up::FloorUpdate(update)),
             })),
         ) => {
+            scan.floors.child_sent(child, update.floor);
             // A closed parent: nobody reads what the children still scan for.
             let up = SearchShardResponse {
                 payload: Some(Up::FloorUpdate(update)),
@@ -328,7 +385,7 @@ pub(super) async fn on_shard_event(
                 payload: Some(Up::Done(share)),
             })),
         ) => {
-            scan.accept_done(child, share)?;
+            scan.accept_done(coordinator, child, share)?;
             Ok(true)
         }
         ShardEvent::Child(_, Ok(Some(_))) => Ok(true),
@@ -337,7 +394,9 @@ pub(super) async fn on_shard_event(
             scan.children[child]
         ))),
         ShardEvent::Child(_, Ok(None)) => Ok(true),
-        ShardEvent::Child(_, Err(status)) => Err(status),
+        ShardEvent::Child(child, Err(status)) => {
+            scan.child_failed(coordinator, child, status).map(|()| true)
+        }
     }
 }
 

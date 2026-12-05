@@ -181,7 +181,7 @@ pub async fn rerank_and_highlight_shortlist(
     }
     let _timeout = remaining_deadline_duration(finish_deadline_us)?;
 
-    match &spec.backend {
+    let reranked = match &spec.backend {
         #[cfg(feature = "net")]
         RerankBackend::Remote {
             client,
@@ -197,19 +197,44 @@ pub async fn rerank_and_highlight_shortlist(
                 qa_model,
                 temperature: *temperature,
             };
-            remote::rerank(spec, query_text, shortlist, &call, _timeout).await
+            remote::rerank(spec, query_text, shortlist, &call, _timeout).await?
         }
         #[cfg(feature = "local-core")]
-        RerankBackend::Local { engine } => local::rerank(spec, query_text, shortlist, engine).await,
+        RerankBackend::Local { engine } => {
+            local::rerank(spec, query_text, shortlist, engine).await?
+        }
         RerankBackend::DeterministicCalibrated {
             platt_slope,
             platt_intercept,
-        } => Ok(deterministic::rerank(
-            spec,
-            query_text,
-            shortlist,
-            *platt_slope,
-            *platt_intercept,
-        )),
+        } => deterministic::rerank(spec, query_text, shortlist, *platt_slope, *platt_intercept),
+    };
+    every_candidate_scored(shortlist.len(), reranked)
+}
+
+/// Accept a backend's answer only when it scores each of `candidates`
+/// inputs once. An input it left out would keep its Stage-1 place among
+/// reranked rows with nothing saying so.
+fn every_candidate_scored(
+    candidates: usize,
+    reranked: Vec<RerankedHit>,
+) -> Result<Vec<RerankedHit>, Status> {
+    let mut scored = vec![false; candidates];
+    for hit in &reranked {
+        match scored.get_mut(hit.input_index) {
+            Some(scored) if !*scored => *scored = true,
+            _ => {
+                return Err(Status::internal(format!(
+                    "the reranker answered input {} twice or out of {candidates} candidates",
+                    hit.input_index
+                )))
+            }
+        }
     }
+    if reranked.len() != candidates {
+        return Err(Status::internal(format!(
+            "the reranker scored {} of {candidates} candidates",
+            reranked.len()
+        )));
+    }
+    Ok(reranked)
 }

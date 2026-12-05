@@ -17,7 +17,6 @@ fn turbovec() -> ProviderCaps {
         staged: false,
         patience: false,
         floor_pruning: false,
-        candidate_stream: true,
         rows: 100,
     }
 }
@@ -34,7 +33,6 @@ fn hnsw() -> ProviderCaps {
         staged: false,
         patience: true,
         floor_pruning: true,
-        candidate_stream: true,
         rows: 100,
     }
 }
@@ -51,7 +49,6 @@ fn clustered(fp32_sidecar: bool) -> ProviderCaps {
         staged: false,
         patience: false,
         floor_pruning: false,
-        candidate_stream: true,
         rows: 100,
     }
 }
@@ -194,7 +191,6 @@ fn quantized_walker_matrix() {
         staged: false,
         patience: false,
         floor_pruning: false,
-        candidate_stream: false,
         rows: 100,
     };
     assert!(plan(Mode::Exhaustive, Request::Auto, &caps).is_err());
@@ -219,7 +215,7 @@ fn quantized_walker_matrix() {
         rows: 100,
         ..Default::default()
     };
-    stamp(&p, &walked, &mut outcome).unwrap();
+    stamp(&p, &walked, true, &mut outcome).unwrap();
     assert_eq!(outcome.coverage, DenseCoverage::CandidateSet as i32);
     assert_eq!(
         outcome.techniques[0].technique,
@@ -239,10 +235,17 @@ fn exhaustive_receipts_require_every_consulted_part_without_walks_or_stops() {
         ..Default::default()
     };
     let mut outcome = planned_outcome(&p);
-    stamp(&p, &full_enum, &mut outcome).unwrap();
+    stamp(&p, &full_enum, true, &mut outcome).unwrap();
     assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
     assert_eq!(outcome.termination, DenseTermination::Exhausted as i32);
     assert_eq!(outcome.techniques[0].parts, 2);
+    // The same evidence from the shards that answered, on an answer that
+    // goes on without one: every part they hold was enumerated, and the
+    // answer still certifies no exhaustive coverage.
+    let mut partial = planned_outcome(&p);
+    stamp(&p, &full_enum, false, &mut partial).unwrap();
+    assert_eq!(partial.coverage, DenseCoverage::CandidateSet as i32);
+    assert_eq!(partial.termination, DenseTermination::Exhausted as i32);
     for bad in [
         Evidence {
             reported_shards: 1,
@@ -261,15 +264,11 @@ fn exhaustive_receipts_require_every_consulted_part_without_walks_or_stops() {
             patience_stopped: 1,
             ..full_enum.clone()
         },
-        Evidence {
-            shards_finished_early: 1,
-            ..full_enum.clone()
-        },
     ] {
-        assert!(stamp(&p, &bad, &mut planned_outcome(&p)).is_err());
+        assert!(stamp(&p, &bad, true, &mut planned_outcome(&p)).is_err());
     }
     let fp32 = plan(Mode::Exhaustive, Request::Fp32, &turbovec()).unwrap();
-    assert!(stamp(&fp32, &full_enum, &mut planned_outcome(&fp32)).is_err());
+    assert!(stamp(&fp32, &full_enum, true, &mut planned_outcome(&fp32)).is_err());
     let mut fp32_out = planned_outcome(&fp32);
     stamp(
         &fp32,
@@ -277,6 +276,7 @@ fn exhaustive_receipts_require_every_consulted_part_without_walks_or_stops() {
             fp32_rows_scored: 100,
             ..full_enum
         },
+        true,
         &mut fp32_out,
     )
     .unwrap();
@@ -304,6 +304,7 @@ fn approximate_receipts_distinguish_tail_enumeration_from_graph_walks() {
             rows: 16,
             ..Default::default()
         },
+        true,
         &mut tail_only,
     )
     .unwrap();
@@ -335,6 +336,7 @@ fn approximate_receipts_distinguish_tail_enumeration_from_graph_walks() {
             rows: 100,
             ..Default::default()
         },
+        true,
         &mut mixed,
     )
     .unwrap();
@@ -370,7 +372,7 @@ fn per_shard_fp32_over_reporting_and_uncertified_backends_fail_closed() {
         ],
         ..Default::default()
     };
-    assert!(stamp(&fp32, &piggybacked, &mut planned_outcome(&fp32)).is_err());
+    assert!(stamp(&fp32, &piggybacked, true, &mut planned_outcome(&fp32)).is_err());
 
     let walk = plan(Mode::Balanced, Request::Auto, &hnsw()).unwrap();
     let over_reported = Evidence {
@@ -378,26 +380,23 @@ fn per_shard_fp32_over_reporting_and_uncertified_backends_fail_closed() {
         reported_shards: 2,
         parts_total: 2,
         parts_walked: 2,
-        shards_finished_early: 1,
         rows: 100,
         shards: vec![
             ShardPartEvidence {
                 parts_total: 1,
                 parts_walked: 0,
-                finished_early: true,
                 ..Default::default()
             },
             ShardPartEvidence {
                 parts_total: 1,
                 parts_walked: 1,
                 parts_enumerated: 1,
-                finished_early: false,
                 ..Default::default()
             },
         ],
         ..Default::default()
     };
-    assert!(stamp(&walk, &over_reported, &mut planned_outcome(&walk)).is_err());
+    assert!(stamp(&walk, &over_reported, true, &mut planned_outcome(&walk)).is_err());
     assert!(verify_exhaustive_scan(
         Route::NativeScan,
         &Evidence {
@@ -433,6 +432,7 @@ fn clustered_turbovec_refuses_uncertified_exhaustive_and_stamps_balanced() {
                 rows: 100,
                 ..Default::default()
             },
+            true,
             &mut out,
         )
         .unwrap();

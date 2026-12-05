@@ -372,11 +372,7 @@ impl VectorProvider for SegmentedProvider {
             .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
         let nq = queries.len().checked_div(dim).unwrap_or(0);
         let search_images = self.search_images();
-        let mut state = StreamState::new(
-            self.descriptor().quality_contract,
-            &options,
-            search_images.len() as u32,
-        );
+        let mut state = StreamState::new(&options, search_images.len() as u32);
         let shard_eligible = if options.floor_prune.is_some() {
             options.allow.map_or_else(|| self.len(), |m| m.count())
         } else {
@@ -393,7 +389,7 @@ impl VectorProvider for SegmentedProvider {
                 },
                 None => None,
             };
-            if state.is_done() {
+            if state.is_stopped() {
                 continue;
             }
             let part_options = segment_options(

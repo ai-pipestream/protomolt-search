@@ -18,8 +18,18 @@ pub(crate) fn redact_execution(response: &mut QueryResponse) {
         synonym_expansions: _,
         field_details_redacted: _,
         execution_details_redacted,
+        // How complete the answer is, how many shards stand behind it and
+        // whether a timeout ended part of it are never withheld.
+        status: _,
+        coverage: _,
+        issues,
+        shard_stats,
     } = response;
     *execution_details_redacted = true;
+    issues
+        .iter_mut()
+        .for_each(crate::query_status::redact_issue);
+    shard_stats.clear();
     if let Some(profile) = profile {
         redact_profile(profile);
     }
@@ -96,7 +106,6 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         filter_regimes,
         tail_enumerated_rows,
         patience_stopped,
-        shards_finished_early,
         shards_floor_pruned,
         requested_precision: _,
         selection_precision: _,
@@ -117,7 +126,6 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
     *filter_regimes = None;
     *tail_enumerated_rows = 0;
     *patience_stopped = 0;
-    *shards_finished_early = 0;
     *shards_floor_pruned = 0;
     planner_reason.clear();
     policy_id.clear();
@@ -235,7 +243,6 @@ mod tests {
             }),
             tail_enumerated_rows: 42,
             patience_stopped: 7,
-            shards_finished_early: 2,
             shards_floor_pruned: 4,
             ..Default::default()
         }
@@ -291,7 +298,6 @@ mod tests {
         assert_eq!(execution.filter_regimes, None);
         assert_eq!(execution.tail_enumerated_rows, 0);
         assert_eq!(execution.patience_stopped, 0);
-        assert_eq!(execution.shards_finished_early, 0);
         assert_eq!(execution.shards_floor_pruned, 0);
         assert_eq!(execution.policy_fingerprint, "b".repeat(64));
         assert_eq!(

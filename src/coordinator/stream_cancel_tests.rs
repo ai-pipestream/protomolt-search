@@ -6,6 +6,31 @@ mod topology;
 
 type ShardReplies = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
 
+type MergedLane = mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type UdpLane = ((u64, std::net::SocketAddr), Arc<std::net::UdpSocket>);
+
+/// A one-shard fan-out with no read barrier and no response reader.
+fn fanout_over(
+    merged_rx: MergedLane,
+    request_tx: mpsc::Sender<StreamSearchRequest>,
+    udp: Option<UdpLane>,
+) -> StreamFanout {
+    let (lane, udp_socket) = udp.unzip();
+    StreamFanout {
+        admission: None,
+        receipt_by: tokio::time::Instant::now(),
+        readers: tokio::task::JoinSet::new(),
+        reader_aborts: vec![None],
+        merged_rx,
+        floor_txs: vec![Some(request_tx)],
+        udp_lanes: vec![lane],
+        udp_socket,
+        udp_key: None,
+        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        scope: None,
+    }
+}
+
 fn identity_fanout() -> (
     StreamFanout,
     ShardReplies,
@@ -13,20 +38,7 @@ fn identity_fanout() -> (
 ) {
     let (tx, rx) = mpsc::channel(8);
     let (request_tx, request_rx) = mpsc::channel(1);
-    (
-        StreamFanout {
-            scoped: false,
-            readers: tokio::task::JoinSet::new(),
-            merged_rx: rx,
-            floor_txs: vec![Some(request_tx)],
-            udp_lanes: vec![None],
-            udp_socket: None,
-            udp_key: None,
-            udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-        },
-        tx,
-        request_rx,
-    )
+    (fanout_over(rx, request_tx, None), tx, request_rx)
 }
 
 /// One child per lane: answer the identity request with one row and the
@@ -85,8 +97,9 @@ async fn identity_budget_applies_to_the_combined_reply_from_multiple_children() 
     let (second_tx, second) = mpsc::channel(1);
     fanout.floor_txs.push(Some(second_tx));
     fanout.udp_lanes.push(None);
+    fanout.reader_aborts.push(None);
     let scan = StreamSearchSummary {
-        completed: true,
+        status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,
         ..Default::default()
     };
@@ -152,7 +165,7 @@ async fn identity_timeout_is_bounded_even_when_the_request_lane_is_full() {
         timeout_ms: 10,
     };
     let scan = StreamSearchSummary {
-        completed: true,
+        status: crate::pb::QueryStatus::Success as i32,
         ..Default::default()
     };
     let result = tokio::time::timeout(
@@ -172,7 +185,7 @@ async fn identity_timeout_is_bounded_even_when_the_request_lane_is_full() {
 #[tokio::test]
 async fn identity_exchange_rejects_wrong_ids_missing_or_changed_certificates_and_early_close() {
     let scan = StreamSearchSummary {
-        completed: true,
+        status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,
         ..Default::default()
     };
@@ -274,16 +287,7 @@ async fn cancellation_uses_typed_udp_then_authoritative_grpc_stop() {
     let (request_tx, mut request_rx) = mpsc::channel(1);
     let (_merged_tx, merged_rx) = mpsc::channel(1);
     let token = 0x0A11_CE11_u64;
-    let mut fanout = StreamFanout {
-        scoped: false,
-        readers: tokio::task::JoinSet::new(),
-        merged_rx,
-        floor_txs: vec![Some(request_tx)],
-        udp_lanes: vec![Some((token, target))],
-        udp_socket: Some(udp_tx),
-        udp_key: None,
-        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let mut fanout = fanout_over(merged_rx, request_tx, Some(((token, target), udp_tx)));
 
     fanout.cancel().await;
 
@@ -319,16 +323,11 @@ async fn dropping_an_unfinished_fanout_still_stops_both_lanes() {
     let (request_tx, mut request_rx) = mpsc::channel(1);
     let (_merged_tx, merged_rx) = mpsc::channel(1);
     let token = 0x0D09_CE11_u64;
-    drop(StreamFanout {
-        scoped: false,
-        readers: tokio::task::JoinSet::new(),
+    drop(fanout_over(
         merged_rx,
-        floor_txs: vec![Some(request_tx)],
-        udp_lanes: vec![Some((token, target))],
-        udp_socket: Some(udp_tx),
-        udp_key: None,
-        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    });
+        request_tx,
+        Some(((token, target), udp_tx)),
+    ));
 
     let request = tokio::time::timeout(Duration::from_secs(1), request_rx.recv())
         .await
@@ -349,4 +348,92 @@ async fn dropping_an_unfinished_fanout_still_stops_both_lanes() {
         crate::stream_signal::decode(&frame),
         Some(crate::stream_signal::StreamSignal::Cancel { token })
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health_record() {
+    use crate::pb::QueryIssueReason::{ShardTimeout, ShardUnavailable};
+    let addrs = ["http://10.0.0.7:9000", "http://10.0.0.8:9000"];
+    let coordinator = CoordinatorServiceImpl::new(addrs.map(String::from).to_vec());
+    let request = coordinator
+        .enter_request(Default::default(), None)
+        .unwrap()
+        .expect("the coordinator serves no request yet");
+    let standing = || addrs.map(|addr| coordinator.health.standing(addr));
+    let two_shards = || {
+        let (mut fanout, tx, first) = identity_fanout();
+        let (second_tx, second) = mpsc::channel(1);
+        fanout.floor_txs.push(Some(second_tx));
+        fanout.udp_lanes.push(None);
+        fanout.reader_aborts.push(None);
+        fanout.scope = request.request_scope.clone();
+        (fanout, tx, [first, second])
+    };
+    let scan = StreamSearchSummary {
+        status: crate::pb::QueryStatus::Success as i32,
+        ..Default::default()
+    };
+
+    let (mut fanout, tx, _lanes) = two_shards();
+    tx.send((1, Err(Status::unavailable("away"))))
+        .await
+        .unwrap();
+    let error = fanout.next_message(&[None, None], true).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable);
+    assert_eq!(standing(), [None, Some(ShardUnavailable)]);
+    // At the deadline of a scan, a shard without a summary was scanning.
+    let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+    let scanned = [None, Some(scan.clone())];
+    let error = fanout
+        .next_message_by(soon, &scanned, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    assert_eq!(standing(), [Some(ShardTimeout), Some(ShardUnavailable)]);
+
+    // An identity exchange nobody answers. Only a shard that was asked has
+    // not answered it: not one that was through before, and not one the
+    // exchange never came to ask behind a lane that takes no request.
+    let seen_well = || {
+        for addr in addrs {
+            coordinator.health.probe_ok(addr);
+            coordinator.health.query_ok(addr);
+        }
+    };
+    let limits = crate::pb::StreamIdentityLimits {
+        max_rows: 1,
+        max_response_bytes: 1024,
+        timeout_ms: 10,
+    };
+    let scans = [Some(scan.clone()), Some(scan)];
+    for (asked, late) in [
+        (1, [None, Some(ShardTimeout)]),
+        (0, [Some(ShardTimeout), None]),
+    ] {
+        seen_well();
+        let (mut fanout, _tx, _lanes) = two_shards();
+        match asked {
+            1 => fanout.mark_completed(0),
+            _ => {
+                let full = fanout.floor_txs[0].as_ref().expect("an open lane");
+                full.try_send(StreamSearchRequest::default()).unwrap();
+            }
+        }
+        let mut terminal = [None, None];
+        let unanswered = fanout.resolve_identities(&[], &scans, &mut terminal, &limits);
+        let error = unanswered.await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(standing(), late, "shard {asked} was asked");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_close_after_the_certificate_ends_only_a_stream_that_ends_at_its_summary() {
+    let scanned = [Some(StreamSearchSummary::default())];
+    for (ends_at_summary, whole) in [(true, true), (false, false)] {
+        let (mut fanout, tx, _lane) = identity_fanout();
+        tx.send((0, Ok(None))).await.unwrap();
+        let read = fanout.next_message(&scanned, ends_at_summary).await;
+        assert_eq!(read.is_ok(), whole, "{read:?}");
+    }
 }

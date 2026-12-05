@@ -794,7 +794,7 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
             _ => {}
         }
     };
-    assert!(completion.completed);
+    assert!(completion.certified());
     assert_eq!(completion.candidates_emitted as usize, candidates.len());
     assert_eq!(completion.scoring_fingerprint.len(), 64);
     assert!(completion
@@ -862,7 +862,7 @@ async fn bm25_stream_stop_ends_in_a_consistent_certificate() {
             break completion;
         }
     };
-    assert_eq!(completion.response.is_some(), completion.completed);
+    assert_eq!(completion.response.is_some(), completion.certified());
 
     for handle in handles {
         handle.abort();

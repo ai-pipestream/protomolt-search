@@ -272,6 +272,7 @@ impl NodeServiceImpl {
         epoch: u64,
     ) -> Result<(), Status> {
         guard.check_stats_epoch(expected.epoch, &expected.incarnation())?;
+        self.check_no_stranded_marker(guard)?;
         if self.config.index_path.is_none()
             || self.config.wal
             || guard.wal.is_some()

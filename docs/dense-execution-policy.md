@@ -56,10 +56,10 @@ one.
   `patience_hops` are set together, within range. No two points share an
   exact measurement cell, and distinct selectivity bands for the same
   `(k, output_precision, shape)` do not overlap.
-- A point carries no finish window and no shared-floor clamp
-  (`finish_settle_us`, `floor_greediness_ppm` and `floor_clamp_min` are not
-  fields of a point). Both make the rows a walk returns depend on when
-  another shard answered, which one measured recall cannot describe.
+- A point carries no shared-floor clamp (`floor_greediness_ppm` and
+  `floor_clamp_min` are not fields of a point). A clamp makes the rows a walk
+  returns depend on when another shard answered, which one measured recall
+  cannot describe.
 
 ## How AUTO resolves
 
@@ -82,14 +82,10 @@ one.
    `turbovec_dense_policy_drift_total`, and writing a warning to stderr via
    `eprintln!` until `OptimizeDensePolicy` re-measures the live fleet (refusing
    only when the provider has no exhaustive technique).
-2. **Routes no point measures.** Two routes never qualify a point; `AUTO`
-   answers them exhaustively and names the cause in `fallback_reason`:
-   - a stream with a finish window in force, from the request
-     (`finish_settle_us`, `finish_deadline_us`) or the server
-     (`--stream-finish-settle-us`, `--stream-finish-deadline-us`), because the
-     window ends the walk on a timer;
-   - a `DECOMPOSED` composite, because its dense walk opens under a floor the
-     lexical leg seeds, which is not the walk a single-leaf stream measured.
+2. **A route no point measures.** A `DECOMPOSED` composite never qualifies a
+   point, because its dense walk opens under a floor the lexical leg seeds,
+   which is not the walk a single-leaf stream measured. `AUTO` answers it
+   exhaustively and names the cause in `fallback_reason`.
 3. **Compact bitmap selectivity.** On filtered or `document_visibility`-scoped
    requests, the coordinator counts `|filter ∩ vectors|` directly over
    validated per-shard compact wire bitmaps (word-by-word popcount and
@@ -188,17 +184,16 @@ produces the policy:
   `document_visibility` (or caller filters) where live visible selectivity is
   below `1,000,000` ppm, `AUTO` finds no matching selectivity band and fails
   safe to `EXHAUSTIVE`.
-- **No finish windows.** A streaming coordinator configured with
-  `--stream-finish-settle-us` or `--stream-finish-deadline-us` refuses to
-  measure: a walk a timer cuts has no repeatable recall, and `AUTO` serves no
-  point under one.
 - **No hedged replicas.** A coordinator with a replica configured and a
   non-zero `hedge_delay_ms` refuses to measure (`FAILED_PRECONDITION`): the
   fleet profile covers primaries only, and which copy answers a hedged shard
   is a timer's call. Set `hedge_delay_ms` to 0 for the sweep. The knob is
   live, so every measured query and the sweep's end ask again, and a delay
-  switched on mid-sweep ends it with `ABORTED`. A replica that takes over
-  after its primary fails mid-sweep is not detected.
+  switched on mid-sweep ends it with `ABORTED`.
+- **Whole answers only.** Every measured query refuses a partial answer
+  (`allow_partial_results = false`), so a shard that fails or times out fails
+  the sweep. A measured query a replica answered after its primary failed
+  comes back `QUERY_STATUS_WARN` and ends the sweep with `ABORTED`.
 - **Latency is one pass.** Each cell is timed once, sequentially, over the
   sample queries on a live fleet. `AUTO` serves a point only when its
   `approximate_p50_us` is below its `exhaustive_p50_us`, with no margin and no

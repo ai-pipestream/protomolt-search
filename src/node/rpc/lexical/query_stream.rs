@@ -205,7 +205,7 @@ async fn scan_and_certify(
             tx.send(Ok(Bm25QueryStreamResponse {
                 payload: Some(bm25_query_stream_response::Payload::Completion(
                     Bm25StreamCompletion {
-                        completed,
+                        status: crate::query_status::scan_status(completed) as i32,
                         response: completed.then_some(response),
                         scoring_fingerprint,
                         candidates_emitted,

@@ -1,0 +1,57 @@
+//! The first frame of a relayed `SearchShard`: its validation, and the
+//! filters and dense controls it carries to every child.
+
+use tonic::{Status, Streaming};
+
+use crate::coordinator::RequestFilters;
+use crate::pb::{search_shard_request, SearchShardRequest};
+
+/// The first frame of a `SearchShard`, validated: it must be the start,
+/// carry no scoped read context, and name valid filters.
+pub(super) async fn read_start(
+    inbound: &mut Streaming<SearchShardRequest>,
+) -> Result<crate::pb::StartShardSearch, Status> {
+    let start = match inbound.message().await? {
+        Some(SearchShardRequest {
+            payload: Some(search_shard_request::Payload::Start(start)),
+        }) => start,
+        _ => {
+            return Err(Status::invalid_argument(
+                "first SearchShardRequest must be StartShardSearch",
+            ))
+        }
+    };
+    if start.read_context.is_some() {
+        return Err(Status::failed_precondition(
+            "relay: scoped vector scans require child read receipt composition",
+        ));
+    }
+    if let Some(msg) = crate::node::collapse_conflict(&start) {
+        return Err(Status::invalid_argument(msg));
+    }
+    crate::node::validate_geo_filters(&start.geo_filters)?;
+    if let Some(f) = start.filter.as_ref() {
+        crate::filter::validate_filter(f)?;
+    }
+    Ok(start)
+}
+
+pub(super) fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilters {
+    RequestFilters {
+        geo: start.geo_filters.clone(),
+        tree: start.filter.clone(),
+        enumerate_max_rows: start.enumerate_max_rows,
+        filter_strategy: start.filter_strategy,
+        enumerate_all: start.enumerate_all,
+        staged_selection: start.staged_selection,
+        patience_saturation_ppm: start.patience_saturation_ppm,
+        patience_hops: start.patience_hops,
+        floor_prune: start.floor_prune,
+        floor_k: start.floor_k.or(Some(start.k)),
+        parent_floor_share_ppm: start.floor_share_ppm,
+        floor_greediness_ppm: start.floor_greediness_ppm,
+        floor_clamp_min: start.floor_clamp_min,
+        include_rerank_candidate: start.include_rerank_candidate,
+        exact_fp32_scan: start.exact_fp32_scan,
+    }
+}

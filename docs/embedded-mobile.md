@@ -104,7 +104,13 @@ expressions remain in progress. `PlanIndex` runs the same deterministic mapping
 derivation, and mapped ingest binds the reviewed plan fingerprint before it
 accepts a document. Global BM25 statistics, vector score identity, hybrid
 fusion, tie order, live-document admission, CEL, facets, and query-stream
-completion all remain coordinator behavior.
+completion all remain coordinator behavior. So does the
+[status](query-status.md) of every answer: `EmbeddedSearchConfig` carries
+the two safety timeouts in `fanout_limits` (two minutes each, 1 ms to one
+hour) and `allow_partial_results` (true), and a request overrides them with
+its own `shard_timeout_ms`, `query_timeout_ms` and `allow_partial_results`.
+The mobile open request does not carry these settings; a mobile caller sets
+them per request.
 
 ## No-egress boundary
 

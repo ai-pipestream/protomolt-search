@@ -192,12 +192,8 @@ impl CoordinatorServiceImpl {
         if k == 0 {
             return Ok(ClusteredVectorResult { hits: Vec::new() });
         }
-        let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
-            Status::failed_precondition("clustered TurboVec backend is not configured")
-        })?;
-        let allowed = self.clustered_allowed_labels(filters).await?;
-        let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
+        let mut stream = self
+            .open_clustered_stream(request_id, vector, filters, initial_floor)
             .await?;
         let mut collector = TopKCollector {
             k: k as usize,
@@ -250,13 +246,8 @@ impl CoordinatorServiceImpl {
         if k == 0 {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
         }
-        let backend = self
-            .clustered_vectors
-            .as_ref()
-            .expect("clustered local legs require a configured backend");
-        let allowed = self.clustered_allowed_labels(filters).await?;
-        let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), allowed, None)
+        let mut stream = self
+            .open_clustered_stream(request_id, vector, filters, None)
             .await?;
         let mut legs = LocalLegs {
             k: k as usize,
