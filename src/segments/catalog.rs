@@ -95,11 +95,11 @@ impl SegmentCatalog {
     /// root has none yet.
     pub fn read_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
         let path = root.join(SET_FILE);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("read segment set {}: {error}", path.display()))?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("read segment set {}: {error}", path.display())),
+        };
         probe_set_format(&bytes)?;
         serde_json::from_slice(&bytes)
             .map(Some)

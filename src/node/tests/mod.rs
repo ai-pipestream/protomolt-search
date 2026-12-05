@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod catalog_open_tests;
 mod filter_domain_tests;
 mod floor_lane_tests;
 mod scan_window_tests;
