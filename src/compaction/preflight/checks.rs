@@ -169,11 +169,10 @@ pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> 
     Err(Status::failed_precondition(format!(
         "compaction marker {} is stale: no cutover is pending its closing flush, so the shard \
          serves what its catalog published and no Flush acks a row while the marker is there. \
-         A new run \
-         would overwrite {}, the manifest copy that marker's rollback restores where its \
-         cutover kept one, and a restart with the marker in place rolls back to the catalog \
-         that cutover found and can drop the rows written since. Remove the marker, and the \
-         copy if there is one, by hand and sync their directories, then retry",
+         A new run would overwrite {}, the manifest copy that marker's rollback restores \
+         where its cutover kept one, and a restart with the marker in place rolls back to the \
+         catalog that cutover found and can drop the rows written since. Remove the marker, \
+         and the copy if there is one, by hand and sync their directories, then retry",
         marker.display(),
         manifest_backup_path(&root).display()
     )))
