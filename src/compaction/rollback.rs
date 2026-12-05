@@ -265,7 +265,7 @@ fn remove_unpublished_segments(root: &Path) {
             .file_name()
             .to_str()
             .is_some_and(|id| published.contains(id));
-        if published || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if published || !entry_is_dir(&entry) {
             continue;
         }
         eprintln!(
@@ -278,6 +278,27 @@ fn remove_unpublished_segments(root: &Path) {
         );
     }
     sync_dir(&dir);
+}
+
+/// Whether a `segments/` entry is a directory. An entry whose type cannot
+/// be read stops the rollback: skipping it would leave an unpublished
+/// segment on disk, and the next seal that hands out its id would refuse.
+fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
+    let kind = || {
+        #[cfg(test)]
+        if FAIL_ENTRY_TYPE.with(std::cell::Cell::take) {
+            return Err(std::io::Error::other("injected failure"));
+        }
+        entry.file_type()
+    };
+    kind()
+        .unwrap_or_else(|error| {
+            panic!(
+                "compaction rollback: read the type of {}: {error}",
+                entry.path().display()
+            )
+        })
+        .is_dir()
 }
 
 /// Sync `dir` itself when it exists, so the removals in it are durable
@@ -308,6 +329,9 @@ thread_local! {
     /// many of its steps have run.
     pub(super) static INTERRUPT_ROLLBACK: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+
+    /// Fails the next read of a `segments/` entry's type on this thread.
+    static FAIL_ENTRY_TYPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
