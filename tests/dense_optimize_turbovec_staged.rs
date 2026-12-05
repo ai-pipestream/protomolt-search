@@ -1,15 +1,15 @@
 //! Hardware-gated 34,000-row `EmbeddedTurboVec` staged `OptimizeDensePolicy`
-//! integration test (`harness = false` so hosts without 4-bit bit-plane SIMD
-//! report `1 ignored` rather than silently passing).
+//! integration test. A libtest-compatible main (`harness = false`) decides at
+//! run time whether this host searches the image in stages, so a host that
+//! does not reports the test ignored, with the reason, rather than passing it.
 
 mod common;
 
-use std::time::Instant;
-
 use common::policy::{assert_auto_follows, with_staged_faster};
 use common::{start_node, unit_vectors};
+use libtest_mimic::{Arguments, Completion, Failed, Trial};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
+use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES};
 use pipestream_search::harness::{fit_calibration, seeded_index};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -20,29 +20,12 @@ use pipestream_search::pb::{
     DenseQuery, DenseScorePrecision, DenseTechnique, OptimizeDensePolicyRequest, QueryRequest,
     SearchQuery, SelectionQuery,
 };
+use pipestream_search::vector::embedded_turbovec_stages;
 use tonic::Request;
 
 const TEST_NAME: &str = "turbovec_optimize_installs_and_serves_staged_auto";
 const TV_DIM: usize = 128;
 const ROWS: usize = 34_000;
-
-fn host_reads_4bit_planes() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("dotprod")
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx512vbmi")
-            && std::arch::is_x86_feature_detected!("avx512vnni")
-            && std::arch::is_x86_feature_detected!("avx512bw")
-            && std::arch::is_x86_feature_detected!("avx512f")
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    {
-        false
-    }
-}
 
 async fn send_vectors(addr: &str, vectors: Vec<f32>) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
@@ -151,7 +134,7 @@ async fn run_staged_turbovec_optimize() {
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,
         k: vec![10],
-        query_vectors: unit_vectors(4, TV_DIM, 0x7B04_0002),
+        query_vectors: unit_vectors(MIN_MEASURED_QUERIES as usize, TV_DIM, 0x7B04_0002),
         max_runtime_ms: 120_000,
         install: true,
         ..Default::default()
@@ -184,53 +167,69 @@ async fn run_staged_turbovec_optimize() {
     handle.abort();
 }
 
-fn filter_matches(args: &[String]) -> bool {
-    let mut iter = args.iter();
+fn run() -> Result<Completion, Failed> {
+    if !embedded_turbovec_stages(ROWS, 4, TV_DIM) {
+        return Ok(Completion::ignored_with(
+            "this host does not search a 4-bit TurboVec image in stages \
+             (turbovec has no bit-plane kernel for this CPU, or a TURBOVEC_* gate is off)",
+        ));
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?
+        .block_on(run_staged_turbovec_optimize());
+    Ok(Completion::Completed)
+}
+
+/// libtest's flags that take the next argument as their value, so it is not
+/// read as a filter.
+const VALUE_FLAGS: [&str; 6] = [
+    "--test-threads",
+    "--logfile",
+    "--skip",
+    "--color",
+    "--format",
+    "-Z",
+];
+
+/// libtest's arguments for `trial`. libtest takes any number of positional
+/// filters and runs a test any of them names; libtest-mimic takes one, so
+/// the filters are set aside and the one that names `trial`, if any, is the
+/// filter it gets.
+fn arguments(trial: &Trial) -> Arguments {
+    let mut argv = std::env::args_os();
+    let mut flags: Vec<std::ffi::OsString> = argv.next().into_iter().collect();
     let mut filters = Vec::new();
-    while let Some(arg) = iter.next() {
-        if arg == "--skip" || arg == "--test-threads" || arg == "--format" || arg == "--color" {
-            let _ = iter.next();
-            continue;
-        }
-        if !arg.starts_with('-') {
-            filters.push(arg.as_str());
+    let mut positional_only = false;
+    while let Some(arg) = argv.next() {
+        let text = arg.to_string_lossy().into_owned();
+        if positional_only || !text.starts_with('-') {
+            filters.push(text);
+        } else if text == "--" {
+            positional_only = true;
+        } else {
+            flags.push(arg);
+            if VALUE_FLAGS.contains(&text.as_str()) {
+                flags.extend(argv.next());
+            }
         }
     }
-    filters.is_empty() || filters.iter().any(|f| TEST_NAME.contains(f))
+    let args = Arguments::from_iter(flags);
+    let with = |filter: &String| Arguments {
+        filter: Some(filter.clone()),
+        ..args.clone()
+    };
+    let filter = filters
+        .iter()
+        .find(|filter| !with(filter).is_filtered_out(trial))
+        .or(filters.first())
+        .cloned();
+    Arguments { filter, ..args }
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--list") {
-        if filter_matches(&args) {
-            println!("{TEST_NAME}: test");
-        }
-        return;
-    }
-    if !filter_matches(&args) {
-        println!("\nrunning 0 tests\n");
-        println!("test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n");
-        return;
-    }
-    println!("\nrunning 1 test");
-    if !host_reads_4bit_planes() {
-        println!(
-            "test {TEST_NAME} ... ignored, host lacks 4-bit bit-plane SIMD \
-             (AVX-512 F/BW/VBMI/VNNI or aarch64 dotprod)\n"
-        );
-        println!("test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n");
-        return;
-    }
-    let started = Instant::now();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(run_staged_turbovec_optimize());
-    println!("test {TEST_NAME} ... ok\n");
-    println!(
-        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in {:.2}s\n",
-        started.elapsed().as_secs_f64()
-    );
+    let trial = Trial::ignorable_test(TEST_NAME, run);
+    let args = arguments(&trial);
+    libtest_mimic::run(&args, vec![trial]).exit();
 }

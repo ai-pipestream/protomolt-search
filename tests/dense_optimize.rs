@@ -1,10 +1,14 @@
 //! End-to-end verification for `OptimizeDensePolicy` sweeps, atomic installs,
-//! hardware fingerprints, relays, staged bit-plane routing, runtime guards, and
-//! startup against the policy path.
+//! hardware fingerprints, relays, staged bit-plane routing, runtime guards,
+//! the FP32 pass, and startup against the policy path.
 
 mod common;
+#[path = "dense_optimize/fp32_pass.rs"]
+mod fp32_pass;
 #[path = "dense_optimize/guards.rs"]
 mod guards;
+#[path = "dense_optimize/rig.rs"]
+mod rig;
 #[path = "dense_optimize/staged.rs"]
 mod staged;
 #[path = "dense_optimize/startup.rs"]
@@ -14,7 +18,7 @@ use common::policy::assert_auto_follows;
 use common::{start_node, unit_vectors};
 use pipestream_search::coordinator::{CoordinatorServiceImpl, FanoutLimits};
 use pipestream_search::dense_policy::{
-    fleet_fingerprint, local_host_profile, DenseExecutionPolicy, RequestKey,
+    fleet_fingerprint, local_host_profile, DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES,
 };
 use pipestream_search::harness::start_relay;
 use pipestream_search::hnsw::HNSW;
@@ -33,6 +37,8 @@ use pipestream_search::vector::*;
 use tonic::{Code, Request};
 
 pub(crate) const DIM: usize = 16;
+/// The fewest sample queries a sweep measures.
+pub(crate) const SAMPLE: usize = MIN_MEASURED_QUERIES as usize;
 const PER_SHARD: usize = 1_500;
 pub(crate) type NodeTask = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 
@@ -80,7 +86,7 @@ pub(crate) fn optimize_request(install: bool) -> OptimizeDensePolicyRequest {
         embedding_model: "test".into(),
         target_recall_ppm: 900_000,
         k: vec![10, 100, 10],
-        query_vectors: unit_vectors(8, DIM, 0x0971_0002),
+        query_vectors: unit_vectors(SAMPLE, DIM, 0x0971_0002),
         max_runtime_ms: 120_000,
         install,
         ..Default::default()

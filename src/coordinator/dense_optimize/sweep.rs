@@ -35,6 +35,12 @@ pub(super) fn techniques(caps: &ProviderCaps) -> Vec<CandidateTechnique> {
     out
 }
 
+/// Whether a sweep measures a pooled FP32 pass after the native one: on a
+/// quantized fleet that reported FP32 sidecar support.
+fn measures_pooled_fp32(caps: &ProviderCaps) -> bool {
+    caps.native == DenseScorePrecision::Quantized && caps.fp32_sidecar
+}
+
 fn depths(k: u32, limit: u32) -> Vec<u32> {
     (0..4)
         .map(|shift| k.saturating_mul(1 << shift))
@@ -78,6 +84,43 @@ fn build_point(
     })
 }
 
+/// Where in a pass an error stopped it.
+#[derive(Clone, Copy)]
+enum Step {
+    WarmUp,
+    Truth,
+    Cell {
+        depth: u32,
+        mode: Mode,
+        technique: DenseTechnique,
+    },
+}
+
+/// A pass's error, naming the precision, the step and the `k` it stopped
+/// at. The code stays the error's own: whether a refusal is the fleet
+/// changing under the sweep is for the fleet, profiled again, to say.
+fn pass_failed(status: Status, step: Step, k: u32, precision: DenseScorePrecision) -> Status {
+    let precision = precision.as_str_name();
+    let at = match step {
+        Step::WarmUp => format!("the {precision} warm-up at k={k}"),
+        Step::Truth => format!("the {precision} exhaustive truth run at k={k}"),
+        Step::Cell {
+            depth,
+            mode,
+            technique,
+        } => format!(
+            "the {precision} {} {} cell at k={k}, depth {depth}",
+            mode.as_str_name(),
+            technique.as_str_name()
+        ),
+    };
+    Status::with_metadata(
+        status.code(),
+        format!("{} ({at})", status.message()),
+        status.metadata().clone(),
+    )
+}
+
 impl CoordinatorServiceImpl {
     pub(super) async fn sweep(
         &self,
@@ -99,7 +142,7 @@ impl CoordinatorServiceImpl {
         };
         self.sweep_precision_pass(fleet, queries, ks, native_pass, &mut sweep)
             .await?;
-        if !sweep.truncated && fleet.caps.native == DenseScorePrecision::Quantized {
+        if !sweep.truncated && measures_pooled_fp32(&fleet.caps) {
             let fp32_pass = PrecisionPass {
                 precision_req: DensePrecisionRequest::Fp32,
                 output_precision: DenseScorePrecision::Fp32,
@@ -122,7 +165,7 @@ impl CoordinatorServiceImpl {
         let (Some(first_q), Some(&first_k)) = (queries.first(), ks.first()) else {
             return Ok(false);
         };
-        match warmup(
+        let served = warmup(
             self,
             first_q,
             first_k,
@@ -131,17 +174,9 @@ impl CoordinatorServiceImpl {
             pass.deadline,
         )
         .await
-        {
-            Ok(true) => Ok(true),
-            Ok(false) => {
-                sweep.truncated = true;
-                Ok(false)
-            }
-            Err(status) if pass.pooled_fp32 && status.code() == tonic::Code::FailedPrecondition => {
-                Ok(false)
-            }
-            Err(err) => Err(err),
-        }
+        .map_err(|status| pass_failed(status, Step::WarmUp, first_k, pass.output_precision))?;
+        sweep.truncated |= !served;
+        Ok(served)
     }
 
     async fn sweep_precision_pass(
@@ -171,18 +206,12 @@ impl CoordinatorServiceImpl {
                 output_precision: pass.output_precision,
                 pooled_fp32: false,
             };
-            let truth_run = match run(self, queries, &truth_spec, pass.deadline).await {
-                Ok(Some(run)) => run,
-                Ok(None) => {
-                    sweep.truncated = true;
-                    return Ok(());
-                }
-                Err(status)
-                    if pass.pooled_fp32 && status.code() == tonic::Code::FailedPrecondition =>
-                {
-                    return Ok(());
-                }
-                Err(err) => return Err(err),
+            let Some(truth_run) = run(self, queries, &truth_spec, pass.deadline)
+                .await
+                .map_err(|status| pass_failed(status, Step::Truth, k, pass.output_precision))?
+            else {
+                sweep.truncated = true;
+                return Ok(());
             };
             if Instant::now() >= pass.deadline {
                 sweep.truncated = true;
@@ -201,7 +230,15 @@ impl CoordinatorServiceImpl {
                         output_precision: pass.output_precision,
                         pooled_fp32: pass.pooled_fp32,
                     };
-                    let Some(approximate) = run(self, queries, &spec, pass.deadline).await? else {
+                    let step = Step::Cell {
+                        depth,
+                        mode: cand.mode,
+                        technique: cand.technique,
+                    };
+                    let Some(approximate) = run(self, queries, &spec, pass.deadline)
+                        .await
+                        .map_err(|status| pass_failed(status, step, k, pass.output_precision))?
+                    else {
                         sweep.truncated = true;
                         return Ok(());
                     };
@@ -217,5 +254,37 @@ impl CoordinatorServiceImpl {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quantized(fp32_sidecar: bool) -> ProviderCaps {
+        ProviderCaps {
+            provider: "quantized".into(),
+            native: DenseScorePrecision::Quantized,
+            exhaustive_scan: true,
+            uncertified_scan: false,
+            fp32_sidecar,
+            walks: false,
+            enumerates: false,
+            staged: true,
+            patience: false,
+            floor_pruning: false,
+            rows: 100,
+        }
+    }
+
+    #[test]
+    fn only_a_quantized_fleet_with_fp32_sidecars_measures_a_pooled_fp32_pass() {
+        assert!(measures_pooled_fp32(&quantized(true)));
+        assert!(!measures_pooled_fp32(&quantized(false)));
+        let fp32 = ProviderCaps {
+            native: DenseScorePrecision::Fp32,
+            ..quantized(true)
+        };
+        assert!(!measures_pooled_fp32(&fp32));
     }
 }

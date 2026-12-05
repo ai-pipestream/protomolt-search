@@ -1,220 +1,18 @@
-//! Runtime bounds, truncated-sweep refusal, single-flight locking, corpus
-//! mutation aborts, and post-sweep host-profile verification ordered via
-//! `oneshot` barriers and paused Tokio clocks.
+//! Runtime bounds, the sample floor, truncated-sweep refusal, single-flight
+//! locking, corpus mutation aborts, and post-sweep host-profile verification
+//! ordered via `oneshot` barriers and paused Tokio clocks.
 
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::dense_policy::local_host_profile;
-use pipestream_search::harness::nodelay_incoming;
-use pipestream_search::hnsw::HNSW;
-use pipestream_search::node::{NodeConfig, NodeServiceImpl};
-use pipestream_search::pb::node_service_server::{NodeService, NodeServiceServer};
 use pipestream_search::pb::search_service_server::SearchService;
-use pipestream_search::pb::{
-    DenseExecutionMode as Mode, DenseHostProfile, DensePrecisionRequest, GetVectorBackendRequest,
-    GetVectorBackendResponse,
-};
-use pipestream_search::vector::VectorIndex;
-use pipestream_search::MAX_MESSAGE_BYTES;
-use tokio::sync::oneshot;
-use tonic::codegen::{http, Service};
-use tonic::{Code, Request, Response, Status};
+use pipestream_search::pb::{DenseExecutionMode as Mode, DensePrecisionRequest};
+use tonic::{Code, Request};
 
-use super::{auto_query, optimize_request, send_vectors, unit_vectors, NodeTask, DIM};
-
-struct ArmedPark {
-    target_call: usize,
-    entered: oneshot::Sender<()>,
-    release: oneshot::Receiver<()>,
-}
-
-#[derive(Default)]
-struct CallGate {
-    calls: AtomicUsize,
-    armed: Mutex<Option<ArmedPark>>,
-}
-
-impl CallGate {
-    fn arm(&self, target_call: usize) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        self.calls.store(0, Ordering::SeqCst);
-        let (entered_tx, entered_rx) = oneshot::channel();
-        let (release_tx, release_rx) = oneshot::channel();
-        *self.armed.lock().unwrap() = Some(ArmedPark {
-            target_call,
-            entered: entered_tx,
-            release: release_rx,
-        });
-        (entered_rx, release_tx)
-    }
-
-    fn take_if_matching(&self) -> Option<(oneshot::Sender<()>, oneshot::Receiver<()>)> {
-        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut guard = self.armed.lock().unwrap();
-        if guard.as_ref().is_some_and(|a| a.target_call == call) {
-            let parked = guard.take().unwrap();
-            Some((parked.entered, parked.release))
-        } else {
-            None
-        }
-    }
-}
-
-/// Wait for `sweep` to park on its armed gate. A sweep that ends without
-/// reaching the gate fails the test here; waiting on the gate alone would
-/// hang it.
-async fn parked<T: std::fmt::Debug>(
-    entered: oneshot::Receiver<()>,
-    sweep: &mut tokio::task::JoinHandle<T>,
-) {
-    tokio::select! {
-        biased;
-        gate = entered => gate.expect("the armed gate went away"),
-        ended = sweep => panic!("the sweep ended before it reached its gate: {ended:?}"),
-    }
-}
-
-#[derive(Clone)]
-struct InterceptedNode {
-    node: NodeServiceImpl,
-    host_override: Arc<Mutex<Option<DenseHostProfile>>>,
-    fail_search: Arc<AtomicBool>,
-    search_gate: Arc<CallGate>,
-    term_gate: Arc<CallGate>,
-}
-
-impl tonic::server::NamedService for InterceptedNode {
-    const NAME: &'static str =
-        <NodeServiceServer<NodeServiceImpl> as tonic::server::NamedService>::NAME;
-}
-
-impl<B> Service<http::Request<B>> for InterceptedNode
-where
-    B: http_body::Body + Send + 'static,
-    B::Data: Send,
-    B::Error: Into<tonic::codegen::StdError> + Send + 'static,
-{
-    type Response = http::Response<tonic::body::Body>;
-    type Error = std::convert::Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-    fn poll_ready(
-        &mut self,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), Self::Error>> {
-        std::task::Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, request: http::Request<B>) -> Self::Future {
-        let node = self.node.clone();
-        let path = request.uri().path().to_string();
-        if path.ends_with("/SearchShard") && self.fail_search.load(Ordering::SeqCst) {
-            let mut host = local_host_profile();
-            host.logical_cores += 16;
-            *self.host_override.lock().unwrap() = Some(host);
-            return Box::pin(async move {
-                Ok(Status::unavailable("injected shard search failure").into_http())
-            });
-        }
-        let host_override = self.host_override.lock().unwrap().clone();
-        if path.ends_with("/GetVectorBackend") && host_override.is_some() {
-            return Box::pin(override_backend(node, host_override, request));
-        }
-        let parked = if path.ends_with("/SearchShard") {
-            self.search_gate.take_if_matching()
-        } else if path.ends_with("/TermStats") {
-            self.term_gate.take_if_matching()
-        } else {
-            None
-        };
-        let fut = NodeServiceServer::new(node)
-            .max_decoding_message_size(MAX_MESSAGE_BYTES)
-            .max_encoding_message_size(MAX_MESSAGE_BYTES)
-            .call(request);
-        Box::pin(async move {
-            if let Some((entered, release)) = parked {
-                let _ = entered.send(());
-                let _ = release.await;
-            }
-            fut.await
-        })
-    }
-}
-
-async fn override_backend<B>(
-    node: NodeServiceImpl,
-    host_override: Option<DenseHostProfile>,
-    request: http::Request<B>,
-) -> Result<http::Response<tonic::body::Body>, std::convert::Infallible>
-where
-    B: http_body::Body + Send + 'static,
-    B::Data: Send,
-    B::Error: Into<tonic::codegen::StdError> + Send + 'static,
-{
-    struct Backend(NodeServiceImpl, Option<DenseHostProfile>);
-    impl tonic::server::UnaryService<GetVectorBackendRequest> for Backend {
-        type Response = GetVectorBackendResponse;
-        type Future =
-            Pin<Box<dyn Future<Output = Result<Response<Self::Response>, Status>> + Send>>;
-        fn call(&mut self, req: Request<GetVectorBackendRequest>) -> Self::Future {
-            let node = self.0.clone();
-            let host = self.1.clone();
-            Box::pin(async move {
-                let mut resp = node.get_vector_backend(req).await?;
-                resp.get_mut().host = host;
-                Ok(resp)
-            })
-        }
-    }
-    Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
-        .unary(Backend(node, host_override), request)
-        .await)
-}
-
-struct ControlledShard {
-    addr: String,
-    host_override: Arc<Mutex<Option<DenseHostProfile>>>,
-    fail_search: Arc<AtomicBool>,
-    search_gate: Arc<CallGate>,
-    term_gate: Arc<CallGate>,
-    handle: NodeTask,
-}
-
-async fn start_controlled_shard(seed: u64) -> ControlledShard {
-    let index = VectorIndex::create(HNSW, DIM, 8).unwrap();
-    let node = NodeServiceImpl::new(Some(index), NodeConfig::default());
-    let host_override = Arc::new(Mutex::new(None));
-    let fail_search = Arc::new(AtomicBool::new(false));
-    let search_gate = Arc::new(CallGate::default());
-    let term_gate = Arc::new(CallGate::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = format!("http://{}", listener.local_addr().unwrap());
-    let svc = InterceptedNode {
-        node,
-        host_override: Arc::clone(&host_override),
-        fail_search: Arc::clone(&fail_search),
-        search_gate: Arc::clone(&search_gate),
-        term_gate: Arc::clone(&term_gate),
-    };
-    let handle = tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_service(svc)
-            .serve_with_incoming(nodelay_incoming(listener)),
-    );
-    send_vectors(&addr, unit_vectors(1_200, DIM, seed), DIM, true).await;
-    ControlledShard {
-        addr,
-        host_override,
-        fail_search,
-        search_gate,
-        term_gate,
-        handle,
-    }
-}
+use super::rig::{parked, start_controlled_shard};
+use super::{auto_query, optimize_request, send_vectors, unit_vectors, DIM, SAMPLE};
 
 #[tokio::test]
 async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_never_installs() {
@@ -232,14 +30,15 @@ async fn max_runtime_ms_stops_waiting_on_a_parked_search_and_a_truncated_sweep_n
     // or channel would let the clock jump straight to the deadline.
     tokio::time::pause();
 
-    // For 1 sample query at k=[10]: call 1 = warmup, call 2 = truth, call 3 = cell 1
-    // (depth=10 Balanced), call 4 = cell 2 (depth=10 Fast). Park on call 4 so
-    // exactly 1 cell has finished when max_runtime_ms expires with install=true.
-    let (entered_after_one, _release_after_one) = shard.search_gate.arm(4);
+    // At k=[10], one search per sample query: call 1 is the warm-up, then
+    // the truth run, cell 1 (depth 10 BALANCED) and cell 2 (depth 10 FAST)
+    // take SAMPLE calls each. Park on cell 2's first call so exactly 1 cell
+    // has finished when max_runtime_ms expires with install=true.
+    let (entered_after_one, _release_after_one) = shard.search_gate.arm(2 + 2 * SAMPLE);
     let c1 = coordinator.clone();
     let mut partial = optimize_request(true);
     partial.k = vec![10];
-    partial.query_vectors = unit_vectors(1, DIM, 0x0971_0043);
+    partial.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_0043);
     partial.max_runtime_ms = 5_000;
     let mut one_cell = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c1, Request::new(partial)).await
@@ -315,7 +114,7 @@ async fn single_flight_and_mid_sweep_corpus_mutation_abort_without_installing() 
     let c1 = coordinator.clone();
     let mut slow_req = optimize_request(true);
     slow_req.k = vec![10];
-    slow_req.query_vectors = unit_vectors(1, DIM, 0x0971_0055);
+    slow_req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_0055);
     let slow_clone = slow_req.clone();
     let mut first = tokio::spawn(async move {
         SearchService::optimize_dense_policy(&c1, Request::new(slow_clone)).await
@@ -354,7 +153,7 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
     let c1 = coordinator.clone();
     let mut req = optimize_request(true);
     req.k = vec![10];
-    req.query_vectors = unit_vectors(1, DIM, 0x0971_00AA);
+    req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_00AA);
     let mut in_flight =
         tokio::spawn(
             async move { SearchService::optimize_dense_policy(&c1, Request::new(req)).await },
@@ -379,7 +178,7 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
     shard.fail_search.store(true, Ordering::SeqCst);
     let mut fail_req = optimize_request(false);
     fail_req.k = vec![10];
-    fail_req.query_vectors = unit_vectors(1, DIM, 0x0971_00BB);
+    fail_req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_00BB);
     let err = SearchService::optimize_dense_policy(&coordinator, Request::new(fail_req))
         .await
         .unwrap_err();
@@ -410,7 +209,7 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     let c1 = coordinator.clone();
     let mut req = optimize_request(true);
     req.k = vec![10];
-    req.query_vectors = unit_vectors(1, DIM, 0x0971_00C2);
+    req.query_vectors = unit_vectors(SAMPLE, DIM, 0x0971_00C2);
     let mut in_flight =
         tokio::spawn(
             async move { SearchService::optimize_dense_policy(&c1, Request::new(req)).await },
@@ -419,8 +218,8 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     coordinator.knobs().set("hedge_delay_ms", "50").unwrap();
     let _ = release.send(());
 
-    // ABORTED, not FAILED_PRECONDITION: a precision pass skips itself on the
-    // latter, and a sweep cut short that way would install as complete.
+    // ABORTED, not the FAILED_PRECONDITION of the refusal below: the fleet
+    // changed under a sweep that had started.
     let err = in_flight.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Code::Aborted, "{err}");
     assert!(err.message().contains("hedges to replicas"), "{err}");
@@ -438,5 +237,36 @@ async fn a_hedge_delay_discards_a_sweep_under_way_and_refuses_the_next_before_it
     assert!(err.message().contains("hedges to replicas"), "{err}");
     assert_eq!(shard.search_gate.calls.load(Ordering::SeqCst), searches);
     let _ = std::fs::remove_dir_all(dir);
+    shard.handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn too_few_sample_queries_are_refused_before_any_search() {
+    let shard = start_controlled_shard(0x0971_00D1).await;
+    let coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()]);
+    let mut empty = optimize_request(false);
+    empty.query_vectors.clear();
+    let err = SearchService::optimize_dense_policy(&coordinator, Request::new(empty))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err}");
+    assert!(
+        err.message()
+            .contains(&format!("fewer than the {SAMPLE} sample queries")),
+        "{err}"
+    );
+
+    let mut short = optimize_request(false);
+    short.query_vectors = unit_vectors(SAMPLE - 1, DIM, 0x0971_00D2);
+    let err = SearchService::optimize_dense_policy(&coordinator, Request::new(short))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err}");
+    let floor = format!(
+        "{} sample queries; a sweep measures at least {SAMPLE}",
+        SAMPLE - 1
+    );
+    assert!(err.message().contains(&floor), "{err}");
+    assert_eq!(shard.search_gate.calls.load(Ordering::SeqCst), 0);
     shard.handle.abort();
 }
