@@ -10,6 +10,8 @@ pub(crate) mod open_hooks;
 mod reader;
 mod signals;
 
+#[cfg(feature = "net")]
+pub(crate) use fanout::ShardDeadline;
 pub(crate) use fanout::{closed_after_summary, shard_failure, Inbound, StreamFanout};
 pub(super) use open::check_open_mask;
 pub(crate) use open::StreamOpen;
