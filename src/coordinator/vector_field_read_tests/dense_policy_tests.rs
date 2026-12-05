@@ -146,7 +146,7 @@ fn drifts_on_page() -> u64 {
 async fn a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator() {
     // The page is process-wide. Its exact deltas hold only in a process
     // where no other test resolves a drifted policy.
-    if crate::metrics::reexecuted_alone(
+    if crate::test_support::reexecuted_alone(
         "PSEARCH_TEST_ISOLATED_POLICY_DRIFT",
         "coordinator::vector_field_read_tests::dense_policy_tests::\
          a_drifted_policy_counts_once_on_the_page_and_on_its_coordinator",

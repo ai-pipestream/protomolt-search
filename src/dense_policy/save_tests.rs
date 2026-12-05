@@ -8,12 +8,16 @@ use std::sync::Barrier;
 use super::tests::{document, point};
 use super::{unique_sibling, DenseExecutionPolicy};
 
-/// An empty directory of this process's own for `test`.
+/// A new directory for `test`. This process's id and the time of the call
+/// keep it apart from every other run's, finished or not.
 pub(super) fn scratch(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dense-policy-{test}-{}", std::process::id()));
-    // A run this process id had before may have left files here.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!("dense-policy-{test}-{}-{nanos}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir(&dir).unwrap();
     dir
 }
 
@@ -101,7 +105,7 @@ fn next_sibling(path: &Path) -> PathBuf {
 /// check runs in a process of its own.
 #[test]
 fn a_save_refuses_when_the_name_it_draws_is_taken() {
-    if crate::metrics::reexecuted_alone(
+    if crate::test_support::reexecuted_alone(
         "PSEARCH_TEST_ISOLATED_POLICY_SAVE",
         "dense_policy::save_tests::a_save_refuses_when_the_name_it_draws_is_taken",
         "policy save",
