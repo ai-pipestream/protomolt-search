@@ -293,6 +293,7 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
     if summary.status == QueryStatus::Success as i32 {
         assert_eq!(summary.end_reason, StreamEndReason::Exhausted as i32);
         assert_eq!(summary.blocks_scanned, 8, "{summary:?}");
+        assert_eq!(summary.emitted, (8 * CHUNK) as u64, "{summary:?}");
     } else {
         assert_eq!(summary.status, QueryStatus::Warn as i32, "{summary:?}");
         assert_eq!(summary.end_reason, StreamEndReason::Abandoned as i32);
