@@ -14,8 +14,6 @@ pub(crate) struct RawDenseControls {
     pub(crate) enumerate_max_rows: Option<u32>,
     pub(crate) patience_saturation_ppm: Option<u32>,
     pub(crate) patience_hops: Option<u32>,
-    pub(crate) finish_settle_us: Option<u32>,
-    pub(crate) finish_deadline_us: Option<u32>,
     pub(crate) floor_prune: Option<bool>,
     pub(crate) floor_greediness_ppm: Option<u32>,
     pub(crate) floor_clamp_min: Option<u32>,
@@ -29,8 +27,6 @@ impl RawDenseControls {
             || self.enumerate_max_rows.is_some()
             || self.patience_saturation_ppm.is_some()
             || self.patience_hops.is_some()
-            || self.finish_settle_us.is_some()
-            || self.finish_deadline_us.is_some()
             || self.floor_prune.is_some()
             || self.floor_greediness_ppm.is_some()
             || self.floor_clamp_min.is_some()
@@ -69,23 +65,20 @@ pub(crate) fn validate_raw_controls(
     let approx_controls = strategy != Strategy::Default
         || raw.enumerate_max_rows.is_some()
         || raw.patience_saturation_ppm.is_some()
-        || raw.finish_settle_us.is_some()
-        || raw.finish_deadline_us.is_some()
         || raw.floor_prune == Some(true)
         || raw.floor_greediness_ppm.is_some()
         || raw.floor_clamp_min.is_some();
     if raw.enumerate_all && (approx_controls || raw.staged_selection) {
         return Err(DenseExecutionError::InvalidRequest(
             "enumerate_all pins exhaustive enumeration and cannot be combined with \
-             staged_selection, filter_strategy, enumerate_max_rows, patience, floor pruning, \
-             or early-finish controls"
+             staged_selection, filter_strategy, enumerate_max_rows, patience, or floor pruning"
                 .to_string(),
         ));
     }
     if raw.staged_selection && approx_controls {
         return Err(DenseExecutionError::InvalidRequest(
             "staged_selection is unary bit-plane selection and cannot be combined with \
-             filter_strategy, enumerate_max_rows, patience, floor pruning, or early-finish controls"
+             filter_strategy, enumerate_max_rows, patience, or floor pruning"
                 .to_string(),
         ));
     }
@@ -143,15 +136,6 @@ fn check_raw_caps(
     if floor_requested && !caps.floor_pruning {
         return Err(DenseExecutionError::FailedPrecondition(format!(
             "provider {} does not advertise floor_pruning",
-            caps.provider
-        )));
-    }
-    if (raw.finish_settle_us.is_some() || raw.finish_deadline_us.is_some())
-        && !(caps.walks && caps.candidate_stream)
-    {
-        return Err(DenseExecutionError::FailedPrecondition(format!(
-            "early stream finish controls require an approximate provider with candidate_stream; \
-             provider {} cannot honor them",
             caps.provider
         )));
     }

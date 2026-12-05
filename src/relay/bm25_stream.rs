@@ -76,7 +76,7 @@ impl Progress {
     /// The incomplete certificate a parent's stop is answered with.
     fn stopped(&self) -> Bm25StreamCompletion {
         Bm25StreamCompletion {
-            completed: false,
+            status: crate::pb::QueryStatus::Warn as i32,
             response: None,
             scoring_fingerprint: self.fingerprint.clone().unwrap_or_default(),
             candidates_emitted: self.forwarded,
@@ -175,8 +175,9 @@ impl RelayService {
                     result = relay.relay_bm25_stream(args) => result,
                 };
                 if let Err(status) = result {
-                    let _ = tokio::time::timeout(Duration::from_millis(250), tx.send(Err(status)))
-                        .await;
+                    // The parent reads the error or closes its response;
+                    // either ends the wait, and no clock drops the error.
+                    let _ = tx.send(Err(status)).await;
                 }
             });
             Ok(Response::new(ReceiverStream::new(rx)))
@@ -369,13 +370,13 @@ fn certify(
     let mut responses = Vec::with_capacity(children.len());
     for (shard, completion) in progress.completions.into_iter().enumerate() {
         let completion = completion.expect("remaining reached zero");
-        completed &= completion.completed;
+        completed &= completion.certified();
         emitted = emitted
             .checked_add(completion.candidates_emitted)
             .ok_or_else(|| Status::internal("relay: candidates_emitted overflows u64"))?;
         match completion.response {
             Some(response) => responses.push(response),
-            None if completion.completed => {
+            None if completion.certified() => {
                 return Err(Status::data_loss(format!(
                     "relay child {shard} ({}): BM25 completion omitted its response",
                     children[shard]
@@ -396,7 +397,7 @@ fn certify(
         None
     };
     Ok(Bm25StreamCompletion {
-        completed,
+        status: crate::query_status::scan_status(completed) as i32,
         response,
         scoring_fingerprint: progress.fingerprint.unwrap_or_default(),
         candidates_emitted: forwarded,

@@ -18,6 +18,12 @@
       "matchFileNames": ["benchmarks/ann/Cargo.toml"],
       "matchPackageNames": ["rand_pcg"],
       "allowedVersions": ">=0.3.0 <0.4.0"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchFileNames": ["Cargo.toml", "benchmarks/ann/Cargo.toml"],
+      "matchDepNames": ["turbo-client", "turbo-sha256"],
+      "groupName": "turboembed"
     }
   ]
 }

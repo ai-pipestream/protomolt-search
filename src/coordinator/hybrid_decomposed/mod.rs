@@ -76,6 +76,7 @@ impl CoordinatorServiceImpl {
         let legs_ms = legs_started.elapsed().as_secs_f32() * 1e3;
         let fusion_started = std::time::Instant::now();
         let hits = run.close_out(self).await?;
+        self.every_shard_answered(run.mask.as_ref());
         let debug = run.debug(legs_ms, fusion_started);
         Ok((hits, debug, exec))
     }
@@ -96,7 +97,6 @@ impl CoordinatorServiceImpl {
             &summaries,
             run.mask.as_ref().map(|m| m.skipped.as_slice()),
             0,
-            count_shards_finished_early(&summaries),
             count_shards_floor_pruned(&summaries),
         ))
     }

@@ -4,6 +4,22 @@ mod knobs;
 
 use super::*;
 
+/// A coordinator's count of membership ID decodes. Only the builders make
+/// one and it has no `Default`, so a clone always shares its owner's count;
+/// a copy counts elsewhere only if handed another coordinator's.
+#[derive(Clone)]
+pub(super) struct IdDecodes(Arc<AtomicU64>);
+
+impl IdDecodes {
+    pub(super) fn shared(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.0)
+    }
+
+    pub(super) fn get(&self) -> u64 {
+        self.0.load(AtomicOrdering::Relaxed)
+    }
+}
+
 impl CoordinatorServiceImpl {
     /// A coordinator over the given shard nodes (fan-out order = shard
     /// index for merge tie-breaks).
@@ -19,9 +35,10 @@ impl CoordinatorServiceImpl {
             analysis_addr: None,
             bm25_params: Bm25Params::default(),
             limits: FanoutLimits::default(),
+            allow_partial_results: false,
+            request_scope: None,
+            health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: false,
-            stream_finish_settle: None,
-            stream_finish_deadline: None,
             bm25_stream: false,
             knobs: Arc::new(crate::diagnostics::Knobs::coordinator(
                 "coordinator",
@@ -59,6 +76,7 @@ impl CoordinatorServiceImpl {
             write_gate: Arc::new(tokio::sync::RwLock::new(())),
             cutover_guard: Arc::new(Mutex::new(None)),
             cutover_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            membership_id_decodes: IdDecodes(Arc::new(AtomicU64::new(0))),
             phrase_index: None,
             query_progress: None,
             surface_lexicon: None,
@@ -91,20 +109,6 @@ impl CoordinatorServiceImpl {
     /// differ in where pruning happens, not in what they return.
     pub fn with_stream_search(mut self, on: bool) -> Self {
         self.stream_search = on;
-        self
-    }
-
-    /// Configure the coordinator's default streaming settle window before
-    /// issuing `FinishStreamSearch` to unfinished ANN shards.
-    pub fn with_stream_finish_settle(mut self, settle: Option<Duration>) -> Self {
-        self.stream_finish_settle = settle;
-        self
-    }
-
-    /// Configure the coordinator's default streaming deadline before issuing
-    /// `FinishStreamSearch { deadline: true }` to unfinished ANN shards.
-    pub fn with_stream_finish_deadline(mut self, deadline: Option<Duration>) -> Self {
-        self.stream_finish_deadline = deadline;
         self
     }
 
@@ -204,7 +208,17 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Configure per-shard deadlines and hedging.
+    /// Allow partial results for a request that does not say what it gets
+    /// when a shard cannot answer. A coordinator built here is strict until
+    /// told otherwise; the serving configuration turns this on
+    /// (`allow_partial_results`, default true).
+    pub fn with_allow_partial_results(mut self, allow: bool) -> Self {
+        self.allow_partial_results = allow;
+        self.refresh_fixed_knobs();
+        self
+    }
+
+    /// Configure the safety timeouts and hedging.
     pub fn with_limits(mut self, limits: FanoutLimits) -> Self {
         self.limits = limits;
         self.rebuild_knobs(

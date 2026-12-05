@@ -388,8 +388,8 @@ pool shared across concurrent requests (`--rerank-parallel`, automatic and
 capped at four by default; explicit values stop at 64), then restored to
 request order. Each dot product retains scalar accumulation order, so parallel
 and serial score bits match. `--max-rerank-mib` (256 MiB by default) bounds
-logical FP32 row bytes before fan-out; shard deadlines apply to every rescore
-RPC. Query profiles report rows, logical bytes, mmap pages, and tasks.
+logical FP32 row bytes before fan-out; the shard timeout applies to every
+rescore RPC. Query profiles report rows, logical bytes, mmap pages, and tasks.
 
 The configured file uses this strict shape (unknown keys are refused;
 `format_version = 1` files with points only still load):
@@ -790,9 +790,11 @@ whose normalization statistics move with the pool — pages within its
 fixed `selection_k` pool: the fusion strategies' orders are
 depth-dependent (RRF ranks, blend normalization, the cascade gate), so
 the pool is never silently deepened; exhaustion refuses and names
-`selection_k`. A full page
+`selection_k`. A full page of a `QUERY_STATUS_SUCCESS` answer
 always mints `next_cursor`; a short page provably has nothing after it
-at the served depth and mints none.
+at the served depth and mints none. A page that is not SUCCESS mints none
+either, and a cursor does not continue onto one
+([query status](query-status.md#cursors)).
 
 A sorted query's sealed boundary carries typed keys and resumes strictly
 after them; a collapsed query's token is its last representative

@@ -5,13 +5,32 @@ use tonic::Status;
 
 use super::Fleet;
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{DenseExecutionShape, DenseHostProfile};
+use crate::pb::{DenseExecutionShape, DenseHostProfile, QueryResponse, QueryStatus};
 
 fn normalized_hosts(hosts: &[DenseHostProfile]) -> Vec<DenseHostProfile> {
     hosts
         .iter()
         .map(crate::dense_policy::normalize_host)
         .collect()
+}
+
+/// End the sweep on a measured query that every shard's primary did not
+/// answer in full: a point describes the fleet that was profiled, so rows
+/// from part of it, or from a replica, are not a measurement.
+pub(super) fn require_whole_answer(response: &QueryResponse) -> Result<(), Status> {
+    if response.status == QueryStatus::Success as i32 {
+        return Ok(());
+    }
+    let causes: Vec<&str> = response
+        .issues
+        .iter()
+        .map(|issue| issue.reason().as_str_name())
+        .collect();
+    Err(Status::aborted(format!(
+        "optimize dense policy: a measured query was not answered in full by every shard's \
+         primary ({}); retry on a healthy fleet",
+        causes.join(", ")
+    )))
 }
 
 impl CoordinatorServiceImpl {
@@ -73,15 +92,6 @@ impl CoordinatorServiceImpl {
         } else {
             DenseExecutionShape::Unary
         };
-        if shape == DenseExecutionShape::Streaming
-            && (self.stream_finish_settle.is_some() || self.stream_finish_deadline.is_some())
-        {
-            return Err(Status::failed_precondition(
-                "optimize dense policy: this coordinator ends its streams on a finish window \
-                 (stream_finish_settle_us or stream_finish_deadline_us); a walk a timer cuts \
-                 cannot be measured, and AUTO serves no point under one",
-            ));
-        }
         Ok(Fleet {
             caps: profile.caps,
             identity: profile.identity,
@@ -163,5 +173,36 @@ impl CoordinatorServiceImpl {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::{QueryIssue, QueryIssueReason};
+
+    #[test]
+    fn a_measured_query_counts_only_when_every_primary_answered_in_full() {
+        let whole = QueryResponse {
+            status: QueryStatus::Success as i32,
+            ..Default::default()
+        };
+        assert!(require_whole_answer(&whole).is_ok());
+        let failed_over = QueryResponse {
+            status: QueryStatus::Warn as i32,
+            issues: vec![QueryIssue {
+                reason: QueryIssueReason::ReplicaFailover as i32,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let refused = require_whole_answer(&failed_over).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Aborted);
+        assert!(
+            refused
+                .message()
+                .contains("QUERY_ISSUE_REASON_REPLICA_FAILOVER"),
+            "{refused}"
+        );
     }
 }

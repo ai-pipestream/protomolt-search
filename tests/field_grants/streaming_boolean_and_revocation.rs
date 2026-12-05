@@ -29,7 +29,12 @@ async fn streaming_field_grants_redact_completion_and_deny_before_provisional_hi
     let mut completed = false;
     while let Some(event) = stream.next().await {
         if let Some(query_stream_response::Payload::Completion(end)) = event.unwrap().payload {
-            assert!(end.completed, "{}", end.error_message);
+            assert_eq!(
+                end.status,
+                pipestream_search::pb::QueryStatus::Success as i32,
+                "{}",
+                end.error_message
+            );
             let response = end.response.unwrap();
             assert!(response.field_details_redacted);
             assert!(response
@@ -60,7 +65,10 @@ async fn streaming_field_grants_redact_completion_and_deny_before_provisional_hi
         match event.unwrap().payload.unwrap() {
             query_stream_response::Payload::Revision(revision) => assert!(revision.hits.is_empty()),
             query_stream_response::Payload::Completion(end) => {
-                assert!(!end.completed);
+                assert_eq!(
+                    end.status,
+                    pipestream_search::pb::QueryStatus::Failed as i32
+                );
                 assert_eq!(end.error_code, Code::PermissionDenied as u32);
                 assert!(end.response.is_none());
                 assert!(end.error_disclosure.unwrap().details_redacted);
@@ -248,6 +256,49 @@ async fn query_field_revocation_invalidates_cursors_and_pending_streams() {
                 .unwrap_err()
                 .code(),
             Code::PermissionDenied
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restricted_reader_reads_its_answers_status_and_shard_counts_and_no_shard_stats() {
+    let owner = cluster(false).await;
+    let ask = QueryRequest {
+        include_shard_stats: true,
+        ..public_query()
+    };
+    let open = SearchService::query(&owner, Request::new(ask.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        open.shard_stats.len(),
+        2,
+        "an unrestricted caller gets them"
+    );
+    let both_shards = Some(QueryCoverage {
+        shards_planned: 2,
+        shards_complete: 2,
+        ..Default::default()
+    });
+    let under_a_document_grant = service(
+        owner.clone(),
+        Arc::new(PolicyAuthority::new(policy(None, true)).unwrap()),
+    );
+    let under_field_permissions =
+        field_reader(owner, permissions(&[("body", &[FieldAction::Use])], false));
+    for reader in [under_a_document_grant, under_field_permissions] {
+        let answer = SearchService::query(&reader, request(ask.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!answer.hits.is_empty());
+        assert_eq!(answer.status, QueryStatus::Success as i32);
+        assert_eq!(answer.coverage, both_shards);
+        assert!(answer.issues.is_empty());
+        assert!(
+            answer.shard_stats.is_empty(),
+            "although they were asked for"
         );
     }
 }

@@ -598,7 +598,7 @@ async fn facets_aggregation_browse_and_the_stream_report_the_counts() {
             _ => {}
         }
     };
-    assert!(summary.completed, "{summary:?}");
+    assert!(summary.certified(), "{summary:?}");
     assert_eq!(
         (summary.segments_total, summary.segments_skipped),
         (SEALED, 2)

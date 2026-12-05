@@ -65,7 +65,7 @@ async fn one_and_two_relay_levels_equal_the_flat_fanout_bitwise() {
             let mut blocks = 0;
             for (shard, summary) in got.summaries.iter().enumerate() {
                 assert!(
-                    summary.completed,
+                    summary.certified(),
                     "{name}: {label}: relay {shard} not completed"
                 );
                 assert!(

@@ -211,12 +211,13 @@ async fn streamed(
         .into_inner();
     while let Some(event) = events.next().await {
         if let Some(query_stream_response::Payload::Completion(completion)) = event?.payload {
-            if !completion.completed {
+            if completion.status == QueryStatus::Failed as i32 {
                 return Err(tonic::Status::new(
                     Code::from_i32(completion.error_code as i32),
                     completion.error_message,
                 ));
             }
+            assert_eq!(completion.status, QueryStatus::Success as i32, "partial");
             return Ok(completion.response.expect("completed query has a response"));
         }
     }
@@ -396,7 +397,6 @@ async fn streaming_rejects_a_nested_query_for_another_collection() {
             QueryStreamRequest {
                 collection: "docs".into(),
                 query: Some(body),
-                ..Default::default()
             },
             "alice",
         ))

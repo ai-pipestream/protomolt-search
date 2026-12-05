@@ -28,6 +28,28 @@ pub(super) struct ClusteredVectorResult {
 }
 
 impl CoordinatorServiceImpl {
+    /// Open the clustered backend's candidate stream under the request's
+    /// filter. The backend is one index over the whole fleet, so every
+    /// shard stands behind what it answers.
+    #[cfg(feature = "net")]
+    pub(super) async fn open_clustered_stream(
+        &self,
+        request_id: &str,
+        vector: &[f32],
+        filters: &RequestFilters,
+        initial_floor: Option<f32>,
+    ) -> Result<crate::clustered_turbovec::ClusteredCandidateStream, Status> {
+        let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
+            Status::failed_precondition("clustered TurboVec backend is not configured")
+        })?;
+        let allowed = self.clustered_allowed_labels(filters).await?;
+        let stream = backend
+            .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
+            .await?;
+        self.every_shard_answered(self.vector_scan_mask(filters.tree.as_ref()).as_ref());
+        Ok(stream)
+    }
+
     /// Resolve a product filter into one packed stable-id bitmap per product
     /// shard for a vector provider that does not own document columns. No
     /// filter remains `None` and therefore costs no shard pass. An explicitly
@@ -82,14 +104,16 @@ impl CoordinatorServiceImpl {
     /// provenance, BM25 rescoring, and lineage lookup all route by this map;
     /// the clustered provider remains unaware of product shard meaning.
     pub(super) async fn product_label_ranges(&self) -> Result<Vec<ProductLabelRange>, Status> {
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
-                client?
-                    .health(HealthRequest {})
-                    .await
-                    .map(|response| (shard as u32, response.into_inner()))
+                let mut client = client?;
+                let what = format!("the label range of shard {shard}");
+                let health = asked.answer(&what, client.health(HealthRequest {})).await?;
+                Ok::<_, Status>((shard as u32, health))
             }));
         }
         let mut ranges = Vec::with_capacity(tasks.len());
@@ -176,6 +200,7 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Vec<(usize, FilterBitmapTask)> {
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             if mask.is_some_and(|m| m.skipped[shard]) {
@@ -187,13 +212,14 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask, shard),
             };
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    client?
-                        .resolve_filter_bitmap(request)
-                        .await
-                        .map(|response| response.into_inner())
+                    let mut client = client?;
+                    let what = format!("the filter bitmap of shard {shard}");
+                    let call = client.resolve_filter_bitmap(request);
+                    asked.answer(&what, call).await
                 }),
             ));
         }

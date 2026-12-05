@@ -25,6 +25,7 @@ import "ai/protomolt/search/v1/source.proto";
 import "ai/protomolt/search/v1/document_identity.proto";
 import "ai/protomolt/search/v1/schema_report.proto";
 import "ai/protomolt/search/v1/error_disclosure.proto";
+import "ai/protomolt/search/v1/query_status.proto";
 
 // NodeService is the internal shard-owner API. Exactly one node owns a given
 // shard; the coordinator is the only intended client.
@@ -50,7 +51,7 @@ service NodeService {
   // shards' emissions into the only heap in the system, raises the floor
   // as its global k-th best tightens, and may abandon the scan with
   // `StopStreamSearch`. The terminal `StreamSearchSummary` with
-  // `completed = true` is the exactness certificate: every live slot
+  // `status = QUERY_STATUS_SUCCESS` is the exactness certificate: every live slot
   // scoring at or above the floor in effect when its block was scored
   // was emitted. Without a floor this emits the whole shard; the relayed
   // floor is the mechanism, not an optimization.
@@ -263,9 +264,9 @@ service NodeService {
   // local top-k detail response as unary Bm25Query, which supplies offsets,
   // projections, facets, and column handshakes without attaching those
   // large values to every transient candidate. A result is exact only when
-  // every shard returns completed=true with the same scoring fingerprint.
-  // Cancellation, deadline, transport loss, or a missing shard therefore
-  // cannot be mistaken for a partial success. Flat and fused multi-field
+  // every shard returns `status = QUERY_STATUS_SUCCESS` with the same
+  // scoring fingerprint. Cancellation, deadline, transport loss, or a
+  // missing shard therefore cannot be mistaken for a complete answer. Flat and fused multi-field
   // block-max scorers both consume the live inclusive floor.
   rpc Bm25QueryStream(stream Bm25QueryStreamRequest) returns (stream Bm25QueryStreamResponse);
 
@@ -513,11 +514,14 @@ service SearchService {
   // revisions. Lexical and dense candidate collectors publish while their
   // exact global heaps are still moving; composite routes may additionally
   // publish each raw leg before the final fused order. The last message is
-  // exactly one QueryStreamCompletion. Its result is usable only when
-  // completed=true. Client cancellation drops the execution future and its
-  // underlying shard streams; timeout, shard failure, analyzer drift, or an
-  // incomplete provider certificate produces completed=false, never a
-  // partial success disguised as a short result.
+  // exactly one QueryStreamCompletion. Its result is complete only when
+  // its status is SUCCESS, and usable with the stated gaps when it is
+  // WARN. Client cancellation drops the execution future and its
+  // underlying shard streams. A shard that times out or cannot be reached
+  // produces WARN with the cause in the response's issues, or FAILED when
+  // the request refuses partial results; analyzer drift or an integrity
+  // failure always produces FAILED. A partial answer is never disguised as
+  // a short complete one.
   rpc QueryStream(QueryStreamRequest) returns (stream QueryStreamResponse);
 
   // Descriptor-derived mappings, dry-run increment
@@ -1395,6 +1399,14 @@ message ShardHealth {
   string error = 5;
   // The target's own report, when reachable.
   HealthResponse health = 6;
+  // CRITICAL when the probe got no answer. WARN when it did, but a query
+  // on this coordinator timed out on the shard, found it unavailable or
+  // was served by its replica, and the shard's primary has not answered
+  // both a health probe and a query cleanly since. OK otherwise.
+  HealthStatus status = 7;
+  // The reason of the query issue that stands against the shard; unset
+  // when none does.
+  QueryIssueReason standing_issue = 8;
 }
 
 message ClusterHealthResponse {
@@ -1419,6 +1431,11 @@ message ClusterHealthResponse {
   // 0 on the per-collection listing of a coordinator with named
   // collections (each CollectionHealth carries its own).
   uint64 topology_generation = 5;
+  // The worst status among `targets`, except that a shard with one
+  // reachable target and one unreachable target is WARN: its queries are
+  // still answered. On the listing of named collections, the worst status
+  // among the collections.
+  HealthStatus status = 6;
 }
 
 // One collection's health, as ClusterHealth would report it alone.
@@ -1567,6 +1584,8 @@ message StartShardSearch {
   // returning a tie-complete local top-k without streaming full-corpus
   // candidate lists to the coordinator.
   bool exact_fp32_scan = 21;
+  // As `StartStreamSearch.allow_partial_results`.
+  bool allow_partial_results = 22;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1618,6 +1637,11 @@ message SearchShardDone {
   // only when every child it consulted did. False proves nothing, and
   // neither does a node that never sets the field.
   bool parents_colocated = 5;
+  // SUCCESS from a node that searched its shard in full. A relay reports
+  // WARN, with `coverage` and `issues`, when it left a failed child out.
+  QueryStatus status = 6;
+  QueryCoverage coverage = 7;
+  repeated QueryIssue issues = 8;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -1716,18 +1740,14 @@ message StreamSearchRequest {
     // calibration block; floors only rise (lower values are ignored).
     FloorUpdate floor_update = 2;
     // Abandons the scan: emissions stop, the terminal summary arrives
-    // with `completed = false`, and the stream closes.
+    // with `status = QUERY_STATUS_WARN`, and the stream closes.
     StopStreamSearch stop = 3;
     // Only after IdentityReady, exactly once. Select the final winning IDs
     // from this stream's scan snapshot; an empty selection releases it.
     ResolveStreamIdentities resolve_identities = 4;
-    // Gracefully closes an approximate scan at the next hop boundary (#100):
-    // buffered candidates at or above the floor are flushed, the terminal
-    // summary (or IdentityReady) arrives with `completed = true` and
-    // `end_reason = FINISH_REQUESTED` or `DEADLINE`, and the stream closes.
-    // Ignored by exhaustive scan providers.
-    FinishStreamSearch finish = 5;
   }
+  reserved 5;
+  reserved "finish";
 }
 
 // Opens a streaming scan. There is no k: the shard emits everything at
@@ -1810,6 +1830,14 @@ message StartStreamSearch {
   bool staged_selection = 22;
   // Score every admitted row directly from the shard-local FP32 sidecar.
   bool exact_fp32_scan = 23;
+  // When true, every batch carries the imported identity of each of its
+  // rows, read from the same snapshot the scan scores (see
+  // `StreamSearchBatch.identities`). Not served with `collapse_parents`.
+  bool inline_identities = 24;
+  // Set by a parent that accepts a partial answer. A relay then leaves a
+  // failed child out and reports it in its summary's `issues`; without it
+  // a failed child fails the stream. A node has no children and ignores it.
+  bool allow_partial_results = 25;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -1822,7 +1850,7 @@ message StreamIdentityLimits {
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
   // Time from finishing the scan through delivering identities and Summary.
-  // At most 60,000 ms. Expiry releases the metadata view and refuses.
+  // At most 3,600,000 ms. Expiry releases the metadata view and refuses.
   uint32 timeout_ms = 3;
 }
 
@@ -1866,23 +1894,14 @@ message StreamIdentities {
 // Authoritative abandon request for a streaming scan. The coordinator may
 // send a typed UDP CANCEL first to reduce reaction latency, but this gRPC
 // message defines the protocol action. A stopped scan returns
-// `StreamSearchSummary.completed = false` and `end_reason = ABANDONED`.
+// `StreamSearchSummary.status = QUERY_STATUS_WARN` and `end_reason = ABANDONED`.
 message StopStreamSearch {}
 
-// Graceful close request for an approximate streaming scan (#100). The
-// coordinator may send a typed UDP FINISH first to reduce reaction latency,
-// paired with this gRPC message. Unlike StopStreamSearch, buffered rows at or
-// above the floor are flushed and the scan completes cleanly (`completed =
-// true`) with `end_reason = FINISH_REQUESTED` (or `DEADLINE` when `deadline`
-// is set). Ignored by exhaustive scan providers.
-message FinishStreamSearch {
-  // True when graceful close was triggered by the request deadline rather
-  // than global top-k settle stillness.
-  bool deadline = 1;
-}
-
-// Why a shard's streaming scan ended (#100).
+// Why a shard's streaming scan ended. A scan ends by its own rule or is
+// abandoned; no client message ends one early and leaves it complete.
 enum StreamEndReason {
+  reserved 4, 5;
+  reserved "STREAM_END_REASON_FINISH_REQUESTED", "STREAM_END_REASON_DEADLINE";
   STREAM_END_REASON_UNSPECIFIED = 0;
   // Every allowed row or logical chunk in the shard was evaluated.
   STREAM_END_REASON_EXHAUSTED = 1;
@@ -1892,14 +1911,8 @@ enum StreamEndReason {
   // Approximate graph walk ended because remaining candidates fell below the
   // active score floor.
   STREAM_END_REASON_FLOOR_PRUNED = 3;
-  // Coordinator requested a graceful finish (`FinishStreamSearch`) after the
-  // global top-k settled.
-  STREAM_END_REASON_FINISH_REQUESTED = 4;
-  // Coordinator requested a graceful finish (`FinishStreamSearch.deadline`) at
-  // the request deadline.
-  STREAM_END_REASON_DEADLINE = 5;
   // Scan was abandoned (`StopStreamSearch`, UDP CANCEL, or closed stream);
-  // `completed` is false.
+  // the summary's `status` is not SUCCESS.
   STREAM_END_REASON_ABANDONED = 6;
 }
 
@@ -1912,7 +1925,7 @@ message StreamSearchResponse {
     // stream after it.
     StreamSearchSummary summary = 2;
     // Opt-in protocol: Batch* -> IdentityReady -> Identities -> Summary.
-    // A stopped scan sends completed=false Summary directly instead.
+    // A stopped scan sends its WARN Summary directly instead.
     StreamIdentityReady identity_ready = 3;
     StreamIdentities identities = 4;
     // Exactly once and first when the Start supplies read_context.
@@ -1939,18 +1952,31 @@ message StreamSearchResponse {
 // sent.
 message StreamSearchBatch {
   bytes hits = 1;
+  // Present exactly when the stream's Start set `inline_identities`: one
+  // entry per record of `hits`, in record order, read from the snapshot
+  // the scan scores. An entry with an empty `document_key` is a row with
+  // no imported identity. A receiver can therefore keep a row and its
+  // identity from a shard whose stream never reaches its summary.
+  repeated DocumentIdentity identities = 2;
 }
 
 // What the scan did; terminal message of a `StreamSearch` stream.
 message StreamSearchSummary {
-  // Node-issued exactness certificate. True only when the node's engine
-  // completed the scan: for this query, every live slot scoring at or above
-  // the floor in effect when its block was scored was emitted. Today that
-  // means traversing every logical chunk. A future node may also certify that
-  // a bound over every unvisited block is strictly below the inclusive floor.
-  // A coordinator cannot manufacture this value; StopStreamSearch, UDP
-  // CANCEL, or a broken client connection produces false.
-  bool completed = 1;
+  reserved 1;
+  reserved "completed";
+  // Node-issued exactness certificate. SUCCESS only when the node's engine
+  // completed the scan: every sealed segment and the live tail ran to their
+  // own end, so for this query every live slot scoring at or above the
+  // floor in effect when its block was scored was emitted. A coordinator
+  // cannot manufacture this value; StopStreamSearch, UDP CANCEL, or a
+  // broken client connection produces WARN, and so does a relay that left
+  // a failed child out (its `issues` then say which).
+  QueryStatus status = 26;
+  // A relay's count of the shards below it. Absent from a node, which is
+  // one shard.
+  QueryCoverage coverage = 27;
+  // A relay's reasons for a WARN it reports on its children's behalf.
+  repeated QueryIssue issues = 28;
   // Candidates emitted across all batches.
   uint64 emitted = 2;
   // Calibration blocks scored.
@@ -2359,13 +2385,8 @@ message SearchRequest {
   // as `StartShardSearch.patience_saturation_ppm` and `patience_hops`.
   optional uint32 patience_saturation_ppm = 10;
   optional uint32 patience_hops = 11;
-  // Settle window in microseconds after the global top-k heap fills and a
-  // shard quorum completes before the coordinator sends `FinishStreamSearch`
-  // to remaining approximate shards (#100). Absent = coordinator default (off).
-  optional uint32 finish_settle_us = 12;
-  // Graceful finish deadline in microseconds for approximate streaming scans
-  // (#100): sends `FinishStreamSearch { deadline = true }` when reached.
-  optional uint32 finish_deadline_us = 13;
+  reserved 12, 13;
+  reserved "finish_settle_us", "finish_deadline_us";
   // Shared-floor candidate pruning controls forwarded to approximate shards
   // (#72; docs/hnsw.md, "Floor pruning"). Absent uses the node's floor-sharing
   // setting with full `gateK` (`floor_greediness_ppm = 0`).
@@ -2383,6 +2404,22 @@ message SearchRequest {
   // Select by staged top-k over owned bit planes on a provider that
   // advertises `staged_top_k`; every other provider refuses it.
   bool staged_selection = 20;
+  // What happens when a shard cannot answer. Absent takes the coordinator's
+  // configured default (`allow_partial_results`, true unless changed): the
+  // rows of the shards that did answer come back with
+  // `QUERY_STATUS_WARN` and the cause in `issues`. False fails the whole
+  // request instead. A request that carries a cursor is always strict.
+  optional bool allow_partial_results = 21;
+  // The safety timeout for one shard's part of the request, and for the
+  // whole request. Absent takes the coordinator's `shard_timeout_ms` and
+  // `query_timeout_ms` (120000 each unless changed); a value is 1 to
+  // 3600000. A shard the timeout ends is `QUERY_ISSUE_REASON_SHARD_TIMEOUT`,
+  // never a complete answer. A shorter gRPC deadline of the caller bounds
+  // both, less a reserve for assembling the response.
+  optional uint32 shard_timeout_ms = 22;
+  optional uint32 query_timeout_ms = 23;
+  // Return `shard_stats`: one entry per shard and stage.
+  bool include_shard_stats = 24;
 }
 
 // Client-facing search response.
@@ -2420,9 +2457,8 @@ message SearchResponse {
   // Layer-0 graph walks that ended early via patience saturation, summed over
   // every shard searched (#95; docs/hnsw.md, "Patience").
   uint32 patience_stopped = 9;
-  // Shards whose approximate streaming walk ended early via
-  // `FinishStreamSearch` (`FINISH_REQUESTED` or `DEADLINE`; #100).
-  uint32 shards_finished_early = 10;
+  reserved 10;
+  reserved "shards_finished_early";
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor (`FLOOR_PRUNED`; #72).
   uint32 shards_floor_pruned = 11;
@@ -2436,9 +2472,19 @@ message SearchResponse {
   // a shard the placement mask skipped are not covered: they cannot match
   // the request's filter, but a parent on a consulted shard may hold rows
   // there. False proves nothing: it is the answer when any consulted shard
-  // could not vouch for its rows or never set the field, and on the
-  // clustered vector path, which runs no shard scan.
+  // could not vouch for its rows, never set the field or is missing from
+  // a partial answer, and on the clustered vector path, which runs no
+  // shard scan.
   bool parents_colocated = 12;
+  // Whether every planned shard answered in full (SUCCESS) or the hits are
+  // the valid rows of a partial answer (WARN). Never FAILED: a failed
+  // search is a gRPC error.
+  QueryStatus status = 13;
+  QueryCoverage coverage = 14;
+  // Empty exactly when `status` is SUCCESS.
+  repeated QueryIssue issues = 15;
+  // Present when the request set `include_shard_stats`.
+  repeated ShardQueryStats shard_stats = 16;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -3959,10 +4005,10 @@ message Bm25QueryStreamRequest {
     // true k-th best), so ties at the floor survive by construction.
     FloorUpdate floor_update = 2;
     // Authoritative cancellation. A shard that reads it before its scan
-    // ends terminates with completed=false and no response. Nothing orders
-    // it against the end of the scan, so a shard that reads it later still
-    // certifies completed=true: the sender must discard whatever the
-    // stream delivers after its Stop.
+    // ends terminates with a status that is not SUCCESS and no response.
+    // Nothing orders it against the end of the scan, so a shard that reads
+    // it later still certifies SUCCESS: the sender must discard whatever
+    // the stream delivers after its Stop.
     StopBm25Query stop = 3;
   }
 }
@@ -3980,12 +4026,14 @@ message Bm25CandidateBatch {
 
 // Terminal certificate for one lexical shard scan.
 message Bm25StreamCompletion {
-  // True only when the entire shard was searched under the monotone floor
-  // contract. False when the shard read Stop, or cancelled locally, before
-  // its scan ended. A coordinator must reject the whole query unless every
-  // configured shard says true.
-  bool completed = 1;
-  // The ordinary local response, present exactly when completed=true and
+  reserved 1;
+  reserved "completed";
+  // SUCCESS only when the entire shard was searched under the monotone
+  // floor contract. WARN when the shard read Stop, or cancelled locally,
+  // before its scan ended. A coordinator counts a shard as complete only
+  // on SUCCESS.
+  QueryStatus status = 5;
+  // The ordinary local response, present exactly when `status` is SUCCESS and
   // used to enrich the winning global heap entries with offsets,
   // projections, facets, and known-column flags.
   Bm25QueryResponse response = 2;
@@ -4238,6 +4286,11 @@ message Bm25SearchRequest {
   // multi-token phrase lattice, the coordinator consumes these terms directly
   // instead of running a second text-analysis pass.
   repeated string pre_analyzed_terms = 22;
+  // As `SearchRequest.allow_partial_results` .. `include_shard_stats`.
+  optional bool allow_partial_results = 23;
+  optional uint32 shard_timeout_ms = 24;
+  optional uint32 query_timeout_ms = 25;
+  bool include_shard_stats = 26;
 }
 
 // A prefix over a field's term dictionary (docs/prefix-terms.md): every
@@ -4567,6 +4620,11 @@ message Bm25SearchResponse {
   // were omitted by field permissions. Explicitly unauthorized projections,
   // facets, snippets, explanations or dictionary requests refuse instead.
   bool field_details_redacted = 13;
+  // As `SearchResponse.status` .. `shard_stats`.
+  QueryStatus status = 14;
+  QueryCoverage coverage = 15;
+  repeated QueryIssue issues = 16;
+  repeated ShardQueryStats shard_stats = 17;
 }
 
 // How the coordinator fuses the per-shard leg results of a hybrid query.
@@ -4929,11 +4987,8 @@ message HybridSearchRequest {
   // `patience_hops`.
   optional uint32 patience_saturation_ppm = 13;
   optional uint32 patience_hops = 14;
-  // Graceful stream-finish settle window and deadline in microseconds for an
-  // approximate vector leg (#100), as `SearchRequest.finish_settle_us` and
-  // `finish_deadline_us`.
-  optional uint32 finish_settle_us = 15;
-  optional uint32 finish_deadline_us = 16;
+  reserved 15, 16;
+  reserved "finish_settle_us", "finish_deadline_us";
   // Shared-floor candidate pruning controls for an approximate vector leg
   // (#72), as `SearchRequest.floor_prune` .. `floor_clamp_min`.
   optional bool floor_prune = 17;
@@ -4950,6 +5005,12 @@ message HybridSearchRequest {
   // Select by staged top-k over owned bit planes on a provider that
   // advertises `staged_top_k`; every other provider refuses it.
   bool staged_selection = 24;
+  // As `SearchRequest.allow_partial_results` .. `include_shard_stats`. A
+  // shard that fails either leg is left out of both.
+  optional bool allow_partial_results = 25;
+  optional uint32 shard_timeout_ms = 26;
+  optional uint32 query_timeout_ms = 27;
+  bool include_shard_stats = 28;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5042,6 +5103,11 @@ message HybridSearchResponse {
   repeated CascadeHit cascade_hits = 3;
   // The profile block; present only when the request set `debug`.
   HybridDebug debug = 4;
+  // As `SearchResponse.status` .. `shard_stats`.
+  QueryStatus status = 5;
+  QueryCoverage coverage = 6;
+  repeated QueryIssue issues = 7;
+  repeated ShardQueryStats shard_stats = 8;
 }
 
 // A shard's raw per-leg lists for a hybrid query (FUSION_MODE_GLOBAL_RANK).
@@ -5671,6 +5737,13 @@ message QueryRequest {
   // full match set; setting both refuses by name (docs/aggregations.md
   // "Aggregating a query's pool").
   AggregateRequest aggregate = 16;
+  // As `SearchRequest.allow_partial_results` .. `include_shard_stats`,
+  // for every stage of the query. On `QueryStream`, `query_timeout_ms`
+  // runs from stream acceptance through the terminal completion.
+  optional bool allow_partial_results = 17;
+  optional uint32 shard_timeout_ms = 18;
+  optional uint32 query_timeout_ms = 19;
+  bool include_shard_stats = 20;
 }
 
 // One node of a score explanation (docs/explain.md): the value this
@@ -5848,7 +5921,7 @@ enum DenseTermination {
   DENSE_TERMINATION_EXHAUSTED = 1;
   // A graph traversal converged at its beam.
   DENSE_TERMINATION_CONVERGED = 2;
-  // Patience, a work budget or an allowed early Finish ended a traversal.
+  // Patience or a work budget ended a traversal.
   DENSE_TERMINATION_BUDGET_STOPPED = 3;
 }
 
@@ -6196,6 +6269,15 @@ message QueryResponse {
   // operator labels/planner text mean omitted, not measured zero. Phase timing,
   // traversal semantics, candidate depth and opaque evidence digests remain.
   bool execution_details_redacted = 13;
+  // As `SearchResponse.status` .. `shard_stats`. `status`, the shard counts
+  // and `timed_out` of `coverage`, and each issue's `reason`, `stage` and
+  // `shard` are disclosed under every authority; `shard_stats` and an
+  // issue's `target`, `detail` and `rows_retained` are execution details.
+  // `next_cursor` is minted only when `status` is SUCCESS.
+  QueryStatus status = 14;
+  QueryCoverage coverage = 15;
+  repeated QueryIssue issues = 16;
+  repeated ShardQueryStats shard_stats = 17;
 }
 
 // One collapse group (QueryRequest.collapse).
@@ -6278,10 +6360,8 @@ message DenseExecutionOutcome {
   // Layer-0 graph walks that ended early via patience saturation. Withheld
   // when physical execution details are redacted.
   uint32 patience_stopped = 16;
-  // Shards whose approximate streaming walk ended early via
-  // `FinishStreamSearch`. Withheld when physical execution details are
-  // redacted.
-  uint32 shards_finished_early = 17;
+  reserved 17;
+  reserved "shards_finished_early";
   // Shards whose approximate streaming walk pruned candidates against the
   // shared score floor. Withheld when physical execution details are
   // redacted.
@@ -6325,9 +6405,9 @@ message DensePolicyPoint {
   // measured under and is served under. Set together or absent together.
   optional uint32 patience_saturation_ppm = 7;
   optional uint32 patience_hops = 8;
-  // A point carries no finish window and no shared-floor clamp: both make
-  // the rows a walk returns depend on when another shard answered, which
-  // one measured recall cannot describe.
+  // A point carries no shared-floor clamp: it makes the rows a walk returns
+  // depend on when another shard answered, which one measured recall cannot
+  // describe.
   reserved 9, 10, 11;
   reserved "finish_settle_us", "floor_greediness_ppm", "floor_clamp_min";
   // BALANCED or FAST: the approximate mode the point measured.
@@ -6444,10 +6524,9 @@ message OptimizeDensePolicyResponse {
 // ordinary Query contract and the terminal successful response is exactly
 // what Query would return.
 message QueryStreamRequest {
+  reserved 2;
+  reserved "timeout_ms";
   QueryRequest query = 1;
-  // Whole-query deadline from stream acceptance through terminal completion.
-  // 0 means no additional deadline beyond transport and shard limits.
-  uint64 timeout_ms = 2;
   // The collection this request addresses (docs/collections.md). Empty
   // names the coordinator's only, unnamed dataset, or its configured
   // default; an unknown name, or no name where named collections exist
@@ -6506,9 +6585,12 @@ message QueryStreamRevision {
   QueryStreamIdentityState identity_state = 6;
 }
 
-// The only terminal shape. `response` is present exactly on success.
+// The only terminal shape. `response` is present exactly when `status` is
+// SUCCESS or WARN, and then carries the same status with its coverage and
+// issues.
 message QueryStreamCompletion {
-  bool completed = 1;
+  reserved 1;
+  reserved "completed";
   QueryResponse response = 2;
   // Last emitted revision. A successful completion is itself represented by
   // a FINAL revision immediately before this certificate.
@@ -6516,14 +6598,18 @@ message QueryStreamCompletion {
   // Distinct lexical/vector score-space identities observed during the run,
   // sorted lexicographically for a stable wire representation.
   repeated string scoring_fingerprints = 4;
-  // Canonical tonic code number and message when completed=false; both empty
-  // on success. The stream remains well-formed and terminal even on deadline
-  // or shard failure, so clients never infer completeness from EOF.
+  // Canonical tonic code number and message when `status` is FAILED; both
+  // empty otherwise. The stream remains well-formed and terminal even on
+  // deadline or shard failure, so clients never infer completeness from EOF.
   uint32 error_code = 5;
   string error_message = 6;
   // Present when the failure carries a structured disclosure decision. Absent
   // on success and on unrestricted failures without such a decision.
   ErrorDisclosure error_disclosure = 7;
+  QueryStatus status = 8;
+  // The cause of a FAILED completion, by reason. A WARN completion's issues
+  // are on `response`.
+  repeated QueryIssue issues = 9;
 }
 
 message QueryStreamResponse {

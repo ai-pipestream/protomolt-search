@@ -19,7 +19,7 @@ use crate::pb::{
     SelectionQuery,
 };
 
-/// Execute one public query with an explicit Stage-2 deadline (epoch microseconds; `0` = unbounded).
+/// Execute one public query.
 ///
 /// A single-leaf collapse that finds too few groups asks for a deeper
 /// pool; the request is then run again at that depth from here, so each
@@ -27,11 +27,10 @@ use crate::pb::{
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
-    finish_deadline_us: u64,
 ) -> Result<QueryResponse, Status> {
     let mut deepened_to: Option<u32> = None;
     loop {
-        let depth = match execute_once(coordinator, &req, finish_deadline_us).await? {
+        let depth = match execute_once(coordinator, &req).await? {
             Routed::Done(response) => return Ok(*response),
             Routed::Deepen(depth) => depth,
         };
@@ -44,13 +43,13 @@ pub(crate) async fn execute(
         }
         deepened_to = Some(depth);
         req.selection_k = depth;
+        coordinator.forget_dropped_run();
     }
 }
 
 async fn execute_once(
     coordinator: &CoordinatorServiceImpl,
     req: &QueryRequest,
-    finish_deadline_us: u64,
 ) -> Result<Routed, Status> {
     let t_total = std::time::Instant::now();
     let selection = req
@@ -73,7 +72,6 @@ async fn execute_once(
         coordinator: scoped.as_ref().unwrap_or(coordinator),
         req,
         plan: &plan,
-        finish_deadline_us,
         t_total,
     };
     let run = prepare(base, pool_aggregate).await?;

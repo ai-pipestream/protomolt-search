@@ -11,6 +11,7 @@ use crate::pb::{MembershipBitmapResponse, TermStatsRequest};
 use super::fanout::{fan_out, read_metadata, same_requests, shares_only};
 use super::map::MapSnapshot;
 use super::merge_util::{KnownFlags, SegmentCounts};
+use super::stream_search::child_error;
 use super::{grpc_timeout, RelayService};
 
 /// One child's packed bitmap as it came back, or nothing for a child the
@@ -209,7 +210,7 @@ impl RelayService {
     async fn skipped_child_receipt(
         &self,
         frozen: &CoordinatorServiceImpl,
-        addr: &str,
+        (shard, addr): (usize, &str),
         timeout: Option<Duration>,
     ) -> Result<crate::pb::VectorReadReceipt, Status> {
         let mut request = Request::new(TermStatsRequest {
@@ -219,10 +220,9 @@ impl RelayService {
         if let Some(timeout) = timeout {
             request.set_timeout(timeout);
         }
-        let share = frozen
-            .node_client(addr)?
-            .term_stats(request)
-            .await?
+        let read = frozen.node_client(addr)?.term_stats(request).await;
+        let share = read
+            .map_err(|status| child_error(shard, addr, "version read", status))?
             .into_inner();
         crate::visibility::validate_stats_mode(true, &share)?;
         Ok(crate::pb::VectorReadReceipt {
@@ -272,7 +272,8 @@ impl RelayService {
             let mut segments = SegmentCounts::default();
             for (shard, addr) in children.iter().enumerate() {
                 let Some((_, share)) = answered.next_if(|(child, _)| *child == shard) else {
-                    receipts.push(self.skipped_child_receipt(&frozen, addr, timeout).await?);
+                    let child = (shard, addr.as_str());
+                    receipts.push(self.skipped_child_receipt(&frozen, child, timeout).await?);
                     shares.push(None);
                     continue;
                 };

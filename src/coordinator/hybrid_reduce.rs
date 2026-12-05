@@ -35,6 +35,14 @@ impl GlobalHybrid {
         }
     }
 
+    /// Take the shards `lost` names out of the vector leg. A clustered
+    /// provider answers for every shard before any shard is asked, and a
+    /// shard the request then goes on without is missing from both legs.
+    pub(super) fn forget_shards(&mut self, lost: impl Fn(u32) -> bool) {
+        self.vector.retain(|(shard, _)| !lost(*shard));
+        self.owners.retain(|_, shard| !lost(*shard));
+    }
+
     pub(super) fn finish(mut self, query: HybridQuery<'_>) -> Vec<HybridHit> {
         let legs = query.legs();
         let mut vector = fusion::merge_legs_by_score(self.vector);

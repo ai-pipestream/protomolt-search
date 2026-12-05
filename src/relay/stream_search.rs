@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -47,19 +46,7 @@ pub(super) async fn await_vector_rows(
                 probe.shutdown().await;
                 return Ok(Some(crate::pb::StreamEndReason::Abandoned));
             }
-            _ = async { signals.expect("guarded").wait_finish().await }, if signals.is_some() => {
-                probe.shutdown().await;
-                let signals = signals.expect("guarded");
-                // Preserve a Stop or deadline escalation received while draining.
-                let reason = if signals.cancelled.load(Ordering::Acquire) {
-                    crate::pb::StreamEndReason::Abandoned
-                } else if signals.finish_state_raw() >= 2 {
-                    crate::pb::StreamEndReason::Deadline
-                } else {
-                    crate::pb::StreamEndReason::FinishRequested
-                };
-                return Ok(Some(reason));
-            }
+
             moved = map_changes.changed(), if *map_open => match moved {
                 Ok(()) => {
                     let revision = *map_changes.borrow_and_update();
@@ -82,6 +69,9 @@ pub(super) async fn await_vector_rows(
 /// A child's error as the parent must read it. Structured stale-stats
 /// refusals preserve their refusal-reason metadata header so the parent's
 /// retry rule fires; all other errors preserve metadata and name the child.
+/// A call that broke in transit is passed on as `UNAVAILABLE`: the
+/// transport error that tells it from a status the child sent does not
+/// travel with it.
 pub(super) fn child_error(shard: usize, addr: &str, route: &str, status: Status) -> Status {
     let detail = format!("relay child {shard} ({addr}) {route}: {}", status.message());
     if is_stale_stats_epoch(&status) {
@@ -89,8 +79,10 @@ pub(super) fn child_error(shard: usize, addr: &str, route: &str, status: Status)
         *out.metadata_mut() = status.metadata().clone();
         return out;
     }
-    Status::with_metadata(status.code(), detail, status.metadata().clone())
+    let code = crate::query_status::shard_code(&status);
+    Status::with_metadata(code, detail, status.metadata().clone())
 }
+
 /// The first frame of a `StreamSearch`, validated: it must be the start,
 /// carry no scoped read context, and name a valid floor and filters.
 async fn read_start(
@@ -131,8 +123,6 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
         staged_selection: start.staged_selection,
         patience_saturation_ppm: start.patience_saturation_ppm,
         patience_hops: start.patience_hops,
-        finish_settle_us: None,
-        finish_deadline_us: None,
         floor_prune: start.floor_prune,
         floor_k: start.floor_k.or(start.candidate_depth),
         parent_floor_share_ppm: start.floor_share_ppm,
@@ -143,8 +133,8 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
     }
 }
 
-/// The parent's gRPC leg: floor raises and the authoritative Stop, a
-/// finish request, and (in identity mode) the selection. A closed leg
+/// The parent's gRPC leg: floor raises, the authoritative Stop, and (in
+/// identity mode) the selection. A closed leg
 /// before the summary means the parent is gone, and the children are
 /// told so.
 fn spawn_parent_leg(
@@ -171,7 +161,7 @@ fn spawn_parent_leg(
                     pump.cancel();
                     return Ok(None);
                 }
-                stream_search_request::Payload::Finish(f) => pump.request_finish(f.deadline),
+
                 stream_search_request::Payload::ResolveIdentities(selection) => {
                     if !identity_enabled || !ready.load(Ordering::Acquire) {
                         pump.cancel();
@@ -217,8 +207,12 @@ impl RelayService {
             );
             let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
+            // A child's part in the identity exchange cannot be left out:
+            // the rows the parent selects are resolved by the child that
+            // sent them.
+            let partial = start.allow_partial_results && start.identity_limits.is_none();
             let args = StreamArgs {
-                coordinator: frozen,
+                coordinator: frozen.relaying(partial),
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,
@@ -263,6 +257,8 @@ async fn run_stream(args: StreamArgs, registry: SignalRegistry, token: Option<u6
             .remove(&token);
     }
     if let Err(status) = result {
-        let _ = tokio::time::timeout(Duration::from_millis(250), tx.send(Err(status))).await;
+        // The parent reads the error or closes its response; either ends
+        // the wait, and no clock drops the error first.
+        let _ = tx.send(Err(status)).await;
     }
 }

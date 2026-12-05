@@ -2,8 +2,6 @@
 
 use super::*;
 
-type TermStatsTask = tokio::task::JoinHandle<Result<crate::pb::TermStatsResponse, Status>>;
-
 fn validate_field_stats(
     resp: &crate::pb::TermStatsResponse,
     stats_fields: &[crate::pb::FieldTerms],
@@ -44,7 +42,8 @@ fn fused_share_of(
 }
 
 /// Sum the per-node shares elementwise per field; also returns, per field,
-/// whether any shard knows it.
+/// whether any shard knows it. A shard without a share is one the request
+/// goes on without: it adds nothing and holds an empty claim.
 fn merge_fused_shares(
     shares: Vec<Option<crate::stats_cache::FusedShare>>,
     stats_fields: &[crate::pb::FieldTerms],
@@ -61,8 +60,13 @@ fn merge_fused_shares(
     let mut known_shards = vec![0usize; stats_fields.len()];
     let mut positions_shards = vec![0usize; stats_fields.len()];
     let mut epochs = Vec::with_capacity(n);
+    let mut read = 0;
     for share in shares {
-        let s = share.expect("looked up or fetched above");
+        let Some(s) = share else {
+            epochs.push(StatsClaim::default());
+            continue;
+        };
+        read += 1;
         for (known, present) in visibility_known.iter_mut().zip(&s.visibility_columns_known) {
             *known |= present;
         }
@@ -83,6 +87,7 @@ fn merge_fused_shares(
         totals,
         dfs,
         epochs,
+        shards: read,
         known_shards,
         positions_shards,
     };
@@ -168,33 +173,19 @@ impl CoordinatorServiceImpl {
         let mut shares: Vec<Option<crate::stats_cache::FusedShare>> = vec![None; n];
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
-                *share = self.stats_cache.lookup_fused_scoped(i, stats_fields, scope);
+                if !self.shard_lost(i) {
+                    *share = self.stats_cache.lookup_fused_scoped(i, stats_fields, scope);
+                }
             }
         }
-        let mut fetch_tasks: Vec<(usize, TermStatsTask)> = Vec::new();
-        for (i, share) in shares.iter().enumerate() {
-            if share.is_some() {
-                continue;
-            }
-            let request = TermStatsRequest {
-                version_only: false,
-                visibility: self.document_visibility.clone(),
-                terms: Vec::new(),
-                fields: stats_fields.to_vec(),
-            };
-            let mut client = self.node_client(&self.node_addrs[i])?;
-            self.stats_cache.note_fetch();
-            fetch_tasks.push((
-                i,
-                tokio::spawn(
-                    async move { client.term_stats(request).await.map(|r| r.into_inner()) },
-                ),
-            ));
-        }
-        for (i, task) in fetch_tasks {
-            let resp = task
-                .await
-                .map_err(|e| Status::internal(format!("term stats task failed: {e}")))??;
+        let uncached: Vec<usize> = (0..n).filter(|i| shares[*i].is_none()).collect();
+        let request = TermStatsRequest {
+            version_only: false,
+            visibility: self.document_visibility.clone(),
+            terms: Vec::new(),
+            fields: stats_fields.to_vec(),
+        };
+        for (i, resp) in self.read_term_stats(&uncached, request).await? {
             validate_field_stats(&resp, stats_fields)?;
             self.stats_cache
                 .store_scoped(i, &[], stats_fields, scope, &resp)?;

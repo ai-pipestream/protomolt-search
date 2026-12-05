@@ -273,7 +273,6 @@ mod tests {
             staged: true,
             patience: false,
             floor_pruning: false,
-            candidate_stream: true,
             rows: 100,
         }
     }

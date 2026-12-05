@@ -154,6 +154,12 @@ assert.deepEqual([hits.epochLabel(Date.UTC(2005, 0, 1) * 1000), hits.epochLabel(
 // The streaming phases and the A/B presets.
 const live = await ui('search-live.js');
 assert.deepEqual([live.phaseName('QUERY_STREAM_PHASE_LEXICAL'), live.phaseName(undefined)], ['lexical', '']);
+// The WARN banner's words: the status, and one line per issue.
+assert.deepEqual([live.statusName('QUERY_STATUS_WARN'), live.statusName(undefined)], ['warn', 'unspecified']);
+assert.equal(live.issueText({
+  reason: 'QUERY_ISSUE_REASON_SHARD_TIMEOUT', stage: 'QUERY_STAGE_DENSE', shard: 0, target: 'http://h:1', detail: 'no answer', rowsRetained: '3',
+}), 'shard 0: shard timeout in dense (http://h:1: no answer), 3 row(s) kept');
+assert.equal(live.issueText({ reason: 'QUERY_ISSUE_REASON_STAGE_UNAVAILABLE', stage: 'QUERY_STAGE_RERANK' }), 'the query: stage unavailable in rerank');
 const presets = live.variantPresets();
 assert.deepEqual(presets.map((p) => p.id),
   ['bm25', 'hybrid:global_rank', 'hybrid:cascade', 'hybrid:score_blend', 'hybrid:decomposed', 'hybrid:two_level']);

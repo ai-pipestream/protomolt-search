@@ -173,6 +173,8 @@ impl AnalysisService for MockAnalysis {
             limits: None,
             server: None,
             profiles,
+            runtime_warnings: Vec::new(),
+            runtime_warnings_dropped: 0,
         }))
     }
 

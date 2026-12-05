@@ -19,6 +19,7 @@ impl CoordinatorServiceImpl {
         cascade_hits: &mut [CascadeHit],
         debug: &mut Option<HybridDebug>,
     ) -> Result<(), Status> {
+        self.hold_shards();
         let analysis_fingerprint = crate::analyzer::analysis_fingerprint(spec);
         if boost.text.is_empty() {
             return Err(Status::invalid_argument(

@@ -69,6 +69,8 @@ impl CoordinatorServiceImpl {
         access: Option<&crate::pb::AccessDecision>,
     ) -> Result<(), Status> {
         self.require_topology_generation(query.required_topology_generation)?;
+        // An invalid timeout refuses the stream before it is accepted.
+        self.request_policy(request_policy::RequestAsks::from(query), None)?;
         // Bind a copy here; execution retains the original cursor for data-version checks.
         self.bind_query_cursor(&mut query.clone(), access)?;
         if query.explain {
@@ -143,26 +145,19 @@ impl QueryStreamTask {
             .with_stream_search(true)
             .with_bm25_stream(true)
             .with_query_progress(progress_tx);
-        let request_timeout =
-            (self.request.timeout_ms > 0).then(|| Duration::from_millis(self.request.timeout_ms));
-        let timeout = match (request_timeout, self.grpc_budget) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
+        // The query's own timeout, or the caller's shorter deadline, runs
+        // from here through the terminal completion.
+        let asks = request_policy::RequestAsks::from(&query);
+        let budget = match runner.request_policy(asks, self.grpc_budget) {
+            Ok(policy) => policy.budget,
+            Err(status) => return Some(Err(status)),
         };
-        let finish_deadline_us = query_finish_deadline(timeout);
-        let deadline = async move {
-            match timeout {
-                Some(duration) => tokio::time::sleep(duration).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
+        let deadline = tokio::time::sleep(budget);
         tokio::pin!(deadline);
         let attempt = runner.query_stream_attempt(
             query,
             self.access,
-            finish_deadline_us,
+            self.grpc_budget,
             progress_rx,
             query_progress::QueryStreamOutput {
                 tx,
@@ -176,22 +171,10 @@ impl QueryStreamTask {
             biased;
             _ = tx.closed() => None,
             _ = &mut deadline => Some(Err(Status::deadline_exceeded(format!(
-                "QueryStream exceeded its {}ms deadline", self.request.timeout_ms)))),
+                "QueryStream exceeded its {}ms timeout", budget.as_millis())))),
             result = &mut attempt => Some(result),
         }
     }
-}
-
-fn query_finish_deadline(timeout: Option<Duration>) -> u64 {
-    timeout.map_or(0, |duration| {
-        let now_us = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64;
-        now_us
-            .saturating_add(duration.as_micros().min(u128::from(u64::MAX)) as u64)
-            .max(1)
-    })
 }
 
 fn query_stream_completion(
@@ -200,8 +183,10 @@ fn query_stream_completion(
     scoring_fingerprints: Vec<String>,
 ) -> crate::pb::QueryStreamCompletion {
     match result {
+        // The response's own status, SUCCESS or WARN, is the completion's.
         Ok(response) => crate::pb::QueryStreamCompletion {
-            completed: true,
+            status: response.status,
+            issues: Vec::new(),
             response: Some(response),
             final_revision: revision,
             scoring_fingerprints,
@@ -209,15 +194,21 @@ fn query_stream_completion(
             error_message: String::new(),
             error_disclosure: None,
         },
-        Err(status) => crate::pb::QueryStreamCompletion {
-            completed: false,
-            response: None,
-            final_revision: revision,
-            scoring_fingerprints,
-            error_code: status.code() as u32,
-            error_message: status.message().to_string(),
-            error_disclosure: crate::error_disclosure::status_detail(&status),
-        },
+        Err(status) => {
+            // A revision's own reads fail outside the request entry, so a
+            // call that broke in transit gets its code here.
+            let status = crate::query_status::passed_on(status);
+            crate::pb::QueryStreamCompletion {
+                status: crate::pb::QueryStatus::Failed as i32,
+                issues: vec![crate::query_status::failure_issue(&status)],
+                response: None,
+                final_revision: revision,
+                scoring_fingerprints,
+                error_code: status.code() as u32,
+                error_message: status.message().to_string(),
+                error_disclosure: crate::error_disclosure::status_detail(&status),
+            }
+        }
     }
 }
 
@@ -232,4 +223,25 @@ async fn send_query_completion(
             )),
         }))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_fails_on_a_call_broken_in_transit_completes_as_a_shard_that_is_away() {
+        let broken = Status::from_error(Box::new(std::io::Error::other("connection reset")));
+        assert_eq!(broken.code(), tonic::Code::Unknown);
+        let completion = query_stream_completion(Err(broken), 3, Vec::new());
+        assert_eq!(completion.status, crate::pb::QueryStatus::Failed as i32);
+        assert_eq!(completion.error_code, tonic::Code::Unavailable as u32);
+        assert_eq!(
+            completion.issues[0].reason,
+            crate::pb::QueryIssueReason::ShardUnavailable as i32
+        );
+        // A status the shard sent keeps its own code.
+        let sent = query_stream_completion(Err(Status::internal("bad row")), 3, Vec::new());
+        assert_eq!(sent.error_code, tonic::Code::Internal as u32);
+    }
 }

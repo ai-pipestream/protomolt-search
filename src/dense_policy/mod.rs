@@ -54,9 +54,6 @@ static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Selectivity of a request without a filter: the whole corpus.
 pub const UNFILTERED_PPM: u32 = 1_000_000;
 
-/// Upper bound on a request's or the server's `finish_settle_us` (60 seconds).
-pub const MAX_FINISH_SETTLE_US: u32 = 60_000_000;
-
 /// What the live cluster reports; the policy must match it field by field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveIdentity {

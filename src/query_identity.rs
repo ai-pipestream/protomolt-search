@@ -38,11 +38,11 @@ pub(crate) fn charge_candidate_identity(
 pub(crate) fn validate_limits(limits: &StreamIdentityLimits) -> Result<Duration, Status> {
     if !(1..=1_000_000).contains(&limits.max_rows)
         || !(1..=64 * 1024 * 1024).contains(&limits.max_response_bytes)
-        || !(1..=60_000).contains(&limits.timeout_ms)
+        || !(1..=crate::query_status::MAX_TIMEOUT_MS).contains(&limits.timeout_ms)
     {
         return Err(Status::invalid_argument(
             "identity limits require max_rows=1..1000000, max_response_bytes=1..67108864, \
-             timeout_ms=1..60000",
+             timeout_ms=1..3600000",
         ));
     }
     Ok(Duration::from_millis(u64::from(limits.timeout_ms)))

@@ -318,9 +318,13 @@ candidates = {ROWS}
     let mut stream_request = request;
     stream_request.profile = false;
     let stream_expected = query(&coordinator, stream_request.clone()).await.unwrap();
-    let events = streamed_query(&coordinator, Some(stream_request), 0).await;
+    let events = streamed_query(&coordinator, Some(stream_request)).await;
     let (revisions, completion) = stream_parts(&events);
-    assert!(completion.completed, "{completion:?}");
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Success as i32,
+        "{completion:?}"
+    );
     assert_eq!(
         completion.response.as_ref().unwrap().encode_to_vec(),
         stream_expected.encode_to_vec()

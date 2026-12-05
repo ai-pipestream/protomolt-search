@@ -37,6 +37,7 @@ impl CoordinatorServiceImpl {
         if input.k() == 0 || input.vector().is_empty() {
             return Ok((Vec::new(), None, DenseScanExecution::default()));
         }
+        self.require_every_shard("cascade")?;
         let total = std::time::Instant::now();
         let legs_started = std::time::Instant::now();
         let (mut candidates, exec) = self.cascade_candidates(input).await?;
@@ -105,6 +106,8 @@ impl CoordinatorServiceImpl {
                     hits: Vec::new(),
                     hedges_fired: 0,
                     hedge_wins: 0,
+                    passes_dropped: 0,
+                    passes_dropped_other_copy: 0,
                     rerank_candidates: HashMap::new(),
                     shards_skipped: Vec::new(),
                     parents_colocated: false,
@@ -112,7 +115,7 @@ impl CoordinatorServiceImpl {
                 clustered_scan_execution(rows),
             ));
         }
-        self.ensure_shard_vector_rows().await;
+        self.ensure_shard_vector_rows().await?;
         let result = self
             .fanout_search(
                 input.request_id(),

@@ -2,7 +2,10 @@
 
 use super::*;
 
-type RescoreTask = tokio::task::JoinHandle<Result<crate::pb::ExactVectorRescoreResponse, Status>>;
+type RescoreTask = (
+    usize,
+    tokio::task::JoinHandle<Result<crate::pb::ExactVectorRescoreResponse, Status>>,
+);
 
 /// Scores and read metrics accumulated across the product shards.
 struct RescoreFold {
@@ -70,6 +73,8 @@ impl CoordinatorServiceImpl {
     /// rows. Every requested id must resolve exactly once across the product
     /// shards. Selection may come from the embedded or clustered provider;
     /// stable labels route back to these product-owned rows in either case.
+    /// A shard the request went on without is not asked; a row the answer
+    /// keeps from one cannot be rescored, so the query fails.
     pub(crate) async fn exact_vector_scores(
         &self,
         vector: &[f32],
@@ -101,6 +106,7 @@ impl CoordinatorServiceImpl {
                 tasks: 0,
             });
         }
+        self.refuse_kept_rows(ids, "FP32 rerank")?;
         let mut requested = ids.to_vec();
         requested.sort_unstable();
         requested.dedup();
@@ -113,7 +119,7 @@ impl CoordinatorServiceImpl {
             worker_tasks: 0,
         };
         let mut held_binding = None;
-        for (shard, task) in tasks.into_iter().enumerate() {
+        for (shard, task) in tasks {
             let response = task.await.map_err(|e| {
                 Status::internal(format!("exact vector rescore task failed: {e}"))
             })??;
@@ -141,7 +147,8 @@ impl CoordinatorServiceImpl {
         Ok(logical_bytes)
     }
 
-    /// Start one pinned exact-rescore call per product shard.
+    /// Start one pinned exact-rescore call per product shard the request
+    /// still asks.
     fn spawn_exact_rescore(
         &self,
         vector: &[f32],
@@ -150,6 +157,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<Vec<RescoreTask>, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, addr) in self.node_addrs.iter().enumerate() {
+            if self.shard_lost(shard) {
+                continue;
+            }
             let claim = self.query_read_versions.as_ref().expect("pinned reads")[shard];
             let request = ExactVectorRescoreRequest {
                 field: field.into(),
@@ -161,21 +171,12 @@ impl CoordinatorServiceImpl {
                 max_logical_bytes: self.max_rerank_bytes,
             };
             let mut client = self.node_client(addr)?;
-            let deadline = self.limits.shard_deadline;
-            tasks.push(tokio::spawn(async move {
+            let asked = self.shard_call(shard, self.fanout_deadline());
+            let task = tokio::spawn(async move {
                 let call = client.exact_vector_rescore(request);
-                match deadline {
-                    Some(limit) => tokio::time::timeout(limit, call)
-                        .await
-                        .map_err(|_| {
-                            Status::deadline_exceeded(
-                                "exact vector rescore shard deadline exceeded",
-                            )
-                        })?
-                        .map(tonic::Response::into_inner),
-                    None => call.await.map(tonic::Response::into_inner),
-                }
-            }));
+                asked.answer("exact vector rescore", call).await
+            });
+            tasks.push((shard, task));
         }
         Ok(tasks)
     }

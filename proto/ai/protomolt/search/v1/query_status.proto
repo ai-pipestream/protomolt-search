@@ -1,0 +1,129 @@
+syntax = "proto3";
+package ai.protomolt.search.v1;
+
+// How complete an answer is. A response always states one of these; a
+// reader never infers completeness from an empty error field or from the
+// number of rows.
+enum QueryStatus {
+  QUERY_STATUS_UNSPECIFIED = 0;
+  // Every planned shard and every stage answered in full.
+  QUERY_STATUS_SUCCESS = 1;
+  // The rows are valid, but a shard is missing or partial, a replica
+  // answered because its primary failed, or an optional stage fell back.
+  // `issues` names each cause and `coverage` counts the shards.
+  QUERY_STATUS_WARN = 2;
+  // No usable answer. A unary RPC reports a failed query as a gRPC error,
+  // so as the status of a query this value appears only on a stream's
+  // terminal message. An entry of `shard_stats` uses it for a shard the
+  // answer has no rows from.
+  QUERY_STATUS_FAILED = 3;
+}
+
+// Health of a shard target or of the fleet, as GREEN / YELLOW / RED.
+enum HealthStatus {
+  HEALTH_STATUS_UNSPECIFIED = 0;
+  // Reachable, and no query issue stands against it.
+  HEALTH_STATUS_OK = 1;
+  // Reachable, but a query timed out on it, found it unavailable or was
+  // served by its replica, and it has not yet answered both a health probe
+  // and a query cleanly since.
+  HEALTH_STATUS_WARN = 2;
+  // Not reachable.
+  HEALTH_STATUS_CRITICAL = 3;
+}
+
+// Why an answer is not `QUERY_STATUS_SUCCESS`.
+enum QueryIssueReason {
+  QUERY_ISSUE_REASON_UNSPECIFIED = 0;
+  // A shard did not finish inside the safety timeout. Rows it had already
+  // streamed are kept.
+  QUERY_ISSUE_REASON_SHARD_TIMEOUT = 1;
+  // A shard could not be reached or refused the call as unavailable.
+  QUERY_ISSUE_REASON_SHARD_UNAVAILABLE = 2;
+  // A shard's primary failed and its replica answered. The rows are complete.
+  QUERY_ISSUE_REASON_REPLICA_FAILOVER = 3;
+  // An optional stage did not finish in time; the stage before it stands.
+  QUERY_ISSUE_REASON_STAGE_TIMEOUT = 4;
+  // An optional stage could not run; the stage before it stands.
+  QUERY_ISSUE_REASON_STAGE_UNAVAILABLE = 5;
+  // A stage had no input for some rows and left them as the stage before
+  // it ranked them.
+  QUERY_ISSUE_REASON_MISSING_CANDIDATE = 6;
+  // A shard refused the call for lack of capacity.
+  QUERY_ISSUE_REASON_RESOURCE_EXHAUSTED = 7;
+  // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
+  // meets one of them fails as a whole.
+  QUERY_ISSUE_REASON_CANCELLED = 8;
+  QUERY_ISSUE_REASON_INVALID_REQUEST = 9;
+  QUERY_ISSUE_REASON_UNAUTHORIZED = 10;
+  QUERY_ISSUE_REASON_INTEGRITY_ERROR = 11;
+}
+
+// The part of a query an issue arose in.
+enum QueryStage {
+  QUERY_STAGE_UNSPECIFIED = 0;
+  // Pinning the versions every shard is read at, and the provider checks
+  // made before any shard is searched.
+  QUERY_STAGE_ADMISSION = 1;
+  // The vector search of the shards.
+  QUERY_STAGE_DENSE = 2;
+  // The BM25 statistics round and the BM25 scoring round.
+  QUERY_STAGE_LEXICAL = 3;
+  // The reranker that reorders the selected rows.
+  QUERY_STAGE_RERANK = 4;
+  // The vector and BM25 legs of a hybrid search, which one call per shard
+  // serves together: a shard that fails it is missing from both legs.
+  QUERY_STAGE_HYBRID = 5;
+}
+
+// One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.
+// `reason` and `stage` are always disclosed.
+message QueryIssue {
+  QueryIssueReason reason = 1;
+  QueryStage stage = 2;
+  // The shard the issue is about, by its index in the answering
+  // coordinator's fan-out order. Absent for an issue of a whole stage. An
+  // issue a relay forwards from one of its children names the relay's shard.
+  optional uint32 shard = 3;
+  // The address that was asked; in an issue a relay forwards, the address of
+  // the child the relay asked. Empty when execution details are withheld.
+  string target = 4;
+  // The error as it was received. Empty when execution details are withheld.
+  string detail = 5;
+  // Rows the response keeps from this shard although its scan did not
+  // finish. Zero when execution details are withheld.
+  uint64 rows_retained = 6;
+}
+
+// How many shards stand behind an answer. A shard the request's filter ruled
+// out before the search is not planned. A relay counts as the shards it
+// reports for itself.
+message QueryCoverage {
+  uint32 shards_planned = 1;
+  // Planned shards that answered every stage in full.
+  uint32 shards_complete = 2;
+  // Planned shards whose rows are in the answer but whose scan did not finish.
+  uint32 shards_partial = 3;
+  // Planned shards with no row in the answer.
+  uint32 shards_missing = 4;
+  // True when a safety timeout ended any part of the query.
+  bool timed_out = 5;
+}
+
+// What one shard did in one stage, returned when the request sets
+// `include_shard_stats`. Withheld when execution details are withheld.
+message ShardQueryStats {
+  uint32 shard = 1;
+  QueryStage stage = 2;
+  // SUCCESS for a shard that answered in full, WARN for one whose rows are
+  // kept from an unfinished scan, FAILED for one with no row in the answer.
+  QueryStatus status = 3;
+  // The address that answered, or was asked last.
+  string target = 4;
+  // True when the shard's replica answered.
+  bool served_by_replica = 5;
+  // Rows received from the shard in this stage.
+  uint64 rows_received = 6;
+  // Time from asking the shard to its last message.
+  float elapsed_ms = 7;
+}

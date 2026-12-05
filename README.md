@@ -325,7 +325,7 @@ exists today, and what remains to finish that, is in
 | Load and update data | [Writing data](docs/manual/10-writing-data.md) |
 | Lock it down (tokens, grants, TLS) | [Security](docs/manual/12-security.md) |
 | Embed it in an app or on a phone | [Embedded and mobile use](docs/manual/13-embedded-and-mobile.md) |
-| Understand the internals | [Architecture](docs/architecture.md), [Engine optimizations](docs/optimizations.md), [Query API contract](docs/query-api.md) |
+| Understand the internals | [Architecture](docs/architecture.md), [Engine optimizations](docs/optimizations.md), [Query API contract](docs/query-api.md), [Query status, coverage and issues](docs/query-status.md) |
 | Find the exact API definition | [`proto/ai/protomolt/search/v1/search.proto`](proto/ai/protomolt/search/v1/search.proto) (the field comments are the contract) |
 
 Everything after this point in this README is the deep reference: the
@@ -517,7 +517,9 @@ floor_sharing = true
 bm25_stream = true                              # exact lexical candidates; false is the unary A/B route
 floor_delta = 0.0                              # min raise before a floor publishes (0 = every raise)
 vector_backend = "embedded-turbovec"            # default provider for shards
-shard_deadline_ms = 0                          # per-shard query deadline (0 = none)
+shard_timeout_ms = 120000                      # safety timeout on one shard's part of a query
+query_timeout_ms = 120000                      # safety timeout on a whole query
+allow_partial_results = true                   # answer with QUERY_STATUS_WARN without a shard that cannot answer
 hedge_delay_ms = 0                             # hedge slow shards to their replica after this (0 = failover only; set above healthy p99)
 max_message_mib = 64                           # gRPC message cap (both directions)
 
@@ -568,9 +570,12 @@ the file's `[[shards]]` entirely.
   reconciles failure-domain/capacity-aware placement, schedules compaction and
   split/merge work, and publishes only complete generation-stamped topologies.
   See [docs/cluster-control.md](docs/cluster-control.md).
-- **Deadlines.** `shard_deadline_ms` bounds one query's whole per-shard
-  attempt (primary plus any hedge); a shard that exceeds it fails the
-  query with DEADLINE_EXCEEDED instead of stalling it.
+- **Safety timeouts.** `shard_timeout_ms` bounds one query's whole per-shard
+  attempt (primary plus any hedge) and `query_timeout_ms` the whole query,
+  two minutes each by default. A shard that exceeds its timeout is left out
+  of a `QUERY_STATUS_WARN` answer that names it, or fails the query with
+  DEADLINE_EXCEEDED when the request sets `allow_partial_results = false`.
+  See [docs/query-status.md](docs/query-status.md).
 - **Floor delta.** `floor_delta` suppresses floor publishes that improve
   the last published floor by less than the delta — fewer messages on
   real networks at a sliver of pruning reactivity, results unchanged.
@@ -744,9 +749,10 @@ are additive, optional, and 0 means unseeded. `--block-max=false`
 identical either way. `cluster_sweep --bm25-terms` sweeps the
 `{seeding} x {block-max}` factorial with a hit-signature gate. The coordinator
 owns the only authoritative global lexical heap, and it answers only after
-every shard returns `completed=true` with the same non-empty scoring
-fingerprint. See [docs/block-max.md](docs/block-max.md) for the proof and wire
-contract.
+every shard returns `QUERY_STATUS_SUCCESS` with the same non-empty scoring
+fingerprint, or names the shard it went on without under
+`QUERY_STATUS_WARN`. See [docs/block-max.md](docs/block-max.md) for the proof
+and wire contract.
 
 **Persistence**: postings + doc store live in `<index path>.bm25` (custom
 versioned binary format, atomic write), flushed with `Flush` and on
