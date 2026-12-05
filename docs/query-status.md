@@ -243,9 +243,10 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
   the shard timeout: for every shard's read receipt, and then for each
   shard's rows. That is every vector scan for a caller under a document
   grant or field permissions, and every one that names a vector field.
-- A streamed vector search and the dense scan of a decomposed hybrid check
-  the shard timeout before they read the next delivery, so a shard that
-  keeps sending rows cannot hold either past the timeout. The decomposed
+- A streamed vector search and the dense scan of a decomposed hybrid read,
+  at the shard timeout, the deliveries that were already queued then, and
+  no later one, so a shard that keeps sending rows cannot hold either past
+  the timeout. A certificate among those deliveries counts. The decomposed
   scan then fails the query, and marks each shard still scanning as timed
   out.
 - The identity exchange that closes a streamed row search with rerank
