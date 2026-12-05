@@ -2,7 +2,7 @@
 
 mod checks;
 
-pub(super) use self::checks::probe_same_filesystem;
+pub(super) use self::checks::{probe_hard_links, probe_same_filesystem};
 
 use std::path::Path;
 

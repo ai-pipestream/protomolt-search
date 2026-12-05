@@ -1,0 +1,138 @@
+//! The live-docs sidecar a cutover keeps comes back on a rollback, however
+//! far the new generation got.
+
+use std::path::PathBuf;
+
+use super::super::recovery::keep_live_docs;
+use super::*;
+
+/// A shard directory with a sidecar holding `bytes`, or none.
+fn shard_with_sidecar(label: &str, bytes: Option<&[u8]>) -> PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "psearch-keep-live-{label}-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let index_path = dir.join("shard.tv");
+    if let Some(bytes) = bytes {
+        std::fs::write(crate::node::live_docs_sidecar_path(&index_path), bytes).unwrap();
+    }
+    index_path
+}
+
+/// A flush's sidecar write: a new file renamed over the old one.
+fn flush_sidecar(index_path: &Path, bytes: &[u8]) {
+    let live = crate::node::live_docs_sidecar_path(index_path);
+    let mut tmp = live.clone().into_os_string();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, bytes).unwrap();
+    std::fs::rename(&tmp, &live).unwrap();
+}
+
+fn marker(live_docs_kept: bool) -> CommitMarker {
+    CommitMarker {
+        format: MARKER_FORMAT,
+        old_wal_generation: 0,
+        new_wal_generation: 0,
+        walless: true,
+        work_dir: PathBuf::new(),
+        staged_segments: Vec::new(),
+        replaced_segments: Vec::new(),
+        live_docs_kept,
+    }
+}
+
+fn sidecar(index_path: &Path) -> Option<Vec<u8>> {
+    std::fs::read(crate::node::live_docs_sidecar_path(index_path)).ok()
+}
+
+#[test]
+fn a_rollback_restores_the_kept_sidecar_and_leaves_no_copy() {
+    for flushes in [0, 1, 2] {
+        let index_path = shard_with_sidecar("kept", Some(b"before"));
+        assert!(keep_live_docs(&index_path).unwrap());
+        for flush in 0..flushes {
+            flush_sidecar(&index_path, format!("after {flush}").as_bytes());
+        }
+        restore_live_docs(&index_path, &marker(true));
+        assert_eq!(sidecar(&index_path).as_deref(), Some(&b"before"[..]));
+        assert!(!live_docs_backup_path(&index_path).exists());
+        // A rollback interrupted after the restore runs it again.
+        restore_live_docs(&index_path, &marker(true));
+        assert_eq!(sidecar(&index_path).as_deref(), Some(&b"before"[..]));
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn a_rollback_removes_a_sidecar_the_cutover_did_not_find() {
+    let index_path = shard_with_sidecar("none", None);
+    assert!(!keep_live_docs(&index_path).unwrap());
+    flush_sidecar(&index_path, b"after");
+    restore_live_docs(&index_path, &marker(false));
+    assert_eq!(sidecar(&index_path), None);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn keeping_replaces_a_copy_an_earlier_commit_left() {
+    let index_path = shard_with_sidecar("stale", Some(b"current"));
+    std::fs::write(live_docs_backup_path(&index_path), b"stale").unwrap();
+    assert!(keep_live_docs(&index_path).unwrap());
+    flush_sidecar(&index_path, b"after");
+    restore_live_docs(&index_path, &marker(true));
+    assert_eq!(sidecar(&index_path).as_deref(), Some(&b"current"[..]));
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A marker from another build's format is refused by its format, before
+/// the fields this build's rollback needs are read.
+#[test]
+fn a_marker_of_another_format_is_refused_by_its_format() {
+    let index_path = shard_with_sidecar("format", Some(b"before"));
+    let older = serde_json::json!({
+        "format": 1,
+        "old_wal_generation": 0,
+        "new_wal_generation": 0,
+        "walless": true,
+        "work_dir": index_path.with_extension("work"),
+        "staged_segments": [],
+        "replaced_segments": [],
+    });
+    std::fs::write(marker_path(&index_path), older.to_string()).unwrap();
+    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("has format 1 and this build rolls back only format"),
+        "{message}"
+    );
+    assert!(marker_path(&index_path).is_file());
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A manifest copy that does not parse stops the rollback before it
+/// writes anything over the live manifest.
+#[test]
+fn a_manifest_copy_that_does_not_parse_stops_the_rollback_before_any_change() {
+    let index_path = shard_with_sidecar("torn-copy", Some(b"before"));
+    let root = crate::node::segments_root(&index_path);
+    std::fs::create_dir_all(&root).unwrap();
+    let live = SegmentCatalog::manifest_path(&root);
+    std::fs::write(&live, b"the compacted manifest").unwrap();
+    std::fs::write(manifest_backup_path(&root), b"{ torn").unwrap();
+    super::super::recovery::write_marker(&index_path, &marker(true)).unwrap();
+    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("does not parse") && message.contains("resolve by hand"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read(&live).unwrap(), b"the compacted manifest");
+    assert_eq!(sidecar(&index_path).unwrap(), b"before");
+    assert!(marker_path(&index_path).is_file());
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}

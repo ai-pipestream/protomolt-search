@@ -1,6 +1,6 @@
 //! A commit marker left on disk with no cutover pending refuses the next run
-//! on the WAL path before it writes anything, and removing it by hand keeps
-//! every row.
+//! on the WAL path before it writes anything, as it refuses every Flush
+//! meanwhile, and removing it by hand keeps every row.
 
 use super::pending_snapshot::pending_cutover;
 use super::*;
@@ -29,13 +29,12 @@ fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
     texts
 }
 
-/// Leave the marker of a cut-over run on disk with no commit pending, as a
-/// closing flush whose marker removal fails leaves it: the commit takes the
-/// pending cutover before it removes the marker. The next flush then
-/// succeeds.
+/// Leave a real cutover's marker and manifest copy on disk with no commit
+/// pending: its closing flush fails to remove the marker, and the test drops
+/// the pending cutover, standing in for a marker left by anything else.
+/// Every Flush refuses from then on.
 fn strand_the_marker(fixture: &Fixture) {
-    let obstruction = pending_cutover(fixture);
-    std::fs::remove_dir(&obstruction).unwrap();
+    pending_cutover(fixture);
     let pending = fixture
         .node
         .state
@@ -45,12 +44,23 @@ fn strand_the_marker(fixture: &Fixture) {
         .take();
     assert!(pending.is_some(), "the cutover reached serving state");
     drop(pending);
-    fixture.node.flush_index().unwrap();
     let index_path = fixture.config.index_path.as_ref().unwrap();
     assert!(marker_path(index_path).is_file());
+    refuses_to_flush(fixture);
     // A run with a WAL leaves its work directory after any failure past
     // the preflight; an operator removes it as its refusal says.
     std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
+}
+
+/// The next open rolls back to the manifest the marker names, so no Flush
+/// acks a row while it is on disk.
+fn refuses_to_flush(fixture: &Fixture) {
+    let status = fixture
+        .node
+        .flush_index()
+        .expect_err("a stranded marker refuses every Flush");
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+    assert!(status.message().contains("no cutover pending"), "{status}");
 }
 
 fn refused_by_name(fixture: &Fixture, dry_run: bool) {
@@ -70,10 +80,10 @@ fn refused_by_name(fixture: &Fixture, dry_run: bool) {
 fn run_stale_marker() {
     let mut fixture = Fixture::new();
     strand_the_marker(&fixture);
-    // The shard keeps taking writes and flushes; one more row stays in the
-    // tail and the log.
+    // The shard keeps taking writes, and they stay in the tail and the log:
+    // no Flush acks them.
     fixture.append(1);
-    fixture.node.flush_index().unwrap();
+    refuses_to_flush(&fixture);
     fixture.append(0);
     let index_path = fixture.config.index_path.as_ref().unwrap();
     let files = recovery_files(index_path);
@@ -89,8 +99,8 @@ fn run_stale_marker() {
     assert_eq!(sorted_texts(&fixture.node), texts);
 
     // The resolution the refusal names keeps every row, the rows written
-    // after the marker was left included: once the tail is flushed too, the
-    // shard opens on all of them and the same request then runs.
+    // after the marker was left included: the shard flushes them, opens on
+    // all of them, and the same request then runs.
     remove_the_stale_marker(index_path);
     fixture.node.flush_index().unwrap();
     let stopped = NodeServiceImpl::new(None, NodeConfig::default());

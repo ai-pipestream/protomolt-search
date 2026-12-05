@@ -1,8 +1,12 @@
 //! A commit marker left on disk with no cutover pending refuses the next run
-//! before it writes anything, and removing it by hand keeps every row.
+//! before it writes anything, as it refuses every Flush meanwhile, and
+//! removing it by hand keeps every row.
 
-use super::walless_fixture::{compact_by_num, served_texts, walless_fixture};
+use super::failed_commit::{append_rows, compact_failing_the_commit, sorted_texts};
+use super::walless_fixture::{compact_by_num, walless_fixture};
+use super::walless_install::refuses_to_flush_past_the_marker;
 use super::*;
+use crate::compaction::recovery::CommitFault;
 
 /// The marker, the manifest copy its rollback restores, and the live
 /// manifest, as bytes.
@@ -39,76 +43,22 @@ pub(in crate::compaction) fn remove_the_stale_marker(index_path: &Path) {
     crate::postings::fsync_parent(&copy).unwrap();
 }
 
-fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
-    let mut texts = served_texts(node);
-    texts.sort();
-    texts
-}
-
-/// Cut over, then leave the marker on disk with no commit pending, as a
-/// closing flush whose marker removal fails leaves it: the commit takes
-/// the pending cutover before it removes the marker. The next flush then
-/// succeeds.
+/// Leave a real cutover's marker and manifest copy on disk with no commit
+/// pending: its closing flush fails to remove the marker, and the test drops
+/// the pending cutover, standing in for a marker left by anything else.
+/// Every Flush refuses from then on.
 async fn cut_over_and_strand_the_marker(index_path: &Path, node: &NodeServiceImpl) {
-    // Only a flush writes the live-docs sidecar, so a directory in its
-    // place fails the closing flush and nothing before it.
-    let sidecar = crate::node::live_docs_sidecar_path(index_path);
-    let obstruction = sidecar.clone();
-    segment_staging_hook::install_at(
-        segment_staging_hook::Point::CutoverSeal,
-        index_path.to_path_buf(),
-        move |_| {
-            std::fs::remove_file(&obstruction).map_err(|e| e.to_string())?;
-            std::fs::create_dir(&obstruction).map_err(|e| e.to_string())
-        },
-    );
-    let status = compact_by_num(node).await.unwrap_err();
-    assert!(
-        status.message().contains("pending its closing flush"),
-        "{status}"
-    );
-    std::fs::remove_dir(&sidecar).unwrap();
+    compact_failing_the_commit(node, CommitFault::Removal).await;
     let pending = crate::node::write_shard(&node.state)
         .pending_compaction
         .take();
     assert!(pending.is_some(), "the cutover reached serving state");
     drop(pending);
-    node.flush_index().unwrap();
     assert!(marker_path(index_path).is_file());
+    refuses_to_flush_past_the_marker(node).await;
     // The closing flush that failed left the work directory; an operator
     // removes it as its refusal says.
     std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
-}
-
-/// Append rows `range` with their vectors; they stay in the tail.
-fn append_rows(node: &NodeServiceImpl, range: std::ops::Range<usize>) {
-    let spec = body_spec();
-    let vectors = crate::harness::unit_vectors(range.end, 64, 31);
-    for i in range {
-        let text = format!("later row{i} common");
-        let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
-        let mut guard = crate::node::write_shard(&node.state);
-        node.apply_document_locked(
-            &mut guard,
-            crate::node::MaterializedDocument {
-                doc: AddDocumentsRequest {
-                    text,
-                    analysis: Some(spec.clone()),
-                    integers: vec![crate::pb::IntegerValue {
-                        field: "num".into(),
-                        value: 1_000 + i as i64,
-                    }],
-                    ..Default::default()
-                },
-                analyzed,
-                vector: Some(vectors[i * 64..(i + 1) * 64].to_vec()),
-                stable_routing_key: None,
-            },
-            &mut 0,
-            &mut 0,
-        )
-        .unwrap();
-    }
 }
 
 async fn refused_by_name(node: &NodeServiceImpl, index_path: &Path, dry_run: bool) {
@@ -133,11 +83,10 @@ async fn refused_by_name(node: &NodeServiceImpl, index_path: &Path, dry_run: boo
 async fn a_marker_with_no_pending_cutover_refuses_a_walless_run() {
     let (index_path, node) = walless_fixture("stale-marker", 120);
     cut_over_and_strand_the_marker(&index_path, &node).await;
-    // The shard keeps taking writes and flushes. One more row stays in the
-    // tail, which a run's cutoff seal would seal into a new segment.
-    append_rows(&node, 0..3);
-    node.flush_index().unwrap();
-    append_rows(&node, 3..4);
+    // The shard keeps taking writes, and they stay in the tail: no Flush
+    // seals them, and a run's cutoff seal would seal them into a new segment.
+    append_rows(&node, 0..4);
+    refuses_to_flush_past_the_marker(&node).await;
     let files = recovery_files(&index_path);
     let segments = segment_dirs(&index_path);
     let texts = sorted_texts(&node);
@@ -150,9 +99,9 @@ async fn a_marker_with_no_pending_cutover_refuses_a_walless_run() {
     assert!(!default_work_dir(&index_path).exists());
     assert_eq!(sorted_texts(&node), texts);
 
-    // The resolution the refusal names keeps every row, the rows flushed
-    // after the marker was left included: once the tail is flushed too, the
-    // shard opens on all of them and the same request then runs.
+    // The resolution the refusal names keeps every row, the rows written
+    // after the marker was left included: the shard flushes them, opens on
+    // all of them, and the same request then runs.
     remove_the_stale_marker(&index_path);
     node.flush_index().unwrap();
     let config = node.config.clone();

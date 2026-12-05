@@ -95,6 +95,7 @@ fn validate_catalog_separation(
             index.clone(),
             exact_vector_sidecar_path(index),
             live_docs_sidecar_path(index),
+            crate::compaction::live_docs_backup_path(index),
             segments_root(index),
             crate::compaction::default_work_dir(index),
             crate::compaction::marker_path(index),

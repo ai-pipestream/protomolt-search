@@ -29,6 +29,7 @@ fn interrupted(
         work_dir: default_work_dir(&index_path),
         staged_segments: Vec::new(),
         replaced_segments: Vec::new(),
+        live_docs_kept: false,
     };
     write_marker(&index_path, &marker).unwrap();
     index_path
@@ -85,4 +86,39 @@ fn a_default_copy_under_a_published_manifest_is_restored() {
     assert!(!manifest_backup_path(&root).exists());
     assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), Some(copy));
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A rollback cut short after any of its steps over a catalog that had no
+/// manifest keeps the copy until the marker is gone, so the next open finds
+/// it again and finishes, still without a manifest.
+#[test]
+fn a_default_copy_outlives_a_rollback_cut_short_after_any_step() {
+    use crate::compaction::rollback::INTERRUPT_ROLLBACK;
+    let copy = SegmentSetManifest::default();
+    let mut steps = 1;
+    loop {
+        let label = format!("rollback-default-copy-cut-{steps}");
+        let index_path = interrupted(&label, &copy, None);
+        let root = crate::node::segments_root(&index_path);
+        INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
+        let cut_short = std::panic::catch_unwind(|| recover_interrupted(&index_path)).is_err();
+        INTERRUPT_ROLLBACK.with(|left| left.set(None));
+        // The marker goes in the last step; the copy, after it.
+        assert_eq!(marker_path(&index_path).exists(), cut_short && steps < 4);
+        assert_eq!(manifest_backup_path(&root).exists(), cut_short);
+        assert!(!SegmentCatalog::manifest_path(&root).exists());
+
+        recover_interrupted(&index_path);
+        assert!(!marker_path(&index_path).exists());
+        assert!(!manifest_backup_path(&root).exists());
+        assert!(!SegmentCatalog::manifest_path(&root).exists());
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+        if !cut_short {
+            // Restoring the manifest, removing unpublished segments,
+            // restoring the sidecar and removing the marker.
+            assert_eq!(steps, 5, "a rollback without a WAL has four steps");
+            break;
+        }
+        steps += 1;
+    }
 }

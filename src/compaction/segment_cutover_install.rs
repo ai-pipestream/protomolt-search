@@ -1,8 +1,9 @@
 //! Keep WAL-less publication, serving adoption, and rollback under one fence.
 
 use super::super::recovery::{
-    recover_interrupted, write_marker_or_roll_back, CommitMarker, PendingCommit,
+    keep_live_docs, write_marker_or_roll_back, CommitMarker, PendingCommit,
 };
+use super::super::rollback::recover_interrupted;
 use super::super::{manifest_backup_path, MARKER_FORMAT};
 use super::*;
 use crate::segments::CatalogCutover;
@@ -69,6 +70,7 @@ fn install_fenced(
         pending_compaction: Some(PendingCommit {
             index_path: pre.index_path.clone(),
             marker,
+            marker_removed: false,
         }),
     };
     state.advance_stats_epoch();
@@ -81,6 +83,8 @@ fn prepare_marker(
     pre: &SegmentPreflight,
     prepared: &PreparedSegmentCutover,
 ) -> Result<CommitMarker, Status> {
+    let live_docs_kept = keep_live_docs(&pre.index_path)
+        .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
     let root = crate::node::segments_root(&pre.index_path);
     let current = SegmentCatalog::read_manifest(&root)
         .map_err(Status::internal)?
@@ -95,6 +99,7 @@ fn prepare_marker(
         work_dir: pre.work_dir.clone(),
         staged_segments: prepared.staged_ids.clone(),
         replaced_segments: prepared.replaced_ids.clone(),
+        live_docs_kept,
     })
 }
 
