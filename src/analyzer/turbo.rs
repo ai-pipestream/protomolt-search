@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tonic::Status;
 
 use super::lattice::LatticeFold;
-use super::spec::{body_spec, validate_dual_cased_spec, TERM_VECTOR_MODE_SCORING_ONLY};
+use super::spec::{
+    body_spec, validate_dual_cased_spec, CORPUS_LANGUAGE, TERM_VECTOR_MODE_SCORING_ONLY,
+};
 use super::spec_convert::turbo_field_config;
 use super::status::client_err_to_status;
 use super::unary::check_document_text;
@@ -37,6 +39,7 @@ pub(super) fn shared_turbo_nlp() -> Result<&'static turbo_client::OnePassDocumen
     TURBO_NLP_SINGLETON
         .get_or_init(|| {
             turbo_client::OnePassDocumentNlp::builder()
+                .with_language(CORPUS_LANGUAGE)
                 .build()
                 .map_err(|e| e.to_string())
         })

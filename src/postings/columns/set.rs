@@ -77,7 +77,8 @@ pub(in crate::postings) fn merge_analysis_fingerprint(
         existing if existing == fingerprint => Ok(()),
         existing => Err(format!(
             "field {field_name:?} was built with analyzer fingerprint {existing:#x} but this \
-             document carries {fingerprint:#x}; one column holds one term identity"
+             document carries {fingerprint:#x}; one column holds one analysis (term identity \
+             and corpus sentence language)"
         )),
     }
 }
