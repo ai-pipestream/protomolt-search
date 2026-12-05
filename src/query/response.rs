@@ -74,6 +74,9 @@ pub(super) fn done(
         aggregate: None,
         groups: Vec::new(),
         synonym_expansions: Vec::new(),
+        // The request's entry point states the outcome once every stage
+        // has run.
+        ..Default::default()
     }
 }
 

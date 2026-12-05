@@ -312,5 +312,9 @@ async fn unserved_shared_catalog_publication_refuses_before_cutover_io() {
         .unwrap();
 }
 
+#[path = "failed_commit_tests.rs"]
+mod failed_commit;
 #[path = "pending_snapshot_tests.rs"]
 mod pending_snapshot;
+#[path = "stale_marker_tests.rs"]
+mod stale_marker;

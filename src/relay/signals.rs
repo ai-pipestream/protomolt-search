@@ -17,8 +17,6 @@ pub(super) struct RelaySignals {
     pub(super) floor: watch::Sender<f32>,
     pub(super) cancelled: AtomicBool,
     pub(super) cancel: Notify,
-    finish_state: std::sync::atomic::AtomicU8,
-    pub(super) finish: Notify,
     /// The newest signed sequence applied; a datagram at or behind it
     /// is a replay and is ignored.
     #[cfg(feature = "net")]
@@ -32,8 +30,6 @@ impl RelaySignals {
             floor,
             cancelled: AtomicBool::new(false),
             cancel: Notify::new(),
-            finish_state: std::sync::atomic::AtomicU8::new(0),
-            finish: Notify::new(),
             #[cfg(feature = "net")]
             last_seq: AtomicU32::new(0),
         }
@@ -63,24 +59,6 @@ impl RelaySignals {
         while !self.cancelled.load(Ordering::Acquire) {
             self.cancel.notified().await;
         }
-    }
-
-    pub(super) async fn wait_finish(&self) {
-        while self.finish_state_raw() == 0 {
-            self.finish.notified().await;
-        }
-    }
-
-    pub(super) fn request_finish(&self, deadline: bool) {
-        let code = if deadline { 2 } else { 1 };
-        let prev = self.finish_state.fetch_max(code, Ordering::AcqRel);
-        if code > prev {
-            self.finish.notify_one();
-        }
-    }
-
-    pub(super) fn finish_state_raw(&self) -> u8 {
-        self.finish_state.load(Ordering::Acquire)
     }
 
     // fetch_update is deprecated in favor of try_update from Rust 1.99, but the
@@ -115,8 +93,7 @@ pub(super) fn apply_datagram(
     };
     let token = match signal {
         crate::stream_signal::StreamSignal::RaiseFloor { token, .. }
-        | crate::stream_signal::StreamSignal::Cancel { token }
-        | crate::stream_signal::StreamSignal::Finish { token, .. } => token,
+        | crate::stream_signal::StreamSignal::Cancel { token } => token,
     };
     let state = signals
         .lock()
@@ -134,9 +111,6 @@ pub(super) fn apply_datagram(
     match signal {
         crate::stream_signal::StreamSignal::RaiseFloor { floor, .. } => state.raise(floor),
         crate::stream_signal::StreamSignal::Cancel { .. } => state.cancel(),
-        crate::stream_signal::StreamSignal::Finish { deadline, .. } => {
-            state.request_finish(deadline);
-        }
     }
 }
 

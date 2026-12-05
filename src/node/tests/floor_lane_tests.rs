@@ -38,26 +38,11 @@ fn stream_datagrams_fold_typed_signals_and_ignore_garbage() {
     assert_eq!(floor_of(&signals, 7), 0.75);
 
     let state = state_of(&signals, 7);
-    assert_eq!(state.finish_state(), None);
-    apply_stream_datagram(
-        &signals,
-        None,
-        &crate::stream_signal::encode_finish(7, false),
-    );
-    assert_eq!(state.finish_state(), Some(false));
-    apply_stream_datagram(
-        &signals,
-        None,
-        &crate::stream_signal::encode_finish(7, true),
-    );
-    assert_eq!(state.finish_state(), Some(true));
-    // A later non-deadline finish does not downgrade a deadline finish.
-    apply_stream_datagram(
-        &signals,
-        None,
-        &crate::stream_signal::encode_finish(7, false),
-    );
-    assert_eq!(state.finish_state(), Some(true));
+    // A datagram whose opcode names no signal changes nothing.
+    let mut unknown_opcode = crate::stream_signal::encode_cancel(7);
+    unknown_opcode[4] = 3;
+    apply_stream_datagram(&signals, None, &unknown_opcode);
+    assert_eq!(floor_of(&signals, 7), 0.75);
 
     assert!(!state.cancelled.load(Ordering::Acquire));
     apply_stream_datagram(&signals, None, &crate::stream_signal::encode_cancel(7));
@@ -129,30 +114,11 @@ fn signed_floor_lane_ignores_forgeries_and_replays() {
     assert_eq!(floor_of(&signals, 7), 0.5);
     apply_stream_datagram(&signals, Some(&key), &sign(&key, 3, &encode_cancel(7)));
     assert!(state.cancelled.load(Ordering::Acquire));
-    // Sequences are per stream: a fresh token starts at zero, and signed
-    // FINISH datagrams obey the same HMAC + replay check.
+    // Sequences are per stream: a fresh token starts at zero.
     signals
         .lock()
         .unwrap()
         .insert(8, Arc::new(StreamSignals::new(f32::NEG_INFINITY)));
-    let state8 = state_of(&signals, 8);
     apply_stream_datagram(&signals, Some(&key), &sign(&key, 1, &encode_floor(8, 0.1)));
     assert_eq!(floor_of(&signals, 8), 0.1);
-    apply_stream_datagram(
-        &signals,
-        Some(&key),
-        &crate::stream_signal::encode_finish(8, false),
-    );
-    apply_stream_datagram(
-        &signals,
-        Some(&key),
-        &sign(&other, 2, &crate::stream_signal::encode_finish(8, false)),
-    );
-    assert_eq!(state8.finish_state(), None);
-    apply_stream_datagram(
-        &signals,
-        Some(&key),
-        &sign(&key, 2, &crate::stream_signal::encode_finish(8, true)),
-    );
-    assert_eq!(state8.finish_state(), Some(true));
 }

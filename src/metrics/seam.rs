@@ -112,11 +112,14 @@ where
     F: FnOnce(Request<R>) -> Fut,
     Fut: Future<Output = Result<T, Status>>,
 {
+    // The handler runs boxed: a query handler's future is tens of
+    // kilobytes, and an unoptimized build copies a future held by value
+    // through this frame's stack.
     if is_nested(&request) {
-        return body(request).await;
+        return Box::pin(body(request)).await;
     }
     let mut ticket = Ticket::start(route);
-    let out = body(request).await;
+    let out = Box::pin(body(request)).await;
     ticket.finish(out.as_ref().err().map_or(Code::Ok, Status::code));
     out
 }

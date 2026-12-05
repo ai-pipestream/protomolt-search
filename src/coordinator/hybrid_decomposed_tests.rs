@@ -1,7 +1,9 @@
 //! Conservative decomposed floors across seeding and later vector batches,
-//! and the end of a shard's part of the scan at its certificate.
+//! and the certificate that ends each shard's dense scan.
 
+use super::super::hybrid_context::{HybridInput, HybridQuery};
 use super::*;
+use crate::pb::StreamSearchBatch;
 
 fn bounds() -> LowerBounds {
     LowerBounds {
@@ -52,90 +54,105 @@ fn vector_result_floor_excludes_seeds_without_becoming_a_fused_lower_bound() {
     assert_eq!(bounds.last_floor, 4.0);
 }
 
-/// A two-shard decomposed run over no placement, so no shard is masked.
-fn certificate_run<'a>(
-    coordinator: &CoordinatorServiceImpl,
-    filters: &'a RequestFilters,
-    terms: &'a [String],
-    global: &'a CorpusStats,
-    claims: &'a [StatsClaim],
-) -> DecomposedRun<'a> {
-    use super::super::hybrid_context::{HybridInput, HybridQuery};
-    let input = HybridInput::new("certificate", "search", &[1.0], 2, None, filters).unwrap();
+/// A two-shard fan-out whose shards the test plays: nothing is read from
+/// it, and what the coordinator sends goes nowhere.
+fn two_shard_fanout() -> StreamFanout {
+    let (_replies, merged_rx) = mpsc::channel(1);
+    StreamFanout {
+        admission: None,
+        receipt_by: tokio::time::Instant::now(),
+        readers: tokio::task::JoinSet::new(),
+        reader_aborts: vec![None, None],
+        merged_rx,
+        floor_txs: (0..2).map(|_| Some(mpsc::channel(8).0)).collect(),
+        udp_lanes: vec![None, None],
+        udp_socket: None,
+        udp_key: None,
+        udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        scope: None,
+    }
+}
+
+/// A whole scan's certificate: the terminal summary, or for a stream that
+/// stays open for the identity exchange, its opening.
+fn certificate(identities: bool) -> StreamSearchResponse {
+    let scan = StreamSearchSummary {
+        status: crate::pb::QueryStatus::Success as i32,
+        ..Default::default()
+    };
+    let payload = if identities {
+        stream_search_response::Payload::IdentityReady(crate::pb::StreamIdentityReady {
+            scan: Some(scan),
+            range: None,
+        })
+    } else {
+        stream_search_response::Payload::Summary(scan)
+    };
+    StreamSearchResponse {
+        payload: Some(payload),
+    }
+}
+
+fn one_row() -> StreamSearchResponse {
+    let mut hits = 7u64.to_le_bytes().to_vec();
+    hits.extend(0.5f32.to_le_bytes());
+    let batch = StreamSearchBatch {
+        hits,
+        identities: Vec::new(),
+    };
+    StreamSearchResponse {
+        payload: Some(stream_search_response::Payload::Batch(batch)),
+    }
+}
+
+#[tokio::test]
+async fn a_shard_that_breaks_its_dense_scan_after_certifying_it_is_refused() {
+    let shards = vec!["http://shard-a".into(), "http://shard-b".into()];
+    let coordinator = CoordinatorServiceImpl::new(shards);
+    let filters = RequestFilters::default();
+    let input = HybridInput::new("broken", "search", &[1.0], 2, None, &filters).unwrap();
     let legs = HybridLegs {
         leg_k: 4,
         vector_weight: 1.0,
         bm25_weight: 1.0,
         rrf_k: 60.0,
-        fusion_mode: FusionMode::GlobalRank,
+        fusion_mode: FusionMode::Decomposed,
         normalization: fusion::Normalization::MinMax,
         combination: fusion::Combination::Arithmetic,
         min_vector_score: 0.0,
     };
     let query = HybridQuery::new(input, legs, false).unwrap();
-    let round = HybridRound::new(query, terms, 3, global, claims, 1).unwrap();
-    DecomposedRun::new(coordinator, round)
-}
-
-#[test]
-fn a_shard_is_refused_after_its_scan_certificate() {
-    let coordinator = CoordinatorServiceImpl::new(vec!["unused".into(); 2]);
-    let filters = RequestFilters::default();
-    let terms = vec!["search".to_string()];
+    let terms = vec!["search".into()];
     let global = CorpusStats {
         doc_count: 2,
         total_doc_length: 8,
         dfs: vec![1],
     };
-    let claims = [StatsClaim::default()];
-    let (_tx, merged_rx) = mpsc::channel(1);
-    let mut fanout = StreamFanout::from_merged(merged_rx, 2);
-    let scan = StreamSearchSummary {
-        completed: true,
-        ..Default::default()
-    };
-    let batch = stream_search_response::Payload::Batch(crate::pb::StreamSearchBatch {
-        hits: 5_u64
-            .to_le_bytes()
-            .into_iter()
-            .chain(0.5_f32.to_le_bytes())
-            .collect(),
-    });
-    let certificates = [
-        (
-            false,
-            stream_search_response::Payload::Summary(scan.clone()),
-        ),
-        (
-            true,
-            stream_search_response::Payload::IdentityReady(crate::pb::StreamIdentityReady {
-                scan: Some(scan),
-                ..Default::default()
-            }),
-        ),
-    ];
-    for (identities, certificate) in certificates {
-        for (extra, refusal) in [
-            (
-                certificate.clone(),
-                "shard 1 sent a second scan certificate",
-            ),
-            (
-                batch.clone(),
-                "shard 1 sent a candidate batch after its scan certificate",
-            ),
-        ] {
-            let mut run = certificate_run(&coordinator, &filters, &terms, &global, &claims);
-            let mut accept = |payload| {
-                let message = StreamSearchResponse {
-                    payload: Some(payload),
-                };
-                run.accept_stream_message(&coordinator, &mut fanout, 1, message, identities)
-            };
-            assert!(accept(certificate.clone()).unwrap());
-            let status = accept(extra).expect_err("the shard already certified its scan");
-            assert_eq!(status.code(), tonic::Code::Internal);
-            assert_eq!(status.message(), refusal);
+    let claims = [StatsClaim::default(), StatsClaim::default()];
+    let round = HybridRound::new(query, &terms, 3, &global, &claims, 2).unwrap();
+    // Rows after the certificate, and a second certificate: the shard
+    // breaks the protocol of its stream, with or without an identity
+    // exchange to follow.
+    for identities in [false, true] {
+        let breaks = [
+            (one_row(), "sent rows after certifying its scan"),
+            (certificate(identities), "certified its scan twice"),
+        ];
+        for (after, broken) in breaks {
+            let mut run = DecomposedRun::new(&coordinator, round);
+            let mut fanout = two_shard_fanout();
+            let whole = certificate(identities);
+            let accepted =
+                run.accept_stream_message(&coordinator, &mut fanout, 0, whole, identities);
+            assert!(
+                accepted.expect("a whole scan"),
+                "the certificate ends the scan"
+            );
+            let refused =
+                run.accept_stream_message(&coordinator, &mut fanout, 0, after, identities);
+            let error = refused.expect_err("shard 0 broke its stream");
+            assert_eq!(error.code(), tonic::Code::Internal, "{error}");
+            assert!(error.message().contains(broken), "{error}");
         }
     }
 }

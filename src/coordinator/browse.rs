@@ -51,6 +51,7 @@ impl CoordinatorServiceImpl {
         if let Some(fields) = &self.field_permissions {
             fields.browse(filters, sort, lexical_terms)?;
         }
+        self.require_every_shard("browse")?;
         if self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
             let result = Box::pin(pinned.fanout_browse(
@@ -89,6 +90,7 @@ impl CoordinatorServiceImpl {
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             fold.fold_shard(shard, &response)?;
         }
+        self.every_shard_answered(mask.as_ref());
         self.check_visibility_columns(&visibility_known)?;
         fold.refuse_unknown(filters)?;
         Ok(fold.finish(k))
@@ -106,11 +108,13 @@ impl CoordinatorServiceImpl {
             }
             let request = self.browse_shard_request(shard, query, mask);
             let client = self.node_client(node);
+            let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push((
                 shard,
-                tokio::spawn(
-                    async move { client?.browse_shard(request).await.map(|r| r.into_inner()) },
-                ),
+                tokio::spawn(async move {
+                    let mut client = client?;
+                    asked.answer("browse", client.browse_shard(request)).await
+                }),
             ));
         }
         tasks

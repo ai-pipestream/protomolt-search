@@ -22,6 +22,7 @@ pub(super) async fn execute_recursive_boolean(
 ) -> Result<QueryResponse, Status> {
     let t_total = std::time::Instant::now();
     let request = validate(coordinator, req, boolean)?;
+    coordinator.require_every_shard("a Boolean query")?;
     let t_selection = std::time::Instant::now();
     let compiled = CompiledBoolean::compile(coordinator, boolean).await?;
     let fanout = evaluate(coordinator, &compiled, &request).await?;

@@ -18,7 +18,6 @@ pub(crate) struct ShardPartEvidence {
     pub(crate) parts_scanned: u32,
     pub(crate) parts_staged: u32,
     pub(crate) fp32_rows_scored: u64,
-    pub(crate) finished_early: bool,
 }
 
 impl ShardPartEvidence {
@@ -34,7 +33,7 @@ impl ShardPartEvidence {
     }
 }
 
-/// What the shards reported for one dense selection.
+/// What the shards that answered in full reported for one dense selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Evidence {
     pub(crate) regimes: Option<DenseFilterRegimes>,
@@ -50,7 +49,6 @@ pub(crate) struct Evidence {
     pub(crate) parts_staged: u32,
     pub(crate) tail_enumerated_rows: u64,
     pub(crate) patience_stopped: u32,
-    pub(crate) shards_finished_early: u32,
     pub(crate) shards_floor_pruned: u32,
     pub(crate) fp32_rows_scored: u64,
     /// Physical rows the fleet holds.
@@ -65,7 +63,7 @@ impl Evidence {
     }
 
     fn early_stops(&self) -> u32 {
-        self.patience_stopped + self.shards_finished_early + self.shards_floor_pruned
+        self.patience_stopped + self.shards_floor_pruned
     }
 
     fn active_parts(&self) -> u32 {
@@ -274,7 +272,7 @@ fn uncertified_remote_receipt(
 
 /// Approximate routes report actual per-part walk vs enumeration counts and
 /// honest termination (`EXHAUSTED` when every active part enumerated without
-/// walking, `BUDGET_STOPPED` when patience or early finish stopped a walk,
+/// walking, `BUDGET_STOPPED` when patience stopped a walk,
 /// `CONVERGED` when at least one graph walk ran to completion).
 fn approximate_receipt(
     route: Route,
@@ -320,14 +318,11 @@ fn approximate_receipt(
     let executed = evidence
         .parts_walked
         .saturating_add(evidence.parts_enumerated);
-    let shard_mismatch = evidence.shards.iter().any(|s| {
-        let s_exec = s.parts_walked.saturating_add(s.parts_enumerated);
-        s_exec > s.active() || (!s.finished_early && s_exec != s.active())
-    });
-    if executed > active
-        || (evidence.shards_finished_early == 0 && executed != active)
-        || shard_mismatch
-    {
+    let shard_mismatch = evidence
+        .shards
+        .iter()
+        .any(|s| s.parts_walked.saturating_add(s.parts_enumerated) != s.active());
+    if executed != active || shard_mismatch {
         return Err(contradiction(
             route,
             "walk and enumeration part counts do not match active parts",
@@ -337,7 +332,7 @@ fn approximate_receipt(
         (DenseTechnique::HnswWalk, evidence.parts_walked),
         (DenseTechnique::Fp32Scan, evidence.parts_enumerated),
     ]);
-    let termination = if evidence.patience_stopped + evidence.shards_finished_early > 0 {
+    let termination = if evidence.patience_stopped > 0 {
         Termination::BudgetStopped
     } else if evidence.parts_walked == 0 {
         Termination::Exhausted
@@ -371,10 +366,13 @@ fn staged_receipt(
 }
 
 /// Stamp the plan and the validated receipt onto the outcome. Contradictory
-/// evidence is an error, never a weaker certificate.
+/// evidence is an error, never a weaker certificate. `whole` is false when
+/// the answer goes on without a shard: the evidence is then that of the
+/// shards that answered in full, and it certifies no exhaustive coverage.
 pub(crate) fn stamp(
     plan: &ResolvedDensePlan,
     evidence: &Evidence,
+    whole: bool,
     outcome: &mut DenseExecutionOutcome,
 ) -> Result<(), DenseExecutionError> {
     let (techniques, coverage, termination) = if plan.approximate() {
@@ -383,12 +381,15 @@ pub(crate) fn stamp(
         exhaustive_receipt(plan.route, evidence)?
     };
     outcome.techniques = techniques;
-    outcome.coverage = coverage as i32;
+    outcome.coverage = if whole {
+        coverage as i32
+    } else {
+        Coverage::CandidateSet as i32
+    };
     outcome.termination = termination as i32;
     outcome.filter_regimes = evidence.regimes;
     outcome.tail_enumerated_rows = evidence.tail_enumerated_rows;
     outcome.patience_stopped = evidence.patience_stopped;
-    outcome.shards_finished_early = evidence.shards_finished_early;
     outcome.shards_floor_pruned = evidence.shards_floor_pruned;
     Ok(())
 }

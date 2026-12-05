@@ -184,11 +184,10 @@ impl FusedProbe {
         &self,
         fields: &[crate::pb::QueryField],
         globals: &FusedGlobals,
-        shards: usize,
     ) -> Result<ResolvedFused, Status> {
         let mut resolved = ResolvedFused::new(globals, fields.len());
         for (index, field) in fields.iter().enumerate() {
-            let item = self.resolve_field(index, field, globals, shards)?;
+            let item = self.resolve_field(index, field, globals)?;
             resolved.push(item, globals);
         }
         Ok(resolved)
@@ -199,8 +198,8 @@ impl FusedProbe {
         index: usize,
         field: &crate::pb::QueryField,
         globals: &FusedGlobals,
-        shards: usize,
     ) -> Result<ResolvedField, Status> {
+        let shards = globals.shards;
         let fingerprint = crate::analyzer::analysis_fingerprint(field.analysis.as_ref());
         let analysis = &self.analyzed.fields[index];
         let phrase = analysis
@@ -325,6 +324,7 @@ impl ResolvedFused {
                 totals: Vec::with_capacity(capacity),
                 dfs: Vec::with_capacity(capacity),
                 epochs: globals.epochs.clone(),
+                shards: globals.shards,
                 known_shards: Vec::with_capacity(capacity),
                 positions_shards: Vec::with_capacity(capacity),
             },

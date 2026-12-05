@@ -10,9 +10,13 @@ address cannot impersonate the earlier read even with identical rows and scores.
 
 The coordinator probes every product `NodeService` endpoint, then pins the
 successful endpoint for every phase of that query. Configured replica fallback
-or hedging can select a reachable copy during this admission probe. Subsequent
-phases do not switch copies: losing the admitted copy requires a new whole
-query. Candidate `FetchValues` requests carry the admitted versions, which the
+or hedging can select a reachable copy during this admission probe; a query
+whose replica answered for a failed primary is `QUERY_STATUS_WARN` with a
+`REPLICA_FAILOVER` issue. A shard with no reachable copy is left out at
+admission when the request accepts a partial answer and fails the query
+otherwise ([query status](query-status.md)). Subsequent phases do not switch
+copies: losing the admitted copy fails the query, or leaves that shard out of
+an answer that may be partial. Candidate `FetchValues` requests carry the admitted versions, which the
 node checks under the same read lock as visibility and values.
 
 [Membership reads](membership-visibility.md) also validate their complete version
@@ -51,7 +55,7 @@ modes and statistics in a probe response refuse rather than masquerading as an
 empty corpus. Matching node, relay and coordinator builds are required.
 
 This adds two metadata fan-outs to each query. The admission probe follows the
-configured shard deadline and hedge delay. Pending admission probe tasks are
+shard timeout and the configured hedge delay. Pending admission probe tasks are
 aborted when their owning query future is dropped. No fleet performance claim
 has been measured for this change.
 
@@ -62,11 +66,13 @@ versions, separate from the existing query, authority and topology digest.
 Static mismatches reject before shard I/O; data mismatches reject after the
 admission probes and before selection. A mutation, compaction, restart or
 replica change invalidates continuation even when the boundary row and score
-look unchanged. Clients echo opaque tokens. The `pqc1:` transport prefix remains;
+look unchanged. The digest covers every shard, so it is bound only when every
+shard was pinned: an answer with a shard left out mints no cursor. Clients echo opaque tokens. The `pqc1:` transport prefix remains;
 format 1 envelopes require restarting from the first page.
 
-Stream admission and final version probes run inside `QueryStream.timeout_ms`.
-A failed check produces no final revision and no successful completion. Pending
+Stream admission and final version probes run inside the request's
+`query_timeout_ms`. A failed check produces no final revision and no
+successful completion. Pending
 collector progress is not drained after failure. Previously emitted revisions
 remain provisional and must be discarded on failed completion. They are not a
 snapshot or authorization certificate. The full query profile's total time
@@ -88,7 +94,7 @@ index, WAL and source formats are unchanged.
 
 `tests/stats_incarnation.rs` replaces nodes between selection and value fetch,
 and during scoring retries on unary and streaming routes. It also exercises
-replica admission, an initial probe stalled beyond the stream deadline, cursor
+replica admission, an initial probe stalled beyond the query timeout, cursor
 refusal after same-content node replacement, and child replacement through one
 and two relay levels. `tests/granted_dictionary.rs` checks cursor refusal after
 compaction. Cursor unit tests cover ordered complete claims, rebinding refusal,

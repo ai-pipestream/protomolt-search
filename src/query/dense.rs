@@ -135,7 +135,8 @@ fn stamp_receipt(
         return Ok(());
     };
     evidence.rows = run.dense.rows;
-    crate::dense_execution::stamp(plan, &evidence, outcome).map_err(dense_status)
+    let whole = run.base.coordinator.answer_is_whole();
+    crate::dense_execution::stamp(plan, &evidence, whole, outcome).map_err(dense_status)
 }
 
 fn rerank_sources(

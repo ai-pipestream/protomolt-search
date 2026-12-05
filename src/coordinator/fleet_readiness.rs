@@ -125,6 +125,12 @@ mod tests {
                 "connection refused".to_string()
             },
             health: None,
+            status: if reachable {
+                crate::pb::HealthStatus::Ok
+            } else {
+                crate::pb::HealthStatus::Critical
+            } as i32,
+            standing_issue: 0,
         }
     }
 

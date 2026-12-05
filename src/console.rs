@@ -112,8 +112,9 @@ const STREAM_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 /// Connections served at once; further clients wait in the listen
 /// backlog until one closes.
 const MAX_CONNECTIONS: usize = 256;
-/// How long one embedding call to the analysis endpoint may take.
-const EMBED_DEADLINE: Duration = Duration::from_secs(30);
+/// How long one embedding call to the analysis endpoint may take: the
+/// safety timeout a query runs under by default.
+const EMBED_DEADLINE: Duration = crate::coordinator::DEFAULT_SAFETY_TIMEOUT;
 /// How often an idle server-sent stream carries a `: keepalive` comment.
 const SSE_HEARTBEAT: Duration = Duration::from_secs(15);
 

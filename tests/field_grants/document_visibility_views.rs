@@ -174,7 +174,12 @@ async fn document_queries_and_every_stream_revision_match_the_visible_corpus() {
                         }
                     }
                     query_stream_response::Payload::Completion(end) => {
-                        assert!(end.completed, "case {case}: {}", end.error_message);
+                        assert_eq!(
+                            end.status,
+                            pipestream_search::pb::QueryStatus::Success as i32,
+                            "case {case}: {}",
+                            end.error_message
+                        );
                         assert_eq!(end.final_revision, revision);
                         let response = end.response.unwrap();
                         assert_eq!(response.hits, expected.hits, "stream case {case}");
@@ -399,7 +404,10 @@ async fn unresolved_document_views_never_emit_query_hits() {
                     assert!(revision.hits.is_empty())
                 }
                 query_stream_response::Payload::Completion(end) => {
-                    assert!(!end.completed);
+                    assert_eq!(
+                        end.status,
+                        pipestream_search::pb::QueryStatus::Failed as i32
+                    );
                     assert_eq!(end.error_code, Code::FailedPrecondition as u32);
                     assert!(end.error_disclosure.unwrap().details_redacted);
                     assert!(!end.error_message.contains("policy_internal_column"));

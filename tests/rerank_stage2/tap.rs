@@ -68,6 +68,11 @@ impl Tap {
         self.open.send_replace(true);
     }
 
+    /// Hold every later call until [`Tap::release`].
+    pub fn hold(&self) {
+        self.open.send_replace(false);
+    }
+
     /// Answer every later call with `status` instead of the handler's own answer.
     pub fn refuse_with(&self, status: Status) {
         *self.refusal.lock().unwrap() = Some(status);

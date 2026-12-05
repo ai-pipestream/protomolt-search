@@ -1,18 +1,20 @@
 use super::*;
 
-/// A fresh shard directory whose catalog carries the vector binding; returns
-/// the index path inside it.
-pub(super) fn bound_walless_catalog(label: &str) -> PathBuf {
+/// A fresh, empty directory for one test's shard.
+pub(super) fn temp_shard_dir(label: &str) -> PathBuf {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "psearch-walless-{label}-{}-{nonce}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("psearch-{label}-{}-{nonce}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let index_path = dir.join("shard.tv");
+    dir
+}
+
+/// A fresh shard directory whose catalog carries the vector binding; returns
+/// the index path inside it.
+pub(super) fn bound_walless_catalog(label: &str) -> PathBuf {
+    let index_path = temp_shard_dir(&format!("walless-{label}")).join("shard.tv");
     let plan = crate::mapping::derive_plan(
         include_bytes!("../../../tests/fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",

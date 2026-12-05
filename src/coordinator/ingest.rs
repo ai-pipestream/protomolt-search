@@ -49,7 +49,7 @@ impl CoordinatorServiceImpl {
         self.require_topology_generation(bind.required_topology_generation)?;
         // Ingest lands rows on shards that must score alike: a fleet that
         // already scores in two spaces is refused before a row moves.
-        self.fleet_vector_identity(false).await?;
+        self.ingest_vector_identity().await?;
         let mapped_bind = bind
             .bind
             .ok_or_else(|| Status::invalid_argument("routed mapped bind is missing bind"))?;

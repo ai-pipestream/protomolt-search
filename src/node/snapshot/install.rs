@@ -139,6 +139,7 @@ impl NodeServiceImpl {
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
         check_pending_compaction(&guard)?;
+        self.check_no_stranded_marker(&guard)?;
         prepared.check_provider(&guard)?;
         drop(prepared);
         let result =

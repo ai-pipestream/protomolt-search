@@ -16,33 +16,46 @@ impl CoordinatorServiceImpl {
                 ))
                 .await;
             }
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let k = self.resolve_k(req.k)?;
-            // Validate HighlightSpec before fan-out so empty fleets refuse identically.
-            if let Some(spec) = req.highlight.as_ref() {
-                crate::highlight::Plan::from_spec(spec)?;
-            }
-            if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
-                return Err(Status::invalid_argument(
-                    "min_score must be finite (NaN and -inf are not valid floors)",
-                ));
-            }
-            // Compile CEL filter and projection expressions once into shard IR.
-            let user_filter = crate::cel::compile_filter(&req.filter)?;
-            let projections = compile_projections(&req.projections)?;
-            if let Some(fields) = &self.field_permissions {
-                fields.bm25(&req, user_filter.as_ref(), &projections)?;
-            }
-            let filter = self.visible_filter(user_filter)?;
-            let mut response = self
-                .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
-                .await?;
-            if let Some(fields) = &self.field_permissions {
-                fields.disclose(&mut response)?;
-            }
-            Ok(Response::new(response))
+            let asks = request_policy::RequestAsks::from(&req);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                scoped.bm25_search_in_scope(req).await.map(Response::new)
+            })
+            .await
         })
         .await
+    }
+
+    async fn bm25_search_in_scope(
+        &self,
+        req: Bm25SearchRequest,
+    ) -> Result<Bm25SearchResponse, Status> {
+        let k = self.resolve_k(req.k)?;
+        // Validate HighlightSpec before fan-out so empty fleets refuse identically.
+        if let Some(spec) = req.highlight.as_ref() {
+            crate::highlight::Plan::from_spec(spec)?;
+        }
+        if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
+            return Err(Status::invalid_argument(
+                "min_score must be finite (NaN and -inf are not valid floors)",
+            ));
+        }
+        // Compile CEL filter and projection expressions once into shard IR.
+        let user_filter = crate::cel::compile_filter(&req.filter)?;
+        let projections = compile_projections(&req.projections)?;
+        if let Some(fields) = &self.field_permissions {
+            fields.bm25(&req, user_filter.as_ref(), &projections)?;
+        }
+        let filter = self.visible_filter(user_filter)?;
+        let mut response = self
+            .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
+            .await?;
+        response.set_outcome(self.disclosed_outcome()?);
+        if let Some(fields) = &self.field_permissions {
+            fields.disclose(&mut response)?;
+        }
+        Ok(response)
     }
 
     async fn execute_bm25_rpc(
@@ -93,6 +106,7 @@ impl CoordinatorServiceImpl {
             phrase_routing,
             prefix_expansions,
             synonym_expansions,
+            ..Default::default()
         };
         Ok(response)
     }

@@ -64,6 +64,9 @@ pub struct EmbeddedSearchConfig {
     pub max_k: u32,
     pub max_rerank_bytes: u64,
     pub fanout_limits: FanoutLimits,
+    /// Whether a request that does not say accepts a `QUERY_STATUS_WARN`
+    /// answer without a shard its safety timeout ended.
+    pub allow_partial_results: bool,
     pub phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     pub dense_quality_profile: Option<DenseQualityProfile>,
     pub topology_generation: u64,
@@ -80,6 +83,7 @@ impl EmbeddedSearchConfig {
             max_k: DEFAULT_MAX_K,
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,
             fanout_limits: FanoutLimits::default(),
+            allow_partial_results: true,
             phrase_index: None,
             dense_quality_profile: None,
             topology_generation: 0,

@@ -23,7 +23,9 @@ pub(super) struct Floors {
     pub(super) floor_delta: f32,
     pub(super) floor_warmup_chunks: u32,
     pub(super) floor_min_interval_ms: u64,
-    pub(super) shard_deadline_ms: u64,
+    pub(super) shard_timeout_ms: u32,
+    pub(super) query_timeout_ms: u32,
+    pub(super) allow_partial_results: bool,
     pub(super) hedge_delay_ms: u64,
 }
 
@@ -41,9 +43,6 @@ pub(super) struct Limits {
 /// The streaming protocols and the relay surface.
 pub(super) struct Stream {
     pub(super) stream_search: bool,
-    pub(super) stream_finish_settle_us: Option<u32>,
-    pub(super) stream_finish_deadline_us: Option<u32>,
-    pub(super) stream_poll_delay_us: Option<u64>,
     pub(super) relay: bool,
     pub(super) bm25_stream: bool,
 }
@@ -83,9 +82,22 @@ pub(super) fn resolve_floors(o: Options, file: &FileConfig) -> Result<Floors, St
             file.floor_min_interval_ms,
             0,
         )?,
-        shard_deadline_ms: o.value_or("shard-deadline-ms", file.shard_deadline_ms, 0)?,
+        shard_timeout_ms: safety_timeout(o, "shard-timeout-ms", file.shard_timeout_ms)?,
+        query_timeout_ms: safety_timeout(o, "query-timeout-ms", file.query_timeout_ms)?,
+        allow_partial_results: o.switch("allow-partial-results", file.allow_partial_results, true),
         hedge_delay_ms: o.value_or("hedge-delay-ms", file.hedge_delay_ms, 0)?,
     })
+}
+
+/// A safety timeout in milliseconds, within what a request may itself ask.
+fn safety_timeout(o: Options, flag: &str, file: Option<u32>) -> Result<u32, String> {
+    let default = crate::coordinator::DEFAULT_SAFETY_TIMEOUT.as_millis() as u32;
+    let ms = o.value_or(flag, file, default)?;
+    let max = crate::coordinator::MAX_TIMEOUT_MS;
+    if !(1..=max).contains(&ms) {
+        return Err(format!("--{flag} must be 1 to {max}, got {ms}"));
+    }
+    Ok(ms)
 }
 
 /// A positive count; zero would refuse every request it bounds.
@@ -135,33 +147,10 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
     })
 }
 
-/// A stream window in microseconds, bounded by the dense policy's ceiling.
-fn window_us(o: Options, flag: &str, file: Option<u32>) -> Result<Option<u32>, String> {
-    let value = o.value::<u32>(flag, file)?;
-    let ceiling = crate::dense_policy::MAX_FINISH_SETTLE_US;
-    match value {
-        Some(us) if !(1..=ceiling).contains(&us) => {
-            Err(format!("--{flag} {us} is outside 1..={ceiling}"))
-        }
-        _ => Ok(value),
-    }
-}
-
-pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Result<Stream, String> {
-    Ok(Stream {
+pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Stream {
+    Stream {
         stream_search: o.switch_or_bare("stream-search", file.stream_search, false),
-        stream_finish_settle_us: window_us(
-            o,
-            "stream-finish-settle-us",
-            file.stream_finish_settle_us,
-        )?,
-        stream_finish_deadline_us: window_us(
-            o,
-            "stream-finish-deadline-us",
-            file.stream_finish_deadline_us,
-        )?,
-        stream_poll_delay_us: o.value("stream-poll-delay-us", file.stream_poll_delay_us)?,
         relay: o.switch_or_bare("relay", file.relay, false),
         bm25_stream: o.switch_or_bare("bm25-stream", file.bm25_stream, true),
-    })
+    }
 }
