@@ -8,7 +8,7 @@ use super::routes::{N_ROUTES, REQUEST_ROUTES};
 use super::{add_ingested, inc_request, render, GaugeProvider, Route, ShardGauges};
 
 /// The value of the first sample line starting with `needle`.
-pub(super) fn sample(page: &str, needle: &str) -> u64 {
+pub(crate) fn sample(page: &str, needle: &str) -> u64 {
     page.lines()
         .find(|l| l.starts_with(needle))
         .and_then(|l| l.rsplit_once(' '))
