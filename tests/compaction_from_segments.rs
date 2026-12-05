@@ -943,14 +943,7 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     std::fs::write(fx.staged_dir.join("junk"), b"torn").unwrap();
     write_rollback_marker(&fx);
     pipestream_search::compaction::recover_interrupted(&fx.index_path);
-    assert_eq!(
-        std::fs::read(SegmentCatalog::manifest_path(root)).unwrap(),
-        fx.manifest_bytes,
-        "the serving manifest is restored"
-    );
-    assert!(!fx.staged_dir.exists(), "the staged outputs are removed");
-    assert!(!fx.marker_path.exists());
-    assert!(!fx.backup_path.exists());
+    fixture_helpers::assert_rolled_back(&fx);
     assert_eq!(
         SegmentCatalog::open(root)
             .unwrap()
@@ -979,13 +972,7 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     std::fs::create_dir_all(&fx.staged_dir).unwrap();
     write_rollback_marker(&fx);
     pipestream_search::compaction::recover_interrupted(&fx.index_path);
-    assert_eq!(
-        std::fs::read(SegmentCatalog::manifest_path(root)).unwrap(),
-        fx.manifest_bytes,
-        "the backup replaces the published manifest"
-    );
-    assert!(!fx.staged_dir.exists());
-    assert!(!fx.marker_path.exists());
+    fixture_helpers::assert_rolled_back(&fx);
 
     // Torn staging without a marker (a crash during the build) is never
     // adopted: the catalog opens as it was and the leftover simply sits

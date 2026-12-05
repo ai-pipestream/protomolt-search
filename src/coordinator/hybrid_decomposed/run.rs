@@ -110,8 +110,11 @@ impl<'a> DecomposedRun<'a> {
                     response.read_receipt.as_ref(),
                     "decomposed leg read receipt mismatch",
                 )?;
-                self.known
-                    .merge(&response.geo_columns_known, &response.filter_columns_known)?;
+                self.known.merge_shard(
+                    shard as usize,
+                    &response.geo_columns_known,
+                    &response.filter_columns_known,
+                )?;
                 self.lexical_counts
                     .insert(shard, response.bm25_hits.len() as u32);
                 for hit in response.bm25_hits {

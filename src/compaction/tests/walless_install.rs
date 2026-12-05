@@ -142,8 +142,8 @@ fn seal_five_more_rows(node: &NodeServiceImpl) {
 
 /// A run whose marker step fails at `fault` leaves no marker and no staged
 /// output; only a marker that reached disk rolls back, which keeps the work
-/// directory. Seals made after the failed run survive a reopen, and the
-/// next compaction runs.
+/// directory. Seals made after the failed run survive a reopen, which
+/// removes a kept sidecar left behind, and the next compaction runs.
 async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     let (index_path, node) = walless_fixture(name, 120);
     let blocker = match fault {
@@ -177,6 +177,10 @@ async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     let rolled_back = matches!(fault, MarkerFault::MarkerSync);
     assert_eq!(default_work_dir(&index_path).exists(), rolled_back);
     assert_eq!(served_texts(&node).len(), 120);
+    // A run refused before its marker leaves the sidecar it kept, which
+    // nothing reads without a marker; the rollback put it back.
+    let kept = live_docs_backup_path(&index_path);
+    assert_eq!(kept.exists(), !rolled_back);
     if let Some(blocker) = blocker {
         std::fs::remove_dir(blocker).unwrap();
     }
@@ -188,6 +192,10 @@ async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     assert_eq!(served_texts(&node).len(), 125);
     drop(node);
     let node = open_walless(&index_path);
+    assert!(
+        !kept.exists(),
+        "an open with no marker removes a kept sidecar"
+    );
     assert_eq!(served_texts(&node).len(), 125);
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (125, 125));
@@ -205,17 +213,43 @@ async fn a_marker_that_cannot_be_written_leaves_nothing_staged() {
     a_marker_step_that_fails(MarkerFault::MarkerFile, "marker-fails").await;
 }
 
-/// The rename landed, so the marker is rolled back before any later seal
-/// can publish past the manifest copy it would restore.
+/// The rename landed, so the marker is rolled back at once: left on disk, it
+/// would make every Flush and seal refuse until the next open rolled it back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_marker_whose_sync_fails_rolls_back_before_later_seals() {
     a_marker_step_that_fails(MarkerFault::MarkerSync, "marker-sync-fails").await;
 }
 
-/// A marker another run left on disk (a commit whose marker removal failed)
-/// is not this run's to roll back: a marker write that fails before its
-/// rename leaves that marker, and the published segments it names, as they
-/// were, and still takes its own staged outputs and work directory with it.
+/// Plant `plant` at the cutover, after the preflight (which refuses a marker
+/// already on disk) and before the install writes its own marker.
+fn plant_at_the_cutover(index_path: &Path, plant: impl FnOnce() + Send + 'static) {
+    segment_staging_hook::install_at(
+        segment_staging_hook::Point::CutoverSeal,
+        index_path.to_path_buf(),
+        move |_| {
+            plant();
+            Ok(())
+        },
+    );
+}
+
+/// The next run refuses a marker left on disk as stale, by its path.
+async fn assert_refused_as_stale(node: &NodeServiceImpl, index_path: &Path) {
+    let status = compact_by_num(node).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+    let marker = marker_path(index_path).display().to_string();
+    assert!(
+        status.message().contains("is stale") && status.message().contains(&marker),
+        "{status}"
+    );
+}
+
+/// A marker that is not this run's (put there from outside the node once the
+/// run is past its preflight; defense in depth) is not this run's to roll
+/// back: a marker write that fails before its rename leaves
+/// that marker, and the published segments it names, as they were, and
+/// still takes its own staged outputs and work directory with it. The next
+/// run refuses the marker as stale, and so do Flush, seals and publication.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
     use super::super::recovery::{write_marker, CommitMarker};
@@ -231,12 +265,19 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
         work_dir: index_path.with_extension("earlier-compact"),
         staged_segments: vec![live.clone()],
         replaced_segments: Vec::new(),
+        live_docs_kept: false,
     };
+    // The marker as write_marker lays it down, held until the cutover.
     write_marker(&index_path, &foreign).unwrap();
     let foreign_bytes = std::fs::read(marker_path(&index_path)).unwrap();
+    std::fs::remove_file(marker_path(&index_path)).unwrap();
     let mut tmp = marker_path(&index_path).into_os_string();
     tmp.push(format!(".tmp-{}", std::process::id()));
-    std::fs::create_dir(&tmp).unwrap();
+    let (marker, bytes) = (marker_path(&index_path), foreign_bytes.clone());
+    plant_at_the_cutover(&index_path, move || {
+        std::fs::write(&marker, &bytes).unwrap();
+        std::fs::create_dir(&tmp).unwrap();
+    });
 
     let status = compact_by_num(&node).await.unwrap_err();
     assert!(
@@ -255,22 +296,48 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
     assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
     assert!(!default_work_dir(&index_path).exists());
     assert_eq!(served_texts(&node).len(), 120);
+    refuses_to_flush_past_the_marker(&node).await;
+    assert_refused_as_stale(&node, &index_path).await;
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A marker left on disk with nothing pending: the next open rolls back to
+/// the manifest it names, so nothing is flushed, sealed or published
+/// meanwhile.
+pub(super) async fn refuses_to_flush_past_the_marker(node: &NodeServiceImpl) {
+    let node = node.clone();
+    let refusals = tokio::task::spawn_blocking(move || {
+        let (claim, epoch) = super::failed_commit::publication_claim(&node);
+        [
+            node.flush_index().map(drop),
+            node.seal_tail().map(drop),
+            node.publish_segment_rows_blocking(claim, epoch, &[], Vec::new())
+                .map(drop),
+        ]
+    })
+    .await
+    .unwrap();
+    for status in refusals {
+        let status = status.expect_err("a stranded marker refuses");
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+        assert!(status.message().contains("no cutover pending"), "{status}");
+    }
 }
 
 /// A marker that cannot be read back after a failed write may be this run's,
 /// so the run neither rolls it back nor cleans up: the staged outputs, the
 /// work directory and the manifest stay as they are, the marker write leaves
-/// no temporary file, and the next run is refused by name.
+/// no temporary file, and the next run refuses the marker as stale.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_marker_after_a_failed_write_keeps_everything() {
     let (index_path, node) = walless_fixture("unreadable-marker", 120);
     let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
     let before = std::fs::read(&manifest).unwrap();
-    // A directory at the marker's path: the rename onto it fails, and so
-    // does reading it back.
-    std::fs::create_dir(marker_path(&index_path)).unwrap();
+    // A directory at the marker's path once the run is past its preflight:
+    // the rename onto it fails, and so does reading it back.
+    let marker = marker_path(&index_path);
+    plant_at_the_cutover(&index_path, move || std::fs::create_dir(&marker).unwrap());
     let mut tmp = marker_path(&index_path).into_os_string();
     tmp.push(format!(".tmp-{}", std::process::id()));
 
@@ -285,13 +352,9 @@ async fn an_unreadable_marker_after_a_failed_write_keeps_everything() {
     assert!(default_work_dir(&index_path).exists());
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
     assert_eq!(served_texts(&node).len(), 120);
+    refuses_to_flush_past_the_marker(&node).await;
 
-    let status = compact_by_num(&node).await.unwrap_err();
-    assert!(
-        status.message().contains("compaction work directory")
-            && status.message().contains("is not empty"),
-        "{status}"
-    );
+    assert_refused_as_stale(&node, &index_path).await;
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }

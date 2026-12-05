@@ -49,13 +49,7 @@ struct CutoverFixture {
 
 impl CutoverFixture {
     fn new(handle: &tokio::runtime::Handle) -> Self {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("psearch-cutover-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::walless_fixture::temp_shard_dir("cutover");
         let sample = crate::harness::unit_vectors(32, 64, 19);
         let config = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample).unwrap();
         let index = VectorIndex::from_backend_config(64, &config).unwrap();

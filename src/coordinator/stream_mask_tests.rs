@@ -38,14 +38,33 @@ const OLD: Filter = Filter {
     skips: [false, false],
 };
 
-/// A shard holding one row per year, each with the word "word".
-fn shard(offset: u64, years: &[i64]) -> NodeServiceImpl {
-    let mut store = Bm25Store::new().with_columns(ColumnKind::Integer, &["year"]);
+/// Shard 0's leaf implies the first clause, so pruning sends shard 0
+/// only the second, and its one flag stands for the request's second
+/// leaf. Only shard 0 holds `era`: a flag read in the wrong order
+/// leaves `era` unresolved, which the coordinator refuses and the
+/// relay reports in its summary.
+const ERA: Filter = Filter {
+    name: "era",
+    cel: "year < 2000 && era >= 0",
+    skips: [false, false],
+};
+
+/// A shard holding one row per year, each with the word "word", and
+/// each of `columns` (`year`, `era`) set from the year.
+fn shard(offset: u64, years: &[i64], columns: &[&str]) -> NodeServiceImpl {
+    let mut store = Bm25Store::new().with_columns(ColumnKind::Integer, columns);
     for (row, &year) in years.iter().enumerate() {
         let row = row as u32;
         let body = AnalyzedDoc::body(vec![("word".into(), 1, vec![(0, 4)])], 1);
         store.add_document(row, "word".into(), body);
-        store.set_integer(0, row, year);
+        for (column, &name) in columns.iter().enumerate() {
+            let value = match name {
+                "year" => year,
+                "era" => year - 1900,
+                other => panic!("no value for column {other}"),
+            };
+            store.set_integer(column, row, value);
+        }
     }
     let vectors = vec![0.25; years.len() * DIM];
     let config = crate::vector::embedded_turbovec_config(4, &[0.0; DIM], &[1.0; DIM]).unwrap();
@@ -53,15 +72,18 @@ fn shard(offset: u64, years: &[i64]) -> NodeServiceImpl {
     index.add(&vectors, DIM).unwrap();
     let config = NodeConfig {
         slot_offset: offset,
-        integer_fields: vec!["year".into()],
+        integer_fields: columns.iter().map(|&column| column.into()).collect(),
         ..Default::default()
     };
     NodeServiceImpl::new(Some(index), config).with_bm25(Some(Bm25Shard::Building(store)))
 }
 
-/// Shard 0 holds the old rows, shard 1 the recent ones.
+/// Shard 0 holds the old rows, with an `era`; shard 1 the recent ones.
 fn fleet() -> [NodeServiceImpl; 2] {
-    [shard(0, &[1990, 1995]), shard(100, &[2010, 2015])]
+    [
+        shard(0, &[1990, 1995], &["year", "era"]),
+        shard(100, &[2010, 2015], &["year"]),
+    ]
 }
 
 /// `coordinator` placed by year: shard 0 is the "old" leaf, shard 1 the
@@ -169,7 +191,7 @@ fn opened(request_id: &str) -> Vec<bool> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_streamed_search_keeps_the_skip_set_it_read() {
     for collapse in [false, true] {
-        for case in Case::over(&[RECENT, OLD]) {
+        for case in Case::over(&[RECENT, OLD, ERA]) {
             let coordinator = local(case.pruning);
             let id = case.id(if collapse { "collapse" } else { "rows" });
             case.flip(&coordinator, &id);
@@ -262,30 +284,39 @@ async fn a_streamed_search_refuses_a_mask_over_other_shards_before_reading_it() 
     );
 }
 
+/// A hybrid query for "word" near the fleet's vectors, fused by `mode`.
+fn hybrid_legs(mode: FusionMode) -> HybridLegs {
+    HybridLegs {
+        leg_k: K,
+        vector_weight: 1.0,
+        bm25_weight: 1.0,
+        rrf_k: 60.0,
+        fusion_mode: mode,
+        normalization: fusion::Normalization::MinMax,
+        combination: fusion::Combination::Arithmetic,
+        min_vector_score: 0.0,
+    }
+}
+
+fn hybrid_request() -> HybridSearchRequest {
+    HybridSearchRequest {
+        text: "word".into(),
+        vector: vec![0.25; DIM],
+        analysis: Some(crate::analyzer::body_spec()),
+        ..Default::default()
+    }
+}
+
 #[cfg(feature = "net")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
-    for case in Case::over(&[RECENT]) {
+    for case in Case::over(&[RECENT, OLD, ERA]) {
         let coordinator = local(case.pruning);
         let id = case.id("decomposed");
         case.flip(&coordinator, &id);
-        let request = HybridSearchRequest {
-            text: "word".into(),
-            vector: vec![0.25; DIM],
-            analysis: Some(crate::analyzer::body_spec()),
-            ..Default::default()
-        };
+        let request = hybrid_request();
         let filters = RequestFilters::compile(&[], case.filter.cel).unwrap();
-        let legs = HybridLegs {
-            leg_k: K,
-            vector_weight: 1.0,
-            bm25_weight: 1.0,
-            rrf_k: 60.0,
-            fusion_mode: FusionMode::Decomposed,
-            normalization: fusion::Normalization::MinMax,
-            combination: fusion::Combination::Arithmetic,
-            min_vector_score: 0.0,
-        };
+        let legs = hybrid_legs(FusionMode::Decomposed);
         let query = HybridQuery::from_request(&id, &request, K, legs, &filters).unwrap();
         let (hits, _, exec) = coordinator
             .fanout_hybrid_with_terms(query)
@@ -298,6 +329,37 @@ async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
             "{id}: evidence"
         );
         assert_eq!(hits.len(), 2, "{id}: hits");
+    }
+}
+
+/// The global-rank, two-level and decomposed fusions each map a shard's
+/// known flags over the tree that shard was sent, pruned by its
+/// placement leaf or not.
+#[cfg(feature = "net")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_hybrid_fusion_reads_flags_over_the_tree_a_shard_was_sent() {
+    let modes = [
+        FusionMode::GlobalRank,
+        FusionMode::TwoLevel,
+        FusionMode::Decomposed,
+    ];
+    for mode in modes {
+        for filter in [RECENT, OLD, ERA] {
+            for pruning in [false, true] {
+                let coordinator = local(pruning);
+                let id = format!("fusion-{mode:?}-{}-{pruning}", filter.name);
+                let request = hybrid_request();
+                let filters = RequestFilters::compile(&[], filter.cel).unwrap();
+                let query =
+                    HybridQuery::from_request(&id, &request, K, hybrid_legs(mode), &filters)
+                        .unwrap();
+                let (hits, _, _) = coordinator
+                    .fanout_hybrid_with_terms(query)
+                    .await
+                    .unwrap_or_else(|e| panic!("{id}: {e}"));
+                assert_eq!(hits.len(), 2, "{id}: hits");
+            }
+        }
     }
 }
 
@@ -349,7 +411,7 @@ async fn a_relay_awaits_the_children_it_opened() {
         tasks.push(task);
     }
     for collapse in [false, true] {
-        for case in Case::over(&[RECENT]) {
+        for case in Case::over(&[RECENT, OLD, ERA]) {
             let coordinator = placed(CoordinatorServiceImpl::new(children.clone()), case.pruning);
             let id = case.id(if collapse {
                 "relay-collapse"
@@ -365,9 +427,14 @@ async fn a_relay_awaits_the_children_it_opened() {
             assert_eq!(summary.status, whole, "{id}: whole");
             assert_eq!(opened(&id), case.kept(), "{id}: opened");
             assert_eq!(summary.emitted, 2, "{id}: the filter's two rows");
-            // Shard 1 holds `year`, so the filter's one leaf resolves
-            // whichever shards were opened.
-            assert_eq!(summary.filter_columns_known, [true], "{id}: known");
+            // Shard 1 holds `year` and shard 0 `era`, so the relay
+            // reports every leaf of the request's tree resolved.
+            let leaves = if case.filter.name == "era" { 2 } else { 1 };
+            assert_eq!(
+                summary.filter_columns_known,
+                vec![true; leaves],
+                "{id}: known"
+            );
             task.abort();
         }
     }

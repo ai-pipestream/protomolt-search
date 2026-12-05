@@ -117,8 +117,11 @@ pub(super) struct ForwardState {
     pub(super) stride: usize,
     child_nonempty: Vec<bool>,
     exact_fp32: bool,
-    geo_known: Vec<bool>,
-    tree_known: Vec<bool>,
+    known: super::merge_util::KnownFlags,
+    /// The mask the children were opened under: a child whose placement
+    /// leaf implied clauses was sent a shorter tree and answers its flags
+    /// in that tree's order.
+    mask: Option<crate::placement::ShardMask>,
     pub(super) totals: StreamTotals,
     scoring_fingerprint: Option<String>,
     /// Children the relay went on without; what they still send is ignored.
@@ -162,7 +165,6 @@ impl ForwardState {
         let child_nonempty = (0..n)
             .map(|i| args.coordinator.shard_is_nonempty(i))
             .collect();
-        let known = super::merge_util::KnownFlags::new(&args.filters, mask);
         ForwardState {
             terminal: summaries.clone(),
             summaries,
@@ -172,8 +174,8 @@ impl ForwardState {
             stride: if args.start.collapse_parents { 20 } else { 12 },
             child_nonempty,
             exact_fp32: args.start.exact_fp32_scan,
-            geo_known: known.geo,
-            tree_known: known.tree,
+            known: super::merge_util::KnownFlags::new(&args.filters, mask),
+            mask: mask.cloned(),
             totals: StreamTotals::default(),
             scoring_fingerprint: None,
             left_out,
@@ -249,8 +251,8 @@ impl ForwardState {
             emitted: t.emitted,
             blocks_scanned: t.blocks_scanned,
             floor_raises_applied: t.floor_raises_applied,
-            geo_columns_known: self.geo_known.clone(),
-            filter_columns_known: self.tree_known.clone(),
+            geo_columns_known: self.known.geo.clone(),
+            filter_columns_known: self.known.tree.clone(),
             // Every child agreed, or the loop refused; a relay over
             // masked-out children only has no fingerprint to report and
             // the parent refuses that, as it refuses a node without one.
@@ -309,8 +311,8 @@ impl ForwardState {
 
     /// A child's terminal summary: its whole scan, or for a relay below
     /// the scans of the children it did not go on without; fingerprinted
-    /// the same as every other child, flags sized as the request; then
-    /// summed, and its colocation answer folded.
+    /// the same as every other child, flags sized as the tree that child
+    /// was sent; then summed, and its colocation answer folded.
     pub(super) fn accept_summary(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -343,19 +345,12 @@ impl ForwardState {
             None => self.scoring_fingerprint = Some(summary.scoring_fingerprint.clone()),
             _ => {}
         }
-        if summary.geo_columns_known.len() != self.geo_known.len()
-            || summary.filter_columns_known.len() != self.tree_known.len()
-        {
-            return Err(Status::internal(format!(
-                "relay: child {shard} answered {} geo and {} filter flags for {} and {}",
-                summary.geo_columns_known.len(),
-                summary.filter_columns_known.len(),
-                self.geo_known.len(),
-                self.tree_known.len()
-            )));
-        }
-        super::merge_util::or_into(&mut self.geo_known, &summary.geo_columns_known);
-        super::merge_util::or_into(&mut self.tree_known, &summary.filter_columns_known);
+        self.known.merge(
+            shard,
+            self.mask.as_ref(),
+            &summary.geo_columns_known,
+            &summary.filter_columns_known,
+        )?;
         self.validate_child_parts(shard, summary)?;
         self.totals.add(summary);
         coordinator.shard_answered(ShardReport {
