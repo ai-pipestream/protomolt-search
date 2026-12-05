@@ -316,8 +316,9 @@ fn unqualified(
 }
 
 /// The plan of an AUTO request whose policy drifted from the live fleet: the
-/// exhaustive plan, carrying the drift, which is counted on the slot that
-/// served the policy.
+/// exhaustive plan, carrying the drift. The drift is counted on the slot that
+/// served the policy before that plan is resolved, so it is counted too when
+/// the provider has no exhaustive technique and the request is refused.
 fn auto_drift_fallback(
     slot: &crate::dense_policy::PolicySlot,
     request: DenseRequest,
