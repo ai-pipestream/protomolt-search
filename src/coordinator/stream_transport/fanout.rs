@@ -218,7 +218,9 @@ impl StreamFanout {
     }
 
     /// [`Self::next_message`] for a consumer that fails its query when the
-    /// shards have not finished by `deadline`.
+    /// shards have not finished by `deadline`. The deadline is checked
+    /// before a waiting message, so a shard that never stops sending still
+    /// times out at it.
     #[cfg(feature = "net")]
     pub(crate) async fn next_message_by(
         &mut self,
@@ -226,9 +228,12 @@ impl StreamFanout {
         summaries: &[Option<StreamSearchSummary>],
         ends_at_summary: bool,
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
-        let next = self.next_message(summaries, ends_at_summary);
-        let next = tokio::time::timeout_at(deadline, next).await;
-        next.unwrap_or_else(|_| {
+        let next = tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => None,
+            next = self.next_message(summaries, ends_at_summary) => Some(next),
+        };
+        next.unwrap_or_else(|| {
             let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
             // Every shard without a summary was still scanning.
             for (shard, summary) in summaries.iter().enumerate() {

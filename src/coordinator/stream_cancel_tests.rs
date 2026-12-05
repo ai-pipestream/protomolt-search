@@ -427,6 +427,26 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
     }
 }
 
+/// A shard whose next message is already waiting at the shard timeout has
+/// timed out all the same: one that never stops sending cannot hold the
+/// scan past it.
+#[tokio::test(start_paused = true)]
+async fn the_shard_timeout_counts_before_a_message_that_is_already_waiting() {
+    let now = tokio::time::Instant::now();
+    for (deadline, code) in [
+        (now, tonic::Code::DeadlineExceeded),
+        // Before the timeout, the waiting message is read.
+        (now + Duration::from_secs(1), tonic::Code::Unavailable),
+    ] {
+        let (mut fanout, tx, _lane) = identity_fanout();
+        tx.send((0, Err(Status::unavailable("a message already queued"))))
+            .await
+            .unwrap();
+        let read = fanout.next_message_by(deadline, &[None], true).await;
+        assert_eq!(read.unwrap_err().code(), code);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_close_after_the_certificate_ends_only_a_stream_that_ends_at_its_summary() {
     let scanned = [Some(StreamSearchSummary::default())];
