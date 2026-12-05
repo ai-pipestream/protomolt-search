@@ -163,7 +163,8 @@ pub(super) fn keep_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, S
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("read the segment set {}: {error}", live.display())),
     };
-    let manifest = SegmentCatalog::parse_manifest(&bytes)?;
+    let manifest = SegmentCatalog::parse_manifest(&bytes)
+        .map_err(|error| format!("{}: {error}", live.display()))?;
     crate::segments::write_manifest_file(&manifest_backup_path(root), &manifest)?;
     Ok(Some(manifest))
 }

@@ -254,16 +254,17 @@ where they are missing.
 
 Before the marker nothing is published. A run without a WAL whose install is
 refused there (the serving layout or snapshot changed, the catalog's
-publication is uncertain, the sidecar cannot be kept, or the manifest copy
-or the marker cannot be written) answers that refusal and removes its staged
-outputs and its work directory, so the same request runs once the cause is
-cleared; an uncertain publication is settled by reopening the shard. A run
-with a WAL refused there removes its staged outputs and, as after any of its
-failures, leaves the work directory. Only the kept sidecar and the manifest
-copy may stay (nothing reads them without a marker, the next open removes
-both, and the next cutover replaces both), and the copy's temporary file
-`segments.json.pre-compact.tmp-<pid>` after a write that failed, which
-nothing reads and a run under another process id leaves alone.
+publication is uncertain, the sidecar cannot be kept, the manifest cannot be
+read, or the manifest copy or the marker cannot be written) answers that
+refusal and removes its staged outputs and its work directory, so the same
+request runs once the cause is cleared; an uncertain publication is settled
+by reopening the shard. A run with a WAL refused there removes its staged
+outputs and, as after any of its failures, leaves the work directory. Only
+the kept sidecar and the manifest copy may stay (nothing reads them without
+a marker, the next open removes both, and the next cutover replaces both),
+and the copy's temporary file `segments.json.pre-compact.tmp-<pid>` after a
+write that failed, which nothing reads and a run under another process id
+leaves alone.
 
 On both paths, a marker whose rename landed before its directory sync failed
 counts as written and is rolled back at once, while the cutover still holds

@@ -101,6 +101,23 @@ fn a_manifest_that_cannot_be_read_is_not_taken_for_none() {
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
 
+/// A manifest that does not parse is not taken for none either: the cutover
+/// refuses, naming it, before it writes a copy or a marker.
+#[test]
+fn a_manifest_that_does_not_parse_is_not_taken_for_none() {
+    let root = temp_shard_dir("keep-torn").join("shard.tv.segments");
+    std::fs::create_dir_all(&root).unwrap();
+    let live = SegmentCatalog::manifest_path(&root);
+    std::fs::write(&live, b"{ torn").unwrap();
+    let refusal = keep_manifest(&root).unwrap_err();
+    assert!(
+        refusal.contains(&live.display().to_string()) && refusal.contains("parse segment set"),
+        "{refusal}"
+    );
+    assert!(!manifest_backup_path(&root).exists());
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
 /// The cutover found no manifest and published its own before it failed.
 /// The rollback removes that one: the catalog returns to having published
 /// nothing, which is what the serving catalog still expects on disk.

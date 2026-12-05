@@ -90,6 +90,52 @@ fn keeping_replaces_a_copy_an_earlier_commit_left() {
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
+/// A published segment without artifacts: the sweep reads only its id.
+fn published(id: &str) -> crate::segments::SegmentMetadata {
+    let artifact = crate::segments::absent_artifact;
+    crate::segments::SegmentMetadata {
+        segment_id: id.into(),
+        generation: 1,
+        base_label: 0,
+        rows: 1,
+        live_rows: 1,
+        backend_kind: String::new(),
+        scoring_fingerprint: String::new(),
+        analysis_fingerprints: Vec::new(),
+        document_count: 1,
+        total_document_length: 1,
+        vector: artifact(),
+        exact_vectors: artifact(),
+        multi_res: None,
+        bm25: artifact(),
+        live_docs: artifact(),
+        summary: None,
+        parents_colocated: false,
+    }
+}
+
+/// The sweep keeps what the manifest the rollback restored publishes, and
+/// removes the rest, whatever a read of the disk would answer: here there
+/// is no manifest on disk to read, which a sweep that read it would take
+/// for a catalog that publishes nothing.
+#[test]
+fn the_sweep_keeps_what_the_restored_manifest_publishes() {
+    let index_path = shard_with_sidecar("sweep", None);
+    let root = crate::node::segments_root(&index_path);
+    for id in ["seg-00000001", "cmp-000001-0000"] {
+        std::fs::create_dir_all(SegmentCatalog::segment_dir(&root, id)).unwrap();
+    }
+    let restored = crate::segments::SegmentSetManifest {
+        segments: vec![published("seg-00000001")],
+        ..Default::default()
+    };
+    assert!(!SegmentCatalog::manifest_path(&root).exists());
+    remove_unpublished_segments(&root, Some(&restored));
+    assert!(SegmentCatalog::segment_dir(&root, "seg-00000001").is_dir());
+    assert!(!SegmentCatalog::segment_dir(&root, "cmp-000001-0000").exists());
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
 /// A marker from another build's format is refused by its format, before
 /// the fields this build's rollback needs are read.
 #[test]
