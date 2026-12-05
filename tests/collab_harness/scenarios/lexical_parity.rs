@@ -138,7 +138,12 @@ async fn streamed(coordinator: &CoordinatorServiceImpl, query: QueryRequest) -> 
         .into_inner();
     while let Some(event) = events.next().await {
         if let Some(query_stream_response::Payload::Completion(done)) = event.unwrap().payload {
-            assert!(done.completed, "stream incomplete: {}", done.error_message);
+            assert_eq!(
+                done.status,
+                pipestream_search::pb::QueryStatus::Success as i32,
+                "stream incomplete: {}",
+                done.error_message
+            );
             return done
                 .response
                 .expect("a completed stream carries its response");

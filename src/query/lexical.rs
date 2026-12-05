@@ -16,7 +16,10 @@ pub(super) async fn execute_lexical(
     let base = run.base;
     let t_sel = std::time::Instant::now();
     let request = bm25_request(&mut run, query);
-    let (response, shards_skipped) = base.coordinator.bm25_search_with_shards(request).await?;
+    let (response, shards_skipped) = base
+        .coordinator
+        .bm25_search_with_shards(request, None)
+        .await?;
     if let Some(p) = run.prof.as_mut() {
         p.selection_ms = ms(t_sel);
         p.segments_total = response.segments_total;

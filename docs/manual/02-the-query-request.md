@@ -101,18 +101,37 @@ rejected on another.
 
 ## The streaming query
 
-`SearchService.QueryStream` wraps the same `QueryRequest` and adds a query-wide
-`timeout_ms`. It sends **complete replacement snapshots**, not patches: each
+`SearchService.QueryStream` wraps the same `QueryRequest`; its
+`query_timeout_ms` runs from acceptance of the stream through the terminal
+message. It sends **complete replacement snapshots**, not patches: each
 `QueryStreamRevision` has a strictly increasing revision number and a full
 ordered hit list, so a slow client can skip intermediate revisions and apply the
 highest one it has.
 
 The last message is one `QueryStreamCompletion`. Its `response` field is
-the same `QueryResponse` the unary route would return, and it is usable only
-when `completed` is true. A timeout, a shard failure, analyzer drift, an
-incomplete provider certificate, or client cancellation produces
-`completed = false` with a gRPC code and message, so a short result is not
-mistaken for a finished one. Clients must not infer completeness from
-end-of-stream.
+the same `QueryResponse` the unary route would return, and it is the complete
+answer only when `status` is `QUERY_STATUS_SUCCESS`. A failure the request
+does not accept, analyzer drift, an incomplete provider certificate, or client
+cancellation produces `QUERY_STATUS_FAILED` with a gRPC code and message and
+no response, so a short result is not mistaken for a finished one. Clients
+must not infer completeness from end-of-stream.
+
+## Status, coverage and issues
+
+Every response states a `status`. `QUERY_STATUS_WARN` means the rows are valid
+but a shard is missing or partial, a replica answered for its primary, or the
+reranker did not run; `coverage` counts the shards and `issues` names each
+cause. Four request fields control this:
+
+- `allow_partial_results`: absent takes the coordinator's default (true on the
+  serving binary); `false` fails the query instead of returning WARN.
+- `shard_timeout_ms` and `query_timeout_ms`: the safety timeouts for one
+  shard's part and for the whole request, 120000 each unless configured
+  otherwise.
+- `include_shard_stats`: return one entry per shard and stage.
+
+`next_cursor` is minted only on a SUCCESS answer.
+
+Reference: `docs/query-status.md`.
 
 Reference: `docs/query-api.md`.

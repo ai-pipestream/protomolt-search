@@ -106,6 +106,13 @@ impl SegmentCatalog {
             .map_err(|error| format!("parse segment set {}: {error}", path.display()))
     }
 
+    /// Parse a set manifest's bytes, refusing another format by its number
+    /// before the manifest itself is read.
+    pub fn parse_manifest(bytes: &[u8]) -> Result<SegmentSetManifest, String> {
+        probe_set_format(bytes)?;
+        serde_json::from_slice(bytes).map_err(|error| format!("parse segment set: {error}"))
+    }
+
     /// The set manifest file inside a catalog root.
     pub fn manifest_path(root: &Path) -> PathBuf {
         root.join(SET_FILE)

@@ -24,8 +24,8 @@ use pipestream_search::pb::{
     ingest_mapped_request, query_stream_response, search_query, selection_query, AccessAction,
     AccessPolicy, AddDocumentsRequest, AddVectorsRequest, CollectionGrant, CollectionResource,
     CommitReplacementsRequest, DeleteDocumentsRequest, DenseQuery, IngestMappedRequest,
-    IntegerValue, LexicalQuery, MappedBind, PlanIndexRequest, QueryRequest, QueryStreamRequest,
-    Replacement, SearchQuery, SelectionQuery,
+    IntegerValue, LexicalQuery, MappedBind, PlanIndexRequest, QueryRequest, QueryStatus,
+    QueryStreamRequest, Replacement, SearchQuery, SelectionQuery,
 };
 use pipestream_search::security::{PrincipalConfig, Principals};
 use prost::Message;
@@ -410,7 +410,6 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
         .query_stream(QueryStreamRequest {
             collection: String::new(),
             query: Some(request),
-            timeout_ms: 0,
         })
         .await
         .unwrap();
@@ -421,7 +420,7 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
             query_stream_response::Payload::Revision(_) => {}
             query_stream_response::Payload::Completion(completion) => {
                 completions += 1;
-                assert!(completion.completed);
+                assert_eq!(completion.status, QueryStatus::Success as i32);
                 final_response = completion.response;
             }
         }

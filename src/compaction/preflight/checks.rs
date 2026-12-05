@@ -6,9 +6,10 @@ use tonic::Status;
 
 use crate::node::{Bm25Shard, ShardState};
 use crate::pb::CompactShardRequest;
+use crate::segments::SegmentCatalog;
 use crate::vector::VectorIndex;
 
-use super::super::{default_work_dir, MidRow};
+use super::super::{default_work_dir, manifest_backup_path, marker_path, MidRow};
 
 pub(super) fn shard_field_fingerprints(shard: &Bm25Shard) -> (Vec<String>, Vec<u64>) {
     (0..shard.field_count())
@@ -150,6 +151,34 @@ pub(super) fn resolve_empty_work_dir(
     Ok(work_dir)
 }
 
+/// Refuse a stale commit marker: one on disk while no cutover is pending its
+/// closing flush. The shard serves what the live manifest lists and no Flush
+/// acks a row while the marker is there; a run would write its own manifest
+/// copy over the one that marker's rollback restores.
+pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> {
+    let marker = marker_path(index_path);
+    let on_disk = marker.try_exists().map_err(|e| {
+        Status::internal(format!(
+            "check for the compaction marker {}: {e}",
+            marker.display()
+        ))
+    })?;
+    if !on_disk {
+        return Ok(());
+    }
+    let root = crate::node::segments_root(index_path);
+    Err(Status::failed_precondition(format!(
+        "compaction marker {} is stale: no cutover is pending its closing flush, so the shard \
+         serves what {} lists and no Flush acks a row while the marker is there. A new run \
+         would overwrite {}, the manifest copy that marker's rollback restores, and a restart \
+         with the marker in place rolls back to that copy and can drop the rows written since. \
+         Remove the marker and the copy by hand and sync their directories, then retry",
+        marker.display(),
+        SegmentCatalog::manifest_path(&root).display(),
+        manifest_backup_path(&root).display()
+    )))
+}
+
 pub(super) fn check_unclaimed_staged_segments<F>(
     index_path: &Path,
     mut is_leftover: F,
@@ -244,6 +273,31 @@ pub(in crate::compaction) fn probe_same_filesystem(
              rewritten generation is renamed into place): {e}",
             work_dir.display(),
             wal_dir.display()
+        ))
+    })
+}
+
+/// Probe for hard links beside the index before anything is built: the
+/// cutover keeps the live-docs sidecar by linking it.
+pub(in crate::compaction) fn probe_hard_links(index_path: &Path) -> Result<(), Status> {
+    let mut name = index_path.as_os_str().to_owned();
+    name.push(format!(".link-probe-{}", std::process::id()));
+    let probe = PathBuf::from(&name);
+    name.push(".link");
+    let link = PathBuf::from(name);
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&probe, b"probe")
+        .map_err(|e| Status::internal(format!("write {}: {e}", probe.display())))?;
+    let linked = std::fs::hard_link(&probe, &link);
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_file(&probe);
+    linked.map_err(|e| {
+        Status::failed_precondition(format!(
+            "a compaction cutover keeps the live-docs sidecar {} as a hard link, and the \
+             filesystem holding it refused one ({} -> {}: {e})",
+            crate::node::live_docs_sidecar_path(index_path).display(),
+            probe.display(),
+            link.display()
         ))
     })
 }

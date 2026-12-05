@@ -196,15 +196,9 @@ impl CoordinatorServiceImpl {
                 shards_skipped: 0,
             });
         }
-        let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
-            Status::failed_precondition("clustered TurboVec backend is not configured")
-        })?;
-        let ClusteredAllowed {
-            labels,
-            shards_skipped,
-        } = self.clustered_allowed_labels(request_id, filters).await?;
-        let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), labels, initial_floor)
+        let mask = self.clustered_mask(request_id, filters);
+        let mut stream = self
+            .open_clustered_stream(request_id, vector, filters, mask.as_ref(), initial_floor)
             .await?;
         let mut collector = TopKCollector {
             k: k as usize,
@@ -240,7 +234,7 @@ impl CoordinatorServiceImpl {
                 .collect(),
             completion.scoring_fingerprint.clone(),
         );
-        Ok(collector.finish(shards_skipped))
+        Ok(collector.finish(mask.map_or(0, |mask| mask.skipped_count())))
     }
 
     /// Exact product-shard-local vector legs over one provider stream. The
@@ -258,15 +252,8 @@ impl CoordinatorServiceImpl {
         if k == 0 {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
         }
-        let backend = self
-            .clustered_vectors
-            .as_ref()
-            .expect("clustered local legs require a configured backend");
-        let allowed = self
-            .clustered_labels_under(request_id, filters, mask)
-            .await?;
-        let mut stream = backend
-            .candidate_stream(request_id, vector.to_vec(), allowed, None)
+        let mut stream = self
+            .open_clustered_stream(request_id, vector, filters, mask, None)
             .await?;
         let mut legs = LocalLegs {
             k: k as usize,

@@ -8,8 +8,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tonic::Status;
 
-use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
-use crate::pb::{stream_search_response, StreamSearchResponse, StreamSearchSummary};
+use crate::coordinator::{CoordinatorServiceImpl, KeptRows, RequestFilters, ShardReport};
+use crate::pb::{
+    stream_search_response, QueryStage, QueryStatus, StreamSearchResponse, StreamSearchSummary,
+};
 
 use super::map::MapSnapshot;
 use super::signals::RelaySignals;
@@ -115,11 +117,29 @@ pub(super) struct ForwardState {
     pub(super) stride: usize,
     child_nonempty: Vec<bool>,
     exact_fp32: bool,
-    geo_known: Vec<bool>,
-    tree_known: Vec<bool>,
+    known: super::merge_util::KnownFlags,
+    /// The mask the children were opened under: a child whose placement
+    /// leaf implied clauses was sent a shorter tree and answers its flags
+    /// in that tree's order.
+    mask: Option<crate::placement::ShardMask>,
     pub(super) totals: StreamTotals,
     scoring_fingerprint: Option<String>,
+    /// Children the relay went on without; what they still send is ignored.
+    pub(super) left_out: Vec<bool>,
+    /// Rows forwarded to the parent, per child.
+    pub(super) forwarded: Vec<u64>,
+    started: std::time::Instant,
     colocation: crate::colocation::FleetColocation,
+}
+
+/// The summary that stands in for a child with no certificate of its own:
+/// SUCCESS for one the filter ruled out, WARN for one the relay goes on
+/// without.
+fn stand_in(status: QueryStatus) -> StreamSearchSummary {
+    StreamSearchSummary {
+        status: status as i32,
+        ..Default::default()
+    }
 }
 
 impl ForwardState {
@@ -129,20 +149,22 @@ impl ForwardState {
         n: usize,
     ) -> Self {
         let mut summaries: Vec<Option<StreamSearchSummary>> = vec![None; n];
+        let mut left_out = vec![false; n];
         let mut remaining = n;
         for (shard, summary) in summaries.iter_mut().enumerate() {
+            left_out[shard] = args.coordinator.shard_lost(shard);
             if mask.is_some_and(|m| m.skipped[shard]) {
-                *summary = Some(StreamSearchSummary {
-                    completed: true,
-                    ..Default::default()
-                });
-                remaining -= 1;
+                *summary = Some(stand_in(QueryStatus::Success));
+            } else if left_out[shard] {
+                *summary = Some(stand_in(QueryStatus::Warn));
+            } else {
+                continue;
             }
+            remaining -= 1;
         }
         let child_nonempty = (0..n)
             .map(|i| args.coordinator.shard_is_nonempty(i))
             .collect();
-        let known = super::merge_util::KnownFlags::new(&args.filters, mask);
         ForwardState {
             terminal: summaries.clone(),
             summaries,
@@ -152,10 +174,15 @@ impl ForwardState {
             stride: if args.start.collapse_parents { 20 } else { 12 },
             child_nonempty,
             exact_fp32: args.start.exact_fp32_scan,
-            geo_known: known.geo,
-            tree_known: known.tree,
+            known: super::merge_util::KnownFlags::new(&args.filters, mask),
+            mask: mask.cloned(),
             totals: StreamTotals::default(),
             scoring_fingerprint: None,
+            left_out,
+            forwarded: vec![0; n],
+            started: std::time::Instant::now(),
+            // A child the relay goes on without answers nothing, so the
+            // fold stays unproven for it.
             colocation: crate::colocation::FleetColocation::new(
                 n,
                 mask.map(|mask| mask.skipped.as_slice()),
@@ -163,17 +190,69 @@ impl ForwardState {
         }
     }
 
+    /// Go on without a child that failed with `error`, when the parent
+    /// accepts a partial answer, the error is one a child may be left out
+    /// for, and the child was still scanning. Returns whether it was left
+    /// out; the stream fails with the error when it was not.
+    pub(super) fn leave_out(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        error: &Status,
+    ) -> bool {
+        let keeping = KeptRows {
+            held: Vec::new(),
+            rows: self.forwarded[shard],
+            elapsed: self.started.elapsed(),
+        };
+        if self.summaries[shard].is_some()
+            || !coordinator.lose_shard_keeping(shard, QueryStage::Dense, error, keeping)
+        {
+            return false;
+        }
+        self.summaries[shard] = Some(stand_in(QueryStatus::Warn));
+        self.terminal[shard] = self.summaries[shard].clone();
+        self.left_out[shard] = true;
+        self.remaining -= 1;
+        true
+    }
+
+    /// The summary of a stream the parent abandoned.
+    pub(super) fn abandoned(&self) -> StreamSearchSummary {
+        self.summary(
+            QueryStatus::Warn,
+            crate::pb::StreamEndReason::Abandoned as i32,
+        )
+    }
+
+    /// The relay's terminal summary: the children's sums, and what the
+    /// relay's request record says of the children it went on without. A
+    /// relay none of whose children answered has no summary.
+    pub(super) fn finished(
+        &self,
+        coordinator: &CoordinatorServiceImpl,
+    ) -> Result<StreamSearchSummary, Status> {
+        let outcome = coordinator.request_outcome()?;
+        Ok(StreamSearchSummary {
+            coverage: Some(outcome.coverage),
+            issues: outcome.issues,
+            ..self.summary(outcome.status, self.totals.end_reason.to_proto())
+        })
+    }
+
     /// The relay's own summary over what the children certified so far.
-    pub(super) fn summary(&self, completed: bool, end_reason: i32) -> StreamSearchSummary {
+    fn summary(&self, status: QueryStatus, end_reason: i32) -> StreamSearchSummary {
         let t = &self.totals;
         let keep_parts = !t.missing_parts;
         StreamSearchSummary {
-            completed,
+            status: status as i32,
+            coverage: None,
+            issues: Vec::new(),
             emitted: t.emitted,
             blocks_scanned: t.blocks_scanned,
             floor_raises_applied: t.floor_raises_applied,
-            geo_columns_known: self.geo_known.clone(),
-            filter_columns_known: self.tree_known.clone(),
+            geo_columns_known: self.known.geo.clone(),
+            filter_columns_known: self.known.tree.clone(),
             // Every child agreed, or the loop refused; a relay over
             // masked-out children only has no fingerprint to report and
             // the parent refuses that, as it refuses a node without one.
@@ -230,19 +309,27 @@ impl ForwardState {
         Ok(summary)
     }
 
-    /// A child's terminal summary: completed, fingerprinted the same as
-    /// every other child, flags sized as the request; then summed, and its
-    /// colocation answer folded.
+    /// A child's terminal summary: its whole scan, or for a relay below
+    /// the scans of the children it did not go on without; fingerprinted
+    /// the same as every other child, flags sized as the tree that child
+    /// was sent; then summed, and its colocation answer folded.
     pub(super) fn accept_summary(
         &mut self,
+        coordinator: &CoordinatorServiceImpl,
         shard: usize,
         summary: &StreamSearchSummary,
     ) -> Result<(), Status> {
-        if !summary.completed {
+        if !summary.certified() && summary.issues.is_empty() {
             return Err(Status::internal(format!(
                 "relay: child {shard} stopped before completing its scan"
             )));
         }
+        coordinator.shard_reported(
+            shard,
+            summary.status,
+            summary.coverage,
+            summary.issues.clone(),
+        )?;
         if summary.scoring_fingerprint.is_empty() {
             return Err(Status::failed_precondition(format!(
                 "relay: child {shard} completed without a vector scoring fingerprint"
@@ -258,21 +345,21 @@ impl ForwardState {
             None => self.scoring_fingerprint = Some(summary.scoring_fingerprint.clone()),
             _ => {}
         }
-        if summary.geo_columns_known.len() != self.geo_known.len()
-            || summary.filter_columns_known.len() != self.tree_known.len()
-        {
-            return Err(Status::internal(format!(
-                "relay: child {shard} answered {} geo and {} filter flags for {} and {}",
-                summary.geo_columns_known.len(),
-                summary.filter_columns_known.len(),
-                self.geo_known.len(),
-                self.tree_known.len()
-            )));
-        }
-        super::merge_util::or_into(&mut self.geo_known, &summary.geo_columns_known);
-        super::merge_util::or_into(&mut self.tree_known, &summary.filter_columns_known);
+        self.known.merge(
+            shard,
+            self.mask.as_ref(),
+            &summary.geo_columns_known,
+            &summary.filter_columns_known,
+        )?;
         self.validate_child_parts(shard, summary)?;
         self.totals.add(summary);
+        coordinator.shard_answered(ShardReport {
+            shard,
+            stage: QueryStage::Dense,
+            by_replica: false,
+            rows: summary.emitted,
+            elapsed: self.started.elapsed(),
+        });
         self.colocation.answer(shard, summary.parents_colocated);
         Ok(())
     }
@@ -301,9 +388,7 @@ impl ForwardState {
             .saturating_add(summary.parts_enumerated)
             .saturating_add(summary.parts_scanned)
             .saturating_add(summary.parts_staged);
-        let early =
-            crate::vector::VectorStreamEndReason::from_proto(summary.end_reason).is_early_finish();
-        if executed > active || (summary.parts_total > 0 && !early && executed != active) {
+        if executed > active || (summary.parts_total > 0 && executed != active) {
             return Err(Status::internal(format!(
                 "relay: child {shard} executed {executed} parts across {active} active parts"
             )));

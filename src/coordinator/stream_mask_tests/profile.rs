@@ -146,6 +146,36 @@ async fn a_query_profile_counts_the_shards_its_run_skipped() {
     }
 }
 
+/// A unary vector fan-out that drops a pass asks again over the shards of
+/// its one reading, though `shard_pruning` changed between the passes, and
+/// the profile counts that reading's skips.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_pass_asks_again_by_the_one_reading() {
+    use selection_score_strategy::Strategy;
+    let cascade = composite(Strategy::Cascade(CascadeScore {
+        gate_id: "dense".into(),
+    }));
+    for (shape, selection) in [("dense", dense()), ("cascade", cascade)] {
+        for pruning in [false, true] {
+            let case = Case {
+                filter: RECENT,
+                pruning,
+                point: Point::AfterDroppedPass,
+            };
+            let coordinator = local(pruning).with_stream_search(false);
+            let id = case.id(&format!("dropped-{shape}"));
+            case.flip(&coordinator, &id);
+            open_hooks::drop_first_pass(&id);
+            let request = profiled(&id, case.filter, Some(selection.clone()));
+            let counts = shard_counts(&coordinator, request).await;
+            // Panics unless a pass was dropped and the flip ran after it.
+            assert_eq!(opened(&id), case.kept(), "{id}: the first pass");
+            let skipped = case.kept().iter().filter(|&&kept| !kept).count() as u32;
+            assert_eq!(counts, (2, skipped), "{id}: the shards the run skipped");
+        }
+    }
+}
+
 /// The routes with no request id to key a seam on report the skips of
 /// the pruning setting they ran under.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

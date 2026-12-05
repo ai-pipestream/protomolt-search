@@ -1,8 +1,5 @@
-//! Requests no measured point can describe: a stream a finish window ends
-//! on a timer, and a named candidate depth after the policy stopped
-//! qualifying. AUTO answers both exhaustively and says why.
-
-use std::time::Duration;
+//! A request no measured point can describe: a named candidate depth after
+//! the policy stopped qualifying. AUTO answers it exhaustively and says why.
 
 use super::*;
 
@@ -28,38 +25,6 @@ fn assert_exhaustive_because(response: &QueryResponse, reason: &str) {
         "{}",
         outcome.fallback_reason
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_finish_window_in_force_keeps_auto_off_measured_points() {
-    let fleet = start_hnsw_fleet(2, 64, 0x4A5E_9101, false).await;
-    let live = fleet.coordinator.live_dense_identity().await.unwrap();
-    let qvec = unit_vectors(1, DIM, 0x4A5E_9102);
-    let with_policy = |stream: bool| {
-        fleet
-            .coordinator
-            .clone()
-            .with_stream_search(stream)
-            .with_dense_execution_policy(graph_policy(&live, 5, 24, None))
-    };
-    // Windows far longer than the query: they are in force, never reached.
-    let window = Some(Duration::from_secs(30));
-
-    let open = auto_at(&with_policy(true), &qvec, 0).await;
-    assert!(open.dense_execution.unwrap().policy_qualified);
-    for coordinator in [
-        with_policy(true).with_stream_finish_settle(window),
-        with_policy(true).with_stream_finish_deadline(window),
-    ] {
-        assert_exhaustive_because(&auto_at(&coordinator, &qvec, 0).await, "finish window");
-    }
-    // A unary request never runs under the stream's windows.
-    let unary = with_policy(false)
-        .with_stream_finish_settle(window)
-        .with_stream_finish_deadline(window);
-    let outcome = auto_at(&unary, &qvec, 0).await.dense_execution.unwrap();
-    assert!(outcome.policy_qualified, "{}", outcome.fallback_reason);
-    assert_eq!(outcome.candidate_depth, 24);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -54,7 +54,7 @@ impl CoordinatorServiceImpl {
                 .await?;
             let claims = globals.epochs.clone();
             let stats = started.elapsed();
-            let resolved = probe.resolve(query.fields(), &globals, self.node_addrs.len())?;
+            let resolved = probe.resolve(query.fields(), &globals)?;
             let result = self
                 .bm25_fused_round(FusedRound {
                     query: query.options(),

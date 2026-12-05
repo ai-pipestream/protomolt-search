@@ -23,8 +23,8 @@ use turbo_client::proto::result::RerankAndHighlightRequest;
 use turbo_client::{RemoteClient, RemoteEndpointConfig, RemotePriority};
 
 const DIM: usize = 32;
-const QUERY_TEXT: &str = "constitutional appellate jurisdiction";
-const DOCS: [&str; 4] = [
+pub(crate) const QUERY_TEXT: &str = "constitutional appellate jurisdiction";
+pub(crate) const DOCS: [&str; 4] = [
     "Industrial boiler valve pressure inspection log.",
     "The appellate court affirmed constitutional jurisdiction over maritime appeals.",
     "Municipal street lighting maintenance schedule.",
@@ -39,10 +39,10 @@ const REQUEST_IDS: [&str; 4] = [
     "",
 ];
 
-struct Fixture {
-    plain: CoordinatorServiceImpl,
+pub(crate) struct Fixture {
+    pub(crate) plain: CoordinatorServiceImpl,
     vectors: Vec<f32>,
-    reranker: Arc<Tap>,
+    pub(crate) reranker: Arc<Tap>,
     reranker_addr: String,
     server: ServerTask,
 }
@@ -56,7 +56,7 @@ impl Drop for Fixture {
 impl Fixture {
     /// Two shards over [`DOCS`], with `textless` extra vector rows on the
     /// second shard that have no document behind them.
-    async fn start(textless: usize) -> Self {
+    pub(crate) async fn start(textless: usize) -> Self {
         let rows = DOCS.len() + textless;
         let vectors = unit_vectors(rows, DIM, 0x0247_CAFE);
         let (shift, scale) = fit_calibration(DIM, 4, &vectors);
@@ -125,7 +125,7 @@ impl Fixture {
         spec
     }
 
-    fn reranking(&self) -> CoordinatorServiceImpl {
+    pub(crate) fn reranking(&self) -> CoordinatorServiceImpl {
         self.plain.clone().with_rerank_spec(self.remote_spec())
     }
 
@@ -135,12 +135,17 @@ impl Fixture {
     }
 
     /// A dense query for document 0's own vector.
-    fn dense(&self, request_id: &str, query_text: &str) -> QueryRequest {
+    pub(crate) fn dense(&self, request_id: &str, query_text: &str) -> QueryRequest {
         self.dense_near(0, request_id, query_text)
     }
 
     /// A dense query for row `row`'s own vector.
-    fn dense_near(&self, row: usize, request_id: &str, query_text: &str) -> QueryRequest {
+    pub(crate) fn dense_near(
+        &self,
+        row: usize,
+        request_id: &str,
+        query_text: &str,
+    ) -> QueryRequest {
         QueryRequest {
             request_id: request_id.into(),
             k: 8,
@@ -162,7 +167,7 @@ impl Fixture {
     }
 }
 
-async fn query(
+pub(crate) async fn query(
     coordinator: &CoordinatorServiceImpl,
     request: QueryRequest,
 ) -> Result<QueryResponse, Status> {
@@ -173,7 +178,7 @@ async fn query(
 
 /// Each hit's id, score bits and snippet texts: what a client can tell
 /// two answers apart by.
-fn ranking(response: &QueryResponse) -> Vec<(u64, u32, Vec<String>)> {
+pub(crate) fn ranking(response: &QueryResponse) -> Vec<(u64, u32, Vec<String>)> {
     response
         .hits
         .iter()

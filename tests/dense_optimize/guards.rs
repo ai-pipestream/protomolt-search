@@ -383,10 +383,11 @@ async fn mid_sweep_host_profile_drift_aborts_and_sweep_errors_are_not_masked() {
     let err = SearchService::optimize_dense_policy(&coordinator, Request::new(fail_req))
         .await
         .unwrap_err();
-    assert_eq!(
-        err.code(),
-        Code::Internal,
-        "sweep RPC failure must propagate directly without post-sweep ABORTED masking it"
+    // The shard's own code and message, not a post-sweep ABORTED over them.
+    assert_eq!(err.code(), Code::Unavailable, "{err}");
+    assert!(
+        err.message().contains("injected shard search failure"),
+        "{err}"
     );
     let _ = std::fs::remove_dir_all(dir);
     shard.handle.abort();

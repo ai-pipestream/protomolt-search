@@ -89,7 +89,6 @@ impl CoordinatorServiceImpl {
                     parts_scanned: s.parts_scanned,
                     parts_staged: s.parts_staged,
                     fp32_rows_scored: s.fp32_rows_scored,
-                    finished_early: false,
                 });
             regimes.add(crate::vector::FilterRegimeCounts::from_proto(
                 s.filter_regimes.as_ref(),
@@ -129,18 +128,21 @@ impl CoordinatorServiceImpl {
         exec
     }
 
+    /// The evidence of a streamed fan-out. A shard the mask skipped was not
+    /// asked, and one the request goes on without sent no certificate.
     pub(in crate::coordinator) fn evidence_from_summaries(
         &self,
         summaries: &[StreamSearchSummary],
         skipped: Option<&[bool]>,
         rows: u64,
-        shards_finished_early: u32,
         shards_floor_pruned: u32,
     ) -> DenseScanExecution {
         let mut exec = DenseScanExecution::default();
         let mut regimes = crate::vector::FilterRegimeCounts::default();
         for (shard, s) in summaries.iter().enumerate() {
-            if skipped.is_some_and(|mask| mask.get(shard).copied().unwrap_or(false)) {
+            if skipped.is_some_and(|mask| mask.get(shard).copied().unwrap_or(false))
+                || self.shard_lost(shard)
+            {
                 continue;
             }
             let nonempty = self.shard_is_nonempty(shard) || s.parts_total > 0;
@@ -150,8 +152,6 @@ impl CoordinatorServiceImpl {
                     exec.evidence.reported_shards += 1;
                 }
             }
-            let finished_early =
-                crate::vector::VectorStreamEndReason::from_proto(s.end_reason).is_early_finish();
             exec.evidence
                 .shards
                 .push(crate::dense_execution::ShardPartEvidence {
@@ -162,7 +162,6 @@ impl CoordinatorServiceImpl {
                     parts_scanned: s.parts_scanned,
                     parts_staged: s.parts_staged,
                     fp32_rows_scored: s.fp32_rows_scored,
-                    finished_early,
                 });
             regimes.add(crate::vector::FilterRegimeCounts::from_proto(
                 s.filter_regimes.as_ref(),
@@ -195,7 +194,6 @@ impl CoordinatorServiceImpl {
             exec.fp32_tasks = exec.fp32_tasks.saturating_add(s.fp32_tasks);
         }
         exec.evidence.regimes = regimes.to_proto();
-        exec.evidence.shards_finished_early = shards_finished_early;
         exec.evidence.shards_floor_pruned = shards_floor_pruned;
         exec.evidence.rows = rows;
         exec.shards_skipped = skipped.map_or(0, |mask| mask.iter().filter(|&&s| s).count() as u32);
@@ -258,15 +256,14 @@ pub struct FleetVectorIdentity {
 /// Execution transport of the query route resolving a dense leaf.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum DenseRouteMode {
-    /// Single dense leaf: streams when `--stream-search` or finish windows are
-    /// active, and drives settle/deadline finish timers.
+    /// Single dense leaf: streams under `--stream-search`.
     #[default]
     SingleLeaf,
     /// Composite `RRF` / `ScoreBlend` / `Cascade`: always executes unary leg
-    /// rounds without finish timers.
+    /// rounds.
     CompositeUnary,
-    /// Composite `Decomposed`: always streams its vector leg via `StreamSearch`
-    /// without settle/deadline finish timers.
+    /// Composite `Decomposed`: always streams its vector leg via
+    /// `StreamSearch`.
     CompositeDecomposed,
 }
 
