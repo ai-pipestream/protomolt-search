@@ -145,25 +145,20 @@ impl StreamRun<'_> {
         shard: usize,
         message: StreamSearchResponse,
     ) -> Result<(), Status> {
+        if self.completion.summaries[shard].is_some() {
+            return Err(after_certificate(shard, &message));
+        }
         let ends_at_summary = self.ends_at_summary();
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
                 return self.batch(coordinator, shard, &batch);
             }
             Some(stream_search_response::Payload::IdentityReady(ready)) if !ends_at_summary => {
-                if self.completion.summaries[shard].is_some() {
-                    return Err(Status::internal("duplicate IdentityReady"));
-                }
                 ready
                     .scan
                     .ok_or_else(|| Status::internal("IdentityReady has no scan certificate"))?
             }
-            Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => {
-                if self.completion.summaries[shard].is_some() {
-                    return Err(Status::internal("duplicate Summary"));
-                }
-                summary
-            }
+            Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => summary,
             Some(stream_search_response::Payload::Summary(_)) => {
                 return Err(Status::failed_precondition(
                     "stream ended without snapshot-bound identity support or completion",
@@ -197,11 +192,6 @@ impl StreamRun<'_> {
         shard: usize,
         batch: &crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
-        if self.completion.summaries[shard].is_some() {
-            return Err(Status::internal(
-                "candidate batch after the scan certificate",
-            ));
-        }
         let update = self.collector.batch(shard, batch, self.query.k)?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);
@@ -252,4 +242,20 @@ impl StreamRun<'_> {
         }
         Ok(())
     }
+}
+
+/// A shard's certificate ends its part of the collection: a message after
+/// it would count the shard twice or add rows it never certified, so the
+/// request fails, naming the shard.
+fn after_certificate(shard: usize, message: &StreamSearchResponse) -> Status {
+    Status::internal(match message.payload {
+        Some(
+            stream_search_response::Payload::Summary(_)
+            | stream_search_response::Payload::IdentityReady(_),
+        ) => format!("shard {shard} certified its scan twice"),
+        Some(stream_search_response::Payload::Batch(_)) => {
+            format!("shard {shard} sent rows after certifying its scan")
+        }
+        _ => format!("shard {shard} sent a message after certifying its scan"),
+    })
 }
