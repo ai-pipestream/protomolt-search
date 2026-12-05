@@ -85,14 +85,11 @@ impl CoordinatorServiceImpl {
             {
                 request.set_timeout(remaining);
             }
+            let mark = self.shard_mark(shard);
             tasks.spawn(async move {
-                (
-                    shard,
-                    client
-                        .get_documents(request)
-                        .await
-                        .map(|resp| resp.into_inner().documents),
-                )
+                let fetched = client.get_documents(request).await;
+                let documents = fetched.map(|resp| resp.into_inner().documents);
+                (shard, mark.noted(documents))
             });
         }
 

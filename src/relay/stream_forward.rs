@@ -11,20 +11,23 @@ use tonic::Status;
 
 #[cfg(test)]
 use crate::coordinator::open_hooks;
-use crate::coordinator::{RequestFilters, ShardVectorRowProbe, StreamFanout, StreamOpen};
-use crate::pb::{stream_search_response, StreamSearchResponse, StreamSearchSummary};
+use crate::coordinator::{
+    closed_after_summary, Inbound, RequestFilters, ShardVectorRowProbe, StreamFanout, StreamOpen,
+};
+use crate::pb::{stream_search_response, QueryStatus, StreamSearchResponse, StreamSearchSummary};
 use crate::placement::ShardMask;
 
 use super::stream_search::{await_vector_rows, sync_map_changes};
 use super::stream_state::{send_summary, ForwardState, StreamArgs};
 
 enum StreamEvent {
-    Message(Option<(usize, Box<StreamSearchResponse>)>),
+    Child(Inbound),
     Failed(Status),
     Floor(f32),
-    Finish(bool),
     Cancel,
     Deadline,
+    /// The relay's own shard timeout passed with children still scanning.
+    ChildTimeout,
     MapMoved(u64),
 }
 
@@ -36,15 +39,15 @@ enum Step {
     Stop,
 }
 
-/// The loop's lanes: the parent's floor, its finish requests, the map,
-/// and the deadline.
+/// The loop's lanes: the parent's floor, the map, the parent's deadline,
+/// and the relay's shard timeout on its children.
 pub(super) struct Lanes {
     floor_rx: watch::Receiver<f32>,
     floor_open: bool,
     map_open: bool,
     last_floor: f32,
-    forwarded_finish: u8,
     pub(super) sleep: Option<Pin<Box<Sleep>>>,
+    child_timeout: Option<Pin<Box<Sleep>>>,
 }
 
 /// One relayed `StreamSearch`, end to end.
@@ -63,6 +66,7 @@ pub(super) async fn relay_stream(
         crate::query_identity::validate_limits(limits)?;
     }
     let mut map_open = true;
+    let probed = std::time::Instant::now();
     if let Some(end_reason) = await_vector_rows(
         probe,
         &args.pinned,
@@ -76,6 +80,8 @@ pub(super) async fn relay_stream(
         send_summary(&args.tx, discovery_summary(&args.filters, end_reason)).await;
         return Ok(());
     }
+    args.coordinator
+        .settle_silent_shards(probe, probed.elapsed())?;
     // One reading of `shard_pruning` seeds both the children opened and
     // the summaries awaited.
     #[cfg(test)]
@@ -92,19 +98,21 @@ pub(super) async fn relay_stream(
         floor_open: true,
         map_open,
         last_floor: args.start.initial_floor.unwrap_or(f32::NEG_INFINITY),
-        forwarded_finish: 0,
         sleep: args
             .deadline
             .map(|at| Box::pin(tokio::time::sleep_until(at))),
+        child_timeout: Some(Box::pin(tokio::time::sleep_until(
+            args.coordinator.fanout_deadline(),
+        ))),
     };
     while state.remaining > 0 {
-        let event = next_event(&mut lanes, &mut args, &mut fanout, &state.terminal).await;
+        let event = next_event(&mut lanes, &mut args, &mut fanout).await;
         match on_event(event, &mut lanes, &args, &mut state, &mut fanout).await? {
             Step::Continue => {}
             Step::Stop => return Ok(()),
         }
     }
-    let summary = state.summary(true, state.totals.end_reason.to_proto());
+    let summary = state.finished(&args.coordinator)?;
     match args.start.identity_limits {
         Some(limits) => {
             let run = super::stream_identity::IdentityRun {
@@ -129,7 +137,7 @@ fn discovery_summary(
     end_reason: crate::pb::StreamEndReason,
 ) -> StreamSearchSummary {
     StreamSearchSummary {
-        completed: false,
+        status: QueryStatus::Warn as i32,
         geo_columns_known: vec![false; filters.geo.len()],
         filter_columns_known: vec![
             false;
@@ -151,16 +159,22 @@ fn open_fanout(args: &StreamArgs, mask: Option<&ShardMask>) -> Result<StreamFano
         &args.filters,
         start.identity_limits,
     )?;
+    let open = if start.inline_identities {
+        open.with_inline_identities()?
+    } else {
+        open
+    };
     args.coordinator.open_stream_context(open, mask)
 }
 
 /// The next thing the loop reacts to, in priority order: the parent's
-/// cancel, its finish, the deadline, a map move, a floor raise, a child.
+/// cancel, the deadline, a map move, a floor raise, a child, the relay's
+/// shard timeout on its children. A child's message that is already here
+/// counts before the timeout does.
 async fn next_event(
     lanes: &mut Lanes,
     args: &mut StreamArgs,
     fanout: &mut StreamFanout,
-    terminal: &[Option<StreamSearchSummary>],
 ) -> StreamEvent {
     let signals = &args.signals;
     loop {
@@ -168,17 +182,7 @@ async fn next_event(
             biased;
             _ = signals.cancel.notified(), if !signals.cancelled.load(Ordering::Acquire) => StreamEvent::Cancel,
             _ = async { true }, if signals.cancelled.load(Ordering::Acquire) => StreamEvent::Cancel,
-            _ = signals.finish.notified(), if signals.finish_state_raw() <= lanes.forwarded_finish => {
-                let raw = signals.finish_state_raw();
-                if raw > lanes.forwarded_finish {
-                    StreamEvent::Finish(raw >= 2)
-                } else {
-                    continue;
-                }
-            },
-            _ = async { true }, if signals.finish_state_raw() > lanes.forwarded_finish => {
-                StreamEvent::Finish(signals.finish_state_raw() >= 2)
-            },
+
             _ = async { lanes.sleep.as_mut().expect("guarded").await }, if lanes.sleep.is_some() => StreamEvent::Deadline,
             moved = args.map_changes.changed(), if lanes.map_open => match moved {
                 Ok(()) => StreamEvent::MapMoved(*args.map_changes.borrow_and_update()),
@@ -196,10 +200,14 @@ async fn next_event(
                     continue;
                 }
             },
-            message = fanout.next_message(terminal) => match message {
-                Ok(pair) => StreamEvent::Message(pair.map(|(s, r)| (s, Box::new(r)))),
+            inbound = fanout.next_inbound() => match inbound {
+                Ok(inbound) => StreamEvent::Child(inbound),
                 Err(status) => StreamEvent::Failed(status),
             },
+            _ = async { lanes.child_timeout.as_mut().expect("guarded").await }, if lanes.child_timeout.is_some() => {
+                lanes.child_timeout = None;
+                StreamEvent::ChildTimeout
+            }
         };
     }
 }
@@ -214,16 +222,8 @@ async fn on_event(
     match event {
         StreamEvent::Cancel => {
             fanout.cancel().await;
-            let abandoned = crate::pb::StreamEndReason::Abandoned as i32;
-            send_summary(&args.tx, state.summary(false, abandoned)).await;
+            send_summary(&args.tx, state.abandoned()).await;
             Ok(Step::Stop)
-        }
-        StreamEvent::Finish(deadline) => {
-            lanes.forwarded_finish = lanes.forwarded_finish.max(if deadline { 2 } else { 1 });
-            args.coordinator
-                .push_stream_finish(fanout, &state.summaries, deadline)
-                .await;
-            Ok(Step::Continue)
         }
         StreamEvent::Deadline => {
             fanout
@@ -254,14 +254,80 @@ async fn on_event(
             Ok(Step::Continue)
         }
         StreamEvent::Failed(status) => fanout.cancel_with(status).await,
-        StreamEvent::Message(None) => Ok(Step::Continue),
-        StreamEvent::Message(Some((shard, message))) => {
-            match on_child_message(args, state, fanout, shard, *message).await {
-                Ok(step) => Ok(step),
-                Err(status) => fanout.cancel_with(status).await,
+        StreamEvent::ChildTimeout => {
+            let scanning: Vec<usize> = (0..state.summaries.len())
+                .filter(|shard| state.summaries[*shard].is_none())
+                .collect();
+            for shard in scanning {
+                let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+                if let Err(status) = child_failed(args, state, fanout, shard, error) {
+                    return fanout.cancel_with(status).await;
+                }
             }
+            Ok(Step::Continue)
+        }
+        StreamEvent::Child(inbound) => match on_child(args, state, fanout, inbound).await {
+            Ok(step) => Ok(step),
+            Err(status) => fanout.cancel_with(status).await,
+        },
+    }
+}
+
+/// One delivery of the children's merged lane. Whatever a child the relay
+/// went on without still had queued is ignored.
+async fn on_child(
+    args: &StreamArgs,
+    state: &mut ForwardState,
+    fanout: &mut StreamFanout,
+    inbound: Inbound,
+) -> Result<Step, Status> {
+    match inbound {
+        Inbound::Message(shard, _) | Inbound::Closed(shard) | Inbound::Failed(shard, _)
+            if state.left_out[shard] =>
+        {
+            Ok(Step::Continue)
+        }
+        // A child that certified its scan and is asked nothing more has
+        // given its whole answer: its stream going away after that
+        // changes nothing.
+        Inbound::Failed(shard, error)
+            if !state.identity
+                && state.summaries[shard].is_some()
+                && crate::query_status::went_away(&error) =>
+        {
+            Ok(Step::Continue)
+        }
+        Inbound::Message(shard, message) => {
+            on_child_message(args, state, fanout, shard, *message).await
+        }
+        Inbound::Closed(shard) => {
+            closed_after_summary(shard, &state.terminal).map(|()| Step::Continue)
+        }
+        Inbound::Failed(shard, error) => {
+            child_failed(args, state, fanout, shard, error).map(|()| Step::Continue)
         }
     }
+}
+
+/// A child failed or timed out: the relay goes on without it when it may,
+/// and otherwise fails the stream with the code the child's failure counts
+/// under, so the parent can tell a child that is away from an answer that
+/// is wrong.
+fn child_failed(
+    args: &StreamArgs,
+    state: &mut ForwardState,
+    fanout: &mut StreamFanout,
+    shard: usize,
+    error: Status,
+) -> Result<(), Status> {
+    if !state.leave_out(&args.coordinator, shard, &error) {
+        return Err(Status::new(
+            crate::query_status::shard_code(&error),
+            format!("relay: child {shard} failed: {}", error.message()),
+        ));
+    }
+    fanout.leave_out(shard);
+    Ok(())
 }
 
 /// One child's message: a batch forwarded untouched, a terminal
@@ -291,10 +357,11 @@ async fn on_child_message(
     };
     match payload {
         Some(stream_search_response::Payload::Batch(batch)) => {
+            state.forwarded[shard] += (batch.hits.len() / state.stride) as u64;
             forward_batch(args, state.stride, fanout, shard, batch).await
         }
         Some(stream_search_response::Payload::Summary(summary)) => {
-            state.accept_summary(shard, &summary)?;
+            state.accept_summary(&args.coordinator, shard, &summary)?;
             state.summaries[shard] = Some(summary.clone());
             if !state.identity {
                 state.terminal[shard] = Some(summary);

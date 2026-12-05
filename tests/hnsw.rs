@@ -37,7 +37,7 @@ mod ann_and_qualification;
 mod filtered_and_policy;
 #[path = "hnsw/multi_shard_floor_pruning.rs"]
 mod multi_shard_floor_pruning;
-#[path = "hnsw/stream_straggler_and_identities.rs"]
-mod stream_straggler_and_identities;
+#[path = "hnsw/stream_certificates_and_identities.rs"]
+mod stream_certificates_and_identities;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;

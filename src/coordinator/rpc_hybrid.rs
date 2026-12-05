@@ -8,21 +8,33 @@ impl CoordinatorServiceImpl {
         request: Request<HybridSearchRequest>,
     ) -> Result<Response<HybridSearchResponse>, Status> {
         crate::metrics::timed(Route::HybridSearch, request, |request| async move {
-            self.execute_hybrid_with_evidence(request.into_inner())
-                .await
-                .map(|(resp, _)| Response::new(resp))
+            self.admit(&request.get_ref().collection)?;
+            if let Some(snapshot) = self.request_snapshot() {
+                return Box::pin(SearchService::hybrid_search(
+                    &snapshot,
+                    crate::metrics::nested(request),
+                ))
+                .await;
+            }
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
+            let req = request.into_inner();
+            let asks = request_policy::RequestAsks::from(&req);
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let (mut response, _) = scoped.execute_hybrid_with_evidence(req).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
+                Ok(Response::new(response))
+            })
+            .await
         })
         .await
     }
 
+    /// The hybrid search of an admitted request, with what its vector
+    /// scan did.
     pub(crate) async fn execute_hybrid_with_evidence(
         &self,
         req: HybridSearchRequest,
     ) -> Result<(HybridSearchResponse, DenseScanExecution), Status> {
-        self.admit(&req.collection)?;
-        if let Some(snapshot) = self.request_snapshot() {
-            return Box::pin(snapshot.execute_hybrid_with_evidence(req)).await;
-        }
         let k = self.resolve_k(req.k)?;
         validate_hybrid_rpc_query(&req)?;
         let request_id = Self::next_hybrid_request_id(&req.request_id);
@@ -79,6 +91,7 @@ impl CoordinatorServiceImpl {
                 hits,
                 cascade_hits,
                 debug,
+                ..Default::default()
             },
             exec,
         ))
@@ -126,14 +139,11 @@ impl CoordinatorServiceImpl {
         filters.staged_selection = req.staged_selection;
         filters.patience_saturation_ppm = req.patience_saturation_ppm;
         filters.patience_hops = req.patience_hops;
-        filters.finish_settle_us = req.finish_settle_us;
-        filters.finish_deadline_us = req.finish_deadline_us;
         filters.floor_prune = req.floor_prune;
         filters.floor_k = Some(k);
         filters.floor_greediness_ppm = req.floor_greediness_ppm;
         filters.floor_clamp_min = req.floor_clamp_min;
         filters.include_rerank_candidate = req.include_rerank_candidate;
-        let _ = self.resolve_finish_windows(&filters)?;
         Ok(filters)
     }
 }
@@ -147,8 +157,6 @@ fn raw_hybrid_controls(req: &HybridSearchRequest) -> crate::dense_execution::Raw
         enumerate_max_rows: req.enumerate_max_rows,
         patience_saturation_ppm: req.patience_saturation_ppm,
         patience_hops: req.patience_hops,
-        finish_settle_us: req.finish_settle_us,
-        finish_deadline_us: req.finish_deadline_us,
         floor_prune: req.floor_prune,
         floor_greediness_ppm: req.floor_greediness_ppm,
         floor_clamp_min: req.floor_clamp_min,

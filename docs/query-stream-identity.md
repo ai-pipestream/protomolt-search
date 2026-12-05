@@ -68,8 +68,8 @@ consuming shard streams. The progress watch channel conflates intermediate
 snapshots; emitted revisions remain complete replacements with increasing
 revision numbers. Final success still requires ordinary query completion.
 
-The stream deadline covers selection, identity lookups, final read validation
-and sending the final revision. Dropping the stream or expiring its deadline
+The query timeout covers selection, identity lookups, final read validation
+and sending the final revision. Dropping the stream or expiring the timeout
 aborts the owned query task. Candidate fetches and flat/fused lexical collectors
 also own their shard tasks through cancellation scopes; errors and cancellation
 abort outstanding calls. Replies are folded in configured node order, preserving

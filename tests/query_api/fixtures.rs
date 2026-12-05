@@ -35,74 +35,188 @@ pub(crate) async fn start_fleet_with_identities(
     (CoordinatorServiceImpl, Vec<f32>, Vec<ShardGuard>),
     Vec<String>,
 ) {
+    let nodes = start_fleet_nodes(identities).await;
+    let coordinator = CoordinatorServiceImpl::new(nodes.addrs.clone())
+        .with_bm25(Some(nodes.analysis), Default::default());
+    ((coordinator, nodes.qvec, nodes.handles), nodes.addrs)
+}
+
+/// The fleet's two loaded shards and its analysis sidecar, for a test that
+/// builds its own coordinator over them.
+pub(crate) struct FleetNodes {
+    pub(crate) analysis: String,
+    pub(crate) addrs: Vec<String>,
+    pub(crate) qvec: Vec<f32>,
+    pub(crate) handles: Vec<ShardGuard>,
+}
+
+pub(crate) async fn start_fleet_nodes(identities: bool) -> FleetNodes {
     let (analysis, mock) = start_mock_analysis().await;
-    let corpus = unit_vectors(N_DOCS, DIM, 0xC0FE_0001);
-    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let mut handles = vec![ShardGuard::from(mock)];
     let mut addrs = Vec::new();
-    for shard in 0..2usize {
-        let start = shard * SHARD_DOCS;
-        let docs = (0..SHARD_DOCS)
-            .map(|i| {
-                let id = shard * SHARD_DOCS + i;
-                let text = if id.is_multiple_of(2) {
-                    format!("zebra document {id}")
-                } else {
-                    format!("plain document {id}")
-                };
-                AddDocumentsRequest {
-                    text,
-                    original_source: identities
-                        .then(|| common::protobuf_source("fixture", &id.to_string())),
-                    identity: identities.then(|| fixture_identity(id as u64)).flatten(),
-                    source_chunk_ordinal: if identities {
-                        fixture_identity(id as u64).and_then(|identity| identity.chunk_ordinal)
-                    } else {
-                        None
-                    },
-                    integers: vec![IntegerValue {
-                        field: "year".into(),
-                        value: id as i64,
-                    }],
-                    // A facet column and lineage for the sort and collapse
-                    // tests: three courts round-robin, parents in pairs,
-                    // groups in fours.
-                    facets: vec![FacetValue {
-                        field: "court".into(),
-                        value: COURTS[id % 3].into(),
-                    }],
-                    lineage: Some(DocLineage {
-                        parent_id: (id / 2) as u64,
-                        group_id: (id / 4) as u64,
-                        span_start: 0,
-                        span_end: 0,
-                    }),
-                    ..Default::default()
-                }
-            })
-            .collect();
-        let (addr, handle) = start_shard(ShardSpec {
-            config: NodeConfig {
-                slot_offset: (shard * SHARD_DOCS) as u64,
-                analysis_addr: Some(analysis.clone()),
-                integer_fields: vec!["year".into()],
-                facet_fields: vec!["court".into()],
-                ..Default::default()
-            },
-            backend: Some(pipestream_search::harness::embedded_backend_request(
-                DIM, 4, &shift, &scale,
-            )),
-            docs,
-            vectors: corpus[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
-            dim: DIM as u32,
-        })
-        .await;
+    for shard in 0..2 {
+        let (addr, handle) = start_shard(fleet_shard_spec(shard, identities, &analysis)).await;
         addrs.push(addr);
         handles.push(handle);
     }
-    let coordinator =
-        CoordinatorServiceImpl::new(addrs.clone()).with_bm25(Some(analysis), Default::default());
-    ((coordinator, corpus[..DIM].to_vec(), handles), addrs)
+    FleetNodes {
+        analysis,
+        addrs,
+        qvec: fleet_corpus()[..DIM].to_vec(),
+        handles,
+    }
+}
+
+pub(crate) fn fleet_corpus() -> Vec<f32> {
+    unit_vectors(N_DOCS, DIM, 0xC0FE_0001)
+}
+
+fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
+    let text = if id.is_multiple_of(2) {
+        format!("zebra document {id}")
+    } else {
+        format!("plain document {id}")
+    };
+    AddDocumentsRequest {
+        text,
+        original_source: identities.then(|| common::protobuf_source("fixture", &id.to_string())),
+        identity: identities.then(|| fixture_identity(id as u64)).flatten(),
+        source_chunk_ordinal: if identities {
+            fixture_identity(id as u64).and_then(|identity| identity.chunk_ordinal)
+        } else {
+            None
+        },
+        integers: vec![IntegerValue {
+            field: "year".into(),
+            value: id as i64,
+        }],
+        // A facet column and lineage for the sort and collapse tests: three
+        // courts round-robin, parents in pairs, groups in fours.
+        facets: vec![FacetValue {
+            field: "court".into(),
+            value: COURTS[id % 3].into(),
+        }],
+        lineage: Some(DocLineage {
+            parent_id: (id / 2) as u64,
+            group_id: (id / 4) as u64,
+            span_start: 0,
+            span_end: 0,
+        }),
+        ..Default::default()
+    }
+}
+
+/// What shard `shard` of the fleet is configured with and holds.
+pub(crate) fn fleet_shard_spec(shard: usize, identities: bool, analysis: &str) -> ShardSpec {
+    let corpus = fleet_corpus();
+    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
+    let start = shard * SHARD_DOCS;
+    ShardSpec {
+        config: NodeConfig {
+            slot_offset: start as u64,
+            analysis_addr: Some(analysis.to_string()),
+            integer_fields: vec!["year".into()],
+            facet_fields: vec!["court".into()],
+            ..Default::default()
+        },
+        backend: Some(pipestream_search::harness::embedded_backend_request(
+            DIM, 4, &shift, &scale,
+        )),
+        docs: (start..start + SHARD_DOCS)
+            .map(|id| fleet_document(id, identities))
+            .collect(),
+        vectors: corpus[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
+        dim: DIM as u32,
+    }
+}
+
+/// The fleet with shard 1 served twice by one node: at `primary` and at
+/// `steady`, each through faults a test switches. `steady` answers unless
+/// a test says otherwise.
+pub(crate) struct FaultyFleet {
+    pub(crate) analysis: String,
+    pub(crate) shard_0: String,
+    /// Counts the calls shard 0 gets, and fails or holds them when a test
+    /// says so.
+    pub(crate) shard_0_calls: Faults,
+    pub(crate) primary: String,
+    pub(crate) steady: String,
+    /// Counts the calls the steady address gets, and fails or holds them
+    /// when a test says so.
+    pub(crate) steady_calls: Faults,
+    pub(crate) faults: Faults,
+    pub(crate) qvec: Vec<f32>,
+    _handles: Vec<ShardGuard>,
+}
+
+impl FaultyFleet {
+    pub(crate) async fn start() -> Self {
+        let (analysis, mock) = start_mock_analysis().await;
+        let spec_0 = fleet_shard_spec(0, false, &analysis);
+        let node_0 = pipestream_search::node::NodeServiceImpl::new(None, spec_0.config.clone());
+        let shard_0_calls = Faults::default();
+        let (shard_0, shard_0_task) = serve_faulty(node_0, shard_0_calls.clone()).await;
+        load_shard(&shard_0, spec_0).await;
+        let spec = fleet_shard_spec(1, false, &analysis);
+        let node = pipestream_search::node::NodeServiceImpl::new(None, spec.config.clone());
+        let faults = Faults::default();
+        let (primary, faulty) = serve_faulty(node.clone(), faults.clone()).await;
+        let steady_calls = Faults::default();
+        let (steady, plain) = serve_faulty(node, steady_calls.clone()).await;
+        load_shard(&steady, spec).await;
+        Self {
+            analysis,
+            shard_0,
+            shard_0_calls,
+            primary,
+            steady,
+            steady_calls,
+            faults,
+            qvec: fleet_corpus()[..DIM].to_vec(),
+            _handles: vec![
+                mock.into(),
+                shard_0_task.into(),
+                faulty.into(),
+                plain.into(),
+            ],
+        }
+    }
+
+    /// A coordinator over shard 0 and shard 1's primary that accepts a
+    /// partial answer unless a request refuses one.
+    pub(crate) fn coordinator(&self) -> CoordinatorServiceImpl {
+        CoordinatorServiceImpl::new(vec![self.shard_0.clone(), self.primary.clone()])
+            .with_bm25(Some(self.analysis.clone()), Default::default())
+            .with_allow_partial_results(true)
+    }
+
+    /// [`Self::coordinator`] with shard 1's steady address as its replica.
+    pub(crate) fn replicated(&self) -> CoordinatorServiceImpl {
+        self.coordinator()
+            .with_replicas(vec![None, Some(self.steady.clone())])
+    }
+}
+
+pub(crate) fn rows(response: &QueryResponse) -> Vec<(u64, u32)> {
+    response
+        .hits
+        .iter()
+        .map(|hit| (hit.doc_id, hit.score.to_bits()))
+        .collect()
+}
+
+pub(crate) fn coverage(
+    planned: u32,
+    complete: u32,
+    missing: u32,
+) -> Option<pipestream_search::pb::QueryCoverage> {
+    Some(pipestream_search::pb::QueryCoverage {
+        shards_planned: planned,
+        shards_complete: complete,
+        shards_partial: 0,
+        shards_missing: missing,
+        timed_out: false,
+    })
 }
 
 pub(crate) fn lexical_leaf(id: &str, text: &str) -> SelectionQuery {
@@ -196,13 +310,11 @@ pub(crate) async fn query(
 pub(crate) async fn streamed_query(
     coordinator: &CoordinatorServiceImpl,
     query: Option<QueryRequest>,
-    timeout_ms: u64,
 ) -> Vec<QueryStreamResponse> {
     let mut inbound = coordinator
         .query_stream(Request::new(QueryStreamRequest {
             collection: String::new(),
             query,
-            timeout_ms,
         }))
         .await
         .expect("QueryStream opens")

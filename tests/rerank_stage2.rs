@@ -3,6 +3,8 @@
 #![cfg(feature = "net")]
 
 mod common;
+#[path = "rerank_stage2/fallback.rs"]
+mod fallback;
 #[path = "rerank_stage2/matryoshka.rs"]
 mod matryoshka;
 #[path = "rerank_stage2/reranker_text.rs"]

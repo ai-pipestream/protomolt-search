@@ -43,3 +43,31 @@ async fn calibrated_rerank_populates_snippets_on_dense_hits_and_composes_lineage
     assert_eq!(top_snip.end, 571);
     assert_eq!(top_snip.sentence_index, Some(1));
 }
+
+fn scored(input_index: usize) -> RerankedHit {
+    RerankedHit {
+        input_index,
+        doc_id: input_index as u64,
+        raw_logit: 0.0,
+        calibrated_probability: 0.5,
+        snippets: Vec::new(),
+    }
+}
+
+#[test]
+fn an_answer_that_does_not_score_each_candidate_once_is_refused() {
+    let whole = every_candidate_scored(3, vec![scored(2), scored(0), scored(1)]).unwrap();
+    assert_eq!(whole.len(), 3);
+    for (answer, why) in [
+        (vec![scored(0), scored(1)], "the reranker scored 2 of 3"),
+        (vec![scored(0), scored(1), scored(1)], "input 1 twice"),
+        (
+            vec![scored(0), scored(1), scored(3)],
+            "input 3 twice or out",
+        ),
+    ] {
+        let error = every_candidate_scored(3, answer).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Internal, "{why}");
+        assert!(error.message().contains(why), "{error}");
+    }
+}

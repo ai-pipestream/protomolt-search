@@ -8,6 +8,7 @@ import {
   QueryStreamResponseSchema,
   QueryStreamPhase,
 } from '../src/gen/ai/protomolt/search/v1/search_pb.ts'
+import { QueryStatus } from '../src/gen/ai/protomolt/search/v1/query_status_pb.ts'
 import type { FetchLike } from '../src/transport.ts'
 
 export type Impl = Partial<ServiceImpl<typeof ConsoleBffService>>
@@ -28,7 +29,7 @@ export const revision = (n: bigint) =>
 
 export const completion = (n: bigint) =>
   create(QueryStreamResponseSchema, {
-    payload: { case: 'completion', value: { completed: true, finalRevision: n, response: response() } },
+    payload: { case: 'completion', value: { status: QueryStatus.SUCCESS, finalRevision: n, response: response() } },
   })
 
 /** A response whose body is `chunks`, delivered one read at a time. */

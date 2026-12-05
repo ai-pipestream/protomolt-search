@@ -1,8 +1,55 @@
 //! Vector shard dispatch, hedging, and top-k merging.
 
 mod dispatch;
+mod hedge;
+
+use std::sync::atomic::AtomicU32;
 
 use super::*;
+pub(super) use dispatch::{ShardDispatch, ShardDone, VectorAsk};
+
+/// Which of a shard's two copies an attempt asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Leg {
+    Primary = 0,
+    Replica = 1,
+}
+
+impl Leg {
+    fn other(self) -> Self {
+        match self {
+            Self::Primary => Self::Replica,
+            Self::Replica => Self::Primary,
+        }
+    }
+}
+
+/// Per copy of one shard, the bits of the highest value a floor of that
+/// copy raised the global floor to in a pass, negative infinity when it
+/// raised nothing. The other shards pruned rows under it that only this
+/// shard's rows outranked.
+pub(super) struct Raised([AtomicU32; 2]);
+
+impl Default for Raised {
+    fn default() -> Self {
+        let nothing = || AtomicU32::new(f32::NEG_INFINITY.to_bits());
+        Self([nothing(), nothing()])
+    }
+}
+
+impl Raised {
+    fn note(&self, leg: Leg, floor: f32) {
+        self.0[leg as usize].store(floor.to_bits(), AtomicOrdering::Release);
+    }
+
+    fn by(&self, leg: Leg) -> f32 {
+        f32::from_bits(self.0[leg as usize].load(AtomicOrdering::Acquire))
+    }
+
+    fn by_either(&self) -> f32 {
+        self.by(Leg::Primary).max(self.by(Leg::Replica))
+    }
+}
 
 /// Everything one shard-stream attempt needs, cheap to clone per attempt
 /// (a hedged retry is just a second attempt with the same context).
@@ -31,12 +78,17 @@ pub(super) struct ShardQueryCtx {
     /// here; per-stream forwarders relay whatever is LATEST when they
     /// wake, so a burst of raises becomes one message per stream.
     pub(super) gfloor: Arc<watch::Sender<f32>>,
+    /// Per shard, how high each of its copies raised the global floor.
+    pub(super) raised: Arc<Vec<Raised>>,
     /// Hedge legs launched (a shard's primary outran its hedge delay) and
     /// hedge legs that beat their primary. Both are pure accounting: a
     /// benchmark cannot otherwise tell "no hedge fired" from "the hedge
     /// fired and did not help".
     pub(super) hedges: Arc<AtomicU64>,
     pub(super) hedge_wins: Arc<AtomicU64>,
+    /// The clock every wait on a shard runs on, and whether the request
+    /// goes on without a shard that fails.
+    pub(super) terms: super::request_entry::FanoutTerms,
 }
 
 pub(super) fn floor_message(floor: f32) -> SearchShardRequest {
@@ -78,18 +130,22 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             floor_greediness_ppm: ctx.filters.floor_greediness_ppm,
             floor_clamp_min: ctx.filters.floor_clamp_min,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
+            allow_partial_results: ctx.terms.allows_partial(),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
         })),
     })
 }
 
 /// Merge one shard's published floor into the global one.
-fn observe_shard_floor(ctx: &ShardQueryCtx, floor: f32) {
-    let raised = ctx
-        .tracker
-        .lock()
-        .expect("floor tracker mutex poisoned")
-        .observe(floor);
+fn observe_shard_floor(shard: u32, leg: Leg, ctx: &ShardQueryCtx, floor: f32) {
+    let mut tracker = ctx.tracker.lock().expect("floor tracker mutex poisoned");
+    let raised = tracker.observe(floor);
+    if let Some(floor) = raised {
+        // Under the tracker's lock, so the raises are recorded in the order
+        // they happened and the last one a copy records is its highest.
+        ctx.raised[shard as usize].note(leg, floor);
+    }
+    drop(tracker);
     if let Some(floor) = raised {
         // send_if_modified with a strict raise: two racing
         // pumps can never lower the broadcast value.
@@ -104,10 +160,17 @@ fn observe_shard_floor(ctx: &ShardQueryCtx, floor: f32) {
     }
 }
 
+fn shard_timed_out(shard: u32) -> Status {
+    Status::deadline_exceeded(format!("shard {shard} exceeded the shard timeout"))
+}
+
 /// One `SearchShard` stream attempt against one node: Start, pump floors
-/// both ways, return the terminal Done.
+/// both ways, return the terminal Done. An admitted read waits twice, each
+/// time within the shard timeout: for this shard's receipt, and once every
+/// shard's receipt is in, for its answer. A shard held at the barrier by a
+/// slower one is thereby not charged for that shard's delay.
 pub(super) async fn run_shard_stream(
-    shard: u32,
+    (shard, leg): (u32, Leg),
     mut client: crate::link::NodeLink,
     ctx: ShardQueryCtx,
 ) -> Result<SearchShardDone, Status> {
@@ -116,24 +179,51 @@ pub(super) async fn run_shard_stream(
         .send(start_shard_search(shard, &ctx)?)
         .await
         .map_err(|_| Status::internal("node request channel closed before Start"))?;
-    let mut responses = client
-        .search_shard(ReceiverStream::new(req_rx))
-        .await?
-        .into_inner();
+    let Some(admission) = ctx.admission.clone() else {
+        let responses = client
+            .search_shard(ReceiverStream::new(req_rx))
+            .await?
+            .into_inner();
+        return pump_shard_stream((shard, leg), responses, req_tx, &ctx).await;
+    };
+    let receipt = async {
+        let mut responses = client
+            .search_shard(ReceiverStream::new(req_rx))
+            .await?
+            .into_inner();
+        admission.receipt(shard as usize, &mut responses).await?;
+        Ok::<_, Status>(responses)
+    };
+    let responses = tokio::time::timeout_at(ctx.terms.deadline(), receipt)
+        .await
+        .unwrap_or_else(|_| {
+            Err(Status::deadline_exceeded(format!(
+                "shard {shard} sent no read receipt within the shard timeout"
+            )))
+        })?;
+    admission.wait().await?;
+    let answer = pump_shard_stream((shard, leg), responses, req_tx, &ctx);
+    tokio::time::timeout_at(ctx.terms.deadline(), answer)
+        .await
+        .unwrap_or_else(|_| Err(shard_timed_out(shard)))
+}
 
-    if let Some(admission) = &ctx.admission {
-        admission.admit(shard as usize, &mut responses).await?;
-    }
-
+/// Relay floors both ways until the shard's terminal Done.
+async fn pump_shard_stream(
+    (shard, leg): (u32, Leg),
+    mut responses: crate::link::LinkStream<SearchShardResponse>,
+    req_tx: mpsc::Sender<SearchShardRequest>,
+    ctx: &ShardQueryCtx,
+) -> Result<SearchShardDone, Status> {
     // A late starter (a hedged replica) joins with the floor already
-    // raised — seed it immediately instead of waiting for the next raise.
+    // raised: seed it immediately instead of waiting for the next raise.
     let current = *ctx.gfloor.borrow();
     if current != f32::NEG_INFINITY {
         let _ = req_tx.try_send(floor_message(current));
     }
 
     // Conflating forwarder: on every wake, relay only the LATEST floor.
-    // try_send on a full channel just drops this raise — floors are
+    // try_send on a full channel just drops this raise: floors are
     // monotone, so the next raise supersedes it; a dropped floor delays
     // pruning but never affects results.
     let mut floor_rx = ctx.gfloor.subscribe();
@@ -152,7 +242,7 @@ pub(super) async fn run_shard_stream(
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::FloorUpdate(u)),
             })) => {
-                observe_shard_floor(&ctx, u.floor);
+                observe_shard_floor(shard, leg, ctx, u.floor);
             }
             Ok(Some(SearchShardResponse {
                 payload: Some(search_shard_response::Payload::Done(done)),
@@ -168,81 +258,6 @@ pub(super) async fn run_shard_stream(
     };
     forwarder.abort();
     result
-}
-
-/// One shard's full query attempt: primary stream, hedged replica after
-/// `hedge_delay` (first success wins), failover on primary error, all
-/// bounded by `shard_deadline`.
-pub(super) async fn run_shard_with_hedge(
-    shard: u32,
-    primary: crate::link::NodeLink,
-    replica: Option<crate::link::NodeLink>,
-    ctx: ShardQueryCtx,
-    limits: FanoutLimits,
-) -> Result<SearchShardDone, Status> {
-    let attempt = async {
-        let primary_run = run_shard_stream(shard, primary, ctx.clone());
-        match (replica, limits.hedge_delay) {
-            (Some(rep), Some(delay)) => {
-                tokio::pin!(primary_run);
-                tokio::select! {
-                    r = &mut primary_run => match r {
-                        Ok(done) => Ok(done),
-                        // Primary failed before the hedge window: go
-                        // straight to the replica.
-                        Err(pe) => run_shard_stream(shard, rep, ctx.clone())
-                            .await
-                            .map_err(|re| both_failed(shard, &pe, &re)),
-                    },
-                    _ = tokio::time::sleep(delay) => {
-                        ctx.hedges.fetch_add(1, AtomicOrdering::Relaxed);
-                        let replica_run = run_shard_stream(shard, rep, ctx.clone());
-                        tokio::pin!(replica_run);
-                        tokio::select! {
-                            r = &mut primary_run => match r {
-                                Ok(done) => Ok(done),
-                                Err(pe) => replica_run
-                                    .await
-                                    .map_err(|re| both_failed(shard, &pe, &re)),
-                            },
-                            r = &mut replica_run => match r {
-                                Ok(done) => {
-                                    ctx.hedge_wins.fetch_add(1, AtomicOrdering::Relaxed);
-                                    Ok(done)
-                                }
-                                Err(re) => primary_run
-                                    .await
-                                    .map_err(|pe| both_failed(shard, &pe, &re)),
-                            },
-                        }
-                    }
-                }
-            }
-            // Replica without a hedge delay: pure failover.
-            (Some(rep), None) => match primary_run.await {
-                Ok(done) => Ok(done),
-                Err(pe) => run_shard_stream(shard, rep, ctx.clone())
-                    .await
-                    .map_err(|re| both_failed(shard, &pe, &re)),
-            },
-            (None, _) => primary_run.await,
-        }
-    };
-    match limits.shard_deadline {
-        Some(deadline) => tokio::time::timeout(deadline, attempt).await.map_err(|_| {
-            Status::deadline_exceeded(format!(
-                "shard {shard} exceeded its {}ms deadline",
-                deadline.as_millis()
-            ))
-        })?,
-        None => attempt.await,
-    }
-}
-
-pub(super) fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
-    Status::unavailable(format!(
-        "shard {shard}: primary failed ({primary}); replica failed ({replica})"
-    ))
 }
 
 impl CoordinatorServiceImpl {
@@ -295,7 +310,9 @@ impl CoordinatorServiceImpl {
 
     /// Fan out a `SearchShard` vector search across configured shards, relaying
     /// monotone global floor raises through a conflating `watch` channel and
-    /// applying [`FanoutLimits`] replica hedging and deadlines per shard.
+    /// applying [`FanoutLimits`] replica hedging and deadlines per shard. A
+    /// pass whose top `k` cannot stand runs again over the shards that are
+    /// left.
     pub async fn fanout_search(
         &self,
         request_id: &str,
@@ -312,56 +329,71 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
-        let mut scan = self
-            .dispatch_vector_shards(request_id, vector, k, tie_complete, false, filters)
-            .await?;
-        let mut identities = HashMap::new();
-        let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
-        for _ in 0..scan.active {
-            let (shard, wall_ms, done) = scan.next_done().await?;
-            for hit in &done.hits {
-                if let Some(identity) = hit.identity.as_ref() {
-                    identities.insert((shard, hit.vector_id), identity.clone());
-                }
-                if let Some(cand) = hit.rerank_candidate.as_ref() {
-                    rerank_candidates
-                        .entry(hit.vector_id)
-                        .or_insert_with(|| cand.clone());
-                }
-            }
-            scan.shard_hits.push((
-                shard,
-                done.hits
-                    .into_iter()
-                    .map(|h| (h.vector_id, h.score))
-                    .collect(),
-            ));
-            scan.shard_stats.push(done.stats);
-            scan.shard_wall_ms.push((shard, wall_ms));
-        }
-
-        scan.known.refuse_unknown(filters)?;
-
-        let hits = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
-            .into_iter()
-            .map(|h| ScoredHit {
-                identity: identities.get(&(h.shard, h.vector_id)).cloned(),
-                vector_id: h.vector_id,
-                score: h.score,
-                parent_id: 0,
-                rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
-            })
-            .collect();
-        Ok(FanoutResult {
-            hits,
-            shard_stats: scan.shard_stats,
-            shard_hits: scan.shard_hits,
-            shard_wall_ms: scan.shard_wall_ms,
-            hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
-            hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
-            rerank_candidates,
-            shards_skipped: scan.skipped,
-            parents_colocated: false,
-        })
+        let ask = VectorAsk {
+            request_id,
+            vector,
+            k,
+            tie_complete,
+            collapse: false,
+            filters,
+        };
+        let (scan, replies) = self.standing_vector_pass(&ask).await?;
+        best_rows(scan, replies, k, filters)
     }
+}
+
+/// The best `k` rows of the pass that stood.
+fn best_rows(
+    mut scan: ShardDispatch,
+    replies: Vec<ShardDone>,
+    k: u32,
+    filters: &RequestFilters,
+) -> Result<FanoutResult, Status> {
+    let mut identities = HashMap::new();
+    let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
+    for (shard, wall_ms, done) in replies {
+        for hit in &done.hits {
+            if let Some(identity) = hit.identity.as_ref() {
+                identities.insert((shard, hit.vector_id), identity.clone());
+            }
+            if let Some(cand) = hit.rerank_candidate.as_ref() {
+                rerank_candidates
+                    .entry(hit.vector_id)
+                    .or_insert_with(|| cand.clone());
+            }
+        }
+        scan.shard_hits.push((
+            shard,
+            done.hits
+                .into_iter()
+                .map(|h| (h.vector_id, h.score))
+                .collect(),
+        ));
+        scan.shard_stats.push(done.stats);
+        scan.shard_wall_ms.push((shard, wall_ms));
+    }
+
+    scan.known.refuse_unknown(filters)?;
+
+    let hits = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
+        .into_iter()
+        .map(|h| ScoredHit {
+            identity: identities.get(&(h.shard, h.vector_id)).cloned(),
+            vector_id: h.vector_id,
+            score: h.score,
+            parent_id: 0,
+            rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
+        })
+        .collect();
+    Ok(FanoutResult {
+        hits,
+        shard_stats: scan.shard_stats,
+        shard_hits: scan.shard_hits,
+        shard_wall_ms: scan.shard_wall_ms,
+        hedges_fired: scan.hedges.load(AtomicOrdering::Relaxed),
+        hedge_wins: scan.hedge_wins.load(AtomicOrdering::Relaxed),
+        rerank_candidates,
+        shards_skipped: scan.skipped,
+        parents_colocated: false,
+    })
 }

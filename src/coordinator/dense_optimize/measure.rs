@@ -122,6 +122,8 @@ fn build_query_request(vector: &[f32], spec: &CellSpec) -> QueryRequest {
     QueryRequest {
         k,
         selection_k,
+        // A measurement needs every shard: losing one fails the query.
+        allow_partial_results: Some(false),
         selection: Some(SelectionQuery {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "opt".into(),
@@ -264,6 +266,7 @@ pub(super) async fn run(
             return Ok(None);
         };
         let response = result?.into_inner();
+        super::fleet::require_whole_answer(&response)?;
         let elapsed = started.elapsed();
         if Instant::now() > deadline && ids.len() + 1 == queries.len() {
             return Ok(None);

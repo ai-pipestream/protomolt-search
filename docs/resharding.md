@@ -235,9 +235,11 @@ rows keyed against the convention split a parent without clearing any answer.
 A shard the placement mask skipped is left out and its rows are not covered:
 they cannot match the request's filter, but a parent on a consulted shard may
 hold rows there. A consulted shard that answered `false` or never set the field
-keeps the claim `false`, and one that never answers fails the request. A relay
-folds its children the same way and answers its parent as one shard. The
-clustered vector path runs no shard scan and always answers `false`.
+keeps the claim `false`. One that never answers fails the request, or is left
+out of an answer that may go on without it, and that answer claims nothing:
+the claim stays `false`. A relay folds its children the same way and answers
+its parent as one shard. The clustered vector path runs no shard scan and
+always answers `false`.
 
 Correctness never depends on the bit: `false` means only that nothing was
 proven, and a coordinator may skip parent completion only when the claim is

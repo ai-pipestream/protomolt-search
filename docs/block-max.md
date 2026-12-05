@@ -277,7 +277,7 @@ is a bidirectional candidate stream:
 3. The coordinator maintains the only authoritative global top-k heap. Its
    emission-safe k-th score is conflated into one watch cell and relayed to
    every shard. `bm25::LiveFloorHook` adopts raises between block-bound tests.
-4. Each shard terminates with `completed=true`, a non-empty scoring
+4. Each shard terminates with `status = QUERY_STATUS_SUCCESS`, a non-empty scoring
    fingerprint, the emitted-candidate count, and its ordinary local response.
    The coordinator rejects EOF, cancellation, an obsolete uncertified terminal
    response, count drift, score drift, or a mismatched fingerprint.
@@ -298,11 +298,12 @@ to fused multi-field scoring.
 
 `Stop` cancels a scan that is still running: the shard reads it on the request
 leg while the scan runs on its own thread, and a scan that finds the cancel
-flag raised when it ends terminates in `completed=false` with no response.
-Nothing orders a `Stop` against the end of the scan, so a shard that reads it
-only after its scan has ended still certifies `completed=true`. A sender must
-therefore drop whatever a leg delivers after it sent `Stop`, as the coordinator
-and the relay do; it cannot wait for `completed=false` as an acknowledgement.
+flag raised when it ends terminates in `status = QUERY_STATUS_WARN` with no
+response. Nothing orders a `Stop` against the end of the scan, so a shard that
+reads it only after its scan has ended still certifies
+`status = QUERY_STATUS_SUCCESS`. A sender must therefore drop whatever a leg
+delivers after it sent `Stop`, as the coordinator and the relay do; it cannot
+wait for a WARN status as an acknowledgement.
 The unit tests beside `src/node/rpc/lexical/query_stream.rs` pin this without
 the race: the request leg raising the flag, the certificate for a flag already
 raised, and a whole stream whose `Stop` is read while a one-slot response leg

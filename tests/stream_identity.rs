@@ -127,7 +127,7 @@ async fn ready(inbound: &mut tonic::Streaming<StreamSearchResponse>) {
                     .all(|row| u64::from_le_bytes(row[..8].try_into().unwrap()) != 101));
             }
             response::Payload::IdentityReady(ready) => {
-                assert!(ready.scan.unwrap().completed);
+                assert!(ready.scan.unwrap().certified());
                 return;
             }
             other => panic!("unexpected {other:?}"),
@@ -185,7 +185,7 @@ async fn nested_relays_resolve_original_identities_after_leaf_rows_are_replaced(
     else {
         panic!("summary")
     };
-    assert!(summary.completed);
+    assert!(summary.certified());
     assert!(inbound.message().await.unwrap().is_none());
     first.abort();
     second.abort();
@@ -228,7 +228,10 @@ async fn relays_enforce_selection_bounds_and_release_a_timed_out_child_exchange(
     else {
         panic!("stopped summary")
     };
-    assert!(!summary.completed);
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32
+    );
     relay_task.abort();
     server.abort();
 }
@@ -310,7 +313,7 @@ async fn identities_keep_the_scored_binding_after_row_reuse_without_holding_the_
     else {
         panic!("summary")
     };
-    assert!(summary.completed);
+    assert!(summary.certified());
     assert!(inbound.message().await.unwrap().is_none());
     let current = client
         .get_documents(pipestream_search::pb::GetDocumentsRequest { doc_ids: vec![100] })
@@ -376,7 +379,10 @@ async fn identity_wait_expires_and_stop_never_certifies_completion() {
     else {
         panic!("summary")
     };
-    assert!(!summary.completed);
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32
+    );
     let (tx, mut inbound) = start(&mut client, limits()).await;
     ready(&mut inbound).await;
     drop(tx);

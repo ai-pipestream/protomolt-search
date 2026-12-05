@@ -12,7 +12,7 @@ import { droppedNode, fetchTexts, learnColumns, renderBaseline } from './search-
 import {
   hitNode, pageScale, renderAggregate, renderDense, renderProfile, renderRaw, renderSynonyms, share,
 } from './search-hits.js';
-import { didYouMean, hideSuggest, stopStream } from './search-live.js';
+import { didYouMean, hideSuggest, renderStatus, stopStream } from './search-live.js';
 
 // ---------------------------------------------------------------------------
 // Running
@@ -214,6 +214,7 @@ export async function render(response) {
   $('result-count').textContent = `${count}, executed ${response.executed || ''}${unhighlighted ? ' (no snippets: the engine cuts them for an unfiltered lexical query only)' : ''}`;
   $('next').disabled = !response.nextCursor;
   $('prev').disabled = !state.cursors.length;
+  renderStatus(response);
   renderProfile(response);
   renderAggregate(response.aggregate);
   renderSynonyms(response.synonymExpansions);

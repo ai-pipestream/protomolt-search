@@ -19,7 +19,6 @@ fn turbovec(staged: bool) -> ProviderCaps {
         staged,
         patience: false,
         floor_pruning: false,
-        candidate_stream: true,
         rows: 100,
     }
 }
@@ -36,7 +35,6 @@ fn hnsw() -> ProviderCaps {
         staged: false,
         patience: true,
         floor_pruning: true,
-        candidate_stream: true,
         rows: 100,
     }
 }
@@ -86,7 +84,7 @@ fn staged_bit_planes_serve_balanced_without_certifying() {
         rows: 100,
         ..Default::default()
     };
-    stamp(&p, &staged_ev, &mut outcome).unwrap();
+    stamp(&p, &staged_ev, true, &mut outcome).unwrap();
     assert_eq!(outcome.coverage, DenseCoverage::CandidateSet as i32);
     assert_eq!(
         outcome.techniques[0].technique,
@@ -98,7 +96,7 @@ fn staged_bit_planes_serve_balanced_without_certifying() {
         parts_scanned: 2,
         ..staged_ev
     };
-    assert!(stamp(&p, &unstaged_ev, &mut planned_outcome(&p)).is_err());
+    assert!(stamp(&p, &unstaged_ev, true, &mut planned_outcome(&p)).is_err());
     let p = resolve(request(Mode::Balanced, Request::Fp32), &caps).unwrap();
     assert_eq!(
         (p.route, p.pool_selection),

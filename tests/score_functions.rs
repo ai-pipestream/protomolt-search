@@ -454,7 +454,7 @@ async fn distributed_chain_matches_monolith_and_reorders() {
             prefixes: Vec::new(),
             synonyms: Vec::new(),
             synonyms_off: false,
-            pre_analyzed_terms: Vec::new(),
+            ..Default::default()
         }),
     )
     .await
@@ -575,7 +575,7 @@ async fn stage_and_ingest_refusals_are_loud() {
             prefixes: Vec::new(),
             synonyms: Vec::new(),
             synonyms_off: false,
-            pre_analyzed_terms: Vec::new(),
+            ..Default::default()
         }),
     )
     .await

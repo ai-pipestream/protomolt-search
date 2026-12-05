@@ -71,14 +71,23 @@ impl CoordinatorServiceImpl {
                 description: "Largest exact-rerank pool in FP32 bytes (--max-rerank-bytes).",
             },
             FixedKnob {
-                name: "shard_deadline_ms",
+                name: "shard_timeout_ms",
                 kind: KnobKind::Int,
-                value: self
-                    .limits
-                    .shard_deadline
-                    .map_or(0, |d| d.as_millis() as u64)
-                    .to_string(),
-                description: "Bound on one shard's attempt; 0 is none (--shard-deadline-ms).",
+                value: self.limits.shard_timeout.as_millis().to_string(),
+                description: "Safety timeout on one shard's part of a query (--shard-timeout-ms).",
+            },
+            FixedKnob {
+                name: "query_timeout_ms",
+                kind: KnobKind::Int,
+                value: self.limits.query_timeout.as_millis().to_string(),
+                description: "Safety timeout on a whole query (--query-timeout-ms).",
+            },
+            FixedKnob {
+                name: "allow_partial_results",
+                kind: KnobKind::Bool,
+                value: self.allow_partial_results.to_string(),
+                description: "A shard that cannot answer leaves a WARN answer, not a failed \
+                              query, unless the request says otherwise (--allow-partial-results).",
             },
             FixedKnob {
                 name: "dense_execution_policy",
@@ -92,14 +101,6 @@ impl CoordinatorServiceImpl {
     /// The knobs this coordinator reads at request time.
     pub fn knobs(&self) -> &Arc<crate::diagnostics::Knobs> {
         &self.knobs
-    }
-
-    /// Fan-out limits with the live hedge delay.
-    pub(in crate::coordinator) fn limits(&self) -> FanoutLimits {
-        FanoutLimits {
-            shard_deadline: self.limits.shard_deadline,
-            hedge_delay: self.knobs.hedge_delay(),
-        }
     }
 
     /// Collect layout diagnostics across shard nodes: in-process nodes answer

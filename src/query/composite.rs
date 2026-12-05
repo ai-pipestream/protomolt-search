@@ -107,7 +107,7 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     answer.dense_execution = if leg_opts.vector_weight == Some(0.0) {
         None
     } else {
-        composite_receipt(run.dense, exec.evidence)?
+        composite_receipt(run.dense, exec.evidence, base.coordinator.answer_is_whole())?
     };
     if let Some(bound) = &run.one_pass {
         answer
@@ -118,16 +118,18 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
 }
 
 /// Validate the hybrid vector leg's shard-reported execution evidence against
-/// the resolved dense plan and stamp the outcome.
+/// the resolved dense plan and stamp the outcome. `whole` says whether every
+/// shard answered in full.
 fn composite_receipt(
     dense: super::prepare_dense::DensePlan,
     mut evidence: crate::dense_execution::Evidence,
+    whole: bool,
 ) -> Result<Option<crate::pb::DenseExecutionOutcome>, Status> {
     let (Some(mut outcome), Some(plan)) = (dense.execution, dense.plan) else {
         return Ok(None);
     };
     evidence.rows = dense.rows;
-    crate::dense_execution::stamp(&plan, &evidence, &mut outcome).map_err(dense_status)?;
+    crate::dense_execution::stamp(&plan, &evidence, whole, &mut outcome).map_err(dense_status)?;
     Ok(Some(outcome))
 }
 

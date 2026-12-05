@@ -36,18 +36,13 @@ impl FieldScope {
             synonyms_off: _,
             explain,
             pre_analyzed_terms: _,
+            // How the request is executed names no field.
+            allow_partial_results: _,
+            shard_timeout_ms: _,
+            query_timeout_ms: _,
+            include_shard_stats: _,
         } = req;
-        let fields: Vec<&str> = if query_fields.is_empty() {
-            vec!["body"]
-        } else {
-            query_fields.iter().map(|f| f.field.as_str()).collect()
-        };
-        for field in fields {
-            self.require_use(field)?;
-            if *explain {
-                self.require_disclose(field)?;
-            }
-        }
+        self.scored_fields(query_fields, *explain)?;
         if !prefixes.is_empty() {
             self.dictionary("body")?;
         }
@@ -82,6 +77,23 @@ impl FieldScope {
         }
         Ok(())
     }
+    /// Use of each field a lexical query scores on, `body` when it names
+    /// none, and disclosure of each under `explain`.
+    fn scored_fields(&self, query_fields: &[QueryField], explain: bool) -> Result<(), Status> {
+        let fields: Vec<&str> = if query_fields.is_empty() {
+            vec!["body"]
+        } else {
+            query_fields.iter().map(|f| f.field.as_str()).collect()
+        };
+        for field in fields {
+            self.require_use(field)?;
+            if explain {
+                self.require_disclose(field)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn browse(
         &self,
         filters: &crate::coordinator::RequestFilters,

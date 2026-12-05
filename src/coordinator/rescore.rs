@@ -39,7 +39,8 @@ impl CoordinatorServiceImpl {
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard;
         if !field.is_empty() || self.document_visibility.is_some() {
-            for shard in 0..self.node_addrs.len() {
+            let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
+            for shard in asked {
                 by_shard.entry(shard as u32).or_default();
             }
         }
@@ -120,7 +121,8 @@ impl CoordinatorServiceImpl {
         let mut by_shard = by_shard.clone();
         if self.document_visibility.is_some() || !score_stages.is_empty() {
             // Empty owners still acknowledge authority and stage columns.
-            for shard in 0..self.node_addrs.len() {
+            let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
+            for shard in asked {
                 by_shard.entry(shard as u32).or_default();
             }
         }
@@ -169,6 +171,7 @@ impl CoordinatorServiceImpl {
         field: &str,
     ) -> Result<Vec<(usize, HashSet<u64>, VectorRescoreTask)>, Status> {
         let mut tasks = Vec::with_capacity(by_shard.len());
+        let deadline = self.fanout_deadline();
         for (shard, ids) in by_shard {
             let claim = self.query_read_versions.as_ref().expect("pinned reads")[shard as usize];
             let requested: HashSet<u64> = ids.iter().copied().collect();
@@ -181,11 +184,13 @@ impl CoordinatorServiceImpl {
                 candidate_ids: ids,
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
+            let asked = self.shard_call(shard as usize, deadline);
             tasks.push((
                 shard as usize,
                 requested,
                 tokio::spawn(async move {
-                    client.vector_rescore(request).await.map(|r| r.into_inner())
+                    let call = client.vector_rescore(request);
+                    asked.answer("vector rescore", call).await
                 }),
             ));
         }
@@ -202,6 +207,7 @@ impl CoordinatorServiceImpl {
         score_stages: &[crate::pb::ScoreStage],
     ) -> Result<Vec<(u32, HashSet<u64>, Bm25RescoreTask)>, Status> {
         let mut tasks = Vec::with_capacity(by_shard.len());
+        let deadline = self.fanout_deadline();
         for (shard, ids) in by_shard {
             let node = self.node_addrs.get(shard as usize).ok_or_else(|| {
                 Status::failed_precondition("BM25 rescore candidate owner is outside the read set")
@@ -222,14 +228,15 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
             };
             let mut client = self.node_client(node)?;
+            let asked = self.shard_call(shard as usize, deadline);
             tasks.push((
                 shard,
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();
-                    client.bm25_rescore(request).await.map(|response| {
-                        (started.elapsed().as_secs_f32() * 1e3, response.into_inner())
-                    })
+                    let call = client.bm25_rescore(request);
+                    let response = asked.answer("BM25 rescore", call).await?;
+                    Ok((started.elapsed().as_secs_f32() * 1e3, response))
                 }),
             ));
         }
