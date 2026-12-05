@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::segments::SegmentCatalog;
+use crate::segments::{SegmentCatalog, SegmentSetManifest};
 use crate::wal;
 
 use super::recovery::CommitMarker;
@@ -46,9 +46,9 @@ pub fn recover_interrupted(index_path: &Path) {
     let marker = read_marker(&path);
     let kept = marker.manifest_kept.then(|| read_copy(&path, &copy));
     announce(&path, &marker);
-    restore_manifest(&root, kept.as_deref());
+    restore_manifest(&root, kept.as_ref().map(|(bytes, _)| bytes.as_slice()));
     step_done();
-    remove_unpublished_segments(&root);
+    remove_unpublished_segments(&root, kept.as_ref().map(|(_, manifest)| manifest));
     step_done();
     restore_live_docs(index_path, &marker);
     step_done();
@@ -109,11 +109,11 @@ fn read_marker(path: &Path) -> CommitMarker {
     serde_json::from_slice(&bytes).unwrap_or_else(|error| unreadable(path, error))
 }
 
-/// The manifest copy the marker's cutover kept, read and parsed before
-/// anything changes. The copy is written before the marker and removed
-/// only after it, so a marker that names a copy without one that parses is
-/// a state the cutover never leaves, and a hard stop.
-fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
+/// The manifest copy the marker's cutover kept, as bytes and parsed, read
+/// before anything changes. The copy is written before the marker and
+/// removed only after it, so a marker that names a copy without one that
+/// parses is a state the cutover never leaves, and a hard stop.
+fn read_copy(marker: &Path, copy: &Path) -> (Vec<u8>, SegmentSetManifest) {
     let bytes = match std::fs::read(copy) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -121,13 +121,13 @@ fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
         }
         Err(error) => panic!("compaction rollback: read {}: {error}", copy.display()),
     };
-    if let Err(error) = SegmentCatalog::parse_manifest(&bytes) {
-        impossible(
+    match SegmentCatalog::parse_manifest(&bytes) {
+        Ok(manifest) => (bytes, manifest),
+        Err(error) => impossible(
             marker,
             format!("{} does not parse ({error})", copy.display()),
-        );
+        ),
     }
-    bytes
 }
 
 fn impossible(marker: &Path, copy_state: String) -> ! {
@@ -142,7 +142,7 @@ fn announce(path: &Path, marker: &CommitMarker) {
     if marker.walless {
         eprintln!(
             "compaction: {} names a from-segments cutover that never committed; rolling back to \
-             the manifest the cutover kept",
+             the catalog the cutover found",
             path.display()
         );
     } else {
@@ -239,21 +239,19 @@ fn restore_manifest(root: &Path, kept: Option<&[u8]>) {
     must("fsync", crate::postings::fsync_parent(&live));
 }
 
-/// Remove every segment directory the restored catalog does not publish:
+/// Remove every segment directory the restored manifest does not publish:
 /// the staged outputs, whatever the new generation sealed before a commit
 /// that never came (the restored epoch hands those ids out again), and
-/// staging temporaries. A catalog restored to no manifest publishes none.
-fn remove_unpublished_segments(root: &Path) {
-    let published: BTreeSet<String> = SegmentCatalog::read_manifest(root)
-        .unwrap_or_else(|error| panic!("compaction rollback: read the segment set: {error}"))
-        .map(|manifest| {
-            manifest
-                .segments
-                .into_iter()
-                .map(|segment| segment.segment_id)
-                .collect()
-        })
-        .unwrap_or_default();
+/// staging temporaries. The set comes from the copy the rollback wrote
+/// back, not from a fresh read of the disk, which could mistake a manifest
+/// it fails to stat for none; a catalog restored to no manifest publishes
+/// nothing.
+fn remove_unpublished_segments(root: &Path, restored: Option<&SegmentSetManifest>) {
+    let published: BTreeSet<&str> = restored
+        .iter()
+        .flat_map(|manifest| &manifest.segments)
+        .map(|segment| segment.segment_id.as_str())
+        .collect();
     let dir = root.join("segments");
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -271,7 +269,7 @@ fn remove_unpublished_segments(root: &Path) {
             continue;
         }
         eprintln!(
-            "compaction: rollback removes {}, which the restored catalog does not publish",
+            "compaction: rollback removes {}, which the restored manifest does not publish",
             entry.path().display()
         );
         must(

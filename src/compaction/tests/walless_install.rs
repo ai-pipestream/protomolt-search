@@ -304,8 +304,8 @@ async fn a_failed_marker_write_leaves_another_runs_marker_alone() {
 }
 
 /// A marker left on disk with nothing pending: the next open rolls back to
-/// the manifest it names, so nothing is flushed, sealed or published
-/// meanwhile.
+/// the catalog its cutover found, so nothing is flushed, sealed or
+/// published meanwhile.
 pub(super) async fn refuses_to_flush_past_the_marker(node: &NodeServiceImpl) {
     let node = node.clone();
     let refusals = tokio::task::spawn_blocking(move || {

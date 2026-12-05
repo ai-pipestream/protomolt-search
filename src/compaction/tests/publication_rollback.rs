@@ -1,5 +1,6 @@
-//! What a failed cutover leaves on a shard with a WAL that has never sealed:
-//! its catalog has no manifest, so the rollback has none to return to.
+//! What a WAL cutover that fails once its manifest is on disk leaves: the
+//! catalog it found, with the manifest it kept, or with none on a shard
+//! that has never sealed.
 
 use super::wal_install::{append_rows, reopen_serves_and_compacts, texts, wal_shard};
 use super::walless_fixture::served_texts;
@@ -41,10 +42,10 @@ enum AfterPublication {
     Adoption,
 }
 
-/// Compact on this thread with the cutover failing at `fault`. Nothing has
-/// sealed and the marker is another file, so the next manifest the thread
-/// writes is the cutover's publication.
-fn compact_failing(node: &NodeServiceImpl, fault: AfterPublication) -> Status {
+/// Compact on this thread with the cutover failing at `fault`. A run with a
+/// WAL seals nothing, and the manifest copy and the marker are other files,
+/// so the next manifest the thread writes is the cutover's publication.
+fn compact_failing(node: &NodeServiceImpl, fault: AfterPublication) {
     use super::super::cutover::FAIL_ADOPTION;
     use crate::segments::FAIL_SET_SYNC;
     let armed = match fault {
@@ -61,11 +62,10 @@ fn compact_failing(node: &NodeServiceImpl, fault: AfterPublication) -> Status {
     );
     assert_eq!(status.code(), tonic::Code::Internal, "{status}");
     let expected = match fault {
-        AfterPublication::ManifestSync => "injected directory sync failure",
-        AfterPublication::Adoption => "injected adoption failure",
+        AfterPublication::ManifestSync => "publish the compacted set: injected directory sync",
+        AfterPublication::Adoption => "injected adoption failure after the publication",
     };
     assert!(status.message().contains(expected), "{status}");
-    status
 }
 
 /// The cutover's manifest reaches disk and the run then fails and rolls
@@ -74,7 +74,7 @@ fn compact_failing(node: &NodeServiceImpl, fault: AfterPublication) -> Status {
 /// with one in place every later Flush would refuse until a reopen, which
 /// drops the rows no Flush could ack. The rows the tail held and the rows
 /// written after the failed run flush and survive a reopen.
-fn run_failure_after_publication(fault: AfterPublication) {
+fn run_unsealed_failure_after_publication(fault: AfterPublication) {
     let (config, node) = wal_shard(&format!("unsealed-{fault:?}"));
     append_rows(&node, "row", 4);
     let index_path = config.index_path.clone().unwrap();
@@ -97,16 +97,70 @@ fn run_failure_after_publication(fault: AfterPublication) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_publication_landed_before_a_failure_on_an_unsealed_shard_leaves_no_manifest() {
-    tokio::task::spawn_blocking(|| run_failure_after_publication(AfterPublication::ManifestSync))
-        .await
-        .unwrap();
+    tokio::task::spawn_blocking(|| {
+        run_unsealed_failure_after_publication(AfterPublication::ManifestSync)
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_publication_before_a_failure_on_an_unsealed_shard_leaves_no_manifest() {
-    tokio::task::spawn_blocking(|| run_failure_after_publication(AfterPublication::Adoption))
-        .await
-        .unwrap();
+    tokio::task::spawn_blocking(|| {
+        run_unsealed_failure_after_publication(AfterPublication::Adoption)
+    })
+    .await
+    .unwrap();
+}
+
+/// The same failures on a shard that has sealed: the cutover kept its
+/// manifest, and the rollback writes it back byte for byte and keeps the
+/// sealed segment, so the shard flushes on and a reopen serves every row.
+fn run_sealed_failure_after_publication(fault: AfterPublication) {
+    let (config, node) = wal_shard(&format!("sealed-{fault:?}"));
+    append_rows(&node, "row", 4);
+    node.flush_index().unwrap();
+    let index_path = config.index_path.clone().unwrap();
+    let root = crate::node::segments_root(&index_path);
+    let manifest = SegmentCatalog::manifest_path(&root);
+    let before = std::fs::read(&manifest).unwrap();
+    let sealed = segment_dirs(&index_path);
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    append_rows(&node, "mid", 2);
+
+    compact_failing(&node, fault);
+    assert!(!marker_path(&index_path).exists());
+    assert!(!manifest_backup_path(&root).exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(segment_dirs(&index_path), sealed);
+    assert!(!wal::gen_dir(&wal::wal_dir(&index_path), 1).exists());
+    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+
+    append_rows(&node, "later", 2);
+    node.flush_index().unwrap();
+    let all = texts(&[("row", 4), ("mid", 2), ("later", 2)]);
+    assert_eq!(served_texts(&node), all);
+    drop(node);
+    reopen_serves_and_compacts(&config, all);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_landed_before_a_failure_on_a_sealed_shard_restores_its_manifest() {
+    tokio::task::spawn_blocking(|| {
+        run_sealed_failure_after_publication(AfterPublication::ManifestSync)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_publication_before_a_failure_on_a_sealed_shard_restores_its_manifest() {
+    tokio::task::spawn_blocking(|| {
+        run_sealed_failure_after_publication(AfterPublication::Adoption)
+    })
+    .await
+    .unwrap();
 }
 
 /// A restart while the cutover of a shard that never sealed is pending its

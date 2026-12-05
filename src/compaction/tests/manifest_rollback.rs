@@ -13,9 +13,12 @@ fn at_epoch(epoch: u64) -> SegmentSetManifest {
     }
 }
 
-/// An interrupted cutover's marker over a catalog root whose manifest is
-/// `on_disk`, with the manifest copy the cutover kept, if it kept one;
-/// returns the index path.
+/// The output the interrupted cutover staged under the catalog.
+const STAGED: &str = "cmp-000001-0000";
+
+/// An interrupted WAL cutover over a catalog root whose manifest is
+/// `on_disk`: its marker, its staged output, the log generation it wrote,
+/// and the manifest copy it kept, if it kept one. Returns the index path.
 fn interrupted(
     label: &str,
     kept: Option<&SegmentSetManifest>,
@@ -23,7 +26,8 @@ fn interrupted(
 ) -> PathBuf {
     let index_path = temp_shard_dir(label).join("shard.tv");
     let root = crate::node::segments_root(&index_path);
-    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(SegmentCatalog::segment_dir(&root, STAGED)).unwrap();
+    std::fs::create_dir_all(wal::gen_dir(&wal::wal_dir(&index_path), 1)).unwrap();
     if let Some(kept) = kept {
         crate::segments::write_manifest_file(&manifest_backup_path(&root), kept).unwrap();
     }
@@ -34,10 +38,10 @@ fn interrupted(
     let marker = CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: 0,
-        new_wal_generation: 0,
-        walless: true,
+        new_wal_generation: 1,
+        walless: false,
         work_dir: default_work_dir(&index_path),
-        staged_segments: Vec::new(),
+        staged_segments: vec![STAGED.into()],
         replaced_segments: Vec::new(),
         live_docs_kept: false,
         manifest_kept: kept.is_some(),
@@ -46,12 +50,14 @@ fn interrupted(
     index_path
 }
 
-/// The rollback ended: no marker or copy is left, and the live manifest is
-/// `expected`.
+/// The rollback ended: no marker, copy, staged output or rewritten log
+/// generation is left, and the live manifest is `expected`.
 fn assert_rolled_back_to(index_path: &Path, expected: Option<&SegmentSetManifest>) {
     let root = crate::node::segments_root(index_path);
     assert!(!marker_path(index_path).exists());
     assert!(!manifest_backup_path(&root).exists());
+    assert!(!SegmentCatalog::segment_dir(&root, STAGED).exists());
+    assert!(!wal::gen_dir(&wal::wal_dir(index_path), 1).exists());
     assert_eq!(
         SegmentCatalog::read_manifest(&root).unwrap().as_ref(),
         expected
@@ -73,6 +79,25 @@ fn keeping_copies_only_a_manifest_that_is_there() {
     assert_eq!(keep_manifest(&root).unwrap().as_ref(), Some(&published));
     let copy = std::fs::read(manifest_backup_path(&root)).unwrap();
     assert_eq!(SegmentCatalog::parse_manifest(&copy).unwrap(), published);
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+/// A manifest the cutover cannot read is not taken for none, which would let
+/// the rollback remove it and every segment: the cutover refuses before it
+/// writes a copy or a marker.
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_cannot_be_read_is_not_taken_for_none() {
+    let root = temp_shard_dir("keep-unreadable").join("shard.tv.segments");
+    std::fs::create_dir_all(&root).unwrap();
+    // A link to itself fails every read with something other than "not
+    // found", where a check for existence answers "absent".
+    let live = SegmentCatalog::manifest_path(&root);
+    std::os::unix::fs::symlink(&live, &live).unwrap();
+    assert!(!live.exists());
+    let refusal = keep_manifest(&root).unwrap_err();
+    assert!(refusal.contains("read the segment set"), "{refusal}");
+    assert!(!manifest_backup_path(&root).exists());
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
 
@@ -119,7 +144,7 @@ fn a_kept_copy_is_restored_whatever_it_holds() {
 /// A rollback to no manifest cut short after any of its steps runs again at
 /// the next open and ends in the same place: the manifest goes in the first
 /// step and stays gone, and the marker, which says there was none, stays
-/// until the last.
+/// until the last. The staged output and the log generation go on the way.
 #[test]
 fn a_rollback_to_no_manifest_cut_short_after_any_step_runs_again() {
     use crate::compaction::rollback::INTERRUPT_ROLLBACK;
@@ -131,7 +156,7 @@ fn a_rollback_to_no_manifest_cut_short_after_any_step_runs_again() {
         INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
         let cut_short = std::panic::catch_unwind(|| recover_interrupted(&index_path)).is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
-        assert_eq!(marker_path(&index_path).exists(), cut_short && steps < 4);
+        assert_eq!(marker_path(&index_path).exists(), cut_short && steps < 5);
         assert!(!SegmentCatalog::manifest_path(&root).exists());
 
         recover_interrupted(&index_path);
@@ -139,8 +164,9 @@ fn a_rollback_to_no_manifest_cut_short_after_any_step_runs_again() {
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         if !cut_short {
             // Removing the manifest, removing unpublished segments,
-            // restoring the sidecar and removing the marker.
-            assert_eq!(steps, 5, "a rollback without a WAL has four steps");
+            // restoring the sidecar, removing the log generation and
+            // removing the marker.
+            assert_eq!(steps, 6, "a rollback with a WAL has five steps");
             break;
         }
         steps += 1;
