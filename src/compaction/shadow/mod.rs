@@ -268,7 +268,7 @@ impl NodeServiceImpl {
                 return Err(Status::failed_precondition(format!(
                     "field {name:?}: the replay analyzed under fingerprint {got:#x} but the \
                      shard holds {fingerprint:#x}; the analysis backend does not reproduce the \
-                     shard's term identity",
+                     shard's term identity and corpus sentence language",
                 )));
             }
         }
