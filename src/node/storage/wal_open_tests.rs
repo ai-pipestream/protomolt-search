@@ -153,7 +153,10 @@ fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
         Err(_) => panic!("the open panicked instead of refusing"),
     };
     assert_eq!(log_files(&wal_dir), log, "a refused open changes no log");
-    assert!(refusal.contains(&linked.display().to_string()), "{refusal}");
+    assert!(
+        refusal.contains(&linked.display().to_string()) && refusal.contains("read segment set"),
+        "{refusal}"
+    );
 
     std::fs::remove_file(&linked).unwrap();
     std::fs::rename(set_aside(&linked), &linked).unwrap();

@@ -22,8 +22,9 @@ from replacing the disk manifest using the older in-memory snapshot.
 
 Only a `segments.json` path with nothing at it reads as a catalog that has
 published nothing. A manifest that is there but cannot be read (a link to a
-missing file included), or does not parse, refuses the open before the
-catalog is served or the log is opened. Taken for none, it would make a WAL
+missing file, or a catalog root linked to a missing directory, included), or
+does not parse, refuses the open before the catalog is served or the log is
+opened. Taken for none, it would make a WAL
 shard cut its log back to a catalog tip of 0.
 
 An append retry with the same segment id verifies its generation, positional

@@ -72,6 +72,21 @@ fn a_root_linked_to_a_missing_directory_refuses_every_read() {
     std::fs::remove_dir_all(&parent).unwrap();
 }
 
+/// A catalog root that is a link to a directory that is there is the
+/// catalog in that directory: with no manifest in it, nothing is published.
+#[cfg(unix)]
+#[test]
+fn a_root_linked_to_a_directory_that_is_there_reads_its_catalog() {
+    let parent = temp_root("root-link-there");
+    let root = parent.join("catalog");
+    std::fs::create_dir_all(parent.join("volume")).unwrap();
+    std::os::unix::fs::symlink(parent.join("volume"), &root).unwrap();
+    assert!(SegmentCatalog::read_manifest(&root).unwrap().is_none());
+    assert_eq!(OpenedSegmentSet::open(&root).unwrap().len(), 0);
+    SegmentCatalog::open(&root).unwrap();
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
 /// A manifest that does not parse refuses every read too, naming it.
 #[test]
 fn a_manifest_that_does_not_parse_refuses_every_read() {
