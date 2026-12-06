@@ -1,0 +1,57 @@
+//! Reading a catalog's set manifest: only a missing one reads as none.
+
+use super::*;
+
+fn temp_root(label: &str) -> PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "segment-manifest-read-{label}-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// Every way to read the manifest refuses, naming it and saying `what`.
+fn assert_every_read_refuses(root: &Path, what: &str) {
+    let path = SegmentCatalog::manifest_path(root).display().to_string();
+    for refusal in [
+        SegmentCatalog::read_manifest(root).map(|_| ()).unwrap_err(),
+        OpenedSegmentSet::open(root).map(|_| ()).unwrap_err(),
+        SegmentCatalog::open(root).map(|_| ()).unwrap_err(),
+    ] {
+        assert!(
+            refusal.contains(&path) && refusal.contains(what),
+            "{refusal}"
+        );
+    }
+}
+
+/// A missing manifest is a catalog that has published nothing. One that is
+/// there but cannot be read (a symlink to itself fails every read with
+/// something other than "not found") refuses every read, where a check for
+/// existence would have answered "absent".
+#[cfg(unix)]
+#[test]
+fn only_a_missing_manifest_reads_as_none() {
+    let root = temp_root("unreadable");
+    assert!(SegmentCatalog::read_manifest(&root).unwrap().is_none());
+    assert_eq!(OpenedSegmentSet::open(&root).unwrap().len(), 0);
+    let path = SegmentCatalog::manifest_path(&root);
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    assert!(!path.exists());
+    assert_every_read_refuses(&root, "read segment set");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A manifest that does not parse refuses every read too, naming it.
+#[test]
+fn a_manifest_that_does_not_parse_refuses_every_read() {
+    let root = temp_root("torn");
+    std::fs::write(SegmentCatalog::manifest_path(&root), b"{ torn").unwrap();
+    assert_every_read_refuses(&root, "parse segment set");
+    std::fs::remove_dir_all(&root).unwrap();
+}
