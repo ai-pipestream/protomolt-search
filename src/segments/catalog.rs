@@ -92,15 +92,25 @@ impl SegmentCatalog {
     }
 
     /// The catalog root's set manifest as written on disk, `None` only when
-    /// the root has none. Any other error reading it is returned: a caller
-    /// that took an unreadable manifest for none would treat a catalog with
-    /// published segments as one that has published nothing.
+    /// nothing is at its path. Any other error reading it is returned: a
+    /// caller that took an unreadable manifest for none would treat a
+    /// catalog with published segments as one that has published nothing.
     pub fn read_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
         let path = root.join(SET_FILE);
+        let failed = |error: &dyn std::fmt::Display| {
+            format!("{}: read segment set: {error}", path.display())
+        };
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("read segment set {}: {error}", path.display())),
+            // A link whose target is missing is there all the same.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return match std::fs::symlink_metadata(&path) {
+                    Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Ok(_) => Err(failed(&"a link to a missing file")),
+                    Err(other) => Err(failed(&other)),
+                };
+            }
+            Err(error) => return Err(failed(&error)),
         };
         Self::parse_manifest(&bytes)
             .map(Some)

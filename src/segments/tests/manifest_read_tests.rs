@@ -31,9 +31,10 @@ fn assert_every_read_refuses(root: &Path, what: &str) {
 }
 
 /// A missing manifest is a catalog that has published nothing. One that is
-/// there but cannot be read (a symlink to itself fails every read with
-/// something other than "not found") refuses every read, where a check for
-/// existence would have answered "absent".
+/// there but cannot be read refuses every read, where a check for existence
+/// would have answered "absent": a link to itself fails every read with
+/// something other than "not found", and a link to a missing file fails
+/// with "not found" though the path holds the link.
 #[cfg(unix)]
 #[test]
 fn only_a_missing_manifest_reads_as_none() {
@@ -44,6 +45,10 @@ fn only_a_missing_manifest_reads_as_none() {
     std::os::unix::fs::symlink(&path, &path).unwrap();
     assert!(!path.exists());
     assert_every_read_refuses(&root, "read segment set");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(root.join("missing.json"), &path).unwrap();
+    assert!(!path.exists());
+    assert_every_read_refuses(&root, "a link to a missing file");
     std::fs::remove_dir_all(&root).unwrap();
 }
 

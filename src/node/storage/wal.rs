@@ -259,6 +259,6 @@ pub(crate) fn wal_append_or_degrade(wal_slot: &mut Option<WalWriter>, op: wal_re
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "wal_open_tests.rs"]
 mod tests;

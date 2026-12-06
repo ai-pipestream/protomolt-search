@@ -20,10 +20,11 @@ files when the manifest cannot be read. The catalog refuses a different
 publication while that acknowledgment is unresolved, preventing a later write
 from replacing the disk manifest using the older in-memory snapshot.
 
-Only a missing `segments.json` reads as a catalog that has published nothing.
-A manifest that is there but cannot be read, or does not parse, refuses the
-open before anything changes. Taken for none, it would make a WAL shard cut
-its log back to a catalog tip of 0.
+Only a `segments.json` path with nothing at it reads as a catalog that has
+published nothing. A manifest that is there but cannot be read (a link to a
+missing file included), or does not parse, refuses the open before the
+catalog is served or the log is opened. Taken for none, it would make a WAL
+shard cut its log back to a catalog tip of 0.
 
 An append retry with the same segment id verifies its generation, positional
 range, backend, partition metadata, and hashes of both its source and published
