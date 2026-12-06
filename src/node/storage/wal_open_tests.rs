@@ -97,28 +97,40 @@ fn served_texts(node: &NodeServiceImpl) -> Vec<String> {
         .collect()
 }
 
-/// A closed WAL shard with six flushed rows whose manifest was moved aside
-/// and replaced by a link to itself or, when `dangling`, to a file that is
-/// not there: either way a manifest that is there but cannot be read.
-/// Returns its configuration and the manifest's path.
-fn shard_with_unreadable_manifest(label: &str, dangling: bool) -> (NodeConfig, PathBuf) {
-    let (config, node) = wal_shard(label);
+/// How a manifest that is there cannot be read.
+#[derive(Clone, Copy, Debug)]
+enum Unreadable {
+    /// `segments.json` is a link to itself: every read fails, and not
+    /// with "not found".
+    LinkedToItself,
+    /// `segments.json` is a link to a file that is not there.
+    LinkedToMissingFile,
+    /// The catalog root is a link to a directory that is not there.
+    RootLinkedToMissingDirectory,
+}
+
+/// A closed WAL shard with six flushed rows, then the manifest or the
+/// catalog root moved aside and replaced by a link as `how` says. Returns
+/// its configuration and the path the link replaced.
+fn shard_with_unreadable_manifest(how: Unreadable) -> (NodeConfig, PathBuf) {
+    let (config, node) = wal_shard(&format!("{how:?}"));
     flush_rows(&node, "row", 4);
     flush_rows(&node, "later", 2);
     drop(node);
-    let index_path = config.index_path.as_ref().unwrap();
-    let manifest = crate::segments::SegmentCatalog::manifest_path(&segments_root(index_path));
-    std::fs::rename(&manifest, set_aside(&manifest)).unwrap();
-    let target = match dangling {
-        true => manifest.with_extension("json.missing"),
-        false => manifest.clone(),
+    let root = segments_root(config.index_path.as_ref().unwrap());
+    let manifest = crate::segments::SegmentCatalog::manifest_path(&root);
+    let (linked, target) = match how {
+        Unreadable::LinkedToItself => (manifest.clone(), manifest),
+        Unreadable::LinkedToMissingFile => (manifest, root.join("missing.json")),
+        Unreadable::RootLinkedToMissingDirectory => (root.clone(), root.with_extension("missing")),
     };
-    std::os::unix::fs::symlink(target, &manifest).unwrap();
-    (config, manifest)
+    std::fs::rename(&linked, set_aside(&linked)).unwrap();
+    std::os::unix::fs::symlink(target, &linked).unwrap();
+    (config, linked)
 }
 
-fn set_aside(manifest: &Path) -> PathBuf {
-    manifest.with_extension("json.aside")
+fn set_aside(path: &Path) -> PathBuf {
+    path.with_extension("aside")
 }
 
 /// A manifest that is there but cannot be read is not a catalog that has
@@ -127,7 +139,8 @@ fn set_aside(manifest: &Path) -> PathBuf {
 /// compaction from that log would keep no row. The open refuses, names the
 /// manifest, and leaves the catalog and the log as they were, so the shard
 /// serves and compacts every row once the manifest reads again.
-fn refuses_the_open_and_keeps_the_log(config: &NodeConfig, manifest: &Path) {
+fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
+    let (config, linked) = shard_with_unreadable_manifest(how);
     let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
     let log = log_files(&wal_dir);
     let opened = std::panic::catch_unwind(|| NodeServiceImpl::open(config.clone(), None));
@@ -140,13 +153,10 @@ fn refuses_the_open_and_keeps_the_log(config: &NodeConfig, manifest: &Path) {
         Err(_) => panic!("the open panicked instead of refusing"),
     };
     assert_eq!(log_files(&wal_dir), log, "a refused open changes no log");
-    assert!(
-        refusal.contains(&manifest.display().to_string()),
-        "{refusal}"
-    );
+    assert!(refusal.contains(&linked.display().to_string()), "{refusal}");
 
-    std::fs::remove_file(manifest).unwrap();
-    std::fs::rename(set_aside(manifest), manifest).unwrap();
+    std::fs::remove_file(&linked).unwrap();
+    std::fs::rename(set_aside(&linked), &linked).unwrap();
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     let mut expected: Vec<String> = (0..4).map(|i| format!("row{i} common")).collect();
     expected.extend((0..2).map(|i| format!("later{i} common")));
@@ -160,6 +170,25 @@ fn refuses_the_open_and_keeps_the_log(config: &NodeConfig, manifest: &Path) {
     served.sort();
     expected.sort();
     assert_eq!(served, expected);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// A node built over the shard without its open has nothing to refuse
+/// with: its WAL open stops on the manifest it cannot read, naming the
+/// link, before it takes a tip from it and cuts the log.
+fn stops_a_node_built_before_the_log(how: Unreadable) {
+    let (config, linked) = shard_with_unreadable_manifest(how);
+    let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
+    let log = log_files(&wal_dir);
+    let stopped = std::panic::catch_unwind(|| {
+        NodeServiceImpl::new(Some(fresh_index()), config.clone());
+    })
+    .unwrap_err();
+    let message = stopped.downcast_ref::<String>().unwrap();
+    assert!(message.contains(&linked.display().to_string()), "{message}");
+    assert_eq!(log_files(&wal_dir), log, "a node that stops changes no log");
+    remove_shard(&config);
 }
 
 fn remove_shard(config: &NodeConfig) {
@@ -167,51 +196,26 @@ fn remove_shard(config: &NodeConfig) {
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manifest_linked_to_itself_refuses_the_open_and_keeps_the_log() {
-    tokio::task::spawn_blocking(|| {
-        let (config, manifest) = shard_with_unreadable_manifest("self-link", false);
-        refuses_the_open_and_keeps_the_log(&config, &manifest);
-        remove_shard(&config);
-    })
-    .await
-    .unwrap();
+/// Each way a manifest that is there cannot be read, through `check`, on a
+/// blocking thread.
+async fn for_each_unreadable(check: fn(Unreadable)) {
+    for how in [
+        Unreadable::LinkedToItself,
+        Unreadable::LinkedToMissingFile,
+        Unreadable::RootLinkedToMissingDirectory,
+    ] {
+        tokio::task::spawn_blocking(move || check(how))
+            .await
+            .unwrap_or_else(|panic| panic!("{how:?}: {panic}"));
+    }
 }
 
-/// A link whose target is missing is a manifest that is there all the
-/// same, not a path with nothing at it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manifest_linked_to_a_missing_file_refuses_the_open_and_keeps_the_log() {
-    tokio::task::spawn_blocking(|| {
-        let (config, manifest) = shard_with_unreadable_manifest("dangling-link", true);
-        refuses_the_open_and_keeps_the_log(&config, &manifest);
-        remove_shard(&config);
-    })
-    .await
-    .unwrap();
+async fn an_unreadable_manifest_refuses_the_open_and_keeps_the_log() {
+    for_each_unreadable(refuses_the_open_and_keeps_the_log).await;
 }
 
-/// A node built over the shard without its open has nothing to refuse
-/// with: its WAL open stops on the manifest it cannot read, naming it,
-/// before it takes a tip from it and cuts the log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_built_over_an_unreadable_manifest_stops_before_the_log() {
-    tokio::task::spawn_blocking(|| {
-        let (config, manifest) = shard_with_unreadable_manifest("new-node", false);
-        let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
-        let log = log_files(&wal_dir);
-        let stopped = std::panic::catch_unwind(|| {
-            NodeServiceImpl::new(Some(fresh_index()), config.clone());
-        })
-        .unwrap_err();
-        let message = stopped.downcast_ref::<String>().unwrap();
-        assert!(
-            message.contains(&manifest.display().to_string()),
-            "{message}"
-        );
-        assert_eq!(log_files(&wal_dir), log, "a node that stops changes no log");
-        remove_shard(&config);
-    })
-    .await
-    .unwrap();
+    for_each_unreadable(stops_a_node_built_before_the_log).await;
 }

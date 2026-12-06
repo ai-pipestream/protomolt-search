@@ -52,6 +52,26 @@ fn only_a_missing_manifest_reads_as_none() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A catalog root that is a link to a directory that is not there is a
+/// catalog that is there all the same: every read refuses, naming the root.
+#[cfg(unix)]
+#[test]
+fn a_root_linked_to_a_missing_directory_refuses_every_read() {
+    let parent = temp_root("root-link");
+    let root = parent.join("catalog");
+    std::os::unix::fs::symlink(parent.join("missing"), &root).unwrap();
+    for refusal in [
+        SegmentCatalog::read_manifest(&root)
+            .map(|_| ())
+            .unwrap_err(),
+        OpenedSegmentSet::open(&root).map(|_| ()).unwrap_err(),
+        SegmentCatalog::open(&root).map(|_| ()).unwrap_err(),
+    ] {
+        assert!(refusal.contains(&root.display().to_string()), "{refusal}");
+    }
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
 /// A manifest that does not parse refuses every read too, naming it.
 #[test]
 fn a_manifest_that_does_not_parse_refuses_every_read() {

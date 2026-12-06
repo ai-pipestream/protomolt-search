@@ -97,20 +97,22 @@ impl SegmentCatalog {
     /// catalog with published segments as one that has published nothing.
     pub fn read_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
         let path = root.join(SET_FILE);
-        let failed = |error: &dyn std::fmt::Display| {
-            format!("{}: read segment set: {error}", path.display())
+        let failed = |at: &Path, error: &dyn std::fmt::Display| {
+            format!("{}: read segment set: {error}", at.display())
         };
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            // A link whose target is missing is there all the same.
+            // A link to a missing file, as the manifest or as the root, is
+            // there all the same: only nothing at the path reads as none.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return match std::fs::symlink_metadata(&path) {
-                    Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Ok(_) => Err(failed(&"a link to a missing file")),
-                    Err(other) => Err(failed(&other)),
-                };
+                for at in [path.as_path(), root] {
+                    if dangling_link(at).map_err(|error| failed(at, &error))? {
+                        return Err(failed(at, &"a link to a missing file"));
+                    }
+                }
+                return Ok(None);
             }
-            Err(error) => return Err(failed(&error)),
+            Err(error) => return Err(failed(&path, &error)),
         };
         Self::parse_manifest(&bytes)
             .map(Some)
@@ -225,5 +227,16 @@ impl SegmentCatalog {
             cleanup_staged(&self.root, std::slice::from_ref(&metadata));
         }
         published
+    }
+}
+
+/// Whether `path` is a link whose target is missing, where a read through
+/// it answers "not found" though the path holds the link.
+fn dangling_link(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(entry) if entry.file_type().is_symlink() => Ok(!path.try_exists()?),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
