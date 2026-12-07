@@ -12,6 +12,8 @@ use super::{Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, STALLE
 
 #[path = "cutover_install.rs"]
 mod install;
+#[cfg(test)]
+pub(super) use install::FAIL_ADOPTION;
 
 impl NodeServiceImpl {
     /// The tail loop and the cutover. Returns `(write-lock hold in ms,

@@ -24,7 +24,7 @@ fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let root = crate::node::segments_root(index_path);
     [
         SegmentCatalog::manifest_path(&root),
-        super::super::manifest_backup_path(&root),
+        manifest_backup_path(&root),
         marker_path(index_path),
     ]
     .into_iter()
@@ -95,7 +95,7 @@ fn run_pending_snapshot() {
         .pending_compaction
         .is_none());
     assert!(!marker_path(index_path).exists());
-    assert!(!super::super::manifest_backup_path(&crate::node::segments_root(index_path)).exists());
+    assert!(!manifest_backup_path(&crate::node::segments_root(index_path)).exists());
     let reopened = NodeServiceImpl::open(recipient.config.clone(), None).unwrap();
     assert_eq!(Fixture::texts(&reopened), texts);
     assert_eq!(
