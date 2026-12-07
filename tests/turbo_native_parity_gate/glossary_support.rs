@@ -28,6 +28,11 @@ impl ProbeDir {
     }
 }
 
+struct CrateArtifacts {
+    rlib: PathBuf,
+    search_dirs: Vec<PathBuf>,
+}
+
 fn find_glossary_rlib(deps: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<_> = std::fs::read_dir(deps)
         .ok()?
@@ -41,26 +46,78 @@ fn find_glossary_rlib(deps: &Path) -> Option<PathBuf> {
     candidates.pop()
 }
 
-fn dependency_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let parent = exe.parent().unwrap();
-    if find_glossary_rlib(parent).is_some() {
-        parent.to_path_buf()
-    } else {
-        parent.join("deps")
-    }
+fn has_compiled_artifact(dir: &Path) -> bool {
+    std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            entry
+                .path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| matches!(ext, "rlib" | "so" | "dylib"))
+        })
+    })
 }
 
-fn compile_probe(source: &Path, deps: &Path, binary: &Path) {
+fn out_dirs_under(pkg_dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(pkg_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("out"))
+        .filter(|out| out.is_dir())
+        .collect()
+}
+
+fn build_dir_artifacts(build_dir: &Path) -> Option<CrateArtifacts> {
+    let mut rlibs: Vec<_> = out_dirs_under(&build_dir.join("turbo-glossary"))
+        .into_iter()
+        .filter_map(|out| find_glossary_rlib(&out))
+        .collect();
+    rlibs.sort_by_key(|path| path.metadata().unwrap().modified().unwrap());
+    let rlib = rlibs.pop()?;
+    let search_dirs = std::fs::read_dir(build_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .flat_map(|pkg| out_dirs_under(&pkg.path()))
+        .filter(|out| has_compiled_artifact(out))
+        .collect();
+    Some(CrateArtifacts { rlib, search_dirs })
+}
+
+fn crate_artifacts() -> CrateArtifacts {
+    let exe = std::env::current_exe().unwrap();
+    let parent = exe.parent().unwrap();
+    for dir in [parent.to_path_buf(), parent.join("deps")] {
+        if let Some(rlib) = find_glossary_rlib(&dir) {
+            return CrateArtifacts {
+                rlib,
+                search_dirs: vec![dir],
+            };
+        }
+    }
+    let build_dir = parent
+        .ancestors()
+        .find(|dir| {
+            dir.file_name().is_some_and(|name| name == "build")
+                && dir.join("turbo-glossary").is_dir()
+        })
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| parent.join("build"));
+    build_dir_artifacts(&build_dir).expect("turbo_glossary rlib is built")
+}
+
+fn compile_probe(source: &Path, binary: &Path) {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let rlib = find_glossary_rlib(deps).expect("turbo_glossary rlib is built");
-    let output = Command::new(rustc)
-        .arg("--edition=2021")
-        .arg(source)
-        .arg("-L")
-        .arg(format!("dependency={}", deps.display()))
+    let artifacts = crate_artifacts();
+    let mut cmd = Command::new(rustc);
+    cmd.arg("--edition=2021").arg(source);
+    for dir in &artifacts.search_dirs {
+        cmd.arg("-L").arg(format!("dependency={}", dir.display()));
+    }
+    let output = cmd
         .arg("--extern")
-        .arg(format!("turbo_glossary={}", rlib.display()))
+        .arg(format!("turbo_glossary={}", artifacts.rlib.display()))
         .arg("-o")
         .arg(binary)
         .output()
@@ -75,7 +132,7 @@ fn compile_probe(source: &Path, deps: &Path, binary: &Path) {
 fn run_probe(source: &Path) -> BTreeMap<String, String> {
     let probe_dir = ProbeDir::new();
     let binary = probe_dir.0.join("turbo_glossary_probe");
-    compile_probe(source, &dependency_dir(), &binary);
+    compile_probe(source, &binary);
     let output = Command::new(&binary).output().unwrap();
     assert!(
         output.status.success(),
