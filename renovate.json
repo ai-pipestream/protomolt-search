@@ -5,7 +5,7 @@
       "matchManagers": ["cargo"],
       "matchFileNames": ["Cargo.toml"],
       "matchPackageNames": ["openraft"],
-      "allowedVersions": "=0.9.25"
+      "allowedVersions": "=0.9.26"
     },
     {
       "matchManagers": ["cargo"],

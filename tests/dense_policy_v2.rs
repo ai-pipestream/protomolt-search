@@ -9,12 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::coordinator::{dense_policy_drifts, CoordinatorServiceImpl};
 use pipestream_search::dense_policy::{
     fleet_fingerprint, local_host_profile, DenseExecutionPolicy, LiveIdentity,
 };
 use pipestream_search::hnsw::{HnswConfig, HNSW};
-use pipestream_search::metrics::dense_policy_drift_total;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::install_snapshot_from_request::Source;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -240,7 +239,6 @@ async fn auto_qualifies_hnsw_and_falls_back_exhaustively_on_scoring_fingerprint_
         .coordinator
         .clone()
         .with_dense_execution_policy(graph_policy(&drifted_live, 5, 10, None));
-    let before = dense_policy_drift_total();
     let fallback = run_query(
         &drifted,
         dense_request(&query_vector, 5, DenseExecutionMode::Auto),
@@ -255,7 +253,7 @@ async fn auto_qualifies_hnsw_and_falls_back_exhaustively_on_scoring_fingerprint_
     assert_eq!(fallback.coverage, DenseCoverage::ExhaustiveCertified as i32);
     assert!(!fallback.policy_qualified);
     assert!(fallback.fallback_reason.contains("scoring_fingerprint"));
-    assert!(dense_policy_drift_total() > before);
+    assert_eq!(dense_policy_drifts(&drifted), 1);
 
     let bound = fleet
         .coordinator
@@ -273,6 +271,7 @@ async fn auto_qualifies_hnsw_and_falls_back_exhaustively_on_scoring_fingerprint_
     assert_eq!(qualified.policy_id, "hnsw-v2");
     assert_eq!(qualified.candidate_depth, 10);
     assert_eq!(qualified.coverage, DenseCoverage::CandidateSet as i32);
+    assert_eq!(dense_policy_drifts(&bound), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -309,7 +308,7 @@ async fn assert_auto_fails_closed(
     query_vector: &[f32],
     expected_reason: &str,
 ) {
-    let before = dense_policy_drift_total();
+    assert_eq!(dense_policy_drifts(coordinator), 0);
     let outcome = run_query(
         coordinator,
         dense_request(query_vector, 5, DenseExecutionMode::Auto),
@@ -325,7 +324,7 @@ async fn assert_auto_fails_closed(
         "expected {expected_reason} in {:?}",
         outcome.fallback_reason
     );
-    assert!(dense_policy_drift_total() > before);
+    assert_eq!(dense_policy_drifts(coordinator), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
