@@ -72,7 +72,7 @@ fn failed_catalog_lookup_refuses_startup_and_preserves_sealed_shard() {
     let cause = fs::read(SegmentCatalog::manifest_path(&root)).unwrap_err();
     assert_ne!(cause.kind(), std::io::ErrorKind::NotFound);
     let expected = format!(
-        "read segment set {}: {cause}",
+        "{}: read segment set: {cause}",
         SegmentCatalog::manifest_path(&root).display()
     );
     assert_eq!(

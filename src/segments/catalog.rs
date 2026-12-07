@@ -91,19 +91,32 @@ impl SegmentCatalog {
         record(&current)
     }
 
-    /// The catalog root's set manifest as written on disk, `None` when the
-    /// root has none yet.
+    /// The catalog root's set manifest as written on disk, `None` only when
+    /// nothing is at its path. Any other error reading it is returned: a
+    /// caller that took an unreadable manifest for none would treat a
+    /// catalog with published segments as one that has published nothing.
     pub fn read_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
         let path = root.join(SET_FILE);
+        let failed = |at: &Path, error: &dyn std::fmt::Display| {
+            format!("{}: read segment set: {error}", at.display())
+        };
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("read segment set {}: {error}", path.display())),
+            // A link to a missing file, as the manifest or as the root, is
+            // there all the same: only nothing at the path reads as none.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                for at in [path.as_path(), root] {
+                    if dangling_link(at).map_err(|error| failed(at, &error))? {
+                        return Err(failed(at, &"a link to a missing target"));
+                    }
+                }
+                return Ok(None);
+            }
+            Err(error) => return Err(failed(&path, &error)),
         };
-        probe_set_format(&bytes)?;
-        serde_json::from_slice(&bytes)
+        Self::parse_manifest(&bytes)
             .map(Some)
-            .map_err(|error| format!("parse segment set {}: {error}", path.display()))
+            .map_err(|error| format!("{}: {error}", path.display()))
     }
 
     /// Parse a set manifest's bytes, refusing another format by its number
@@ -214,5 +227,16 @@ impl SegmentCatalog {
             cleanup_staged(&self.root, std::slice::from_ref(&metadata));
         }
         published
+    }
+}
+
+/// Whether `path` is a link whose target is missing, where a read through
+/// it answers "not found" though the path holds the link.
+fn dangling_link(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(entry) if entry.file_type().is_symlink() => Ok(!path.try_exists()?),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }

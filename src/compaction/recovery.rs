@@ -153,20 +153,15 @@ pub(super) fn keep_live_docs(index_path: &Path) -> std::io::Result<bool> {
 /// Keep a copy of the segment-set manifest as the cutover finds it, for a
 /// rollback to write back. Returns the manifest, `None` when the catalog
 /// has published none: there is nothing to copy, and the marker says so.
-/// Only a manifest that is not there counts as none, since the rollback of
-/// a marker that records none removes whatever manifest is on disk and
-/// every segment; any other error reading it refuses the cutover.
+/// A manifest that is there but cannot be read refuses the cutover, since
+/// the rollback of a marker that records none removes whatever manifest is
+/// on disk and every segment.
 pub(super) fn keep_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
-    let live = SegmentCatalog::manifest_path(root);
-    let bytes = match std::fs::read(&live) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read the segment set {}: {error}", live.display())),
-    };
-    let manifest = SegmentCatalog::parse_manifest(&bytes)
-        .map_err(|error| format!("{}: {error}", live.display()))?;
-    crate::segments::write_manifest_file(&manifest_backup_path(root), &manifest)?;
-    Ok(Some(manifest))
+    let manifest = SegmentCatalog::read_manifest(root)?;
+    if let Some(manifest) = &manifest {
+        crate::segments::write_manifest_file(&manifest_backup_path(root), manifest)?;
+    }
+    Ok(manifest)
 }
 
 /// A test's injected failure at `step`, once, when one is armed there.
