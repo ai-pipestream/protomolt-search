@@ -31,6 +31,17 @@ pub const MAX_FRAME_BYTES: usize = 64 << 20;
 fn storage(error: impl std::fmt::Display) -> Status {
     Status::internal(format!("replay journal: {error}"))
 }
+
+fn exclusive_open(error: redb::DatabaseError) -> Status {
+    match error {
+        redb::DatabaseError::DatabaseAlreadyOpen | redb::DatabaseError::LockProtocolMismatch => {
+            Status::failed_precondition(format!(
+                "exclusive replay journal lock unavailable: {error}"
+            ))
+        }
+        other => storage(other),
+    }
+}
 fn decode<T: Message + Default>(bytes: &[u8]) -> Result<T, Status> {
     let value = T::decode(bytes).map_err(|e| Status::data_loss(format!("replay journal: {e}")))?;
     if value.encode_to_vec() != bytes {
@@ -121,16 +132,15 @@ impl ReplayJournal {
                     storage(e)
                 }
             })?;
-        file.try_lock().map_err(|e| {
-            Status::failed_precondition(format!("exclusive replay journal lock unavailable: {e}"))
-        })?;
         if !new && file.metadata().map_err(storage)?.len() == 0 {
             return Err(Status::data_loss("existing replay journal is empty"));
         }
         let mut builder = Database::builder();
         builder.set_cache_size(8 << 20);
         let backend = redb::backends::FileBackend::new(file.try_clone().map_err(storage)?);
-        let database = builder.create_with_backend(backend).map_err(storage)?;
+        let database = builder
+            .create_with_backend(backend)
+            .map_err(exclusive_open)?;
         let journal = Self {
             database,
             binding,

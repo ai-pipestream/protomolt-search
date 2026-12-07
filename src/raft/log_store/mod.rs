@@ -108,6 +108,15 @@ fn storage_status(error: impl std::fmt::Display) -> Status {
     Status::internal(format!("raft log storage: {error}"))
 }
 
+fn exclusive_open(error: redb::DatabaseError) -> Status {
+    match error {
+        redb::DatabaseError::DatabaseAlreadyOpen | redb::DatabaseError::LockProtocolMismatch => {
+            Status::failed_precondition(format!("raft log store exclusive lock: {error}"))
+        }
+        other => storage_status(other),
+    }
+}
+
 /// What the hosted store has applied, as a bound on purges.
 enum Floor {
     /// No store is bound (the log alone, in tests).

@@ -86,12 +86,15 @@ async fn restore_stages_an_exact_private_copy_with_backlog_and_physical_identity
             0o600
         );
     }
-    let competing_writer = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(destination.join("sources.redb"))
-        .unwrap();
-    assert!(competing_writer.try_lock().is_err());
+    // redb 5 holds exclusivity with its range lock, not a whole-file flock,
+    // so a second catalog open is what must fail while the restore is staged.
+    assert_eq!(
+        DocumentCatalog::open(&destination.join("sources.redb"), "books")
+            .err()
+            .unwrap()
+            .code(),
+        Code::FailedPrecondition
+    );
     assert_eq!(
         std::fs::read(bundle.join("source-backup.pb")).unwrap(),
         completion_before
@@ -128,7 +131,6 @@ async fn restore_stages_an_exact_private_copy_with_backlog_and_physical_identity
     );
     drop(reopened);
     drop(staged_index);
-    drop(competing_writer);
     drop(verified);
     assert!(!destination.exists());
 }

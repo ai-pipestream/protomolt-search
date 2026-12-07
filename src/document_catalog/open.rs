@@ -39,8 +39,9 @@ impl DocumentCatalog {
         })
     }
 
-    // Resolve expected managed metadata only after taking the existing file's
-    // exclusive lock, retained through validation and for the returned handle.
+    // Resolve expected managed metadata only after opening the existing file
+    // under redb's exclusive lock, retained through validation and for the
+    // returned handle.
     pub(super) fn open_file_resolving_binding(
         path: &Path,
         collection: &str,
@@ -83,16 +84,15 @@ impl DocumentCatalog {
         let new = create;
         #[cfg(any(test, feature = "fork-guard"))]
         let _handoff = crate::test_support::lock_handoff();
-        file.try_lock().map_err(|e| {
-            Status::failed_precondition(format!("exclusive document catalog lock unavailable: {e}"))
-        })?;
         if !new && file.metadata().map_err(storage)?.len() == 0 {
             return Err(Status::data_loss("existing document catalog is empty"));
         }
         let mut builder = Database::builder();
         builder.set_cache_size(CACHE_BYTES);
         let backend = redb::backends::FileBackend::new(file.try_clone().map_err(storage)?);
-        let database = builder.create_with_backend(backend).map_err(storage)?;
+        let database = builder
+            .create_with_backend(backend)
+            .map_err(exclusive_open)?;
         let (managed_binding, managed_activation) = resolve_binding(&database)?;
         let catalog = Self {
             database,
