@@ -1,10 +1,10 @@
 //! Keep WAL-less publication, serving adoption, and rollback under one fence.
 
 use super::super::recovery::{
-    keep_live_docs, write_marker_or_roll_back, CommitMarker, PendingCommit,
+    keep_live_docs, keep_manifest, write_marker_or_roll_back, CommitMarker, PendingCommit,
 };
 use super::super::rollback::recover_interrupted;
-use super::super::{manifest_backup_path, MARKER_FORMAT};
+use super::super::MARKER_FORMAT;
 use super::*;
 use crate::segments::CatalogCutover;
 
@@ -85,12 +85,9 @@ fn prepare_marker(
 ) -> Result<CommitMarker, Status> {
     let live_docs_kept = keep_live_docs(&pre.index_path)
         .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
-    let root = crate::node::segments_root(&pre.index_path);
-    let current = SegmentCatalog::read_manifest(&root)
+    let manifest_kept = keep_manifest(&crate::node::segments_root(&pre.index_path))
         .map_err(Status::internal)?
-        .unwrap_or_default();
-    crate::segments::write_manifest_file(&manifest_backup_path(&root), &current)
-        .map_err(Status::internal)?;
+        .is_some();
     Ok(CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: 0,
@@ -100,6 +97,7 @@ fn prepare_marker(
         staged_segments: prepared.staged_ids.clone(),
         replaced_segments: prepared.replaced_ids.clone(),
         live_docs_kept,
+        manifest_kept,
     })
 }
 

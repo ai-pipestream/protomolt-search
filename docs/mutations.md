@@ -161,20 +161,22 @@ A stale marker is one CompactShard refuses as stale: it is on disk while the
 node keeps serving with no cutover pending. The node leaves one only after a
 marker write that failed and left a marker it cannot read or that is not its
 own ("Crash safety"); otherwise something outside the node put it there. The
-shard serves what `segments.json` lists, and every Flush, seal, segment
+shard serves what its catalog published, and every Flush, seal, segment
 publication, snapshot install and WAL read refuses while the marker is
 there, so no row is acked that its rollback at the next open would drop. A
-new run would write its own copy over the one that rollback restores.
-Resolve it by hand without restarting the node first, since a restart rolls
-back to what the marker names (or stops on one it cannot read) and can drop
-the rows written since: remove the marker and `segments.json.pre-compact`,
-then `sync`, so a crash cannot bring the marker back. The shard then flushes
-again and keeps every row it serves; a kept `<index>.live.pre-compact` may
-stay, since nothing reads it without a marker and the next open removes it.
-Segment directories the marker names that `segments.json` does not list are
-not served; remove them too (a run without a WAL refuses an unpublished
-`cmp-*` directory by name). A rollback that panics in the running node is
-not this case: the node stops answering and no refusal is given.
+new run would write its own marker and manifest copy over the ones that
+rollback reads. Resolve it by hand without restarting the node first, since
+a restart rolls back to what the marker names (or stops on one it cannot
+read) and can drop the rows written since: remove the marker and
+`segments.json.pre-compact` (there is none when the cutover found no
+manifest to copy), then `sync`, so a crash cannot bring the marker back. The
+shard then flushes again and keeps every row it serves; a kept
+`<index>.live.pre-compact` may stay, since nothing reads it without a marker
+and the next open removes it. Segment directories the marker names that
+`segments.json` does not list are not served; remove them too (a run without
+a WAL refuses an unpublished `cmp-*` directory by name). A rollback that
+panics in the running node is not this case: the node stops answering and no
+refusal is given.
 
 ### A row caught between its two calls
 
@@ -223,18 +225,22 @@ retiring replaced segments. The superseded WAL generation stays as history.
 With only the original marker present, open rolls the interrupted cutover
 back to the generation it replaced. For a stale marker found while the
 shard is still serving, see the refusal above. To roll back, the node
-writes the manifest copy the cutover kept over `segments.json` (a catalog
-that had no manifest is left without one if the cutover had not published
-yet, and gets an empty one if it had), removes every segment directory that
-manifest does not publish (the staged outputs, whatever the new generation
-sealed, and staging temporaries), puts back the live-docs sidecar the
-cutover kept, removes the rewritten WAL generation, settles the marker
-removal using the same protocol and then retires the manifest copy. A
-rollback interrupted before settlement runs again on open. An open with
-neither marker nor settlement file syncs the marker parent before retiring
-leftover copies. A fresh shard with neither copy needs no cleanup. A
-marker that cannot be read, one of another format, or one without a
-manifest copy that parses (a state the cutover never leaves) stops the open
+writes the manifest copy the cutover kept over `segments.json`, removes
+every segment directory that manifest does not publish (the staged outputs,
+whatever the new generation sealed, and staging temporaries), puts back the
+live-docs sidecar the cutover kept, removes the rewritten WAL generation,
+settles the marker removal using the same protocol and then retires the
+manifest copy. A catalog that had published no manifest (a shard with a WAL
+that has never sealed) gives the cutover none to copy: the marker records
+that, and the rollback removes whatever `segments.json` is on disk instead
+(the cutover's publication, or one a Flush of the new generation published
+since), and with it every segment directory, so the catalog is again one
+that has published nothing. A rollback interrupted before settlement runs
+again on open; an open with neither marker nor settlement file syncs the
+marker parent before retiring leftover copies. A fresh shard with neither
+copy needs no cleanup. A marker that cannot be read, one of another format,
+or one that records a manifest copy when none that parses is on disk (a
+state the cutover never leaves) stops the open
 before anything changes. The generation the rollback returns to is the one
 the shard was on, which holds every row a Flush acked: the product's
 durability point is `Flush`, and no Flush acks and no WAL read serves a
@@ -254,14 +260,16 @@ where they are missing.
 
 Before the marker nothing is published. A run without a WAL whose install is
 refused there (the serving layout or snapshot changed, the catalog's
-publication is uncertain, the sidecar cannot be kept, or the manifest copy
-or the marker cannot be written) answers that refusal and removes its staged
-outputs and its work directory, so the same request runs once the cause is
-cleared; an uncertain publication is settled by reopening the shard. A run
-with a WAL refused there removes its staged outputs and, as after any of its
-failures, leaves the work directory. Only the kept sidecar and the manifest
-copy may stay (nothing reads them without a marker, the next open removes
-both, and the next cutover replaces both), and the copy's temporary file
+publication is uncertain, the sidecar cannot be kept, the manifest cannot be
+read, or the manifest copy or the marker cannot be written) answers that
+refusal and removes its staged outputs and its work directory, so the same
+request runs once the cause is cleared; an uncertain publication is settled
+by reopening the shard. A run with a WAL refused there removes its staged
+outputs and, as after any of its failures, leaves the work directory. Only
+the kept sidecar and the manifest copy may stay (nothing reads them without
+a marker, the next open removes both, and the next cutover replaces each one
+it keeps; a cutover that finds no manifest keeps no copy, and its marker
+ignores a leftover one), and the copy's temporary file
 `segments.json.pre-compact.tmp-<pid>` after a write that failed, which
 nothing reads and a run under another process id leaves alone.
 
@@ -269,19 +277,21 @@ On both paths, a marker whose rename landed before its directory sync failed
 counts as written and is rolled back at once, while the cutover still holds
 its fences; left for the next open, it would make every Flush and seal
 refuse until then. That rollback, like the one after a publication that
-fails past the marker, leaves the work directory. A marker on disk that is
-not the run's own (the preflight refuses one already there and nothing else
-in the node writes one during a run, so only something outside the node
+fails past the marker, leaves the work directory, and the shard goes on
+flushing: the manifest on disk is again the one its serving catalog
+published, or none on a shard that has never sealed. A marker on disk that
+is not the run's own (the preflight refuses one already there and nothing
+else in the node writes one during a run, so only something outside the node
 could have put it there; the check is defense in depth) is left in place:
-its rollback would restore the manifest copy and the sidecar copy this run
-just wrote. A marker that cannot be read is left in place too, and a run
-without a WAL keeps its staged outputs and its work directory after one, so
-the next run is refused by name. Either marker stays on disk as a stale
-marker (above), for an operator to resolve before the shard reopens. While
-any marker is on disk with no cutover pending, Flush, seals, segment
-publication, snapshot installs and WAL reads refuse, naming it, because the
-next open rolls the shard back to the manifest it names, or stops if it
-cannot read the marker.
+its rollback would restore the copies this run just wrote, or remove the
+manifest if that marker records none. A marker that cannot be read is left
+in place too, and a run without a WAL keeps its staged outputs and its work
+directory after one, so the next run is refused by name. Either marker stays
+on disk as a stale marker (above), for an operator to resolve before the
+shard reopens. While any marker is on disk with no cutover pending, Flush,
+seals, segment publication, snapshot installs and WAL reads refuse, naming
+it, because the next open rolls the shard back to the catalog its cutover
+found, or stops if it cannot read the marker.
 
 A failure before settlement starts leaves the cutover pending and a later
 Flush can retry. Interrupted unlink and sync calls retry on the local

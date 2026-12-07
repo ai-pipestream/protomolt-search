@@ -192,14 +192,15 @@ async fn compaction_rebuilds_the_graph_and_an_interrupted_publication_rolls_back
     std::fs::write(
         &marker,
         serde_json::json!({
-            "format": 2,
+            "format": 3,
             "old_wal_generation": 0,
             "new_wal_generation": 0,
             "walless": true,
             "work_dir": dir.join("work"),
             "staged_segments": ["cmp-interrupted"],
             "replaced_segments": published_ids,
-            "live_docs_kept": true
+            "live_docs_kept": true,
+            "manifest_kept": true
         })
         .to_string(),
     )
