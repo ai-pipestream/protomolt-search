@@ -107,7 +107,7 @@ impl SegmentCatalog {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 for at in [path.as_path(), root] {
                     if dangling_link(at).map_err(|error| failed(at, &error))? {
-                        return Err(failed(at, &"a link to a missing file"));
+                        return Err(failed(at, &"a link to a missing target"));
                     }
                 }
                 return Ok(None);
