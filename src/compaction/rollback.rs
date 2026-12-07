@@ -17,9 +17,10 @@ use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FOR
 /// the generation the compaction replaced, which holds every row a Flush
 /// acked: no Flush acks, and no WAL read serves a record, while a cutover
 /// is pending or while a marker is on disk without one. Every step can run
-/// again (the manifest is rewritten from the copy, the other steps skip
-/// what is already undone), and the marker goes last but for the copy, so
-/// a rollback that is itself interrupted runs again at the next open.
+/// again (the manifest is rewritten from the copy, or stays removed where
+/// the cutover found none, and the other steps skip what is already
+/// undone), and the marker goes last but for the copy, so a rollback that
+/// is itself interrupted runs again at the next open.
 /// Runs when a persisted shard opens; a shard without a marker only loses
 /// the copies a cutover left behind. Loud on stderr; a marker it cannot read,
 /// or a state the cutover cannot produce, is a hard stop that changes
@@ -43,11 +44,11 @@ pub fn recover_interrupted(index_path: &Path) {
         return;
     }
     let marker = read_marker(&path);
-    let kept = read_copy(&path, &copy);
+    let kept = marker.manifest_kept.then(|| read_copy(&path, &copy));
     announce(&path, &marker);
-    restore_manifest(&root, &kept);
+    restore_manifest(&root, kept.as_ref().map(|(bytes, _)| bytes.as_slice()));
     step_done();
-    remove_unpublished_segments(&root);
+    remove_unpublished_segments(&root, kept.as_ref().map(|(_, manifest)| manifest));
     step_done();
     restore_live_docs(index_path, &marker);
     step_done();
@@ -58,7 +59,9 @@ pub fn recover_interrupted(index_path: &Path) {
     must("remove the marker", std::fs::remove_file(&path));
     must("fsync", crate::postings::fsync_parent(&path));
     step_done();
-    retire_copy(&copy);
+    if kept.is_some() {
+        retire_copy(&copy);
+    }
     eprintln!(
         "compaction: rolled back; the work directory {} was left for inspection and a retry \
          refuses it until it is removed",
@@ -106,11 +109,11 @@ fn read_marker(path: &Path) -> CommitMarker {
     serde_json::from_slice(&bytes).unwrap_or_else(|error| unreadable(path, error))
 }
 
-/// The manifest copy the marker's cutover kept, read and parsed before
-/// anything changes. The copy is written before the marker and removed
-/// only after it, so a marker without a copy that parses is a state the
-/// cutover never leaves, and a hard stop.
-fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
+/// The manifest copy the marker's cutover kept, as bytes and parsed, read
+/// before anything changes. The copy is written before the marker and
+/// removed only after it, so a marker that names a copy without one that
+/// parses is a state the cutover never leaves, and a hard stop.
+fn read_copy(marker: &Path, copy: &Path) -> (Vec<u8>, SegmentSetManifest) {
     let bytes = match std::fs::read(copy) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -118,13 +121,13 @@ fn read_copy(marker: &Path, copy: &Path) -> Vec<u8> {
         }
         Err(error) => panic!("compaction rollback: read {}: {error}", copy.display()),
     };
-    if let Err(error) = SegmentCatalog::parse_manifest(&bytes) {
-        impossible(
+    match SegmentCatalog::parse_manifest(&bytes) {
+        Ok(manifest) => (bytes, manifest),
+        Err(error) => impossible(
             marker,
             format!("{} does not parse ({error})", copy.display()),
-        );
+        ),
     }
-    bytes
 }
 
 fn impossible(marker: &Path, copy_state: String) -> ! {
@@ -139,7 +142,7 @@ fn announce(path: &Path, marker: &CommitMarker) {
     if marker.walless {
         eprintln!(
             "compaction: {} names a from-segments cutover that never committed; rolling back to \
-             the manifest the cutover kept",
+             the catalog the cutover found",
             path.display()
         );
     } else {
@@ -203,16 +206,24 @@ fn remove_rewritten_generation(index_path: &Path, marker: &CommitMarker) {
     sync_dir(&wal_dir);
 }
 
-/// Write the kept manifest copy's bytes over the live manifest, unless the
-/// catalog had none. The copy stays until the marker is gone, so a
-/// rollback cut short finds it again.
-fn restore_manifest(root: &Path, kept: &[u8]) {
+/// Return the live manifest to what the cutover found. The kept copy's
+/// bytes are written over it, and the copy stays until the marker is gone,
+/// so a rollback cut short finds it again. Without a copy the catalog had
+/// published no manifest, and the one the cutover published is removed:
+/// the serving catalog still expects none, and refuses to publish over a
+/// manifest it never wrote.
+fn restore_manifest(root: &Path, kept: Option<&[u8]>) {
     use std::io::Write;
     let live = SegmentCatalog::manifest_path(root);
-    if copies_no_manifest(&live, kept) {
-        // Writing it would publish a manifest the catalog never had.
+    let Some(kept) = kept else {
+        match std::fs::remove_file(&live) {
+            // Not published yet, or a rollback cut short removed it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            removed => must("remove the manifest the cutover published", removed),
+        }
+        sync_dir(root);
         return;
-    }
+    };
     let mut tmp = live.clone().into_os_string();
     tmp.push(".rollback");
     let tmp = PathBuf::from(tmp);
@@ -228,30 +239,19 @@ fn restore_manifest(root: &Path, kept: &[u8]) {
     must("fsync", crate::postings::fsync_parent(&live));
 }
 
-/// Whether `kept` stands for a catalog that had no manifest: the cutover
-/// copies a missing manifest as the default one, and only its publication
-/// would have put a manifest in place since. Any doubt restores the copy.
-fn copies_no_manifest(live: &Path, kept: &[u8]) -> bool {
-    live.try_exists().is_ok_and(|exists| !exists)
-        && SegmentCatalog::parse_manifest(kept)
-            .is_ok_and(|copy| copy == SegmentSetManifest::default())
-}
-
 /// Remove every segment directory the restored manifest does not publish:
 /// the staged outputs, whatever the new generation sealed before a commit
 /// that never came (the restored epoch hands those ids out again), and
-/// staging temporaries.
-fn remove_unpublished_segments(root: &Path) {
-    let published: BTreeSet<String> = SegmentCatalog::read_manifest(root)
-        .unwrap_or_else(|error| panic!("compaction rollback: read the segment set: {error}"))
-        .map(|manifest| {
-            manifest
-                .segments
-                .into_iter()
-                .map(|segment| segment.segment_id)
-                .collect()
-        })
-        .unwrap_or_default();
+/// staging temporaries. The set comes from the copy the rollback wrote
+/// back, not from a fresh read of the disk, which could mistake a manifest
+/// it fails to stat for none; a catalog restored to no manifest publishes
+/// nothing.
+fn remove_unpublished_segments(root: &Path, restored: Option<&SegmentSetManifest>) {
+    let published: BTreeSet<&str> = restored
+        .iter()
+        .flat_map(|manifest| &manifest.segments)
+        .map(|segment| segment.segment_id.as_str())
+        .collect();
     let dir = root.join("segments");
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -265,7 +265,7 @@ fn remove_unpublished_segments(root: &Path) {
             .file_name()
             .to_str()
             .is_some_and(|id| published.contains(id));
-        if published || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if published || !entry_is_dir(&entry) {
             continue;
         }
         eprintln!(
@@ -278,6 +278,27 @@ fn remove_unpublished_segments(root: &Path) {
         );
     }
     sync_dir(&dir);
+}
+
+/// Whether a `segments/` entry is a directory. An entry whose type cannot
+/// be read stops the rollback: skipping it would leave an unpublished
+/// segment on disk, and the next seal that hands out its id would refuse.
+fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
+    let kind = || {
+        #[cfg(test)]
+        if FAIL_ENTRY_TYPE.with(std::cell::Cell::take) {
+            return Err(std::io::Error::other("injected failure"));
+        }
+        entry.file_type()
+    };
+    kind()
+        .unwrap_or_else(|error| {
+            panic!(
+                "compaction rollback: read the type of {}: {error}",
+                entry.path().display()
+            )
+        })
+        .is_dir()
 }
 
 /// Sync `dir` itself when it exists, so the removals in it are durable
@@ -308,6 +329,9 @@ thread_local! {
     /// many of its steps have run.
     pub(super) static INTERRUPT_ROLLBACK: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+
+    /// Fails the next read of a `segments/` entry's type on this thread.
+    static FAIL_ENTRY_TYPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

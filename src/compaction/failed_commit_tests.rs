@@ -152,7 +152,7 @@ fn run_interrupted_rollbacks() {
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
         // The marker goes in the last step but one; the copy, after it.
         assert_eq!(marker_path(&index_path).is_file(), interrupted && steps < 5);
-        let copy = super::super::manifest_backup_path(&crate::node::segments_root(&index_path));
+        let copy = manifest_backup_path(&crate::node::segments_root(&index_path));
         assert_eq!(copy.is_file(), interrupted);
         assert_rolled_back(&mut fixture, config, &flushed);
         if !interrupted {
@@ -244,6 +244,7 @@ fn run_marker_without_its_copy() {
         staged_segments: Vec::new(),
         replaced_segments: Vec::new(),
         live_docs_kept: false,
+        manifest_kept: true,
     };
     write_marker(&index_path, &marker).unwrap();
     let rewritten = wal::gen_dir(&wal::wal_dir(&index_path), 1);
@@ -322,7 +323,7 @@ fn run_keep_refused() {
         "{status}"
     );
     let root = crate::node::segments_root(&index_path);
-    assert!(!super::super::manifest_backup_path(&root).exists());
+    assert!(!manifest_backup_path(&root).exists());
     assert!(!marker_path(&index_path).exists());
     assert!(!wal::gen_dir(&wal::wal_dir(&index_path), 1).exists());
     assert!(fixture
