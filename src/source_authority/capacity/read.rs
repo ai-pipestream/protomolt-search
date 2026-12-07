@@ -12,13 +12,14 @@ impl SourceAuthorityStore {
             let tx = self.inner.database().begin_read().map_err(storage)?;
             self.read_policy(&tx, principal, key)?;
             let states = tx.open_table(CAPACITY).map_err(storage)?;
-            contract::decode(
+            let state = contract::decode(
                 states
                     .get(state_key(key).as_slice())
                     .map_err(storage)?
                     .ok_or_else(|| Status::not_found("resource has no capacity configuration"))?
                     .value(),
-            )
+            );
+            state
         })
     }
 
