@@ -102,7 +102,7 @@ impl SegmentCatalog {
         };
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            // A link to a missing file, as the manifest or as the root, is
+            // A link to a missing target, as the manifest or as the root, is
             // there all the same: only nothing at the path reads as none.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 for at in [path.as_path(), root] {

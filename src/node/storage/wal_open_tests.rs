@@ -62,23 +62,24 @@ fn flush_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
     node.flush_index().unwrap();
 }
 
-/// Every file under `dir`, by relative path, with its length and a digest
-/// of its bytes.
-fn log_files(dir: &Path) -> BTreeMap<String, (usize, u64)> {
+/// Every entry under `dir`, by relative path: a directory as `None`, a file
+/// as its length and a digest of its bytes.
+fn shard_files(dir: &Path) -> BTreeMap<String, Option<(usize, u64)>> {
     let mut files = BTreeMap::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(next) = pending.pop() {
         for entry in std::fs::read_dir(&next).unwrap() {
             let path = entry.unwrap().path();
+            let name = path.strip_prefix(dir).unwrap().display().to_string();
             if path.is_dir() {
+                files.insert(name, None);
                 pending.push(path);
             } else {
-                let name = path.strip_prefix(dir).unwrap().display().to_string();
                 let bytes = std::fs::read(&path).unwrap();
                 let mut digest = std::collections::hash_map::DefaultHasher::new();
                 std::hash::Hash::hash(&bytes, &mut digest);
                 let digest = std::hash::Hasher::finish(&digest);
-                files.insert(name, (bytes.len(), digest));
+                files.insert(name, Some((bytes.len(), digest)));
             }
         }
     }
@@ -107,30 +108,60 @@ enum Unreadable {
     LinkedToMissingFile,
     /// The catalog root is a link to a directory that is not there.
     RootLinkedToMissingDirectory,
+    /// The catalog root is a file: the read fails, and not with "not
+    /// found".
+    RootIsAFile,
 }
 
 /// A closed WAL shard with six flushed rows, then the manifest or the
-/// catalog root moved aside and replaced by a link as `how` says. Returns
-/// its configuration and the path the link replaced.
-fn shard_with_unreadable_manifest(how: Unreadable) -> (NodeConfig, PathBuf) {
+/// catalog root moved aside and replaced as `how` says. Returns its
+/// configuration, the path replaced, and every entry of the shard's
+/// directory as it was before.
+fn shard_with_unreadable_manifest(how: Unreadable) -> (NodeConfig, PathBuf, ShardFiles) {
     let (config, node) = wal_shard(&format!("{how:?}"));
     flush_rows(&node, "row", 4);
     flush_rows(&node, "later", 2);
     drop(node);
+    let before = shard_files(shard_dir(&config));
     let root = segments_root(config.index_path.as_ref().unwrap());
     let manifest = crate::segments::SegmentCatalog::manifest_path(&root);
-    let (linked, target) = match how {
-        Unreadable::LinkedToItself => (manifest.clone(), manifest),
-        Unreadable::LinkedToMissingFile => (manifest, root.join("missing.json")),
-        Unreadable::RootLinkedToMissingDirectory => (root.clone(), root.with_extension("missing")),
+    let (replaced, target) = match how {
+        Unreadable::LinkedToItself => (manifest.clone(), Some(manifest)),
+        Unreadable::LinkedToMissingFile => (manifest, Some(root.join("missing.json"))),
+        Unreadable::RootLinkedToMissingDirectory => {
+            (root.clone(), Some(root.with_extension("missing")))
+        }
+        Unreadable::RootIsAFile => (root, None),
     };
-    std::fs::rename(&linked, set_aside(&linked)).unwrap();
-    std::os::unix::fs::symlink(target, &linked).unwrap();
-    (config, linked)
+    std::fs::rename(&replaced, set_aside(&replaced)).unwrap();
+    match target {
+        Some(target) => std::os::unix::fs::symlink(target, &replaced).unwrap(),
+        None => std::fs::write(&replaced, b"not a catalog").unwrap(),
+    }
+    (config, replaced, before)
 }
+
+type ShardFiles = BTreeMap<String, Option<(usize, u64)>>;
 
 fn set_aside(path: &Path) -> PathBuf {
     path.with_extension("aside")
+}
+
+fn shard_dir(config: &NodeConfig) -> &Path {
+    config.index_path.as_ref().unwrap().parent().unwrap()
+}
+
+/// Put the original back in place of what replaced it, then check that
+/// nothing in the shard's directory changed: not the log, not a sealed
+/// segment, not the catalog or a sidecar, and no entry came or went.
+fn restore_unchanged(config: &NodeConfig, replaced: &Path, before: &ShardFiles) {
+    std::fs::remove_file(replaced).unwrap();
+    std::fs::rename(set_aside(replaced), replaced).unwrap();
+    assert_eq!(
+        &shard_files(shard_dir(config)),
+        before,
+        "a refused open changes nothing in the shard"
+    );
 }
 
 /// A manifest that is there but cannot be read is not a catalog that has
@@ -140,9 +171,7 @@ fn set_aside(path: &Path) -> PathBuf {
 /// manifest, and leaves the catalog and the log as they were, so the shard
 /// serves and compacts every row once the manifest reads again.
 fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
-    let (config, linked) = shard_with_unreadable_manifest(how);
-    let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
-    let log = log_files(&wal_dir);
+    let (config, replaced, before) = shard_with_unreadable_manifest(how);
     let opened = std::panic::catch_unwind(|| NodeServiceImpl::open(config.clone(), None));
     let refusal = match opened {
         Ok(Err(refusal)) => refusal,
@@ -152,14 +181,11 @@ fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
         ),
         Err(_) => panic!("the open panicked instead of refusing"),
     };
-    assert_eq!(log_files(&wal_dir), log, "a refused open changes no log");
     assert!(
-        refusal.contains(&linked.display().to_string()) && refusal.contains("read segment set"),
+        refusal.contains(&replaced.display().to_string()) && refusal.contains("read segment set"),
         "{refusal}"
     );
-
-    std::fs::remove_file(&linked).unwrap();
-    std::fs::rename(set_aside(&linked), &linked).unwrap();
+    restore_unchanged(&config, &replaced, &before);
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     let mut expected: Vec<String> = (0..4).map(|i| format!("row{i} common")).collect();
     expected.extend((0..2).map(|i| format!("later{i} common")));
@@ -179,24 +205,24 @@ fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
 
 /// A node built over the shard without its open has nothing to refuse
 /// with: its WAL open stops on the manifest it cannot read, naming the
-/// link, before it takes a tip from it and cuts the log.
+/// path, before it takes a tip from it and cuts the log.
 fn stops_a_node_built_before_the_log(how: Unreadable) {
-    let (config, linked) = shard_with_unreadable_manifest(how);
-    let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
-    let log = log_files(&wal_dir);
+    let (config, replaced, before) = shard_with_unreadable_manifest(how);
     let stopped = std::panic::catch_unwind(|| {
         NodeServiceImpl::new(Some(fresh_index()), config.clone());
     })
     .unwrap_err();
     let message = stopped.downcast_ref::<String>().unwrap();
-    assert!(message.contains(&linked.display().to_string()), "{message}");
-    assert_eq!(log_files(&wal_dir), log, "a node that stops changes no log");
+    assert!(
+        message.contains(&replaced.display().to_string()),
+        "{message}"
+    );
+    restore_unchanged(&config, &replaced, &before);
     remove_shard(&config);
 }
 
 fn remove_shard(config: &NodeConfig) {
-    let index_path = config.index_path.as_ref().unwrap();
-    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(shard_dir(config)).unwrap();
 }
 
 /// Each way a manifest that is there cannot be read, through `check`, on a
@@ -206,6 +232,7 @@ async fn for_each_unreadable(check: fn(Unreadable)) {
         Unreadable::LinkedToItself,
         Unreadable::LinkedToMissingFile,
         Unreadable::RootLinkedToMissingDirectory,
+        Unreadable::RootIsAFile,
     ] {
         tokio::task::spawn_blocking(move || check(how))
             .await
