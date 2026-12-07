@@ -401,6 +401,22 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
             coordinator.health.query_ok(addr);
         }
     };
+    // A failure already queued when the deadline passes ends the query with
+    // its own code and marks only its own shard so; the others were still
+    // scanning, and are marked late.
+    seen_well();
+    let (mut fanout, tx, _lanes) = two_shards();
+    tx.send((1, Err(Status::unavailable("queued at the deadline"))))
+        .await
+        .unwrap();
+    let passed = &mut ShardDeadline::new(tokio::time::Instant::now());
+    let error = fanout
+        .next_message_by(passed, &[None, None], true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable);
+    assert_eq!(standing(), [Some(ShardTimeout), Some(ShardUnavailable)]);
+
     let limits = crate::pb::StreamIdentityLimits {
         max_rows: 1,
         max_response_bytes: 1024,
