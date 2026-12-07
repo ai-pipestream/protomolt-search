@@ -77,7 +77,8 @@ impl SourceAuthorityStore {
         self.guarded(|| {
             let tx = self.inner.database().begin_read().map_err(storage)?;
             let meta = tx.open_table(META).map_err(storage)?;
-            Ok(meta.get(MEMBER_META).map_err(storage)?.is_some())
+            let waiting = meta.get(MEMBER_META).map_err(storage)?.is_some();
+            Ok(waiting)
         })
     }
 
@@ -138,17 +139,15 @@ impl SourceAuthorityStore {
         })?;
         #[cfg(any(test, feature = "fork-guard"))]
         let _handoff = crate::test_support::lock_handoff();
-        file.try_lock().map_err(|error| {
-            Status::failed_precondition(format!("source authority exclusive file lock: {error}"))
-        })?;
         if !create && file.metadata().map_err(storage)?.len() == 0 {
             return Err(corrupt("existing file is empty"));
         }
         let mut builder = Database::builder();
         builder.set_cache_size(8 * 1024 * 1024);
-        let backend = redb::backends::FileBackend::new(file.try_clone().map_err(storage)?)
-            .map_err(storage)?;
-        let database = builder.create_with_backend(backend).map_err(storage)?;
+        let backend = redb::backends::FileBackend::new(file.try_clone().map_err(storage)?);
+        let database = builder
+            .create_with_backend(backend)
+            .map_err(exclusive_open)?;
         Ok((
             Backing {
                 database,

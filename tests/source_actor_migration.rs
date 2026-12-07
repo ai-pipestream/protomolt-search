@@ -119,7 +119,9 @@ fn stored_header(path: &std::path::Path) -> DocumentCatalogHeader {
     let metadata = read
         .open_table(redb::TableDefinition::<&str, &[u8]>::new("metadata"))
         .unwrap();
-    DocumentCatalogHeader::decode(metadata.get("header").unwrap().unwrap().value()).unwrap()
+    let header =
+        DocumentCatalogHeader::decode(metadata.get("header").unwrap().unwrap().value()).unwrap();
+    header
 }
 
 fn make_legacy_controlled(path: &std::path::Path) {

@@ -7,35 +7,7 @@ use super::registry::{Histogram, COMPLETE, ERRORS, FIRST_RESPONSE, IN_FLIGHT, N_
 use super::registry_tests::sample;
 use super::routes::REQUEST_ROUTES;
 use super::{inc_request, nested, render, timed, timed_stream, Route};
-use crate::test_support::ForkGuarded;
-
-/// Runs the named test alone in a child process, where the process-wide
-/// registry sees no other test's traffic, and returns true. In that child,
-/// which `marker` identifies, returns false so the test body runs. The
-/// child must report exactly one test run: a name that matched nothing
-/// would otherwise pass without testing anything.
-fn reexecuted_alone(marker: &str, test: &str, what: &str) -> bool {
-    if std::env::var_os(marker).is_some() {
-        return false;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(marker, "1")
-        .output_guarded()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "isolated {what} test failed:\n{}\n{}",
-        stdout,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        stdout.contains("1 passed"),
-        "isolated {what} test did not run {test}:\n{stdout}"
-    );
-    true
-}
+use crate::test_support::reexecuted_alone;
 
 /// Every route increments its own row and only its own row.
 #[test]
