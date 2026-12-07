@@ -8,10 +8,14 @@ use super::*;
 /// and the decomposed hybrid — which differ only in what they do with
 /// the batches and which floor they derive.
 pub(crate) struct StreamFanout {
-    pub(in crate::coordinator) scoped: bool,
+    /// The read barrier of a scoped scan.
+    pub(in crate::coordinator) admission: Option<Arc<crate::vector_read::VectorReadBarrier>>,
+    /// When every admitted shard's read receipt must be in.
+    pub(in crate::coordinator) receipt_by: tokio::time::Instant,
     // Own response readers so cancellation, setup failure and successful
     // completion all release the underlying RPC streams.
     pub(in crate::coordinator) readers: tokio::task::JoinSet<()>,
+    pub(in crate::coordinator) reader_aborts: Vec<Option<tokio::task::AbortHandle>>,
     pub(in crate::coordinator) merged_rx:
         mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>,
     pub(in crate::coordinator) floor_txs: Vec<Option<mpsc::Sender<StreamSearchRequest>>>,
@@ -21,6 +25,35 @@ pub(crate) struct StreamFanout {
     /// fan-out; nodes ignore sequences at or behind the newest applied frame.
     pub(in crate::coordinator) udp_key: Option<crate::security::UdpKey>,
     pub(in crate::coordinator) udp_seq: Arc<std::sync::atomic::AtomicU32>,
+    /// The request in whose health record a shard that fails or times out
+    /// on this fan-out is marked.
+    pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
+}
+
+/// What the merged lane of a fan-out delivered next.
+pub(crate) enum Inbound {
+    Message(usize, Box<StreamSearchResponse>),
+    /// The shard closed its stream.
+    Closed(usize),
+    /// The shard failed, with the error as it was received.
+    Failed(usize, Status),
+}
+
+impl Inbound {
+    fn of((shard, item): (usize, Result<Option<StreamSearchResponse>, Status>)) -> Self {
+        match item {
+            Ok(Some(message)) => Self::Message(shard, Box::new(message)),
+            Ok(None) => Self::Closed(shard),
+            Err(error) => Self::Failed(shard, error),
+        }
+    }
+
+    /// The shard that delivered it.
+    pub(crate) fn shard(&self) -> usize {
+        match self {
+            Self::Message(shard, _) | Self::Closed(shard) | Self::Failed(shard, _) => *shard,
+        }
+    }
 }
 
 impl StreamFanout {
@@ -82,39 +115,151 @@ impl StreamFanout {
         self.udp_lanes[shard] = None;
     }
 
+    /// Wait until the read barrier has settled: opened, or closed by a
+    /// failure the readers then report on the merged lane. Every reader
+    /// settles its own shard by `receipt_by`.
+    pub(crate) async fn admitted(&self) {
+        if let Some(admission) = &self.admission {
+            let _ = tokio::time::timeout_at(self.receipt_by, admission.wait()).await;
+        }
+    }
+
+    /// Go on without a shard: stop it and close its lanes. The caller
+    /// ignores whatever the shard had already queued on the merged lane.
+    pub(crate) fn leave_out(&mut self, shard: usize) {
+        if let (Some(socket), Some((token, target))) =
+            (self.udp_socket.as_deref(), self.udp_lanes[shard])
+        {
+            self.send_signal(socket, target, crate::stream_signal::encode_cancel(token));
+        }
+        if let Some(tx) = self.floor_txs[shard].take() {
+            let _ = tx.try_send(StreamSearchRequest {
+                payload: Some(stream_search_request::Payload::Stop(StopStreamSearch {})),
+            });
+        }
+        self.udp_lanes[shard] = None;
+        if let Some(reader) = self.reader_aborts[shard].take() {
+            reader.abort();
+        }
+    }
+
+    /// The next delivery of the merged lane, with a shard's failure as it
+    /// was received.
+    pub(crate) async fn next_inbound(&mut self) -> Result<Inbound, Status> {
+        match self.merged_rx.recv().await {
+            Some(delivery) => Ok(Inbound::of(delivery)),
+            None => Err(Status::internal("stream fan-out ended without all shards")),
+        }
+    }
+
+    /// How many deliveries wait on the merged lane at this instant.
+    pub(crate) fn queued(&self) -> usize {
+        self.merged_rx.len()
+    }
+
+    /// The next delivery, when one already waits on the merged lane.
+    pub(crate) fn queued_inbound(&mut self) -> Option<Inbound> {
+        self.merged_rx.try_recv().ok().map(Inbound::of)
+    }
+
     /// The next inbound message: `Ok(Some((shard, msg)))` for a payload,
-    /// `Ok(None)` for a clean post-summary stream close (callers just
-    /// continue), and an error for a shard failure or a close without a
-    /// summary (a protocol break — the summary is the exactness
-    /// certificate, so a stream that vanishes without one aborts the
-    /// query).
+    /// `Ok(None)` for what leaves a shard's answer as it is (callers just
+    /// continue), and an error for a shard failure or a protocol break, as
+    /// [`Self::message`] reads each delivery.
+    #[cfg(any(test, feature = "net"))]
     pub(crate) async fn next_message(
         &mut self,
         summaries: &[Option<StreamSearchSummary>],
+        ends_at_summary: bool,
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
-        let Some((shard, item)) = self.merged_rx.recv().await else {
-            return Err(Status::internal("stream fan-out ended without all shards"));
-        };
-        match item {
-            Ok(Some(msg)) => Ok(Some((shard, msg))),
-            Ok(None) => {
-                if summaries[shard].is_none() {
-                    return Err(Status::internal(format!(
-                        "shard {shard} closed its stream without a summary"
-                    )));
-                }
+        let inbound = self.next_inbound().await?;
+        self.message(inbound, summaries, ends_at_summary)
+    }
+
+    /// One delivery as `next_message` returns it. A shard whose summary is
+    /// in, on a stream that `ends_at_summary` and so asks it nothing more,
+    /// has given its whole answer: its stream going away after that
+    /// changes nothing, and is read as a close. A stream that does not end
+    /// at its summary stays open for the identity exchange, so its close
+    /// breaks the protocol.
+    pub(in crate::coordinator) fn message(
+        &self,
+        inbound: Inbound,
+        summaries: &[Option<StreamSearchSummary>],
+        ends_at_summary: bool,
+    ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
+        match inbound {
+            Inbound::Message(shard, message) => Ok(Some((shard, *message))),
+            Inbound::Closed(shard) if ends_at_summary => {
+                closed_after_summary(shard, summaries).map(|()| None)
+            }
+            Inbound::Closed(shard) => Err(Status::internal(format!(
+                "shard {shard} closed its stream before its identity exchange"
+            ))),
+            Inbound::Failed(shard, error)
+                if ends_at_summary
+                    && summaries[shard].is_some()
+                    && crate::query_status::went_away(&error) =>
+            {
                 Ok(None)
             }
-            Err(e) => Err(Status::new(
-                if self.scoped {
-                    e.code()
-                } else {
-                    tonic::Code::Internal
-                },
-                format!("shard {shard} failed: {e}"),
-            )),
+            Inbound::Failed(shard, error) => {
+                self.mark_failed(shard, &error);
+                Err(shard_failure(shard, &error))
+            }
         }
     }
+
+    /// Mark the health of a shard that failed or timed out on this fan-out.
+    pub(in crate::coordinator) fn mark_failed(&self, shard: usize, error: &Status) {
+        if let Some(scope) = &self.scope {
+            scope.failed(shard, error);
+        }
+    }
+
+    /// [`Self::next_message`] for a consumer that fails its query when the
+    /// shards have not finished by `deadline`.
+    #[cfg(feature = "net")]
+    pub(crate) async fn next_message_by(
+        &mut self,
+        deadline: tokio::time::Instant,
+        summaries: &[Option<StreamSearchSummary>],
+        ends_at_summary: bool,
+    ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
+        let next = self.next_message(summaries, ends_at_summary);
+        let next = tokio::time::timeout_at(deadline, next).await;
+        next.unwrap_or_else(|_| {
+            let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+            // Every shard without a summary was still scanning.
+            for (shard, summary) in summaries.iter().enumerate() {
+                if summary.is_none() {
+                    self.mark_failed(shard, &error);
+                }
+            }
+            Err(error)
+        })
+    }
+}
+
+/// The error a shard's failure ends the query with. It keeps the code the
+/// failure counts under, so a query that fails is reported for what
+/// stopped it.
+pub(crate) fn shard_failure(shard: usize, error: &Status) -> Status {
+    let code = crate::query_status::shard_code(error);
+    Status::new(code, format!("shard {shard} failed: {error}"))
+}
+
+/// A stream may close only once its summary has arrived.
+pub(crate) fn closed_after_summary(
+    shard: usize,
+    summaries: &[Option<StreamSearchSummary>],
+) -> Result<(), Status> {
+    if summaries[shard].is_none() {
+        return Err(Status::internal(format!(
+            "shard {shard} closed its stream without a summary"
+        )));
+    }
+    Ok(())
 }
 
 impl Drop for StreamFanout {

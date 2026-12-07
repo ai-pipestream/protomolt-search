@@ -3,6 +3,48 @@
 
 use super::*;
 
+/// What the dense request asks the reranker.
+const RERANK_TEXT: &str = "constitutional appellate jurisdiction maritime appeals";
+/// The composite's lexical leg. BM25 ranks the short boiler log first on
+/// its six words; a reranker, which scores the share of these words one
+/// sentence holds, ranks the appellate sentence first on its seven.
+const HYBRID_TEXT: &str = "industrial boiler valve pressure inspection log \
+    appellate court affirmed constitutional jurisdiction maritime appeals";
+
+/// A dense leg for `vector` OR a lexical leg for [`HYBRID_TEXT`], fused by RRF.
+fn hybrid(vector: &[f32]) -> QueryRequest {
+    let leg = |id: &str, query| SelectionQuery {
+        node: Some(selection_query::Node::Search(SearchQuery {
+            id: id.into(),
+            query: Some(query),
+        })),
+    };
+    let dense = search_query::Query::Dense(DenseQuery {
+        vector: vector.to_vec(),
+        execution_mode: DenseExecutionMode::Exhaustive as i32,
+        ..Default::default()
+    });
+    let lexical = search_query::Query::Lexical(LexicalQuery {
+        text: HYBRID_TEXT.into(),
+        analysis: Some(body_spec()),
+        ..Default::default()
+    });
+    QueryRequest {
+        k: 4,
+        selection_k: 4,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
+                operator: SelectionOperator::Or as i32,
+                clauses: vec![leg("vec", dense), leg("lex", lexical)],
+                scoring: Some(SelectionScoreStrategy {
+                    strategy: Some(selection_score_strategy::Strategy::Rrf(RrfScore::default())),
+                }),
+            })),
+        }),
+        ..Default::default()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_lineage_offsets() {
     let (mock_addr, mock_handle) = start_mock_analysis().await;
@@ -96,15 +138,12 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
         &base_coord,
         Request::new(QueryRequest {
             k: 4,
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Search(SearchQuery {
-                    id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        vector: q_vec.clone(),
-                        ..Default::default()
-                    })),
-                })),
-            }),
+            selection: Some(common::dense_selection(
+                "vec",
+                q_vec.clone(),
+                DenseExecutionMode::Exhaustive as i32,
+                0,
+            )),
             ..Default::default()
         }),
     )
@@ -113,6 +152,13 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
     .into_inner();
     assert_eq!(baseline.hits[0].doc_id, 0);
     assert!(baseline.hits[0].snippets.is_empty());
+
+    // The composite's Stage-1 order, which a reranker has to overturn.
+    let stage1 = SearchService::query(&base_coord, Request::new(hybrid(&q_vec)))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stage1.hits[0].doc_id, 0);
 
     // Test BOTH `DeterministicCalibrated` AND `Remote` (`turbo-kserve` HTTP/2 `RerankAndHighlight`)!
     let remote_client = RemoteClient::new(
@@ -144,8 +190,6 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
         spec.highlight_top_k = 4;
         spec.max_snippets_per_candidate = 2;
         spec.compose_parent_lineage_offsets = true;
-        spec.query_text_override =
-            Some("constitutional appellate jurisdiction maritime appeals".into());
 
         let rerank_coord = base_coord.clone().with_rerank_spec(spec);
 
@@ -164,6 +208,8 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                         id: "vec".into(),
                         query: Some(search_query::Query::Dense(DenseQuery {
                             vector: q_vec.clone(),
+                            execution_mode: DenseExecutionMode::Exhaustive as i32,
+                            query_text: RERANK_TEXT.into(),
                             ..Default::default()
                         })),
                     })),
@@ -211,44 +257,12 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
         assert!(snip.highlights[0].start >= snip.start && snip.highlights[0].end <= snip.end);
 
         // 2. Hybrid `CompositeSearchStrategy` (`RrfScore` + `SelectionOperator::Or`):
+        //    the reranker moves Doc 1 above the Doc 0 that Stage 1 put first.
         let hybrid_reranked = SearchService::query(
             &rerank_coord,
             Request::new(QueryRequest {
-                k: 4,
-                selection_k: 4,
                 highlight: Some(HighlightSpec::default()),
-                selection: Some(SelectionQuery {
-                    node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-                        operator: SelectionOperator::Or as i32,
-                        clauses: vec![
-                            SelectionQuery {
-                                node: Some(selection_query::Node::Search(SearchQuery {
-                                    id: "vec".into(),
-                                    query: Some(search_query::Query::Dense(DenseQuery {
-                                        vector: q_vec.clone(),
-                                        ..Default::default()
-                                    })),
-                                })),
-                            },
-                            SelectionQuery {
-                                node: Some(selection_query::Node::Search(SearchQuery {
-                                    id: "lex".into(),
-                                    query: Some(search_query::Query::Lexical(LexicalQuery {
-                                        text: "boiler inspection".into(),
-                                        analysis: Some(body_spec()),
-                                        ..Default::default()
-                                    })),
-                                })),
-                            },
-                        ],
-                        scoring: Some(SelectionScoreStrategy {
-                            strategy: Some(selection_score_strategy::Strategy::Rrf(
-                                RrfScore::default(),
-                            )),
-                        }),
-                    })),
-                }),
-                ..Default::default()
+                ..hybrid(&q_vec)
             }),
         )
         .await

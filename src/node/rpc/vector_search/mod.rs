@@ -1,8 +1,12 @@
 //! Streaming and rescored dense vector search RPC handlers.
 
+mod exact_scan;
+mod exact_stream;
 mod search_shard;
 mod stream_scan;
 mod stream_search;
+
+pub(crate) use search_shard::collapse_conflict;
 
 use crate::node::*;
 
@@ -53,6 +57,29 @@ pub(super) struct DonePayload {
     pub rerank_candidates: HashMap<u32, crate::pb::RerankCandidatePayload>,
     pub geo_columns_known: Vec<bool>,
     pub filter_columns_known: Vec<bool>,
+    /// The scan's own guard's `ShardState::parents_colocated`; false for
+    /// a scan that tags no parents.
+    pub parents_colocated: bool,
+}
+
+/// A plain scan's terminal payload: no parent tags, and no colocation
+/// answer, which only a collapse scan gives.
+impl From<ScanOutcome> for DonePayload {
+    fn from(outcome: ScanOutcome) -> Self {
+        Self {
+            hits: outcome
+                .hits
+                .into_iter()
+                .map(|h| (h.slot, h.score, 0))
+                .collect(),
+            stats: outcome.stats,
+            identities: outcome.identities,
+            rerank_candidates: outcome.rerank_candidates,
+            geo_columns_known: outcome.geo_columns_known,
+            filter_columns_known: outcome.filter_columns_known,
+            parents_colocated: false,
+        }
+    }
 }
 
 pub(super) fn build_search_shard_done(
@@ -72,21 +99,15 @@ pub(super) fn build_search_shard_done(
                 rerank_candidate: payload.rerank_candidates.remove(&slot),
             })
             .collect(),
-        stats: Some(ShardScanStats {
-            chunk_calls: stats.chunk_calls,
-            candidates_collected: stats.candidates_collected,
-            floors_published: stats.floors_published,
-            floor_updates_applied: stats.floor_updates_applied,
-            floors_offered: stats.floors_offered,
-            segments_total: stats.segments_total,
-            segments_skipped: stats.segments_skipped,
-            filter_regimes: stats.regimes.to_proto(),
-            tail_enumerated_rows: stats.tail_enumerated_rows,
-            patience_stopped: stats.patience_stopped,
-            floor_pruned: stats.floor_pruned,
-        }),
+        stats: Some(proto_scan_stats(stats)),
         geo_columns_known: payload.geo_columns_known,
         filter_columns_known: payload.filter_columns_known,
+        parents_colocated: payload.parents_colocated,
+        // A shard answers Done only for a search it finished; a relay
+        // counts its children and names the ones it went on without.
+        status: crate::pb::QueryStatus::Success as i32,
+        coverage: None,
+        issues: Vec::new(),
     }
 }
 

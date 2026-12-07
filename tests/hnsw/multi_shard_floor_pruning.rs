@@ -6,6 +6,7 @@ use super::*;
 async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedupes_stream() {
     use pipestream_search::coordinator::RequestFilters;
     use pipestream_search::harness::serve_node;
+    use pipestream_search::harness::staged_scan::{staged_scan_index, ScanStage};
     use pipestream_search::hnsw::{BuildMode, HnswIndex};
     use pipestream_search::node::NodeServiceImpl;
     use pipestream_search::vector::{
@@ -15,11 +16,10 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     };
     use std::ops::Range;
     use std::path::Path;
-    use std::time::Duration;
+    use std::sync::Arc;
 
     const LOCAL_DIM: usize = 16;
     const K: u32 = 32;
-    const LOCAL_GENERATION: u64 = 19;
 
     let mut q = vec![0.0_f32; LOCAL_DIM];
     q[0] = 1.0;
@@ -33,23 +33,24 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     };
     let backend_cfg = shared_cfg.backend_config().unwrap();
 
-    let make_hnsw_shard = |vectors: &[f32], offset: u64, delay_ms: u64| {
+    let make_hnsw_shard = |vectors: &[f32], offset: u64, stage: Option<Arc<ScanStage>>| {
         let mut index = VectorIndex::from_backend_config(LOCAL_DIM, &backend_cfg).unwrap();
         if !vectors.is_empty() {
             index.add(vectors, LOCAL_DIM).unwrap();
         }
         index.prepare().unwrap();
         let fingerprint = index.descriptor().scoring_fingerprint;
-        let mut node = NodeServiceImpl::new(
+        let index = match stage {
+            Some(stage) => staged_scan_index(index, stage),
+            None => index,
+        };
+        let node = NodeServiceImpl::new(
             Some(index),
             NodeConfig {
                 slot_offset: offset,
                 ..Default::default()
             },
         );
-        if delay_ms > 0 {
-            node = node.with_stream_poll_delay(Duration::from_millis(delay_ms));
-        }
         (node, fingerprint)
     };
 
@@ -58,16 +59,18 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     for r in 0..256 {
         hot[r * LOCAL_DIM] = 2.5 + (r as f32) * 0.01;
     }
-    // Shard 1 (cold, 512 rows, delayed 2 ms/hop so Shard 0's first-flush floor
-    // arrives early in Shard 1's layer-0 walk): negative scores in [-5.06, -2.5].
+    // Shard 1 (cold, 512 rows, held before its first row until Shard 0's
+    // floor reaches it): negative scores in [-5.06, -2.5].
     let mut cold = unit_vectors(512, LOCAL_DIM, 0x7202);
     for r in 0..512 {
         cold[r * LOCAL_DIM] = -2.5 - (r as f32) * 0.005;
     }
     // Shard 2 (empty participant, 0 rows).
-    let (node_hot, fingerprint) = make_hnsw_shard(&hot, 0, 0);
-    let (node_cold, _) = make_hnsw_shard(&cold, 1_000, 2);
-    let (node_empty, _) = make_hnsw_shard(&[], 2_000, 0);
+    let cold_stage = Arc::new(ScanStage::default());
+    cold_stage.hold_for_floor(true);
+    let (node_hot, _) = make_hnsw_shard(&hot, 0, None);
+    let (node_cold, _) = make_hnsw_shard(&cold, 1_000, Some(Arc::clone(&cold_stage)));
+    let (node_empty, _) = make_hnsw_shard(&[], 2_000, None);
 
     let (addr_hot, h0) = serve_node(node_hot).await;
     let (addr_cold, h1) = serve_node(node_cold).await;
@@ -118,12 +121,14 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
             pruned.summaries[1].blocks_scanned,
             base.summaries[1].blocks_scanned
         );
-        assert!(pruned.summaries[2].completed);
+        assert!(pruned.summaries[2].certified());
         assert_eq!(pruned.summaries[2].emitted, 0);
     }
 
     // 2. Underfilled `< k` corpus (`k = 2_000` > 768 total rows): no floor is
-    //    published (`floors_sent == 0`) and every live row is returned.
+    //    published (`floors_sent == 0`) and every live row is returned. With
+    //    no floor to wait for, the cold shard is not held.
+    cold_stage.hold_for_floor(false);
     let underfilled = coordinator
         .fanout_stream_search(
             "fp-underfilled",
@@ -143,43 +148,6 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     assert_eq!(underfilled.floors_sent, 0);
     assert_eq!(underfilled.shards_floor_pruned, 0);
     assert_eq!(underfilled.hits.len(), 256 + 512);
-
-    // 3. Policy `AUTO` qualification on HNSW carries `floor_greediness_ppm` + `floor_clamp_min`
-    //    and reports `shards_floor_pruned` on `DenseExecutionOutcome`.
-    let policy = load_policy(
-        "hnsw-floor-prune",
-        &format!(
-            "format_version = 1\npolicy_id = \"hnsw-floor\"\n\
-             embedding_model = \"test-embed\"\ncorpus_generation = {LOCAL_GENERATION}\n\
-             corpus_rows = {}\ndimensions = {LOCAL_DIM}\nprovider_backend = \"{HNSW}\"\n\
-             scoring_fingerprint = \"{fingerprint}\"\nmeasured_queries = 16\n\n\
-             [[points]]\nk = {K}\nfilter_selectivity_ppm_min = 1000000\n\
-             filter_selectivity_ppm_max = 1000000\ncandidates = 96\n\
-             measured_recall_ppm = 995000\nfloor_greediness_ppm = 500000\n\
-             floor_clamp_min = 8\n",
-            256 + 512
-        ),
-    );
-    let auto_coord = CoordinatorServiceImpl::new(addrs)
-        .with_bm25(
-            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            Default::default(),
-        )
-        .with_stream_search(true)
-        .with_topology_generation(LOCAL_GENERATION)
-        .with_dense_execution_policy(policy);
-    let qresp = query(&auto_coord, dense_request(&q, K, DenseExecutionMode::Auto))
-        .await
-        .unwrap();
-    assert_eq!(qresp.hits.len(), K as usize);
-    let outcome = qresp.dense_execution.unwrap();
-    assert!(outcome.shards_floor_pruned >= 1);
-    let pt = outcome.policy_point.unwrap();
-    assert_eq!(pt.floor_greediness_ppm, Some(500_000));
-    assert_eq!(pt.floor_clamp_min, Some(8));
-    assert!(outcome
-        .planner_reason
-        .contains("floor prune 500000 ppm (clamp 8)"));
 
     h0.abort();
     h1.abort();
@@ -244,6 +212,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
                 units_scanned: 1,
                 completed: true,
                 end_reason: VectorStreamEndReason::Exhausted,
+                parts: Default::default(),
                 regimes: FilterRegimeCounts::default(),
                 tail_enumerated_rows: 0,
                 patience_stopped: 0,
@@ -276,11 +245,11 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
         },
     );
     let (dup_addr, dup_handle) = serve_node(dup_node).await;
-    let (slow_real, _) = make_hnsw_shard(&unit_vectors(256, LOCAL_DIM, 0x7299), 5_000, 5);
-    let (slow_addr, slow_handle) = serve_node(slow_real).await;
+    let (real, _) = make_hnsw_shard(&unit_vectors(256, LOCAL_DIM, 0x7299), 5_000, None);
+    let (real_addr, real_handle) = serve_node(real).await;
 
     let dedup_coord =
-        CoordinatorServiceImpl::new(vec![dup_addr, slow_addr]).with_stream_search(true);
+        CoordinatorServiceImpl::new(vec![dup_addr, real_addr]).with_stream_search(true);
     let dedup_res = dedup_coord
         .fanout_stream_search(
             "dedup-stream",
@@ -298,7 +267,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
         .await
         .unwrap();
     // Without deduplication, 8 copies of `(42, 100.0)` would fill the k=4 heap
-    // with 4 copies of id 42 and publish a floor ~100.0, starving `slow_real`!
+    // with 4 copies of id 42 and leave no room for the real shard's hits.
     assert_eq!(dedup_res.hits.len(), 4);
     assert_eq!(
         dedup_res.hits.iter().filter(|h| h.vector_id == 42).count(),
@@ -316,5 +285,5 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     );
 
     dup_handle.abort();
-    slow_handle.abort();
+    real_handle.abort();
 }

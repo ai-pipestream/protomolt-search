@@ -325,7 +325,7 @@ exists today, and what remains to finish that, is in
 | Load and update data | [Writing data](docs/manual/10-writing-data.md) |
 | Lock it down (tokens, grants, TLS) | [Security](docs/manual/12-security.md) |
 | Embed it in an app or on a phone | [Embedded and mobile use](docs/manual/13-embedded-and-mobile.md) |
-| Understand the internals | [Architecture](docs/architecture.md), [Engine optimizations](docs/optimizations.md), [Query API contract](docs/query-api.md) |
+| Understand the internals | [Architecture](docs/architecture.md), [Engine optimizations](docs/optimizations.md), [Query API contract](docs/query-api.md), [Query status, coverage and issues](docs/query-status.md) |
 | Find the exact API definition | [`proto/ai/protomolt/search/v1/search.proto`](proto/ai/protomolt/search/v1/search.proto) (the field comments are the contract) |
 
 Everything after this point in this README is the deep reference: the
@@ -517,7 +517,9 @@ floor_sharing = true
 bm25_stream = true                              # exact lexical candidates; false is the unary A/B route
 floor_delta = 0.0                              # min raise before a floor publishes (0 = every raise)
 vector_backend = "embedded-turbovec"            # default provider for shards
-shard_deadline_ms = 0                          # per-shard query deadline (0 = none)
+shard_timeout_ms = 120000                      # safety timeout on one shard's part of a query
+query_timeout_ms = 120000                      # safety timeout on a whole query
+allow_partial_results = true                   # answer with QUERY_STATUS_WARN without a shard that cannot answer
 hedge_delay_ms = 0                             # hedge slow shards to their replica after this (0 = failover only; set above healthy p99)
 max_message_mib = 64                           # gRPC message cap (both directions)
 
@@ -568,9 +570,12 @@ the file's `[[shards]]` entirely.
   reconciles failure-domain/capacity-aware placement, schedules compaction and
   split/merge work, and publishes only complete generation-stamped topologies.
   See [docs/cluster-control.md](docs/cluster-control.md).
-- **Deadlines.** `shard_deadline_ms` bounds one query's whole per-shard
-  attempt (primary plus any hedge); a shard that exceeds it fails the
-  query with DEADLINE_EXCEEDED instead of stalling it.
+- **Safety timeouts.** `shard_timeout_ms` bounds one query's whole per-shard
+  attempt (primary plus any hedge) and `query_timeout_ms` the whole query,
+  two minutes each by default. A shard that exceeds its timeout is left out
+  of a `QUERY_STATUS_WARN` answer that names it, or fails the query with
+  DEADLINE_EXCEEDED when the request sets `allow_partial_results = false`.
+  See [docs/query-status.md](docs/query-status.md).
 - **Floor delta.** `floor_delta` suppresses floor publishes that improve
   the last published floor by less than the delta — fewer messages on
   real networks at a sliver of pruning reactivity, results unchanged.
@@ -744,9 +749,10 @@ are additive, optional, and 0 means unseeded. `--block-max=false`
 identical either way. `cluster_sweep --bm25-terms` sweeps the
 `{seeding} x {block-max}` factorial with a hit-signature gate. The coordinator
 owns the only authoritative global lexical heap, and it answers only after
-every shard returns `completed=true` with the same non-empty scoring
-fingerprint. See [docs/block-max.md](docs/block-max.md) for the proof and wire
-contract.
+every shard returns `QUERY_STATUS_SUCCESS` with the same non-empty scoring
+fingerprint, or names the shard it went on without under
+`QUERY_STATUS_WARN`. See [docs/block-max.md](docs/block-max.md) for the proof
+and wire contract.
 
 **Persistence**: postings + doc store live in `<index path>.bm25` (custom
 versioned binary format, atomic write), flushed with `Flush` and on
@@ -1442,6 +1448,64 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
 
 ## TODO
 
+- **2026-11-20 — Dense execution policy v2, staged bit-plane selection, and
+  `OptimizeDensePolicy`.** `DenseExecutionPolicy` loads version-2 binary
+  `DenseExecutionPolicyDocument` protobuf files (`--dense-execution-policy` /
+  `dense_execution_policy`, refusing retired version-1 TOML files; upgrade the
+  full v2 stack together), binding recall- and latency-qualified `AUTO` points
+  (`HNSW_WALK` and `BITPLANE_STAGED`, `approximate_p50_us < exhaustive_p50_us`,
+  plus sequential single-query QPS) to both deduplicated homogeneous shard
+  `DenseHostProfile`s (`hardware_fingerprint` / `hosts`) and ordered per-shard
+  `num_vectors`, `deleted_docs`, WAL watermarks, `stats_epoch`, and
+  `stats_incarnation` (`corpus_fingerprint`). `SearchService.OptimizeDensePolicy`
+  (`examples/dense_optimize.rs`) runs single-flight bounded sweeps over the
+  coordinator's `Query` route and installs atomically without blocking serving
+  reads; shard additions, removals, restarts, corpus mutations, hardware
+  changes, or live capability loss fail `AUTO` closed to `EXHAUSTIVE`
+  (`turbovec_dense_policy_drift_total`). Owned `embedded-turbovec` images with
+  `>= 32,768` rows and supported `2`-/`4`-bit geometry advertise
+  `staged_top_k` (`bitplane-balanced-v1`), intersected across relay children
+  and partitioned cleanly inside coalesced shard batches. `DensePolicyPoint`
+  reserves tags `9..=11` (`finish_settle_us`, `floor_greediness_ppm`,
+  `floor_clamp_min`): a point, and the `policy_point` a receipt echoes, no
+  longer carries a finish window or a shared-floor clamp. See
+  [Dense execution policy](docs/dense-execution-policy.md).
+- **2026-11-20 — Dense execution v2 modes, precision, and receipts
+  (simultaneous upgrade).** `DenseExecutionMode` reserves tags `1..=3`
+  (`DENSE_EXECUTION_MODE_EXACT`, `DENSE_EXECUTION_MODE_ANN`, and the retired
+  `AUTO` tag) and replaces them with `EXHAUSTIVE = 4`, `BALANCED = 5`,
+  `FAST = 6`, and `AUTO = 7` (`DENSE_EXECUTION_MODE_AUTO` moves to `7` under
+  `WIRE_JSON`), while `UNSPECIFIED = 0` is refused on dense queries.
+  `DenseQuery.score_mode` (tag `2`) and
+  `DenseExecutionOutcome.exhaustive_completion` (tag `6`) are retired and
+  reserved in favor of `DensePrecisionRequest` (`AUTO`, `FP32`, `QUANTIZED`),
+  `DenseFilterStrategy` (`DEFAULT`, `SPEED`, `ENUMERATE_SMALL`), and typed
+  `DenseCoverage` / `DenseTermination` / per-technique part receipts (remote
+  `clustered-turbovec` quantized scans refuse `EXHAUSTIVE` and serve `BALANCED`
+  with `CANDIDATE_SET` coverage and zero invented part counts, while single-leaf
+  `EXHAUSTIVE` + `FP32` certifies via shard-local sidecars). Retired version-1
+  TOML policy files refuse at load; upgrade coordinators, relays, nodes, and
+  regenerated gRPC/JSON clients together. See
+  [Query API](docs/query-api.md#dense-execution-contract).
+- **2026-11-20 — Canonical `search.proto` request forms (simultaneous
+  upgrade).** Range facets, score stages, map string/number filters and map
+  value reads each collapse to one canonical request/response shape with
+  `optional string map_key` presence and exact `FilterBound` edges/bounds,
+  reserving every retired field tag and name (including
+  `CompactShardResponse.locked_tail_records`). Upgrade coordinators, relays,
+  nodes and regenerated gRPC/JSON clients together: `StringRangePredicate` and
+  `StringPrefixPredicate` move map context to `optional string map_key` (tags
+  `5` and `4`, reserving `key` tag `2`) and the mixed-peer
+  `Bm25QueryStreamResponse.done`, `FetchValuesResponse` tag `11`
+  (`typed_map_contract_version`), and `QueryStreamRevision` tag `7`
+  (`content_fingerprint_version`) guards/version fields are removed, so
+  mixed-fleet peers would silently misread map-context string predicates as
+  plain facet-column predicates without an error. Under proto3 JSON
+  (`WIRE_JSON`), `FilterExpr.mapNumber`/`mapHasKey` and `ValueExpr.map` bind to
+  the unified all-plane map variants (tags `15`, `16`, and `16`), and
+  range-facet edges/bounds take `FilterBound` messages. Stored index formats
+  are unchanged. See [map columns](docs/map-columns.md) and
+  [range facets](docs/range-facets.md).
 - **2026-09-13 — tonic 0.14 and prost 0.14.** The gRPC stack moves as
   one: tonic 0.14 here and in `turbovec-grpc` (with tonic-health and
   tonic-reflection, its main at 4c8827b), prost and prost-types 0.14,
@@ -2075,7 +2139,7 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   view when the caller supplies no filter. Document-only rows do not inflate
   selectivity, and membership reads validate one physical read set. Public
   document Query disclosure remains under audit. See
-  [dense execution policy](docs/dense-execution-policy.md).
+  [Query execution disclosure](docs/query-disclosure.md).
 - **2026-09-06 — Scoped decomposed selection and lexical rescores.** The first
   lexical pass now applies the mandatory document view, preserving visible rank
   provenance. BM25 candidate rescores enforce that view before scoring and carry

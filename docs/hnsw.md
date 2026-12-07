@@ -52,9 +52,9 @@ payload is the serialized `HnswConfig` message of
 
 `HnswConfig::backend_config()` builds it. Every field is part of the scoring
 fingerprint (with the dimension, the backend version and the config format),
-so a dense execution policy measured at one setting does not qualify
-another. The fingerprint hashes the canonical re-encoding of the decoded
-message, so field order or unknown fields on the wire do not change it.
+so two graphs built at different settings never share a fingerprint. The
+fingerprint hashes the canonical re-encoding of the decoded message, so field
+order or unknown fields on the wire do not change it.
 
 A shard with a write-ahead log locks its provider configuration in the
 log's manifest up to its first record, so configure the backend before the
@@ -63,24 +63,33 @@ replays from that manifest and refuses one without a usable configuration.
 
 ## What it may serve
 
-The descriptor advertises `CONFIGURED_ANN` without `exhaustive_completion`,
-so nothing about the exact path changes:
+The descriptor advertises `CONFIGURED_ANN` with `mask_enumeration`,
+`patience_stop`, and `floor_pruning` (without `exhaustive_completion` on graph
+walks):
 
-- `EXACT` and the legacy unspecified mode refuse the provider by name.
-- `ANN` runs it and reports `resolved_mode = ANN`, never exhaustive.
-- `AUTO` admits it only through a measured dense execution policy bound to
-  its `provider_backend` and `scoring_fingerprint`
-  ([Dense execution policy](dense-execution-policy.md)); without one it
-  refuses. No such policy ships with this milestone.
+- `UNSPECIFIED` and the retired mode values `1..=3` refuse on every dense
+  request.
+- `EXHAUSTIVE` pins every shard to the `Enumerate` regime across all live,
+  filter-admitted rows (filtered or unfiltered), scoring original FP32 rows
+  without walking the graph, and reports `resolved_mode = EXHAUSTIVE` with
+  `coverage = EXHAUSTIVE_CERTIFIED` (`Fp32Scan` over every active part).
+- `BALANCED` walks the graph under `hnsw-balanced-v1` (beam
+  `max(k, selection_k, 16)`, `ENUMERATE_SMALL` filter routing by default) and
+  reports `resolved_mode = BALANCED` with `coverage = CANDIDATE_SET`.
+- `FAST` walks the graph under `hnsw-fast-v1` (patience `0.99` over `15` hops,
+  `SPEED` filter routing by default) and reports `resolved_mode = FAST` with
+  `coverage = CANDIDATE_SET`.
+- `AUTO` requires qualifying measured policy evidence before approximating; on
+  this build (no policy type installed) `AUTO` resolves to `EXHAUSTIVE` and
+  pins whole-set enumeration on every shard (`docs/query-api.md`).
 - Recursive Boolean evaluation needs every member's score, which a walk
-  cannot give. The descriptor advertises `mask_enumeration`, and the shard
-  runs a Boolean dense pass pinned to the enumerate regime ("Filters"):
-  every member is scored exactly, so the leaf is exact without the graph
-  certifying anything. `ANN` inside a Boolean stays refused, as on every
+  cannot give. The shard runs a Boolean dense pass (`EXHAUSTIVE` or `AUTO`)
+  pinned to the `Enumerate` regime ("Filters"): every member is scored at exact
+  FP32. `BALANCED` and `FAST` inside a Boolean stay refused, as on every
   provider.
 
-`completed` on a stream means every walk finished, never that every row was
-evaluated.
+`QUERY_STATUS_SUCCESS` on a stream means every walk finished, never that
+every row was evaluated.
 
 ## The beam
 
@@ -100,9 +109,9 @@ consider.
   part's options, and a relay forwards it. Without a depth the provider
   refuses the stream by name rather than guessing.
 - The depth a dense request executed at is reported:
-  `DenseExecutionOutcome.candidate_depth` is set whenever the resolved mode
-  is ANN (the request's `k` or `selection_k`, or the policy point's
-  `candidates` when AUTO qualified through one). `tests/hnsw.rs` drives two
+  `DenseExecutionOutcome.candidate_depth` is set whenever an approximate walk
+  runs (`BALANCED` or `FAST`, using the request's `k` or `selection_k`).
+  `tests/hnsw.rs` drives two
   depths through a real node's streaming path and checks that they change
   the walk and that the reported depth is the executed one.
 
@@ -386,8 +395,8 @@ hand such a query to enumerate, so the answer is exact and bounded in work:
   neighbor list read and probed). Across AVX2/AVX-512F and NEON (`d = 64` and
   `d = 256`), one random walk or bridge unit costs ~3.0–3.6× one sequential
   mask-ordered row in `enumerate` (`WALK_WORK_ENUMERATE_ROWS = 3.5` under the
-  default `ENUMERATE_ROWS_PER_WALK_ROW = 4`, or scaled proportionally by a
-  policy point's `enumerate_max_rows / (4 · ef · 2M)` with a floor of `1.0`).
+  default `ENUMERATE_ROWS_PER_WALK_ROW = 4`, or scaled proportionally by an
+  explicit `enumerate_max_rows / (4 · ef · 2M)` override with a floor of `1.0`).
   Once `work_units >= ceil(allowed / cost_ratio)` and the beam has not yet
   converged, the walk stops and hands the remaining unvisited allowed rows
   (`!scratch.seen(row)`) to `enumerate` (or `stream_rows`), merging with the
@@ -402,8 +411,8 @@ fills from the rows it routes through.
 
 None of the three applies to a pinned regime, which runs as pinned. All
 three apply under a request's threshold: they only ever move a query to the
-exact answer, and under a policy point the visit budget derives from that
-point's `enumerate_max_rows`.
+exact answer, and when `enumerate_max_rows` is supplied on the scan the visit
+budget scales from that threshold.
 
 Enumerating a far mask costs its allowed rows, as a filtered flat scan
 does. That is the price of the exact answer where the graph has none; the
@@ -489,9 +498,9 @@ Who selects which:
 | caller | routing | how |
 |---|---|---|
 | the provider API | either | `VectorSearchOptions::with_filter_routing` |
-| explicit `ANN` through the product | speed | the default; a request field for exact is #124 |
-| `AUTO` at a policy point | exact up to the point's threshold | the point's `enumerate_max_rows` is served as measured: every mask at or under it enumerates |
-| `EXACT` through the product | exhaustive | not a graph walk at all |
+| `BALANCED` through the product | `ENUMERATE_SMALL` (`Exact`) by default | `hnsw-balanced-v1`; `DenseQuery.filter_strategy = SPEED` selects `Speed` |
+| `FAST` through the product | `SPEED` (`Speed`) by default | `hnsw-fast-v1`; `DenseQuery.filter_strategy = ENUMERATE_SMALL` selects `Exact` |
+| `EXHAUSTIVE` or `AUTO` through the product | pinned `Enumerate` | scores every admitted row (`filter_strategy` must remain `DEFAULT`) |
 | the harness | either | `--hnsw-routing=speed` (default) or `--hnsw-routing=exact` |
 
 `--hnsw-regime=enumerate` (or `VectorSearchOptions::filter_regime`) pins
@@ -530,8 +539,8 @@ per-hop heap allocations (#95):
   never counts until at least `max(ef, ascent_gate)` allowed rows have been
   scored locally at layer 0, so a cold entry point ascending toward the query
   neighborhood cannot be cut short before reaching the target basin (#72).
-- **Determinism when off.** With `patience == 0` (the default on explicit `ANN`
-  and unparameterized policy points), zero extra heap operations run and a
+- **Determinism when off.** With `patience == 0` (the default on `BALANCED`
+  walks), zero extra heap operations run and a
   `FIXED_ORDER` walk visits the exact same nodes bit for bit.
 - **Measured Pareto wins (`protomolt-ann-bench patience`).** Across zero-jitter
   `pi500p` (`Neon`, 16 GB NVMe Pi 5) and `krick-1` (`Avx512f`), beam-window
@@ -541,9 +550,9 @@ per-hop heap allocations (#95):
   `2.30×` faster even at `recall >= 0.99` because plain HNSW cannot set
   `ef < k = 100`), `uncorrelated-10 k = 10` (`1.16×`–`1.18×`), and `court200k`
   `none` / `near-10` / `uncorrelated-50` `k = 10` (`+7.7%`–`+22.9%` over
-  interpolated plain-`ef` QPS). Patience is optional per policy point (`AUTO`
-  enables it only where a point names `patience_saturation_ppm` and
-  `patience_hops`), so cells where plain `ef` already sits on the Pareto
+  interpolated plain-`ef` QPS). `FAST` enables patience under `hnsw-fast-v1`
+  (`patience_saturation_ppm = 990_000`, `patience_hops = 15`), while `BALANCED`
+  leaves patience off so cells where plain `ef` already sits on the Pareto
   frontier pay zero cost.
 
 ### Through the product
@@ -553,13 +562,14 @@ per-hop heap allocations (#95):
   the columns") and hands the provider that bitmap on both scan routes.
   Segmented vectors give each sealed image its own span of it, so the
   regime is chosen per segment from that segment's allowed rows.
-- **One search per shard.** The unary scan (`SearchShard`) cuts an
-  exhaustive index into chunks and masks each. A graph has no chunks to
-  cut, and a mask naming one chunk's rows would make every chunk a filtered
-  search of the whole graph, so a provider without `exhaustive_completion`
-  is searched once per query at the request's depth
-  (`chunked::searched_topk`). The floor known at the start filters the
-  result and the k-th best found is offered once, at the end.
+- **One search per shard on walks.** The unary scan (`SearchShard`) cuts an
+  exhaustive scan index into chunks and masks each. A graph walk has no chunks
+  to cut, and a mask naming one chunk's rows would make every chunk a filtered
+  search of the whole graph, so a `BALANCED` or `FAST` graph walk runs once per
+  query at the request's depth (`chunked::searched_topk`); `EXHAUSTIVE` and
+  `AUTO` pin `Enumerate` across all admitted rows instead. The floor known at
+  the start filters the result and the k-th best found is offered once, at the
+  end.
 - **The regime is reported.** Every filtered search is counted under the
   regime that answered it, per segment, and the counts travel with the
   scan's statistics through relays to
@@ -571,22 +581,19 @@ per-hop heap allocations (#95):
   ones. Absent when no search was filtered; withheld, like the rest of the
   physical layout, from a document-scoped response
   ([Query execution disclosure](query-disclosure.md)).
-- **The threshold is the policy's.** `AUTO` serves a measured recall claim,
-  and a claim measured under one threshold must not be served under
-  another. A policy point for a filtered band names the
-  `enumerate_max_rows` it was measured with
-  ([Dense execution policy](dense-execution-policy.md), "Filter regimes");
-  the coordinator sends it with the scan and the provider chooses under it
-  instead of its own constant. Explicit `ANN` accepts the provider's
-  traversal and runs under the provider's threshold. The harness measures
-  a threshold the same way: `--hnsw-enumerate-max-rows=N`.
+- **The enumerate threshold.** Under `ENUMERATE_SMALL` (`Exact`) routing, every
+  mask of at most `ENUMERATE_ROWS_PER_WALK_ROW · ef · 2M` (or an explicit
+  `enumerate_max_rows` override on the shard scan, as the harness measures via
+  `--hnsw-enumerate-max-rows=N`) is enumerated, while larger masks are routed by
+  the probe. Under `SPEED` routing, only masks up to `ef · 2M` enumerate before
+  the probe looks ([Query API](query-api.md), "Dense execution contract").
 - **Boolean dense leaves** run pinned to enumerate, as "What it may serve"
   says.
 
-The plain share is the provider's constant, not a policy field: it is a
-property of the graph's walks, measured above, not of a recall claim. A
-policy point's `enumerate_max_rows` is served as measured: every mask at or
-below it enumerates, and the probe routes only the larger ones.
+The plain share is the provider's constant: it is a property of the graph's
+walks, measured above. Any `enumerate_max_rows` override on a scan is served as
+supplied: every mask at or below it enumerates, and the probe routes only the
+larger ones.
 
 ## Streaming
 
@@ -603,67 +610,33 @@ current floor.
 The control callback is polled after every expansion:
 
 - `Stop` (`StopStreamSearch` / `TVS1` UDP `CANCEL = 2`) abandons the walk
-  immediately (`completed = false`, `end_reason = ABANDONED`); any partial
-  shard emissions are discarded.
-- `Finish` (`FinishStreamSearch` / `TVS1` UDP `FINISH = 3`, `#100`) ends the
-  layer-0 walk cleanly at the next hop (`completed = true`,
-  `end_reason = FINISH_REQUESTED` or `DEADLINE`), flushes any buffered
-  candidates still at or above the latest floor, emits its normal terminal
-  `StreamSearchSummary` (or `IdentityReady` followed by
-  `ResolveStreamIdentities`), and closes the stream so its rows count as a
-  usable ANN result. Exhaustive providers (`EXHAUSTIVE_NATIVE_SCORE`) and the
-  exact `Enumerate` filter regime ignore `Finish` so an `EXACT` or
-  exhaustive-regime scan never returns truncated results claiming completion.
+  immediately (`status = QUERY_STATUS_WARN`, `end_reason = ABANDONED`). A
+  caller that cancels discards what the shard had sent; a coordinator that
+  left the shard out at its safety timeout keeps the rows it had already
+  received (`docs/query-status.md`).
 - A floor raised by either callback gates the rest of that query and every
   later one, and a buffered row that fell below a floor raised since it was
   scored is dropped before the sink sees it.
 
-### Graceful stream close (`#100`)
+### How a streamed scan ends
 
-On a multi-shard streaming fanout (`fanout_stream_search` and
-`fanout_stream_search_collapse`), once a shard has `floor-sharing` enabled
-and an approximate traversal active, the coordinator may send
-`FinishStreamSearch` (paired with an advisory `TVS1` UDP `FINISH = 3`
-datagram, HMAC-SHA256 authenticated when `--udp-hmac-key` is configured) under
-two optional microsecond windows (`--stream-finish-settle-us` /
-`--stream-finish-deadline-us`, per-request `finish_settle_us` /
-`finish_deadline_us`, or policy-bound `DensePolicyPoint.finish_settle_us`):
+A shard's scan ends in one of two ways, and the certificate says which:
 
-- **Settle window (`finish_settle_us`).** Armed only after the merged global
-  top-`k` heap (or `k` parent groups in collapse mode) is full **and** a shard
-  quorum (`1` for `<= 2` active shards, `floor(3N / 4)` for `N > 2`, so 12 of
-  16 shards) has reached `IdentityReady` / `Summary`. Every improvement to the
-  merged `k`-th floor resets the settle timer; if the timer expires with
-  stragglers still walking, the coordinator pushes `Finish { deadline: false }`
-  to the remaining active shards.
-- **Deadline window (`finish_deadline_us`).** Bounds total streaming fanout
-  wall time by pushing `Finish { deadline: true }` to remaining shards when
-  expired, reporting `end_reason = DEADLINE` while keeping `completed = true`
-  on approximate walks.
+- **By its own rule** (`status = QUERY_STATUS_SUCCESS`): the walk converged
+  (`WALK_CONVERGED`), an enumerate pass scored every allowed row
+  (`EXHAUSTED`), or shared floor pruning cut the walk at the floor
+  (`FLOOR_PRUNED`). A shard certifies only when every segment and its live
+  tail ended this way.
+- **Abandoned** (`status = QUERY_STATUS_WARN`, `end_reason = ABANDONED`): the
+  coordinator sent `Stop`, or the stream closed under it. The coordinator
+  sends `Stop` only when the caller cancels, the query fails, or the shard's
+  safety timeout passes.
 
-Relays (`RelayNodeService`) forward both the advisory UDP `FINISH` datagram
-and the authoritative gRPC `FinishStreamSearch` message to unfinished children
-and merge child `StreamEndReason` values (`Abandoned > Deadline >
-FinishRequested > FloorPruned > Exhausted`). The number of shards that ended via
-`FINISH_REQUESTED` or `DEADLINE` is reported in
-`SearchResponse.shards_finished_early` and
-`DenseExecutionOutcome.shards_finished_early` (withheld on document-scoped
-responses).
-
-On a 16-shard Raspberry Pi 5 fleet (`court200k`, 200,000 × 256 FP32 vectors,
-8 shard hosts × 2 shards + 1 coordinator Pi 5, 5 staggered repeats):
-- **Uniform fleet (`hash` and spherical `kmeans`):** `shards_finished_early = 0`
-  and bit-identical recall across `k ∈ {100, 1000, 10000}` (zero false-positive
-  early closes).
-- **Straggler shard (`hash`, `350 µs/hop`, `settle_us = 500`):** cuts `p50`
-  from `430.7 ms → 143.8 ms` (`3.00×`, `recall@1000 = 0.9976` vs `0.9977`) and
-  from `4,295.4 ms → 261.8 ms` (`16.4×`, `recall@10000 = 0.9975` vs `0.9981`).
-- **Straggler Voronoi shard (`kmeans`):** at `settle_us = 15,000..30,000`
-  (wider than a stalled hot cluster's inter-batch interval so active top-`k`
-  batches reset the settle timer while cold-cluster stragglers close), cuts
-  `k = 1,000` `p50` (`350 µs/hop`) from `430.4 ms → 175.9 ms` (`2.45×`,
-  `recall@1000 = 0.9658` vs `0.9698`) and `k = 10,000` `p50` (`50 µs/hop`) from
-  `1,081.5 ms → 320.2 ms` (`3.38×`, `recall@10000 = 0.9712` vs `0.9734`).
+The coordinator only raises floors. No request frame and no datagram ends a
+walk early and leaves it complete: `StreamSearchRequest` field 5 and `TVS1`
+opcode 3 are reserved and never read, and no clock on either side closes a
+scan as a usable result. Relays merge their children's `StreamEndReason`
+values (`Abandoned > FloorPruned > WalkConverged > Exhausted`).
 
 ### Shared floor pruning (`#72`)
 
@@ -671,7 +644,7 @@ When `floor_prune = true` on `StartShardSearch` / `StartStreamSearch` (paired
 with `floor_k`, `floor_greediness_ppm`, and `floor_clamp_min`, advertised via
 `VectorBackendCapabilities.floor_pruning`), HNSW uses the active score floor to
 cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
-`completed = true`) in addition to gating emitted rows:
+`status = QUERY_STATUS_SUCCESS`) in addition to gating emitted rows:
 
 - **Kernel-vs-exact numerical slack.** HNSW traverses with SIMD `dot` kernels
   whose lane association differs from `exact_vectors::dot`. Before comparing any
@@ -698,11 +671,10 @@ cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
   shared `ScoreFloor` as soon as `k` hits are collected, allowing later sealed
   segments to prune their layer-0 walks once their segment-proportional `gateK`
   is met.
-- **Provenance and telemetry.** `DenseExecutionPolicy` points may name
-  `floor_pruning = true` (with optional `floor_greediness_ppm` and
-  `floor_clamp_min`); shards ending via `Walk::Floor` report
-  `end_reason = FLOOR_PRUNED`, summed across relays into
-  `SearchResponse.shards_floor_pruned` and
+- **Provenance and telemetry.** When `floor_prune = true` (with optional
+  `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
+  via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays
+  into `SearchResponse.shards_floor_pruned` and
   `DenseExecutionOutcome.shards_floor_pruned` (withheld on document-scoped
   responses).
 
@@ -712,9 +684,9 @@ On the 16-shard Raspberry Pi 5 fleet (`court200k`, 200,000 × 256 FP32 vectors,
   `clamp_min = 32`) matches `emit_only` recall within `0.0000`–`0.0001` at every
   `k ∈ {100, 1000, 10000}` (`hash`: `0.9965` / `0.9988` / `0.9986`; `kmeans`:
   `0.9591` / `0.9809` / `0.9802` bit-identical across all modes).
-- **Straggler shard (`350 µs/hop` on shard 13, `settle = off`):** once fast
-  shards establish the global `k`-th floor, `gateK` prunes the slow shard's
-  remaining tail walk without any coordinator timer:
+- **Straggler shard (shard 13 slowed by `350 µs/hop` for the measurement):**
+  once fast shards establish the global `k`-th floor, `gateK` prunes the slow
+  shard's remaining tail walk without any coordinator timer:
   - `hash`: `k = 1,000` `p50` drops from `431.0 ms → 146.3 ms` (`2.95×`,
     `recall = 0.9986` vs `0.9988`, slow-shard scans `4,926 → 1,949`);
     `k = 10,000` `p50` drops from `4,245.1 ms → 293.6 ms` (`14.5×`,

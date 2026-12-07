@@ -54,6 +54,7 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut known = vec![false; scope.column_count()];
+        let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
             let requested = match by_shard {
@@ -77,14 +78,13 @@ impl CoordinatorServiceImpl {
             };
             let mut client = self.node_client(node)?;
             let requested: std::collections::HashSet<u64> = requested.iter().copied().collect();
+            let asked = self.shard_call(shard, deadline);
             tasks.push((
                 shard,
                 requested,
                 tokio::spawn(async move {
-                    client
-                        .resolve_parents(request)
-                        .await
-                        .map(|r| r.into_inner())
+                    let call = client.resolve_parents(request);
+                    asked.answer("lineage read", call).await
                 }),
             ));
         }

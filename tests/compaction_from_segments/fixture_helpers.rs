@@ -70,25 +70,54 @@ pub(super) fn rollback_fixture() -> RollbackFixture {
 }
 
 /// Write the interrupted-cutover marker naming the staged and replaced
-/// segment ids.
+/// segment ids, and a live-docs sidecar the cutover kept.
 pub(super) fn write_rollback_marker(fixture: &RollbackFixture) {
     std::fs::write(
         &fixture.marker_path,
         serde_json::json!({
-            "format": 1,
-            "layout": "segments",
+            "format": 3,
             "old_wal_generation": 0,
             "new_wal_generation": 0,
             "walless": true,
             "work_dir": fixture.dir.join("work"),
-            "previous_snapshot": false,
-            "legacy_files": [],
             "staged_segments": ["cmp-000007-0000"],
             "replaced_segments": ["seg-00000001"],
+            "live_docs_kept": true,
+            "manifest_kept": true,
         })
         .to_string(),
     )
     .unwrap();
+    // A flush of the new generation rewrote the sidecar the cutover kept.
+    let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
+    std::fs::write(live, b"rewritten by a flush").unwrap();
+    std::fs::write(kept_sidecar_path(fixture), b"kept by the cutover").unwrap();
+}
+
+fn kept_sidecar_path(fixture: &RollbackFixture) -> PathBuf {
+    let mut name =
+        pipestream_search::node::live_docs_sidecar_path(&fixture.index_path).into_os_string();
+    name.push(".pre-compact");
+    PathBuf::from(name)
+}
+
+/// The rollback restored the serving manifest and the kept sidecar, and
+/// removed the staged outputs, the marker and both copies.
+pub(super) fn assert_rolled_back(fixture: &RollbackFixture) {
+    assert_eq!(
+        std::fs::read(SegmentCatalog::manifest_path(&fixture.root)).unwrap(),
+        fixture.manifest_bytes,
+        "the serving manifest is restored"
+    );
+    let live = pipestream_search::node::live_docs_sidecar_path(&fixture.index_path);
+    assert_eq!(std::fs::read(live).unwrap(), b"kept by the cutover");
+    assert!(!kept_sidecar_path(fixture).exists());
+    assert!(
+        !fixture.staged_dir.exists(),
+        "the staged outputs are removed"
+    );
+    assert!(!fixture.marker_path.exists());
+    assert!(!fixture.backup_path.exists());
 }
 
 /// Append one 3-row lattice source segment (positions, integer column,

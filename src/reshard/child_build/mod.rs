@@ -181,8 +181,8 @@ pub(super) fn finish_child_ordered(
     Ok(child)
 }
 
-/// Whether every document of `replay` proves its lineage parent's rows
-/// shared one source shard; a caller that routes parents apart clears it.
+/// Whether every document of `replay` carries the colocation proof; a
+/// caller that routes parents apart clears it.
 fn rows_prove_parents_colocated(replay: &Replay) -> bool {
     replay.documents.iter().all(|(id, doc)| {
         crate::colocation::row_proves_parent_colocated(

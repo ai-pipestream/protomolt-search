@@ -1,8 +1,8 @@
-//! The streaming search path: emission, stop, raised floors, early first
-//! flush, and graceful finish.
+//! The streaming search path: emission, stop, raised floors, and the early
+//! first flush.
 
 use super::*;
-use crate::vector::{VectorStreamEndReason, VectorStreamSummary};
+use crate::vector::VectorStreamEndReason;
 
 fn streaming_refuses_without_a_depth(fx: &Fixture) {
     let (dim, queries, index) = (fx.dim, &fx.queries[..], &fx.index);
@@ -204,8 +204,8 @@ fn streaming_emits_scored_rows_and_honors_stop_and_raised_floors() {
     raised_and_initial_floors_gate_emission(&fx, &allow, options);
 }
 
-/// Full streaming walk baseline at ef = 256.
-fn full_streaming_walk(fx: &Fixture) -> VectorStreamSummary {
+/// A full streaming walk at ef = 256 ends by converging.
+fn a_full_walk_converges(fx: &Fixture) {
     let (index, q) = (&fx.index, &fx.queries[..fx.dim]);
     let full = index
         .search_streaming_controlled(
@@ -218,7 +218,6 @@ fn full_streaming_walk(fx: &Fixture) -> VectorStreamSummary {
     assert!(full.completed);
     assert_eq!(full.end_reason, VectorStreamEndReason::WalkConverged);
     assert!(full.units_scanned > 150);
-    full
 }
 
 fn the_first_flush_arrives_on_hop_two(fx: &Fixture) {
@@ -250,65 +249,9 @@ fn the_first_flush_arrives_on_hop_two(fx: &Fixture) {
     );
 }
 
-fn a_graceful_finish_flushes_buffered_rows(fx: &Fixture, full: VectorStreamSummary) {
+fn a_hard_stop_drops_buffered_rows(fx: &Fixture) {
     let (index, q) = (&fx.index, &fx.queries[..fx.dim]);
-    // 2. Graceful Finish (deadline = false): stops at the next hop, flushes
-    //    buffered candidates >= floor, marks completed = true with
-    //    FinishRequested, and scans strictly fewer rows than the full walk.
-    let floor = 0.1f32;
-    let mut polls = 0usize;
-    let mut finished_scores = Vec::new();
-    let finished = index
-        .search_streaming_controlled(
-            q,
-            VectorSearchOptions::new()
-                .with_candidate_depth(256)
-                .with_minimum_score(floor),
-            &mut |batch| {
-                finished_scores.extend_from_slice(batch.scores);
-                VectorStreamControl::Continue
-            },
-            &mut || {
-                polls += 1;
-                if polls >= 4 {
-                    VectorStreamControl::Finish { deadline: false }
-                } else {
-                    VectorStreamControl::Continue
-                }
-            },
-        )
-        .unwrap();
-    assert!(finished.completed);
-    assert_eq!(finished.end_reason, VectorStreamEndReason::FinishRequested);
-    assert!(finished.units_scanned < full.units_scanned / 2);
-    assert!(!finished_scores.is_empty());
-    assert!(finished_scores.iter().all(|&s| s >= floor));
-    assert_eq!(finished.emitted, finished_scores.len());
-}
-
-fn a_deadline_finish_and_a_hard_stop_report_their_reasons(fx: &Fixture) {
-    let (index, q) = (&fx.index, &fx.queries[..fx.dim]);
-    // 3. Graceful Finish (deadline = true): reports Deadline.
-    let mut polls = 0usize;
-    let deadline_fin = index
-        .search_streaming_controlled(
-            q,
-            VectorSearchOptions::new().with_candidate_depth(256),
-            &mut |_| VectorStreamControl::Continue,
-            &mut || {
-                polls += 1;
-                if polls >= 3 {
-                    VectorStreamControl::Finish { deadline: true }
-                } else {
-                    VectorStreamControl::Continue
-                }
-            },
-        )
-        .unwrap();
-    assert!(deadline_fin.completed);
-    assert_eq!(deadline_fin.end_reason, VectorStreamEndReason::Deadline);
-
-    // 4. Hard Stop at hop 1 (before early first-flush): drops buffered rows,
+    // 2. Hard Stop at hop 1 (before early first-flush): drops buffered rows,
     //    completed = false, Abandoned.
     let mut polls = 0usize;
     let mut stopped_emitted = 0usize;
@@ -335,14 +278,14 @@ fn a_deadline_finish_and_a_hard_stop_report_their_reasons(fx: &Fixture) {
     assert_eq!(stopped_emitted, 0);
 }
 
-fn enumerate_ignores_finish(fx: &Fixture) {
+fn a_small_filtered_subset_is_enumerated_to_its_end(fx: &Fixture) {
     let (index, q) = (&fx.index, &fx.queries[..fx.dim]);
-    // 5. Enumerate regime ignores Finish so small filtered subsets stay exact.
+    // 3. The enumerate regime scores every allowed row and ends Exhausted.
     let mut tiny_mask = vec![false; 1600];
     for slot in &mut tiny_mask[..12] {
         *slot = true;
     }
-    let enum_fin = index
+    let enumerated = index
         .search_streaming_controlled(
             q,
             VectorSearchOptions::new()
@@ -350,20 +293,19 @@ fn enumerate_ignores_finish(fx: &Fixture) {
                 .with_mask(&tiny_mask)
                 .with_enumerate_max_rows(64),
             &mut |_| VectorStreamControl::Continue,
-            &mut || VectorStreamControl::Finish { deadline: false },
+            &mut || VectorStreamControl::Continue,
         )
         .unwrap();
-    assert!(enum_fin.completed);
-    assert_eq!(enum_fin.end_reason, VectorStreamEndReason::Exhausted);
-    assert_eq!(enum_fin.emitted, 12);
+    assert!(enumerated.completed);
+    assert_eq!(enumerated.end_reason, VectorStreamEndReason::Exhausted);
+    assert_eq!(enumerated.emitted, 12);
 }
 
 #[test]
-fn early_first_flush_and_graceful_finish_preserve_buffered_rows() {
+fn a_walk_flushes_early_runs_to_its_own_end_and_drops_rows_on_a_stop() {
     let fx = Fixture::new(1600, 1, 24, 0x9100, BuildMode::FixedOrder);
-    let full = full_streaming_walk(&fx);
+    a_full_walk_converges(&fx);
     the_first_flush_arrives_on_hop_two(&fx);
-    a_graceful_finish_flushes_buffered_rows(&fx, full);
-    a_deadline_finish_and_a_hard_stop_report_their_reasons(&fx);
-    enumerate_ignores_finish(&fx);
+    a_hard_stop_drops_buffered_rows(&fx);
+    a_small_filtered_subset_is_enumerated_to_its_end(&fx);
 }

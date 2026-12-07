@@ -12,17 +12,10 @@ async fn shard_health(addr: &str) -> pipestream_search::pb::HealthResponse {
 }
 
 fn dense_cursor_query(probe: Vec<f32>, cursor: String) -> QueryRequest {
-    let dense = search_query::Query::Dense(DenseQuery {
-        vector: probe,
-        ..Default::default()
-    });
-    let node = selection_query::Node::Search(SearchQuery {
-        id: "dense".into(),
-        query: Some(dense),
-    });
+    let mode = pipestream_search::pb::DenseExecutionMode::Exhaustive as i32;
     QueryRequest {
         k: 1,
-        selection: Some(SelectionQuery { node: Some(node) }),
+        selection: Some(common::dense_selection("dense", probe, mode, 0)),
         cursor,
         ..Default::default()
     }
@@ -40,10 +33,7 @@ fn assert_first_compaction_postconditions(
     assert_eq!(first.layout, "segments");
     assert!(first.rows_before >= (N + 5) as u64);
     assert!(first.tombstones_reclaimed >= (N.div_ceil(7) + 5) as u64);
-    assert!(
-        first.tail_records_applied > 0 && first.locked_tail_records == 0,
-        "{first:?}"
-    );
+    assert!(first.tail_records_applied > 0, "{first:?}");
     assert!(first.write_lock_ms < 500, "lock {} ms", first.write_lock_ms);
     assert!(!default_work_dir(index_path).exists() && !marker_path(index_path).exists());
     assert!(wal_gen(index_path, 0).exists() && wal_gen(index_path, 1).exists());
@@ -248,6 +238,38 @@ async fn verify_reopened_and_replayed_equivalence(
     replayed_h.abort();
 }
 
+/// Compact with the concurrent writer beside the run, and return the
+/// response, what the writer did, and the run's wall time. The writer
+/// starts once the cut is taken (the work directory appears only after
+/// the preflight has fixed it): a row caught between its two calls at the
+/// cut refuses by name, and past the cut the log tail carries every write.
+async fn compact_beside_the_writer(
+    addr: &str,
+    index_path: &Path,
+    tracked: &Arc<Mutex<Tracked>>,
+) -> (CompactShardResponse, WriterStats, Duration) {
+    let started = Instant::now();
+    let run = tokio::spawn({
+        let addr = addr.to_string();
+        async move { compact(&addr, Default::default()).await }
+    });
+    let work_dir = default_work_dir(index_path);
+    while !work_dir.exists() && !run.is_finished() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let w_task = tokio::spawn(writer(
+        addr.to_string(),
+        tracked.clone(),
+        stop.clone(),
+        N + 100,
+    ));
+    let response = run.await.unwrap().unwrap();
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::Release);
+    (response, w_task.await.unwrap(), elapsed)
+}
+
 async fn run_online_compaction() {
     let (analysis, _mock) = start_mock_analysis().await;
     let dir = tempdir("segments");
@@ -273,13 +295,7 @@ async fn run_online_compaction() {
     let before = shard_health(&addr).await;
     assert!(before.deleted_docs > 0 && before.wal_generation == 0);
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let w_task = tokio::spawn(writer(addr.clone(), tracked.clone(), stop.clone(), N + 100));
-    let started = Instant::now();
-    let first = compact(&addr, Default::default()).await.unwrap();
-    let elapsed = started.elapsed();
-    stop.store(true, Ordering::Release);
-    let stats = w_task.await.unwrap();
+    let (first, stats, elapsed) = compact_beside_the_writer(&addr, &index_path, &tracked).await;
     assert_first_compaction_postconditions(&index_path, &first, &stats, elapsed);
 
     let stale_id = tracked.lock().unwrap().ids.values().next().unwrap().0;

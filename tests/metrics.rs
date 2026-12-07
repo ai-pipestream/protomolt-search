@@ -224,6 +224,7 @@ fn dense_leaf(vector: &[f32]) -> SelectionQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 vector: vector.to_vec(),
+                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
         })),
@@ -286,7 +287,6 @@ async fn coordinator_routes_and_streaming_phases_move() {
                 selection: Some(dense_leaf(&query)),
                 ..Default::default()
             }),
-            timeout_ms: 0,
         })
         .await
         .unwrap()
@@ -296,7 +296,11 @@ async fn coordinator_routes_and_streaming_phases_move() {
     while let Some(event) = stream.next().await {
         events += 1;
         if let Some(query_stream_response::Payload::Completion(done)) = event.unwrap().payload {
-            assert!(done.completed, "{done:?}");
+            assert_eq!(
+                done.status,
+                pipestream_search::pb::QueryStatus::Success as i32,
+                "{done:?}"
+            );
             completed = true;
         }
     }

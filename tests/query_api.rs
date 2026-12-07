@@ -13,30 +13,34 @@ use pipestream_search::pb::{
     selection_score_strategy, AddDocumentsRequest, AddVectorsRequest, AggregateOp,
     AggregateRequest, Aggregation, Bm25SearchRequest, BooleanQuery, BoostQuery, BoostRescore,
     CascadeScore, CollapseSpec, CompositeScorer, CompositeSearchStrategy, DecomposedScore,
-    DeleteDocumentsRequest, DenseExecutionMode, DenseQualityPolicy, DenseQuery, DenseScoreMode,
-    DocLineage, FacetValue, FilterQuery, FlushRequest, FusionMode, HealthRequest, HybridLegOptions,
-    HybridSearchRequest, IntegerValue, LexicalQuery, QueryRequest, QueryResponse, QuerySort,
-    QueryStreamCompletion, QueryStreamPhase, QueryStreamRequest, QueryStreamResponse,
-    QueryStreamRevision, RrfScore, ScoreOp, ScoreStage, SearchQuery, SearchRequest,
-    SelectionOperator, SelectionQuery, SelectionScoreStrategy, VectorQualityContract,
+    DeleteDocumentsRequest, DenseCoverage, DenseExecutionMode, DenseExecutionOutcome,
+    DensePrecisionRequest, DenseQualityPolicy, DenseQuery, DocLineage, FacetValue, FilterQuery,
+    FlushRequest, FusionMode, HealthRequest, HybridLegOptions, HybridSearchRequest, IntegerValue,
+    LexicalQuery, QueryRequest, QueryResponse, QuerySort, QueryStreamCompletion, QueryStreamPhase,
+    QueryStreamRequest, QueryStreamResponse, QueryStreamRevision, RrfScore, ScoreOp, ScoreStage,
+    SearchQuery, SearchRequest, SelectionOperator, SelectionQuery, SelectionScoreStrategy,
+    VectorQualityContract,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::Request;
 
+use common::faulty_node::{serve_faulty, Faults};
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
-use cluster::{start_shard, ShardGuard, ShardSpec};
+use cluster::{load_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
+#[path = "query_api/clustered_loss.rs"]
+mod clustered_loss;
 #[path = "query_api/collapse.rs"]
 mod collapse;
 #[path = "query_api/composites_and_validation.rs"]
@@ -45,9 +49,21 @@ mod composites_and_validation;
 mod cursors_and_browse;
 #[path = "query_api/document_identities.rs"]
 mod document_identities;
+#[path = "query_api/health_marks.rs"]
+mod health_marks;
+#[path = "query_api/late_loss.rs"]
+mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
 mod leaves_and_dense_modes;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
 #[path = "query_api/query_streaming.rs"]
 mod query_streaming;
+#[path = "query_api/replica_failover.rs"]
+mod replica_failover;
+#[path = "query_api/shard_faults.rs"]
+mod shard_faults;
+#[path = "query_api/shard_loss.rs"]
+mod shard_loss;
+#[path = "query_api/stack_depth.rs"]
+mod stack_depth;

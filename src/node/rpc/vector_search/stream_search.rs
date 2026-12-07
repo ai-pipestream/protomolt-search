@@ -3,6 +3,7 @@
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamIdentityLimits};
 
+use super::exact_stream::run_exact_fp32_stream_scan;
 use super::stream_scan::{run_stream_scan_blocking, StreamScanCtx, StreamScanResult};
 use super::validate_scan_filters;
 
@@ -23,11 +24,6 @@ fn spawn_stream_pump(
                 })) => {
                     pump_signals.cancelled.store(true, AtomicOrdering::Release);
                     return Ok(None);
-                }
-                Ok(Some(StreamSearchRequest {
-                    payload: Some(stream_search_request::Payload::Finish(f)),
-                })) => {
-                    pump_signals.request_finish(f.deadline);
                 }
                 Ok(Some(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::ResolveIdentities(selection)),
@@ -67,7 +63,7 @@ async fn run_identity_step(
     ctx: IdentityExchangeCtx,
     summary: &mut StreamSearchSummary,
 ) -> Result<(), Status> {
-    if !summary.completed {
+    if !summary.certified() {
         if pump.is_finished() {
             pump.await
                 .map_err(|e| Status::internal(format!("identity request task failed: {e}")))??;
@@ -104,7 +100,7 @@ async fn run_identity_step(
                 .map_err(|_| Status::cancelled("identity response stream closed"))?;
         }
         None => {
-            summary.completed = false;
+            summary.status = crate::pb::QueryStatus::Warn as i32;
             summary.end_reason = crate::pb::StreamEndReason::Abandoned as i32;
         }
     }
@@ -134,6 +130,11 @@ async fn read_validated_stream_start(
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
+    if start.inline_identities && start.collapse_parents {
+        return Err(Status::invalid_argument(
+            "collapse streams do not carry inline identities",
+        ));
+    }
     let timeout = start
         .identity_limits
         .as_ref()
@@ -150,6 +151,8 @@ struct StreamDriver {
     share_floors: bool,
     stream_poll_delay: Option<std::time::Duration>,
     stream_signals: Arc<std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>>,
+    rerank_parallel: usize,
+    rerank_slots: Arc<tokio::sync::Semaphore>,
 }
 
 async fn drive_stream_search(
@@ -196,7 +199,24 @@ async fn drive_stream_search(
         stream_poll_delay: drv.stream_poll_delay,
         identity_enabled,
     };
-    let outcome = tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await;
+    let exact_fp32 = scan_ctx.start.exact_fp32_scan;
+    let outcome = if exact_fp32 {
+        let parallel = drv.rerank_parallel;
+        match drv.rerank_slots.acquire_many_owned(parallel as u32).await {
+            Ok(permits) => {
+                tokio::task::spawn_blocking(move || {
+                    let _permits = permits;
+                    run_exact_fp32_stream_scan(scan_ctx, parallel)
+                })
+                .await
+            }
+            Err(_) => Ok(Err(Status::unavailable(
+                "exact rerank worker budget closed",
+            ))),
+        }
+    } else {
+        tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await
+    };
     if let Some(token) = udp_token {
         drv.stream_signals
             .lock()
@@ -278,6 +298,8 @@ impl NodeServiceImpl {
                 share_floors: self.knobs.share_floors(),
                 stream_poll_delay: self.stream_poll_delay,
                 stream_signals: Arc::clone(&self.stream_signals),
+                rerank_parallel: resolved_rerank_parallel(self.config.rerank_parallel),
+                rerank_slots: Arc::clone(&self.rerank_slots),
             };
             tokio::spawn(drive_stream_search(inbound, tx, drv));
             Ok(Response::new(ReceiverStream::new(rx)))

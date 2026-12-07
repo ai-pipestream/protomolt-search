@@ -11,7 +11,7 @@ use crate::segments::{SegmentCatalog, SegmentMetadata, SegmentSetManifest};
 use crate::vector::VectorIndex;
 
 #[cfg(test)]
-use super::segment_staging_hook;
+use super::segment_staging_hook::{self, Point};
 use super::shadow::{
     open_segmented_vectors, stage_compacted_images, verify_compacted_vector_descriptor,
     StageImagesSpec,
@@ -28,8 +28,11 @@ mod prepare;
 
 impl NodeServiceImpl {
     /// The from-segments compaction of a catalog without a WAL, start to
-    /// closing flush. On any failure before the cutover commits, the live
-    /// shard is untouched and the staged outputs are removed.
+    /// closing flush. On any failure before the cutover swaps the serving
+    /// state, the live shard is untouched and the staged outputs are removed,
+    /// unless a marker that cannot be read may be this run's; on a failure
+    /// before the commit marker is written, the work directory is removed
+    /// too.
     pub(super) fn compact_from_segments(
         &self,
         request: &CompactShardRequest,
@@ -53,12 +56,24 @@ impl NodeServiceImpl {
                 ..Default::default()
             });
         }
+        super::probe_hard_links(&pre.index_path)?;
         std::fs::create_dir_all(&pre.work_dir)
             .map_err(|e| Status::internal(format!("mkdir {}: {e}", pre.work_dir.display())))?;
-        let outcome = self.build_stage_and_cut_over_segments(&mut pre, tail_bound, &options);
-        if outcome.is_ok() {
+        let mut marker_written = false;
+        let outcome = self.build_stage_and_cut_over_segments(
+            &mut pre,
+            tail_bound,
+            &options,
+            &mut marker_written,
+        );
+        if outcome.is_ok() || !marker_written {
             // Everything the work directory held was copied into place at
-            // staging (the catalog hashes its own copies).
+            // staging (the catalog hashes its own copies), and a run that
+            // stopped before its commit marker, an install the cutover
+            // refused included, published nothing and left nothing there to
+            // inspect. Once the marker is written the directory stays after
+            // a failure: a failed publication rolls back and leaves it for
+            // inspection, and so does a closing flush that fails.
             if let Err(error) = std::fs::remove_dir_all(&pre.work_dir) {
                 eprintln!(
                     "compaction: removing the work directory {} failed: {error}",
@@ -74,6 +89,7 @@ impl NodeServiceImpl {
         pre: &mut SegmentPreflight,
         tail_bound: usize,
         options: &crate::reshard::SegmentCompactionOptions,
+        marker_written: &mut bool,
     ) -> Result<CompactShardResponse, Status> {
         self.pin_segment_cutoff(pre)?;
         require_sealed_partition_column(pre)?;
@@ -93,7 +109,7 @@ impl NodeServiceImpl {
         let staged = self.stage_segment_outputs(pre, &build)?;
         let root = crate::node::segments_root(&pre.index_path);
         #[cfg(test)]
-        if let Err(error) = segment_staging_hook::run(self, &pre.index_path) {
+        if let Err(error) = segment_staging_hook::run(Point::Staged, self, &pre.index_path) {
             crate::segments::remove_segment_dirs(&root, &staged);
             return Err(Status::internal(format!(
                 "segment compaction staging hook: {error}"
@@ -102,7 +118,7 @@ impl NodeServiceImpl {
 
         let tail_passes = self.catch_up_segment_tail(&root, &staged)?;
         let (write_lock_ms, carried_rows, _mutation) =
-            self.cut_over_staged_segments(pre, &build, &staged, &root)?;
+            self.cut_over_staged_segments(pre, &build, &staged, &root, marker_written)?;
         // rows_after is the cutover's answer: the dense partitions plus
         // the carried rows. Read it before the closing flush, whose seal
         // would fold in writes that landed after the swap.
@@ -110,6 +126,9 @@ impl NodeServiceImpl {
             let guard = crate::node::read_shard(&self.state);
             (crate::node::physical_rows(&guard), guard.stats_epoch)
         };
+        #[cfg(test)]
+        segment_staging_hook::run(Point::ClosingFlush, self, &pre.index_path)
+            .map_err(|error| Status::internal(format!("closing flush hook: {error}")))?;
         let closing = Instant::now();
         self.closing_flush()?;
         let closing_flush_ms = closing.elapsed().as_millis() as u64;
@@ -122,7 +141,6 @@ impl NodeServiceImpl {
             rows_after,
             tombstones_reclaimed: build.tombstones,
             tail_records_applied: carried_rows,
-            locked_tail_records: 0,
             write_lock_ms,
             wal_generation: 0,
             cutoff_clock: 0,
@@ -169,6 +187,18 @@ impl NodeServiceImpl {
         Ok(())
     }
 
+    /// [`Self::seal_cutoff_tail`] once the outputs are staged: a seal that
+    /// fails takes the staged outputs with it, so the refused run leaves
+    /// none for the next one to trip over.
+    fn seal_tail_beside_staged(
+        &self,
+        root: &std::path::Path,
+        staged: &[SegmentMetadata],
+    ) -> Result<u64, Status> {
+        self.seal_cutoff_tail()
+            .inspect_err(|_| crate::segments::remove_segment_dirs(root, staged))
+    }
+
     /// Seal whatever arrived after the cutoff until one pass finds the tail
     /// empty; returns the number of passes.
     fn catch_up_segment_tail(
@@ -192,7 +222,7 @@ impl NodeServiceImpl {
                      tail empty"
                 )));
             }
-            let sealed = self.seal_cutoff_tail()?;
+            let sealed = self.seal_tail_beside_staged(root, staged)?;
             if sealed == 0 {
                 break;
             }
@@ -215,13 +245,15 @@ impl NodeServiceImpl {
 
     /// Install the staged outputs under the mutation gate, which the caller
     /// keeps through the closing flush; returns the write-lock milliseconds and
-    /// the rows carried past the cutoff.
+    /// the rows carried past the cutoff. `marker_written` is set once the
+    /// install's commit marker has reached disk.
     fn cut_over_staged_segments(
         &self,
         pre: &SegmentPreflight,
         build: &crate::reshard::SegmentCompactionBuild,
         staged: &[SegmentMetadata],
         root: &std::path::Path,
+        marker_written: &mut bool,
     ) -> Result<(u64, u64, tokio::sync::RwLockWriteGuard<'_, ()>), Status> {
         // The cutover. Reserve commits first: with the gate held, no
         // write but a gate-bypassing one can land, and the fence below
@@ -240,7 +272,13 @@ impl NodeServiceImpl {
                 ));
             }
             attempt += 1;
-            self.seal_cutoff_tail()?;
+            #[cfg(test)]
+            if let Err(error) = segment_staging_hook::run(Point::CutoverSeal, self, &pre.index_path)
+            {
+                crate::segments::remove_segment_dirs(root, staged);
+                return Err(Status::internal(format!("segment cutover hook: {error}")));
+            }
+            self.seal_tail_beside_staged(root, staged)?;
             let _seal = self.seal_lock.lock().expect("seal lock poisoned");
             {
                 let guard = crate::node::read_shard(&self.state);
@@ -276,12 +314,15 @@ impl NodeServiceImpl {
                 continue;
             }
             let carried_rows = prepared.carried_rows;
-            match self.install_segments(pre, prepared, &mut guard) {
-                Ok(()) => {
-                    return Ok((started.elapsed().as_millis() as u64, carried_rows, mutation))
-                }
-                Err(status) => return Err(status),
+            let installed = self.install_segments(pre, prepared, &mut guard, marker_written);
+            let write_lock_ms = started.elapsed().as_millis() as u64;
+            drop(guard);
+            // A marker hands the staged outputs to its rollback; without one
+            // nothing but this run removes them.
+            if installed.is_err() && !*marker_written {
+                crate::segments::remove_segment_dirs(root, staged);
             }
+            return installed.map(|()| (write_lock_ms, carried_rows, mutation));
         }
     }
 

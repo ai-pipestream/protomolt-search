@@ -134,10 +134,11 @@ async fn pushed_boolean_dense_domains_preserve_optional_negative_and_vector_only
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "semantic".into(),
                     vector: vec![0.25; 16],
-                    score_mode: if exact {
-                        DenseScoreMode::Fp32Rerank as i32
+                    execution_mode: crate::pb::DenseExecutionMode::Exhaustive as i32,
+                    precision: if exact {
+                        crate::pb::DensePrecisionRequest::Fp32 as i32
                     } else {
-                        DenseScoreMode::Native as i32
+                        crate::pb::DensePrecisionRequest::Auto as i32
                     },
                     ..Default::default()
                 })),
@@ -183,4 +184,33 @@ async fn pushed_boolean_dense_domains_preserve_optional_negative_and_vector_only
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_scoped_stream_open_refuses_a_skip_mask() {
+    let reader = CoordinatorServiceImpl::with_local_nodes(vec![node(0, false), node(100, false)])
+        .for_vector_field("semantic")
+        .unwrap();
+    let (pinned, _) = reader.pin_read_versions().await.unwrap();
+    let filters = RequestFilters::compile(&[], "").unwrap();
+    let open = StreamOpen::new(
+        "scoped-mask",
+        &[0.25; 16],
+        None,
+        Some(4),
+        false,
+        &filters,
+        None,
+    );
+    let mask = crate::placement::ShardMask {
+        skipped: vec![true, false],
+        known: Vec::new(),
+        implied: vec![Vec::new(); 2],
+    };
+    let error = pinned
+        .open_stream_context(open.unwrap(), Some(&mask))
+        .err()
+        .expect("a scoped scan admits every shard");
+    assert_eq!(error.code(), tonic::Code::Internal);
+    assert_eq!(error.message(), "a scoped vector scan takes no skip mask");
 }

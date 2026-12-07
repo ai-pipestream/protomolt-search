@@ -181,20 +181,26 @@ async fn compaction_rebuilds_the_graph_and_an_interrupted_publication_rolls_back
     let staged = SegmentCatalog::segment_dir(&root, "cmp-interrupted");
     std::fs::create_dir_all(&staged).unwrap();
     std::fs::write(staged.join("vector.index"), b"half written").unwrap();
+    // The cutover keeps the live-docs sidecar as a hard link beside it.
+    let sidecar = pipestream_search::node::live_docs_sidecar_path(&path);
+    let sidecar_bytes = std::fs::read(&sidecar).unwrap();
+    let mut kept = sidecar.as_os_str().to_owned();
+    kept.push(".pre-compact");
+    let kept = PathBuf::from(kept);
+    std::fs::hard_link(&sidecar, &kept).unwrap();
     let marker = pipestream_search::compaction::marker_path(&path);
     std::fs::write(
         &marker,
         serde_json::json!({
-            "format": 1,
-            "layout": "segments",
+            "format": 3,
             "old_wal_generation": 0,
             "new_wal_generation": 0,
             "walless": true,
             "work_dir": dir.join("work"),
-            "previous_snapshot": false,
-            "legacy_files": [],
             "staged_segments": ["cmp-interrupted"],
-            "replaced_segments": published_ids
+            "replaced_segments": published_ids,
+            "live_docs_kept": true,
+            "manifest_kept": true
         })
         .to_string(),
     )
@@ -204,6 +210,8 @@ async fn compaction_rebuilds_the_graph_and_an_interrupted_publication_rolls_back
     assert!(!marker.exists(), "the marker is consumed by the rollback");
     assert!(!staged.exists(), "the staged segment is removed");
     assert!(!PathBuf::from(&backup).exists());
+    assert!(!kept.exists(), "the kept sidecar is put back");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), sidecar_bytes);
     let serving = OpenedSegmentSet::open(&root).unwrap();
     let serving_ids: Vec<String> = serving
         .manifest()

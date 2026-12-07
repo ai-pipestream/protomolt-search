@@ -1,6 +1,7 @@
 //! Cluster health handler: shard probes and the clustered vector backend.
 
 use super::*;
+use crate::pb::HealthStatus;
 
 /// Probe one node, reporting an unreachable node as an outcome.
 async fn probe_shard(
@@ -28,6 +29,8 @@ async fn probe_shard(
             reachable: true,
             error: String::new(),
             health: Some(health),
+            status: HealthStatus::Ok as i32,
+            standing_issue: 0,
         },
         Err(e) => ShardHealth {
             shard,
@@ -36,8 +39,33 @@ async fn probe_shard(
             reachable: false,
             error: e.message().to_string(),
             health: None,
+            status: HealthStatus::Critical as i32,
+            standing_issue: 0,
         },
     }
+}
+
+/// The fleet's status from its targets': a shard none of whose targets
+/// answers is CRITICAL; a shard with a target that does not answer, or with
+/// a query issue standing against it, is WARN, because its queries are
+/// still answered.
+pub(crate) fn fleet_status(targets: &[ShardHealth]) -> HealthStatus {
+    let mut shards: std::collections::BTreeMap<u32, (bool, bool)> = Default::default();
+    for target in targets {
+        let (answers, clean) = shards.entry(target.shard).or_insert((false, true));
+        *answers |= target.reachable;
+        *clean &= target.status == HealthStatus::Ok as i32;
+    }
+    let mut fleet = HealthStatus::Ok;
+    for (answers, clean) in shards.into_values() {
+        if !answers {
+            return HealthStatus::Critical;
+        }
+        if !clean {
+            fleet = HealthStatus::Warn;
+        }
+    }
+    fleet
 }
 
 impl CoordinatorServiceImpl {
@@ -56,11 +84,13 @@ impl CoordinatorServiceImpl {
                 ))
                 .await;
             }
-            let targets = self.probe_cluster_targets().await?;
+            let mut targets = self.probe_cluster_targets().await?;
+            self.grade_targets(&mut targets);
             let provider_mismatch = provider_mismatch_of(&targets);
             let clustered_vector = self.clustered_vector_health().await;
             Ok(Response::new(ClusterHealthResponse {
                 collections: Vec::new(),
+                status: fleet_status(&targets) as i32,
                 targets,
                 clustered_vector,
                 provider_mismatch,
@@ -68,6 +98,24 @@ impl CoordinatorServiceImpl {
             }))
         })
         .await
+    }
+
+    /// Tell the record of query issues which primaries answered this probe,
+    /// then grade each target: a primary a query issue still stands against
+    /// is WARN until it has answered both a probe and a query since.
+    fn grade_targets(&self, targets: &mut [ShardHealth]) {
+        for target in targets.iter().filter(|t| t.reachable && !t.is_replica) {
+            self.health.probe_ok(&target.addr);
+        }
+        for target in targets.iter_mut().filter(|t| !t.is_replica) {
+            let Some(standing) = self.health.standing(&target.addr) else {
+                continue;
+            };
+            target.standing_issue = standing as i32;
+            if target.reachable {
+                target.status = HealthStatus::Warn as i32;
+            }
+        }
     }
 
     /// Probe every primary, then every configured replica. Unreachable

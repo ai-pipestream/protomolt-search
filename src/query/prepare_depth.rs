@@ -8,7 +8,7 @@ use super::prepare_dense::DensePlan;
 use super::refuse;
 use super::run::{Base, Depths};
 use super::selection::Shape;
-use crate::pb::{DenseExecutionMode, QueryRequest};
+use crate::pb::QueryRequest;
 
 /// selection_k: the candidate-set depth. 0 = k unless a measured
 /// quality profile resolved it. The response is the best k of the
@@ -44,8 +44,7 @@ pub(super) struct PoolUse {
 }
 
 /// Fix the cursor and the depths, and report the fetch depth as the
-/// depth an approximate traversal executes at (a policy point names the
-/// same number, since the pool is fixed at it).
+/// depth an approximate traversal executes at.
 ///
 /// On a single-leaf shape without a scorer or boost no phase uses
 /// extra selection depth; on a composite it is the leg/gate depth
@@ -57,37 +56,43 @@ pub(super) struct PoolUse {
 pub(super) fn plan_depths(
     base: &Base<'_>,
     dense: &mut DensePlan,
-    selection_k: u32,
+    mut selection_k: u32,
     uses: PoolUse,
 ) -> Result<(Option<Cursor>, Depths), Status> {
     let (req, shape) = (base.req, &base.plan.shape);
     let pooled = matches!(shape, Shape::Composite { .. })
         || uses.scorer
         || !req.boosts.is_empty()
-        || dense.fp32_rerank
+        || dense.fp32_pool
         || base.coordinator.rerank_spec().is_some()
         || req.collapse.is_some()
         || uses.aggregate;
     // A collapse over a single leaf deepens its pool itself, so the
-    // leaf's own depth rules (paging by fetching deeper, a policy
-    // depth) do not apply; every other collapse is a fixed pool.
+    // leaf's own depth rules (paging by fetching deeper, a policy depth)
+    // do not apply; every other collapse is a fixed pool.
     let collapse_may_deepen = req.collapse.is_some()
         && matches!(shape, Shape::Lexical { .. } | Shape::Dense { .. })
         && !uses.scorer
         && req.boosts.is_empty()
-        && !dense.fp32_rerank
+        && !dense.fp32_pool
         && dense.policy_depth.is_none();
     if !pooled && dense.policy_depth.is_none() && selection_k != req.k {
-        return Err(refuse(
-            "selection_k differs from k but nothing on a single-leaf shape uses the \
-             extra depth; naming it would be a silent no-op",
-        ));
+        // AUTO names selection_k to ask a policy for the point measured at
+        // that depth. When the policy qualified none, the exhaustive answer
+        // it falls back to has no candidate depth, and the receipt says why.
+        if !dense.auto_fell_back() {
+            return Err(refuse(
+                "selection_k differs from k but nothing on a single-leaf shape uses the \
+                 extra depth; naming it would be a silent no-op",
+            ));
+        }
+        selection_k = req.k;
     }
     let cursor = Cursor::from_request(req)?;
     let pool = pooled.then_some(selection_k);
     let fetch_k = fetch_depth(base, cursor.as_ref(), pool, dense.policy_depth)?;
-    if let Some(outcome) = dense.execution.as_mut() {
-        if outcome.resolved_mode == DenseExecutionMode::Ann as i32 {
+    if let (Some(outcome), Some(plan)) = (dense.execution.as_mut(), dense.plan.as_ref()) {
+        if plan.approximate() {
             outcome.candidate_depth = fetch_k;
         }
     }

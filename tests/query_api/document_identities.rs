@@ -27,7 +27,7 @@ async fn dense_results_preserve_identity_in_classic_and_streaming_scans() {
             assert_eq!(&signature, expected);
         }
         expected = Some(signature);
-        let events = streamed_query(&coordinator, Some(request.clone()), 0).await;
+        let events = streamed_query(&coordinator, Some(request.clone())).await;
         let (_, completion) = stream_parts(&events);
         let terminal = completion.response.as_ref().unwrap();
         assert_eq!(terminal.hits.len(), N_DOCS);
@@ -90,7 +90,6 @@ async fn lexical_results_preserve_imported_identity_through_public_and_streamed_
             explain: false,
             ..request
         }),
-        0,
     )
     .await;
     let (_, completion) = stream_parts(&events);
@@ -193,10 +192,9 @@ async fn every_query_shape_and_collapse_carries_imported_identity() {
                     hit.doc_id
                 );
             }
-            let events = streamed_query(&coordinator, Some(request), 0).await;
+            let events = streamed_query(&coordinator, Some(request)).await;
             let (revisions, completion) = stream_parts(&events);
             for revision in revisions {
-                assert_eq!(revision.content_fingerprint_version, 2);
                 if revision.hits.is_empty() {
                     continue;
                 }

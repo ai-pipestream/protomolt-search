@@ -3,9 +3,9 @@
 use std::cell::Cell;
 
 use crate::vector::{
-    FilterRegime, FilterRegimeCounts, Mask, QualityContract, VectorError, VectorIndex,
-    VectorSearchOptions, VectorSearchResults, VectorStreamBatch, VectorStreamControl,
-    VectorStreamEndReason, VectorStreamSummary,
+    FilterRegimeCounts, Mask, PartCounts, VectorError, VectorIndex, VectorSearchOptions,
+    VectorSearchResults, VectorStreamBatch, VectorStreamControl, VectorStreamEndReason,
+    VectorStreamSummary,
 };
 
 /// Build per-segment [`VectorSearchOptions`] by exhaustively destructuring the
@@ -27,6 +27,7 @@ pub(super) fn segment_options<'a>(
         filter_routing,
         patience,
         floor_prune,
+        staged,
     } = *options;
     let floor_prune = floor_prune.map(|fp| {
         let seg_eligible = part_allow.map_or(part_rows, |m| m.count());
@@ -41,11 +42,13 @@ pub(super) fn segment_options<'a>(
         filter_routing,
         patience,
         floor_prune,
+        staged,
     }
 }
 
 #[derive(Default)]
 pub(super) struct UnaryAccum {
+    parts: PartCounts,
     regimes: FilterRegimeCounts,
     tail_enumerated_rows: u64,
     patience_stopped: u32,
@@ -53,7 +56,13 @@ pub(super) struct UnaryAccum {
 }
 
 impl UnaryAccum {
+    pub(super) fn note_skipped(&mut self) {
+        self.parts.total = self.parts.total.saturating_add(1);
+        self.parts.skipped = self.parts.skipped.saturating_add(1);
+    }
+
     pub(super) fn absorb(&mut self, results: &VectorSearchResults) {
+        self.parts.add(results.parts);
         self.regimes.add(results.regimes);
         self.tail_enumerated_rows = self
             .tail_enumerated_rows
@@ -89,6 +98,7 @@ impl UnaryAccum {
             slots,
             query_count: nq,
             result_count: k,
+            parts: self.parts,
             regimes: self.regimes,
             tail_enumerated_rows: self.tail_enumerated_rows,
             patience_stopped: self.patience_stopped,
@@ -126,11 +136,10 @@ pub(super) fn collect_part_hits(
 pub(super) struct StreamState {
     floor: Cell<Option<f32>>,
     stopped: Cell<bool>,
-    finished: Cell<bool>,
     end_reason: Cell<VectorStreamEndReason>,
-    allow_early_finish: bool,
     emitted: usize,
     units: usize,
+    parts: PartCounts,
     regimes: FilterRegimeCounts,
     tail_enumerated_rows: u64,
     patience_stopped: u32,
@@ -138,22 +147,17 @@ pub(super) struct StreamState {
 }
 
 impl StreamState {
-    pub(super) fn new(
-        quality_contract: QualityContract,
-        options: &VectorSearchOptions<'_>,
-    ) -> Self {
-        let allow_early_finish = matches!(
-            quality_contract,
-            QualityContract::ConfiguredAnn | QualityContract::ProbabilisticBound
-        ) && options.filter_regime != Some(FilterRegime::Enumerate);
+    pub(super) fn new(options: &VectorSearchOptions<'_>, parts_total: u32) -> Self {
         Self {
             floor: Cell::new(options.minimum_score),
             stopped: Cell::new(false),
-            finished: Cell::new(false),
             end_reason: Cell::new(VectorStreamEndReason::Unspecified),
-            allow_early_finish,
             emitted: 0,
             units: 0,
+            parts: PartCounts {
+                total: parts_total,
+                ..Default::default()
+            },
             regimes: FilterRegimeCounts::default(),
             tail_enumerated_rows: 0,
             patience_stopped: 0,
@@ -161,8 +165,14 @@ impl StreamState {
         }
     }
 
-    pub(super) fn is_done(&self) -> bool {
-        self.stopped.get() || self.finished.get()
+    pub(super) fn note_skipped(&mut self) {
+        self.parts.skipped = self.parts.skipped.saturating_add(1);
+    }
+
+    /// True once a stop abandoned the scan; the parts not yet searched stay
+    /// unsearched and the summary reports the scan incomplete.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.get()
     }
 
     pub(super) fn current_floor(&self) -> Option<f32> {
@@ -175,16 +185,7 @@ impl StreamState {
                 self.floor
                     .set(Some(self.floor.get().map_or(f, |cur| cur.max(f))));
             }
-            VectorStreamControl::Finish { deadline } if self.allow_early_finish => {
-                self.finished.set(true);
-                let reason = if deadline {
-                    VectorStreamEndReason::Deadline
-                } else {
-                    VectorStreamEndReason::FinishRequested
-                };
-                self.end_reason.set(self.end_reason.get().merge(reason));
-            }
-            VectorStreamControl::Finish { .. } | VectorStreamControl::Continue => {}
+            VectorStreamControl::Continue => {}
             VectorStreamControl::Stop => {
                 self.stopped.set(true);
                 self.end_reason.set(VectorStreamEndReason::Abandoned);
@@ -235,6 +236,14 @@ impl StreamState {
         };
         self.emitted += summary.emitted;
         self.units += summary.units_scanned;
+        self.parts.skipped = self.parts.skipped.saturating_add(summary.parts.skipped);
+        self.parts.walked = self.parts.walked.saturating_add(summary.parts.walked);
+        self.parts.enumerated = self
+            .parts
+            .enumerated
+            .saturating_add(summary.parts.enumerated);
+        self.parts.scanned = self.parts.scanned.saturating_add(summary.parts.scanned);
+        self.parts.staged = self.parts.staged.saturating_add(summary.parts.staged);
         self.regimes.add(summary.regimes);
         self.tail_enumerated_rows = self
             .tail_enumerated_rows
@@ -245,9 +254,6 @@ impl StreamState {
         self.floor_pruned = self.floor_pruned.saturating_add(summary.floor_pruned);
         self.end_reason
             .set(self.end_reason.get().merge(summary.end_reason));
-        if summary.end_reason.is_early_finish() {
-            self.finished.set(true);
-        }
         if !summary.completed {
             self.stopped.set(true);
             self.end_reason.set(VectorStreamEndReason::Abandoned);
@@ -269,6 +275,11 @@ impl StreamState {
             units_scanned: self.units,
             completed: !self.stopped.get(),
             end_reason,
+            parts: if query_count == 0 {
+                PartCounts::default()
+            } else {
+                self.parts
+            },
             regimes: self.regimes,
             tail_enumerated_rows: self.tail_enumerated_rows,
             patience_stopped: self.patience_stopped,

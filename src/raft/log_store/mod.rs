@@ -54,6 +54,9 @@ struct Inner {
     // crash target, `tests/control_raft_crash_faults.rs`).
     #[cfg(any(test, feature = "fault-injection"))]
     fault: Mutex<Option<crate::source_authority::ExitFault>>,
+    // A pause armed for the next entry read that starts at this index.
+    #[cfg(any(test, feature = "fault-injection"))]
+    read_pause: Mutex<Option<(u64, crate::raft::snapshot_gates::AsyncSnapshotPause)>>,
     // Dropped last after `database` and `_file_lock` close their file
     // descriptors and release the exclusive OS lock.
     released: tokio::sync::watch::Sender<()>,
@@ -103,6 +106,15 @@ fn io<E: std::fmt::Display>(
 
 fn storage_status(error: impl std::fmt::Display) -> Status {
     Status::internal(format!("raft log storage: {error}"))
+}
+
+fn exclusive_open(error: redb::DatabaseError) -> Status {
+    match error {
+        redb::DatabaseError::DatabaseAlreadyOpen | redb::DatabaseError::LockProtocolMismatch => {
+            Status::failed_precondition(format!("raft log store exclusive lock: {error}"))
+        }
+        other => storage_status(other),
+    }
 }
 
 /// What the hosted store has applied, as a bound on purges.

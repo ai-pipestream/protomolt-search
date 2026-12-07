@@ -5,7 +5,7 @@ use tonic::Status;
 
 use super::boosts::parse_boosts;
 use super::ids::{check_ids, signal_ids};
-use super::prepare_dense::{fp32_rerank, resolve_dense, resolve_quality};
+use super::prepare_dense::{fp32_pool, resolve_dense, resolve_quality};
 use super::prepare_depth::{plan_depths, selection_depth, PoolUse};
 use super::refuse;
 use super::run::{Base, Run};
@@ -28,6 +28,7 @@ pub(super) async fn prepare<'a>(
         ..
     } = base;
     let mut prof: Option<crate::pb::QueryProfile> = req.profile.then(Default::default);
+    check_dense_highlight(req, &plan.shape)?;
     let (filter, one_pass) = bind_filter(coordinator, plan)?;
     if let Some(p) = prof.as_mut() {
         // The shards the plan's filter rules out before fan-out; a plan
@@ -40,8 +41,8 @@ pub(super) async fn prepare<'a>(
         p.shards_total = total;
         p.shards_skipped = skipped;
     }
-    let mut dense = resolve_dense(&base, &filter, one_pass.as_ref()).await?;
-    dense.fp32_rerank = fp32_rerank(&plan.shape)?;
+    let mut dense = resolve_dense(&base, &filter).await?;
+    dense.fp32_pool = fp32_pool(&plan.shape, &dense)?;
     check_ids(plan, &req.boosts)?;
     let scorer = validate_scorer(req, plan)?;
     let projections = compile_projections(req, &plan.shape)?;
@@ -91,9 +92,7 @@ fn bind_filter(
         Shape::Lexical { query, .. } | Shape::Composite { lexical: query, .. } => {
             Some(query.text.as_str())
         }
-        Shape::Dense { .. } => coordinator
-            .rerank_spec()
-            .and_then(|s| s.query_text_override.as_deref()),
+        Shape::Dense { query, .. } => Some(query.query_text.as_str()),
         Shape::Browse => None,
     };
     let Some(q_text) = raw_q.filter(|s| !s.trim().is_empty()) else {
@@ -115,6 +114,23 @@ fn bind_filter(
         };
     }
     Ok((filter, Some(bound)))
+}
+
+/// A dense selection's snippets are cut by the Stage-2 text reranker,
+/// which reads the request's own `DenseQuery.query_text`; without it
+/// the request would come back with no snippets and no reason.
+fn check_dense_highlight(req: &QueryRequest, shape: &Shape<'_>) -> Result<(), Status> {
+    match shape {
+        Shape::Dense { query, .. }
+            if req.highlight.is_some() && query.query_text.trim().is_empty() =>
+        {
+            Err(refuse(
+                "highlight on a dense selection is cut by the Stage-2 text reranker, \
+                 which reads DenseQuery.query_text; this request carries only the vector",
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The request's composite scorer, when it names one. An empty scorer

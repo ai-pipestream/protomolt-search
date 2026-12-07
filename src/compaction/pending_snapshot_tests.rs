@@ -1,56 +1,30 @@
 //! A failed closing Flush keeps snapshot installation behind compaction recovery.
 
+use super::failed_commit::compact_failing_the_removal;
 use super::*;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{install_snapshot_from_request::Source, InstallSnapshotFromRequest};
 use std::path::{Path, PathBuf};
 
-fn pending_cutover(fixture: &Fixture) -> PathBuf {
+/// A cutover left pending by a closing flush that cannot remove its marker.
+pub(super) fn pending_cutover(fixture: &Fixture) {
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();
-    let PreflightKind::Wal(pre) = fixture
-        .node
-        .preflight_at_row_boundary(&CompactShardRequest::default())
-        .unwrap()
-    else {
-        panic!("WAL preflight")
-    };
-    std::fs::create_dir_all(&pre.work_dir).unwrap();
-    let obstruction = crate::node::live_docs_sidecar_path(&pre.index_path);
-    let handle = tokio::runtime::Handle::current();
-    let mut analyze = fixture.node.analyzer(&handle);
-    let mut obstructed = false;
-    let mut flush_shadow = |shadow: &mut Shadow| {
-        NodeServiceImpl::flush_compaction_shadow(shadow)?;
-        if !obstructed {
-            std::fs::remove_file(&obstruction).unwrap();
-            std::fs::create_dir(&obstruction).unwrap();
-            obstructed = true;
-        }
-        Ok(())
-    };
-    let error = fixture
-        .node
-        .build_and_cut_over_with_shadow_flush(&pre, 256, &mut *analyze, &mut flush_shadow)
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::Internal);
-    assert!(error.message().contains(&obstruction.display().to_string()));
+    compact_failing_the_removal(fixture);
     let guard = fixture.node.state.read().unwrap();
     assert!(
         guard.pending_compaction.is_some(),
         "the cutover reached serving state"
     );
     assert_eq!(guard.wal.as_ref().unwrap().generation(), 1);
-    assert!(marker_path(&pre.index_path).is_file());
-    obstruction
 }
 
 fn recovery_files(index_path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let root = crate::node::segments_root(index_path);
     [
         SegmentCatalog::manifest_path(&root),
-        super::super::manifest_backup_path(&root),
+        manifest_backup_path(&root),
         marker_path(index_path),
     ]
     .into_iter()
@@ -75,28 +49,38 @@ fn serving_identity(node: &NodeServiceImpl) -> (u64, u64, u64, Vec<u8>) {
     )
 }
 
-fn run_pending_snapshot() {
+/// A donor's exported snapshot: the donor (which owns the directory) and
+/// the repository path.
+fn exported_snapshot() -> (Fixture, PathBuf) {
     let donor = Fixture::new();
     donor.append(0);
     donor.append(1);
     donor.node.flush_index().unwrap();
     let repository = donor.directory.join("repository");
     donor.node.export_snapshot_blocking(&repository).unwrap();
+    (donor, repository)
+}
+
+fn install_from(node: &NodeServiceImpl, repository: &Path) -> Result<(), Status> {
+    tokio::runtime::Handle::current()
+        .block_on(
+            node.install_snapshot_from(tonic::Request::new(InstallSnapshotFromRequest {
+                source: Some(Source::Directory(repository.display().to_string())),
+                ..Default::default()
+            })),
+        )
+        .map(drop)
+}
+
+fn run_pending_snapshot() {
+    let (_donor, repository) = exported_snapshot();
     let recipient = Fixture::new();
-    let obstruction = pending_cutover(&recipient);
-    std::fs::remove_dir(&obstruction).unwrap();
+    pending_cutover(&recipient);
     let index_path = recipient.config.index_path.as_ref().unwrap();
     let files = recovery_files(index_path);
     let serving = serving_identity(&recipient.node);
     let texts = Fixture::texts(&recipient.node);
-    let error = tokio::runtime::Handle::current()
-        .block_on(recipient.node.install_snapshot_from(tonic::Request::new(
-            InstallSnapshotFromRequest {
-                source: Some(Source::Directory(repository.display().to_string())),
-                ..Default::default()
-            },
-        )))
-        .unwrap_err();
+    let error = install_from(&recipient.node, &repository).unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("compaction cutover is pending"));
     assert_eq!(recovery_files(index_path), files);
@@ -111,7 +95,7 @@ fn run_pending_snapshot() {
         .pending_compaction
         .is_none());
     assert!(!marker_path(index_path).exists());
-    assert!(!super::super::manifest_backup_path(&crate::node::segments_root(index_path)).exists());
+    assert!(!manifest_backup_path(&crate::node::segments_root(index_path)).exists());
     let reopened = NodeServiceImpl::open(recipient.config.clone(), None).unwrap();
     assert_eq!(Fixture::texts(&reopened), texts);
     assert_eq!(
@@ -130,6 +114,37 @@ fn run_pending_snapshot() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_compaction_refuses_segment_snapshot_until_closing_flush() {
     tokio::task::spawn_blocking(run_pending_snapshot)
+        .await
+        .unwrap();
+}
+
+/// A marker on disk with no cutover pending refuses a snapshot install, a
+/// Flush and a WAL read, the one after a refused Flush synced the log
+/// included: the next open rolls back to the manifest the marker names.
+fn run_stranded_marker_snapshot() {
+    use super::failed_commit::read_wal_from;
+    let (_donor, repository) = exported_snapshot();
+    let recipient = Fixture::new();
+    recipient.append(0);
+    recipient.node.flush_index().unwrap();
+    let index_path = recipient.config.index_path.as_ref().unwrap();
+    std::fs::write(marker_path(index_path), b"left by a failed install").unwrap();
+    recipient.append(1);
+    for status in [
+        install_from(&recipient.node, &repository),
+        recipient.node.flush_index().map(drop),
+        read_wal_from(&recipient.node, 0),
+        read_wal_from(&recipient.node, 0),
+    ] {
+        let status = status.expect_err("a stranded marker refuses");
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+        assert!(status.message().contains("no cutover pending"), "{status}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stranded_marker_refuses_a_snapshot_install_a_flush_and_wal_reads() {
+    tokio::task::spawn_blocking(run_stranded_marker_snapshot)
         .await
         .unwrap();
 }

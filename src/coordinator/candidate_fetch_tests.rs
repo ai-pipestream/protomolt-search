@@ -1,4 +1,5 @@
-//! Authorization checks for membership and candidate retrieval.
+//! Authorization checks for membership and candidate retrieval, and the
+//! owner's count of ID decodes through the copies those checks run on.
 
 use super::*;
 use crate::pb::*;
@@ -133,7 +134,7 @@ async fn assert_negative_only_plan_stays_in_universe(
         }),
         ..Default::default()
     };
-    let planned = crate::query::execute(reader, query, 0).await.unwrap();
+    let planned = crate::query::execute(reader, query).await.unwrap();
     assert_eq!(
         planned
             .hits
@@ -332,9 +333,7 @@ async fn candidate_fetch_enforces_authority_fields_and_documents_before_disclosu
     };
     let stages = vec![ScoreStage {
         column: "boost".into(),
-        operation: Some(crate::pb::score_stage::Operation::Op(
-            ScoreOp::AddLinear as i32,
-        )),
+        op: ScoreOp::AddLinear as i32,
         weight: 1.0,
         ..Default::default()
     }];
@@ -366,4 +365,29 @@ async fn candidate_fetch_enforces_authority_fields_and_documents_before_disclosu
         .unwrap();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(!error.message().contains("absent"));
+}
+
+#[tokio::test]
+async fn id_decodes_through_scoped_pinned_and_field_copies_count_on_the_owner() {
+    let owner = CoordinatorServiceImpl::with_local_nodes(two_audience_shards().await).with_bm25(
+        Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+        Default::default(),
+    );
+    let mut documents_only = public_color_access();
+    documents_only.field_permissions = None;
+    let scoped = owner.for_access(Some(&documents_only), "query").unwrap();
+    let all = RequestFilters::default();
+    scoped.filter_membership(&all).await.unwrap();
+    scoped
+        .lexical_membership("alpha", Some(&crate::analyzer::body_spec()))
+        .await
+        .unwrap();
+    scoped.vector_membership("").await.unwrap();
+    assert_eq!(membership_id_decodes(&owner), 3);
+    let (pinned, _) = scoped.pin_read_versions().await.unwrap();
+    pinned.filter_membership(&all).await.unwrap();
+    assert_eq!(membership_id_decodes(&owner), 4);
+    let field = pinned.for_vector_field("").unwrap();
+    field.vector_membership("").await.unwrap();
+    assert_eq!(membership_id_decodes(&owner), 5);
 }

@@ -137,11 +137,14 @@ async fn recursive_boolean_is_exact_across_hybrid_signals_filters_aggregation_an
             selection: Some(selection()),
             ..Default::default()
         }),
-        0,
     )
     .await;
     let (_, completion) = stream_parts(&events);
-    assert!(completion.completed, "{completion:?}");
+    assert_eq!(
+        completion.status,
+        pipestream_search::pb::QueryStatus::Success as i32,
+        "{completion:?}"
+    );
     assert_eq!(
         completion
             .response
@@ -167,9 +170,7 @@ async fn boolean_candidate_rescore_preserves_the_ordinary_score_stage_bits() {
             query: Some(search_query::Query::Lexical(LexicalQuery {
                 text: "document".into(),
                 score_stages: vec![ScoreStage {
-                    operation: Some(pipestream_search::pb::score_stage::Operation::Op(
-                        ScoreOp::AddLinear as i32,
-                    )),
+                    op: ScoreOp::AddLinear as i32,
                     column: "year".into(),
                     weight: 0.125,
                     ..Default::default()

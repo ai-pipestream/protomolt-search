@@ -102,7 +102,7 @@ pub(super) fn topology_routes(map: &ShardMap) -> Result<Vec<TopologyRoute>, Stri
 /// streaming and transport settings.
 fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> CoordinatorServiceImpl {
     let cfg = startup.cfg;
-    let to_duration = |ms: u64| (ms > 0).then(|| std::time::Duration::from_millis(ms));
+    use std::time::Duration;
     let mut coordinator = CoordinatorServiceImpl::new(dataset.node_addrs.to_vec())
         .with_bm25(
             dataset.analysis_addr.cloned(),
@@ -113,19 +113,14 @@ fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> Coordina
         )
         .with_phrase_index(startup.phrase_index.clone())
         .with_limits(pipestream_search::coordinator::FanoutLimits {
-            shard_deadline: to_duration(cfg.shard_deadline_ms),
-            hedge_delay: to_duration(cfg.hedge_delay_ms),
+            shard_timeout: Duration::from_millis(u64::from(cfg.shard_timeout_ms)),
+            query_timeout: Duration::from_millis(u64::from(cfg.query_timeout_ms)),
+            hedge_delay: (cfg.hedge_delay_ms > 0)
+                .then(|| Duration::from_millis(cfg.hedge_delay_ms)),
         })
+        .with_allow_partial_results(cfg.allow_partial_results)
         .with_replicas(dataset.replica_addrs.to_vec())
         .with_stream_search(cfg.stream_search)
-        .with_stream_finish_settle(
-            cfg.stream_finish_settle_us
-                .map(|us| std::time::Duration::from_micros(u64::from(us))),
-        )
-        .with_stream_finish_deadline(
-            cfg.stream_finish_deadline_us
-                .map(|us| std::time::Duration::from_micros(u64::from(us))),
-        )
         .with_bm25_stream(cfg.bm25_stream)
         .with_max_k(cfg.max_k)
         .with_signal_batch(cfg.signal_batch)
@@ -179,7 +174,7 @@ fn with_turbo(
     Ok(coordinator)
 }
 
-/// The dataset's measured dense profile, synonym table and dense
+/// The dataset's measured dense profile, synonym table, and dense
 /// execution policy.
 fn with_tuning(
     dataset: &CorpusSpec<'_>,
@@ -200,6 +195,8 @@ fn with_tuning(
         coordinator = coordinator.with_synonyms(table);
     }
     if let Some(path) = dataset.dense_execution_policy {
+        // A coordinator told to serve a policy never starts without one: a
+        // missing file refuses like an unreadable one.
         let policy = pipestream_search::dense_policy::DenseExecutionPolicy::load(path)?;
         eprintln!(
             "dense execution policy: {} ({}, {} measured queries, {} points)",
@@ -208,7 +205,7 @@ fn with_tuning(
             policy.measured_queries(),
             policy.points().len()
         );
-        coordinator = coordinator.with_dense_execution_policy(policy);
+        coordinator = coordinator.with_dense_execution_policy_at(path.to_path_buf(), Some(policy));
     }
     Ok(coordinator)
 }

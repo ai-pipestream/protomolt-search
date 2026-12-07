@@ -9,12 +9,13 @@ mod cutover;
 mod from_segments;
 mod preflight;
 mod recovery;
+mod rollback;
 mod shadow;
 #[cfg(all(test, feature = "net"))]
 mod tests;
 
-pub use self::recovery::recover_interrupted;
 pub(crate) use self::recovery::PendingCommit;
+pub use self::rollback::recover_interrupted;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use crate::segments::{SegmentCatalog, SegmentMetadata};
 use crate::vector::VectorIndex;
 use crate::wal;
 
-use self::preflight::probe_same_filesystem;
+use self::preflight::{probe_hard_links, probe_same_filesystem};
 
 /// Tail-pass size below which cutover preparation starts by default.
 const DEFAULT_TAIL_BOUND: u32 = 256;
@@ -49,7 +50,7 @@ const STALLED_TAIL_PASSES: u64 = 8;
 /// Concurrent analysis streams the build and tail open per spec.
 const ANALYSIS_STREAMS: usize = 2;
 /// The commit marker's format, for a reader that finds a newer one.
-const MARKER_FORMAT: u32 = 1;
+const MARKER_FORMAT: u32 = 3;
 
 /// The analyzer the build and the tail share: [`crate::reshard::Analyzer`]
 /// over the node's own backend.
@@ -79,8 +80,16 @@ pub fn marker_path(index_path: &Path) -> PathBuf {
 
 /// The copy of the segment-set manifest a segmented cutover keeps for
 /// rollback, beside the live one.
-fn manifest_backup_path(root: &Path) -> PathBuf {
+pub(crate) fn manifest_backup_path(root: &Path) -> PathBuf {
     let mut name = SegmentCatalog::manifest_path(root).as_os_str().to_owned();
+    name.push(".pre-compact");
+    PathBuf::from(name)
+}
+
+/// The live-docs sidecar as the cutover found it, kept beside the live one
+/// for a rollback to restore.
+pub(crate) fn live_docs_backup_path(index_path: &Path) -> PathBuf {
+    let mut name = crate::node::live_docs_sidecar_path(index_path).into_os_string();
     name.push(".pre-compact");
     PathBuf::from(name)
 }
@@ -239,6 +248,7 @@ impl NodeServiceImpl {
                 ..Default::default()
             });
         }
+        probe_hard_links(&preflight.index_path)?;
         // The prefix through the cutoff goes to disk before the replay
         // reads it; writes keep landing on the live shard meanwhile.
         {
@@ -295,29 +305,58 @@ impl NodeServiceImpl {
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
     //! A test seam in the from-segments compaction: called on the
-    //! compaction thread once the outputs are staged, before the tail
-    //! catch-up, so a test can write through the node exactly then (or
-    //! fail the build there). Keyed by index path; one-shot.
+    //! compaction thread at a [`Point`] of the run, so a test can write
+    //! through the node exactly then (or fail the run there). Keyed by
+    //! point and index path; one-shot.
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
+    /// Where in the run the hook fires.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) enum Point {
+        /// Once the outputs are staged, before the tail catch-up.
+        Staged,
+        /// In the cutover, under the mutation gate, after the check for
+        /// documents awaiting vectors and before the cutover's tail seal.
+        CutoverSeal,
+        /// Once the cutover has swapped the serving state, before its
+        /// closing flush.
+        ClosingFlush,
+    }
+
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;
-    static HOOKS: std::sync::Mutex<BTreeMap<PathBuf, Hook>> =
+    static HOOKS: std::sync::Mutex<BTreeMap<(Point, PathBuf), Hook>> =
         std::sync::Mutex::new(BTreeMap::new());
 
+    /// Install a hook at [`Point::Staged`].
     pub(crate) fn install(
+        index_path: PathBuf,
+        hook: impl FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send + 'static,
+    ) {
+        install_at(Point::Staged, index_path, hook);
+    }
+
+    pub(crate) fn install_at(
+        point: Point,
         index_path: PathBuf,
         hook: impl FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send + 'static,
     ) {
         assert!(HOOKS
             .lock()
             .unwrap()
-            .insert(index_path, Box::new(hook))
+            .insert((point, index_path), Box::new(hook))
             .is_none());
     }
 
-    pub(super) fn run(node: &super::NodeServiceImpl, index_path: &Path) -> Result<(), String> {
-        let hook = HOOKS.lock().unwrap().remove(index_path);
+    pub(super) fn run(
+        point: Point,
+        node: &super::NodeServiceImpl,
+        index_path: &Path,
+    ) -> Result<(), String> {
+        let hook = HOOKS
+            .lock()
+            .unwrap()
+            .remove(&(point, index_path.to_path_buf()));
         match hook {
             Some(hook) => hook(node),
             None => Ok(()),

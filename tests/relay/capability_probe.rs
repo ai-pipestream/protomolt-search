@@ -237,7 +237,10 @@ async fn stop_during_capability_probe_returns_zero_work_abandoned_summary() {
     .await
     .expect("Stop must interrupt probing")
     .unwrap();
-    assert!(!summary.completed);
+    assert_eq!(
+        summary.status,
+        pipestream_search::pb::QueryStatus::Warn as i32
+    );
     assert_eq!(
         summary.end_reason,
         pipestream_search::pb::StreamEndReason::Abandoned as i32
@@ -293,7 +296,7 @@ async fn request_without_deadline_waits_for_capability_then_completes() {
     .await
     .expect("released probe must permit fanout")
     .unwrap();
-    assert!(summary.completed);
+    assert!(summary.certified());
     assert_eq!(peer.gate.backend_calls.load(Ordering::SeqCst), 1);
     assert_eq!(peer.gate.stream_calls.load(Ordering::SeqCst), 1);
     server.abort();
@@ -401,51 +404,36 @@ async fn search_shard_response_drop_during_capability_probe_releases_the_rpc() {
     server.abort();
 }
 
-async fn finish_during_probe(deadline: bool) {
+/// `StreamSearchRequest` field 5 with an empty body. The field is reserved,
+/// so it decodes to a request with no payload, and that is what this test
+/// sends the relay.
+const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_frame_of_a_reserved_field_decodes_to_does_not_end_capability_discovery() {
+    use prost::Message;
     let peer = Peer::start("GetVectorBackend").await;
     let (tx, mut inbound, server) = pending_stream(&peer, None).await;
-    tx.send(StreamSearchRequest {
-        payload: Some(stream_search_request::Payload::Finish(
-            pipestream_search::pb::FinishStreamSearch { deadline },
-        )),
-    })
-    .await
-    .unwrap();
+    let reserved = StreamSearchRequest::decode(RESERVED_FIELD_FRAME.as_slice()).unwrap();
+    assert_eq!(reserved, StreamSearchRequest::default(), "no payload");
+    tx.send(reserved).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), inbound.message())
+            .await
+            .is_err(),
+        "the frame ends nothing: discovery is still held"
+    );
+    assert_eq!(peer.gate.active.load(Ordering::SeqCst), 1);
+    peer.gate.release.notify_one();
     let summary = tokio::time::timeout(
         Duration::from_secs(2),
         read_until_summary_or_error(&mut inbound),
     )
     .await
-    .expect("Finish must interrupt capability discovery")
+    .expect("the released probe lets the search run")
     .unwrap();
-    assert!(
-        !summary.completed,
-        "no child scan ran or exhausted its rows"
-    );
-    let expected = if deadline {
-        pipestream_search::pb::StreamEndReason::Deadline
-    } else {
-        pipestream_search::pb::StreamEndReason::FinishRequested
-    };
-    assert_eq!(summary.end_reason, expected as i32);
-    assert_eq!(summary.emitted, 0);
-    assert_eq!(summary.blocks_scanned, 0);
-    assert_eq!(summary.floor_raises_applied, 0);
-    assert_eq!(summary.segments_total, 0);
-    assert_eq!(summary.segments_skipped, 0);
-    assert_eq!(summary.tail_enumerated_rows, 0);
-    assert_eq!(summary.floor_pruned, 0);
-    assert_eq!(summary.patience_stopped, 0);
-    peer.wait_idle().await;
+    assert!(summary.certified(), "the search ran to its own end");
+    assert_eq!(peer.gate.stream_calls.load(Ordering::SeqCst), 1);
+    drop(tx);
     server.abort();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn finish_request_during_capability_probe_returns_incomplete_summary() {
-    finish_during_probe(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn finish_deadline_during_capability_probe_returns_incomplete_summary() {
-    finish_during_probe(true).await;
 }

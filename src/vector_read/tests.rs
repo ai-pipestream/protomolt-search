@@ -28,9 +28,34 @@ fn setup() -> (Arc<VectorReadBarrier>, Vec<VectorReadReceipt>) {
         })
         .collect();
     (
-        VectorReadBarrier::new("semantic".into(), view, claims).unwrap(),
+        VectorReadBarrier::new(
+            "semantic".into(),
+            view,
+            claims.into_iter().map(Some).collect(),
+        )
+        .unwrap(),
         receipts,
     )
+}
+/// What a fan-out worker does under a request that refuses a partial
+/// answer: any failure before admission closes the barrier.
+async fn admit<M: ScanReadFrame, S>(
+    barrier: &VectorReadBarrier,
+    shard: usize,
+    stream: &mut S,
+) -> Result<(), Status>
+where
+    S: tokio_stream::Stream<Item = Result<M, Status>> + Unpin,
+{
+    let result = async {
+        barrier.receipt(shard, stream).await?;
+        barrier.wait().await
+    }
+    .await;
+    if let Err(error) = &result {
+        barrier.fail(error.clone());
+    }
+    result
 }
 fn frame(receipt: VectorReadReceipt) -> StreamSearchResponse {
     StreamSearchResponse {
@@ -45,13 +70,14 @@ async fn fast_peer_stays_under_backpressure_until_the_whole_read_set_is_admitted
     let consumer = barrier.clone();
     let task = tokio::spawn(async move {
         let mut stream = ReceiverStream::new(rx);
-        consumer.admit(0, &mut stream).await?;
+        admit(&consumer, 0, &mut stream).await?;
         next(&mut stream).await
     });
     tx.send(Ok(frame(receipts[0].clone()))).await.unwrap();
     let batch = StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
             hits: vec![7; 12],
+            identities: Vec::new(),
         })),
     };
     tx.send(Ok(batch.clone())).await.unwrap();
@@ -63,10 +89,13 @@ async fn fast_peer_stays_under_backpressure_until_the_whole_read_set_is_admitted
     )
     .await
     .is_err());
-    barrier
-        .admit(1, &mut tokio_stream::iter([Ok(frame(receipts[1].clone()))]))
-        .await
-        .unwrap();
+    admit(
+        &barrier,
+        1,
+        &mut tokio_stream::iter([Ok(frame(receipts[1].clone()))]),
+    )
+    .await
+    .unwrap();
     let found = tokio::time::timeout(std::time::Duration::from_secs(2), task)
         .await
         .unwrap()
@@ -83,9 +112,7 @@ async fn incompatible_or_missing_receipts_cancel_waiting_peers_before_data() {
         let consumer = barrier.clone();
         let first = receipts[0].clone();
         let task = tokio::spawn(async move {
-            consumer
-                .admit(0, &mut tokio_stream::iter([Ok(frame(first))]))
-                .await
+            admit(&consumer, 0, &mut tokio_stream::iter([Ok(frame(first))])).await
         });
         let bad = &mut receipts[1];
         match case {
@@ -100,10 +127,8 @@ async fn incompatible_or_missing_receipts_cancel_waiting_peers_before_data() {
             8 => bad.visibility_columns_known.clear(),
             _ => bad.vector_binding.as_mut().unwrap().format_version += 1,
         }
-        assert!(barrier
-            .admit(1, &mut tokio_stream::iter([Ok(frame(receipts[1].clone()))]))
-            .await
-            .is_err());
+        let mut second = tokio_stream::iter([Ok(frame(receipts[1].clone()))]);
+        assert!(admit(&barrier, 1, &mut second).await.is_err());
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(2), task)
                 .await
@@ -130,8 +155,7 @@ async fn no_floor_candidate_or_completion_can_substitute_for_read_ready() {
         },
     ] {
         let (barrier, _) = setup();
-        assert!(barrier
-            .admit(0, &mut tokio_stream::iter([Ok(frame)]))
+        assert!(admit(&barrier, 0, &mut tokio_stream::iter([Ok(frame)]))
             .await
             .is_err());
         assert_eq!(barrier.receipts.lock().unwrap().seen, vec![false, false]);
@@ -141,12 +165,13 @@ async fn no_floor_candidate_or_completion_can_substitute_for_read_ready() {
         StreamSearchResponse {
             payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
                 hits: vec![0; 12],
+                identities: Vec::new(),
             })),
         },
         StreamSearchResponse {
             payload: Some(stream_search_response::Payload::Summary(
                 StreamSearchSummary {
-                    completed: true,
+                    status: QueryStatus::Success as i32,
                     ..Default::default()
                 },
             )),
@@ -163,20 +188,14 @@ async fn no_floor_candidate_or_completion_can_substitute_for_read_ready() {
         },
     ] {
         let (barrier, _) = setup();
-        assert!(barrier
-            .admit(0, &mut tokio_stream::iter([Ok(frame)]))
+        assert!(admit(&barrier, 0, &mut tokio_stream::iter([Ok(frame)]))
             .await
             .is_err());
         assert_eq!(barrier.receipts.lock().unwrap().seen, vec![false, false]);
     }
     let (barrier, _) = setup();
-    assert!(barrier
-        .admit(
-            0,
-            &mut tokio_stream::empty::<Result<StreamSearchResponse, Status>>()
-        )
-        .await
-        .is_err());
+    let mut closed = tokio_stream::empty::<Result<StreamSearchResponse, Status>>();
+    assert!(admit(&barrier, 0, &mut closed).await.is_err());
 }
 
 #[tokio::test]
@@ -207,17 +226,63 @@ async fn duplicates_unknown_authority_columns_and_transport_errors_stay_terminal
     assert!(barrier.wait().await.is_err());
     let (barrier, receipts) = setup();
     barrier.accept(0, &receipts[0]).unwrap();
-    assert!(barrier
-        .admit(
-            1,
-            &mut tokio_stream::iter([Err::<StreamSearchResponse, _>(Status::unavailable(
-                "peer lost"
-            ))])
-        )
-        .await
-        .is_err());
+    let mut lost = tokio_stream::iter([Err::<StreamSearchResponse, _>(Status::unavailable(
+        "peer lost",
+    ))]);
+    assert!(admit(&barrier, 1, &mut lost).await.is_err());
     assert_eq!(
         barrier.wait().await.unwrap_err().code(),
         tonic::Code::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn a_shard_left_out_opens_the_barrier_for_the_rest_and_never_for_itself() {
+    let (barrier, receipts) = setup();
+    let waiter = barrier.clone();
+    let first = receipts[0].clone();
+    let task = tokio::spawn(async move {
+        waiter
+            .receipt(0, &mut tokio_stream::iter([Ok(frame(first))]))
+            .await?;
+        waiter.wait().await
+    });
+    let mut lost = tokio_stream::iter([Err::<StreamSearchResponse, _>(Status::unavailable(
+        "peer lost",
+    ))]);
+    assert_eq!(
+        barrier.receipt(1, &mut lost).await.unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
+    barrier.excuse(1);
+    task.await.unwrap().unwrap();
+    assert!(barrier.context(0).is_ok());
+    barrier.excuse(0); // a shard whose receipt is in stays admitted
+    assert!(barrier.wait().await.is_ok());
+
+    // A read planned without a shard never asks it and opens without it.
+    let (_, receipts) = setup();
+    let claim = StatsClaim::required(4, &[1; 32]).unwrap();
+    let barrier = VectorReadBarrier::new(
+        "semantic".into(),
+        barrier.visibility.clone(),
+        vec![Some(claim), None],
+    )
+    .unwrap();
+    assert!(barrier.context(1).is_err());
+    barrier.accept(0, &receipts[0]).unwrap();
+    assert!(barrier.wait().await.is_ok());
+    assert!(VectorReadBarrier::new("semantic".into(), None, vec![None, None]).is_err());
+}
+
+#[tokio::test]
+async fn leaving_out_the_only_shard_that_knows_a_granted_column_closes_the_barrier() {
+    let (barrier, mut receipts) = setup();
+    receipts[0].visibility_columns_known = vec![false];
+    barrier.accept(0, &receipts[0]).unwrap();
+    barrier.excuse(1);
+    assert_eq!(
+        barrier.wait().await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition
     );
 }

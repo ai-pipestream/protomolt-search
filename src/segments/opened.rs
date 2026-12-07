@@ -19,8 +19,8 @@ impl OpenedSegmentSet {
         Arc::ptr_eq(&self.segments[i], &other.segments[j])
     }
 
-    /// Whether every sealed segment proves its parents colocated on this
-    /// shard; an empty set proves it trivially.
+    /// Whether every sealed segment records the colocation proof for its
+    /// rows; an empty set holds it trivially.
     pub fn parents_colocated(&self) -> bool {
         self.manifest()
             .segments

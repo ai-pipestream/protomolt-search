@@ -134,12 +134,20 @@ macro_rules! search_service_over_collections {
                         return Err(Status::permission_denied("no authorized collections"));
                     }
                     for access in decisions.iter().flatten() { access.check()?; }
+                    // The enum's numbers rise with severity.
+                    let status = collections
+                        .iter()
+                        .filter_map(|collection| collection.health.as_ref())
+                        .map(|health| health.status)
+                        .max()
+                        .unwrap_or(crate::pb::HealthStatus::Ok as i32);
                     return Ok(Response::new(ClusterHealthResponse {
                         targets: Vec::new(),
                         clustered_vector: None,
                         collections,
                         provider_mismatch: String::new(),
                         topology_generation: 0,
+                        status,
                     }));
                 }
                 let (name, target, access) = self.resolve_authorized(principal.as_ref(), &requested, AccessAction::Admin)?;
@@ -170,4 +178,5 @@ search_service_over_collections! {
     suggest [Search]: SuggestRequest => SuggestResponse,
     plan_placement [Admin]: PlanPlacementRequest => PlanPlacementResponse,
     term_suggest [Search]: TermSuggestRequest => TermSuggestResponse,
+    optimize_dense_policy [Admin]: OptimizeDensePolicyRequest => OptimizeDensePolicyResponse,
 }

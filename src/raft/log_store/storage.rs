@@ -7,6 +7,8 @@ impl RaftLogReader<ControlRaft> for RaftLogStore {
         &mut self,
         range: RB,
     ) -> Result<Vec<Entry<ControlRaft>>, StorageError<NodeId>> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.pause_read(range.start_bound()).await;
         let tx = self
             .inner
             .database
@@ -16,8 +18,10 @@ impl RaftLogReader<ControlRaft> for RaftLogStore {
             .open_table(LOG)
             .map_err(|e| io(ErrorSubject::Logs, ErrorVerb::Read, e))?;
         let mut out = Vec::new();
+        // redb 5 takes a `KeyRange`; a generic `RangeBounds` goes in as its bound pair.
+        let bounds = (range.start_bound().cloned(), range.end_bound().cloned());
         for item in log
-            .range(range)
+            .range(bounds)
             .map_err(|e| io(ErrorSubject::Logs, ErrorVerb::Read, e))?
         {
             let (index, value) = item.map_err(|e| io(ErrorSubject::Logs, ErrorVerb::Read, e))?;

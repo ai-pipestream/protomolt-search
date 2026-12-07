@@ -1,11 +1,12 @@
 //! Exercise WAL replay across live catalog advancement and rejected cutovers.
 
-use super::super::super::{marker_path, PreflightKind};
+use super::super::super::{manifest_backup_path, marker_path, PreflightKind};
 use super::*;
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::node::NodeConfig;
 use crate::pb::{AddDocumentsRequest, CompactShardRequest};
 use crate::postings::AnalyzedDoc;
+use crate::segments::SegmentCatalog;
 use crate::vector::EMBEDDED_TURBOVEC;
 
 struct Fixture {
@@ -312,5 +313,9 @@ async fn unserved_shared_catalog_publication_refuses_before_cutover_io() {
         .unwrap();
 }
 
+#[path = "failed_commit_tests.rs"]
+mod failed_commit;
 #[path = "pending_snapshot_tests.rs"]
 mod pending_snapshot;
+#[path = "stale_marker_tests.rs"]
+mod stale_marker;

@@ -7,12 +7,12 @@
 //!   copies `queries.f32`, and computes exact global top-`max_k` ground-truth
 //!   `vector_id`s (`s * slot_stride + local_slot`) in `gt_u64.bin`.
 //! - `sweep`: connects an in-process streaming `CoordinatorServiceImpl` (with
-//!   UDP `TVS1` floor/finish signaling + gRPC `StreamSearch`) to running
+//!   UDP `TVS1` floor signaling + gRPC `StreamSearch`) to running
 //!   `pipestream-search --role=node --vector-backend=hnsw` shard processes and
-//!   sweeps `k`, floor-pruning `modes`, `settle_us`, and `deadline_us` across
-//!   staggered repeats, reporting exact `recall@k`, `p50/p90/p99` ms, QPS,
-//!   `units_scanned`, per-shard `min/med/max` scans, `emitted`, `floors_sent`,
-//!   `shards_finished_early`, and `shards_floor_pruned`.
+//!   sweeps `k` and floor-pruning `modes` across staggered repeats, reporting
+//!   exact `recall@k`, `p50/p90/p99` ms, QPS, `units_scanned`, per-shard
+//!   `min/med/max` scans, `emitted`, `floors_sent`, and `shards_floor_pruned`.
+//!   Every shard walks to its own end; nothing ends a walk on a clock.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -59,8 +59,6 @@ struct SweepRecord {
     placement: String,
     shards: usize,
     k: u32,
-    settle_us: Option<u32>,
-    deadline_us: Option<u32>,
     repeats: usize,
     queries_per_repeat: usize,
     recall: f64,
@@ -78,7 +76,6 @@ struct SweepRecord {
     shard_max_scanned_per_query: f64,
     emitted_per_query: f64,
     floors_sent_per_query: f64,
-    shards_finished_early_per_query: f64,
     shards_floor_pruned_per_query: f64,
     shards_patience_stopped_per_query: f64,
 }
@@ -538,20 +535,6 @@ fn parse_modes(raw: Option<String>) -> Result<Vec<ModeSpec>, String> {
     Ok(out)
 }
 
-fn parse_opt_u32_list(raw: &str) -> Result<Vec<Option<u32>>, String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| match s {
-            "off" | "none" | "0" => Ok(None),
-            v => v
-                .parse::<u32>()
-                .map(Some)
-                .map_err(|e| format!("invalid u32 window {v:?}: {e}")),
-        })
-        .collect()
-}
-
 fn parse_u32_list(raw: &str) -> Result<Vec<u32>, String> {
     raw.split(',')
         .map(str::trim)
@@ -598,13 +581,6 @@ async fn run_sweep() -> Result<(), String> {
         .collect();
     let label = arg_or("label", "fleet");
     let k_list = parse_u32_list(&arg_or("k", "100,1000,10000"))?;
-    let settle_default = if arg("modes").is_some() {
-        "off"
-    } else {
-        "off,250,500,1000,2000"
-    };
-    let settle_list = parse_opt_u32_list(&arg_or("settle-us", settle_default))?;
-    let deadline_list = parse_opt_u32_list(&arg_or("deadline-us", "off"))?;
     let modes = parse_modes(arg("modes"))?;
     let repeats: usize = arg_or("repeats", "5")
         .parse()
@@ -641,8 +617,6 @@ async fn run_sweep() -> Result<(), String> {
     #[derive(Clone)]
     struct CellSpec {
         k: u32,
-        settle_us: Option<u32>,
-        deadline_us: Option<u32>,
         mode: ModeSpec,
     }
 
@@ -657,7 +631,6 @@ async fn run_sweep() -> Result<(), String> {
         shard_max_scanned: u64,
         emitted: u64,
         floors_sent: u64,
-        shards_finished_early: u64,
         shards_floor_pruned: u64,
         shards_patience_stopped: u64,
     }
@@ -668,16 +641,10 @@ async fn run_sweep() -> Result<(), String> {
             return Err(format!("k={k} exceeds manifest max_k={}", manifest.max_k));
         }
         for mode in &modes {
-            for &deadline_us in &deadline_list {
-                for &settle_us in &settle_list {
-                    specs.push(CellSpec {
-                        k,
-                        settle_us,
-                        deadline_us,
-                        mode: mode.clone(),
-                    });
-                }
-            }
+            specs.push(CellSpec {
+                k,
+                mode: mode.clone(),
+            });
         }
     }
     let mut accums: Vec<CellAccum> = (0..specs.len()).map(|_| CellAccum::default()).collect();
@@ -698,8 +665,6 @@ async fn run_sweep() -> Result<(), String> {
             let cell_idx = (idx + rep) % specs.len();
             let spec = &specs[cell_idx];
             let filters = RequestFilters {
-                finish_settle_us: spec.settle_us,
-                finish_deadline_us: spec.deadline_us,
                 floor_prune: spec.mode.floor_prune,
                 floor_k: Some(spec.k),
                 floor_greediness_ppm: spec.mode.floor_greediness_ppm,
@@ -737,7 +702,6 @@ async fn run_sweep() -> Result<(), String> {
                 acc.walls_ms.push(wall_ms);
                 acc.recalls.push((matched as f64) / f64::from(spec.k));
                 acc.floors_sent += res.floors_sent;
-                acc.shards_finished_early += u64::from(res.shards_finished_early);
                 acc.shards_floor_pruned += u64::from(res.shards_floor_pruned);
                 let mut shard_scans: Vec<u64> = Vec::with_capacity(res.summaries.len());
                 for s in &res.summaries {
@@ -758,9 +722,9 @@ async fn run_sweep() -> Result<(), String> {
     }
 
     println!(
-        "| label | mode | placement | k | settle | recall | min_rec | p50 ms | p99 ms | QPS | scanned/q | shard min/med/max | emitted/q | floors/q | pruned_sh/q |"
+        "| label | mode | placement | k | recall | min_rec | p50 ms | p99 ms | QPS | scanned/q | shard min/med/max | emitted/q | floors/q | pruned_sh/q |"
     );
-    println!("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|");
+    println!("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|");
 
     let mut json_file = match &json_out {
         Some(path) => {
@@ -791,8 +755,6 @@ async fn run_sweep() -> Result<(), String> {
             placement: manifest.placement.clone(),
             shards: manifest.shards,
             k: spec.k,
-            settle_us: spec.settle_us,
-            deadline_us: spec.deadline_us,
             repeats,
             queries_per_repeat: n_queries,
             recall: mean_recall,
@@ -810,20 +772,15 @@ async fn run_sweep() -> Result<(), String> {
             shard_max_scanned_per_query: (acc.shard_max_scanned as f64) / total_q,
             emitted_per_query: (acc.emitted as f64) / total_q,
             floors_sent_per_query: (acc.floors_sent as f64) / total_q,
-            shards_finished_early_per_query: (acc.shards_finished_early as f64) / total_q,
             shards_floor_pruned_per_query: (acc.shards_floor_pruned as f64) / total_q,
             shards_patience_stopped_per_query: (acc.shards_patience_stopped as f64) / total_q,
         };
-        let settle_str = rec
-            .settle_us
-            .map_or_else(|| "off".to_string(), |v| v.to_string());
         println!(
-            "| {} | {} | {} | {} | {} | {:.4} | {:.4} | {:.2} | {:.2} | {:.1} | {:.0} | {:.0}/{:.0}/{:.0} | {:.0} | {:.1} | {:.2} |",
+            "| {} | {} | {} | {} | {:.4} | {:.4} | {:.2} | {:.2} | {:.1} | {:.0} | {:.0}/{:.0}/{:.0} | {:.0} | {:.1} | {:.2} |",
             rec.label,
             rec.mode,
             rec.placement,
             rec.k,
-            settle_str,
             rec.recall,
             rec.recall_min,
             rec.p50_ms,

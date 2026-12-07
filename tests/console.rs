@@ -627,18 +627,12 @@ async fn the_stream_route_delivers_server_sent_events_and_ends() {
         .filter(|f| !f.starts_with("event:"))
         .map(|f| serde_json::from_str(f.trim_start_matches("data:").trim()).unwrap())
         .collect();
-    let completion = data_frames
+    let done = data_frames
         .iter()
-        .find(|v| v.get("completion").is_some())
+        .find_map(|v| v.get("completion"))
         .expect("a completion frame");
-    assert_eq!(completion["completion"]["completed"], true, "{completion}");
-    assert_eq!(
-        completion["completion"]["response"]["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
+    assert_eq!(done["status"], "QUERY_STATUS_SUCCESS", "{done}");
+    assert_eq!(done["response"]["hits"].as_array().unwrap().len(), 3);
     assert!(frames.last().unwrap().starts_with("event: end"), "{events}");
 
     // The unary route rejects a streaming call, and scalar query
@@ -655,7 +649,11 @@ async fn the_stream_route_delivers_server_sent_events_and_ends() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
-    assert!(r.body.contains("\"completed\":true"), "{}", r.body);
+    assert!(
+        r.body.contains("\"status\":\"QUERY_STATUS_SUCCESS\""),
+        "{}",
+        r.body
+    );
     // The metrics stream is served and never ends on its own: read the
     // status line and the first event, then drop the connection.
     let first = sse_first_event(

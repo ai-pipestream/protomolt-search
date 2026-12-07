@@ -8,6 +8,8 @@ use crate::turbo_bridge::rerank::RerankCandidate;
 
 impl CoordinatorServiceImpl {
     /// Fetch stored text, sentence spans, and lineage in shortlist order.
+    /// A shortlisted document no shard returns text for (never stored,
+    /// deleted, or empty) is left out: it has no passage to rerank.
     pub async fn fetch_rerank_candidates(
         &self,
         hit_scores: &[(u64, f64)],
@@ -83,14 +85,11 @@ impl CoordinatorServiceImpl {
             {
                 request.set_timeout(remaining);
             }
+            let mark = self.shard_mark(shard);
             tasks.spawn(async move {
-                (
-                    shard,
-                    client
-                        .get_documents(request)
-                        .await
-                        .map(|resp| resp.into_inner().documents),
-                )
+                let fetched = client.get_documents(request).await;
+                let documents = fetched.map(|resp| resp.into_inner().documents);
+                (shard, mark.noted(documents))
             });
         }
 
@@ -134,6 +133,9 @@ fn rerank_fetch_plan(
     per_shard
 }
 
+/// One candidate per shortlist entry that has stored text, in shortlist
+/// order. An entry no shard returned text for is left out; it is never
+/// given an empty text.
 fn assemble_rerank_candidates(
     hit_scores: &[(u64, f64)],
     responses: BTreeMap<usize, Vec<crate::pb::StoredDocument>>,
@@ -146,22 +148,49 @@ fn assemble_rerank_candidates(
     }
     hit_scores
         .iter()
-        .map(|&(doc_id, prior_score)| {
-            let doc = docs_by_id.get(&doc_id);
-            RerankCandidate {
+        .filter_map(|&(doc_id, prior_score)| {
+            let doc = docs_by_id.get(&doc_id).filter(|doc| !doc.text.is_empty())?;
+            Some(RerankCandidate {
                 doc_id,
                 prior_score,
-                text: doc.map_or_else(String::new, |doc| doc.text.clone()),
-                sentence_spans: doc.map_or_else(Vec::new, |doc| {
-                    doc.sentence_spans
-                        .iter()
-                        .map(|span| (span.start, span.end))
-                        .collect()
-                }),
-                lineage_span_start: doc
-                    .and_then(|doc| doc.lineage.as_ref())
-                    .map_or(0, |l| l.span_start),
-            }
+                text: doc.text.clone(),
+                sentence_spans: doc
+                    .sentence_spans
+                    .iter()
+                    .map(|span| (span.start, span.end))
+                    .collect(),
+                lineage_span_start: doc.lineage.as_ref().map_or(0, |l| l.span_start),
+            })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::StoredDocument;
+
+    fn stored(doc_id: u64, text: &str) -> StoredDocument {
+        StoredDocument {
+            doc_id,
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_row_without_stored_text_is_left_out_and_never_an_empty_passage() {
+        let responses = BTreeMap::from([
+            (0, vec![stored(10, "ten"), stored(11, "")]),
+            (1, vec![stored(20, "twenty")]),
+        ]);
+        // 11 is stored with empty text; 12 is stored nowhere.
+        let shortlist = [(20, 3.0), (11, 2.0), (12, 1.5), (10, 1.0)];
+        let built = assemble_rerank_candidates(&shortlist, responses);
+        let texts: Vec<_> = built
+            .iter()
+            .map(|c| (c.doc_id, c.prior_score, &c.text[..]))
+            .collect();
+        assert_eq!(texts, [(20, 3.0, "twenty"), (10, 1.0, "ten")]);
+    }
 }

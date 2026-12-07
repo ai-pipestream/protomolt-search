@@ -99,11 +99,11 @@ pub(super) fn replayed(
 }
 
 pub(super) fn short_lease(ttl_ms: u64) -> crate::source_authority::AdmissionLease {
-    crate::source_authority::AdmissionLease {
-        anchor: std::time::Instant::now(),
-        anchor_wall: std::time::SystemTime::now(),
-        ttl: std::time::Duration::from_millis(ttl_ms),
-    }
+    crate::source_authority::AdmissionLease::anchored(
+        std::time::Instant::now(),
+        std::time::SystemTime::now(),
+        std::time::Duration::from_millis(ttl_ms),
+    )
 }
 
 pub(super) fn grants_command(

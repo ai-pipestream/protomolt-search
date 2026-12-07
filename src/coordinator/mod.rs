@@ -12,8 +12,10 @@ mod candidate_fetch_tests;
 mod cascade;
 mod clustered;
 mod dense_execution;
+mod dense_optimize;
 mod filters;
 mod fleet_readiness;
+mod health_ledger;
 mod hybrid;
 mod hybrid_context;
 mod hybrid_decomposed;
@@ -35,11 +37,15 @@ mod lineage;
 #[cfg(test)]
 mod lineage_read_tests;
 mod membership;
+mod membership_bitmaps;
 mod phrase;
 mod placement;
 mod query_progress;
 #[cfg(test)]
 mod query_stream_identity_tests;
+mod request_entry;
+mod request_policy;
+mod request_scope;
 mod rerank_candidates;
 mod rescore;
 mod results;
@@ -50,10 +56,15 @@ mod rpc_query;
 mod rpc_query_stream;
 #[cfg(test)]
 mod scoped_fold_tests;
+mod shard_asks;
 mod signals;
 #[cfg(test)]
 mod stream_cancel_tests;
 mod stream_collapse;
+#[cfg(test)]
+mod stream_mask_tests;
+#[cfg(test)]
+pub(crate) use stream_transport::open_hooks;
 mod stream_run;
 mod stream_search;
 mod stream_transport;
@@ -70,6 +81,11 @@ mod vector_fanout;
 mod vector_field_read_tests;
 mod vector_rows;
 
+#[doc(hidden)]
+pub use dense_execution::dense_policy_drifts;
+#[doc(hidden)]
+pub use membership_bitmaps::membership_id_decodes;
+pub(crate) use request_entry::{KeptRows, ShardReport};
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;
@@ -119,6 +135,7 @@ use crate::pb::{
 use crate::pb::{stream_search_request, stream_search_response};
 use crate::rankdiff;
 
+pub use crate::query_status::MAX_TIMEOUT_MS;
 pub(crate) use aggregate_plan::compile_aggregations;
 pub(crate) use aggregate_plan::compile_projections;
 use aggregate_plan::merge_cardinality;
@@ -137,9 +154,11 @@ pub(crate) use aggregate_plan::PctMerge;
 pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
-pub use dense_execution::DenseRequestKey;
 pub(crate) use dense_execution::ExactRerankScores;
 pub use dense_execution::FleetVectorIdentity;
+pub(crate) use dense_execution::{
+    clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
+};
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
 pub(crate) use filters::BooleanFanoutPlan;
@@ -165,9 +184,7 @@ use query_progress::query_stream_content_fingerprint;
 use query_progress::query_stream_revision;
 use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
-use results::count_shards_finished_early;
 use results::count_shards_floor_pruned;
-use results::finish_quorum;
 use results::leg_payloads;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
@@ -177,8 +194,10 @@ pub use results::FanoutResult;
 pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 use results::StreamHeapEntry;
+use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;
+pub(crate) use stream_transport::{closed_after_summary, Inbound};
 pub use suggest::DEFAULT_PREFIX_EXPANSIONS;
 pub use suggest::DEFAULT_SUGGEST_LIMIT;
 pub use suggest::DEFAULT_SUGGEST_SCAN;
@@ -213,17 +232,36 @@ pub const DEFAULT_SIGNAL_BATCH: u32 = 10_000;
 
 pub const DEFAULT_MAX_RERANK_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Per-shard timing controls for the fan-out (all off by default).
-#[derive(Debug, Clone, Copy, Default)]
+/// The safety timeout a shard and a whole request run under unless the
+/// configuration or the request says otherwise.
+pub const DEFAULT_SAFETY_TIMEOUT: Duration = Duration::from_millis(120_000);
+
+/// Per-shard timing controls for the fan-out.
+#[derive(Debug, Clone, Copy)]
 pub struct FanoutLimits {
-    /// Hard bound on one shard's whole attempt (primary + any hedge).
-    /// A shard that blows the deadline fails the query with
-    /// DEADLINE_EXCEEDED rather than stalling it forever.
-    pub shard_deadline: Option<Duration>,
+    /// The safety timeout on one shard's whole part of a fan-out (primary
+    /// and any hedge). It is the only clock that ends a shard's work: a
+    /// shard it ends is reported as `SHARD_TIMEOUT`, with the rows it had
+    /// already streamed kept, or fails the query when the request refuses
+    /// a partial answer.
+    pub shard_timeout: Duration,
+    /// The safety timeout on a whole request. Its fan-outs stop a little
+    /// before it, so the response can still be assembled.
+    pub query_timeout: Duration,
     /// How long to wait on the primary before opening the identical
     /// search on the shard's replica and racing the two. Only acts on
     /// shards that have a replica configured.
     pub hedge_delay: Option<Duration>,
+}
+
+impl Default for FanoutLimits {
+    fn default() -> Self {
+        Self {
+            shard_timeout: DEFAULT_SAFETY_TIMEOUT,
+            query_timeout: DEFAULT_SAFETY_TIMEOUT,
+            hedge_delay: None,
+        }
+    }
 }
 
 type CutoverLease = (u64, tokio::sync::OwnedRwLockWriteGuard<()>);
@@ -258,18 +296,19 @@ pub struct CoordinatorServiceImpl {
     analysis_addr: Option<String>,
     /// BM25 tuning sent to every shard (identical scoring everywhere).
     bm25_params: Bm25Params,
-    /// Per-shard deadline and hedging controls.
+    /// Safety timeouts and hedging controls.
     limits: FanoutLimits,
+    /// What a request that does not say gets when a shard cannot answer:
+    /// the other shards' rows under `WARN`, or a failed query.
+    allow_partial_results: bool,
+    /// The scope of the public request this clone serves; absent outside
+    /// one, where every fan-out is strict.
+    request_scope: Option<Arc<request_scope::RequestScope>>,
+    /// Shards a query found unhealthy, shared across clones.
+    health: Arc<health_ledger::HealthLedger>,
     /// Serve `SearchService.Search` over the streaming protocol
     /// (`fanout_stream_search`) instead of the per-shard top-k fan-out.
     stream_search: bool,
-    /// Optional coordinator-wide stillness window before sending
-    /// `FinishStreamSearch` to unfinished shards once top-`k` is full and a
-    /// shard quorum has completed.
-    stream_finish_settle: Option<Duration>,
-    /// Optional coordinator-wide default deadline before sending
-    /// `FinishStreamSearch { deadline: true }` to unfinished shards.
-    stream_finish_deadline: Option<Duration>,
     /// Run `Bm25Search` over the exact `Bm25QueryStream` candidate protocol
     /// instead of unary per-shard top-k rounds, verifying score-space
     /// fingerprints and completion certificates across all shards.
@@ -313,8 +352,8 @@ pub struct CoordinatorServiceImpl {
     dense_quality_profile: Option<Arc<crate::quality::DenseQualityProfile>>,
     /// Synonym table applied to lexical queries unless disabled per request.
     synonyms: Option<Arc<crate::synonyms::SynonymTable>>,
-    /// Generation-bound policy consulted by `AUTO` on non-exhaustive providers.
-    dense_execution_policy: Option<Arc<crate::dense_policy::DenseExecutionPolicy>>,
+    /// Generation-bound policy consulted by `AUTO` when installed.
+    dense_execution_policy: Arc<crate::dense_policy::PolicySlot>,
     /// Product shard-map generation (zero for the implicit static list).
     topology_generation: u64,
     /// Inclusive stable-key ranges parallel to `node_addrs`. Empty for the
@@ -341,6 +380,8 @@ pub struct CoordinatorServiceImpl {
     write_gate: Arc<tokio::sync::RwLock<()>>,
     cutover_guard: Arc<Mutex<Option<CutoverLease>>>,
     cutover_pending: Arc<std::sync::atomic::AtomicBool>,
+    /// Shared by every clone, so any copy's decodes count here.
+    membership_id_decodes: builders::IdDecodes,
     /// Product-owned phrase vocabulary for deriving canonical query terms.
     phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     /// Request-local observer installed only by public QueryStream. A watch

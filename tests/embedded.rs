@@ -24,8 +24,8 @@ use pipestream_search::pb::{
     ingest_mapped_request, query_stream_response, search_query, selection_query, AccessAction,
     AccessPolicy, AddDocumentsRequest, AddVectorsRequest, CollectionGrant, CollectionResource,
     CommitReplacementsRequest, DeleteDocumentsRequest, DenseQuery, IngestMappedRequest,
-    IntegerValue, LexicalQuery, MappedBind, PlanIndexRequest, QueryRequest, QueryStreamRequest,
-    Replacement, SearchQuery, SelectionQuery,
+    IntegerValue, LexicalQuery, MappedBind, PlanIndexRequest, QueryRequest, QueryStatus,
+    QueryStreamRequest, Replacement, SearchQuery, SelectionQuery,
 };
 use pipestream_search::security::{PrincipalConfig, Principals};
 use prost::Message;
@@ -41,49 +41,38 @@ use scratch::{scratch_path, ScratchPath};
 const DIM: usize = 32;
 const SHARD_ROWS: usize = 3;
 
-fn single_leaf_query(
-    req_id: &str,
-    leaf_id: &str,
-    k: u32,
-    query: search_query::Query,
-) -> QueryRequest {
+fn single_leaf_query(req_id: &str, id: &str, k: u32, query: search_query::Query) -> QueryRequest {
+    let leaf = SearchQuery {
+        id: id.into(),
+        query: Some(query),
+    };
     QueryRequest {
         request_id: req_id.into(),
         k,
         selection_k: k,
         selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Search(SearchQuery {
-                id: leaf_id.into(),
-                query: Some(query),
-            })),
+            node: Some(selection_query::Node::Search(leaf)),
         }),
         ..Default::default()
     }
 }
 
 fn lexical_query(text: &str) -> QueryRequest {
-    single_leaf_query(
-        "embedded-parity",
-        "lexical",
-        10,
-        search_query::Query::Lexical(LexicalQuery {
-            text: text.into(),
-            analysis: Some(body_spec()),
-            ..Default::default()
-        }),
-    )
+    let q = search_query::Query::Lexical(LexicalQuery {
+        text: text.into(),
+        analysis: Some(body_spec()),
+        ..Default::default()
+    });
+    single_leaf_query("embedded-parity", "lexical", 10, q)
 }
 
 fn dense_query(vector: Vec<f32>) -> QueryRequest {
-    single_leaf_query(
-        "embedded-dense",
-        "dense",
-        4,
-        search_query::Query::Dense(DenseQuery {
-            vector,
-            ..Default::default()
-        }),
-    )
+    let d = DenseQuery {
+        vector,
+        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
+        ..Default::default()
+    };
+    single_leaf_query("embedded-dense", "dense", 4, search_query::Query::Dense(d))
 }
 
 fn local_shards() -> Vec<EmbeddedShardConfig> {
@@ -421,7 +410,6 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
         .query_stream(QueryStreamRequest {
             collection: String::new(),
             query: Some(request),
-            timeout_ms: 0,
         })
         .await
         .unwrap();
@@ -432,7 +420,7 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
             query_stream_response::Payload::Revision(_) => {}
             query_stream_response::Payload::Completion(completion) => {
                 completions += 1;
-                assert!(completion.completed);
+                assert_eq!(completion.status, QueryStatus::Success as i32);
                 final_response = completion.response;
             }
         }

@@ -3,6 +3,7 @@
 mod fused;
 
 use super::*;
+use crate::pb::QueryStage;
 
 /// Analyze query text for one field, returning an empty analysis when text is
 /// empty and prefix expansions are present, while preserving the analyzer's
@@ -30,6 +31,9 @@ pub(super) struct FusedGlobals {
     /// Per field: global df per term, in that field's term order.
     pub(super) dfs: Vec<Vec<u32>>,
     pub(super) epochs: Vec<StatsClaim>,
+    /// Number of primary shards the statistics were read from: every shard
+    /// the request has not gone on without.
+    pub(super) shards: usize,
     /// Number of primary shards whose field table contains each field.
     pub(super) known_shards: Vec<usize>,
     /// Number of primary shards whose field carries token positions;
@@ -95,10 +99,8 @@ impl CoordinatorServiceImpl {
         for prefix in prefixes {
             let cap = prefix_expansion_cap(prefix)?;
             let normalized = crate::analyzer::normalize_prefix(&prefix.prefix, spec)?;
-            let tasks = self.spawn_prefix_expansions(field, &normalized, cap)?;
-            let union = self
-                .union_prefix_terms(tasks, field, &normalized, cap)
-                .await?;
+            let replies = self.prefix_expansions(field, &normalized, cap).await?;
+            let union = self.union_prefix_terms(replies, field, &normalized, cap)?;
             let expanded: Vec<String> = union.into_iter().collect();
             for term in &expanded {
                 if !terms.contains(term) {
@@ -114,40 +116,34 @@ impl CoordinatorServiceImpl {
         Ok(out)
     }
 
-    fn spawn_prefix_expansions(
+    /// Each shard's dictionary matches for one normalized prefix.
+    async fn prefix_expansions(
         &self,
         field: &str,
         normalized: &str,
         cap: usize,
-    ) -> Result<Vec<(usize, PrefixTask)>, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for (i, node) in self.node_addrs.iter().enumerate() {
-            let mut client = self.node_client(node)?;
-            let request = crate::pb::ExpandTermPrefixRequest {
-                visibility: self.document_visibility.clone(),
-                field: field.to_string(),
-                prefix: normalized.to_string(),
-                cap: cap as u32,
-            };
-            tasks.push((
-                i,
-                tokio::spawn(async move {
-                    client
-                        .expand_term_prefix(request)
-                        .await
-                        .map(|r| r.into_inner())
-                }),
-            ));
-        }
-        Ok(tasks)
+    ) -> Result<Vec<(usize, crate::pb::ExpandTermPrefixResponse)>, Status> {
+        let request = crate::pb::ExpandTermPrefixRequest {
+            visibility: self.document_visibility.clone(),
+            field: field.to_string(),
+            prefix: normalized.to_string(),
+            cap: cap as u32,
+        };
+        let ask = |_, mut client: crate::link::NodeLink| {
+            let request = request.clone();
+            async move { client.expand_term_prefix(request).await }
+        };
+        let shards = 0..self.node_addrs.len();
+        self.ask_shards(QueryStage::Lexical, "prefix expansion", shards, ask)
+            .await
     }
 
-    /// The union of every shard's dictionary matches, refusing a prefix that
+    /// The union of the shards' dictionary matches, refusing a prefix that
     /// exceeds `cap` on one shard or across the fleet, or that no shard
     /// indexes.
-    async fn union_prefix_terms(
+    fn union_prefix_terms(
         &self,
-        tasks: Vec<(usize, PrefixTask)>,
+        replies: Vec<(usize, crate::pb::ExpandTermPrefixResponse)>,
         field: &str,
         normalized: &str,
         cap: usize,
@@ -156,10 +152,7 @@ impl CoordinatorServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut known = false;
-        for (shard, task) in tasks {
-            let resp = task
-                .await
-                .map_err(|e| Status::internal(format!("prefix expansion task failed: {e}")))??;
+        for (shard, resp) in replies {
             scope.validate_echo(&resp.visibility_fingerprint, &resp.visibility_columns_known)?;
             for (known, present) in visibility_known
                 .iter_mut()
@@ -208,6 +201,10 @@ impl CoordinatorServiceImpl {
     /// valid at, for stamping onto the scoring requests as
     /// `expected_stats_epoch` (the enforcement that makes caching sound;
     /// see src/stats_cache.rs).
+    ///
+    /// A shard the request goes on without adds nothing to the sums and
+    /// holds an empty claim. The scoring round scores under these sums as
+    /// they stand, whichever shard fails it later.
     pub(crate) async fn body_stats(
         &self,
         terms: &[String],
@@ -219,37 +216,19 @@ impl CoordinatorServiceImpl {
         let mut shares: Vec<Option<crate::stats_cache::BodyShare>> = vec![None; n];
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
-                *share = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                if !self.shard_lost(i) {
+                    *share = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                }
             }
         }
-        let mut fetch_tasks = Vec::new();
-        for (i, share) in shares.iter().enumerate() {
-            if share.is_some() {
-                continue;
-            }
-            let terms_owned = terms.to_vec();
-            let visibility = self.document_visibility.clone();
-            let mut client = self.node_client(&self.node_addrs[i])?;
-            self.stats_cache.note_fetch();
-            fetch_tasks.push((
-                i,
-                tokio::spawn(async move {
-                    client
-                        .term_stats(TermStatsRequest {
-                            version_only: false,
-                            visibility,
-                            terms: terms_owned,
-                            fields: Vec::new(),
-                        })
-                        .await
-                        .map(|r| r.into_inner())
-                }),
-            ));
-        }
-        for (i, task) in fetch_tasks {
-            let resp = task
-                .await
-                .map_err(|e| Status::internal(format!("term stats task failed: {e}")))??;
+        let uncached: Vec<usize> = (0..n).filter(|i| shares[*i].is_none()).collect();
+        let request = TermStatsRequest {
+            version_only: false,
+            visibility: self.document_visibility.clone(),
+            terms: terms.to_vec(),
+            fields: Vec::new(),
+        };
+        for (i, resp) in self.read_term_stats(&uncached, request).await? {
             if resp.doc_frequencies.len() != terms.len() {
                 return Err(Status::internal("shard stats df length mismatch"));
             }
@@ -270,7 +249,10 @@ impl CoordinatorServiceImpl {
         };
         let mut epochs = Vec::with_capacity(n);
         for share in shares {
-            let s = share.expect("looked up or fetched above");
+            let Some(s) = share else {
+                epochs.push(StatsClaim::default());
+                continue;
+            };
             for (known, present) in visibility_known.iter_mut().zip(&s.visibility_columns_known) {
                 *known |= present;
             }
@@ -283,6 +265,23 @@ impl CoordinatorServiceImpl {
         }
         self.check_visibility_columns(&visibility_known)?;
         Ok((global, epochs))
+    }
+
+    /// Read term statistics from each of `shards` the request still asks,
+    /// in shard order.
+    pub(super) async fn read_term_stats(
+        &self,
+        shards: &[usize],
+        request: TermStatsRequest,
+    ) -> Result<Vec<(usize, crate::pb::TermStatsResponse)>, Status> {
+        let ask = |_, mut client: crate::link::NodeLink| {
+            self.stats_cache.note_fetch();
+            let request = request.clone();
+            async move { client.term_stats(request).await }
+        };
+        let shards = shards.iter().copied();
+        self.ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
+            .await
     }
 
     /// The BM25 parameters every lexical leaf scores under.
@@ -318,8 +317,6 @@ impl CoordinatorServiceImpl {
         Ok(terms)
     }
 }
-
-type PrefixTask = tokio::task::JoinHandle<Result<crate::pb::ExpandTermPrefixResponse, Status>>;
 
 fn prefix_expansion_cap(prefix: &crate::pb::TermPrefix) -> Result<usize, Status> {
     let cap = match prefix.max_expansions {

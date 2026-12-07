@@ -368,9 +368,7 @@ async fn negative_score_chains_preserve_unary_streamed_winners() {
             req.min_score = floor;
             req.score_stages = vec![ScoreStage {
                 column: "adjustment".into(),
-                operation: Some(pipestream_search::pb::score_stage::Operation::Op(
-                    ScoreOp::AddLinear as i32,
-                )),
+                op: ScoreOp::AddLinear as i32,
                 weight: 1.0,
                 ..Default::default()
             }];
@@ -413,9 +411,7 @@ async fn negative_node_stream_publishes_signed_floors() {
         analysis_fingerprint: analysis_fingerprint(Some(&body_spec())),
         score_stages: vec![ScoreStage {
             column: "adjustment".into(),
-            operation: Some(pipestream_search::pb::score_stage::Operation::Op(
-                ScoreOp::AddLinear as i32,
-            )),
+            op: ScoreOp::AddLinear as i32,
             weight: 1.0,
             ..Default::default()
         }],
@@ -437,7 +433,7 @@ async fn negative_node_stream_publishes_signed_floors() {
                 floors += 1;
             }
             bm25_query_stream_response::Payload::Completion(done) => {
-                assert!(done.completed);
+                assert!(done.certified());
                 let response = done.response.unwrap();
                 assert_eq!(response.hits.len(), 1);
                 assert!(response.hits[0].score < 0.0);

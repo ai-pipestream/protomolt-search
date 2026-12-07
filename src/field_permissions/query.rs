@@ -29,6 +29,11 @@ impl FieldScope {
             collapse,
             explain,
             aggregate,
+            // How the request is executed names no field.
+            allow_partial_results: _,
+            shard_timeout_ms: _,
+            query_timeout_ms: _,
+            include_shard_stats: _,
         } = req;
         self.selection(
             selection
@@ -193,10 +198,12 @@ impl FieldScope {
             }
             Some(search_query::Query::Dense(DenseQuery {
                 vector: _,
-                score_mode: _,
                 quality: _,
                 execution_mode: _,
+                precision: _,
+                filter_strategy: _,
                 field,
+                query_text: _,
             })) => {
                 self.vector(field)?;
                 if explain {

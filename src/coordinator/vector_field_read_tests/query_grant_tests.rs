@@ -14,9 +14,15 @@ async fn public_field_granted_dense_queries_require_the_indexed_name() {
     let reader = owner.for_access(Some(&decision), "query").unwrap();
     for streaming in [false, true] {
         let reader = reader.clone().with_stream_search(streaming);
-        for mode in [
-            crate::pb::DenseScoreMode::Native,
-            crate::pb::DenseScoreMode::Fp32Rerank,
+        for (mode, precision) in [
+            (
+                crate::pb::DenseExecutionMode::Exhaustive,
+                crate::pb::DensePrecisionRequest::Auto,
+            ),
+            (
+                crate::pb::DenseExecutionMode::Balanced,
+                crate::pb::DensePrecisionRequest::Fp32,
+            ),
         ] {
             let make_query = |field: &str| QueryRequest {
                 k: 4,
@@ -26,7 +32,8 @@ async fn public_field_granted_dense_queries_require_the_indexed_name() {
                         query: Some(search_query::Query::Dense(DenseQuery {
                             field: field.into(),
                             vector: vec![0.25; 16],
-                            score_mode: mode as i32,
+                            execution_mode: mode as i32,
+                            precision: precision as i32,
                             ..Default::default()
                         })),
                     })),
@@ -75,7 +82,10 @@ fn body_disclosing_decision() -> AccessDecision {
 fn selection_shape_requests() -> Vec<QueryRequest> {
     use selection_score_strategy::Strategy;
     let mut requests = vec![];
-    for mode in [DenseScoreMode::Unspecified, DenseScoreMode::Fp32Rerank] {
+    for (mode, precision) in [
+        (DenseExecutionMode::Exhaustive, DensePrecisionRequest::Auto),
+        (DenseExecutionMode::Balanced, DensePrecisionRequest::Fp32),
+    ] {
         requests.push(QueryRequest {
             k: 4,
             selection_k: 4,
@@ -85,7 +95,8 @@ fn selection_shape_requests() -> Vec<QueryRequest> {
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "semantic".into(),
                         vector: vec![0.25; 16],
-                        score_mode: mode as i32,
+                        execution_mode: mode as i32,
+                        precision: precision as i32,
                         ..Default::default()
                     })),
                 })),
@@ -155,7 +166,10 @@ fn assert_execution_details_redacted(reply: &QueryResponse) {
     );
     if let Some(execution) = &reply.dense_execution {
         assert!(execution.planner_reason.is_empty());
-        assert!(execution.exhaustive_completion);
+        assert_ne!(
+            execution.coverage,
+            crate::pb::DenseCoverage::Unspecified as i32
+        );
         assert_eq!(
             execution.evidence_scope,
             DenseEvidenceScope::NotApplicable as i32
@@ -198,7 +212,13 @@ async fn assert_stream_redacted(
                     !revision.hits.is_empty() && revision.phase != QueryStreamPhase::Final as i32;
             }
             query_stream_response::Payload::Completion(end) => {
-                assert!(end.completed, "{}: {}", raw.executed, end.error_message);
+                assert_eq!(
+                    end.status,
+                    QueryStatus::Success as i32,
+                    "{}: {}",
+                    raw.executed,
+                    end.error_message
+                );
                 let response = end.response.unwrap();
                 assert_eq!(response.hits, raw.hits);
                 assert!(response.execution_details_redacted);
@@ -234,11 +254,11 @@ async fn document_query_executor_redacts_physical_details_across_selection_shape
     for mut request in selection_shape_requests() {
         request.profile = true;
         let (pinned, _) = reader.pin_read_versions().await.unwrap();
-        let raw = crate::query::execute(&pinned, request.clone(), 0)
+        let raw = crate::query::execute(&pinned, request.clone())
             .await
             .unwrap();
         let reply = reader
-            .execute_query(request.clone(), Some(&decision), 0)
+            .execute_query(request.clone(), Some(&decision), None)
             .await
             .unwrap();
         assert_eq!(reply.hits, raw.hits, "{}", reply.executed);
@@ -249,7 +269,7 @@ async fn document_query_executor_redacts_physical_details_across_selection_shape
         saw_physical_work |= raw.profile.as_ref().unwrap().rerank_rows > 0;
         assert_execution_details_redacted(&reply);
         assert_stream_redacted(&reader, &decision, &request, &raw).await;
-        let unrestricted = owner.execute_query(request, None, 0).await.unwrap();
+        let unrestricted = owner.execute_query(request, None, None).await.unwrap();
         assert!(!unrestricted.execution_details_redacted);
     }
     assert!(
@@ -266,8 +286,10 @@ async fn assert_stream_refuses_binding(
     let mut stream = SearchService::query_stream(
         incompatible,
         Request::new(QueryStreamRequest {
-            query: Some(query.clone()),
-            timeout_ms: 5_000,
+            query: Some(QueryRequest {
+                query_timeout_ms: Some(5_000),
+                ..query.clone()
+            }),
             ..Default::default()
         }),
     )
@@ -281,7 +303,7 @@ async fn assert_stream_refuses_binding(
                 assert!(revision.hits.is_empty())
             }
             query_stream_response::Payload::Completion(completion) => {
-                assert!(!completion.completed);
+                assert_eq!(completion.status, QueryStatus::Failed as i32);
                 assert!(completion.response.is_none());
                 assert_eq!(
                     completion.error_code,

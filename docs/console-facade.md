@@ -89,7 +89,8 @@ and a list of dimensions, each reading the `base` score or a query's
 relevance by id (`lex`, `dense`, `boost`, a clause id) with a weight, a
 normalization and a missing-value policy. With a scorer the boost is a
 signal only, so its window and weights are not sent. A dense leaf takes
-its execution mode (exact, ANN, auto) beside the score mode. A panel
+its execution mode (`exhaustive`, `balanced`, `fast`, `auto`) beside its
+score precision (`native`, `FP32`, `quantized`). A panel
 that holds a value opens by itself and says how many it holds.
 
 A hit shows its score with a bar against the top score on the page, the
@@ -104,6 +105,13 @@ placement and the segments skipped, over a stacked bar of the phase
 timings with the remainder up to the total as fan-out and merge.
 Snippets are requested for an unfiltered lexical query only, the one
 shape the engine cuts them for, and the result line says so otherwise.
+
+An answer whose status is `QUERY_STATUS_WARN` shows a banner above the
+hits: how many shards answered in full, in part or not at all, whether a
+safety timeout ended part of the query, and one line per issue with its
+shard, reason and stage, and the address and error when the caller may
+see them (`docs/query-status.md`). The streaming log names the terminal
+status and the reason of a failed completion.
 
 The filter draws as one chip per top-level `&&` condition; the text
 input stays the source. A click on a group-by value in the rail adds
@@ -227,7 +235,8 @@ parsing, the descriptor's method list, and the JSON round trip.
 (`query-state.js`): the filter's split into conditions, the clauses a
 click adds, the calendar bucket bounds, the URL encoding, the synonym
 rules, the baseline comparison, the CSV writer, the API page's field
-inserts, and the timing's order statistics.
+inserts, the timing's order statistics, and the WARN banner's wording of a
+status and an issue.
 
 ## A demo cluster
 

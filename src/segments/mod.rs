@@ -84,9 +84,9 @@ pub struct SegmentSource<'a> {
     /// its partition.
     /// `None` for a tail seal and for the bucket layout.
     pub partition_column: Option<&'a str>,
-    /// Whether every lineage parent with a row in this segment holds all
-    /// of its live rows on this shard. Reshard and routed ingest prove it;
-    /// anything that cannot passes `false`.
+    /// True only when every row in this segment carries the colocation
+    /// proof: it names no lineage parent or arrived with a stable routing
+    /// key. A source that cannot show that for every row passes `false`.
     pub parents_colocated: bool,
 }
 

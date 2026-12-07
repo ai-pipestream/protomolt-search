@@ -11,7 +11,8 @@
 //!
 //! - Concurrent writes during the build are caught up by the tail seal
 //!   and appear exactly once after the cutover; tombstones from before
-//!   the cutoff never reappear.
+//!   the cutoff never reappear. A row caught between `AddDocuments` and
+//!   `AddVectors` refuses the run by name, and the next run completes.
 //! - The outputs keep the shard's declared column tables, each row's
 //!   stored original protobuf source and public identity, and the
 //!   derived-column declaration (the kind-15 entry) on every segment.
@@ -45,8 +46,7 @@ use pipestream_search::segments::{SegmentCatalog, SegmentSetManifest};
 use prost::Message;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -58,6 +58,8 @@ use fixture_helpers::write_rollback_marker;
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
+#[path = "compaction_from_segments/online.rs"]
+mod online;
 #[path = "common/scratch.rs"]
 mod scratch;
 use scratch::scratch_path;
@@ -598,169 +600,6 @@ async fn reference_shard(
     (addr, handle)
 }
 
-/// The seeded corpus for the online test.
-const N: usize = 3_000;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn walless_catalog_compacts_into_partitions_while_writes_continue() {
-    let (analysis, _mock) = start_mock_analysis().await;
-    let dir = tempdir("online");
-    let (index_path, addr, handle) = serve_fixture(&dir, "shard.tv", &analysis, N).await;
-
-    // Tombstones before the cutoff: every seventh row is gone and must
-    // never reappear.
-    let doomed: Vec<usize> = (0..N).step_by(7).collect();
-    let deleted = client(&addr)
-        .await
-        .delete_documents(DeleteDocumentsRequest {
-            doc_ids: doomed.iter().map(|i| *i as u64).collect(),
-            expected_wal_generation: None,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(deleted.deleted as usize, doomed.len());
-
-    // The concurrent writer appends through the public RPCs for the
-    // whole run; every row it lands must appear exactly once. The cap is
-    // what makes the catch-up loop converge on any machine: it exits on
-    // "a seal found nothing", which needs the writer to stop.
-    let stop = Arc::new(AtomicBool::new(false));
-    let appended = Arc::new(Mutex::new(Vec::new()));
-    let writer = {
-        let addr = addr.clone();
-        let stop = Arc::clone(&stop);
-        let appended = Arc::clone(&appended);
-        tokio::spawn(async move {
-            let mut client = client(&addr).await;
-            let mut i = N;
-            while !stop.load(Ordering::Acquire) && i - N < 400 {
-                let doc = doc_of(i);
-                let text = doc.text.clone();
-                client
-                    .add_documents(Request::new(tokio_stream::iter([doc])))
-                    .await
-                    .unwrap();
-                let (tx, rx) = mpsc::channel(1);
-                tx.send(AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    vectors: row(i).vector.clone(),
-                    dim: DIM as u32,
-                })
-                .await
-                .unwrap();
-                drop(tx);
-                client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
-                appended.lock().unwrap().push(text);
-                i += 1;
-            }
-            i - N
-        })
-    };
-
-    let response = compact(&addr, partition_request()).await.unwrap();
-    stop.store(true, Ordering::SeqCst);
-    let appends = writer.await.unwrap();
-    let appended: Vec<usize> = (N..N + appends).collect();
-    eprintln!("walless compaction: {response:?}");
-    assert_eq!(response.layout, "segments");
-    assert_eq!(response.partition_column, "num");
-    assert_eq!(response.wal_generation, 0, "no log is rewritten");
-    // The writer starts before the compaction request, so a loaded host
-    // can land some of its rows before the cutoff seal; those are in the
-    // cutoff set. Every append is counted once, on one side or the other.
-    let before_cutoff = response
-        .rows_before
-        .checked_sub(N as u64)
-        .expect("the cutoff set holds every seeded row");
-    assert_eq!(
-        before_cutoff + response.tail_records_applied,
-        appends as u64,
-        "each append lands in the cutoff set or in a carried segment, once"
-    );
-    assert_eq!(response.tombstones_reclaimed, doomed.len() as u64);
-    assert!(
-        response.tail_records_applied > 0,
-        "the writer's rows were caught up after the cutoff"
-    );
-    assert_eq!(
-        response.rows_after,
-        (N - doomed.len()) as u64 + before_cutoff + response.tail_records_applied,
-    );
-
-    // The layout: partition ranges, then the carried tail segments.
-    let manifest = read_manifest(&index_path);
-    check_partitions(&manifest, "cmp-");
-    let carried: Vec<_> = manifest
-        .segments
-        .iter()
-        .filter(|s| !s.segment_id.starts_with("cmp-"))
-        .collect();
-    assert!(
-        !carried.is_empty(),
-        "the writer's rows sealed unordered behind the partitions"
-    );
-    for segment in &carried {
-        assert!(segment.summary.as_ref().unwrap().partition.is_none());
-    }
-
-    // Exactly once: the live texts are the seeded live rows plus every
-    // appended row, no duplicates, no losses, no resurrected tombstones.
-    client(&addr).await.flush(FlushRequest {}).await.unwrap();
-    let mut expected: Vec<usize> = (0..N).filter(|i| i % 7 != 0).collect();
-    expected.extend_from_slice(&appended);
-    let mut texts = all_texts(&addr).await;
-    texts.sort();
-    let mut expected_texts: Vec<String> = expected.iter().map(|&i| row(i).text).collect();
-    expected_texts.sort();
-    assert_eq!(texts, expected_texts, "the live set after the cutover");
-
-    // Every read path equals a shard built fresh from the final set.
-    let (reference, reference_handle) =
-        reference_shard(&dir, "reference.tv", &analysis, &expected).await;
-    assert_eq!(
-        observe(&addr, &analysis).await,
-        observe(&reference, &analysis).await
-    );
-
-    // The stored sources, identities, lineage and declared tables.
-    check_sources_and_tables(&index_path);
-
-    // A reopen from disk serves the same.
-    handle.abort();
-    let _ = handle.await;
-    let (reopened, reopened_handle) =
-        start_opened_node(config(index_path.clone(), &analysis)).await;
-    assert_eq!(
-        observe(&reopened, &analysis).await,
-        observe(&reference, &analysis).await
-    );
-
-    // The next partitioned compaction folds the carried tail segments
-    // in: one layout, keyed ranges only.
-    let second = compact(&reopened, partition_request()).await.unwrap();
-    assert_eq!(second.partition_column, "num");
-    let manifest = read_manifest(&index_path);
-    check_partitions(&manifest, "cmp-");
-    assert!(
-        manifest
-            .segments
-            .iter()
-            .all(|s| s.segment_id.starts_with("cmp-")),
-        "every segment is a partition after the second compaction"
-    );
-    let mut texts = all_texts(&reopened).await;
-    texts.sort();
-    assert_eq!(texts, expected_texts);
-    assert_eq!(
-        observe(&reopened, &analysis).await,
-        observe(&reference, &analysis).await
-    );
-    reference_handle.abort();
-    reopened_handle.abort();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn walless_compaction_refusals_name_the_cause() {
     let (analysis, _mock) = start_mock_analysis().await;
@@ -865,9 +704,8 @@ async fn walless_compaction_refusals_name_the_cause() {
     handle_wal.abort();
 
     // A dry run reports and writes nothing. (The "other" refusal above
-    // happened past the cutoff seal, leaving the empty work directory
-    // for inspection; clear it first.)
-    let _ = std::fs::remove_dir_all(pipestream_search::compaction::default_work_dir(&index_path));
+    // happened past the cutoff seal and removed its work directory.)
+    assert!(!pipestream_search::compaction::default_work_dir(&index_path).exists());
     let before = catalog_bytes(&index_path);
     let dry = compact(
         &addr,
@@ -904,9 +742,8 @@ async fn walless_compaction_refusals_name_the_cause() {
         "{}",
         status.message()
     );
-    // The refusal left the work directory behind for inspection; the
-    // operator clears it before the next run.
-    std::fs::remove_dir_all(pipestream_search::compaction::default_work_dir(&index_path)).unwrap();
+    // The refusal removed its work directory; the next run needs no step.
+    assert!(!pipestream_search::compaction::default_work_dir(&index_path).exists());
 
     // The reshard level: a zero build queue and the budget, by name.
     let root = segments_root(&index_path);
@@ -1106,14 +943,7 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     std::fs::write(fx.staged_dir.join("junk"), b"torn").unwrap();
     write_rollback_marker(&fx);
     pipestream_search::compaction::recover_interrupted(&fx.index_path);
-    assert_eq!(
-        std::fs::read(SegmentCatalog::manifest_path(root)).unwrap(),
-        fx.manifest_bytes,
-        "the serving manifest is restored"
-    );
-    assert!(!fx.staged_dir.exists(), "the staged outputs are removed");
-    assert!(!fx.marker_path.exists());
-    assert!(!fx.backup_path.exists());
+    fixture_helpers::assert_rolled_back(&fx);
     assert_eq!(
         SegmentCatalog::open(root)
             .unwrap()
@@ -1142,13 +972,7 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     std::fs::create_dir_all(&fx.staged_dir).unwrap();
     write_rollback_marker(&fx);
     pipestream_search::compaction::recover_interrupted(&fx.index_path);
-    assert_eq!(
-        std::fs::read(SegmentCatalog::manifest_path(root)).unwrap(),
-        fx.manifest_bytes,
-        "the backup replaces the published manifest"
-    );
-    assert!(!fx.staged_dir.exists());
-    assert!(!fx.marker_path.exists());
+    fixture_helpers::assert_rolled_back(&fx);
 
     // Torn staging without a marker (a crash during the build) is never
     // adopted: the catalog opens as it was and the leftover simply sits

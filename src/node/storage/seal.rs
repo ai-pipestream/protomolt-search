@@ -155,6 +155,48 @@ impl NodeServiceImpl {
         Ok(true)
     }
 
+    /// Refuse while a compaction commit marker is on disk with no cutover
+    /// pending: an install whose marker write failed and left a marker it
+    /// cannot read or that is not its own, or something outside the node,
+    /// left it. The next open rolls the shard back to
+    /// the catalog its cutover found, or stops if it cannot read the marker;
+    /// either way a seal (and so a Flush, which freezes its tail first), a
+    /// publication or a snapshot install now would ack or publish what that
+    /// open does not serve. Removing the marker and any manifest copy while
+    /// the node runs keeps what it serves, which holds every acked row.
+    pub(in crate::node) fn check_no_stranded_marker(
+        &self,
+        guard: &ShardState,
+    ) -> Result<(), Status> {
+        let Some(index_path) = self.config.index_path.as_ref() else {
+            return Ok(());
+        };
+        if guard.pending_compaction.is_some() {
+            return Ok(());
+        }
+        let marker = crate::compaction::marker_path(index_path);
+        let on_disk = marker.try_exists().map_err(|e| {
+            Status::internal(format!(
+                "check for the compaction marker {}: {e}",
+                marker.display()
+            ))
+        })?;
+        if on_disk {
+            let copy =
+                crate::compaction::manifest_backup_path(&crate::node::segments_root(index_path));
+            return Err(Status::failed_precondition(format!(
+                "compaction marker {} is on disk with no cutover pending: the next open rolls \
+                 this shard back to the catalog its cutover found, or stops if it cannot read \
+                 the marker, so nothing is flushed, sealed, published or read from the WAL \
+                 while it is there. Remove the marker by hand, and {} where its cutover kept \
+                 one, and sync their directories, to go on serving the shard as it is",
+                marker.display(),
+                copy.display()
+            )));
+        }
+        Ok(())
+    }
+
     /// Step one of a seal, under the write lock: freeze the tail (or
     /// pick up the frozen part a failed seal left) and gather what the
     /// writer needs. `None` when there is nothing to seal, or when `mode`
@@ -163,6 +205,7 @@ impl NodeServiceImpl {
     pub(in crate::node) fn freeze_tail(&self, mode: TailSeal) -> Result<Option<SealPlan>, Status> {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
+        self.check_no_stranded_marker(&guard)?;
         if let Some(binding) = guard.mapped_binding.clone() {
             if let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_mut() {
                 shard

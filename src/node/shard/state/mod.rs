@@ -125,8 +125,9 @@ pub(crate) struct ShardState {
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
     pub(crate) stats_incarnation: crate::stats_identity::StatsIncarnation,
-    /// Compaction cutover awaiting its closing flush; rolls back on restart
-    /// until `Flush` retires its marker.
+    /// Compaction cutover awaiting its commit, which its closing flush runs
+    /// and every later `Flush` retries; rolls back on restart until a Flush
+    /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
 }
 
@@ -171,6 +172,16 @@ impl ShardState {
             self.stats_incarnation = Default::default();
             self.stats_epoch = 1;
         }
+    }
+
+    /// Whether every row this state serves carries the colocation proof (it
+    /// names no lineage parent or arrived with a routing key): a persisted
+    /// shard whose sealed segments, frozen part and tail all carry it. A
+    /// shard without a segment catalog proves nothing. A scan reads it under
+    /// its own guard, so the answer covers every row it could score.
+    pub(crate) fn parents_colocated(&self) -> bool {
+        matches!(self.bm25.as_ref(),
+            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
     }
 
     pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {

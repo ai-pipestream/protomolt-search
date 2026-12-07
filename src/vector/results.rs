@@ -2,6 +2,28 @@
 
 use super::FilterRegime;
 
+/// Per-part execution counts across vector-bearing parts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PartCounts {
+    pub total: u32,
+    pub skipped: u32,
+    pub walked: u32,
+    pub enumerated: u32,
+    pub scanned: u32,
+    pub staged: u32,
+}
+
+impl PartCounts {
+    pub fn add(&mut self, other: Self) {
+        self.total = self.total.saturating_add(other.total);
+        self.skipped = self.skipped.saturating_add(other.skipped);
+        self.walked = self.walked.saturating_add(other.walked);
+        self.enumerated = self.enumerated.saturating_add(other.enumerated);
+        self.scanned = self.scanned.saturating_add(other.scanned);
+        self.staged = self.staged.saturating_add(other.staged);
+    }
+}
+
 /// Row-major native search results. Negative slots and negative-infinity
 /// scores are padding when a supplied floor admits fewer than `k` rows.
 #[derive(Debug, Clone, PartialEq)]
@@ -10,6 +32,8 @@ pub struct VectorSearchResults {
     pub slots: Vec<i64>,
     pub query_count: usize,
     pub result_count: usize,
+    /// Per-part execution breakdown across searched parts.
+    pub parts: PartCounts,
     /// How the filtered queries were answered; all zero for a provider
     /// with one way to filter.
     pub regimes: FilterRegimeCounts,
@@ -52,12 +76,6 @@ pub struct VectorStreamBatch<'a> {
 pub enum VectorStreamControl {
     Continue,
     RaiseFloor(f32),
-    /// End an approximate walk gracefully at the next hop boundary,
-    /// flushing buffered candidates at or above the floor (`completed = true`).
-    /// Ignored by exhaustive scan providers.
-    Finish {
-        deadline: bool,
-    },
     Stop,
 }
 
@@ -74,32 +92,19 @@ pub enum VectorStreamEndReason {
     /// Approximate graph walk stopped because remaining candidates fell below
     /// the active score floor.
     FloorPruned,
-    /// Coordinator requested a graceful finish after global top-k stillness.
-    FinishRequested,
-    /// Coordinator requested a graceful finish at the request deadline.
-    Deadline,
     /// Scan was abandoned (`StopStreamSearch`, UDP `CANCEL`, or closed stream);
     /// `completed` is `false`.
     Abandoned,
 }
 
 impl VectorStreamEndReason {
-    /// True when the walk ended early because the coordinator requested a
-    /// graceful finish.
-    #[inline]
-    pub const fn is_early_finish(self) -> bool {
-        matches!(self, Self::FinishRequested | Self::Deadline)
-    }
-
     const fn rank(self) -> u8 {
         match self {
             Self::Unspecified => 0,
             Self::Exhausted => 1,
             Self::WalkConverged => 2,
             Self::FloorPruned => 3,
-            Self::FinishRequested => 4,
-            Self::Deadline => 5,
-            Self::Abandoned => 6,
+            Self::Abandoned => 4,
         }
     }
 
@@ -121,8 +126,6 @@ impl VectorStreamEndReason {
             Self::Exhausted => crate::pb::StreamEndReason::Exhausted as i32,
             Self::WalkConverged => crate::pb::StreamEndReason::WalkConverged as i32,
             Self::FloorPruned => crate::pb::StreamEndReason::FloorPruned as i32,
-            Self::FinishRequested => crate::pb::StreamEndReason::FinishRequested as i32,
-            Self::Deadline => crate::pb::StreamEndReason::Deadline as i32,
             Self::Abandoned => crate::pb::StreamEndReason::Abandoned as i32,
         }
     }
@@ -133,8 +136,6 @@ impl VectorStreamEndReason {
             Ok(crate::pb::StreamEndReason::Exhausted) => Self::Exhausted,
             Ok(crate::pb::StreamEndReason::WalkConverged) => Self::WalkConverged,
             Ok(crate::pb::StreamEndReason::FloorPruned) => Self::FloorPruned,
-            Ok(crate::pb::StreamEndReason::FinishRequested) => Self::FinishRequested,
-            Ok(crate::pb::StreamEndReason::Deadline) => Self::Deadline,
             Ok(crate::pb::StreamEndReason::Abandoned) => Self::Abandoned,
             _ => Self::Unspecified,
         }
@@ -149,6 +150,8 @@ pub struct VectorStreamSummary {
     pub units_scanned: usize,
     pub completed: bool,
     pub end_reason: VectorStreamEndReason,
+    /// Per-part execution breakdown across searched parts.
+    pub parts: PartCounts,
     /// How the filtered queries of this stream were answered; all zero for
     /// a provider with one way to filter.
     pub regimes: FilterRegimeCounts,

@@ -33,6 +33,47 @@ check_freshness() {
   fi
 }
 
+# Every manifest that pins turboembed and every lockfile that resolves it must
+# agree on one rev. benchmarks/ivf-eval takes the pin through the root crate by
+# path, so a pin bump that skips its lockfile still builds; only this check
+# catches it (issue #75).
+check_turboembed_pin() {
+  local manifest rev lockfile stale
+  local -a revs=()
+  for manifest in "$repo_dir/Cargo.toml" "$repo_dir/benchmarks/ann/Cargo.toml"; do
+    while IFS= read -r rev; do
+      revs+=("$rev")
+    done < <(rg -o 'turboembed\.git", rev = "[0-9a-f]{40}"' "$manifest" |
+      rg -o '[0-9a-f]{40}')
+  done
+  if [[ ${#revs[@]} -eq 0 ]]; then
+    echo "turboembed pin could not be read from the manifests" >&2
+    return 1
+  fi
+  if [[ $(printf '%s\n' "${revs[@]}" | sort -u | wc -l) -ne 1 ]]; then
+    echo "turboembed is pinned at more than one rev across the manifests:" >&2
+    printf '%s\n' "${revs[@]}" | sort -u >&2
+    return 1
+  fi
+  rev=${revs[0]}
+  for lockfile in \
+    "$repo_dir/Cargo.lock" \
+    "$repo_dir/benchmarks/ann/Cargo.lock" \
+    "$repo_dir/benchmarks/ivf-eval/Cargo.lock"; do
+    stale=$(rg -c 'source = "git\+https://github\.com/ai-pipestream/turboembed\.git' "$lockfile" || true)
+    if [[ -z $stale ]] || ! rg -q "turboembed\.git\?rev=$rev#$rev\"" "$lockfile"; then
+      echo "$lockfile does not resolve turboembed at the manifest pin $rev" >&2
+      return 1
+    fi
+    if rg 'source = "git\+https://github\.com/ai-pipestream/turboembed\.git' "$lockfile" |
+      rg -vq "rev=$rev#$rev\""; then
+      echo "$lockfile still resolves turboembed at another rev; run cargo update -p turbo-client in its manifest directory" >&2
+      return 1
+    fi
+  done
+  printf 'turboembed pin\t%s\n' "$rev"
+}
+
 check_live_ref() {
   local label=$1
   local url=$2
@@ -79,6 +120,8 @@ check_action_pin() {
 check_freshness "product" "$repo_dir/Cargo.toml"
 check_freshness "residual-IVF experiment" "$repo_dir/benchmarks/ivf-eval/Cargo.toml"
 check_freshness "route-cost sidecar" "$repo_dir/sidecars/route-cost/Cargo.toml"
+check_freshness "ANN benchmark" "$repo_dir/benchmarks/ann/Cargo.toml"
+check_turboembed_pin
 
 check_live_ref \
   "production TurboVec fork" \
@@ -123,5 +166,6 @@ fi
 cargo audit --file "$repo_dir/Cargo.lock"
 cargo audit --file "$repo_dir/benchmarks/ivf-eval/Cargo.lock"
 cargo audit --file "$repo_dir/sidecars/route-cost/Cargo.lock"
+cargo audit --file "$repo_dir/benchmarks/ann/Cargo.lock"
 
 echo "dependency gate passed"

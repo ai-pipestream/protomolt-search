@@ -8,37 +8,68 @@ pub(super) struct DenseProviderFacts {
     pub(super) scoring_fingerprint: String,
     pub(super) quality: crate::pb::VectorQualityContract,
     pub(super) exhaustive: bool,
+    pub(super) uncertified_scan: bool,
+    pub(super) fp32_sidecar: bool,
     pub(super) enumerates: bool,
     pub(super) supports_patience: bool,
-    pub(super) supports_stream: bool,
-    pub(super) supports_floor_prune: bool,
+    pub(super) supports_floor_pruning: bool,
     pub(super) dimensions: u32,
+    /// 32 for providers that score original FP32 rows.
+    pub(super) bits_per_dimension: u32,
+    /// Every shard can select by staged top-k over owned bit planes.
+    pub(super) staged: bool,
     pub(super) rows: u64,
+    pub(super) deleted_docs: u64,
     pub(super) generation: u64,
+    pub(super) corpus_fingerprint: String,
+    /// Each shard's host, in node order (empty for an unprofiled shard).
+    pub(super) hosts: Vec<crate::pb::DenseHostProfile>,
 }
 
 impl DenseProviderFacts {
-    /// The clustered backend always completes exhaustively under its
-    /// native score and exposes none of the per-shard graph regimes.
-    pub(super) fn clustered(identity: crate::clustered_turbovec::ClusteredQualityIdentity) -> Self {
+    /// The clustered backend runs quantized collection searches remotely
+    /// without returning per-part scan counts; shard-local FP32 sidecar
+    /// scanning and rescoring remain available when product shards own
+    /// original FP32 rows.
+    pub(super) fn clustered(
+        identity: crate::clustered_turbovec::ClusteredQualityIdentity,
+        fp32_sidecar: bool,
+    ) -> Self {
+        let mut corpus_hash = turbo_sha256::Sha256::new();
+        corpus_hash.update(b"dense-corpus-clustered-v1");
+        corpus_hash.update(&identity.rows.to_le_bytes());
+        corpus_hash.update(&identity.topology_generation.to_le_bytes());
+        corpus_hash.update(&(identity.scoring_fingerprint.len() as u64).to_le_bytes());
+        corpus_hash.update(identity.scoring_fingerprint.as_bytes());
         Self {
             provider: "clustered-turbovec".to_string(),
             scoring_fingerprint: identity.scoring_fingerprint,
             quality: crate::pb::VectorQualityContract::ExhaustiveNativeScore,
-            exhaustive: true,
+            exhaustive: false,
+            uncertified_scan: true,
+            fp32_sidecar,
             enumerates: false,
             supports_patience: false,
-            supports_stream: false,
-            supports_floor_prune: false,
+            supports_floor_pruning: false,
             dimensions: identity.dimensions,
+            bits_per_dimension: 0,
+            staged: false,
             rows: identity.rows,
+            deleted_docs: 0,
             generation: identity.topology_generation,
+            corpus_fingerprint: corpus_hash.finish().to_hex(),
+            hosts: Vec::new(),
         }
     }
 
     /// Whether the provider proves exhaustive native scoring and completion.
     pub(super) fn exact_available(&self) -> bool {
         self.quality == crate::pb::VectorQualityContract::ExhaustiveNativeScore && self.exhaustive
+    }
+
+    /// The fleet's hardware fingerprint (`dense_policy::fleet_fingerprint`).
+    pub(super) fn hardware_fingerprint(&self) -> String {
+        crate::dense_policy::fleet_fingerprint(&self.hosts)
     }
 
     /// Whether the provider exposes a configured approximate traversal.
@@ -59,16 +90,22 @@ struct ShardFactsFold {
     exhaustive: Option<bool>,
     enumerates: bool,
     supports_patience: bool,
-    supports_stream: bool,
-    supports_floor_prune: bool,
+    supports_floor_pruning: bool,
     dimensions: Option<u32>,
+    bits_per_dimension: Option<u32>,
+    staged: bool,
     rows: u64,
+    deleted_docs: u64,
+    corpus_hash: turbo_sha256::Sha256,
+    hosts: Vec<crate::pb::DenseHostProfile>,
 }
 
 impl ShardFactsFold {
     /// Every shard is one provider under one fingerprint, so
     /// one that lacks a regime means none can be relied on.
     fn new() -> Self {
+        let mut corpus_hash = turbo_sha256::Sha256::new();
+        corpus_hash.update(b"dense-corpus-state-v1");
         Self {
             provider: None,
             fingerprint: None,
@@ -76,11 +113,41 @@ impl ShardFactsFold {
             exhaustive: None,
             enumerates: true,
             supports_patience: true,
-            supports_stream: true,
-            supports_floor_prune: true,
+            supports_floor_pruning: true,
             dimensions: None,
+            bits_per_dimension: None,
+            staged: true,
             rows: 0,
+            deleted_docs: 0,
+            corpus_hash,
+            hosts: Vec::new(),
         }
+    }
+
+    fn absorb_state(
+        &mut self,
+        shard: usize,
+        addr: &str,
+        backend: &crate::pb::GetVectorBackendResponse,
+    ) -> Result<(), Status> {
+        if backend.stats_incarnation.is_empty() {
+            return Err(Status::failed_precondition(format!(
+                "dense execution preflight: shard {shard} ({addr}) reported an empty \
+                 stats_incarnation"
+            )));
+        }
+        self.corpus_hash.update(&(shard as u64).to_le_bytes());
+        self.corpus_hash.update(&backend.num_vectors.to_le_bytes());
+        self.corpus_hash.update(&backend.deleted_docs.to_le_bytes());
+        self.corpus_hash
+            .update(&backend.wal_generation.to_le_bytes());
+        self.corpus_hash
+            .update(&backend.wal_high_watermark.to_le_bytes());
+        self.corpus_hash.update(&backend.stats_epoch.to_le_bytes());
+        self.corpus_hash
+            .update(&(backend.stats_incarnation.len() as u64).to_le_bytes());
+        self.corpus_hash.update(&backend.stats_incarnation);
+        Ok(())
     }
 
     fn absorb(
@@ -92,9 +159,9 @@ impl ShardFactsFold {
             == crate::pb::VectorQualityContract::ExhaustiveNativeScore
             && advertises(&descriptor, "exhaustive_completion");
         self.enumerates &= advertises(&descriptor, "mask_enumeration");
+        self.staged &= advertises(&descriptor, "staged_top_k");
         self.supports_patience &= advertises(&descriptor, "patience_early_stop");
-        self.supports_stream &= advertises(&descriptor, "candidate_stream");
-        self.supports_floor_prune &= advertises(&descriptor, "floor_pruning");
+        self.supports_floor_pruning &= advertises(&descriptor, "floor_pruning");
 
         hold_uniform(
             &mut self.provider,
@@ -117,6 +184,11 @@ impl ShardFactsFold {
             "dense execution preflight found mixed completion capabilities",
         )?;
         hold_uniform(
+            &mut self.bits_per_dimension,
+            descriptor.bits_per_dimension,
+            "dense execution preflight found mixed score precisions",
+        )?;
+        hold_uniform(
             &mut self.dimensions,
             descriptor.dim,
             "dense execution preflight found mixed vector dimensions",
@@ -125,20 +197,29 @@ impl ShardFactsFold {
 
     fn finish(self, generation: u64) -> DenseProviderFacts {
         let configured = self.provider.is_some();
+        let exhaustive = self.exhaustive.unwrap_or(false);
+        let quality = self
+            .quality
+            .unwrap_or(crate::pb::VectorQualityContract::Unspecified);
         DenseProviderFacts {
             provider: self.provider.unwrap_or_default(),
             scoring_fingerprint: self.fingerprint.unwrap_or_default(),
-            quality: self
-                .quality
-                .unwrap_or(crate::pb::VectorQualityContract::Unspecified),
-            exhaustive: self.exhaustive.unwrap_or(false),
+            quality,
+            exhaustive,
+            uncertified_scan: false,
+            fp32_sidecar: quality == crate::pb::VectorQualityContract::ExhaustiveNativeScore
+                && exhaustive,
             enumerates: self.enumerates && configured,
             supports_patience: self.supports_patience && configured,
-            supports_stream: self.supports_stream && configured,
-            supports_floor_prune: self.supports_floor_prune && configured,
+            supports_floor_pruning: self.supports_floor_pruning && configured,
             dimensions: self.dimensions.unwrap_or_default(),
+            bits_per_dimension: self.bits_per_dimension.unwrap_or_default(),
+            staged: self.staged && configured,
             rows: self.rows,
+            deleted_docs: self.deleted_docs,
             generation,
+            corpus_fingerprint: self.corpus_hash.finish().to_hex(),
+            hosts: self.hosts,
         }
     }
 }
@@ -201,30 +282,41 @@ fn shard_quality_contract(
 }
 
 impl CoordinatorServiceImpl {
-    /// Read every shard's vector backend and fold them into one provider
-    /// identity, refusing any disagreement between shards.
+    /// Read the vector backend of every shard the request still asks and
+    /// fold them into one provider identity, refusing any disagreement
+    /// between shards.
     pub(super) async fn shard_dense_facts(&self) -> Result<DenseProviderFacts, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for addr in &self.node_addrs {
-            let mut client = self.node_client(addr)?;
-            let addr = addr.clone();
-            tasks.push(tokio::spawn(async move {
-                client
-                    .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                    .await
-                    .map(|resp| (addr, resp.into_inner()))
-            }));
+        let backends = self
+            .ask_shards(
+                crate::pb::QueryStage::Admission,
+                "dense execution preflight",
+                0..self.node_addrs.len(),
+                |_, mut client| async move {
+                    client
+                        .get_vector_backend(crate::pb::GetVectorBackendRequest {})
+                        .await
+                },
+            )
+            .await?;
+        if backends.is_empty() {
+            self.require_an_answer()?;
         }
 
         let mut fold = ShardFactsFold::new();
-        for task in tasks {
-            let (addr, backend) = task.await.map_err(|error| {
-                Status::internal(format!("dense execution preflight failed: {error}"))
-            })??;
+        for (shard, backend) in backends {
+            let addr = &self.node_addrs[shard];
+            fold.hosts.push(backend.host.clone().unwrap_or_default());
             fold.rows = fold
                 .rows
                 .checked_add(backend.num_vectors)
                 .ok_or_else(|| Status::internal("dense execution preflight row count overflow"))?;
+            fold.deleted_docs = fold
+                .deleted_docs
+                .checked_add(backend.deleted_docs)
+                .ok_or_else(|| {
+                    Status::internal("dense execution preflight deleted_docs overflow")
+                })?;
+            fold.absorb_state(shard, addr, &backend)?;
             let descriptor = backend.descriptor.ok_or_else(|| {
                 Status::failed_precondition(
                     "dense execution preflight found an unconfigured vector shard",
@@ -233,10 +325,34 @@ impl CoordinatorServiceImpl {
             self.shard_vector_rows
                 .lock()
                 .expect("shard vector row cache poisoned")
-                .insert(addr, backend.num_vectors);
+                .insert(addr.clone(), backend.num_vectors);
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }
         Ok(fold.finish(self.topology_generation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShardFactsFold;
+    use crate::pb::GetVectorBackendResponse;
+
+    #[test]
+    fn absorb_state_refuses_empty_stats_incarnation() {
+        let mut fold = ShardFactsFold::new();
+        let empty = GetVectorBackendResponse::default();
+        let err = fold
+            .absorb_state(0, "http://127.0.0.1:50051", &empty)
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+        assert!(err.message().contains("stats_incarnation"), "{err}");
+
+        let populated = GetVectorBackendResponse {
+            stats_incarnation: vec![7; 32],
+            ..Default::default()
+        };
+        fold.absorb_state(0, "http://127.0.0.1:50051", &populated)
+            .unwrap();
     }
 }

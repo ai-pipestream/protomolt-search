@@ -126,8 +126,9 @@ async fn hedged_query_returns_identical_results() {
     let coordinator = CoordinatorServiceImpl::new(cluster.node_addrs.clone())
         .with_replicas(replicas)
         .with_limits(FanoutLimits {
-            shard_deadline: Some(std::time::Duration::from_secs(30)),
+            shard_timeout: std::time::Duration::from_secs(30),
             hedge_delay: Some(std::time::Duration::from_millis(1)),
+            ..Default::default()
         });
 
     for round in 0..5 {
@@ -164,8 +165,9 @@ async fn hedge_counters_record_a_fired_leg() {
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_replicas(vec![None, Some(real), None])
         .with_limits(FanoutLimits {
-            shard_deadline: Some(std::time::Duration::from_secs(30)),
+            shard_timeout: std::time::Duration::from_secs(30),
             hedge_delay: Some(std::time::Duration::from_millis(100)),
+            ..Default::default()
         });
 
     let result = coordinator
@@ -183,25 +185,70 @@ async fn hedge_counters_record_a_fired_leg() {
 }
 
 #[tokio::test]
-async fn shard_deadline_fires_on_a_hanging_node() {
+async fn the_shard_timeout_fires_on_a_hanging_node() {
     let cluster = Cluster::start(3_000, 64, true).await;
     let (hanging, guard) = hanging_addr().await;
     let mut addrs = cluster.node_addrs.clone();
     addrs[2] = hanging;
     let coordinator = CoordinatorServiceImpl::new(addrs).with_limits(FanoutLimits {
-        shard_deadline: Some(std::time::Duration::from_millis(300)),
-        hedge_delay: None,
+        shard_timeout: std::time::Duration::from_millis(300),
+        ..Default::default()
     });
 
     let query = unit_vectors(1, DIM, 0xDEAD_11E5);
     let err = coordinator
         .fanout_search("deadline-test", &query, K, false, &Default::default())
         .await
-        .expect_err("a hanging shard must trip the deadline");
+        .expect_err("a hanging shard must trip the shard timeout");
+    assert_eq!(err.code(), tonic::Code::DeadlineExceeded, "{err}");
     assert!(
-        err.message().contains("deadline"),
+        err.message().contains("shard 2") && err.message().contains("the shard timeout"),
         "unexpected error: {err}"
     );
+    guard.abort();
+    cluster.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
+    use pipestream_search::pb::{QueryCoverage, QueryIssueReason, QueryStatus, SearchRequest};
+    let cluster = Cluster::start(3_000, 64, true).await;
+    let (hanging, guard) = hanging_addr().await;
+    let mut addrs = cluster.node_addrs.clone();
+    addrs[2] = hanging.clone();
+    let coordinator = CoordinatorServiceImpl::new(addrs);
+
+    let request = SearchRequest {
+        vector: unit_vectors(1, DIM, 0xDEAD_11E5),
+        k: K,
+        allow_partial_results: Some(true),
+        shard_timeout_ms: Some(300),
+        ..Default::default()
+    };
+    let answer = coordinator
+        .search(Request::new(request))
+        .await
+        .expect("the request accepts an answer without the hanging shard")
+        .into_inner();
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert_eq!(answer.hits.len(), K as usize);
+    assert_eq!(
+        answer.coverage,
+        Some(QueryCoverage {
+            shards_planned: 3,
+            shards_complete: 2,
+            shards_partial: 0,
+            shards_missing: 1,
+            timed_out: true,
+        })
+    );
+    let issues: Vec<_> = answer
+        .issues
+        .iter()
+        .map(|issue| (issue.reason, issue.shard, issue.target.as_str()))
+        .collect();
+    let timed_out = QueryIssueReason::ShardTimeout as i32;
+    assert_eq!(issues, vec![(timed_out, Some(2), hanging.as_str())]);
     guard.abort();
     cluster.shutdown().await;
 }

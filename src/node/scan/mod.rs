@@ -11,6 +11,32 @@ pub use window::{
     SCAN_WINDOW_SAMPLES,
 };
 
+pub(in crate::node) fn proto_scan_stats(stats: ScanStats) -> ShardScanStats {
+    ShardScanStats {
+        chunk_calls: stats.chunk_calls,
+        candidates_collected: stats.candidates_collected,
+        floors_published: stats.floors_published,
+        floor_updates_applied: stats.floor_updates_applied,
+        floors_offered: stats.floors_offered,
+        segments_total: stats.segments_total,
+        segments_skipped: stats.segments_skipped,
+        filter_regimes: stats.regimes.to_proto(),
+        tail_enumerated_rows: stats.tail_enumerated_rows,
+        patience_stopped: stats.patience_stopped,
+        floor_pruned: stats.floor_pruned,
+        parts_total: stats.parts.total,
+        parts_skipped: stats.parts.skipped,
+        parts_walked: stats.parts.walked,
+        parts_enumerated: stats.parts.enumerated,
+        parts_scanned: stats.parts.scanned,
+        parts_staged: stats.parts.staged,
+        fp32_rows_scored: stats.fp32_rows_scored,
+        fp32_logical_bytes: stats.fp32_logical_bytes,
+        fp32_pages_touched: stats.fp32_pages_touched,
+        fp32_tasks: stats.fp32_tasks,
+    }
+}
+
 /// Raise a floor cell (f32 bits) to `floor` if that is higher. Monotone
 /// under any interleaving of the gRPC and UDP lanes; NaN is ignored.
 // fetch_update is deprecated in favor of try_update from Rust 1.99, but the
@@ -31,9 +57,6 @@ pub(in crate::node) fn raise_floor_cell(cell: &std::sync::atomic::AtomicU32, flo
 pub(in crate::node) struct StreamSignals {
     pub(in crate::node) floor: std::sync::atomic::AtomicU32,
     pub(in crate::node) cancelled: std::sync::atomic::AtomicBool,
-    /// `0` = running, `1` = coordinator settle finish (`deadline = false`),
-    /// `2` = coordinator deadline finish (`deadline = true`).
-    pub(in crate::node) finish_state: std::sync::atomic::AtomicU8,
     /// The newest signed sequence applied to this stream; a datagram
     /// at or behind it is a replay and is ignored.
     pub(in crate::node) last_seq: std::sync::atomic::AtomicU32,
@@ -45,22 +68,7 @@ impl StreamSignals {
         Self {
             floor: std::sync::atomic::AtomicU32::new(initial_floor.to_bits()),
             cancelled: std::sync::atomic::AtomicBool::new(false),
-            finish_state: std::sync::atomic::AtomicU8::new(0),
             last_seq: std::sync::atomic::AtomicU32::new(0),
-        }
-    }
-
-    pub(in crate::node) fn request_finish(&self, deadline: bool) {
-        let code = if deadline { 2 } else { 1 };
-        self.finish_state
-            .fetch_max(code, std::sync::atomic::Ordering::AcqRel);
-    }
-
-    pub(in crate::node) fn finish_state(&self) -> Option<bool> {
-        match self.finish_state.load(std::sync::atomic::Ordering::Acquire) {
-            1 => Some(false),
-            2 => Some(true),
-            _ => None,
         }
     }
 
@@ -104,8 +112,7 @@ pub(in crate::node) fn apply_stream_datagram(
     };
     let token = match signal {
         Some(crate::stream_signal::StreamSignal::RaiseFloor { token, .. })
-        | Some(crate::stream_signal::StreamSignal::Cancel { token })
-        | Some(crate::stream_signal::StreamSignal::Finish { token, .. }) => token,
+        | Some(crate::stream_signal::StreamSignal::Cancel { token }) => token,
         None => return,
     };
     let state = signals
@@ -129,9 +136,6 @@ pub(in crate::node) fn apply_stream_datagram(
             state
                 .cancelled
                 .store(true, std::sync::atomic::Ordering::Release);
-        }
-        crate::stream_signal::StreamSignal::Finish { deadline, .. } => {
-            state.request_finish(deadline);
         }
     }
 }
@@ -180,6 +184,10 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) filter: Option<crate::pb::FilterExpr>,
     /// The request's enumerate threshold (`StartShardSearch`).
     pub(in crate::node) enumerate_max_rows: Option<u32>,
+    /// The plan's filter routing and whole-set enumeration (`StartShardSearch`).
+    pub(in crate::node) filter_strategy: i32,
+    pub(in crate::node) enumerate_all: bool,
+    pub(in crate::node) staged_selection: bool,
     /// The request's patience early-stop parameters (`StartShardSearch`).
     pub(in crate::node) patience_saturation_ppm: Option<u32>,
     pub(in crate::node) patience_hops: Option<u32>,
@@ -325,6 +333,12 @@ impl NodeServiceImpl {
             )));
         }
         check_enumerate_threshold(index, start.enumerate_max_rows)?;
+        selection_controls(
+            index,
+            start.filter_strategy,
+            start.enumerate_all,
+            start.staged_selection,
+        )?;
         check_patience_options(index, start.patience_saturation_ppm, start.patience_hops)?;
         check_floor_prune_options(
             index,

@@ -53,6 +53,13 @@ impl RaftHost {
         self.hold.holds(std::time::Instant::now())
     }
 
+    /// Whether the vote hold is still open at `instant`: its anchor is
+    /// later than `instant` minus the hold window.
+    #[cfg(test)]
+    pub(crate) fn test_application_lease_held_at(&self, instant: std::time::Instant) -> bool {
+        self.hold.holds(instant)
+    }
+
     /// Wait for a metrics condition (state, applied index, snapshot).
     pub fn wait(
         &self,
@@ -164,6 +171,17 @@ impl RaftHost {
         gate
     }
 
+    /// Put every lease this host grants from now on onto a frozen clock
+    /// that only the returned handle moves. The vote hold stays on the
+    /// real clock, anchored at the grant: never shorter than in
+    /// production, longer by the read barrier's duration.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_lease_clock(&self) -> Arc<crate::source_authority::LeaseClock> {
+        let clock = Arc::new(crate::source_authority::LeaseClock::frozen());
+        *self.lease_clock.lock().unwrap() = Some(Arc::clone(&clock));
+        clock
+    }
+
     /// Arm a pause in the next snapshot build, once its generation
     /// directory is in place and before it publishes.
     #[cfg(any(test, feature = "fault-injection"))]
@@ -198,6 +216,24 @@ impl RaftHost {
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn arm_snapshot_handoff_gate(&self) -> Arc<super::super::state_machine::AsyncSnapshotGate> {
         self.snapshot_gates.arm_handoff()
+    }
+
+    /// Arm a pause in the seed of the next `add_learner`, once the purge to
+    /// its snapshot is asked for and before the call waits for it.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_seed_purge_gate(&self) -> Arc<super::super::state_machine::AsyncSnapshotGate> {
+        self.snapshot_gates.arm_seed_purge()
+    }
+
+    /// Arm a pause in this node's next log read that starts at `index`. On
+    /// a leader whose own reads are past it, that is the replication to a
+    /// member holding entries up to `index - 1`, held in flight meanwhile.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_log_read_gate(
+        &self,
+        index: u64,
+    ) -> Arc<super::super::state_machine::AsyncSnapshotGate> {
+        self.log_store.arm_read_pause(index)
     }
 
     /// Number of server-side final-chunk `InstallSnapshot` handlers dropped

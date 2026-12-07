@@ -1,5 +1,6 @@
-//! Fault-injection pause hooks for snapshot build, serve, verify, install, and
-//! transport handoff paths.
+//! Fault-injection pause hooks for snapshot build, serve, verify, install,
+//! transport handoff and seed purge paths, and the async gate the log
+//! store's replication read pause shares.
 //!
 //! Caller handles (`SnapshotGate` and `AsyncSnapshotGate`) are intentionally
 //! decoupled from the worker-side pause receivers (`SnapshotPause` and
@@ -65,13 +66,13 @@ pub struct AsyncSnapshotGate {
     release: Arc<tokio::sync::Notify>,
 }
 
-struct AsyncSnapshotPause {
+pub(crate) struct AsyncSnapshotPause {
     reached: tokio::sync::watch::Sender<bool>,
     release: Arc<tokio::sync::Notify>,
 }
 
 impl AsyncSnapshotGate {
-    fn pair() -> (Arc<Self>, AsyncSnapshotPause) {
+    pub(crate) fn pair() -> (Arc<Self>, AsyncSnapshotPause) {
         let (reached_tx, reached_rx) = tokio::sync::watch::channel(false);
         let release = Arc::new(tokio::sync::Notify::new());
         (
@@ -105,7 +106,7 @@ impl Drop for AsyncSnapshotGate {
 }
 
 impl AsyncSnapshotPause {
-    async fn pause(self) {
+    pub(crate) async fn pause(self) {
         let notified = self.release.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -121,6 +122,7 @@ pub(crate) struct SnapshotGates {
     verify: Mutex<Option<SnapshotPause>>,
     install: Mutex<Option<SnapshotPause>>,
     handoff: Mutex<Option<AsyncSnapshotPause>>,
+    seed_purge: Mutex<Option<AsyncSnapshotPause>>,
     final_handler_drops: AtomicUsize,
     final_handler_drop_notify: tokio::sync::Notify,
 }
@@ -143,9 +145,11 @@ impl SnapshotGates {
     }
 
     pub(crate) fn arm_handoff(&self) -> Arc<AsyncSnapshotGate> {
-        let (gate, pause) = AsyncSnapshotGate::pair();
-        *self.handoff.lock().unwrap() = Some(pause);
-        gate
+        Self::arm_async(&self.handoff)
+    }
+
+    pub(crate) fn arm_seed_purge(&self) -> Arc<AsyncSnapshotGate> {
+        Self::arm_async(&self.seed_purge)
     }
 
     pub(crate) fn record_final_handler_drop(&self) {
@@ -170,7 +174,21 @@ impl SnapshotGates {
     }
 
     pub(crate) async fn pause_handoff(&self) {
-        let pause = self.handoff.lock().unwrap().take();
+        Self::pause_async(&self.handoff).await
+    }
+
+    pub(crate) async fn pause_seed_purge(&self) {
+        Self::pause_async(&self.seed_purge).await
+    }
+
+    fn arm_async(slot: &Mutex<Option<AsyncSnapshotPause>>) -> Arc<AsyncSnapshotGate> {
+        let (gate, pause) = AsyncSnapshotGate::pair();
+        *slot.lock().unwrap() = Some(pause);
+        gate
+    }
+
+    async fn pause_async(slot: &Mutex<Option<AsyncSnapshotPause>>) {
+        let pause = slot.lock().unwrap().take();
         if let Some(pause) = pause {
             pause.pause().await;
         }

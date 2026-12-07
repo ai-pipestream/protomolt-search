@@ -19,9 +19,6 @@ pub struct RequestFilters {
     /// `patience_hops`).
     pub patience_saturation_ppm: Option<u32>,
     pub patience_hops: Option<u32>,
-    /// Optional coordinator streaming settle and deadline windows in microseconds.
-    pub finish_settle_us: Option<u32>,
-    pub finish_deadline_us: Option<u32>,
     /// Optional shared-floor candidate pruning parameters forwarded to shards.
     pub floor_prune: Option<bool>,
     pub floor_k: Option<u32>,
@@ -29,6 +26,14 @@ pub struct RequestFilters {
     pub floor_greediness_ppm: Option<u32>,
     pub floor_clamp_min: Option<u32>,
     pub include_rerank_candidate: bool,
+    /// Filter routing and whole-set enumeration forwarded to the shards
+    /// (`StartShardSearch.filter_strategy` / `enumerate_all`).
+    pub filter_strategy: i32,
+    pub enumerate_all: bool,
+    /// Staged top-k selection (`StartShardSearch.staged_selection`).
+    pub staged_selection: bool,
+    /// Score every admitted row from the shard-local FP32 sidecar.
+    pub exact_fp32_scan: bool,
 }
 
 /// One exact distributed membership bitmap decoded into generation-local row IDs.
@@ -44,7 +49,6 @@ pub struct MembershipSet {
     pub terms: Vec<String>,
     /// Sealed segments the shards consulted and ruled out while resolving this set.
     pub prune: crate::segment_prune::PruneStats,
-    pub(crate) ranges: Vec<(u64, u64)>,
 }
 
 /// Match-set scope for percentile rounds: an explicit ID allowlist or a
@@ -93,16 +97,18 @@ impl RequestFilters {
             geo: geo.to_vec(),
             tree,
             enumerate_max_rows: None,
+            filter_strategy: 0,
+            enumerate_all: false,
+            staged_selection: false,
             patience_saturation_ppm: None,
             patience_hops: None,
-            finish_settle_us: None,
-            finish_deadline_us: None,
             floor_prune: None,
             floor_k: None,
             parent_floor_share_ppm: None,
             floor_greediness_ppm: None,
             floor_clamp_min: None,
             include_rerank_candidate: false,
+            exact_fp32_scan: false,
         })
     }
 }

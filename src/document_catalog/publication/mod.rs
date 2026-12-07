@@ -311,14 +311,15 @@ impl DocumentCatalog {
             .map_err(storage)?
             .map(|table| table.name().to_owned())
             .collect::<Vec<_>>();
-        journal_header(
+        let validated = journal_header(
             meta.get(JOURNAL)
                 .map_err(storage)?
                 .as_ref()
                 .map(|v| v.value()),
             &names,
             &header.history_id,
-        )
+        );
+        validated
     }
 }
 

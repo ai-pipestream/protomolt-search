@@ -70,9 +70,8 @@ impl CoordinatorServiceImpl {
         if terms.is_empty() || ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let by_shard: HashMap<u32, Vec<u64>> = (0..self.node_addrs.len())
-            .map(|s| (s as u32, ids.to_vec()))
-            .collect();
+        self.hold_shards();
+        let by_shard = self.signal_shards(ids, "lexical boost")?;
         // Stats + rescore run as a round (a stale-stats refusal reruns
         // them once with fresh stats and a new fenced claim) — the same protocol
         // as every other stats consumer.
@@ -180,9 +179,19 @@ impl CoordinatorServiceImpl {
                 })
                 .collect();
         }
-        let by_shard: HashMap<u32, Vec<u64>> = (0..self.node_addrs.len())
-            .map(|s| (s as u32, ids.to_vec()))
-            .collect();
+        let by_shard = self.signal_shards(ids, "dense boost")?;
         self.fanout_vector_rescore(vector, by_shard, field).await
+    }
+
+    /// The shards a signal over `ids` is sent to, each with every id: a
+    /// shard scores the rows it owns and ignores the rest. A shard the
+    /// request went on without owns none of the rows, unless the answer
+    /// kept some from it, and those `signal` cannot be served for.
+    fn signal_shards(&self, ids: &[u64], signal: &str) -> Result<HashMap<u32, Vec<u64>>, Status> {
+        self.refuse_kept_rows(ids, signal)?;
+        Ok((0..self.node_addrs.len())
+            .filter(|shard| !self.shard_lost(*shard))
+            .map(|shard| (shard as u32, ids.to_vec()))
+            .collect())
     }
 }

@@ -1,349 +1,400 @@
-//! Tests for the dense execution policy document, identity, and qualification.
+use prost::Message;
 
 use super::*;
+use crate::pb::{
+    DenseExecutionMode as Mode, DenseExecutionShape as Shape, DenseFilterStrategy as Strategy,
+    DenseScorePrecision as Precision, DenseTechnique as Technique,
+};
 
-const TEXT: &str = r#"
-format_version = 1
-policy_id = "court-ann-v1"
-embedding_model = "bge-m3"
-corpus_generation = 7
-corpus_rows = 1000
-dimensions = 64
-provider_backend = "fake-ann"
-scoring_fingerprint = "fake-ann:v1"
-measured_queries = 32
+pub(super) fn point(k: u32, candidates: u32, recall: u32) -> DensePolicyPoint {
+    DensePolicyPoint {
+        k,
+        filter_selectivity_ppm_min: 500_000,
+        filter_selectivity_ppm_max: UNFILTERED_PPM,
+        candidates,
+        measured_recall_ppm: recall,
+        enumerate_max_rows: Some(200),
+        mode: Mode::Balanced as i32,
+        technique: Technique::HnswWalk as i32,
+        selection_precision: Precision::Fp32 as i32,
+        output_precision: Precision::Fp32 as i32,
+        filter_strategy: Strategy::EnumerateSmall as i32,
+        shape: Shape::Unary as i32,
+        approximate_p50_us: 10,
+        approximate_p99_us: 20,
+        exhaustive_p50_us: 100,
+        exhaustive_p99_us: 200,
+        approximate_qps: 1000.0,
+        exhaustive_qps: 100.0,
+        ..Default::default()
+    }
+}
 
-[[points]]
-k = 10
-filter_selectivity_ppm_min = 1000000
-filter_selectivity_ppm_max = 1000000
-candidates = 100
-measured_recall_ppm = 990000
-
-[[points]]
-k = 10
-filter_selectivity_ppm_min = 100000
-filter_selectivity_ppm_max = 500000
-candidates = 200
-measured_recall_ppm = 970000
-
-[[points]]
-k = 10
-filter_selectivity_ppm_min = 100000
-filter_selectivity_ppm_max = 500000
-candidates = 400
-measured_recall_ppm = 995000
-"#;
-
-fn live() -> LiveIdentity {
-    LiveIdentity {
-        provider_backend: "fake-ann".into(),
-        scoring_fingerprint: "fake-ann:v1".into(),
-        corpus_generation: 7,
+pub(super) fn document(points: Vec<DensePolicyPoint>) -> DenseExecutionPolicyDocument {
+    let hosts = vec![local_host_profile()];
+    DenseExecutionPolicyDocument {
+        format_version: FORMAT_VERSION,
+        policy_id: "graph-v2".into(),
+        embedding_model: "test".into(),
+        provider_backend: "hnsw".into(),
+        scoring_fingerprint: "fp".into(),
+        corpus_generation: 3,
         corpus_rows: 1000,
-        dimensions: 64,
+        deleted_docs: 0,
+        corpus_fingerprint: "corpus-fp-v1".into(),
+        dimensions: 16,
+        measured_queries: 32,
+        target_recall_ppm: 950_000,
+        points,
+        hardware_fingerprint: fleet_fingerprint(&hosts),
+        node_count: 1,
+        hosts,
+    }
+}
+
+fn key(k: u32, depth: u32, selectivity: u32) -> RequestKey {
+    RequestKey {
+        k,
+        candidate_depth: depth,
+        filter_selectivity_ppm: selectivity,
+        output_precision: Precision::Fp32,
+        shape: Shape::Unary,
     }
 }
 
 #[test]
-fn the_document_round_trips_and_the_fingerprint_is_the_bytes() {
-    let policy = DenseExecutionPolicy::parse(TEXT).unwrap();
-    assert_eq!(policy.points().len(), 3);
-    let text = policy.to_toml();
-    let again = DenseExecutionPolicy::parse(&text).unwrap();
-    assert_eq!(again.points(), policy.points());
-    assert_eq!(again.identity(), policy.identity());
-    assert_eq!(again.policy_id(), "court-ann-v1");
-    assert_eq!(
-        again.fingerprint(),
-        turbo_sha256::sha256(text.as_bytes()).to_hex()
-    );
-    // The saved file is the same document.
-    let dir = std::env::temp_dir().join(format!("dense-policy-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("policy.toml");
+fn round_trips_through_bytes_and_fingerprints_them() {
+    let doc = document(vec![point(10, 40, 990_000)]);
+    let bytes = doc.encode_to_vec();
+    let policy = DenseExecutionPolicy::decode(&bytes).unwrap();
+    assert_eq!(policy.fingerprint(), turbo_sha256::sha256(&bytes).to_hex());
+    let dir = super::save_tests::scratch("v2");
+    let path = dir.join("policy.binpb");
     policy.save(&path).unwrap();
     let loaded = DenseExecutionPolicy::load(&path).unwrap();
-    assert_eq!(loaded.fingerprint(), again.fingerprint());
-    assert_eq!(loaded.points(), policy.points());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(loaded.document(), &doc);
+    assert_eq!(loaded.fingerprint(), policy.fingerprint());
+    assert!(policy
+        .save(&dir.join("missing-parent").join("policy.binpb"))
+        .is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The document's bytes with `suffix` appended inside its first point.
+fn with_point_suffix(doc: &DenseExecutionPolicyDocument, suffix: &[u8]) -> Vec<u8> {
+    const POINTS_TAG: u8 = (11 << 3) | 2;
+    let point = doc.points[0].encode_to_vec();
+    let mut framed = vec![POINTS_TAG, point.len() as u8];
+    framed.extend_from_slice(&point);
+    let bytes = doc.encode_to_vec();
+    let at = bytes
+        .windows(framed.len())
+        .position(|window| window == framed)
+        .unwrap();
+    let mut out = bytes[..at].to_vec();
+    out.extend_from_slice(&[POINTS_TAG, (point.len() + suffix.len()) as u8]);
+    out.extend_from_slice(&point);
+    out.extend_from_slice(suffix);
+    out.extend_from_slice(&bytes[at + framed.len()..]);
+    out
 }
 
 #[test]
-fn a_key_qualifies_only_at_an_exact_point() {
-    let policy = DenseExecutionPolicy::parse(TEXT).unwrap();
-    policy.verify_identity(&live()).unwrap();
-    // Unfiltered, one depth measured: the depth need not be named.
-    let hit = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap();
-    assert_eq!(hit.point.candidates, 100);
-    assert_eq!(hit.point.measured_recall_ppm, 990_000);
-    assert_eq!(hit.policy_fingerprint, policy.fingerprint());
-    // A named depth must be a measured one.
-    let miss = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 150,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap_err();
-    assert!(miss.contains("not at the requested 150"), "{miss}");
-    // Inside the filtered band, two depths were measured: ambiguous
-    // without selection_k, exact with it.
-    let ambiguous = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: 250_000,
-        })
-        .unwrap_err();
-    assert!(ambiguous.contains("[200, 400]"), "{ambiguous}");
-    let deep = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 400,
-            filter_selectivity_ppm: 500_000,
-        })
-        .unwrap();
-    assert_eq!(deep.point.measured_recall_ppm, 995_000);
-    // Outside every band, or at an unmeasured k: refused by name.
-    let outside = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: 50_000,
-        })
-        .unwrap_err();
-    assert!(outside.contains("50000 ppm"), "{outside}");
-    let other_k = policy
-        .qualify(RequestKey {
-            k: 11,
-            candidate_depth: 0,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap_err();
-    assert!(
-        other_k.contains("k=11") && other_k.contains("[10]"),
-        "{other_k}"
-    );
+fn bytes_this_version_does_not_write_are_refused() {
+    let doc = document(vec![point(10, 40, 990_000)]);
+    let canonical = doc.encode_to_vec();
+    // Varint fields at the tags a point's removed controls used:
+    // finish_settle_us = 250, floor_greediness_ppm = 1, floor_clamp_min = 8.
+    let removed: [&[u8]; 3] = [&[0x48, 0xFA, 0x01], &[0x50, 0x01], &[0x58, 0x08]];
+    let unknown_trailer = [canonical.as_slice(), &[0xF8, 0x06, 0x01]].concat();
+    let repeated_scalar = [canonical.as_slice(), &[0x08, 0x02]].concat();
+    let mut cases: Vec<Vec<u8>> = removed
+        .iter()
+        .map(|suffix| with_point_suffix(&doc, suffix))
+        .collect();
+    cases.extend([unknown_trailer, repeated_scalar]);
+    for bytes in cases {
+        // The protobuf decoder alone accepts every one and yields the
+        // document without the extra field.
+        assert_eq!(
+            DenseExecutionPolicyDocument::decode(bytes.as_slice()).unwrap(),
+            doc
+        );
+        let refused = DenseExecutionPolicy::decode(&bytes).unwrap_err();
+        assert!(refused.contains("does not write"), "{refused}");
+    }
+    assert!(DenseExecutionPolicy::decode(&canonical).is_ok());
+}
+
+/// One way to break a valid document.
+type Mutation = Box<dyn Fn(&mut DenseExecutionPolicyDocument)>;
+
+fn malformed_header_cases() -> Vec<(Mutation, &'static str)> {
+    vec![
+        (Box::new(|d| d.format_version = 1), "format_version"),
+        (Box::new(|d| d.policy_id.clear()), "policy_id"),
+        (Box::new(|d| d.policy_id = "   ".into()), "policy_id"),
+        (
+            Box::new(|d| d.corpus_fingerprint = "\t ".into()),
+            "corpus_fingerprint",
+        ),
+        (
+            Box::new(|d| d.hardware_fingerprint = "  ".into()),
+            "hardware_fingerprint",
+        ),
+        (
+            Box::new(|d| d.hardware_fingerprint = "other-hw".into()),
+            "hardware_fingerprint",
+        ),
+        (Box::new(|d| d.hosts.clear()), "hosts"),
+        (Box::new(|d| d.node_count = 2), "node_count"),
+        (
+            Box::new(|d| d.hosts = vec![crate::pb::DenseHostProfile::default()]),
+            "unprofiled",
+        ),
+        (Box::new(|d| d.points[0].approximate_qps = 0.0), "qps"),
+        (Box::new(|d| d.deleted_docs = 1001), "deleted_docs"),
+        (Box::new(|d| d.target_recall_ppm = 0), "target_recall_ppm"),
+        (Box::new(|d| d.points.clear()), "at least one point"),
+    ]
+}
+
+fn malformed_staged_and_shape_cases() -> Vec<(Mutation, &'static str)> {
+    vec![
+        (
+            Box::new(|d| {
+                d.points[0].technique = Technique::BitplaneStaged as i32;
+                d.points[0].filter_strategy = Strategy::Default as i32;
+                d.points[0].shape = Shape::Streaming as i32;
+                d.points[0].enumerate_max_rows = None;
+            }),
+            "UNARY-only",
+        ),
+        (
+            Box::new(|d| {
+                d.points[0].technique = Technique::BitplaneStaged as i32;
+                d.points[0].filter_strategy = Strategy::Speed as i32;
+                d.points[0].enumerate_max_rows = None;
+            }),
+            "BITPLANE_STAGED filter_strategy",
+        ),
+        (
+            Box::new(|d| {
+                d.points[0].technique = Technique::BitplaneStaged as i32;
+                d.points[0].filter_strategy = Strategy::Default as i32;
+                d.points[0].enumerate_max_rows = None;
+                d.points[0].selection_precision = Precision::Quantized as i32;
+                d.points[0].patience_saturation_ppm = Some(990_000);
+                d.points[0].patience_hops = Some(10);
+            }),
+            "BITPLANE_STAGED point must not set",
+        ),
+        (
+            Box::new(|d| {
+                d.points[0].technique = Technique::BitplaneStaged as i32;
+                d.points[0].filter_strategy = Strategy::Default as i32;
+                d.points[0].enumerate_max_rows = None;
+                d.points[0].selection_precision = Precision::Fp32 as i32;
+            }),
+            "BITPLANE_STAGED selects on QUANTIZED scores",
+        ),
+    ]
+}
+
+fn malformed_point_cases() -> Vec<(Mutation, &'static str)> {
+    vec![
+        (
+            Box::new(|d| d.points[0].mode = Mode::Exhaustive as i32),
+            "mode",
+        ),
+        (Box::new(|d| d.points[0].technique = 0), "technique"),
+        (Box::new(|d| d.points[0].shape = 0), "shape"),
+        (
+            Box::new(|d| d.points[0].filter_strategy = 0),
+            "filter_strategy",
+        ),
+        (Box::new(|d| d.points[0].candidates = 5), "candidates"),
+        (Box::new(|d| d.points[0].candidates = 1001), "corpus_rows"),
+        (
+            Box::new(|d| d.points[0].measured_recall_ppm = 0),
+            "measured_recall_ppm",
+        ),
+        (
+            Box::new(|d| d.points[0].enumerate_max_rows = None),
+            "enumerate_max_rows",
+        ),
+        (
+            Box::new(|d| d.points[0].enumerate_max_rows = Some(1001)),
+            "enumerate_max_rows",
+        ),
+        (
+            Box::new(|d| {
+                d.points[0].filter_selectivity_ppm_min = UNFILTERED_PPM;
+                d.points[0].filter_selectivity_ppm_max = UNFILTERED_PPM;
+            }),
+            "unfiltered point must not set enumerate_max_rows",
+        ),
+        (
+            Box::new(|d| d.points[0].filter_selectivity_ppm_min = 0),
+            "selectivity band",
+        ),
+        (
+            Box::new(|d| d.points[0].patience_hops = Some(3)),
+            "patience",
+        ),
+        (
+            Box::new(|d| d.points.push(d.points[0])),
+            "duplicate point key",
+        ),
+        (
+            Box::new(|d| {
+                let mut overlap = point(10, 80, 995_000);
+                overlap.filter_selectivity_ppm_min = 100_000;
+                overlap.filter_selectivity_ppm_max = 600_000;
+                d.points.push(overlap);
+            }),
+            "overlapping selectivity bands",
+        ),
+    ]
+}
+
+#[test]
+fn malformed_documents_refuse_by_name() {
+    let v1 = b"format_version = 1\npolicy_id = \"old\"\n";
+    assert!(DenseExecutionPolicy::decode(v1).is_err());
+    for (mutate, needle) in malformed_header_cases()
+        .into_iter()
+        .chain(malformed_staged_and_shape_cases())
+        .chain(malformed_point_cases())
+    {
+        let mut doc = document(vec![point(10, 40, 990_000)]);
+        mutate(&mut doc);
+        let error = DenseExecutionPolicy::from_document(doc).unwrap_err();
+        assert!(error.contains(needle), "{needle}: {error}");
+    }
 }
 
 #[test]
 fn identity_mismatches_name_the_field() {
-    let policy = DenseExecutionPolicy::parse(TEXT).unwrap();
-    let mut rows = live();
-    rows.corpus_rows = 1001;
-    assert!(policy
-        .verify_identity(&rows)
-        .unwrap_err()
-        .contains("corpus_rows 1000 does not match live 1001"));
-    let mut generation = live();
-    generation.corpus_generation = 8;
-    assert!(policy
-        .verify_identity(&generation)
-        .unwrap_err()
-        .contains("corpus_generation"));
-    let mut backend = live();
-    backend.provider_backend = "embedded-turbovec".into();
-    assert!(policy
-        .verify_identity(&backend)
-        .unwrap_err()
-        .contains("provider_backend \"fake-ann\" does not match live \"embedded-turbovec\""));
-    let mut fingerprint = live();
-    fingerprint.scoring_fingerprint = "other".into();
-    assert!(policy
-        .verify_identity(&fingerprint)
-        .unwrap_err()
-        .contains("scoring_fingerprint"));
-    let mut dims = live();
-    dims.dimensions = 65;
-    assert!(policy
-        .verify_identity(&dims)
-        .unwrap_err()
-        .contains("dimensions"));
+    let policy =
+        DenseExecutionPolicy::from_document(document(vec![point(10, 40, 990_000)])).unwrap();
+    let live = LiveIdentity {
+        provider_backend: "hnsw".into(),
+        scoring_fingerprint: "fp".into(),
+        corpus_generation: 3,
+        corpus_rows: 1000,
+        deleted_docs: 0,
+        dimensions: 16,
+        corpus_fingerprint: "corpus-fp-v1".into(),
+    };
+    policy.verify_identity(&live).unwrap();
+    for (mutate, field) in [
+        (
+            Box::new(|l: &mut LiveIdentity| l.corpus_generation = 4) as Box<dyn Fn(&mut _)>,
+            "corpus_generation",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| l.corpus_rows = 1),
+            "corpus_rows",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| l.deleted_docs = 1),
+            "deleted_docs",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| l.corpus_fingerprint = "corpus-fp-v2".into()),
+            "corpus_fingerprint",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| l.scoring_fingerprint = "x".into()),
+            "scoring_fingerprint",
+        ),
+    ] {
+        let mut changed = live.clone();
+        mutate(&mut changed);
+        let error = policy.verify_identity(&changed).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
 }
 
 #[test]
-fn malformed_documents_are_refused_by_name() {
-    let overlap = TEXT.replace("candidates = 400", "candidates = 200");
-    assert!(DenseExecutionPolicy::parse(&overlap)
-        .unwrap_err()
-        .contains("overlap on selectivity"));
-    let shallow = TEXT.replace("candidates = 100", "candidates = 9");
-    assert!(DenseExecutionPolicy::parse(&shallow)
-        .unwrap_err()
-        .contains("invalid candidate depth 9"));
-    let unknown = format!("{TEXT}\nnprobe = 4\n");
-    assert!(DenseExecutionPolicy::parse(&unknown)
-        .unwrap_err()
-        .contains("nprobe"));
-    let quoted = TEXT.replace("court-ann-v1", "court\\\"ann");
-    assert!(DenseExecutionPolicy::parse(&quoted).is_err());
-    let version = TEXT.replace("format_version = 1", "format_version = 2");
-    assert!(DenseExecutionPolicy::parse(&version)
-        .unwrap_err()
-        .contains("format_version 2"));
-}
-
-/// A filtered point carries the enumerate threshold it was measured
-/// under through the document form; an unfiltered point has no mask to
-/// apply one to, and a threshold above the corpus is not a measurement.
-#[test]
-fn a_filtered_point_carries_its_enumerate_threshold() {
-    let text = TEXT.replace(
-        "candidates = 200\nmeasured_recall_ppm = 970000\n",
-        "candidates = 200\nmeasured_recall_ppm = 970000\nenumerate_max_rows = 64\n",
+fn qualification_binds_every_key_field_and_the_recall_target() {
+    let mut fast = point(10, 20, 960_000);
+    fast.mode = Mode::Fast as i32;
+    let policy = DenseExecutionPolicy::from_document(document(vec![
+        point(10, 40, 990_000),
+        fast,
+        point(10, 80, 900_000),
+    ]))
+    .unwrap();
+    let Qualification::Qualified(hit) = policy.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("qualifies")
+    };
+    assert_eq!(
+        (hit.point.candidates, hit.point.mode),
+        (20, Mode::Fast as i32)
     );
-    assert_ne!(text, TEXT);
-    let policy = DenseExecutionPolicy::parse(&text).unwrap();
-    let thresholds: Vec<Option<u32>> = policy
-        .points()
-        .iter()
-        .map(|point| point.enumerate_max_rows)
-        .collect();
-    assert_eq!(thresholds, [None, Some(64), None]);
-    let again = DenseExecutionPolicy::parse(&policy.to_toml()).unwrap();
-    assert_eq!(again.points(), policy.points());
-    let hit = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 200,
-            filter_selectivity_ppm: 250_000,
-        })
-        .unwrap();
-    assert_eq!(hit.point.enumerate_max_rows, Some(64));
-
-    let unfiltered = TEXT.replace(
-        "candidates = 100\nmeasured_recall_ppm = 990000\n",
-        "candidates = 100\nmeasured_recall_ppm = 990000\nenumerate_max_rows = 64\n",
-    );
-    let refused = DenseExecutionPolicy::parse(&unfiltered).unwrap_err();
-    assert!(refused.contains("no mask to enumerate"), "{refused}");
-    let above = text.replace("enumerate_max_rows = 64", "enumerate_max_rows = 1001");
-    let refused = DenseExecutionPolicy::parse(&above).unwrap_err();
-    assert!(
-        refused.contains("above the corpus's 1000 rows"),
-        "{refused}"
-    );
+    let Qualification::Qualified(hit) = policy.qualify(key(10, 40, 600_000)) else {
+        panic!("named depth")
+    };
+    assert_eq!(hit.point.candidates, 40);
+    for unqualified in [
+        key(10, 80, UNFILTERED_PPM),
+        key(10, 30, UNFILTERED_PPM),
+        key(10, 0, 100_000),
+        key(5, 0, UNFILTERED_PPM),
+        key(0, 0, UNFILTERED_PPM),
+        RequestKey {
+            output_precision: Precision::Quantized,
+            ..key(10, 0, UNFILTERED_PPM)
+        },
+        RequestKey {
+            shape: Shape::Streaming,
+            ..key(10, 0, UNFILTERED_PPM)
+        },
+    ] {
+        assert!(
+            matches!(policy.qualify(unqualified), Qualification::Unqualified(_)),
+            "{unqualified:?}"
+        );
+    }
 }
 
 #[test]
-fn selectivity_is_floored_parts_per_million() {
-    assert_eq!(selectivity_ppm(0, 1000), 0);
-    assert_eq!(selectivity_ppm(1, 3_000_000), 1);
-    assert_eq!(selectivity_ppm(250, 1000), 250_000);
-    assert_eq!(selectivity_ppm(1000, 1000), UNFILTERED_PPM);
+fn a_point_that_meets_recall_but_measured_slower_routes_to_exhaustive() {
+    let mut slow = point(10, 40, 990_000);
+    slow.approximate_p50_us = 150;
+    slow.approximate_p99_us = 300;
+    let mut fewer_but_slower = point(10, 20, 990_000);
+    fewer_but_slower.approximate_p50_us = 60;
+    fewer_but_slower.approximate_p99_us = 90;
+    let mut deeper_but_faster = point(10, 80, 990_000);
+    deeper_but_faster.approximate_p50_us = 15;
+    deeper_but_faster.approximate_p99_us = 30;
+    let policy = DenseExecutionPolicy::from_document(document(vec![slow])).unwrap();
+    let Qualification::Unqualified(reason) = policy.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("slower than exhaustive")
+    };
+    assert!(reason.contains("faster"), "{reason}");
+    let policy =
+        DenseExecutionPolicy::from_document(document(vec![fewer_but_slower, deeper_but_faster]))
+            .unwrap();
+    let Qualification::Qualified(hit) = policy.qualify(key(10, 0, UNFILTERED_PPM)) else {
+        panic!("qualifies")
+    };
+    assert_eq!(
+        hit.point.candidates, 80,
+        "fastest p50 (15 us) wins over fewer candidates (20 at 60 us)"
+    );
+}
+
+#[test]
+fn selectivity_is_floored_and_whole_when_unfiltered() {
+    assert_eq!(selectivity_ppm(5, 10), 500_000);
+    assert_eq!(selectivity_ppm(1, 10_000_000), 1);
+    assert_eq!(selectivity_ppm(999_999, 1_000_000), 999_999);
+    assert_eq!(selectivity_ppm(0, 10), 0);
+    assert_eq!(selectivity_ppm(10, 10), UNFILTERED_PPM);
+    assert_eq!(selectivity_ppm(11, 10), UNFILTERED_PPM);
     assert_eq!(selectivity_ppm(5, 0), UNFILTERED_PPM);
-}
-
-#[test]
-fn a_point_carries_patience_parameters_and_validates_pairs() {
-    let text = TEXT.replace(
-        "candidates = 100\nmeasured_recall_ppm = 990000\n",
-        "candidates = 100\nmeasured_recall_ppm = 990000\npatience_saturation_ppm = 990000\npatience_hops = 15\n",
-    );
-    let policy = DenseExecutionPolicy::parse(&text).unwrap();
-    let again = DenseExecutionPolicy::parse(&policy.to_toml()).unwrap();
-    assert_eq!(again.points(), policy.points());
-    let hit = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap();
-    assert_eq!(hit.point.patience_saturation_ppm, Some(990_000));
-    assert_eq!(hit.point.patience_hops, Some(15));
-
-    let half = TEXT.replace(
-        "candidates = 100\nmeasured_recall_ppm = 990000\n",
-        "candidates = 100\nmeasured_recall_ppm = 990000\npatience_saturation_ppm = 990000\n",
-    );
-    assert!(DenseExecutionPolicy::parse(&half)
-        .unwrap_err()
-        .contains("patience_saturation_ppm and patience_hops together"));
-
-    let zero_hops = text.replace("patience_hops = 15", "patience_hops = 0");
-    assert!(DenseExecutionPolicy::parse(&zero_hops)
-        .unwrap_err()
-        .contains("patience_hops must be positive"));
-
-    let bad_ppm = text.replace(
-        "patience_saturation_ppm = 990000",
-        "patience_saturation_ppm = 1000001",
-    );
-    assert!(DenseExecutionPolicy::parse(&bad_ppm)
-        .unwrap_err()
-        .contains("patience_saturation_ppm 1000001 outside 1..=1000000"));
-}
-
-#[test]
-fn a_point_carries_finish_settle_us_and_validates_bounds() {
-    let text = TEXT.replace(
-        "candidates = 100\nmeasured_recall_ppm = 990000\n",
-        "candidates = 100\nmeasured_recall_ppm = 990000\nfinish_settle_us = 250\n",
-    );
-    let policy = DenseExecutionPolicy::parse(&text).unwrap();
-    let again = DenseExecutionPolicy::parse(&policy.to_toml()).unwrap();
-    assert_eq!(again.points(), policy.points());
-    let hit = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap();
-    assert_eq!(hit.point.finish_settle_us, Some(250));
-
-    let zero = text.replace("finish_settle_us = 250", "finish_settle_us = 0");
-    assert!(DenseExecutionPolicy::parse(&zero)
-        .unwrap_err()
-        .contains("finish_settle_us 0 outside"));
-    let huge = text.replace("finish_settle_us = 250", "finish_settle_us = 60000001");
-    assert!(DenseExecutionPolicy::parse(&huge)
-        .unwrap_err()
-        .contains("finish_settle_us 60000001 outside"));
-}
-
-#[test]
-fn a_point_carries_floor_prune_parameters_and_validates_pairs() {
-    let text = TEXT.replace(
-        "candidates = 100\nmeasured_recall_ppm = 990000\n",
-        "candidates = 100\nmeasured_recall_ppm = 990000\nfloor_greediness_ppm = 0\nfloor_clamp_min = 8\n",
-    );
-    let policy = DenseExecutionPolicy::parse(&text).unwrap();
-    let again = DenseExecutionPolicy::parse(&policy.to_toml()).unwrap();
-    assert_eq!(again.points(), policy.points());
-    let hit = policy
-        .qualify(RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: UNFILTERED_PPM,
-        })
-        .unwrap();
-    assert_eq!(hit.point.floor_greediness_ppm, Some(0));
-    assert_eq!(hit.point.floor_clamp_min, Some(8));
-
-    let half = TEXT.replace(
-        "candidates = 100\nmeasured_recall_ppm = 990000\n",
-        "candidates = 100\nmeasured_recall_ppm = 990000\nfloor_greediness_ppm = 500000\n",
-    );
-    assert!(DenseExecutionPolicy::parse(&half)
-        .unwrap_err()
-        .contains("floor_greediness_ppm and floor_clamp_min together"));
-
-    let bad_ppm = text.replace("floor_greediness_ppm = 0", "floor_greediness_ppm = 1000001");
-    assert!(DenseExecutionPolicy::parse(&bad_ppm)
-        .unwrap_err()
-        .contains("floor_greediness_ppm 1000001 outside 0..=1000000"));
-
-    let huge_clamp = text.replace("floor_clamp_min = 8", "floor_clamp_min = 1001");
-    assert!(DenseExecutionPolicy::parse(&huge_clamp)
-        .unwrap_err()
-        .contains("floor_clamp_min 1001 above the corpus's 1000 rows"));
 }
