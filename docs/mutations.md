@@ -155,6 +155,8 @@ snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
 commit has not landed; a stale commit marker (below); a tail caught mid-row.
 
+The stale-marker procedure below applies only on healthy storage without a
+settlement file.
 A stale marker is one CompactShard refuses as stale: it is on disk while the
 node keeps serving with no cutover pending. The node leaves one only after a
 marker write that failed and left a marker it cannot read or that is not its
@@ -213,28 +215,32 @@ operator archives it (`docs/resharding.md`, retention).
 ### Crash safety
 
 The cutover writes `<index>.compact-commit` before it renames anything.
-Removing that marker, with the directory sync after it, is the commit: the
-closing flush runs it once the new generation's images are on disk, and the
-commit then retires the replaced segments (the superseded WAL generation
-stays as history, as above). A marker found at open (`recover_interrupted`)
-means a cutover never committed (a stale one, left while the node ran, is
-resolved by hand instead: see the refusals above), and the node rolls back:
-it writes the manifest copy the cutover kept over `segments.json`, removes
+Once the new generation's images are on disk, the closing flush persists
+a second copy of the transaction description at
+`<index>.compact-commit.settling`. Removing the original marker and
+syncing its parent commits the new generation. The node removes the
+settlement file and syncs its parent before acknowledging the flush or
+retiring replaced segments. The superseded WAL generation stays as history.
+
+With only the original marker present, open rolls the interrupted cutover
+back to the generation it replaced. For a stale marker found while the
+shard is still serving, see the refusal above. To roll back, the node
+writes the manifest copy the cutover kept over `segments.json`, removes
 every segment directory that manifest does not publish (the staged outputs,
 whatever the new generation sealed, and staging temporaries), puts back the
 live-docs sidecar the cutover kept, removes the rewritten WAL generation,
-removes the marker, and then the manifest copy. A catalog that had published
-no manifest (a shard with a WAL that has never sealed) gives the cutover none
-to copy: the marker records that, and the rollback removes whatever
-`segments.json` is on disk instead (the cutover's publication, or one a
-Flush of the new generation published since), and with it every segment
-directory, so the catalog is again one that has published nothing. Every step
-can run again (the manifest is rewritten from the copy or stays removed, and
-the other steps skip what is already undone), so a rollback that is itself
-interrupted runs again at the next open; an open with no marker removes a
-manifest copy or a kept sidecar left behind. A marker that cannot be read,
-one of another format, or one that records a manifest copy when none that
-parses is on disk (a state the cutover never leaves) stops the open
+settles the marker removal using the same protocol and then retires the
+manifest copy. A catalog that had published no manifest (a shard with a WAL
+that has never sealed) gives the cutover none to copy: the marker records
+that, and the rollback removes whatever `segments.json` is on disk instead
+(the cutover's publication, or one a Flush of the new generation published
+since), and with it every segment directory, so the catalog is again one
+that has published nothing. A rollback interrupted before settlement runs
+again on open; an open with neither marker nor settlement file syncs the
+marker parent before retiring leftover copies. A fresh shard with neither
+copy needs no cleanup. A marker that cannot be read, one of another format,
+or one that records a manifest copy when none that parses is on disk (a
+state the cutover never leaves) stops the open
 before anything changes. The generation the rollback returns to is the one
 the shard was on, which holds every row a Flush acked: the product's
 durability point is `Flush`, and no Flush acks and no WAL read serves a
@@ -287,24 +293,31 @@ seals, segment publication, snapshot installs and WAL reads refuse, naming
 it, because the next open rolls the shard back to the catalog its cutover
 found, or stops if it cannot read the marker.
 
-A closing flush that cannot commit fails and leaves the cutover pending,
-whether it failed before the commit or could not remove the marker or sync
-once it had. It may already have sealed the tail and rewritten the sidecar,
-and every later Flush does the same before it retries the commit; none
-answers success until one commits, so no Flush acks a row the next open
-could roll back. A retried sync relies on the filesystem failing a sync
-again while the removal is not yet durable, as a journaling filesystem does.
-Until the commit, compaction, snapshot installs, segment publication and WAL
-reads refuse, and a restart rolls back to the generation the cutover
-replaced. WAL reads also refuse in the moment between any cutover and its
-closing flush; their callers retry on their next pass. A marker gone before
-the commit removed it (removed by hand, or by a removal whose error arrived
-after the unlink landed, as a network filesystem can report) leaves no way
-to tell what is live: every Flush fails, naming the marker, until the shard
-is reopened, and the reopen serves what is on disk. Once a Flush commits,
-the replaced segments, the manifest copy and the sidecar copy are retired, a
-failure there only logged; the work directory stays and refuses the next
-compaction until it is removed.
+A failure before settlement starts leaves the cutover pending and a later
+Flush can retry. Interrupted unlink and sync calls retry on the local
+filesystem. An unexpected missing marker or an I/O error from settlement
+stops further flushes, seals and exports. The pending commit continues to
+fence compaction, snapshot install, segment publication and WAL reads. Old
+segments, WAL generations and backups remain available. Once settlement
+succeeds, failure to retire an unreferenced input is logged and the
+committed generation can still be flushed and reopened.
+
+On startup a settlement file, even a partial one, stops the shard before
+catalog or WAL recovery. An ordinary process crash can also leave this file during settlement. The same refusal applies with the commit marker
+present or absent. Keep all writers and automatic restarts stopped,
+preserve a copy of the entire shard (including its WAL, work directory,
+marker, settlement file and backups), and verify the storage independently.
+Restore a verified consistent snapshot or rebuild from an authoritative
+source on healthy storage before resuming service. Use a build that checks
+the settlement file throughout recovery. Neither deleting the file by hand
+nor repeating a successful sync establishes which state survived an error.
+
+Crash durability requires a local filesystem with atomic namespace
+operations, persistent hard links, and working file and directory fsync
+barriers. A storage stack that loses previously confirmed writes, or a
+platform without directory fsync, cannot provide this guarantee. A shard
+that reported a storage error under an older build also requires offline
+verification: it has no durable settlement record for that failure.
 
 ### Costs
 

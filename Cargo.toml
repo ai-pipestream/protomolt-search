@@ -159,6 +159,7 @@ debug = false
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "2381e5acfdea0960b93743874d4b7334d53d42c9", default-features = false }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.

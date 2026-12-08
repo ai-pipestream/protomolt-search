@@ -39,6 +39,7 @@ fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
     };
+    crate::compaction::refuse_unsettled(path)?;
     refuse_retired_artifacts(path)?;
     recover_segments_swap(path)
         .map_err(|error| format!("recover segment catalog swap {}: {error}", path.display()))?;
