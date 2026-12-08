@@ -43,6 +43,7 @@ fn marker(live_docs_kept: bool) -> CommitMarker {
         staged_segments: Vec::new(),
         replaced_segments: Vec::new(),
         live_docs_kept,
+        manifest_kept: true,
     }
 }
 
@@ -89,25 +90,72 @@ fn keeping_replaces_a_copy_an_earlier_commit_left() {
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
+/// A published segment without artifacts: the sweep reads only its id.
+fn published(id: &str) -> crate::segments::SegmentMetadata {
+    let artifact = crate::segments::absent_artifact;
+    crate::segments::SegmentMetadata {
+        segment_id: id.into(),
+        generation: 1,
+        base_label: 0,
+        rows: 1,
+        live_rows: 1,
+        backend_kind: String::new(),
+        scoring_fingerprint: String::new(),
+        analysis_fingerprints: Vec::new(),
+        document_count: 1,
+        total_document_length: 1,
+        vector: artifact(),
+        exact_vectors: artifact(),
+        multi_res: None,
+        bm25: artifact(),
+        live_docs: artifact(),
+        summary: None,
+        parents_colocated: false,
+    }
+}
+
+/// The sweep keeps what the manifest the rollback restored publishes, and
+/// removes the rest, whatever a read of the disk would answer: here there
+/// is no manifest on disk to read, which a sweep that read it would take
+/// for a catalog that publishes nothing.
+#[test]
+fn the_sweep_keeps_what_the_restored_manifest_publishes() {
+    let index_path = shard_with_sidecar("sweep", None);
+    let root = crate::node::segments_root(&index_path);
+    for id in ["seg-00000001", "cmp-000001-0000"] {
+        std::fs::create_dir_all(SegmentCatalog::segment_dir(&root, id)).unwrap();
+    }
+    let restored = crate::segments::SegmentSetManifest {
+        segments: vec![published("seg-00000001")],
+        ..Default::default()
+    };
+    assert!(!SegmentCatalog::manifest_path(&root).exists());
+    remove_unpublished_segments(&root, Some(&restored));
+    assert!(SegmentCatalog::segment_dir(&root, "seg-00000001").is_dir());
+    assert!(!SegmentCatalog::segment_dir(&root, "cmp-000001-0000").exists());
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
 /// A marker from another build's format is refused by its format, before
 /// the fields this build's rollback needs are read.
 #[test]
 fn a_marker_of_another_format_is_refused_by_its_format() {
     let index_path = shard_with_sidecar("format", Some(b"before"));
     let older = serde_json::json!({
-        "format": 1,
+        "format": 2,
         "old_wal_generation": 0,
         "new_wal_generation": 0,
         "walless": true,
         "work_dir": index_path.with_extension("work"),
         "staged_segments": [],
         "replaced_segments": [],
+        "live_docs_kept": true,
     });
     std::fs::write(marker_path(&index_path), older.to_string()).unwrap();
     let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
     let message = refusal.downcast_ref::<String>().unwrap();
     assert!(
-        message.contains("has format 1 and this build rolls back only format"),
+        message.contains("has format 2 and this build rolls back only format"),
         "{message}"
     );
     assert!(marker_path(&index_path).is_file());
@@ -134,5 +182,29 @@ fn a_manifest_copy_that_does_not_parse_stops_the_rollback_before_any_change() {
     assert_eq!(std::fs::read(&live).unwrap(), b"the compacted manifest");
     assert_eq!(sidecar(&index_path).unwrap(), b"before");
     assert!(marker_path(&index_path).is_file());
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// A `segments/` entry whose type cannot be read stops the rollback with
+/// its name, and stays on disk; one whose type reads is removed.
+#[test]
+fn an_unreadable_segment_entry_stops_the_rollback_by_name() {
+    let index_path = shard_with_sidecar("entry-type", None);
+    let root = crate::node::segments_root(&index_path);
+    let staged = root.join("segments").join("seg-staged");
+    std::fs::create_dir_all(&staged).unwrap();
+
+    FAIL_ENTRY_TYPE.with(|fail| fail.set(true));
+    let refusal =
+        std::panic::catch_unwind(|| remove_unpublished_segments(&root, None)).unwrap_err();
+    let message = refusal.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("read the type of") && message.contains("seg-staged"),
+        "{message}"
+    );
+    assert!(staged.is_dir(), "an entry it cannot read stays on disk");
+
+    remove_unpublished_segments(&root, None);
+    assert!(!staged.exists(), "an unpublished segment it can read goes");
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }

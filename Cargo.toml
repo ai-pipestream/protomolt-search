@@ -13,8 +13,8 @@ resolver = "2"
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "b21929346b5f7eccdae6f51da2b7a63ed52ba795", optional = true }
-turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "0f3051b27eeed98a69a8b55fda0de680c543cf56", default-features = false }
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "0f3051b27eeed98a69a8b55fda0de680c543cf56" }
+turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "461fa0873a9a38709ed8de2251061a53140ba9a2", default-features = false }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "461fa0873a9a38709ed8de2251061a53140ba9a2" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
 # and the typed envelopes map to this version's types explicitly.

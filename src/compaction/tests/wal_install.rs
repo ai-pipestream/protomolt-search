@@ -6,7 +6,7 @@ use super::*;
 
 /// A shard with a log over a fresh, empty segment catalog, served
 /// in-process. Returns the configuration it reopens with.
-fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
     let dir = temp_shard_dir(&format!("wal-install-{label}"));
     let sample = crate::harness::unit_vectors(32, 64, 19);
     let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample).unwrap();
@@ -22,7 +22,7 @@ fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
 }
 
 /// Append rows `{prefix}0`.. with their vectors to the tail.
-fn append_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
+pub(super) fn append_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
     let spec = body_spec();
     for i in 0..rows {
         let text = format!("{prefix}{i} common");
@@ -62,7 +62,7 @@ fn assert_marker_write_failed(status: &Status) {
     );
 }
 
-fn texts(prefixes: &[(&str, u64)]) -> Vec<String> {
+pub(super) fn texts(prefixes: &[(&str, u64)]) -> Vec<String> {
     prefixes
         .iter()
         .flat_map(|&(prefix, rows)| (0..rows).map(move |i| format!("{prefix}{i} common")))
@@ -71,7 +71,7 @@ fn texts(prefixes: &[(&str, u64)]) -> Vec<String> {
 
 /// Reopen the shard and check it serves `expected`, then compact it and
 /// check the compacted generation serves the same rows.
-fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<String>) {
+pub(super) fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<String>) {
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     assert_eq!(served_texts(&node), expected);
     let response = compact(&node, false).unwrap();
