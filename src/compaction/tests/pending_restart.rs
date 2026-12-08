@@ -100,7 +100,7 @@ async fn a_rollback_interrupted_after_any_step_runs_again_at_the_next_open() {
         drop(node);
         INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
         let interrupted = std::panic::catch_unwind(|| {
-            crate::compaction::recover_interrupted(&index_path);
+            crate::compaction::recover_interrupted(&index_path).unwrap();
         })
         .is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
