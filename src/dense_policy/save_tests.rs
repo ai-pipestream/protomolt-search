@@ -41,7 +41,7 @@ fn a_save_refuses_a_temporary_name_already_on_disk_and_touches_nothing() {
     let saved = policy(40);
     saved.save(&path).unwrap();
 
-    let taken = unique_sibling(&path);
+    let taken = unique_sibling(&path).unwrap();
     std::fs::write(&taken, b"keep-leftover").unwrap();
     let next = policy(41);
     assert!(next.save_through(&path, &taken).is_err());
@@ -52,7 +52,8 @@ fn a_save_refuses_a_temporary_name_already_on_disk_and_touches_nothing() {
     assert_eq!(names_in(&dir), [leftover, "policy.binpb"]);
 
     // Only the taken name refused it: through a free one the same save lands.
-    next.save_through(&path, &unique_sibling(&path)).unwrap();
+    next.save_through(&path, &unique_sibling(&path).unwrap())
+        .unwrap();
     let on_disk = DenseExecutionPolicy::load(&path).unwrap();
     assert_eq!(on_disk.fingerprint(), next.fingerprint());
     assert_eq!(names_in(&dir), [leftover, "policy.binpb"]);
@@ -71,7 +72,7 @@ fn every_temporary_name_is_drawn_once_and_sits_beside_its_destination() {
             .map(|_| {
                 scope.spawn(|| {
                     (0..DRAWS)
-                        .map(|_| unique_sibling(&path))
+                        .map(|_| unique_sibling(&path).unwrap())
                         .collect::<Vec<_>>()
                 })
             })
@@ -94,7 +95,7 @@ fn every_temporary_name_is_drawn_once_and_sits_beside_its_destination() {
 /// The name the next `unique_sibling(path)` in this process returns, as long
 /// as nothing else draws before it.
 fn next_sibling(path: &Path) -> PathBuf {
-    let drawn = unique_sibling(path);
+    let drawn = unique_sibling(path).unwrap();
     let name = drawn.file_name().unwrap().to_str().unwrap();
     let (stem, seq) = name.rsplit_once('.').unwrap();
     drawn.with_file_name(format!("{stem}.{}", seq.parse::<u64>().unwrap() + 1))
@@ -179,4 +180,17 @@ fn overlapping_saves_to_one_path_all_land_and_leave_one_whole_policy() {
         .any(|policy| policy.fingerprint() == on_disk.fingerprint()));
     assert_eq!(names_in(&dir), ["policy.binpb"]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A path that names no file has no temporary sibling: the save refuses,
+/// naming the path, and writes nothing.
+#[test]
+fn a_save_to_a_path_that_names_no_file_refuses() {
+    let dir = scratch("save-no-file");
+    let path = dir.join("..");
+    let refusal = policy(64).save(&path).unwrap_err();
+    assert!(refusal.contains("the path names no file"), "{refusal}");
+    assert!(refusal.contains(&path.display().to_string()), "{refusal}");
+    assert!(names_in(&dir).is_empty(), "a refused save writes nothing");
+    std::fs::remove_dir(&dir).unwrap();
 }

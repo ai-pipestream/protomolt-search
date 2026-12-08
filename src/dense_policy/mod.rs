@@ -103,7 +103,7 @@ impl DenseExecutionPolicy {
     /// temporary file renamed into place with parent-directory fsync so
     /// concurrent saves never race and readers never see a partial policy.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        self.save_through(path, &unique_sibling(path))
+        self.save_through(path, &unique_sibling(path)?)
     }
 
     /// `save` through the temporary file named. A name already taken
@@ -219,15 +219,21 @@ impl DenseExecutionPolicy {
 }
 
 /// A hidden sibling of `path` that no other call in this process is given:
-/// the temporary file of one save.
-fn unique_sibling(path: &Path) -> PathBuf {
+/// the temporary file of one save. A path that names no file (`/`, or one
+/// ending in `..`) has no sibling and is refused.
+fn unique_sibling(path: &Path) -> Result<PathBuf, String> {
     static DRAWN: AtomicU64 = AtomicU64::new(0);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("policy");
+    let file_name = path.file_name().ok_or_else(|| {
+        format!(
+            "write dense execution policy {}: the path names no file",
+            path.display()
+        )
+    })?;
     let seq = DRAWN.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()))
+    let mut sibling = std::ffi::OsString::from(".");
+    sibling.push(file_name);
+    sibling.push(format!(".tmp.{}.{seq}", std::process::id()));
+    Ok(path.with_file_name(sibling))
 }
 
 /// Filter selectivity in parts per million: `admitted` rows of `rows`,

@@ -47,16 +47,7 @@ impl OpenedSegmentSet {
 
     pub fn open_with(root: impl Into<PathBuf>, load: VectorLoad) -> Result<Self, String> {
         let root = root.into();
-        let path = root.join(SET_FILE);
-        let manifest = if path.exists() {
-            let bytes = std::fs::read(&path)
-                .map_err(|error| format!("read segment set {}: {error}", path.display()))?;
-            probe_set_format(&bytes)?;
-            serde_json::from_slice(&bytes)
-                .map_err(|error| format!("parse segment set {}: {error}", path.display()))?
-        } else {
-            SegmentSetManifest::default()
-        };
+        let manifest = SegmentCatalog::read_manifest(&root)?.unwrap_or_default();
         Self::open_manifest(root, manifest, load)
     }
 

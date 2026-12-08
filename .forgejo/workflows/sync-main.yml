@@ -1,0 +1,42 @@
+name: sync-main
+
+# Keeps main equal on Forgejo and GitHub: whichever side is behind is
+# fast-forwarded, nothing is ever forced, and a split (each side holding
+# commits the other lacks) moves nothing and opens one GitHub issue. The
+# rules live in scripts/sync-main.sh. A push to Forgejo main syncs GitHub at
+# once; the schedule catches work that lands on GitHub first.
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+# Pushing Forgejo main and starting rust-ci after a sync from GitHub.
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: ${{ github.server_url != 'https://github.com' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fast-forward whichever main is behind
+        env:
+          SYNC_FORGEJO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          SYNC_FORGEJO_API: ${{ github.api_url }}/repos/${{ github.repository }}
+          SYNC_GITHUB_URL: https://github.com/ai-pipestream/protomolt-search.git
+          SYNC_GITHUB_API: https://api.github.com/repos/ai-pipestream/protomolt-search
+          FORGEJO_TOKEN: ${{ github.token }}
+          # The organisation secret the protomolt forward uses. Forgejo
+          # refuses secret names that start with GITHUB_.
+          GITHUB_FORWARD_TOKEN: ${{ secrets.GH_FORWARD_TOKEN }}
+        run: bash scripts/sync-main.sh

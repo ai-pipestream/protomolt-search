@@ -96,7 +96,7 @@ fn a_manifest_that_cannot_be_read_is_not_taken_for_none() {
     std::os::unix::fs::symlink(&live, &live).unwrap();
     assert!(!live.exists());
     let refusal = keep_manifest(&root).unwrap_err();
-    assert!(refusal.contains("read the segment set"), "{refusal}");
+    assert!(refusal.contains("read segment set"), "{refusal}");
     assert!(!manifest_backup_path(&root).exists());
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
