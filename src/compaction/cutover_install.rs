@@ -3,7 +3,7 @@
 use super::super::recovery::{
     keep_live_docs, keep_manifest, write_marker_or_roll_back, CommitMarker, PendingCommit,
 };
-use super::super::rollback::recover_interrupted;
+use super::super::rollback::roll_back_own_cutover;
 use super::super::MARKER_FORMAT;
 use super::*;
 use crate::segments::CatalogCutover;
@@ -49,7 +49,7 @@ impl NodeServiceImpl {
         let result = move_shadow_generation(pre, shadow)
             .and_then(|()| publish_segment_shadow(shadow, live, cutover));
         if let Err(status) = result {
-            recover_interrupted(&pre.index_path);
+            roll_back_own_cutover(&pre.index_path);
             return Err(status);
         }
         shadow.state.pending_compaction = Some(PendingCommit {

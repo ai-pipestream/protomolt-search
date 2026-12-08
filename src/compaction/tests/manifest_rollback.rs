@@ -124,7 +124,7 @@ fn a_manifest_that_does_not_parse_is_not_taken_for_none() {
 #[test]
 fn a_manifest_published_over_a_catalog_that_had_none_is_removed() {
     let index_path = interrupted("rollback-published-over-none", None, Some(&at_epoch(1)));
-    recover_interrupted(&index_path);
+    recover_interrupted(&index_path).unwrap();
     assert_rolled_back_to(&index_path, None);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
@@ -134,7 +134,7 @@ fn a_manifest_published_over_a_catalog_that_had_none_is_removed() {
 #[test]
 fn a_catalog_that_had_no_manifest_and_got_none_is_left_without_one() {
     let index_path = interrupted("rollback-none-over-none", None, None);
-    recover_interrupted(&index_path);
+    recover_interrupted(&index_path).unwrap();
     assert_rolled_back_to(&index_path, None);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
@@ -151,7 +151,7 @@ fn a_kept_copy_is_restored_whatever_it_holds() {
     for kept in [SegmentSetManifest::default(), at_epoch(7)] {
         for on_disk in [None, Some(at_epoch(9))] {
             let index_path = interrupted("rollback-kept-copy", Some(&kept), on_disk.as_ref());
-            recover_interrupted(&index_path);
+            recover_interrupted(&index_path).unwrap();
             assert_rolled_back_to(&index_path, Some(&kept));
             std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         }
@@ -171,12 +171,13 @@ fn a_rollback_to_no_manifest_cut_short_after_any_step_runs_again() {
         let index_path = interrupted(&label, None, Some(&at_epoch(1)));
         let root = crate::node::segments_root(&index_path);
         INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
-        let cut_short = std::panic::catch_unwind(|| recover_interrupted(&index_path)).is_err();
+        let cut_short =
+            std::panic::catch_unwind(|| recover_interrupted(&index_path).unwrap()).is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
         assert_eq!(marker_path(&index_path).exists(), cut_short && steps < 5);
         assert!(!SegmentCatalog::manifest_path(&root).exists());
 
-        recover_interrupted(&index_path);
+        recover_interrupted(&index_path).unwrap();
         assert_rolled_back_to(&index_path, None);
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         if !cut_short {
