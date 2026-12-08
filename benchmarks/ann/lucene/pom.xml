@@ -15,7 +15,7 @@
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- The stock Lucene release the harness measures as lucene-hnsw. -->
-    <lucene.stock.version>10.6.0</lucene.stock.version>
+    <lucene.stock.version>10.6.1</lucene.stock.version>
     <!-- Override with -Dlucene.version=... to run another locally installed
          build, such as the shared-floor code of apache/lucene PR #16357 (for
          apache/lucene issue #16958), and name it with -Dlucene.engine=...,
