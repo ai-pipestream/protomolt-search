@@ -220,7 +220,7 @@ async fn a_restart_after_a_failed_marker_sync_serves_every_row_a_flush_acked() {
 }
 
 /// A marker with no manifest copy beside it is a state the cutover never
-/// leaves: the open stops before it changes anything.
+/// leaves: the open refuses, naming the marker, before it changes anything.
 fn run_marker_without_its_copy() {
     use crate::compaction::recovery::{write_marker, CommitMarker};
     let mut fixture = Fixture::new();
@@ -252,16 +252,22 @@ fn run_marker_without_its_copy() {
     let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
     let before = std::fs::read(&manifest).unwrap();
 
-    let refusal = std::panic::catch_unwind(|| crate::compaction::recover_interrupted(&index_path))
-        .expect_err("the open stops");
-    let message = refusal.downcast_ref::<String>().unwrap();
-    assert!(message.contains("resolve by hand"), "{message}");
+    let refusal = match std::panic::catch_unwind(|| NodeServiceImpl::open(config, None)) {
+        Ok(Err(refusal)) => refusal,
+        Ok(Ok(_)) => panic!("the open went on past a marker without its manifest copy"),
+        Err(_) => panic!("the open panicked instead of refusing"),
+    };
+    let named = marker_path(&index_path).display().to_string();
+    assert!(
+        refusal.contains("resolve by hand") && refusal.contains(&named),
+        "{refusal}"
+    );
     assert!(rewritten.is_dir() && sidecar.is_file() && marker_path(&index_path).is_file());
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_marker_without_its_manifest_copy_stops_the_open_before_any_change() {
+async fn a_marker_without_its_manifest_copy_refuses_the_open_before_any_change() {
     tokio::task::spawn_blocking(run_marker_without_its_copy)
         .await
         .unwrap();
