@@ -144,6 +144,11 @@ check_action_pin \
   "refs/tags/v7" \
   "$repo_dir/.forgejo/workflows/ci.yml"
 check_action_pin \
+  "Forgejo checkout action (main sync)" \
+  "https://data.forgejo.org/actions/checkout.git" \
+  "refs/tags/v7" \
+  "$repo_dir/.forgejo/workflows/sync-main.yml"
+check_action_pin \
   "GitHub checkout action" \
   "https://github.com/actions/checkout.git" \
   "refs/tags/v7" \

@@ -11,7 +11,10 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
 - Push `forgejo` FIRST, then `origin`; verify matching remote SHAs afterward.
   Forgejo (`git.rokkon.com/ai-pipestream/protomolt-search`) is the master build;
   GitHub (`github.com/ai-pipestream/protomolt-search`) is the public copy.
-  Nothing automatically synchronizes the two remotes.
+  The `sync-main` Forgejo workflow (`scripts/sync-main.sh`) fast-forwards
+  whichever `main` is behind, never forces, and opens a `main-split` GitHub
+  issue when each side has commits the other lacks. Nothing synchronizes
+  other branches.
 - Set author/committer per command: `Kristian Rickert <kristian@apache.org>`.
   Do not change repository/global Git configuration or add attribution trailers.
 - Do not merge, close PRs, or rewrite shared branches without explicit approval.
