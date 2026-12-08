@@ -333,9 +333,10 @@ fn a_live_manifest_it_cannot_read_refuses_the_rollback_before_its_first_step() {
             };
             super::super::recovery::write_marker(&index_path, &interrupted).unwrap();
             let refusal = recover_interrupted(&index_path).unwrap_err();
+            let marker = marker_path(&index_path).display().to_string();
             assert!(
-                refusal.contains(&root.display().to_string()),
-                "{how:?}: {refusal}"
+                refusal.contains(&marker) && refusal.contains(&root.display().to_string()),
+                "{how:?}, manifest_kept {manifest_kept}: {refusal}"
             );
             assert!(marker_path(&index_path).is_file());
             assert_eq!(sidecar(&index_path).unwrap(), b"before");
@@ -345,6 +346,9 @@ fn a_live_manifest_it_cannot_read_refuses_the_rollback_before_its_first_step() {
                 std::fs::read(SegmentCatalog::manifest_path(&root)).ok(),
                 live
             );
+            if matches!(how, Torn) {
+                assert!(manifest_backup_path(&root).is_file());
+            }
             std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         }
     }

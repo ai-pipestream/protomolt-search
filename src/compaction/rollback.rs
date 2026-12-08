@@ -197,7 +197,8 @@ fn read_copy(marker: &Path, copy: &Path) -> Result<(Vec<u8>, SegmentSetManifest)
         }
         Err(error) => {
             return Err(format!(
-                "compaction rollback: read {}: {error}",
+                "compaction rollback: {} names the manifest copy {}, which cannot be read: {error}",
+                marker.display(),
                 copy.display()
             ))
         }
