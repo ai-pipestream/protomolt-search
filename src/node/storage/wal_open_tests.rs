@@ -1,6 +1,8 @@
 //! Opening a WAL shard whose segment-set manifest is on disk but cannot be
 //! read: the open refuses and changes nothing, instead of reading the
-//! catalog as empty and cutting the log back to a tip of 0.
+//! catalog as empty and cutting the log back to a tip of 0. Not even the
+//! copies a finished cutover left go: the open retires them as its last
+//! step.
 
 use std::collections::BTreeMap;
 
@@ -152,13 +154,15 @@ struct UnreadableShard {
     before: ShardFiles,
 }
 
-/// A closed WAL shard with six flushed rows, then the manifest or the
-/// catalog root moved aside and replaced as `how` says.
+/// A closed WAL shard with six flushed rows and the copies a finished
+/// cutover can leave, then the manifest or the catalog root moved aside and
+/// replaced as `how` says.
 fn shard_with_unreadable_manifest(how: Unreadable) -> UnreadableShard {
     let (config, node) = wal_shard(&format!("{how:?}"));
     flush_rows(&node, "row", 4);
     flush_rows(&node, "later", 2);
     drop(node);
+    leave_leftover_copies(config.index_path.as_ref().unwrap());
     let before = shard_files(shard_dir(&config));
     let root = segments_root(config.index_path.as_ref().unwrap());
     let manifest = crate::segments::SegmentCatalog::manifest_path(&root);
@@ -185,6 +189,23 @@ fn shard_with_unreadable_manifest(how: Unreadable) -> UnreadableShard {
         named,
         before,
     }
+}
+
+/// The copies of the manifest and the live-docs sidecar a cutover keeps for
+/// its rollback, left behind as by a commit whose retire failed. Nothing
+/// reads them without a marker.
+fn leftover_copies(index_path: &Path) -> [PathBuf; 2] {
+    [
+        crate::compaction::manifest_backup_path(&segments_root(index_path)),
+        crate::compaction::live_docs_backup_path(index_path),
+    ]
+}
+
+fn leave_leftover_copies(index_path: &Path) {
+    let [manifest_copy, sidecar_copy] = leftover_copies(index_path);
+    let manifest = crate::segments::SegmentCatalog::manifest_path(&segments_root(index_path));
+    std::fs::copy(manifest, manifest_copy).unwrap();
+    std::fs::write(sidecar_copy, b"kept live docs").unwrap();
 }
 
 fn set_aside(path: &Path) -> PathBuf {
@@ -227,8 +248,9 @@ impl UnreadableShard {
 /// published nothing. Taken for one, the open would cut the log back to a
 /// tip of 0 before anything refused, and once the manifest read again a
 /// compaction from that log would keep no row. The open refuses, names the
-/// manifest, and leaves the catalog and the log as they were, so the shard
-/// serves and compacts every row once the manifest reads again.
+/// manifest, and leaves the catalog, the log and the leftover copies as
+/// they were, so the shard serves and compacts every row once the manifest
+/// reads again, and the open that then succeeds retires the copies.
 fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
     let shard = shard_with_unreadable_manifest(how);
     let config = shard.config.clone();
@@ -244,6 +266,14 @@ fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
     shard.assert_names_it(&refusal);
     shard.restore_unchanged();
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    for copy in leftover_copies(config.index_path.as_ref().unwrap()) {
+        assert_eq!(
+            entry_at(&copy),
+            Entry::Missing,
+            "{} is retired",
+            copy.display()
+        );
+    }
     let mut expected: Vec<String> = (0..4).map(|i| format!("row{i} common")).collect();
     expected.extend((0..2).map(|i| format!("later{i} common")));
     assert_eq!(served_texts(&node), expected);

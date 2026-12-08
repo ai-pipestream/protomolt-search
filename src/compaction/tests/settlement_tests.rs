@@ -95,3 +95,63 @@ async fn interrupted_settlement_and_failed_retirement_preserve_the_committed_row
     drop(node);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+/// An open that cannot sync the marker's directory before it retires the
+/// copies a finished cutover left refuses and keeps both; the next open
+/// retires them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_that_cannot_retire_leftover_copies_refuses_and_keeps_them() {
+    let (path, node) = walless_fixture("retire-refused", 16);
+    let config = node.config.clone();
+    drop(node);
+    let copies = [
+        manifest_backup_path(&crate::node::segments_root(&path)),
+        live_docs_backup_path(&path),
+    ];
+    for copy in &copies {
+        std::fs::write(copy, b"left behind").unwrap();
+    }
+    FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::SyncIo)));
+    let refusal = NodeServiceImpl::open(config.clone(), None)
+        .err()
+        .expect("the open refuses");
+    assert_eq!(FAIL_COMMIT.with(std::cell::Cell::take), None);
+    assert!(refusal.contains("before retiring copies"), "{refusal}");
+    assert!(copies.iter().all(|copy| copy.is_file()));
+    drop(NodeServiceImpl::open(config, None).unwrap());
+    assert!(copies.iter().all(|copy| !copy.exists()));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// An open refused at its last check before it serves, the live-docs
+/// sidecar describing more rows than the shard holds, keeps the copies a
+/// finished cutover left; the open that succeeds retires them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_refused_at_its_last_check_keeps_leftover_copies() {
+    let (larger, node) = walless_fixture("retire-last-larger", 24);
+    drop(node);
+    let (path, node) = walless_fixture("retire-last", 16);
+    let config = node.config.clone();
+    drop(node);
+    let copies = [
+        manifest_backup_path(&crate::node::segments_root(&path)),
+        live_docs_backup_path(&path),
+    ];
+    for copy in &copies {
+        std::fs::write(copy, b"left behind").unwrap();
+    }
+    let sidecar = crate::node::live_docs_sidecar_path(&path);
+    let own = std::fs::read(&sidecar).unwrap();
+    std::fs::copy(crate::node::live_docs_sidecar_path(&larger), &sidecar).unwrap();
+    let refusal = NodeServiceImpl::open(config.clone(), None)
+        .err()
+        .expect("the open refuses");
+    assert!(refusal.contains("live-doc overlay describes"), "{refusal}");
+    assert!(copies.iter().all(|copy| copy.is_file()));
+    std::fs::write(&sidecar, own).unwrap();
+    drop(NodeServiceImpl::open(config, None).unwrap());
+    assert!(copies.iter().all(|copy| !copy.exists()));
+    for shard in [&larger, &path] {
+        std::fs::remove_dir_all(shard.parent().unwrap()).unwrap();
+    }
+}
