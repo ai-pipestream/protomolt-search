@@ -3,7 +3,7 @@
 use super::super::recovery::{
     keep_live_docs, keep_manifest, write_marker_or_roll_back, CommitMarker, PendingCommit,
 };
-use super::super::rollback::recover_interrupted;
+use super::super::rollback::roll_back_own_cutover;
 use super::super::MARKER_FORMAT;
 use super::*;
 use crate::segments::CatalogCutover;
@@ -50,7 +50,7 @@ fn install_fenced(
     }
     *marker_written = true;
     if let Err(status) = publish_prepared(&mut prepared, cutover) {
-        recover_interrupted(&pre.index_path);
+        roll_back_own_cutover(&pre.index_path);
         return Err(status);
     }
     let shard = prepared.shard.take().expect("prepared once");

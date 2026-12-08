@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::segments::{SegmentCatalog, SegmentSetManifest};
 
-use super::rollback::recover_interrupted;
+use super::rollback::roll_back_own_cutover;
 use super::settlement::Settlement;
 use super::{live_docs_backup_path, manifest_backup_path, marker_path};
 
@@ -225,7 +225,7 @@ pub(super) fn write_marker_or_roll_back(
     };
     let landed = marker_on_disk(index_path, marker);
     if landed == Some(true) {
-        recover_interrupted(index_path);
+        roll_back_own_cutover(index_path);
     }
     Err(MarkerNotWritten {
         status: tonic::Status::internal(format!("write the compaction marker: {error}")),
