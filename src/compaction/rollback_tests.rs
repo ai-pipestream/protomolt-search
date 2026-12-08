@@ -285,32 +285,65 @@ fn an_unresolved_settlement_refuses_the_rollback_and_the_retire() {
     std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
 }
 
+/// How the live manifest under a marker cannot be read.
+#[derive(Clone, Copy, Debug)]
+enum LiveManifest {
+    /// The catalog root is a file.
+    RootIsAFile,
+    /// The catalog root links to a directory that is not there.
+    RootLinkedToMissingDirectory,
+    /// `segments.json` is there and does not parse, over a manifest copy
+    /// that does.
+    Torn,
+}
+
+/// Put the catalog root and its live manifest in the state `how` names;
+/// returns the manifest's bytes when there is one.
+fn unreadable_live_manifest(root: &Path, how: LiveManifest) -> Option<Vec<u8>> {
+    match how {
+        LiveManifest::RootIsAFile => std::fs::write(root, b"not a catalog").unwrap(),
+        LiveManifest::RootLinkedToMissingDirectory => {
+            std::os::unix::fs::symlink(root.with_extension("missing"), root).unwrap()
+        }
+        LiveManifest::Torn => {
+            std::fs::create_dir_all(root).unwrap();
+            let copy = SegmentSetManifest::default();
+            crate::segments::write_manifest_file(&manifest_backup_path(root), &copy).unwrap();
+            std::fs::write(SegmentCatalog::manifest_path(root), b"{ torn").unwrap();
+            return Some(b"{ torn".to_vec());
+        }
+    }
+    None
+}
+
 /// A live manifest the open could not read refuses the rollback before its
-/// first step, whether or not the cutover kept a copy: the catalog root is
-/// a file, or a link to a directory that is not there.
+/// first step, naming the marker and the manifest, whether or not the
+/// cutover kept a copy.
 #[test]
 fn a_live_manifest_it_cannot_read_refuses_the_rollback_before_its_first_step() {
+    use LiveManifest::*;
     for manifest_kept in [false, true] {
-        for root_is_a_file in [true, false] {
-            let index_path = shard_with_sidecar("unreadable-root", Some(b"before"));
+        for how in [RootIsAFile, RootLinkedToMissingDirectory, Torn] {
+            let index_path = shard_with_sidecar("unreadable-live", Some(b"before"));
             let root = crate::node::segments_root(&index_path);
-            if root_is_a_file {
-                std::fs::write(&root, b"not a catalog").unwrap();
-            } else {
-                std::os::unix::fs::symlink(root.with_extension("missing"), &root).unwrap();
-            }
+            let live = unreadable_live_manifest(&root, how);
             let interrupted = CommitMarker {
                 manifest_kept,
                 ..marker(true)
             };
             super::super::recovery::write_marker(&index_path, &interrupted).unwrap();
             let refusal = recover_interrupted(&index_path).unwrap_err();
-            assert!(refusal.contains(&root.display().to_string()), "{refusal}");
+            assert!(
+                refusal.contains(&root.display().to_string()),
+                "{how:?}: {refusal}"
+            );
             assert!(marker_path(&index_path).is_file());
             assert_eq!(sidecar(&index_path).unwrap(), b"before");
+            let kind = std::fs::symlink_metadata(&root).unwrap().file_type();
+            assert_eq!(kind.is_file(), matches!(how, RootIsAFile));
             assert_eq!(
-                std::fs::symlink_metadata(&root).unwrap().is_file(),
-                root_is_a_file
+                std::fs::read(SegmentCatalog::manifest_path(&root)).ok(),
+                live
             );
             std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
         }

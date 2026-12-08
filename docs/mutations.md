@@ -239,20 +239,21 @@ that has published nothing. A rollback interrupted before settlement runs
 again on open. An open with neither marker nor settlement file retires
 leftover copies as its last step, once everything it serves has opened, so
 a refused open leaves them, and syncs the marker parent before it retires
-them. A fresh shard with neither copy needs no cleanup. A marker that
-cannot be read, one of another format, or one that records a manifest copy
-when none that parses is on disk (a state the cutover never leaves)
-refuses the open before anything changes, and so do a marker or copy whose
-presence the open cannot check (any error but "not found") and a live
-`segments.json` the open could not read. From the rollback's first step
-on, a failure is a hard stop (a panic), and the marker stays for the next
-open to run the rollback again. The generation the rollback returns to is the one
-the shard was on, which holds every row a Flush acked: the product's
-durability point is `Flush`, and no Flush acks and no WAL read serves a
-record until the cutover commits, nor while a marker is on disk with no
-cutover pending. Rows ingested between the cutover and the commit are lost
-by a rollback exactly as un-flushed ingest always is. The work directory is
-left for inspection after a rollback and refused by name until removed.
+them; a copy whose presence it cannot check (any error but "not found")
+refuses the open there. A fresh shard with neither copy needs no cleanup.
+A marker whose presence cannot be checked, one that cannot be read, one of
+another format, one that records a manifest copy when none that parses is
+on disk (a state the cutover never leaves), or a live `segments.json` the
+open could not read refuses the open before the rollback changes
+anything. From the rollback's first step on, a failure is a hard stop (a
+panic), and the marker stays for the next open to run the rollback again.
+The generation the rollback returns to is the one the shard was on, which
+holds every row a Flush acked: the product's durability point is `Flush`,
+and no Flush acks and no WAL read serves a record until the cutover
+commits, nor while a marker is on disk with no cutover pending. Rows
+ingested between the cutover and the commit are lost by a rollback exactly
+as un-flushed ingest always is. The work directory is left for inspection
+after a rollback and refused by name until removed.
 
 The cutover keeps the live-docs sidecar it found as
 `<index>.live.pre-compact`, a hard link taken under the shard's write lock:

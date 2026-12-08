@@ -21,9 +21,9 @@ use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FOR
 /// the cutover found none, and the other steps skip what is already
 /// undone), and the marker goes last but for the copy, so a rollback that
 /// is itself interrupted runs again at the next open.
-/// Runs when a persisted shard opens, before its catalog is read; without
-/// a marker it does nothing, and the copies a cutover left are
-/// [`retire_leftover_copies`]'s. Loud on stderr.
+/// Runs when a persisted shard opens, before the open reads its catalog;
+/// without a marker it does nothing, and the open retires the copies a
+/// cutover left as its last step. Loud on stderr.
 ///
 /// Refuses, having changed nothing, when it cannot tell what the cutover
 /// left: an unsettled commit, a marker it cannot check or read, a marker in
@@ -47,7 +47,13 @@ pub fn recover_interrupted(index_path: &Path) -> Result<(), String> {
     // The first step replaces or removes the live manifest: one the open
     // could not read, the catalog root not a directory included, refuses
     // here rather than stopping that step.
-    SegmentCatalog::read_manifest(&root)?;
+    SegmentCatalog::read_manifest(&root).map_err(|error| {
+        format!(
+            "compaction marker {} names a cutover to roll back, and the live manifest cannot \
+             be read: {error}",
+            path.display()
+        )
+    })?;
     announce(&path, &marker);
     restore_manifest(&root, kept.as_ref().map(|(bytes, _)| bytes.as_slice()));
     step_done();
@@ -114,7 +120,10 @@ pub(crate) fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
         return Ok(());
     }
     super::settlement::sync_marker_parent(&path).map_err(|error| {
-        let dir = path.parent().unwrap_or(Path::new("."));
+        let dir = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         format!(
             "compaction: sync {} before retiring copies: {error}",
             dir.display()

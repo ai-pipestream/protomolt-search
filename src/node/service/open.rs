@@ -269,7 +269,7 @@ impl NodeServiceImpl {
             .with_phrase_index(phrase_index);
         write_shard(&service.state).multi_res_vectors = multi_res_vectors;
         // Copies a finished cutover left go last, so a refused open leaves
-        // the shard's catalog files as it found them.
+        // them for the next one.
         if let Some(path) = &service.config.index_path {
             crate::compaction::retire_leftover_copies(path)?;
         }
