@@ -1,6 +1,7 @@
 //! Stream cancellation, topology, and identity exchange checks.
 
 use super::*;
+use crate::coordinator::stream_transport::ShardDeadline;
 
 mod topology;
 
@@ -385,7 +386,7 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
     let soon = tokio::time::Instant::now() + Duration::from_secs(1);
     let scanned = [None, Some(scan.clone())];
     let error = fanout
-        .next_message_by(soon, &scanned, true)
+        .next_message_by(&mut ShardDeadline::new(soon), &scanned, true)
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
@@ -425,6 +426,34 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
         assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
         assert_eq!(standing(), late, "shard {asked} was asked");
     }
+}
+
+/// At the shard timeout, the deliveries that were already queued are read,
+/// a failure among them with its own code. One that arrives after the
+/// deadline is not: a shard that never stops sending has timed out.
+#[tokio::test(start_paused = true)]
+async fn at_the_shard_timeout_only_the_deliveries_already_queued_count() {
+    let now = tokio::time::Instant::now();
+    let row = || (0, Ok(Some(StreamSearchResponse::default())));
+    let (mut fanout, tx, _lane) = identity_fanout();
+    let deadline = &mut ShardDeadline::new(now);
+    for _ in 0..2 {
+        tx.send(row()).await.unwrap();
+    }
+    for _ in 0..2 {
+        let read = fanout.next_message_by(deadline, &[None], true).await;
+        assert!(read.unwrap().is_some(), "a delivery queued at the deadline");
+        tx.send(row()).await.unwrap();
+    }
+    let late = fanout.next_message_by(deadline, &[None], true).await;
+    assert_eq!(late.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+
+    let (mut fanout, tx, _lane) = identity_fanout();
+    let failed = Status::unavailable("a failure already queued");
+    tx.send((0, Err(failed))).await.unwrap();
+    let deadline = &mut ShardDeadline::new(now);
+    let read = fanout.next_message_by(deadline, &[None], true).await;
+    assert_eq!(read.unwrap_err().code(), tonic::Code::Unavailable);
 }
 
 #[tokio::test(start_paused = true)]

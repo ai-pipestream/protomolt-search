@@ -2,6 +2,7 @@
 
 use super::run::IdentitySession;
 use super::*;
+use crate::coordinator::stream_transport::ShardDeadline;
 
 impl DecomposedRun<'_> {
     pub(super) fn observe_vector(&mut self, doc: u64, vector: f32, shard: u32) {
@@ -120,9 +121,9 @@ impl DecomposedRun<'_> {
         }
         let terminal = self.summaries.clone();
         fanout.admitted().await;
-        let deadline = coordinator.fanout_deadline();
+        let mut deadline = ShardDeadline::new(coordinator.fanout_deadline());
         while remaining > 0 {
-            let next = fanout.next_message_by(deadline, &self.summaries, limits.is_none());
+            let next = fanout.next_message_by(&mut deadline, &self.summaries, limits.is_none());
             let (shard, message) = match next.await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => continue,
