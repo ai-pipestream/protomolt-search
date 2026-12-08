@@ -166,7 +166,7 @@ publication, snapshot install and WAL read refuses while the marker is
 there, so no row is acked that its rollback at the next open would drop. A
 new run would write its own marker and manifest copy over the ones that
 rollback reads. Resolve it by hand without restarting the node first, since
-a restart rolls back to what the marker names (or stops on one it cannot
+a restart rolls back to what the marker names (or refuses one it cannot
 read) and can drop the rows written since: remove the marker and
 `segments.json.pre-compact` (there is none when the cutover found no
 manifest to copy), then `sync`, so a crash cannot bring the marker back. The
@@ -237,16 +237,16 @@ that, and the rollback removes whatever `segments.json` is on disk instead
 since), and with it every segment directory, so the catalog is again one
 that has published nothing. A rollback interrupted before settlement runs
 again on open. An open with neither marker nor settlement file retires
-leftover copies only once the catalog's manifest reads, so an open refused
-on its catalog changes nothing, and syncs the marker parent before it
-retires them. A fresh shard with neither copy needs no cleanup. A marker
-that cannot be read, one of another format, or one that records a manifest
-copy when none that parses is on disk (a state the cutover never leaves)
-refuses the open before anything changes, and so does a marker or copy
-whose presence the open cannot check (any error but "not found"). Once the
-rollback has begun to change the shard, a failure is a hard stop (a panic),
-and the marker stays for the next open to run the rollback again. The
-generation the rollback returns to is the one
+leftover copies as its last step, once everything it serves has opened, so
+a refused open leaves them, and syncs the marker parent before it retires
+them. A fresh shard with neither copy needs no cleanup. A marker that
+cannot be read, one of another format, or one that records a manifest copy
+when none that parses is on disk (a state the cutover never leaves)
+refuses the open before anything changes, and so do a marker or copy whose
+presence the open cannot check (any error but "not found") and a live
+`segments.json` the open could not read. From the rollback's first step
+on, a failure is a hard stop (a panic), and the marker stays for the next
+open to run the rollback again. The generation the rollback returns to is the one
 the shard was on, which holds every row a Flush acked: the product's
 durability point is `Flush`, and no Flush acks and no WAL read serves a
 record until the cutover commits, nor while a marker is on disk with no
@@ -296,7 +296,7 @@ on disk as a stale marker (above), for an operator to resolve before the
 shard reopens. While any marker is on disk with no cutover pending, Flush,
 seals, segment publication, snapshot installs and WAL reads refuse, naming
 it, because the next open rolls the shard back to the catalog its cutover
-found, or stops if it cannot read the marker.
+found, or refuses to open if it cannot read the marker.
 
 A failure before settlement starts leaves the cutover pending and a later
 Flush can retry. Interrupted unlink and sync calls retry on the local

@@ -26,10 +26,11 @@ use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FOR
 /// [`retire_leftover_copies`]'s. Loud on stderr.
 ///
 /// Refuses, having changed nothing, when it cannot tell what the cutover
-/// left: an unsettled commit, a marker or manifest copy it cannot check or
-/// read, a marker in another build's format, or a state the cutover never
-/// leaves. The open answers that refusal. Once the rollback changes the
-/// shard, a failure is a hard stop, and the marker stays for the next open.
+/// left: an unsettled commit, a marker it cannot check or read, a marker in
+/// another build's format, a manifest copy or live manifest it cannot
+/// read, or a state the cutover never leaves. The open answers that
+/// refusal. From its first step on, a failure is a hard stop, and the
+/// marker stays for the next open.
 pub fn recover_interrupted(index_path: &Path) -> Result<(), String> {
     super::refuse_unsettled(index_path)?;
     let path = marker_path(index_path);
@@ -43,6 +44,10 @@ pub fn recover_interrupted(index_path: &Path) -> Result<(), String> {
         .manifest_kept
         .then(|| read_copy(&path, &copy))
         .transpose()?;
+    // The first step replaces or removes the live manifest: one the open
+    // could not read, the catalog root not a directory included, refuses
+    // here rather than stopping that step.
+    SegmentCatalog::read_manifest(&root)?;
     announce(&path, &marker);
     restore_manifest(&root, kept.as_ref().map(|(bytes, _)| bytes.as_slice()));
     step_done();
@@ -80,14 +85,13 @@ pub(super) fn roll_back_own_cutover(index_path: &Path) {
 /// Retire the copies a cutover left without a marker: a commit whose
 /// retire failed, an install refused before its marker, or a rollback cut
 /// short past its marker left them, and nothing reads them. The open runs
-/// this after [`recover_interrupted`], once the catalog's manifest reads,
-/// so an open refused on its catalog changes nothing. The marker's
-/// directory is synced before a copy goes, so a marker removal that has
-/// not reached disk cannot come back without the copy its rollback needs.
-/// Refuses, having removed nothing, while a commit is unsettled or a marker
-/// is there, and when it cannot check a copy or sync; a copy it cannot
-/// remove is only logged.
-pub fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
+/// this last, once everything it serves has opened, so a refused open
+/// leaves them. The marker's directory is synced before a copy goes, so a
+/// marker removal that has not reached disk cannot come back without the
+/// copy its rollback needs. Refuses, having removed nothing, while a commit
+/// is unsettled or a marker is there, and when it cannot check a copy or
+/// sync; a copy it cannot remove is only logged.
+pub(crate) fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
     super::refuse_unsettled(index_path)?;
     let path = marker_path(index_path);
     if entry_present(&path)? {
@@ -110,7 +114,11 @@ pub fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
         return Ok(());
     }
     super::settlement::sync_marker_parent(&path).map_err(|error| {
-        format!("compaction: sync the marker directory before retiring copies: {error}")
+        let dir = path.parent().unwrap_or(Path::new("."));
+        format!(
+            "compaction: sync {} before retiring copies: {error}",
+            dir.display()
+        )
     })?;
     for copy in &present {
         retire_copy(copy);

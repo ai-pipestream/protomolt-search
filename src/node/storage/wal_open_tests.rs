@@ -1,8 +1,8 @@
 //! Opening a WAL shard whose segment-set manifest is on disk but cannot be
 //! read: the open refuses and changes nothing, instead of reading the
 //! catalog as empty and cutting the log back to a tip of 0. Not even the
-//! copies a finished cutover left go: the open retires them only once the
-//! catalog reads.
+//! copies a finished cutover left go: the open retires them as its last
+//! step.
 
 use std::collections::BTreeMap;
 
@@ -250,7 +250,7 @@ impl UnreadableShard {
 /// compaction from that log would keep no row. The open refuses, names the
 /// manifest, and leaves the catalog, the log and the leftover copies as
 /// they were, so the shard serves and compacts every row once the manifest
-/// reads again, and the open that then reads it retires the copies.
+/// reads again, and the open that then succeeds retires the copies.
 fn refuses_the_open_and_keeps_the_log(how: Unreadable) {
     let shard = shard_with_unreadable_manifest(how);
     let config = shard.config.clone();

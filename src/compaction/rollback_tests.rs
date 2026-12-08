@@ -270,3 +270,49 @@ fn a_marker_on_disk_refuses_the_retire() {
     assert_copies_kept(&copies);
     std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
 }
+
+/// An unresolved settlement refuses the rollback and the retire alike, and
+/// neither removes a copy.
+#[test]
+fn an_unresolved_settlement_refuses_the_rollback_and_the_retire() {
+    let (index, copies) = shard_with_leftover_copies("unsettled");
+    std::fs::write(super::super::settlement::settlement_path(&index), b"{}").unwrap();
+    for refused in [recover_interrupted(&index), retire_leftover_copies(&index)] {
+        let refusal = refused.unwrap_err();
+        assert!(refusal.contains("is unresolved"), "{refusal}");
+    }
+    assert_copies_kept(&copies);
+    std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
+}
+
+/// A live manifest the open could not read refuses the rollback before its
+/// first step, whether or not the cutover kept a copy: the catalog root is
+/// a file, or a link to a directory that is not there.
+#[test]
+fn a_live_manifest_it_cannot_read_refuses_the_rollback_before_its_first_step() {
+    for manifest_kept in [false, true] {
+        for root_is_a_file in [true, false] {
+            let index_path = shard_with_sidecar("unreadable-root", Some(b"before"));
+            let root = crate::node::segments_root(&index_path);
+            if root_is_a_file {
+                std::fs::write(&root, b"not a catalog").unwrap();
+            } else {
+                std::os::unix::fs::symlink(root.with_extension("missing"), &root).unwrap();
+            }
+            let interrupted = CommitMarker {
+                manifest_kept,
+                ..marker(true)
+            };
+            super::super::recovery::write_marker(&index_path, &interrupted).unwrap();
+            let refusal = recover_interrupted(&index_path).unwrap_err();
+            assert!(refusal.contains(&root.display().to_string()), "{refusal}");
+            assert!(marker_path(&index_path).is_file());
+            assert_eq!(sidecar(&index_path).unwrap(), b"before");
+            assert_eq!(
+                std::fs::symlink_metadata(&root).unwrap().is_file(),
+                root_is_a_file
+            );
+            std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+        }
+    }
+}
