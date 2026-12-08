@@ -31,10 +31,11 @@ fn refuse_retired_artifacts(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse retired artifacts, recover an interrupted catalog swap and
-/// compaction cutover, then refuse a source-managed catalog opened under
-/// another collection or with a WAL. Returns whether the catalog declares
-/// its generation.
+/// Refuse retired artifacts, recover an interrupted catalog swap, refuse a
+/// catalog root the manifest cannot be looked for in, recover an
+/// interrupted compaction cutover, then refuse a source-managed catalog
+/// opened under another collection or with a WAL. Returns whether the
+/// catalog declares its generation.
 fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
@@ -43,6 +44,7 @@ fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     refuse_retired_artifacts(path)?;
     recover_segments_swap(path)
         .map_err(|error| format!("recover segment catalog swap {}: {error}", path.display()))?;
+    crate::segments::SegmentCatalog::probe_manifest(&segments_root(path))?;
     crate::compaction::recover_interrupted(path);
     let Some(manifest) = crate::segments::SegmentCatalog::read_manifest(&segments_root(path))?
     else {

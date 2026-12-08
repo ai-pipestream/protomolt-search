@@ -97,26 +97,38 @@ impl SegmentCatalog {
     /// catalog with published segments as one that has published nothing.
     pub fn read_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
         let path = root.join(SET_FILE);
-        let failed = |at: &Path, error: &dyn std::fmt::Display| {
-            format!("{}: read segment set: {error}", at.display())
-        };
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             // A link to a missing target, as the manifest or as the root, is
             // there all the same: only nothing at the path reads as none.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 for at in [path.as_path(), root] {
-                    if dangling_link(at).map_err(|error| failed(at, &error))? {
-                        return Err(failed(at, &"a link to a missing target"));
+                    if dangling_link(at).map_err(|error| read_failed(at, &error))? {
+                        return Err(read_failed(at, &"a link to a missing target"));
                     }
                 }
                 return Ok(None);
             }
-            Err(error) => return Err(failed(&path, &error)),
+            Err(error) => return Err(read_failed(&path, &error)),
         };
         Self::parse_manifest(&bytes)
             .map(Some)
             .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// Refuse a catalog root the manifest cannot be looked for in, as a
+    /// manifest read refuses it, before anything recovers inside the root:
+    /// a root that is a file fails every lookup with something other than
+    /// "not found", and the open owes a refusal that names the manifest it
+    /// hides, not a recovery stopped on the first entry it probes.
+    pub fn probe_manifest(root: &Path) -> Result<(), String> {
+        let path = Self::manifest_path(root);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(read_failed(&path, &error))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Parse a set manifest's bytes, refusing another format by its number
@@ -228,6 +240,11 @@ impl SegmentCatalog {
         }
         published
     }
+}
+
+/// A manifest read refused at `at`, naming the path and the segment set.
+fn read_failed(at: &Path, error: &dyn std::fmt::Display) -> String {
+    format!("{}: read segment set: {error}", at.display())
 }
 
 /// Whether `path` is a link whose target is missing, where a read through
