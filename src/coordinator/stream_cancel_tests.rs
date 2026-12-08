@@ -401,22 +401,6 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
             coordinator.health.query_ok(addr);
         }
     };
-    // A failure already queued when the deadline passes ends the query with
-    // its own code and marks only its own shard so; the others were still
-    // scanning, and are marked late.
-    seen_well();
-    let (mut fanout, tx, _lanes) = two_shards();
-    tx.send((1, Err(Status::unavailable("queued at the deadline"))))
-        .await
-        .unwrap();
-    let passed = &mut ShardDeadline::new(tokio::time::Instant::now());
-    let error = fanout
-        .next_message_by(passed, &[None, None], true)
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::Unavailable);
-    assert_eq!(standing(), [Some(ShardTimeout), Some(ShardUnavailable)]);
-
     let limits = crate::pb::StreamIdentityLimits {
         max_rows: 1,
         max_response_bytes: 1024,
@@ -442,6 +426,37 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
         assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
         assert_eq!(standing(), late, "shard {asked} was asked");
     }
+}
+
+/// A failure already queued when the shard timeout passes ends the query
+/// with its own code and marks only its own shard so; the others were
+/// still scanning, and are marked late.
+#[tokio::test(start_paused = true)]
+async fn a_failure_queued_at_the_shard_timeout_marks_only_its_own_shard() {
+    use crate::pb::QueryIssueReason::{ShardTimeout, ShardUnavailable};
+    let addrs = ["http://10.0.0.7:9000", "http://10.0.0.8:9000"];
+    let coordinator = CoordinatorServiceImpl::new(addrs.map(String::from).to_vec());
+    let request = coordinator
+        .enter_request(Default::default(), None)
+        .unwrap()
+        .expect("the coordinator serves no request yet");
+    let (mut fanout, tx, _lane) = identity_fanout();
+    let (second_tx, _second) = mpsc::channel(1);
+    fanout.floor_txs.push(Some(second_tx));
+    fanout.udp_lanes.push(None);
+    fanout.reader_aborts.push(None);
+    fanout.scope = request.request_scope.clone();
+    tx.send((1, Err(Status::unavailable("queued at the deadline"))))
+        .await
+        .unwrap();
+    let passed = &mut ShardDeadline::new(tokio::time::Instant::now());
+    let error = fanout
+        .next_message_by(passed, &[None, None], true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable);
+    let standing = addrs.map(|addr| coordinator.health.standing(addr));
+    assert_eq!(standing, [Some(ShardTimeout), Some(ShardUnavailable)]);
 }
 
 /// At the shard timeout, the deliveries that were already queued are read,
