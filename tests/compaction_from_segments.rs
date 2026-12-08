@@ -942,7 +942,7 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     std::fs::create_dir_all(&fx.staged_dir).unwrap();
     std::fs::write(fx.staged_dir.join("junk"), b"torn").unwrap();
     write_rollback_marker(&fx);
-    pipestream_search::compaction::recover_interrupted(&fx.index_path);
+    pipestream_search::compaction::recover_interrupted(&fx.index_path).unwrap();
     fixture_helpers::assert_rolled_back(&fx);
     assert_eq!(
         SegmentCatalog::open(root)
@@ -971,14 +971,14 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     std::fs::write(&fx.backup_path, &fx.manifest_bytes).unwrap();
     std::fs::create_dir_all(&fx.staged_dir).unwrap();
     write_rollback_marker(&fx);
-    pipestream_search::compaction::recover_interrupted(&fx.index_path);
+    pipestream_search::compaction::recover_interrupted(&fx.index_path).unwrap();
     fixture_helpers::assert_rolled_back(&fx);
 
     // Torn staging without a marker (a crash during the build) is never
     // adopted: the catalog opens as it was and the leftover simply sits
     // there for the next run to refuse by name.
     std::fs::create_dir_all(&fx.staged_dir).unwrap();
-    pipestream_search::compaction::recover_interrupted(&fx.index_path);
+    pipestream_search::compaction::recover_interrupted(&fx.index_path).unwrap();
     assert_eq!(
         SegmentCatalog::open(root)
             .unwrap()

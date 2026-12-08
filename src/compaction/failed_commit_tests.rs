@@ -146,7 +146,7 @@ fn run_interrupted_rollbacks() {
         let index_path = config.index_path.clone().unwrap();
         INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
         let interrupted = std::panic::catch_unwind(|| {
-            crate::compaction::recover_interrupted(&index_path);
+            crate::compaction::recover_interrupted(&index_path).unwrap();
         })
         .is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));

@@ -236,12 +236,17 @@ that, and the rollback removes whatever `segments.json` is on disk instead
 (the cutover's publication, or one a Flush of the new generation published
 since), and with it every segment directory, so the catalog is again one
 that has published nothing. A rollback interrupted before settlement runs
-again on open; an open with neither marker nor settlement file syncs the
-marker parent before retiring leftover copies. A fresh shard with neither
-copy needs no cleanup. A marker that cannot be read, one of another format,
-or one that records a manifest copy when none that parses is on disk (a
-state the cutover never leaves) stops the open
-before anything changes. The generation the rollback returns to is the one
+again on open. An open with neither marker nor settlement file retires
+leftover copies only once the catalog's manifest reads, so an open refused
+on its catalog changes nothing, and syncs the marker parent before it
+retires them. A fresh shard with neither copy needs no cleanup. A marker
+that cannot be read, one of another format, or one that records a manifest
+copy when none that parses is on disk (a state the cutover never leaves)
+refuses the open before anything changes, and so does a marker or copy
+whose presence the open cannot check (any error but "not found"). Once the
+rollback has begun to change the shard, a failure is a hard stop (a panic),
+and the marker stays for the next open to run the rollback again. The
+generation the rollback returns to is the one
 the shard was on, which holds every row a Flush acked: the product's
 durability point is `Flush`, and no Flush acks and no WAL read serves a
 record until the cutover commits, nor while a marker is on disk with no

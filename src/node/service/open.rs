@@ -32,9 +32,9 @@ fn refuse_retired_artifacts(path: &Path) -> Result<(), String> {
 }
 
 /// Refuse retired artifacts, recover an interrupted catalog swap and
-/// compaction cutover, then refuse a source-managed catalog opened under
-/// another collection or with a WAL. Returns whether the catalog declares
-/// its generation.
+/// compaction cutover, retire the copies a finished cutover left, then
+/// refuse a source-managed catalog opened under another collection or with
+/// a WAL. Returns whether the catalog declares its generation.
 fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
@@ -43,9 +43,12 @@ fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     refuse_retired_artifacts(path)?;
     recover_segments_swap(path)
         .map_err(|error| format!("recover segment catalog swap {}: {error}", path.display()))?;
-    crate::compaction::recover_interrupted(path);
-    let Some(manifest) = crate::segments::SegmentCatalog::read_manifest(&segments_root(path))?
-    else {
+    crate::compaction::recover_interrupted(path)?;
+    // Copies a finished cutover left go only once the catalog reads, so an
+    // open refused on its catalog leaves the shard as it found it.
+    let manifest = crate::segments::SegmentCatalog::read_manifest(&segments_root(path))?;
+    crate::compaction::retire_leftover_copies(path)?;
+    let Some(manifest) = manifest else {
         return Ok(false);
     };
     if let Some(owner) = &manifest.source_owner {
