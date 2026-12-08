@@ -153,6 +153,15 @@ impl ShardState {
     }
 
     pub(in crate::node) fn check_catalog_publication(&self) -> Result<(), Status> {
+        if let Some(reason) = self
+            .pending_compaction
+            .as_ref()
+            .and_then(|commit| commit.uncertainty())
+        {
+            return Err(Status::failed_precondition(format!(
+                "active compaction is pending its closing flush: {reason}"
+            )));
+        }
         if matches!(self.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
             if shard.catalog().publication_is_uncertain())
         {

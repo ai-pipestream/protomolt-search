@@ -136,6 +136,7 @@ fn assert_rollback_inputs_kept(index_path: &Path, before: &BTreeSet<String>) {
 /// only the segments the live manifest publishes.
 pub(in crate::compaction) fn assert_settled(index_path: &Path) {
     assert!(!marker_path(index_path).exists());
+    assert!(!crate::compaction::settlement::settlement_path(index_path).exists());
     assert!(!manifest_backup_path(&crate::node::segments_root(index_path)).exists());
     assert!(!live_docs_backup_path(index_path).exists());
     assert_eq!(
@@ -285,7 +286,8 @@ async fn a_marker_gone_before_the_commit_removed_it_refuses_to_retire() {
         .expect_err("the commit never removed the marker");
     let marker = marker_path(&index_path).display().to_string();
     assert!(
-        status.message().contains(&marker) && status.message().contains("reopen the shard"),
+        status.message().contains(&marker)
+            && status.message().contains("offline for storage recovery"),
         "{status}"
     );
     assert_rollback_inputs_kept(&index_path, &before);
@@ -293,6 +295,9 @@ async fn a_marker_gone_before_the_commit_removed_it_refuses_to_retire() {
     drop(node);
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
+
+#[path = "settlement_tests.rs"]
+mod settlement;
 
 /// A sidecar the cutover cannot keep refuses the install before its
 /// marker: nothing is published, staged or copied, and the same request
