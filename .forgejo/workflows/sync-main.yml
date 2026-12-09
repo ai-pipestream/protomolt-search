@@ -4,13 +4,14 @@ name: sync-main
 # fast-forwarded, nothing is ever forced, and a split (each side holding
 # commits the other lacks) moves nothing and opens one GitHub issue. The
 # rules live in scripts/sync-main.sh. A push to Forgejo main syncs GitHub at
-# once; the schedule catches work that lands on GitHub first.
+# once; the daily schedule catches work that lands on GitHub first, and a
+# manual dispatch catches it sooner.
 on:
   push:
     branches:
       - main
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
 permissions:
