@@ -76,7 +76,9 @@ fn stored_header(path: &std::path::Path) -> DocumentCatalogHeader {
     let metadata = read
         .open_table(redb::TableDefinition::<&str, &[u8]>::new("metadata"))
         .unwrap();
-    DocumentCatalogHeader::decode(metadata.get("header").unwrap().unwrap().value()).unwrap()
+    let header =
+        DocumentCatalogHeader::decode(metadata.get("header").unwrap().unwrap().value()).unwrap();
+    header
 }
 
 #[test]
@@ -773,7 +775,8 @@ fn stored_operation(path: &std::path::Path, key: &[u8]) -> Vec<u8> {
     let operations = transaction
         .open_table(redb::TableDefinition::<&[u8], &[u8]>::new("operations"))
         .unwrap();
-    operations.get(key).unwrap().unwrap().value().to_vec()
+    let value = operations.get(key).unwrap().unwrap().value().to_vec();
+    value
 }
 
 #[test]

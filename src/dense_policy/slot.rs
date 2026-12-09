@@ -1,6 +1,7 @@
 //! The policy a coordinator serves, replaceable while it serves.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::DenseExecutionPolicy;
@@ -10,12 +11,15 @@ use super::DenseExecutionPolicy;
 /// starts after it; `optimize_lock` guards single-flight `OptimizeDensePolicy`
 /// sweeps across all clones, and `install_lock` serializes background disk
 /// persistence with the in-memory `Arc` swap without blocking `current()`.
+/// The slot also counts each time resolving an `AUTO` plan found its policy
+/// drifted, apart from the times any other slot's policy was.
 #[derive(Debug, Default)]
 pub struct PolicySlot {
     current: RwLock<Option<Arc<DenseExecutionPolicy>>>,
     path: Option<PathBuf>,
     optimize_lock: tokio::sync::Mutex<()>,
     install_lock: tokio::sync::Mutex<()>,
+    drifts: AtomicU64,
 }
 
 impl PolicySlot {
@@ -25,6 +29,7 @@ impl PolicySlot {
             path,
             optimize_lock: tokio::sync::Mutex::new(()),
             install_lock: tokio::sync::Mutex::new(()),
+            drifts: AtomicU64::new(0),
         }
     }
 
@@ -37,6 +42,19 @@ impl PolicySlot {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// Count one time resolving an `AUTO` plan found the policy served from
+    /// this slot no longer describes the live fleet: on the process metric
+    /// and on this slot, always together.
+    pub(crate) fn record_drift(&self) {
+        self.drifts.fetch_add(1, Ordering::Relaxed);
+        crate::metrics::record_dense_policy_drift();
+    }
+
+    /// Drifts recorded on this slot.
+    pub(crate) fn drifts(&self) -> u64 {
+        self.drifts.load(Ordering::Relaxed)
     }
 
     /// Claim single-flight execution for an `OptimizeDensePolicy` sweep.
@@ -77,13 +95,13 @@ mod tests {
     use std::task::Poll;
     use std::time::Duration;
 
+    use super::super::save_tests::scratch;
     use super::super::tests::{document, point};
     use super::{DenseExecutionPolicy, PolicySlot};
 
     #[tokio::test]
     async fn an_install_whose_caller_went_away_still_serves_what_it_saved() {
-        let dir = std::env::temp_dir().join(format!("dense-slot-drop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("slot-drop");
         let path = dir.join("policy.binpb");
         let slot = Arc::new(PolicySlot::new(None, Some(path.clone())));
         let policy =
@@ -113,8 +131,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_slot_installs_keep_serving_and_persisted_fingerprints_identical() {
-        let dir = std::env::temp_dir().join(format!("dense-slot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("slot");
         let path = dir.join("policy.binpb");
         let slot = Arc::new(PolicySlot::new(None, Some(path.clone())));
         let running = Arc::new(AtomicBool::new(true));

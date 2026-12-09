@@ -10,12 +10,15 @@ mod from_segments;
 mod preflight;
 mod recovery;
 mod rollback;
+mod settlement;
+pub(crate) use settlement::refuse_unsettled;
 mod shadow;
 #[cfg(all(test, feature = "net"))]
 mod tests;
 
 pub(crate) use self::recovery::PendingCommit;
 pub use self::rollback::recover_interrupted;
+pub(crate) use self::rollback::retire_leftover_copies;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +53,7 @@ const STALLED_TAIL_PASSES: u64 = 8;
 /// Concurrent analysis streams the build and tail open per spec.
 const ANALYSIS_STREAMS: usize = 2;
 /// The commit marker's format, for a reader that finds a newer one.
-const MARKER_FORMAT: u32 = 2;
+const MARKER_FORMAT: u32 = 3;
 
 /// The analyzer the build and the tail share: [`crate::reshard::Analyzer`]
 /// over the node's own backend.

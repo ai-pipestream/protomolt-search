@@ -39,10 +39,11 @@ fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
     };
+    crate::compaction::refuse_unsettled(path)?;
     refuse_retired_artifacts(path)?;
     recover_segments_swap(path)
         .map_err(|error| format!("recover segment catalog swap {}: {error}", path.display()))?;
-    crate::compaction::recover_interrupted(path);
+    crate::compaction::recover_interrupted(path)?;
     let Some(manifest) = crate::segments::SegmentCatalog::read_manifest(&segments_root(path))?
     else {
         return Ok(false);
@@ -267,6 +268,11 @@ impl NodeServiceImpl {
             .with_live_docs(live_docs)?
             .with_phrase_index(phrase_index);
         write_shard(&service.state).multi_res_vectors = multi_res_vectors;
+        // Copies a finished cutover left go last, so a refused open leaves
+        // them for the next one.
+        if let Some(path) = &service.config.index_path {
+            crate::compaction::retire_leftover_copies(path)?;
+        }
         Ok(service)
     }
 }

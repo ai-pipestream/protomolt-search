@@ -40,6 +40,8 @@ mod snapshot;
 mod registry_tests;
 #[cfg(test)]
 mod seam_tests;
+#[cfg(test)]
+pub(crate) use registry_tests::sample;
 
 pub use gauges::{
     GaugeProvider, MemberGaugeProvider, MemberGauges, PeerRejectionGauges, ShardGauges,

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::segments::SegmentCatalog;
+use crate::segments::{SegmentCatalog, SegmentSetManifest};
 
-use super::rollback::recover_interrupted;
+use super::rollback::roll_back_own_cutover;
+use super::settlement::Settlement;
 use super::{live_docs_backup_path, manifest_backup_path, marker_path};
 
 /// The on-disk commit marker (`<index path>.compact-commit`): written
@@ -22,7 +23,6 @@ pub(super) struct CommitMarker {
     /// The from-segments path (a catalog without a WAL) writes no
     /// rewritten generation: both generations above are 0 and a rollback
     /// removes no log.
-    #[serde(default)]
     pub(super) walless: bool,
     pub(super) work_dir: PathBuf,
     /// The outputs staged under the catalog and the inputs they
@@ -32,29 +32,34 @@ pub(super) struct CommitMarker {
     /// Whether the cutover kept the live-docs sidecar it found; without
     /// one there was none, and a rollback removes any a flush wrote since.
     pub(super) live_docs_kept: bool,
+    /// Whether the cutover kept a copy of the segment-set manifest it
+    /// found; without one the catalog had published none, and a rollback
+    /// removes the manifest the cutover published.
+    pub(super) manifest_kept: bool,
 }
 
 /// A cutover that has swapped state and files but not yet committed. Its
-/// closing flush commits it once the images are on disk, and while that
-/// fails every later `Flush` retries.
+/// closing flush commits it once the images are on disk. A failure retains
+/// the pending owner and its rollback inputs.
 #[derive(Debug)]
 pub(crate) struct PendingCommit {
     pub(super) index_path: PathBuf,
     pub(super) marker: CommitMarker,
-    /// Set once this commit has removed the marker, so a retry after a
-    /// failed directory sync only syncs.
-    pub(super) marker_removed: bool,
+    pub(super) settlement: Settlement,
 }
 
 impl PendingCommit {
-    /// Commit: remove the marker (the commit point, fsynced), then retire
-    /// what the marker lists. An error leaves the commit to retry: the
-    /// marker is still on disk, or its removal is not yet durable, so the
-    /// next open could still roll the cutover back. Retirement failures are
-    /// logged, not returned — the commit already happened and nothing that
-    /// remains can be mistaken for live state.
+    pub(crate) fn uncertainty(&self) -> Option<&str> {
+        match &self.settlement {
+            Settlement::Uncertain(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// Retire replaced inputs only after the marker removal is durable.
+    /// Cleanup failures can leave unreferenced files for offline retirement.
     pub(crate) fn complete(&mut self) -> std::io::Result<()> {
-        self.remove_marker()?;
+        self.settlement.finish(&self.index_path, &self.marker)?;
         let retire_dir = |dir: &Path| {
             if dir.exists() {
                 if let Err(error) = std::fs::remove_dir_all(dir) {
@@ -82,39 +87,6 @@ impl PendingCommit {
         retire_file(&manifest_backup_path(&root));
         retire_file(&live_docs_backup_path(&self.index_path));
         Ok(())
-    }
-
-    /// Remove the marker and sync its directory: the commit point. A
-    /// marker that is gone although this commit never removed it leaves no
-    /// way to tell what is live, so the commit refuses rather than retire
-    /// what a rollback may have made live again. The retry after a failed
-    /// sync relies on the filesystem failing a sync again while the
-    /// removal is not durable, as a journaling filesystem does.
-    fn remove_marker(&mut self) -> std::io::Result<()> {
-        let path = marker_path(&self.index_path);
-        if !self.marker_removed {
-            #[cfg(test)]
-            injected(CommitFault::Removal)?;
-            std::fs::remove_file(&path).map_err(|error| {
-                let remedy = if error.kind() == std::io::ErrorKind::NotFound {
-                    "; it went missing before this cutover committed, so the cutover cannot \
-                     commit: reopen the shard, which serves what is on disk"
-                } else {
-                    ""
-                };
-                std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "remove the commit marker {}: {error}{remedy}",
-                        path.display()
-                    ),
-                )
-            })?;
-            self.marker_removed = true;
-        }
-        #[cfg(test)]
-        injected(CommitFault::DirectorySync)?;
-        crate::postings::fsync_parent(&path)
     }
 }
 
@@ -147,11 +119,34 @@ pub(super) fn keep_live_docs(index_path: &Path) -> std::io::Result<bool> {
     Ok(found)
 }
 
+/// Keep a copy of the segment-set manifest as the cutover finds it, for a
+/// rollback to write back. Returns the manifest, `None` when the catalog
+/// has published none: there is nothing to copy, and the marker says so.
+/// A manifest that is there but cannot be read refuses the cutover, since
+/// the rollback of a marker that records none removes whatever manifest is
+/// on disk and every segment.
+pub(super) fn keep_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
+    let manifest = SegmentCatalog::read_manifest(root)?;
+    if let Some(manifest) = &manifest {
+        crate::segments::write_manifest_file(&manifest_backup_path(root), manifest)?;
+    }
+    Ok(manifest)
+}
+
 /// A test's injected failure at `step`, once, when one is armed there.
 #[cfg(test)]
-fn injected(step: CommitFault) -> std::io::Result<()> {
+pub(super) fn injected(step: CommitFault) -> std::io::Result<()> {
     if FAIL_COMMIT.with(|fail| fail.get() == Some(step)) {
         FAIL_COMMIT.with(|fail| fail.set(None));
+        if step == CommitFault::InterruptedUnlink {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if matches!(
+            step,
+            CommitFault::UnlinkIo | CommitFault::UnlinkLandedIo | CommitFault::SyncIo
+        ) {
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        }
         return Err(std::io::Error::other(format!(
             "injected commit failure at {step:?}"
         )));
@@ -163,10 +158,14 @@ fn injected(step: CommitFault) -> std::io::Result<()> {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CommitFault {
-    /// The marker's removal fails and the marker stays.
+    /// Retryable interruption before the unlink is issued.
     Removal,
-    /// The removal lands and the directory sync after it fails.
+    /// Retryable interruption before the directory sync is issued.
     DirectorySync,
+    InterruptedUnlink,
+    UnlinkIo,
+    UnlinkLandedIo,
+    SyncIo,
 }
 
 #[cfg(test)]
@@ -226,7 +225,7 @@ pub(super) fn write_marker_or_roll_back(
     };
     let landed = marker_on_disk(index_path, marker);
     if landed == Some(true) {
-        recover_interrupted(index_path);
+        roll_back_own_cutover(index_path);
     }
     Err(MarkerNotWritten {
         status: tonic::Status::internal(format!("write the compaction marker: {error}")),
