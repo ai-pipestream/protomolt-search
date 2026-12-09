@@ -10,12 +10,15 @@ mod from_segments;
 mod preflight;
 mod recovery;
 mod rollback;
+mod settlement;
+pub(crate) use settlement::refuse_unsettled;
 mod shadow;
 #[cfg(all(test, feature = "net"))]
 mod tests;
 
 pub(crate) use self::recovery::PendingCommit;
 pub use self::rollback::recover_interrupted;
+pub(crate) use self::rollback::retire_leftover_copies;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

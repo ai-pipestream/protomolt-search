@@ -40,6 +40,9 @@
 //! this same executable (the crash harnesses under `tests/`) spawns through
 //! [`ForkGuarded`]; `tests/fork_window.rs` pins the window through the
 //! document catalog's lock.
+//!
+//! `reexecuted_alone` spawns the lib test binary the same way, to run one
+//! test in a process of its own.
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{RwLock, RwLockReadGuard};
 
@@ -93,6 +96,38 @@ impl ForkGuarded for Command {
         self.stdout(Stdio::piped()).stderr(Stdio::piped());
         spawn_guarded(self)?.wait_with_output()
     }
+}
+
+/// Runs the named lib test alone in a child process, where no other test
+/// moves the process-wide state it reads, and returns true. In that child
+/// returns false, so the test body runs. The child is the process that finds
+/// its parent's id under `marker`; any other value there is not this
+/// helper's, and the test is still run in a child. The child must report
+/// exactly one test run: a name that matched nothing would otherwise pass
+/// without testing anything.
+#[cfg(test)]
+pub(crate) fn reexecuted_alone(marker: &str, test: &str, what: &str) -> bool {
+    let parent = std::os::unix::process::parent_id().to_string();
+    if std::env::var(marker).is_ok_and(|spawned_by| spawned_by == parent) {
+        return false;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(marker, std::process::id().to_string())
+        .output_guarded()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "isolated {what} test failed:\n{}\n{}",
+        stdout,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "isolated {what} test did not run {test}:\n{stdout}"
+    );
+    true
 }
 
 /// Descriptors a child may have: past this the hook rejects (`EMFILE`)

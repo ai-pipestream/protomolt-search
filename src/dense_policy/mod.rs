@@ -20,7 +20,7 @@
 //! measured faster by the margin [`MAX_SPEED_RATIO_PPM`] sets, and only on
 //! that hardware.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use prost::Message;
@@ -29,6 +29,8 @@ use crate::pb::{DenseExecutionPolicyDocument, DensePolicyPoint};
 
 mod hardware;
 mod qualify;
+#[cfg(test)]
+mod save_tests;
 mod slot;
 #[cfg(test)]
 mod tests;
@@ -48,8 +50,6 @@ pub const MAX_SPEED_RATIO_PPM: u32 = 900_000;
 
 /// The fewest sample queries a sweep measures.
 pub const MIN_MEASURED_QUERIES: u32 = 64;
-
-static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Selectivity of a request without a filter: the whole corpus.
 pub const UNFILTERED_PPM: u32 = 1_000_000;
@@ -113,27 +113,26 @@ impl DenseExecutionPolicy {
     /// temporary file renamed into place with parent-directory fsync so
     /// concurrent saves never race and readers never see a partial policy.
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.save_through(path, &unique_sibling(path)?)
+    }
+
+    /// `save` through the temporary file named. A name already taken
+    /// refuses, and both that file and `path` stay as they were.
+    fn save_through(&self, path: &Path, temporary: &Path) -> Result<(), String> {
         let bytes = self.document.encode_to_vec();
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("policy");
-        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let temporary =
-            path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
         let write = || -> std::io::Result<()> {
             use std::io::Write;
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&temporary)?;
+                .open(temporary)?;
             if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-                let _ = std::fs::remove_file(&temporary);
+                let _ = std::fs::remove_file(temporary);
                 return Err(err);
             }
             drop(file);
-            if let Err(err) = std::fs::rename(&temporary, path) {
-                let _ = std::fs::remove_file(&temporary);
+            if let Err(err) = std::fs::rename(temporary, path) {
+                let _ = std::fs::remove_file(temporary);
                 return Err(err);
             }
             let parent = match path.parent() {
@@ -228,6 +227,25 @@ impl DenseExecutionPolicy {
         &self.document
     }
 }
+
+/// A hidden sibling of `path` that no other call in this process is given:
+/// the temporary file of one save. A path that names no file (`/`, or one
+/// ending in `..`) has no sibling and is refused.
+fn unique_sibling(path: &Path) -> Result<PathBuf, String> {
+    static DRAWN: AtomicU64 = AtomicU64::new(0);
+    let file_name = path.file_name().ok_or_else(|| {
+        format!(
+            "write dense execution policy {}: the path names no file",
+            path.display()
+        )
+    })?;
+    let seq = DRAWN.fetch_add(1, Ordering::Relaxed);
+    let mut sibling = std::ffi::OsString::from(".");
+    sibling.push(file_name);
+    sibling.push(format!(".tmp.{}.{seq}", std::process::id()));
+    Ok(path.with_file_name(sibling))
+}
+
 /// Filter selectivity in parts per million: `admitted` rows of `rows`,
 /// floored, never below 1 when anything is admitted, and the whole corpus
 /// (1,000,000) when nothing filters.

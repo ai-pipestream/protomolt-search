@@ -16,13 +16,12 @@ mod startup;
 
 use common::policy::assert_auto_follows;
 use common::{start_node, unit_vectors};
-use pipestream_search::coordinator::{CoordinatorServiceImpl, FanoutLimits};
+use pipestream_search::coordinator::{dense_policy_drifts, CoordinatorServiceImpl, FanoutLimits};
 use pipestream_search::dense_policy::{
     fleet_fingerprint, local_host_profile, DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES,
 };
 use pipestream_search::harness::start_relay;
 use pipestream_search::hnsw::HNSW;
-use pipestream_search::metrics::dense_policy_drift_total;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
@@ -251,14 +250,13 @@ async fn topology_scale_out_fails_auto_closed_on_corpus_fingerprint_while_host_s
 
     let direct_two_shard = CoordinatorServiceImpl::new(addrs.clone())
         .with_dense_execution_policy(DenseExecutionPolicy::from_document(relay_doc).unwrap());
-    let before_relay_drift = dense_policy_drift_total();
     let relay_to_direct = run_auto(&direct_two_shard, 10).await;
     assert_eq!(relay_to_direct.resolved_mode, Mode::Exhaustive as i32);
     assert!(!relay_to_direct.policy_qualified);
     assert!(relay_to_direct
         .fallback_reason
         .contains("corpus_fingerprint"));
-    assert!(dense_policy_drift_total() > before_relay_drift);
+    assert_eq!(dense_policy_drifts(&direct_two_shard), 1);
 
     let two_shard_base = CoordinatorServiceImpl::new(addrs.clone());
     let two_shard_doc = SearchService::optimize_dense_policy(
@@ -284,7 +282,6 @@ async fn topology_scale_out_fails_auto_closed_on_corpus_fingerprint_while_host_s
     three_addrs.push(addr2);
     let scaled_out = CoordinatorServiceImpl::new(three_addrs)
         .with_dense_execution_policy(DenseExecutionPolicy::from_document(two_shard_doc).unwrap());
-    let before_scale_drift = dense_policy_drift_total();
     let scale_out_res = run_auto(&scaled_out, 10).await;
     assert_eq!(scale_out_res.resolved_mode, Mode::Exhaustive as i32);
     assert_eq!(
@@ -293,7 +290,7 @@ async fn topology_scale_out_fails_auto_closed_on_corpus_fingerprint_while_host_s
     );
     assert!(!scale_out_res.policy_qualified);
     assert!(scale_out_res.fallback_reason.contains("corpus_fingerprint"));
-    assert!(dense_policy_drift_total() > before_scale_drift);
+    assert_eq!(dense_policy_drifts(&scaled_out), 1);
 
     relay_handle.abort();
     for h in handles {
@@ -330,13 +327,12 @@ async fn foreign_hardware_drifts_auto_closed_and_mixed_relay_children_clear_host
     foreign_doc.hardware_fingerprint = fleet_fingerprint(&foreign_doc.hosts);
     let foreign = CoordinatorServiceImpl::new(addrs.clone())
         .with_dense_execution_policy(DenseExecutionPolicy::from_document(foreign_doc).unwrap());
-    let before_hw_drift = dense_policy_drift_total();
     let hw_out = run_auto(&foreign, 10).await;
     assert_eq!(hw_out.resolved_mode, Mode::Exhaustive as i32);
     assert_eq!(hw_out.coverage, DenseCoverage::ExhaustiveCertified as i32);
     assert!(!hw_out.policy_qualified);
     assert!(hw_out.fallback_reason.contains("hardware_fingerprint"));
-    assert!(dense_policy_drift_total() > before_hw_drift);
+    assert_eq!(dense_policy_drifts(&foreign), 1);
 
     let mut c0 = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
     let r0 = c0

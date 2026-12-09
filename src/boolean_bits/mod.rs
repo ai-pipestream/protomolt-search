@@ -162,15 +162,15 @@ impl Bits {
         }
         let (first, last) = (start / 64, (end - 1) / 64);
         let mut count = 0usize;
-        for wi in first..=last {
-            let mut word = self.words[wi];
-            if wi == first {
-                word &= u64::MAX << (start % 64);
+        for (offset, &word) in self.words[first..=last].iter().enumerate() {
+            let mut masked = word;
+            if offset == 0 {
+                masked &= u64::MAX << (start % 64);
             }
-            if wi == last && !end.is_multiple_of(64) {
-                word &= (1u64 << (end % 64)) - 1;
+            if offset == last - first && !end.is_multiple_of(64) {
+                masked &= (1u64 << (end % 64)) - 1;
             }
-            count += word.count_ones() as usize;
+            count += masked.count_ones() as usize;
         }
         count
     }

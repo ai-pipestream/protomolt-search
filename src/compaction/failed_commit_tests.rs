@@ -146,7 +146,7 @@ fn run_interrupted_rollbacks() {
         let index_path = config.index_path.clone().unwrap();
         INTERRUPT_ROLLBACK.with(|left| left.set(Some(steps)));
         let interrupted = std::panic::catch_unwind(|| {
-            crate::compaction::recover_interrupted(&index_path);
+            crate::compaction::recover_interrupted(&index_path).unwrap();
         })
         .is_err();
         INTERRUPT_ROLLBACK.with(|left| left.set(None));
@@ -220,7 +220,7 @@ async fn a_restart_after_a_failed_marker_sync_serves_every_row_a_flush_acked() {
 }
 
 /// A marker with no manifest copy beside it is a state the cutover never
-/// leaves: the open stops before it changes anything.
+/// leaves: the open refuses, naming the marker, before it changes anything.
 fn run_marker_without_its_copy() {
     use crate::compaction::recovery::{write_marker, CommitMarker};
     let mut fixture = Fixture::new();
@@ -252,16 +252,22 @@ fn run_marker_without_its_copy() {
     let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
     let before = std::fs::read(&manifest).unwrap();
 
-    let refusal = std::panic::catch_unwind(|| crate::compaction::recover_interrupted(&index_path))
-        .expect_err("the open stops");
-    let message = refusal.downcast_ref::<String>().unwrap();
-    assert!(message.contains("resolve by hand"), "{message}");
+    let refusal = match std::panic::catch_unwind(|| NodeServiceImpl::open(config, None)) {
+        Ok(Err(refusal)) => refusal,
+        Ok(Ok(_)) => panic!("the open went on past a marker without its manifest copy"),
+        Err(_) => panic!("the open panicked instead of refusing"),
+    };
+    let named = marker_path(&index_path).display().to_string();
+    assert!(
+        refusal.contains("resolve by hand") && refusal.contains(&named),
+        "{refusal}"
+    );
     assert!(rewritten.is_dir() && sidecar.is_file() && marker_path(&index_path).is_file());
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_marker_without_its_manifest_copy_stops_the_open_before_any_change() {
+async fn a_marker_without_its_manifest_copy_refuses_the_open_before_any_change() {
     tokio::task::spawn_blocking(run_marker_without_its_copy)
         .await
         .unwrap();
@@ -345,4 +351,31 @@ fn run_keep_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sidecar_the_cutover_cannot_keep_refuses_it_before_the_marker_on_the_wal_path() {
     tokio::task::spawn_blocking(run_keep_refused).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_commit_keeps_both_wal_generations_and_refuses_the_feed() {
+    tokio::task::spawn_blocking(|| {
+        let fixture = Fixture::new();
+        fixture.append(0);
+        fixture.node.flush_index().unwrap();
+        FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::SyncIo)));
+        let error = fixture
+            .node
+            .compact_shard(&CompactShardRequest::default())
+            .unwrap_err();
+        assert!(
+            error.message().contains("settlement is uncertain"),
+            "{error}"
+        );
+        assert!(fixture.node.flush_index().is_err());
+        let status = read_wal_from(&fixture.node, 1).unwrap_err();
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+        let dir = wal::wal_dir(fixture.config.index_path.as_ref().unwrap());
+        for generation in [0, 1] {
+            assert!(wal::gen_dir(&dir, generation).is_dir());
+        }
+    })
+    .await
+    .unwrap();
 }

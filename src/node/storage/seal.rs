@@ -159,7 +159,7 @@ impl NodeServiceImpl {
     /// pending: an install whose marker write failed and left a marker it
     /// cannot read or that is not its own, or something outside the node,
     /// left it. The next open rolls the shard back to
-    /// the catalog its cutover found, or stops if it cannot read the marker;
+    /// the catalog its cutover found, or refuses if it cannot read the marker;
     /// either way a seal (and so a Flush, which freezes its tail first), a
     /// publication or a snapshot install now would ack or publish what that
     /// open does not serve. Removing the marker and any manifest copy while
@@ -186,7 +186,7 @@ impl NodeServiceImpl {
                 crate::compaction::manifest_backup_path(&crate::node::segments_root(index_path));
             return Err(Status::failed_precondition(format!(
                 "compaction marker {} is on disk with no cutover pending: the next open rolls \
-                 this shard back to the catalog its cutover found, or stops if it cannot read \
+                 this shard back to the catalog its cutover found, or refuses if it cannot read \
                  the marker, so nothing is flushed, sealed, published or read from the WAL \
                  while it is there. Remove the marker by hand, and {} where its cutover kept \
                  one, and sync their directories, to go on serving the shard as it is",

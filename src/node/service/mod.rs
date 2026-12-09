@@ -110,6 +110,9 @@ impl NodeServiceImpl {
         {
             panic!("{error}");
         }
+        if let Some(path) = &config.index_path {
+            crate::compaction::refuse_unsettled(path).unwrap_or_else(|reason| panic!("{reason}"));
+        }
         let wal = open_wal(index.as_ref(), &config);
         let mapped_binding = wal.as_ref().and_then(|wal| {
             crate::reshard::read_generation_binding(wal.dir())

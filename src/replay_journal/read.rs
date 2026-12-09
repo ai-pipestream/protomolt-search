@@ -1,7 +1,7 @@
 //! Bounded pagination over the accepted prefix.
 
 use prost::Message;
-use redb::ReadableDatabase;
+use redb::{ReadableDatabase, ReadableTable};
 use tonic::Status;
 
 use super::{storage, ReplayJournal, FRAMES, MAX_FRAME_BYTES, META};

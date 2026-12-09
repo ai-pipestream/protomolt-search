@@ -44,17 +44,19 @@ async fn a_named_depth_falls_back_exhaustively_when_no_point_serves_it() {
     assert!(outcome.policy_qualified, "{}", outcome.fallback_reason);
     assert_eq!(outcome.candidate_depth, 24);
 
-    // No point measured the named depth.
-    let other_depth = auto_at(&bound(&live, 10), &qvec, 24).await;
+    // No point measured the named depth. That is no drift.
+    let unmeasured = bound(&live, 10);
+    let other_depth = auto_at(&unmeasured, &qvec, 24).await;
     assert_exhaustive_because(&other_depth, "measured no point");
+    assert_eq!(dense_policy_drifts(&unmeasured), 0);
 
     // The corpus moved on under a policy that did measure it.
     let mut stale = live.clone();
     stale.corpus_generation += 1;
-    let before = dense_policy_drift_total();
-    let drifted = auto_at(&bound(&stale, 24), &qvec, 24).await;
+    let moved_on = bound(&stale, 24);
+    let drifted = auto_at(&moved_on, &qvec, 24).await;
     assert_exhaustive_because(&drifted, "corpus_generation");
-    assert!(dense_policy_drift_total() > before);
+    assert_eq!(dense_policy_drifts(&moved_on), 1);
 
     // A depth nothing can use is still refused: on a mode the caller fixed,
     // and on AUTO without a policy to select a point from.

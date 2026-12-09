@@ -1,5 +1,5 @@
 //! Capability-drift fallback (`BITPLANE_STAGED` on non-staging fleets) fails
-//! closed to `EXHAUSTIVE` and increments `turbovec_dense_policy_drift_total`.
+//! closed to `EXHAUSTIVE` and counts one drift for each request.
 
 use super::*;
 use common::fit_calibration;
@@ -115,11 +115,11 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
     let coordinator = base.with_dense_execution_policy(staged_policy_for(&live, 5, 20, 32));
     let qvec = unit_vectors(1, DIM, 0x4A5E_7002);
 
-    for prec in [
+    let precisions = [
         DensePrecisionRequest::Quantized,
         DensePrecisionRequest::Fp32,
-    ] {
-        let before = dense_policy_drift_total();
+    ];
+    for (prec, drifts) in precisions.into_iter().zip(1..) {
         let outcome = run_query(&coordinator, auto_precision_request(&qvec, 5, prec))
             .await
             .dense_execution
@@ -134,7 +134,7 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
             "{}",
             outcome.fallback_reason
         );
-        assert!(dense_policy_drift_total() > before, "prec={prec:?}");
+        assert_eq!(dense_policy_drifts(&coordinator), drifts, "prec={prec:?}");
     }
     for h in handles {
         h.abort();
