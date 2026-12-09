@@ -5,7 +5,7 @@
       "matchManagers": ["cargo"],
       "matchFileNames": ["Cargo.toml"],
       "matchPackageNames": ["openraft"],
-      "allowedVersions": "=0.9.25"
+      "allowedVersions": "=0.9.26"
     },
     {
       "matchManagers": ["cargo"],
@@ -22,7 +22,7 @@
     {
       "matchManagers": ["cargo"],
       "matchFileNames": ["Cargo.toml", "benchmarks/ann/Cargo.toml"],
-      "matchDepNames": ["turbo-client", "turbo-sha256"],
+      "matchDepNames": ["turbo-client", "turbo-glossary", "turbo-sha256"],
       "groupName": "turboembed"
     }
   ]

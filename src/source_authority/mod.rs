@@ -169,6 +169,15 @@ fn storage(error: impl std::fmt::Display) -> Status {
     Status::internal(format!("source authority storage: {error}"))
 }
 
+fn exclusive_open(error: redb::DatabaseError) -> Status {
+    match error {
+        redb::DatabaseError::DatabaseAlreadyOpen | redb::DatabaseError::LockProtocolMismatch => {
+            Status::failed_precondition(format!("source authority exclusive file lock: {error}"))
+        }
+        other => storage(other),
+    }
+}
+
 fn corrupt(error: impl std::fmt::Display) -> Status {
     Status::data_loss(format!("source authority state: {error}"))
 }

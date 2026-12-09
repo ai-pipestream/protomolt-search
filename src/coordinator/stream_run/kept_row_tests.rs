@@ -10,6 +10,8 @@ use crate::pb::{
     DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, StreamSearchBatch,
 };
 
+#[path = "certificate_tests.rs"]
+mod certificate_tests;
 #[path = "late_delivery_tests.rs"]
 mod late_delivery_tests;
 

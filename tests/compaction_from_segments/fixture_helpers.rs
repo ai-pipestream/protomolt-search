@@ -75,7 +75,7 @@ pub(super) fn write_rollback_marker(fixture: &RollbackFixture) {
     std::fs::write(
         &fixture.marker_path,
         serde_json::json!({
-            "format": 2,
+            "format": 3,
             "old_wal_generation": 0,
             "new_wal_generation": 0,
             "walless": true,
@@ -83,6 +83,7 @@ pub(super) fn write_rollback_marker(fixture: &RollbackFixture) {
             "staged_segments": ["cmp-000007-0000"],
             "replaced_segments": ["seg-00000001"],
             "live_docs_kept": true,
+            "manifest_kept": true,
         })
         .to_string(),
     )
