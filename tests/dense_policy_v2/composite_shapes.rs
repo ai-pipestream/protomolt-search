@@ -350,5 +350,8 @@ async fn a_streaming_point_qualifies_single_leaf_streams_only() {
                 out.fallback_reason
             );
         }
+        // A route no point measures and a point that does not qualify are
+        // fallbacks under a policy that still describes the fleet.
+        assert_eq!(dense_policy_drifts(&coordinator), 0, "stream={stream}");
     }
 }

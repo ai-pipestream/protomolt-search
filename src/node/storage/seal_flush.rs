@@ -203,10 +203,8 @@ impl NodeServiceImpl {
     /// record whether the files now hold everything the shard serves.
     fn complete_flush(&self, guard: &mut ShardState) -> Result<(), Status> {
         // Finalize any pending compaction cutover now that its images are
-        // durable. A commit that fails stays pending and this Flush acks
-        // nothing, since the next open would roll the cutover back: the
-        // next Flush retries it, and compaction, snapshot installs, segment
-        // publication and WAL reads keep refusing until one commits.
+        // durable. Retain ownership on error so publication and export
+        // remain fenced even if the marker has disappeared.
         if let Some(pending) = guard.pending_compaction.as_mut() {
             pending
                 .complete()

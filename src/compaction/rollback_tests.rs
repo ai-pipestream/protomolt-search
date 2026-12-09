@@ -152,8 +152,7 @@ fn a_marker_of_another_format_is_refused_by_its_format() {
         "live_docs_kept": true,
     });
     std::fs::write(marker_path(&index_path), older.to_string()).unwrap();
-    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
-    let message = refusal.downcast_ref::<String>().unwrap();
+    let message = recover_interrupted(&index_path).unwrap_err();
     assert!(
         message.contains("has format 2 and this build rolls back only format"),
         "{message}"
@@ -173,8 +172,7 @@ fn a_manifest_copy_that_does_not_parse_stops_the_rollback_before_any_change() {
     std::fs::write(&live, b"the compacted manifest").unwrap();
     std::fs::write(manifest_backup_path(&root), b"{ torn").unwrap();
     super::super::recovery::write_marker(&index_path, &marker(true)).unwrap();
-    let refusal = std::panic::catch_unwind(|| recover_interrupted(&index_path)).unwrap_err();
-    let message = refusal.downcast_ref::<String>().unwrap();
+    let message = recover_interrupted(&index_path).unwrap_err();
     assert!(
         message.contains("does not parse") && message.contains("resolve by hand"),
         "{message}"
@@ -207,4 +205,151 @@ fn an_unreadable_segment_entry_stops_the_rollback_by_name() {
     remove_unpublished_segments(&root, None);
     assert!(!staged.exists(), "an unpublished segment it can read goes");
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+/// Copies left without a marker: the manifest copy, and the live-docs copy
+/// beside the sidecar holding `b"flushed"`.
+fn shard_with_leftover_copies(label: &str) -> (PathBuf, [PathBuf; 2]) {
+    let index = shard_with_sidecar(label, Some(b"flushed"));
+    let root = crate::node::segments_root(&index);
+    std::fs::create_dir_all(&root).unwrap();
+    let copy = manifest_backup_path(&root);
+    std::fs::write(&copy, b"saved manifest").unwrap();
+    keep_live_docs(&index).unwrap();
+    (index.clone(), [copy, live_docs_backup_path(&index)])
+}
+
+fn assert_copies_kept([copy, sidecar_copy]: &[PathBuf; 2]) {
+    assert_eq!(std::fs::read(copy).unwrap(), b"saved manifest");
+    assert_eq!(std::fs::read(sidecar_copy).unwrap(), b"flushed");
+}
+
+#[test]
+fn absent_marker_cleanup_syncs_its_parent_before_removing_either_copy() {
+    use crate::compaction::recovery::{CommitFault, FAIL_COMMIT};
+    let (index, copies) = shard_with_leftover_copies("absent-sync");
+    FAIL_COMMIT.with(|fault| fault.set(Some(CommitFault::SyncIo)));
+    let refusal = retire_leftover_copies(&index).unwrap_err();
+    assert!(refusal.contains("before retiring copies"), "{refusal}");
+    assert_copies_kept(&copies);
+    std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
+}
+
+/// A copy whose presence cannot be checked refuses the retire by name, and
+/// the copy checked before it stays; once both check, both go.
+#[test]
+fn a_copy_it_cannot_check_refuses_the_retire_and_removes_neither() {
+    let (index, copies) = shard_with_leftover_copies("unchecked-copy");
+    let root = crate::node::segments_root(&index);
+    let aside = root.with_extension("aside");
+    std::fs::rename(&root, &aside).unwrap();
+    std::fs::write(&root, b"not a catalog").unwrap();
+    let refusal = retire_leftover_copies(&index).unwrap_err();
+    let named = format!("check for {}", copies[0].display());
+    assert!(refusal.contains(&named), "{refusal}");
+    std::fs::remove_file(&root).unwrap();
+    std::fs::rename(&aside, &root).unwrap();
+    assert_copies_kept(&copies);
+
+    retire_leftover_copies(&index).unwrap();
+    assert!(copies.iter().all(|copy| !copy.exists()));
+    std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
+}
+
+/// Copies beside a marker are its rollback's to settle: the retire refuses,
+/// naming the marker, and removes neither.
+#[test]
+fn a_marker_on_disk_refuses_the_retire() {
+    let (index, copies) = shard_with_leftover_copies("retire-beside-marker");
+    super::super::recovery::write_marker(&index, &marker(true)).unwrap();
+    let refusal = retire_leftover_copies(&index).unwrap_err();
+    assert!(
+        refusal.contains(&marker_path(&index).display().to_string()),
+        "{refusal}"
+    );
+    assert_copies_kept(&copies);
+    std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
+}
+
+/// An unresolved settlement refuses the rollback and the retire alike, and
+/// neither removes a copy.
+#[test]
+fn an_unresolved_settlement_refuses_the_rollback_and_the_retire() {
+    let (index, copies) = shard_with_leftover_copies("unsettled");
+    std::fs::write(super::super::settlement::settlement_path(&index), b"{}").unwrap();
+    for refused in [recover_interrupted(&index), retire_leftover_copies(&index)] {
+        let refusal = refused.unwrap_err();
+        assert!(refusal.contains("is unresolved"), "{refusal}");
+    }
+    assert_copies_kept(&copies);
+    std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
+}
+
+/// How the live manifest under a marker cannot be read.
+#[derive(Clone, Copy, Debug)]
+enum LiveManifest {
+    /// The catalog root is a file.
+    RootIsAFile,
+    /// The catalog root links to a directory that is not there.
+    RootLinkedToMissingDirectory,
+    /// `segments.json` is there and does not parse, over a manifest copy
+    /// that does.
+    Torn,
+}
+
+/// Put the catalog root and its live manifest in the state `how` names;
+/// returns the manifest's bytes when there is one.
+fn unreadable_live_manifest(root: &Path, how: LiveManifest) -> Option<Vec<u8>> {
+    match how {
+        LiveManifest::RootIsAFile => std::fs::write(root, b"not a catalog").unwrap(),
+        LiveManifest::RootLinkedToMissingDirectory => {
+            std::os::unix::fs::symlink(root.with_extension("missing"), root).unwrap()
+        }
+        LiveManifest::Torn => {
+            std::fs::create_dir_all(root).unwrap();
+            let copy = SegmentSetManifest::default();
+            crate::segments::write_manifest_file(&manifest_backup_path(root), &copy).unwrap();
+            std::fs::write(SegmentCatalog::manifest_path(root), b"{ torn").unwrap();
+            return Some(b"{ torn".to_vec());
+        }
+    }
+    None
+}
+
+/// A live manifest the open could not read refuses the rollback before its
+/// first step, naming the marker and the manifest, whether or not the
+/// cutover kept a copy.
+#[test]
+fn a_live_manifest_it_cannot_read_refuses_the_rollback_before_its_first_step() {
+    use LiveManifest::*;
+    for manifest_kept in [false, true] {
+        for how in [RootIsAFile, RootLinkedToMissingDirectory, Torn] {
+            let index_path = shard_with_sidecar("unreadable-live", Some(b"before"));
+            let root = crate::node::segments_root(&index_path);
+            let live = unreadable_live_manifest(&root, how);
+            let interrupted = CommitMarker {
+                manifest_kept,
+                ..marker(true)
+            };
+            super::super::recovery::write_marker(&index_path, &interrupted).unwrap();
+            let refusal = recover_interrupted(&index_path).unwrap_err();
+            let marker = marker_path(&index_path).display().to_string();
+            assert!(
+                refusal.contains(&marker) && refusal.contains(&root.display().to_string()),
+                "{how:?}, manifest_kept {manifest_kept}: {refusal}"
+            );
+            assert!(marker_path(&index_path).is_file());
+            assert_eq!(sidecar(&index_path).unwrap(), b"before");
+            let kind = std::fs::symlink_metadata(&root).unwrap().file_type();
+            assert_eq!(kind.is_file(), matches!(how, RootIsAFile));
+            assert_eq!(
+                std::fs::read(SegmentCatalog::manifest_path(&root)).ok(),
+                live
+            );
+            if matches!(how, Torn) {
+                assert!(manifest_backup_path(&root).is_file());
+            }
+            std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+        }
+    }
 }

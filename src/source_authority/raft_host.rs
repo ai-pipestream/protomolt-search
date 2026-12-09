@@ -97,10 +97,14 @@ impl SourceAuthorityStore {
         self.guarded(|| {
             let tx = self.inner.database().begin_read().map_err(storage)?;
             let meta = tx.open_table(META).map_err(storage)?;
-            meta.get(RAFT_META)
+            // Bound first: the read guard borrows `meta`, which a tail
+            // expression would drop after the table is gone (redb 5).
+            let applied = meta
+                .get(RAFT_META)
                 .map_err(storage)?
                 .map(|v| contract::decode(v.value()))
-                .transpose()
+                .transpose();
+            applied
         })
     }
 
@@ -117,10 +121,12 @@ impl SourceAuthorityStore {
             let applied = {
                 let tx = self.inner.database().begin_read().map_err(storage)?;
                 let meta = tx.open_table(META).map_err(storage)?;
-                meta.get(RAFT_META)
+                let position = meta
+                    .get(RAFT_META)
                     .map_err(storage)?
                     .map(|v| contract::decode(v.value()))
-                    .transpose()?
+                    .transpose()?;
+                position
             };
             run(&self.inner.path, applied)
         })

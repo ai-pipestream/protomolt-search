@@ -8,10 +8,9 @@ mod common;
 
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::coordinator::{dense_policy_drifts, CoordinatorServiceImpl};
 use pipestream_search::dense_policy::{DenseExecutionPolicy, LiveIdentity};
 use pipestream_search::harness::{fake_ann, seeded_index};
-use pipestream_search::metrics::dense_policy_drift_total;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
@@ -301,11 +300,11 @@ async fn auto_serves_staged_policy_over_real_embedded_turbovec_40k() {
     let coordinator = base.with_dense_execution_policy(staged_policy(&live, 10, 40, 64));
     let qvec = unit_vectors(1, DIM, 0x57A6_2002);
 
+    let mut drifts = 0;
     for (prec, expected_depth) in [
         (PrecisionRequest::Quantized, 40),
         (PrecisionRequest::Fp32, 64),
     ] {
-        let before = dense_policy_drift_total();
         let outcome = coordinator
             .query(Request::new(auto_query(&qvec, 10, prec)))
             .await
@@ -327,8 +326,9 @@ async fn auto_serves_staged_policy_over_real_embedded_turbovec_40k() {
             assert!(outcome
                 .fallback_reason
                 .contains("staged bit-plane selection"));
-            assert!(dense_policy_drift_total() > before);
+            drifts += 1;
         }
+        assert_eq!(dense_policy_drifts(&coordinator), drifts);
     }
 }
 

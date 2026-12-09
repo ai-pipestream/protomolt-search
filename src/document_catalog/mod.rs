@@ -76,6 +76,21 @@ const CACHE_BYTES: usize = 8 << 20;
 fn storage(error: impl std::fmt::Display) -> Status {
     Status::internal(format!("document catalog: {error}"))
 }
+
+/// redb 5's FileBackend probes whole-file locks with `try_lock` and then
+/// `unlock` on the file it is given. A flock we took on that descriptor, or
+/// a clone of it, would be released. Exclusivity comes from redb's own
+/// range lock instead: an already-open database is a failed precondition.
+fn exclusive_open(error: redb::DatabaseError) -> Status {
+    match error {
+        redb::DatabaseError::DatabaseAlreadyOpen | redb::DatabaseError::LockProtocolMismatch => {
+            Status::failed_precondition(format!(
+                "exclusive document catalog lock unavailable: {error}"
+            ))
+        }
+        other => storage(other),
+    }
+}
 fn decode<T: Message + Default>(bytes: &[u8]) -> Result<T, Status> {
     T::decode(bytes).map_err(|e| Status::data_loss(format!("document catalog record: {e}")))
 }

@@ -243,11 +243,12 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
   the shard timeout: for every shard's read receipt, and then for each
   shard's rows. That is every vector scan for a caller under a document
   grant or field permissions, and every one that names a vector field.
-- A streamed vector search checks the shard timeout before it reads the
-  next delivery, so a shard that keeps sending rows cannot hold it past the
-  timeout. The dense scan of a decomposed hybrid reads a delivery that is
-  waiting first: a shard that never stops sending holds that scan until the
-  query timeout, which fails the request and marks no shard.
+- A streamed vector search and the dense scan of a decomposed hybrid read,
+  at the shard timeout, the deliveries that were already queued then, and
+  no later one, so a shard that keeps sending rows cannot hold either past
+  the timeout. A certificate among those deliveries counts. The decomposed
+  scan then fails the query, and marks each shard still scanning as timed
+  out.
 - The identity exchange that closes a streamed row search with rerank
   candidates has a time limit of its own, taken when it starts: the shard
   timeout, what is left of the fan-out share, or, once that share is spent,
@@ -312,6 +313,13 @@ answer: floors derived from them have already pruned the other shards, so
 dropping them would leave a hole no other shard can fill. The shard counts as
 `shards_partial`, and its issue's `rows_retained` says how many of its rows
 the response keeps.
+
+A query that runs its selection again at a greater depth drops the first
+run's rows, those kept from such a shard among them. The shard is not asked
+again: it counts as `shards_missing`, its issue's `rows_retained` is zero,
+and each of its `shard_stats` entries is `FAILED`. The shards the next run
+asks again report anew, so each is listed once: their statistics, and what
+a relay says of the shards below it, are those of the run that stands.
 
 A shard whose stream goes away after it certified its scan, on a stream
 that asks it nothing more, has answered in full: a failure that says only
@@ -543,9 +551,6 @@ What a mark does not say:
 - What a dropped pass saw. A relay's lost child or a failover in a pass of
   a unary vector search that is then dropped and asked again is marked
   only when the pass that stands sees it again.
-- Whether a shard held a decomposed hybrid's dense scan past the shard
-  timeout by sending without end. The query timeout then fails the request
-  and marks no shard.
 - That a shard's stream went away after its whole answer. Such a failure
   changes nothing (see the rows kept from a shard that timed out) and
   leaves no mark.
