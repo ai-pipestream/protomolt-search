@@ -21,30 +21,39 @@ use super::{live_docs_backup_path, manifest_backup_path, marker_path, MARKER_FOR
 /// the cutover found none, and the other steps skip what is already
 /// undone), and the marker goes last but for the copy, so a rollback that
 /// is itself interrupted runs again at the next open.
-/// Runs when a persisted shard opens; a shard without a marker only loses
-/// the copies a cutover left behind. Loud on stderr; a marker it cannot read,
-/// or a state the cutover cannot produce, is a hard stop that changes
-/// nothing.
-pub fn recover_interrupted(index_path: &Path) {
+/// Runs when a persisted shard opens, before the open reads its catalog;
+/// without a marker it does nothing, and the open retires the copies a
+/// cutover left as its last step. Loud on stderr.
+///
+/// Refuses, having changed nothing, when it cannot tell what the cutover
+/// left: an unsettled commit, a marker it cannot check or read, a marker in
+/// another build's format, a manifest copy or live manifest it cannot
+/// read, or a state the cutover never leaves. The open answers that
+/// refusal. From its first step on, a failure is a hard stop, and the
+/// marker stays for the next open.
+pub fn recover_interrupted(index_path: &Path) -> Result<(), String> {
+    super::refuse_unsettled(index_path)?;
     let path = marker_path(index_path);
+    if !entry_present(&path)? {
+        return Ok(());
+    }
     let root = crate::node::segments_root(index_path);
     let copy = manifest_backup_path(&root);
-    let present = path.try_exists().unwrap_or_else(|error| {
-        panic!("compaction rollback: check for {}: {error}", path.display())
-    });
-    if !present {
-        // Nothing reads the copies without a marker: a commit whose retire
-        // failed, an install refused before its marker, or a rollback cut
-        // short past its marker left them.
-        for leftover in [copy, live_docs_backup_path(index_path)] {
-            if leftover.exists() {
-                retire_copy(&leftover);
-            }
-        }
-        return;
-    }
-    let marker = read_marker(&path);
-    let kept = marker.manifest_kept.then(|| read_copy(&path, &copy));
+    let marker = read_marker(&path)?;
+    let kept = marker
+        .manifest_kept
+        .then(|| read_copy(&path, &copy))
+        .transpose()?;
+    // The first step replaces or removes the live manifest: one the open
+    // could not read, the catalog root not a directory included, refuses
+    // here rather than stopping that step.
+    SegmentCatalog::read_manifest(&root).map_err(|error| {
+        format!(
+            "compaction marker {} names a cutover to roll back, and the live manifest cannot \
+             be read: {error}",
+            path.display()
+        )
+    })?;
     announce(&path, &marker);
     restore_manifest(&root, kept.as_ref().map(|(bytes, _)| bytes.as_slice()));
     step_done();
@@ -56,8 +65,10 @@ pub fn recover_interrupted(index_path: &Path) {
         remove_rewritten_generation(index_path, &marker);
         step_done();
     }
-    must("remove the marker", std::fs::remove_file(&path));
-    must("fsync", crate::postings::fsync_parent(&path));
+    must(
+        "settle rollback",
+        super::settlement::Settlement::default().finish(index_path, &marker),
+    );
     step_done();
     if kept.is_some() {
         retire_copy(&copy);
@@ -67,6 +78,61 @@ pub fn recover_interrupted(index_path: &Path) {
          refuses it until it is removed",
         marker.work_dir.display()
     );
+    Ok(())
+}
+
+/// Roll back a run's own cutover, which failed past its marker, while the
+/// run still holds its fences. A refusal is a hard stop here as a failure
+/// partway through is: the marker and copies are the ones the run wrote.
+pub(super) fn roll_back_own_cutover(index_path: &Path) {
+    recover_interrupted(index_path).unwrap_or_else(|reason| panic!("{reason}"));
+}
+
+/// Retire the copies a cutover left without a marker: a commit whose
+/// retire failed, an install refused before its marker, or a rollback cut
+/// short past its marker left them, and nothing reads them. The open runs
+/// this last, once everything it serves has opened, so a refused open
+/// leaves them. The marker's directory is synced before a copy goes, so a
+/// marker removal that has not reached disk cannot come back without the
+/// copy its rollback needs. Refuses, having removed nothing, while a commit
+/// is unsettled or a marker is there, and when it cannot check a copy or
+/// sync; a copy it cannot remove is only logged.
+pub(crate) fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
+    super::refuse_unsettled(index_path)?;
+    let path = marker_path(index_path);
+    if entry_present(&path)? {
+        return Err(format!(
+            "compaction marker {} is on disk: its rollback, not a retire, settles the copies",
+            path.display()
+        ));
+    }
+    let root = crate::node::segments_root(index_path);
+    let mut present = Vec::new();
+    for copy in [
+        live_docs_backup_path(index_path),
+        manifest_backup_path(&root),
+    ] {
+        if entry_present(&copy)? {
+            present.push(copy);
+        }
+    }
+    if present.is_empty() {
+        return Ok(());
+    }
+    super::settlement::sync_marker_parent(&path).map_err(|error| {
+        let dir = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        format!(
+            "compaction: sync {} before retiring copies: {error}",
+            dir.display()
+        )
+    })?;
+    for copy in &present {
+        retire_copy(copy);
+    }
+    Ok(())
 }
 
 /// Remove a copy no marker names. Only logged on failure: the next open
@@ -80,6 +146,16 @@ fn retire_copy(copy: &Path) {
     }
 }
 
+/// Whether anything is at `path`, a dangling link included. Only "not
+/// found" is absence: any other error is a refusal naming the path.
+fn entry_present(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("compaction: check for {}: {error}", path.display())),
+    }
+}
+
 fn must(what: &str, result: std::io::Result<()>) {
     if let Err(error) = result {
         panic!("compaction rollback: {what}: {error}");
@@ -87,51 +163,57 @@ fn must(what: &str, result: std::io::Result<()>) {
 }
 
 /// Read the marker; one that cannot be read, or that another build's
-/// format wrote, is a hard stop.
-fn read_marker(path: &Path) -> CommitMarker {
+/// format wrote, is refused.
+fn read_marker(path: &Path) -> Result<CommitMarker, String> {
     #[derive(Deserialize)]
     struct Format {
         format: u32,
     }
     let bytes = std::fs::read(path)
-        .unwrap_or_else(|error| panic!("read compaction marker {}: {error}", path.display()));
+        .map_err(|error| format!("read compaction marker {}: {error}", path.display()))?;
     let format = serde_json::from_slice::<Format>(&bytes)
-        .unwrap_or_else(|error| unreadable(path, error))
+        .map_err(|error| unreadable(path, error))?
         .format;
     if format != MARKER_FORMAT {
-        panic!(
+        return Err(format!(
             "compaction marker {} has format {format} and this build rolls back only format \
              {MARKER_FORMAT}; a cutover was interrupted under another build and this shard must \
              not be served until an operator resolves it",
             path.display()
-        );
+        ));
     }
-    serde_json::from_slice(&bytes).unwrap_or_else(|error| unreadable(path, error))
+    serde_json::from_slice(&bytes).map_err(|error| unreadable(path, error))
 }
 
 /// The manifest copy the marker's cutover kept, as bytes and parsed, read
 /// before anything changes. The copy is written before the marker and
 /// removed only after it, so a marker that names a copy without one that
-/// parses is a state the cutover never leaves, and a hard stop.
-fn read_copy(marker: &Path, copy: &Path) -> (Vec<u8>, SegmentSetManifest) {
+/// parses is a state the cutover never leaves, and refused.
+fn read_copy(marker: &Path, copy: &Path) -> Result<(Vec<u8>, SegmentSetManifest), String> {
     let bytes = match std::fs::read(copy) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            impossible(marker, format!("{} does not", copy.display()))
+            return Err(impossible(marker, format!("{} does not", copy.display())))
         }
-        Err(error) => panic!("compaction rollback: read {}: {error}", copy.display()),
+        Err(error) => {
+            return Err(format!(
+                "compaction rollback: {} names the manifest copy {}, which cannot be read: {error}",
+                marker.display(),
+                copy.display()
+            ))
+        }
     };
     match SegmentCatalog::parse_manifest(&bytes) {
-        Ok(manifest) => (bytes, manifest),
-        Err(error) => impossible(
+        Ok(manifest) => Ok((bytes, manifest)),
+        Err(error) => Err(impossible(
             marker,
             format!("{} does not parse ({error})", copy.display()),
-        ),
+        )),
     }
 }
 
-fn impossible(marker: &Path, copy_state: String) -> ! {
-    panic!(
+fn impossible(marker: &Path, copy_state: String) -> String {
+    format!(
         "compaction rollback: {} exists but {copy_state}; the on-disk state is not one the \
          cutover protocol produces — resolve by hand",
         marker.display()
@@ -156,8 +238,8 @@ fn announce(path: &Path, marker: &CommitMarker) {
     }
 }
 
-fn unreadable(path: &Path, error: serde_json::Error) -> ! {
-    panic!(
+fn unreadable(path: &Path, error: serde_json::Error) -> String {
+    format!(
         "compaction marker {} is unreadable ({error}); a cutover was interrupted and this shard \
          must not be served until an operator resolves it",
         path.display()

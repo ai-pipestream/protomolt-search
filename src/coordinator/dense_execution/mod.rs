@@ -26,6 +26,17 @@ pub(crate) struct DenseScanExecution {
     pub(crate) shards_skipped: u32,
 }
 
+/// Test instrumentation, not a metric: the times resolving an `AUTO` plan on
+/// `coordinator`, or on a clone of it, found the policy it serves drifted
+/// from the live fleet. A request run again at a deeper pool resolves its
+/// plan again and counts again, and a request whose fallback is then refused
+/// has counted already. The process metric counts every coordinator's drifts
+/// as one total; a coordinator given a policy of its own counts apart.
+#[doc(hidden)]
+pub fn dense_policy_drifts(coordinator: &CoordinatorServiceImpl) -> u64 {
+    coordinator.dense_execution_policy.drifts()
+}
+
 pub(crate) fn dense_status(error: crate::dense_execution::DenseExecutionError) -> Status {
     use crate::dense_execution::DenseExecutionError as Err;
     match error {

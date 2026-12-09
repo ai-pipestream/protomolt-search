@@ -30,6 +30,24 @@ pub(crate) struct StreamFanout {
     pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
 }
 
+/// A consumer's shard timeout. Once it has passed, it counts down the
+/// deliveries that were already queued then; those are still read.
+#[cfg(feature = "net")]
+pub(crate) struct ShardDeadline {
+    at: tokio::time::Instant,
+    queued_then: Option<usize>,
+}
+
+#[cfg(feature = "net")]
+impl ShardDeadline {
+    pub(crate) fn new(at: tokio::time::Instant) -> Self {
+        Self {
+            at,
+            queued_then: None,
+        }
+    }
+}
+
 /// What the merged lane of a fan-out delivered next.
 pub(crate) enum Inbound {
     Message(usize, Box<StreamSearchResponse>),
@@ -218,26 +236,64 @@ impl StreamFanout {
     }
 
     /// [`Self::next_message`] for a consumer that fails its query when the
-    /// shards have not finished by `deadline`.
+    /// shards have not finished by `deadline`. A delivery that was already
+    /// here when the deadline passed counts before it does; the deliveries
+    /// are counted then, so a shard that never stops sending still times
+    /// out. A shard whose delivery ends the query is not marked late.
     #[cfg(feature = "net")]
     pub(crate) async fn next_message_by(
         &mut self,
-        deadline: tokio::time::Instant,
+        deadline: &mut ShardDeadline,
         summaries: &[Option<StreamSearchSummary>],
         ends_at_summary: bool,
     ) -> Result<Option<(usize, StreamSearchResponse)>, Status> {
-        let next = self.next_message(summaries, ends_at_summary);
-        let next = tokio::time::timeout_at(deadline, next).await;
-        next.unwrap_or_else(|_| {
-            let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
-            // Every shard without a summary was still scanning.
-            for (shard, summary) in summaries.iter().enumerate() {
-                if summary.is_none() {
-                    self.mark_failed(shard, &error);
-                }
+        if deadline.queued_then.is_none() {
+            let next = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline.at) => None,
+                next = self.next_message(summaries, ends_at_summary) => Some(next),
+            };
+            if let Some(next) = next {
+                return next;
             }
-            Err(error)
-        })
+            deadline.queued_then = Some(self.queued());
+        }
+        let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+        let left = deadline
+            .queued_then
+            .expect("counted when the deadline passed");
+        let inbound = if left > 0 {
+            self.queued_inbound()
+        } else {
+            None
+        };
+        if let Some(inbound) = inbound {
+            deadline.queued_then = Some(left - 1);
+            let from = inbound.shard();
+            let read = self.message(inbound, summaries, ends_at_summary);
+            if read.is_err() {
+                self.mark_scanning(summaries, &error, Some(from));
+            }
+            return read;
+        }
+        self.mark_scanning(summaries, &error, None);
+        Err(error)
+    }
+
+    /// Mark every shard without a summary, apart from `ended`, as having
+    /// `error`: those were still scanning.
+    #[cfg(feature = "net")]
+    fn mark_scanning(
+        &self,
+        summaries: &[Option<StreamSearchSummary>],
+        error: &Status,
+        ended: Option<usize>,
+    ) {
+        for (shard, summary) in summaries.iter().enumerate() {
+            if summary.is_none() && Some(shard) != ended {
+                self.mark_failed(shard, error);
+            }
+        }
     }
 }
 

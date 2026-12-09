@@ -67,17 +67,33 @@ struct ScopeState {
     shards: Vec<Coverage>,
     /// What a relay shard reported about the shards below it.
     below: Vec<Option<QueryCoverage>>,
+    /// The issues each relay shard passed up, under its own index. Kept
+    /// apart from `issues`: a run that is dropped takes them with it, and
+    /// the next run asks the relay again.
+    relayed: Vec<Vec<QueryIssue>>,
+    /// Whether a relay shard reported a timeout below it in this run.
+    relay_timed_out: Vec<bool>,
     lost_targets: HashSet<String>,
     issues: Vec<QueryIssue>,
     stats: Vec<ShardQueryStats>,
     /// Rows kept from shards that stopped answering, each with the
     /// identity it arrived with.
     retained: HashMap<u64, Option<Option<DocumentIdentity>>>,
+    /// A shard the request went on without timed out, or a relay it then
+    /// lost had reported a timeout below it.
     timed_out: bool,
     /// Set once no shard may be left out any more: by a route whose answer
     /// stands only on every shard it asks, and by a stage that runs once
     /// the answer's rows are merged.
     shards_held: bool,
+}
+
+impl ScopeState {
+    /// Every issue recorded: those relays passed up, then the request's own
+    /// in the order they happened, so the last loss is the latest.
+    fn all_issues(&self) -> impl Iterator<Item = &QueryIssue> {
+        self.relayed.iter().flatten().chain(&self.issues)
+    }
 }
 
 pub(crate) struct RequestScope {
@@ -107,6 +123,8 @@ impl RequestScope {
             state: Mutex::new(ScopeState {
                 shards: vec![Coverage::Unplanned; shards],
                 below: vec![None; shards],
+                relayed: vec![Vec::new(); shards],
+                relay_timed_out: vec![false; shards],
                 lost_targets: HashSet::new(),
                 issues: Vec::new(),
                 stats: Vec::new(),
@@ -133,10 +151,8 @@ impl RequestScope {
     pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
         let mut state = self.state();
         state.shards_held = true;
-        match state.issues.iter().find(|issue| is_shard_loss(issue)) {
-            None => Ok(()),
-            Some(issue) => Err(lost_shard_failure(route, issue)),
-        }
+        let lost = state.all_issues().find(|issue| is_shard_loss(issue));
+        lost.map_or(Ok(()), |issue| Err(lost_shard_failure(route, issue)))
     }
 
     /// Hold the request to the shards it still asks, from here on: the
@@ -200,7 +216,12 @@ impl RequestScope {
         } else {
             Coverage::Missing
         };
+        // What a relay said of the shards below it before it was lost now
+        // belongs to its loss, which no dropped run takes away.
         state.below[loss.shard] = None;
+        state.timed_out |= std::mem::take(&mut state.relay_timed_out[loss.shard]);
+        let relayed = std::mem::take(&mut state.relayed[loss.shard]);
+        state.issues.extend(relayed);
         state.lost_targets.insert(loss.target.to_string());
         state
             .retained
@@ -319,15 +340,13 @@ impl RequestScope {
         }
         let mut state = self.state();
         if let Some(below) = coverage {
-            state.timed_out |= below.timed_out;
+            state.relay_timed_out[shard] |= below.timed_out;
             state.below[shard] = Some(below);
         }
-        state
-            .issues
-            .extend(issues.into_iter().map(|issue| QueryIssue {
-                shard: Some(shard as u32),
-                ..issue
-            }));
+        state.relayed[shard].extend(issues.into_iter().map(|issue| QueryIssue {
+            shard: Some(shard as u32),
+            ..issue
+        }));
         Ok(())
     }
 
@@ -383,7 +402,8 @@ impl RequestScope {
         if planned == 0 || missing < planned {
             return Ok(());
         }
-        Err(no_shard_answered(planned, &state.issues))
+        let issues: Vec<QueryIssue> = state.all_issues().cloned().collect();
+        Err(no_shard_answered(planned, &issues))
     }
 
     /// Whether every planned shard, and every shard below a relay,
@@ -398,7 +418,9 @@ impl RequestScope {
         let state = self.state();
         let stage_timed_out = |issue: &QueryIssue| issue.reason == StageTimeout as i32;
         let mut coverage = QueryCoverage {
-            timed_out: state.timed_out || state.issues.iter().any(stage_timed_out),
+            timed_out: state.timed_out
+                || state.relay_timed_out.contains(&true)
+                || state.issues.iter().any(stage_timed_out),
             ..Default::default()
         };
         for (shard, below) in state.shards.iter().zip(&state.below) {
@@ -426,7 +448,7 @@ impl RequestScope {
         }
         // Shards answer in whatever order the network delivers; the answer
         // lists them by shard, with the issues of a whole stage last.
-        let mut issues = state.issues.clone();
+        let mut issues: Vec<QueryIssue> = state.all_issues().cloned().collect();
         issues.sort_by_key(|issue| (issue.shard.is_none(), issue.shard, issue.stage));
         let mut shard_stats = state.stats.clone();
         shard_stats.sort_by_key(|stats| (stats.shard, stats.stage));

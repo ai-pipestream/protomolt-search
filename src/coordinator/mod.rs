@@ -82,6 +82,8 @@ mod vector_field_read_tests;
 mod vector_rows;
 
 #[doc(hidden)]
+pub use dense_execution::dense_policy_drifts;
+#[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 pub(crate) use vector_rows::ShardVectorRowProbe;

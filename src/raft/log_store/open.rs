@@ -77,19 +77,15 @@ impl RaftLogStore {
         })?;
         #[cfg(any(test, feature = "fork-guard"))]
         let _handoff = crate::test_support::lock_handoff();
-        file.try_lock().map_err(|error| {
-            Status::failed_precondition(format!("raft log store exclusive lock: {error}"))
-        })?;
         if !create && file.metadata().map_err(storage_status)?.len() == 0 {
             return Err(Status::data_loss("raft log store file is empty"));
         }
         let mut builder = Database::builder();
         builder.set_cache_size(8 * 1024 * 1024);
-        let backend = redb::backends::FileBackend::new(file.try_clone().map_err(storage_status)?)
-            .map_err(storage_status)?;
+        let backend = redb::backends::FileBackend::new(file.try_clone().map_err(storage_status)?);
         let database = builder
             .create_with_backend(backend)
-            .map_err(storage_status)?;
+            .map_err(exclusive_open)?;
         if create {
             let parent = path
                 .parent()
