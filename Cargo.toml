@@ -13,8 +13,8 @@ resolver = "2"
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "b21929346b5f7eccdae6f51da2b7a63ed52ba795", optional = true }
-turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "0d119556fe9beabb9e429f5c2afe3733ab3025fe", default-features = false }
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "0d119556fe9beabb9e429f5c2afe3733ab3025fe" }
+turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "2381e5acfdea0960b93743874d4b7334d53d42c9", default-features = false }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "2381e5acfdea0960b93743874d4b7334d53d42c9" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
 # and the typed envelopes map to this version's types explicitly.
@@ -159,7 +159,7 @@ debug = false
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "0d119556fe9beabb9e429f5c2afe3733ab3025fe", default-features = false }
+turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "2381e5acfdea0960b93743874d4b7334d53d42c9", default-features = false }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
