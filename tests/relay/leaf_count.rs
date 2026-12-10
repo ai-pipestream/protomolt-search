@@ -1,11 +1,13 @@
-//! A relay the root loses as a whole counts as the leaf shards behind it:
-//! the number it last reported with its vector backend, summed over the
-//! relays below it. A root that never had a report counts it as one.
+//! How a coordinator counts a relay that sends no coverage of its own: as
+//! the leaf shards it last reported with its vector backend, summed over
+//! the relays below it, and as one before any report. Covered here: a
+//! relay lost as a whole, one answering a route without coverage, and one
+//! lost by a relay above it.
 
 use super::child_loss::{faulty_leaf, leaves_counted, search};
 use super::*;
 use pipestream_search::coordinator::FanoutLimits;
-use pipestream_search::pb::{QueryCoverage, QueryIssueReason, QueryStatus};
+use pipestream_search::pb::{HybridSearchRequest, QueryCoverage, QueryIssueReason, QueryStatus};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_lost_before_its_search_counts_the_leaves_it_reported_before() {
@@ -139,6 +141,20 @@ async fn a_relay_that_sends_no_coverage_counts_the_leaves_it_reported() {
         assert_eq!(after.hits, before.hits, "{reader}");
         assert_eq!(after.coverage, answered_in_full(4), "{reader}: read");
     }
+
+    // A hybrid query's vector leg reads the row counts first, so even a
+    // new root counts each relay's two leaves.
+    let analysis = Some(leaves.analysis.clone());
+    let root = CoordinatorServiceImpl::new(relays).with_bm25(analysis, Default::default());
+    let hybrid = HybridSearchRequest {
+        text: "court".into(),
+        vector,
+        k: LEX_K,
+        ..Default::default()
+    };
+    let response = root.hybrid_search(tonic::Request::new(hybrid)).await;
+    let coverage = response.unwrap().into_inner().coverage;
+    assert_eq!(coverage, answered_in_full(4), "hybrid on a new root");
 }
 
 /// A dense `Query` reads every shard's backend twice before it searches:
