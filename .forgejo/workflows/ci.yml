@@ -45,8 +45,29 @@ env:
 jobs:
   test:
     if: ${{ github.server_url != 'https://github.com' }}
-    runs-on: ubuntu-latest
+    # The dense staged tests (tests/dense_staged.rs,
+    # tests/dense_optimize_turbovec_staged.rs and the bit-plane paths in
+    # src/vector/embedded_turbovec) assert the AVX-512 VBMI/VNNI kernels.
+    # Only runners whose CPU exposes avx512f, avx512bw, avx512vbmi and
+    # avx512_vnni carry the avx512 label (krick-host and krick-1, both
+    # Zen 5); the first step refuses any other host.
+    runs-on: avx512
     steps:
+      - name: Require AVX-512 VBMI and VNNI on this runner
+        run: |
+          set -euo pipefail
+          grep -m1 'model name' /proc/cpuinfo || true
+          flags=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
+          missing=
+          for f in avx512f avx512bw avx512vbmi avx512_vnni; do
+            case "$flags" in *" $f "*) ;; *) missing="$missing $f" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::runner ${RUNNER_NAME:-unknown} lacks CPU flags:$missing; the avx512 label belongs only on hosts that expose them"
+            exit 1
+          fi
+          echo "avx512f avx512bw avx512vbmi avx512_vnni present on ${RUNNER_NAME:-unknown}"
+
       # Full history: tests/code_hygiene compares rustdoc with the merge base
       # with main and fails, by design, in a clone too shallow to hold it.
       - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
