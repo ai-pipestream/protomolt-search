@@ -70,7 +70,7 @@ fn unary_staged_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutio
         deleted_docs: live.deleted_docs,
         corpus_fingerprint: live.corpus_fingerprint.clone(),
         dimensions: live.dimensions,
-        measured_queries: 16,
+        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
         target_recall_ppm: 950_000,
         hardware_fingerprint: fleet_fingerprint(&hosts),
         node_count: 2,
@@ -95,6 +95,8 @@ fn unary_staged_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutio
             exhaustive_qps: 100.0,
             ..Default::default()
         }],
+        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
+        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
     })
     .unwrap()
 }
@@ -113,7 +115,7 @@ fn streaming_walk_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecut
         deleted_docs: live.deleted_docs,
         corpus_fingerprint: live.corpus_fingerprint.clone(),
         dimensions: live.dimensions,
-        measured_queries: 16,
+        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
         target_recall_ppm: 950_000,
         hardware_fingerprint: fleet_fingerprint(&hosts),
         node_count: 2,
@@ -138,6 +140,8 @@ fn streaming_walk_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecut
             exhaustive_qps: 100.0,
             ..Default::default()
         }],
+        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
+        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
     })
     .unwrap()
 }

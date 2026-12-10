@@ -185,3 +185,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 # binary compiles filters, it never interprets them, and this crate's
 # dependency tree (regex included) stays out of it.
 cel-interpreter = "0.10"
+# The hardware-gated TurboVec optimize test (tests/dense_optimize_turbovec_staged.rs)
+# decides at run time whether this host reads 4-bit bit planes, so it runs
+# its own main; this gives that main libtest's arguments and output.
+# TEST-ONLY.
+libtest-mimic = "0.8"

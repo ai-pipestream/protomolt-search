@@ -119,6 +119,13 @@ pub fn embedded_turbovec_config(
     embedded_turbovec::config(bits_per_dimension, shift, scale)
 }
 
+/// Whether the embedded turbovec provider searches an owned image of `rows`
+/// rows at `bits_per_dimension` and `dim` in stages on this host, and so
+/// advertises `staged_top_k` for it.
+pub fn embedded_turbovec_stages(rows: usize, bits_per_dimension: usize, dim: usize) -> bool {
+    embedded_turbovec::stages(rows, bits_per_dimension, dim)
+}
+
 /// Decode the embedded provider's calibration; `None` for any other backend.
 pub fn embedded_turbovec_calibration(
     config: &VectorBackendConfig,
