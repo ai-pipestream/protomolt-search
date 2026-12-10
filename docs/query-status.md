@@ -567,28 +567,29 @@ child that failed. The parent's `allow_partial_results` travels down with the
 call.
 
 A relay sends its coverage only with a vector search (`SearchShard` and
-`StreamSearch`). A relay the parent loses as a whole sends none, and neither
-does one that answers any other route, such as a lexical, browse, boolean or
-hybrid query, so the parent counts such a relay as the leaf shards it last
-reported with its vector backend: `GetVectorBackendResponse.leaf_shards` is
-1 from a node and the children's sum from a relay, through relays of relays,
-and a relay refuses a child that reports 0. The parent keeps the count by
-the shard's primary address and takes it again from every vector backend
-read it makes of the shard: the reads before a `Search`, a dense `Query`
-(one for its plan, one for the fleet's identity), a query under a quality
-profile and a routed write; a relay's own `GetVectorBackend`, which reads
-every child; and the row-count probe any coordinator makes before a vector
-scan, a hybrid query's vector leg among them, until it knows the shard's
-rows. Each of these reads refuses a count of 0 but the probe, which skips
-it. A parent that has read no backend from the relay, such as one that has
-served only lexical queries or one whose first read already failed, counts
-it as one shard: a lexical query over two relays of two leaves each counts
-two shards on a new root, and four once that root has read their backends,
-as any `Search`, dense `Query` or hybrid query with a vector leg does, so a
-hybrid query counts a relay's leaves even on a new root. The count is every
-leaf the relay reported, including leaves its own filter would have left out
-of the search. A relay counts a child relay it loses the same way, in the
-coverage it sends up.
+`StreamSearch`), which a cascade hybrid query's vector leg also is. A relay
+the parent loses as a whole sends none, and neither does one that answers
+any other route, such as a lexical, browse or boolean query or a hybrid
+query other than a cascade, so the parent counts such a relay as the leaf
+shards it last reported with its vector backend:
+`GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's
+sum from a relay, through relays of relays, and a relay refuses a child that
+reports 0. The parent keeps the count by the shard's primary address and
+takes it again from every vector backend read it makes of the shard: the
+reads before a `Search`, a dense `Query` (one for its plan, one for the
+fleet's identity), a query under a quality profile and a routed write; a
+relay's own `GetVectorBackend`, which reads every child; and the row-count
+probe any coordinator makes before a vector scan, a hybrid query's vector
+leg among them, until it knows the shard's rows. Each of these reads refuses
+a count of 0 but the probe, which skips it. A parent that has read no
+backend from the relay, such as one that has served only lexical queries or
+one whose first read already failed, counts it as one shard: a lexical query
+over two relays of two leaves each counts two shards on a new root, and four
+once that root has read their backends, as any `Search`, dense `Query` or
+hybrid query with a vector leg does, so a hybrid query counts a relay's
+leaves even on a new root. The count is every leaf the relay reported,
+including leaves its own filter would have left out of the search. A relay
+counts a child relay it loses the same way, in the coverage it sends up.
 
 A relay answers without a child only on `SearchShard`, and on a
 `StreamSearch` that asks for no identities: a relay asked for identities
@@ -693,7 +694,8 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   one shard by a root that has read no backend from it; a lexical answer
   over relays counting one shard a relay before the root reads their
   backends and their leaves after a `Search` or a dense `Query`, and a
-  hybrid answer counting their leaves on a new root; a relay
+  cascade or global-rank hybrid answer counting their leaves on a new
+  root, the global rank from the row-count probe alone; a relay
   that loses a child relay counting that relay's leaves, also when it
   knows them only from its own `GetVectorBackend`.
   `src/coordinator/request_scope/coverage_tests.rs`: a shard with no

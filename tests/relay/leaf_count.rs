@@ -7,7 +7,9 @@
 use super::child_loss::{faulty_leaf, leaves_counted, search};
 use super::*;
 use pipestream_search::coordinator::FanoutLimits;
-use pipestream_search::pb::{HybridSearchRequest, QueryCoverage, QueryIssueReason, QueryStatus};
+use pipestream_search::pb::{
+    HybridLegOptions, HybridSearchRequest, QueryCoverage, QueryIssueReason, QueryStatus,
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_lost_before_its_search_counts_the_leaves_it_reported_before() {
@@ -142,19 +144,28 @@ async fn a_relay_that_sends_no_coverage_counts_the_leaves_it_reported() {
         assert_eq!(after.coverage, answered_in_full(4), "{reader}: read");
     }
 
-    // A hybrid query's vector leg reads the row counts first, so even a
-    // new root counts each relay's two leaves.
-    let analysis = Some(leaves.analysis.clone());
-    let root = CoordinatorServiceImpl::new(relays).with_bm25(analysis, Default::default());
-    let hybrid = HybridSearchRequest {
-        text: "court".into(),
-        vector,
-        k: LEX_K,
-        ..Default::default()
-    };
-    let response = root.hybrid_search(tonic::Request::new(hybrid)).await;
-    let coverage = response.unwrap().into_inner().coverage;
-    assert_eq!(coverage, answered_in_full(4), "hybrid on a new root");
+    // A cascade's vector leg is a vector search, so the relays send their
+    // coverage. A global-rank hybrid's legs send none, and the root counts
+    // each relay as the leaves from its row-count probe before the vector
+    // leg. Either way a new root counts the relays' leaves.
+    for mode in [FusionMode::Cascade, FusionMode::GlobalRank] {
+        let analysis = Some(leaves.analysis.clone());
+        let root =
+            CoordinatorServiceImpl::new(relays.clone()).with_bm25(analysis, Default::default());
+        let hybrid = HybridSearchRequest {
+            text: "court".into(),
+            vector: vector.clone(),
+            k: LEX_K,
+            legs: Some(HybridLegOptions {
+                fusion_mode: mode as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let response = root.hybrid_search(tonic::Request::new(hybrid)).await;
+        let coverage = response.unwrap().into_inner().coverage;
+        assert_eq!(coverage, answered_in_full(4), "{mode:?} on a new root");
+    }
 }
 
 /// A dense `Query` reads every shard's backend twice before it searches:
