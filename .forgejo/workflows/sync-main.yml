@@ -4,19 +4,18 @@ name: sync-main
 # fast-forwarded, nothing is ever forced, and a split (each side holding
 # commits the other lacks) moves nothing and opens one GitHub issue. The
 # rules live in scripts/sync-main.sh. A push to Forgejo main syncs GitHub at
-# once; the schedule catches work that lands on GitHub first.
+# once; the daily schedule catches work that lands on GitHub first, and a
+# manual dispatch catches it sooner.
 on:
   push:
     branches:
       - main
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
-# Pushing Forgejo main and starting rust-ci after a sync from GitHub.
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 concurrency:
   group: sync-main
@@ -26,16 +25,22 @@ jobs:
   sync:
     if: ${{ github.server_url != 'https://github.com' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The script works in a scratch repository with its own tokens.
+          persist-credentials: false
 
       - name: Fast-forward whichever main is behind
         env:
           SYNC_FORGEJO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SYNC_FORGEJO_API: ${{ github.api_url }}/repos/${{ github.repository }}
           SYNC_GITHUB_URL: https://github.com/ai-pipestream/protomolt-search.git
           SYNC_GITHUB_API: https://api.github.com/repos/ai-pipestream/protomolt-search
-          FORGEJO_TOKEN: ${{ github.token }}
+          # Forgejo refuses a workflow token's push to protected main, so
+          # Forgejo is pushed with a user token. Without that secret the
+          # job token still reads, and only a GitHub-ahead main fails.
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_SYNC_TOKEN || github.token }}
           # The organisation secret the protomolt forward uses. Forgejo
           # refuses secret names that start with GITHUB_.
           GITHUB_FORWARD_TOKEN: ${{ secrets.GH_FORWARD_TOKEN }}
