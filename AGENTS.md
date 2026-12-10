@@ -14,8 +14,8 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
   The `sync-main` Forgejo workflow (`scripts/sync-main.sh`) fast-forwards
   whichever `main` is behind, never forces, and opens a `main-split` GitHub
   issue when each side has commits the other lacks. It pushes GitHub with
-  the organisation's `GH_FORWARD_TOKEN` and Forgejo with the repository's
-  `FORGEJO_SYNC_TOKEN`, a user token (Forgejo refuses a workflow token's
+  the organisation's `GH_FORWARD_TOKEN` and Forgejo with the organisation's
+  `LOCAL_GIT_SYNC_TOKEN`, a user token (Forgejo refuses a workflow token's
   push to protected `main`). Nothing synchronizes other branches.
 - Set author/committer per command: `Kristian Rickert <kristian@apache.org>`.
   Do not change repository/global Git configuration or add attribution trailers.
