@@ -136,11 +136,13 @@ The result is still exact, and that claim is structural rather than
 statistical. Every node ends its stream with a node-issued completion frame,
 the coordinator answers `QUERY_STATUS_SUCCESS` only after all frames arrive
 with that status, and candidates that were emitted before a floor passed them
-are filtered at the merge. Cancellation never yields it. An answer without a
-shard is `QUERY_STATUS_WARN` and names the shard
-([query status](query-status.md)). The distributed
-answer is bitwise identical to running the same query on one machine, and the
-test suite pins that equivalence.
+are filtered at the merge. A node certifies `QUERY_STATUS_SUCCESS` only for a
+scan that ended without reading `Stop`; a `Stop` can lose the race with that
+end, so the coordinator discards whatever a stream delivers after it sent
+`Stop`, and cancellation never yields a success. An answer without a shard is
+`QUERY_STATUS_WARN` and names the shard ([query status](query-status.md)).
+The distributed answer is bitwise identical to running the same query on one
+machine, and the test suite pins that equivalence.
 
 Cancellation is not early completion. A node may eventually finish before
 visiting every remaining vector block only when the engine can prove that an

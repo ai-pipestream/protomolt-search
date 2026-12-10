@@ -9,6 +9,13 @@ mod vector_search;
 pub(crate) use vector_search::collapse_conflict;
 
 use crate::node::*;
+use tokio_stream::Stream;
+
+/// The request leg of one bidirectional stream; in service it is tonic's
+/// decoder, and a test can hand a handler any stream of the same frames.
+trait RequestLeg<M>: Stream<Item = Result<M, Status>> + Unpin {}
+
+impl<M, S: Stream<Item = Result<M, Status>> + Unpin> RequestLeg<M> for S {}
 
 #[tonic::async_trait]
 impl NodeService for NodeServiceImpl {
