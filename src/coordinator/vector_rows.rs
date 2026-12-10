@@ -1,4 +1,5 @@
 //! Request-owned shard capability discovery.
+use super::health_ledger::HealthLedger;
 use super::CoordinatorServiceImpl;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,8 @@ pub(crate) struct ShardVectorRowProbe {
     observed: Vec<(String, u64)>,
     silent: Vec<String>,
     cache: Arc<Mutex<HashMap<String, u64>>>,
+    /// Where each answering shard's leaf shard count is kept.
+    ledger: Arc<HealthLedger>,
 }
 
 impl ShardVectorRowProbe {
@@ -30,11 +33,14 @@ impl ShardVectorRowProbe {
     pub(crate) async fn wait(&mut self) {
         while let Some(result) = self.tasks.join_next().await {
             match result {
-                Ok(Probed::Backend(addr, backend)) if backend.descriptor.is_some() => {
-                    self.observed.push((addr, backend.num_vectors));
+                Ok(Probed::Backend(addr, backend)) => {
+                    self.ledger.leaves_reported(&addr, backend.leaf_shards);
+                    if backend.descriptor.is_some() {
+                        self.observed.push((addr, backend.num_vectors));
+                    }
                 }
                 Ok(Probed::Silent(addr)) => self.silent.push(addr),
-                Ok(Probed::Backend(..) | Probed::Unknown) | Err(_) => {}
+                Ok(Probed::Unknown) | Err(_) => {}
             }
         }
         if !self.observed.is_empty() {
@@ -111,6 +117,7 @@ impl CoordinatorServiceImpl {
             observed: Vec::new(),
             silent: Vec::new(),
             cache: Arc::clone(&self.shard_vector_rows),
+            ledger: Arc::clone(&self.health),
         };
         if self.has_clustered_vectors() || self.node_addrs.is_empty() {
             return probe;
@@ -139,6 +146,24 @@ impl CoordinatorServiceImpl {
                 .spawn(probe_backend(addr, client, replica, deadline));
         }
         probe
+    }
+
+    /// Keep the leaf shards that shard `shard`'s backend report says its
+    /// target answers for. A report of none is refused, as a node reports
+    /// itself and a relay its children.
+    pub(crate) fn note_leaf_shards(
+        &self,
+        shard: usize,
+        backend: &crate::pb::GetVectorBackendResponse,
+    ) -> Result<(), Status> {
+        let addr = &self.node_addrs[shard];
+        if backend.leaf_shards == 0 {
+            return Err(Status::failed_precondition(format!(
+                "shard {shard} ({addr}) reports no leaf shards with its vector backend"
+            )));
+        }
+        self.health.leaves_reported(addr, backend.leaf_shards);
+        Ok(())
     }
 
     /// Refresh the per-shard row counts the floor shares are computed from.
@@ -186,6 +211,7 @@ mod tests {
             observed: Vec::new(),
             silent: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
+            ledger: Arc::clone(&coordinator.health),
         };
         probe.tasks.spawn(async {
             Probed::Backend(
@@ -236,6 +262,7 @@ mod tests {
             observed: Vec::new(),
             silent: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
+            ledger: Arc::clone(&coordinator.health),
         };
         let completed = probe.tasks.spawn(async {
             Probed::Backend(
@@ -269,5 +296,52 @@ mod tests {
             42
         );
         assert!(coordinator.shard_vector_row_probe().tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_probe_keeps_the_leaf_shards_of_every_backend_it_reads() {
+        let addrs = vec![
+            "http://127.0.0.1:1".to_string(),
+            "http://127.0.0.1:2".into(),
+        ];
+        let coordinator = CoordinatorServiceImpl::new(addrs.clone());
+        let mut probe = coordinator.shard_vector_row_probe();
+        probe.tasks.abort_all();
+        for (addr, descriptor, leaf_shards) in [(&addrs[0], true, 3), (&addrs[1], false, 2)] {
+            let backend = crate::pb::GetVectorBackendResponse {
+                descriptor: descriptor.then(Default::default),
+                num_vectors: 42,
+                leaf_shards,
+                ..Default::default()
+            };
+            let addr = addr.clone();
+            probe
+                .tasks
+                .spawn(async move { Probed::Backend(addr, Box::new(backend)) });
+        }
+        probe.wait().await;
+        assert_eq!(coordinator.health.leaves(&addrs), [3, 2]);
+        let rows = coordinator.shard_vector_rows.lock().unwrap().clone();
+        assert_eq!(
+            rows,
+            HashMap::from([(addrs[0].clone(), 42)]),
+            "rows of a configured one"
+        );
+    }
+
+    #[test]
+    fn a_backend_report_of_no_leaf_shards_is_refused() {
+        let addr = "http://127.0.0.1:1".to_string();
+        let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()]);
+        let mut backend = crate::pb::GetVectorBackendResponse::default();
+        let error = coordinator.note_leaf_shards(0, &backend).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            error.message().contains("reports no leaf shards"),
+            "{error}"
+        );
+        backend.leaf_shards = 2;
+        coordinator.note_leaf_shards(0, &backend).unwrap();
+        assert_eq!(coordinator.health.leaves(&[addr]), [2]);
     }
 }

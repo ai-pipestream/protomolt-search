@@ -159,6 +159,7 @@ impl CoordinatorServiceImpl {
                 Err(error) => return Err(error),
             };
             let addr = &self.node_addrs[shard];
+            self.note_leaf_shards(shard, &backend)?;
             let Some(descriptor) = backend.descriptor else {
                 if require_configured {
                     return Err(Status::failed_precondition(format!(

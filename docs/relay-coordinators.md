@@ -273,9 +273,12 @@ standing as one shard would change the answer; the fused routes compose).
 `GetVectorBackend`. The root's dense preflight asks each shard for its
 provider identity before a public query scores anything, so the relay
 answers with the descriptor and configuration its children share and
-their vector counts summed. A child without a backend, or one whose
-descriptor or configuration differs from child 0's, refuses by name: a
-relay presents one provider identity, never a mixture behind one answer.
+their vector counts and leaf shards summed. A child without a backend, one
+that reports no leaf shard, or one whose descriptor or configuration
+differs from child 0's, refuses by name: a relay presents one provider
+identity, never a mixture behind one answer. The leaf count lets a parent
+that loses the relay as a whole count the leaves behind it
+([query status](query-status.md#relays)).
 
 ## The epoch token
 

@@ -10,7 +10,7 @@ use pipestream_search::pb::{
 
 /// Leaf `leaf` of [`leaves`] once more, at an address whose calls a test
 /// counts and fails.
-async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults) {
+pub(super) async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults) {
     let mut index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
     index
         .add(
@@ -29,7 +29,7 @@ async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults) {
     (addr, faults)
 }
 
-async fn search(
+pub(super) async fn search(
     root: &CoordinatorServiceImpl,
     vector: &[f32],
     allow_partial_results: bool,
@@ -45,7 +45,7 @@ async fn search(
         .map(tonic::Response::into_inner)
 }
 
-fn leaves_counted(complete: u32, missing: u32) -> Option<QueryCoverage> {
+pub(super) fn leaves_counted(complete: u32, missing: u32) -> Option<QueryCoverage> {
     Some(QueryCoverage {
         shards_planned: N_LEAVES as u32,
         shards_complete: complete,
@@ -131,11 +131,10 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
     assert_eq!(partial.status, QueryStatus::Warn as i32);
     assert_eq!(asked() - before, 2 * one_pass, "relay A is asked again");
     assert_eq!(bits(&partial.hits), bits(&relay_a_alone.hits));
-    let coverage = partial.coverage.expect("a WARN answer counts its shards");
     assert_eq!(
-        (coverage.shards_complete, coverage.shards_missing),
-        (2, 1),
-        "relay A's two leaves, and relay B as the one shard the root knows"
+        partial.coverage,
+        leaves_counted(2, 2),
+        "relay A's two leaves, and relay B's two from its backend report"
     );
     assert_eq!(partial.issues.len(), 1, "{:?}", partial.issues);
     let issue = &partial.issues[0];

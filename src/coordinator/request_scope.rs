@@ -415,6 +415,9 @@ impl RequestScope {
 
     /// The status, coverage and issues as they stand.
     pub(crate) fn outcome(&self) -> QueryOutcome {
+        // A shard with no coverage of its own, a lost one among them, counts
+        // as the leaf shards its target last reported: one for a node.
+        let leaves = self.ledger.leaves(&self.primaries);
         let state = self.state();
         let stage_timed_out = |issue: &QueryIssue| issue.reason == StageTimeout as i32;
         let mut coverage = QueryCoverage {
@@ -423,28 +426,23 @@ impl RequestScope {
                 || state.issues.iter().any(stage_timed_out),
             ..Default::default()
         };
-        for (shard, below) in state.shards.iter().zip(&state.below) {
-            match (shard, below) {
-                (Coverage::Unplanned, _) => {}
-                (Coverage::Complete | Coverage::Partial, Some(below)) => {
-                    coverage.shards_planned += below.shards_planned;
-                    coverage.shards_complete += below.shards_complete;
-                    coverage.shards_partial += below.shards_partial;
-                    coverage.shards_missing += below.shards_missing;
-                }
-                (Coverage::Complete, None) => {
-                    coverage.shards_planned += 1;
-                    coverage.shards_complete += 1;
-                }
-                (Coverage::Partial, None) => {
-                    coverage.shards_planned += 1;
-                    coverage.shards_partial += 1;
-                }
-                (Coverage::Missing, _) => {
-                    coverage.shards_planned += 1;
-                    coverage.shards_missing += 1;
-                }
-            }
+        for ((shard, below), leaves) in state.shards.iter().zip(&state.below).zip(leaves) {
+            let (planned, complete, partial, missing) = match (shard, below) {
+                (Coverage::Unplanned, _) => continue,
+                (Coverage::Complete | Coverage::Partial, Some(below)) => (
+                    below.shards_planned,
+                    below.shards_complete,
+                    below.shards_partial,
+                    below.shards_missing,
+                ),
+                (Coverage::Complete, None) => (leaves, leaves, 0, 0),
+                (Coverage::Partial, None) => (leaves, 0, leaves, 0),
+                (Coverage::Missing, _) => (leaves, 0, 0, leaves),
+            };
+            coverage.shards_planned += planned;
+            coverage.shards_complete += complete;
+            coverage.shards_partial += partial;
+            coverage.shards_missing += missing;
         }
         // Shards answer in whatever order the network delivers; the answer
         // lists them by shard, with the issues of a whole stage last.

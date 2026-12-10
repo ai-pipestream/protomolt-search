@@ -566,16 +566,31 @@ each forwarded issue names the relay's shard index and the address of the
 child that failed. The parent's `allow_partial_results` travels down with the
 call.
 
+A relay the parent loses as a whole sends no coverage, so the parent counts
+it as the leaf shards it last reported with its vector backend:
+`GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's
+sum from a relay, through relays of relays, and a relay refuses a child that
+reports 0. The parent keeps the count by the shard's primary address and
+takes it again from every vector backend read it makes of the shard: the
+reads before a `Search`, a dense `Query` leaf and a routed write, and the
+row-count probe before a vector search, made until the parent knows the
+shard's rows. The backend reads that refuse a malformed answer refuse a
+count of 0 too; the probe only skips it. A parent that has read no backend
+from the relay, such as one that has served only lexical queries or one
+whose first read already failed, counts it as one shard. The count is every
+leaf the relay reported, including leaves its own filter would have left out
+of the search. A relay counts a child relay it loses the same way.
+
 A relay answers without a child only on `SearchShard`, and on a
 `StreamSearch` that asks for no identities: a relay asked for identities
 holds its children to the exchange, so in a streamed row search with rerank
 candidates one failed leaf costs its parent the whole relay. Its metadata
 routes (vector backend, statistics, health) have no partial
 form. A child that is already down when a query starts therefore takes its
-whole relay out at admission, and coverage counts that relay as one missing
-shard. A child that fails or times out during the search itself is left out
-alone on such a `StreamSearch`, and on `SearchShard` unless its floor had counted
-(see the unary vector route above).
+whole relay out at admission, and coverage counts that relay's leaves as
+missing, as above. A child that fails or times out during the search
+itself is left out alone on such a `StreamSearch`, and on `SearchShard`
+unless its floor had counted (see the unary vector route above).
 
 Before any shard is searched the coordinator asks each for its vector
 backend. That probe waits the shard timeout, so a relay child that accepts

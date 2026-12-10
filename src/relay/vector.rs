@@ -10,8 +10,8 @@ use super::{grpc_timeout, RelayService};
 
 /// The children's vector backends as one: static provider identity and
 /// configuration must match child for child while dynamic execution regime
-/// capabilities intersect across children, rows sum with checked arithmetic,
-/// and an unconfigured child refuses by name.
+/// capabilities intersect across children, rows and leaf shards sum with
+/// checked arithmetic, and an unconfigured child refuses by name.
 pub fn merge_vector_backend(
     children: &[String],
     reports: &[crate::pb::GetVectorBackendResponse],
@@ -63,7 +63,31 @@ pub fn merge_vector_backend(
             .iter()
             .fold(0u64, |acc, r| acc.wrapping_add(r.stats_epoch)),
         stats_incarnation: state_hash.finish().0.to_vec(),
+        leaf_shards: summed_leaf_shards(children, reports)?,
     })
+}
+
+/// The leaf shards a relay answers for: its children's, summed. A child
+/// that reports none is refused by name, as a node reports itself.
+fn summed_leaf_shards(
+    children: &[String],
+    reports: &[crate::pb::GetVectorBackendResponse],
+) -> Result<u32, Status> {
+    let mut leaves: u32 = 0;
+    for (shard, report) in reports.iter().enumerate() {
+        let name = children.get(shard).map_or("", String::as_str);
+        if report.leaf_shards == 0 {
+            return Err(Status::failed_precondition(format!(
+                "relay: child {shard} ({name}) reports no leaf shards"
+            )));
+        }
+        leaves = leaves.checked_add(report.leaf_shards).ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "relay: child {shard} ({name}) overflows the summed leaf shard count"
+            ))
+        })?;
+    }
+    Ok(leaves)
 }
 
 /// Propagate the child host profile when every child reports an identical
@@ -367,6 +391,7 @@ mod tests {
             }),
             num_vectors: rows,
             stats_incarnation: vec![1; 32],
+            leaf_shards: 1,
             ..Default::default()
         }
     }
@@ -400,5 +425,24 @@ mod tests {
         let err = merge_vector_backend(&children, &[staged, missing_incarnation]).unwrap_err();
         assert_eq!(err.code(), tonic::Code::FailedPrecondition);
         assert!(err.message().contains("stats_incarnation"), "{err}");
+    }
+
+    #[test]
+    fn a_relay_answers_for_its_childrens_leaf_shards_and_refuses_a_child_with_none() {
+        let children = vec!["c0".to_string(), "c1".to_string()];
+        let node = child_report(10, &["batch_query"]);
+        let relay = GetVectorBackendResponse {
+            leaf_shards: 3,
+            ..node.clone()
+        };
+        let merged = merge_vector_backend(&children, &[node.clone(), relay]).unwrap();
+        assert_eq!(merged.leaf_shards, 4);
+        let silent = GetVectorBackendResponse {
+            leaf_shards: 0,
+            ..node.clone()
+        };
+        let err = merge_vector_backend(&children, &[node, silent]).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(err.message(), "relay: child 1 (c1) reports no leaf shards");
     }
 }

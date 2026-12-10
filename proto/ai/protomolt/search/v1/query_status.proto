@@ -96,8 +96,9 @@ message QueryIssue {
 }
 
 // How many shards stand behind an answer. A shard the request's filter ruled
-// out before the search is not planned. A relay counts as the shards it
-// reports for itself.
+// out before the search is not planned. A relay counts as the shards its
+// coverage reports, and one lost as a whole as the `leaf_shards` of its last
+// `GetVectorBackendResponse` (one shard before any).
 message QueryCoverage {
   uint32 shards_planned = 1;
   // Planned shards that answered every stage in full.
