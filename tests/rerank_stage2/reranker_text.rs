@@ -233,6 +233,18 @@ async fn the_request_id_never_reaches_the_reranker_and_never_moves_a_score() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reranker_is_asked_to_break_sentences_as_english() {
+    let fixture = Fixture::start(0).await;
+    let response = query(&fixture.reranking(), fixture.dense("", QUERY_TEXT))
+        .await
+        .unwrap();
+    assert_eq!(response.executed, "search:turbo_rerank");
+    let sent = fixture.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].language, "en");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dense_request_without_text_skips_the_reranker_or_refuses_highlight() {
     let fixture = Fixture::start(0).await;
     let reranking = fixture.reranking();

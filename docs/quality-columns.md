@@ -104,12 +104,14 @@ disagree" is impossible-state evidence, not a clean document.
   identity — the pruning math is untouched
   (`docs/score-functions.md`).
 - **Nothing on `AnalysisSpec`.** The analysis fingerprint
-  (`b"turbovec.analysis.v1"`) pins TERM IDENTITY. Noise scoring does
-  not change a single term, so folding the quality flags into the spec
-  would have invalidated every shard ever built (fingerprint domain
-  bump, fleet-wide rebuild) for a change that cannot affect what
-  matches. `QualitySpec` lives on `AddDocumentsRequest` instead, next
-  to the other per-document column values.
+  (`b"turbovec.analysis.v2"`) pins TERM IDENTITY and the corpus
+  sentence language, which replays re-derive sentence spans in. Noise
+  scoring does not change a single term, so folding the quality
+  flags into the spec would have invalidated every shard ever built
+  (fingerprint domain bump, fleet-wide rebuild) for a change that
+  cannot affect what matches. `QualitySpec` lives on
+  `AddDocumentsRequest` instead, next to the other per-document column
+  values.
 - **No cleaning, no dropping.** The engine measures; policy stays with
   the caller. The noise/artifact GATE for the court pipeline (skip or
   reparse garbage before it ingests) lives upstream in the OpenNLP
