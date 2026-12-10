@@ -27,13 +27,7 @@ impl CoordinatorServiceImpl {
         &self,
         query: FusedLexicalQuery<'_>,
         expansions: LexicalExpansions<'_>,
-    ) -> Result<
-        (
-            (FacetedHits, crate::segment_prune::PruneStats),
-            Vec<crate::pb::PhraseRouting>,
-        ),
-        Status,
-    > {
+    ) -> Result<((FacetedHits, RoundPrune), Vec<crate::pb::PhraseRouting>), Status> {
         let trace = std::env::var_os("PIPESTREAM_SEARCH_TRACE_BM25").is_some();
         let started = std::time::Instant::now();
         let analyzed = self.analyze_fused_query(&query, expansions).await?;

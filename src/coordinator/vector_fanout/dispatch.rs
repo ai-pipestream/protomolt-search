@@ -243,21 +243,42 @@ impl CoordinatorServiceImpl {
         let top = (!ask.collapse).then_some(ask.k as usize);
         let mut alone = AskedAlone::default();
         let mut dropped = DroppedPasses::default();
+        // Every pass skips the shards of this one reading, so the pass that
+        // stands reports the skips the whole fan-out made.
+        #[cfg(test)]
+        open_hooks::reach(ask.request_id, open_hooks::Point::BeforeMask);
+        let mask = self.vector_scan_mask(ask.filters.tree.as_ref());
+        #[cfg(test)]
+        open_hooks::reach(ask.request_id, open_hooks::Point::AfterMask);
         loop {
-            let mut scan = self.dispatch_vector_shards(ask, &alone).await?;
-            if let Some(replies) = scan.replies(self, top, &mut alone).await? {
+            let mut scan = self
+                .dispatch_vector_shards(ask, mask.as_ref(), &alone)
+                .await?;
+            #[cfg(test)]
+            let stands = !open_hooks::drops_pass(ask.request_id);
+            #[cfg(not(test))]
+            let stands = true;
+            let replies = if stands {
+                scan.replies(self, top, &mut alone).await?
+            } else {
+                None
+            };
+            if let Some(replies) = replies {
                 dropped.carry_into(&mut scan);
                 return Ok((scan, replies));
             }
             dropped.note(&scan);
+            #[cfg(test)]
+            open_hooks::reach(ask.request_id, open_hooks::Point::AfterDroppedPass);
         }
     }
 
-    /// Start one `SearchShard` attempt (hedged, deadline-bound) per shard the
-    /// mask keeps.
+    /// Start one `SearchShard` attempt (hedged, deadline-bound) per shard
+    /// `mask` keeps.
     async fn dispatch_vector_shards(
         &self,
         ask: &VectorAsk<'_>,
+        mask: Option<&crate::placement::ShardMask>,
         alone: &AskedAlone,
     ) -> Result<ShardDispatch, Status> {
         let filters = ask.filters;
@@ -267,11 +288,12 @@ impl CoordinatorServiceImpl {
         }
 
         self.ensure_shard_vector_rows().await?;
-        let mask = self.vector_scan_mask(filters.tree.as_ref());
-        let asked = |shard: usize| mask.as_ref().is_none_or(|mask| !mask.skipped[shard]);
+        let asked = |shard: usize| mask.is_none_or(|mask| !mask.skipped[shard]);
         if !(0..n_nodes).any(|shard| asked(shard) && !self.shard_lost(shard)) {
             self.require_an_answer()?;
         }
+        #[cfg(test)]
+        open_hooks::record_opened(ask.request_id, (0..n_nodes).map(asked).collect());
         let ctx = ShardQueryCtx {
             admission: self.vector_read_barrier()?,
             request_id: Arc::from(ask.request_id),
@@ -280,8 +302,8 @@ impl CoordinatorServiceImpl {
             tie_complete: ask.tie_complete,
             collapse: ask.collapse,
             filters: Arc::new(filters.clone()),
-            shard_filters: Arc::new(self.shard_filter_trees(filters, mask.as_ref())),
-            shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask.as_ref())),
+            shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
+            shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
             raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
@@ -291,15 +313,15 @@ impl CoordinatorServiceImpl {
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
         let raised = Arc::clone(&ctx.raised);
-        let known = Self::filter_known(filters, mask.as_ref());
+        let known = Self::filter_known(filters, mask);
         // A shard the request already goes on without answers nothing, so
         // the fold stays unproven for it.
         let colocation = crate::colocation::FleetColocation::new(
             n_nodes,
-            mask.as_ref().map(|mask| mask.skipped.as_slice()),
+            mask.map(|mask| mask.skipped.as_slice()),
         );
         let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
-        let workers = self.spawn_shard_workers(&ctx, mask.as_ref(), alone, done_tx)?;
+        let workers = self.spawn_shard_workers(&ctx, mask, alone, done_tx)?;
         let active = workers.len();
 
         // A skipped shard is a shard with no matching row: no hits, no
