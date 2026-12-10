@@ -1,12 +1,11 @@
 //! The single lexical leaf, in relevance order: the `Bm25Search` route.
 
-use tonic::{Request, Status};
+use tonic::Status;
 
 use super::pool::{answer_pool, Answer, Routed};
 use super::rerank::{turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
 use super::run::Run;
-use crate::pb::search_service_server::SearchService;
 use crate::pb::{Bm25SearchRequest, Bm25SearchResponse, LexicalQuery, QueryHit};
 
 pub(super) async fn execute_lexical(
@@ -17,15 +16,15 @@ pub(super) async fn execute_lexical(
     let base = run.base;
     let t_sel = std::time::Instant::now();
     let request = bm25_request(&mut run, query);
-    let response = base
+    let (response, shards_skipped) = base
         .coordinator
-        .bm25_search(crate::metrics::nested(Request::new(request)))
-        .await?
-        .into_inner();
+        .bm25_search_with_shards(request, None)
+        .await?;
     if let Some(p) = run.prof.as_mut() {
         p.selection_ms = ms(t_sel);
         p.segments_total = response.segments_total;
         p.segments_skipped = response.segments_skipped;
+        p.shards_skipped = shards_skipped;
     }
     let mut synonym_expansions = response.synonym_expansions.clone();
     if let Some(bound) = &run.one_pass {
