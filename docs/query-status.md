@@ -566,20 +566,27 @@ each forwarded issue names the relay's shard index and the address of the
 child that failed. The parent's `allow_partial_results` travels down with the
 call.
 
-A relay the parent loses as a whole sends no coverage, so the parent counts
-it as the leaf shards it last reported with its vector backend:
-`GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's
-sum from a relay, through relays of relays, and a relay refuses a child that
-reports 0. The parent keeps the count by the shard's primary address and
-takes it again from every vector backend read it makes of the shard: the
-reads before a `Search`, a dense `Query` leaf and a routed write, and the
-row-count probe before a vector search, made until the parent knows the
-shard's rows. The backend reads that refuse a malformed answer refuse a
-count of 0 too; the probe only skips it. A parent that has read no backend
+A relay sends its coverage only with a vector search (`SearchShard` and
+`StreamSearch`). A relay the parent loses as a whole sends none, and neither
+does one that answers any other route, such as a lexical, browse, boolean or
+hybrid query, so the parent counts such a relay as the leaf shards it last
+reported with its vector backend: `GetVectorBackendResponse.leaf_shards` is
+1 from a node and the children's sum from a relay, through relays of relays,
+and a relay refuses a child that reports 0. The parent keeps the count by
+the shard's primary address and takes it again from every vector backend
+read it makes of the shard: the reads before a `Search`, a dense `Query`
+(one for its plan, one for the fleet's identity), a query under a quality
+profile and a routed write; a relay's own `GetVectorBackend`, which reads
+every child; and the row-count probe a relay makes of its children before a
+vector search, until it knows their rows. Each of these reads refuses a
+count of 0 but the probe, which skips it. A parent that has read no backend
 from the relay, such as one that has served only lexical queries or one
-whose first read already failed, counts it as one shard. The count is every
-leaf the relay reported, including leaves its own filter would have left out
-of the search. A relay counts a child relay it loses the same way.
+whose first read already failed, counts it as one shard: a lexical query
+over two relays of two leaves each counts two shards on a new root, and four
+once that root has read their backends, as any `Search` or dense `Query`
+does. The count is every leaf the relay reported, including leaves its own
+filter would have left out of the search. A relay counts a child relay it
+loses the same way, in the coverage it sends up.
 
 A relay answers without a child only on `SearchShard`, and on a
 `StreamSearch` that asks for no identities: a relay asked for identities
@@ -671,13 +678,28 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   no text for a row.
 - `tests/relay/child_loss.rs`: a child's issue forwarded through one and two
   relay levels; a child lost after its floor went up takes its relay out,
-  and the root asks the other relay again; a child whose call breaks in
-  transit counted as a child that is away, on both search routes; a replica
-  relay that answers, in full or in part, under a floor of its failed
-  primary relay asked again alone; a relay that went on without a child
-  marked in the fleet's health, and its shard statistics naming its
-  primary, not its replica, with a WARN status; a child whose stream fails
-  after its whole answer staying in the answer.
+  counted as that relay's leaves, and the root asks the other relay again; a
+  child whose call breaks in transit counted as a child that is away, on
+  both search routes; a replica relay that answers, in full or in part,
+  under a floor of its failed primary relay asked again alone; a relay that
+  went on without a child marked in the fleet's health, and its shard
+  statistics naming its primary, not its replica, with a WARN status; a
+  child whose stream fails after its whole answer staying in the answer.
+- `tests/relay/leaf_count.rs`: a relay lost as a whole counted as the leaves
+  it last reported, lost before its search on both search routes, at a
+  dense `Query`'s second backend read, and as a relay over relays, and as
+  one shard by a root that has read no backend from it; a lexical answer
+  over relays counting one shard a relay before the root reads their
+  backends and their leaves after a `Search` or a dense `Query`; a relay
+  that loses a child relay counting that relay's leaves, also when it
+  knows them only from its own `GetVectorBackend`.
+  `src/coordinator/request_scope/coverage_tests.rs`: a shard with no
+  coverage of its own counted as its target's leaves, partial with rows
+  kept, and sums that stop at the largest count. `src/relay/vector_tests.rs`:
+  a relay's leaf shards summed, and a child with none or a sum that
+  overflows refused. `src/coordinator/vector_rows.rs` and
+  `src/coordinator/health_ledger.rs`: the counts the probe and the ledger
+  keep, one before any report.
 - `src/coordinator/vector_fanout/hedge_tests.rs`: which copy's answer or
   error stands for a shard, with the copies ending in either order, and
   with one of them still silent at the shard timeout.

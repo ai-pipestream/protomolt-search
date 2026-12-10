@@ -276,9 +276,10 @@ answers with the descriptor and configuration its children share and
 their vector counts and leaf shards summed. A child without a backend, one
 that reports no leaf shard, or one whose descriptor or configuration
 differs from child 0's, refuses by name: a relay presents one provider
-identity, never a mixture behind one answer. The leaf count lets a parent
-that loses the relay as a whole count the leaves behind it
-([query status](query-status.md#relays)).
+identity, never a mixture behind one answer. The relay keeps each child's
+leaf count, and its parent keeps the sum: a coordinator counts a shard that
+sends no coverage of its own, such as one it loses as a whole, as the
+leaves behind it ([query status](query-status.md#relays)).
 
 ## The epoch token
 

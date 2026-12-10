@@ -72,8 +72,11 @@ export const QueryIssueSchema: GenMessage<QueryIssue> = /*@__PURE__*/
 /**
  * How many shards stand behind an answer. A shard the request's filter ruled
  * out before the search is not planned. A relay counts as the shards its
- * coverage reports, and one lost as a whole as the `leaf_shards` of its last
- * `GetVectorBackendResponse` (one shard before any).
+ * coverage reports. One that sends none, on a route whose answer carries no
+ * coverage or because the parent lost it as a whole, counts as the
+ * `leaf_shards` of its last `GetVectorBackendResponse` (one shard before
+ * any), so a lexical answer over a relay counts one shard until the parent
+ * has read the relay's vector backend.
  *
  * @generated from message ai.protomolt.search.v1.QueryCoverage
  */

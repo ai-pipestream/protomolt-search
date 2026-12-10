@@ -439,10 +439,10 @@ impl RequestScope {
                 (Coverage::Partial, None) => (leaves, 0, leaves, 0),
                 (Coverage::Missing, _) => (leaves, 0, 0, leaves),
             };
-            coverage.shards_planned += planned;
-            coverage.shards_complete += complete;
-            coverage.shards_partial += partial;
-            coverage.shards_missing += missing;
+            coverage.shards_planned = coverage.shards_planned.saturating_add(planned);
+            coverage.shards_complete = coverage.shards_complete.saturating_add(complete);
+            coverage.shards_partial = coverage.shards_partial.saturating_add(partial);
+            coverage.shards_missing = coverage.shards_missing.saturating_add(missing);
         }
         // Shards answer in whatever order the network delivers; the answer
         // lists them by shard, with the issues of a whole stage last.
@@ -463,6 +463,8 @@ impl RequestScope {
     }
 }
 
+#[cfg(test)]
+mod coverage_tests;
 mod stages;
 
 #[cfg(test)]
