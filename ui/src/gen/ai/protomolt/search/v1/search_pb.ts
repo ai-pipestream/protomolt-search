@@ -3298,8 +3298,12 @@ export type StreamSearchRequest = Message<"ai.protomolt.search.v1.StreamSearchRe
     case: "floorUpdate";
   } | {
     /**
-     * Abandons the scan: emissions stop, the terminal summary arrives
-     * with `status = QUERY_STATUS_WARN`, and the stream closes.
+     * Abandons the scan. A shard that reads it before its scan ends stops
+     * emitting at its next check, answers `status = QUERY_STATUS_WARN` with
+     * `end_reason = ABANDONED` and closes the stream. Nothing orders it
+     * against the end of the scan, so a shard that reads it only afterwards
+     * may still certify `status = QUERY_STATUS_SUCCESS`: the sender must
+     * discard whatever the stream delivers after its Stop.
      *
      * @generated from field: ai.protomolt.search.v1.StopStreamSearch stop = 3;
      */
@@ -3709,8 +3713,9 @@ export const StreamIdentitiesSchema: GenMessage<StreamIdentities> = /*@__PURE__*
 /**
  * Authoritative abandon request for a streaming scan. The coordinator may
  * send a typed UDP CANCEL first to reduce reaction latency, but this gRPC
- * message defines the protocol action. A stopped scan returns
- * `StreamSearchSummary.status = QUERY_STATUS_WARN` and `end_reason = ABANDONED`.
+ * message defines the protocol action. A scan that reads it before it ends
+ * returns `StreamSearchSummary.status = QUERY_STATUS_WARN` and `end_reason =
+ * ABANDONED`; one that ends first may still certify `QUERY_STATUS_SUCCESS`.
  *
  * @generated from message ai.protomolt.search.v1.StopStreamSearch
  */
@@ -3840,9 +3845,10 @@ export type StreamSearchSummary = Message<"ai.protomolt.search.v1.StreamSearchSu
    * completed the scan: every sealed segment and the live tail ran to their
    * own end, so for this query every live slot scoring at or above the
    * floor in effect when its block was scored was emitted. A coordinator
-   * cannot manufacture this value; StopStreamSearch, UDP CANCEL, or a
-   * broken client connection produces WARN, and so does a relay that left
-   * a failed child out (its `issues` then say which).
+   * cannot manufacture this value; StopStreamSearch or UDP CANCEL read
+   * before the scan ends, or a broken client connection, produces WARN, and
+   * so does a relay that left a failed child out (its `issues` then say
+   * which).
    *
    * @generated from field: ai.protomolt.search.v1.QueryStatus status = 26;
    */

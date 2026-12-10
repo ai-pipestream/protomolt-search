@@ -1739,8 +1739,12 @@ message StreamSearchRequest {
     // Raises the shard's emission floor. Applied from the next
     // calibration block; floors only rise (lower values are ignored).
     FloorUpdate floor_update = 2;
-    // Abandons the scan: emissions stop, the terminal summary arrives
-    // with `status = QUERY_STATUS_WARN`, and the stream closes.
+    // Abandons the scan. A shard that reads it before its scan ends stops
+    // emitting at its next check, answers `status = QUERY_STATUS_WARN` with
+    // `end_reason = ABANDONED` and closes the stream. Nothing orders it
+    // against the end of the scan, so a shard that reads it only afterwards
+    // may still certify `status = QUERY_STATUS_SUCCESS`: the sender must
+    // discard whatever the stream delivers after its Stop.
     StopStreamSearch stop = 3;
     // Only after IdentityReady, exactly once. Select the final winning IDs
     // from this stream's scan snapshot; an empty selection releases it.
@@ -1893,8 +1897,9 @@ message StreamIdentities {
 
 // Authoritative abandon request for a streaming scan. The coordinator may
 // send a typed UDP CANCEL first to reduce reaction latency, but this gRPC
-// message defines the protocol action. A stopped scan returns
-// `StreamSearchSummary.status = QUERY_STATUS_WARN` and `end_reason = ABANDONED`.
+// message defines the protocol action. A scan that reads it before it ends
+// returns `StreamSearchSummary.status = QUERY_STATUS_WARN` and `end_reason =
+// ABANDONED`; one that ends first may still certify `QUERY_STATUS_SUCCESS`.
 message StopStreamSearch {}
 
 // Why a shard's streaming scan ended. A scan ends by its own rule or is
@@ -1968,9 +1973,10 @@ message StreamSearchSummary {
   // completed the scan: every sealed segment and the live tail ran to their
   // own end, so for this query every live slot scoring at or above the
   // floor in effect when its block was scored was emitted. A coordinator
-  // cannot manufacture this value; StopStreamSearch, UDP CANCEL, or a
-  // broken client connection produces WARN, and so does a relay that left
-  // a failed child out (its `issues` then say which).
+  // cannot manufacture this value; StopStreamSearch or UDP CANCEL read
+  // before the scan ends, or a broken client connection, produces WARN, and
+  // so does a relay that left a failed child out (its `issues` then say
+  // which).
   QueryStatus status = 26;
   // A relay's count of the shards below it. Absent from a node, which is
   // one shard.
