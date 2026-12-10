@@ -25,28 +25,58 @@ impl ProductLabelRange {
 #[cfg(feature = "net")]
 pub(super) struct ClusteredVectorResult {
     pub(super) hits: Vec<(u64, f32)>,
+    /// Product shards the filter pass's placement mask skipped.
+    pub(super) shards_skipped: u32,
 }
 
 impl CoordinatorServiceImpl {
+    /// This request's one reading of the skip mask for the clustered
+    /// backend: its filter pass asks the shards the reading keeps. A
+    /// document view consults every shard.
+    #[cfg(feature = "net")]
+    pub(super) fn clustered_mask(
+        &self,
+        request_id: &str,
+        filters: &RequestFilters,
+    ) -> Option<crate::placement::ShardMask> {
+        #[cfg(test)]
+        open_hooks::reach(request_id, open_hooks::Point::BeforeMask);
+        let mask = self
+            .document_visibility
+            .is_none()
+            .then(|| self.shard_mask(filters.tree.as_ref()))
+            .flatten();
+        #[cfg(test)]
+        open_hooks::reach(request_id, open_hooks::Point::AfterMask);
+        #[cfg(not(test))]
+        let _ = request_id;
+        mask
+    }
+
     /// Open the clustered backend's candidate stream under the request's
-    /// filter. The backend is one index over the whole fleet, so every
-    /// shard stands behind what it answers.
+    /// filter, resolved on the shards `mask` keeps. The backend is one
+    /// index over the whole fleet, so every shard `mask` keeps stands
+    /// behind what it answers.
     #[cfg(feature = "net")]
     pub(super) async fn open_clustered_stream(
         &self,
         request_id: &str,
         vector: &[f32],
         filters: &RequestFilters,
+        mask: Option<&crate::placement::ShardMask>,
         initial_floor: Option<f32>,
     ) -> Result<crate::clustered_turbovec::ClusteredCandidateStream, Status> {
         let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
             Status::failed_precondition("clustered TurboVec backend is not configured")
         })?;
-        let allowed = self.clustered_allowed_labels(filters).await?;
+        let mask = mask.filter(|_| self.document_visibility.is_none());
+        let allowed = self
+            .clustered_labels_under(request_id, filters, mask)
+            .await?;
         let stream = backend
             .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
             .await?;
-        self.every_shard_answered(self.vector_scan_mask(filters.tree.as_ref()).as_ref());
+        self.every_shard_answered(mask);
         Ok(stream)
     }
 
@@ -54,11 +84,15 @@ impl CoordinatorServiceImpl {
     /// shard for a vector provider that does not own document columns. No
     /// filter remains `None` and therefore costs no shard pass. An explicitly
     /// present empty bitmap set is an intentional match-none set and stays
-    /// distinguishable at the provider boundary.
+    /// distinguishable at the provider boundary. `mask` is the caller's
+    /// reading of the skip mask, so a round that also fans out by it skips
+    /// the same shards in both.
     #[cfg(feature = "net")]
-    pub(super) async fn clustered_allowed_labels(
+    async fn clustered_labels_under(
         &self,
+        request_id: &str,
         filters: &RequestFilters,
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<ClusteredLabelFilter>, Status> {
         if filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none() {
             return Ok(None);
@@ -69,14 +103,18 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
-        let mask = self
-            .document_visibility
-            .is_none()
-            .then(|| self.shard_mask(filters.tree.as_ref()))
-            .flatten();
-        let tasks = self.spawn_filter_bitmaps(filters, mask.as_ref());
+        let tasks = self.spawn_filter_bitmaps(filters, mask);
+        #[cfg(test)]
+        open_hooks::record_opened(
+            request_id,
+            (0..self.node_addrs.len())
+                .map(|shard| tasks.iter().any(|(asked, _)| *asked == shard))
+                .collect(),
+        );
+        #[cfg(not(test))]
+        let _ = request_id;
 
-        let mut known = Self::filter_known(filters, mask.as_ref());
+        let mut known = Self::filter_known(filters, mask);
         let mut bitmaps = Vec::with_capacity(tasks.len());
         for (shard, task) in tasks {
             let response = task.await.map_err(|error| {

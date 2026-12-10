@@ -8,21 +8,28 @@ impl CoordinatorServiceImpl {
         request: Request<Bm25SearchRequest>,
     ) -> Result<Response<Bm25SearchResponse>, Status> {
         crate::metrics::timed(Route::Bm25Search, request, |request| async move {
-            self.admit(&request.get_ref().collection)?;
-            if let Some(snapshot) = self.request_snapshot() {
-                return Box::pin(SearchService::bm25_search(
-                    &snapshot,
-                    crate::metrics::nested(request),
-                ))
-                .await;
-            }
             let grpc_budget = crate::relay::grpc_timeout(request.metadata());
-            let req = request.into_inner();
-            let asks = request_policy::RequestAsks::from(&req);
-            self.serve_request(asks, grpc_budget, |scoped| async move {
-                scoped.bm25_search_in_scope(req).await.map(Response::new)
-            })
-            .await
+            self.bm25_search_with_shards(request.into_inner(), grpc_budget)
+                .await
+                .map(|(response, _)| Response::new(response))
+        })
+        .await
+    }
+
+    /// The lexical route past metrics: the response, and how many shards
+    /// the round that answered it skipped by its placement mask.
+    pub(crate) async fn bm25_search_with_shards(
+        &self,
+        req: Bm25SearchRequest,
+        grpc_budget: Option<std::time::Duration>,
+    ) -> Result<(Bm25SearchResponse, u32), Status> {
+        self.admit(&req.collection)?;
+        if let Some(snapshot) = self.request_snapshot() {
+            return Box::pin(snapshot.bm25_search_with_shards(req, grpc_budget)).await;
+        }
+        let asks = request_policy::RequestAsks::from(&req);
+        self.serve_request(asks, grpc_budget, |scoped| async move {
+            scoped.bm25_search_in_scope(req).await
         })
         .await
     }
@@ -30,7 +37,7 @@ impl CoordinatorServiceImpl {
     async fn bm25_search_in_scope(
         &self,
         req: Bm25SearchRequest,
-    ) -> Result<Bm25SearchResponse, Status> {
+    ) -> Result<(Bm25SearchResponse, u32), Status> {
         let k = self.resolve_k(req.k)?;
         // Validate HighlightSpec before fan-out so empty fleets refuse identically.
         if let Some(spec) = req.highlight.as_ref() {
@@ -48,14 +55,14 @@ impl CoordinatorServiceImpl {
             fields.bm25(&req, user_filter.as_ref(), &projections)?;
         }
         let filter = self.visible_filter(user_filter)?;
-        let mut response = self
+        let (mut response, shards_skipped) = self
             .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
             .await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(fields) = &self.field_permissions {
             fields.disclose(&mut response)?;
         }
-        Ok(response)
+        Ok((response, shards_skipped))
     }
 
     async fn execute_bm25_rpc(
@@ -64,7 +71,7 @@ impl CoordinatorServiceImpl {
         k: u32,
         projections: &[crate::pb::CompiledProjection],
         filter: Option<&crate::pb::FilterExpr>,
-    ) -> Result<Bm25SearchResponse, Status> {
+    ) -> Result<(Bm25SearchResponse, u32), Status> {
         let mut prefix_expansions = Vec::new();
         let mut synonym_expansions = Vec::new();
         let expansions = LexicalExpansions {
@@ -90,12 +97,12 @@ impl CoordinatorServiceImpl {
             segments_total: if self.document_visibility.is_some() {
                 0
             } else {
-                prune.segments_total
+                prune.segments.segments_total
             },
             segments_skipped: if self.document_visibility.is_some() {
                 0
             } else {
-                prune.segments_skipped
+                prune.segments.segments_skipped
             },
             hits,
             kth_best,
@@ -108,7 +115,7 @@ impl CoordinatorServiceImpl {
             synonym_expansions,
             ..Default::default()
         };
-        Ok(response)
+        Ok((response, prune.shards_skipped))
     }
 
     async fn bm25_rpc_route(

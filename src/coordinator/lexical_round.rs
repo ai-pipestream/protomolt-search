@@ -99,7 +99,7 @@ impl CoordinatorServiceImpl {
     pub(super) async fn bm25_fused_round(
         &self,
         round: FusedRound<'_>,
-    ) -> Result<(FacetedHits, crate::segment_prune::PruneStats), Status> {
+    ) -> Result<(FacetedHits, RoundPrune), Status> {
         let legs = self.build_fused_legs(&round);
         let FusedRound {
             query,
@@ -225,7 +225,10 @@ impl CoordinatorServiceImpl {
         if round.timing.is_some_and(|t| t.timing.trace) {
             merged.trace_shards();
         }
-        let prune = merged.prune();
+        let prune = RoundPrune {
+            segments: merged.prune(),
+            shards_skipped: mask.as_ref().map_or(0, |mask| mask.skipped_count()),
+        };
         let hits = finish_bm25_hits(merged.into_hits(), stream_heap, round.request.k)?;
         trace_fused_timing(round.timing, t_query);
         Ok(Some((
