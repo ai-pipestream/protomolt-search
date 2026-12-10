@@ -1,7 +1,8 @@
 //! Streaming BM25 query: candidate batches, floor exchange, and completion.
 
+use crate::node::rpc::RequestLeg;
 use crate::node::*;
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::StreamExt;
 
 #[cfg(test)]
 #[path = "query_stream_tests.rs"]
@@ -9,14 +10,12 @@ mod tests;
 
 type StreamTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
 
-/// The request leg of one stream; in service it is tonic's decoder.
-trait RequestLeg: Stream<Item = Result<Bm25QueryStreamRequest, Status>> + Unpin {}
-
-impl<S: Stream<Item = Result<Bm25QueryStreamRequest, Status>> + Unpin> RequestLeg for S {}
-
 /// Protocol: the first message must be Start. A violation is answered on
 /// `tx` and yields `None`.
-async fn await_start(inbound: &mut impl RequestLeg, tx: &StreamTx) -> Option<Bm25QueryRequest> {
+async fn await_start(
+    inbound: &mut impl RequestLeg<Bm25QueryStreamRequest>,
+    tx: &StreamTx,
+) -> Option<Bm25QueryRequest> {
     match inbound.next().await {
         Some(Ok(Bm25QueryStreamRequest {
             payload: Some(bm25_query_stream_request::Payload::Start(req)),
@@ -41,7 +40,7 @@ async fn await_start(inbound: &mut impl RequestLeg, tx: &StreamTx) -> Option<Bm2
 /// monotone maxes, so only raises are stored — exactly the SearchShard pump.
 /// `Stop` raises the cancel flag and ends the pump, so nothing after it counts.
 async fn pump_floors(
-    mut inbound: impl RequestLeg,
+    mut inbound: impl RequestLeg<Bm25QueryStreamRequest>,
     floor_tx: watch::Sender<f32>,
     pump_cancelled: Arc<AtomicBool>,
 ) {
@@ -220,7 +219,7 @@ async fn scan_and_certify(
 
 async fn run_query_stream(
     service: NodeServiceImpl,
-    mut inbound: impl RequestLeg + Send + 'static,
+    mut inbound: impl RequestLeg<Bm25QueryStreamRequest> + Send + 'static,
     tx: StreamTx,
 ) {
     let Some(req) = await_start(&mut inbound, &tx).await else {

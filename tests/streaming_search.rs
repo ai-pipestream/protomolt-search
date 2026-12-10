@@ -30,6 +30,8 @@ const SHARD_ROWS: usize = 2 * CHUNK;
 const N_SHARDS: usize = 3;
 const N: usize = N_SHARDS * SHARD_ROWS;
 const K: u32 = 10;
+/// Bytes per record in a batch without parent ids.
+const STRIDE: usize = 12;
 
 /// Three unseeded shard nodes spanning two emission chunks each, plus
 /// the monolithic reference built the same way. No calibration seed is
@@ -228,13 +230,15 @@ async fn stream_without_start_is_refused() {
     );
 }
 
-/// Stop is cancellation, never completion: even when the node receives it on
-/// the authoritative gRPC lane, the terminal summary cannot certify the scan.
+/// Over gRPC `Stop` races the end of the scan: either summary is legal, a
+/// mixed one is not. That a `Stop` read before the scan ends stops it is
+/// pinned by the handler's own tests, which hold the scan open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn grpc_stop_returns_an_incomplete_node_certificate() {
+async fn grpc_stop_ends_in_a_consistent_summary() {
     use pipestream_search::pb::node_service_client::NodeServiceClient;
     use pipestream_search::pb::{
-        stream_search_request, StartStreamSearch, StopStreamSearch, StreamSearchRequest,
+        stream_search_request, stream_search_response, QueryStatus, StartStreamSearch,
+        StopStreamSearch, StreamEndReason, StreamSearchRequest,
     };
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
@@ -272,23 +276,28 @@ async fn grpc_stop_returns_an_incomplete_node_certificate() {
     .unwrap();
     drop(tx);
 
+    let mut records = 0u64;
     let summary = loop {
         let message = inbound.message().await.unwrap().expect("terminal summary");
-        if let Some(pipestream_search::pb::stream_search_response::Payload::Summary(summary)) =
-            message.payload
-        {
-            break summary;
+        match message.payload {
+            Some(stream_search_response::Payload::Summary(summary)) => break summary,
+            Some(stream_search_response::Payload::Batch(batch)) => {
+                assert_eq!(batch.hits.len() % STRIDE, 0, "whole records only");
+                records += (batch.hits.len() / STRIDE) as u64;
+            }
+            other => panic!("unexpected stream message: {other:?}"),
         }
     };
-    assert_eq!(
-        summary.status,
-        pipestream_search::pb::QueryStatus::Warn as i32,
-        "a stopped scan cannot certify exactness"
-    );
-    assert!(
-        summary.blocks_scanned < 8,
-        "Stop arrived only after the whole scan completed: {summary:?}"
-    );
+    assert_eq!(summary.emitted, records, "{summary:?}");
+    assert!(summary.blocks_scanned <= 8, "{summary:?}");
+    if summary.status == QueryStatus::Success as i32 {
+        assert_eq!(summary.end_reason, StreamEndReason::Exhausted as i32);
+        assert_eq!(summary.blocks_scanned, 8, "{summary:?}");
+        assert_eq!(summary.emitted, (8 * CHUNK) as u64, "{summary:?}");
+    } else {
+        assert_eq!(summary.status, QueryStatus::Warn as i32, "{summary:?}");
+        assert_eq!(summary.end_reason, StreamEndReason::Abandoned as i32);
+    }
 }
 
 /// A shard at or above 32,768 rows takes turbovec's bit-planes layout. The
