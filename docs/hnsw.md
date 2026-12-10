@@ -628,9 +628,12 @@ A shard's scan ends in one of two ways, and the certificate says which:
   (`FLOOR_PRUNED`). A shard certifies only when every segment and its live
   tail ended this way.
 - **Abandoned** (`status = QUERY_STATUS_WARN`, `end_reason = ABANDONED`): the
-  coordinator sent `Stop`, or the stream closed under it. The coordinator
-  sends `Stop` only when the caller cancels, the query fails, or the shard's
-  safety timeout passes.
+  shard read the coordinator's `Stop` before the walk ended, or the stream
+  closed under it. Nothing orders a `Stop` against the end of the walk, so a
+  shard that reads it only afterwards may still certify the walk, and the
+  coordinator discards whatever a stream delivers after its `Stop`. The
+  coordinator sends `Stop` only when the caller cancels, the query fails, or
+  the shard's safety timeout passes.
 
 The coordinator only raises floors. No request frame and no datagram ends a
 walk early and leaves it complete: `StreamSearchRequest` field 5 and `TVS1`
