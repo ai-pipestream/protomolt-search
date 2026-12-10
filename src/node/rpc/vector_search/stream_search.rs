@@ -1,31 +1,37 @@
 //! Streaming `StreamSearch` RPC coordination, request pumping, and identity resolution.
 
+use crate::node::rpc::RequestLeg;
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamIdentityLimits};
+use tokio_stream::StreamExt;
 
 use super::exact_stream::run_exact_fp32_stream_scan;
 use super::stream_scan::{run_stream_scan_blocking, StreamScanCtx, StreamScanResult};
 use super::validate_scan_filters;
 
+#[cfg(test)]
+#[path = "stream_search_tests.rs"]
+mod tests;
+
 fn spawn_stream_pump(
-    mut inbound: Streaming<StreamSearchRequest>,
+    mut inbound: impl RequestLeg<StreamSearchRequest> + Send + 'static,
     pump_signals: Arc<StreamSignals>,
     pump_ready: Arc<AtomicBool>,
     identity_enabled: bool,
 ) -> tokio::task::JoinHandle<Result<Option<crate::pb::ResolveStreamIdentities>, Status>> {
     tokio::spawn(async move {
         loop {
-            match inbound.message().await {
-                Ok(Some(StreamSearchRequest {
+            match inbound.next().await {
+                Some(Ok(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::FloorUpdate(u)),
                 })) => raise_floor_cell(&pump_signals.floor, u.floor),
-                Ok(Some(StreamSearchRequest {
+                Some(Ok(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::Stop(_)),
                 })) => {
                     pump_signals.cancelled.store(true, AtomicOrdering::Release);
                     return Ok(None);
                 }
-                Ok(Some(StreamSearchRequest {
+                Some(Ok(StreamSearchRequest {
                     payload: Some(stream_search_request::Payload::ResolveIdentities(selection)),
                 })) => {
                     if !identity_enabled || !pump_ready.load(AtomicOrdering::Acquire) {
@@ -36,8 +42,8 @@ fn spawn_stream_pump(
                     }
                     return Ok(Some(selection));
                 }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => {
+                Some(Ok(_)) => {}
+                None | Some(Err(_)) => {
                     if identity_enabled {
                         pump_signals.cancelled.store(true, AtomicOrdering::Release);
                         return Err(Status::cancelled("identity request stream closed"));
@@ -108,7 +114,7 @@ async fn run_identity_step(
 }
 
 async fn read_validated_stream_start(
-    inbound: &mut Streaming<StreamSearchRequest>,
+    inbound: &mut impl RequestLeg<StreamSearchRequest>,
 ) -> Result<
     (
         StartStreamSearch,
@@ -117,7 +123,7 @@ async fn read_validated_stream_start(
     ),
     Status,
 > {
-    let start = match inbound.message().await? {
+    let start = match inbound.next().await.transpose()? {
         Some(StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(start)),
         }) => start,
@@ -156,7 +162,7 @@ struct StreamDriver {
 }
 
 async fn drive_stream_search(
-    mut inbound: Streaming<StreamSearchRequest>,
+    mut inbound: impl RequestLeg<StreamSearchRequest> + Send + 'static,
     tx: mpsc::Sender<Result<StreamSearchResponse, Status>>,
     drv: StreamDriver,
 ) {
@@ -284,6 +290,20 @@ async fn finish_stream_outcome(
 }
 
 impl NodeServiceImpl {
+    /// What one stream's driver takes from the service when it opens.
+    fn stream_driver(&self) -> StreamDriver {
+        StreamDriver {
+            state: self.state.clone(),
+            slot_offset: self.config.slot_offset,
+            segment_pruning: self.knobs.segment_pruning(),
+            share_floors: self.knobs.share_floors(),
+            stream_poll_delay: self.stream_poll_delay,
+            stream_signals: Arc::clone(&self.stream_signals),
+            rerank_parallel: resolved_rerank_parallel(self.config.rerank_parallel),
+            rerank_slots: Arc::clone(&self.rerank_slots),
+        }
+    }
+
     pub(in crate::node::rpc) async fn handle_stream_search(
         &self,
         request: Request<Streaming<StreamSearchRequest>>,
@@ -291,17 +311,7 @@ impl NodeServiceImpl {
         crate::metrics::timed_stream(Route::StreamSearch, request, |request| async move {
             let inbound = request.into_inner();
             let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
-            let drv = StreamDriver {
-                state: self.state.clone(),
-                slot_offset: self.config.slot_offset,
-                segment_pruning: self.knobs.segment_pruning(),
-                share_floors: self.knobs.share_floors(),
-                stream_poll_delay: self.stream_poll_delay,
-                stream_signals: Arc::clone(&self.stream_signals),
-                rerank_parallel: resolved_rerank_parallel(self.config.rerank_parallel),
-                rerank_slots: Arc::clone(&self.rerank_slots),
-            };
-            tokio::spawn(drive_stream_search(inbound, tx, drv));
+            tokio::spawn(drive_stream_search(inbound, tx, self.stream_driver()));
             Ok(Response::new(ReceiverStream::new(rx)))
         })
         .await

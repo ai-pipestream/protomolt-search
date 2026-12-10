@@ -43,7 +43,7 @@ protobuf {
 
 dependencies {
     implementation(files(sdkAar))
-    implementation("com.google.protobuf:protobuf-java:4.36.2")
+    implementation("com.google.protobuf:protobuf-java:4.37.0")
 
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test:runner:1.7.0")

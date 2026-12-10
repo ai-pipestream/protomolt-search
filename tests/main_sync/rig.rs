@@ -1,6 +1,6 @@
 //! Two throwaway bare repositories standing in for Forgejo and GitHub, a
-//! stub `curl` standing in for both APIs, and a run of the real script
-//! against them.
+//! stub `curl` standing in for the GitHub API, a git wrapper that records
+//! every git command line, and a run of the real script against them.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -12,21 +12,29 @@ use super::scratch::{scratch_path, ScratchPath};
 
 pub const FORGEJO_TOKEN: &str = "forgejo-test-token";
 pub const GITHUB_TOKEN: &str = "github-test-token";
-pub const FORGEJO_API: &str = "https://forgejo.invalid/api/v1/repos/owner/repo";
 pub const GITHUB_API: &str = "https://github-api.invalid/repos/owner/repo";
+
+/// The header each token travels in to git: basic auth of
+/// `x-access-token:<token>`.
+const FORGEJO_HEADER: &str = "Authorization: basic eC1hY2Nlc3MtdG9rZW46Zm9yZ2Vqby10ZXN0LXRva2Vu";
+const GITHUB_HEADER: &str = "Authorization: basic eC1hY2Nlc3MtdG9rZW46Z2l0aHViLXRlc3QtdG9rZW4=";
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/sync-main.sh");
 
-/// Logs `METHOD URL AUTHORIZATION` for each call, keeps each posted body as
-/// `body-<call number>`, and answers from the `STUB_*` variables a test sets.
-const CURL_STUB: &str = r#"out= method=GET url= data= auth=
+/// Logs its raw arguments and `METHOD URL AUTHORIZATION` for each call, keeps
+/// each posted body as `body-<call number>`, and answers from the `STUB_*`
+/// variables a test sets. A created issue is answered with the title it was
+/// posted with.
+const CURL_STUB: &str = r#"printf '%s\n' "$*" >> "$CALLS/curl-argv.log"
+out= method=GET url= data= auth=
 while [ $# -gt 0 ]; do
   case $1 in
     -o) out=$2; shift 2 ;;
     -X) method=$2; shift 2 ;;
     --data) data=${2#@}; shift 2 ;;
-    -H) case $2 in Authorization:*) auth=${2#Authorization: } ;; esac; shift 2 ;;
-    -w) shift 2 ;;
+    -H) header=$2; case $header in @*) header=$(cat "${header#@}") ;; esac
+        case $header in Authorization:*) auth=${header#Authorization: } ;; esac; shift 2 ;;
+    --connect-timeout|--max-time|-w) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -36,31 +44,50 @@ if [ -n "$data" ]; then cp "$data" "$CALLS/body-$(wc -l < "$CALLS/curl.log" | tr
 case "$method $url" in
   "GET "*"/issues?"*) status=${STUB_LIST_STATUS:-200} body=${STUB_OPEN_ISSUES:-[]} ;;
   "POST "*/labels) status=${STUB_LABEL_STATUS:-201} body='{}' ;;
-  "POST "*/issues) status=201 body='{"html_url": "https://github.invalid/owner/repo/issues/42"}' ;;
-  "POST "*/dispatches) status=${STUB_DISPATCH_STATUS:-204} body= ;;
+  "POST "*/issues) status=${STUB_ISSUE_STATUS:-201}
+    body="{\"html_url\": \"https://github.invalid/owner/repo/issues/42\", \"title\": $(sed -n 's/^{"title":\("[^"]*"\).*/\1/p' "$data")}" ;;
   *) status=404 body='{}' ;;
 esac
 printf '%s' "$body" > "$out"
 printf '%s' "$status""#;
 
-/// Logs each git command line the script runs, then runs it. When a test
-/// set `$RACE_REPO`, it first moves that repository's main to
-/// `$RACE_COMMIT`, once, just before the script's first push: someone else's
-/// push landing between the script's read and its own.
-const RECORDING_GIT: &str = r#"printf '%s\n' "$*" >> "$CALLS/git.log"
-if [ -n "${RACE_REPO:-}" ]; then
-  for arg in "$@"; do
-    if [ "$arg" = push ] && [ ! -e "$CALLS/raced" ]; then
-      : > "$CALLS/raced"
-      "$REAL_GIT" --git-dir "$RACE_REPO" update-ref refs/heads/main "$RACE_COMMIT" || exit 97
-    fi
-  done
+/// Logs each git command line the script runs, with every setting it passes
+/// through the environment, then runs it. Before each push it moves
+/// `$RACE_REPO`'s main to the next commit listed in `$CALLS/race-steps`:
+/// someone else's push landing between the script's read and its own.
+/// `LIE_AFTER_PUSH` reports a failure for a push that landed,
+/// `FAIL_READS_AFTER_PUSH` loses the network once a push was tried, and
+/// `FAIL_MERGE_BASE` makes git unable to compare two commits.
+const RECORDING_GIT: &str = r#"line="$*"
+for ((i = 0; i < ${GIT_CONFIG_COUNT:-0}; i++)); do
+  key="GIT_CONFIG_KEY_$i" value="GIT_CONFIG_VALUE_$i"
+  line="$line [${!key}=${!value}]"
+done
+printf '%s\n' "$line" >> "$CALLS/git.log"
+pushing= reading= comparing=
+for arg in "$@"; do
+  case $arg in push) pushing=1 ;; ls-remote) reading=1 ;; --is-ancestor) comparing=1 ;; esac
+done
+if [ -n "$comparing" ] && [ -n "${FAIL_MERGE_BASE:-}" ]; then exit 128; fi
+if [ -n "$reading" ] && [ -n "${FAIL_READS_AFTER_PUSH:-}" ] && [ -e "$CALLS/pushed" ]; then
+  echo "fatal: unable to access the remote" >&2
+  exit 128
+fi
+if [ -n "$pushing" ]; then
+  : > "$CALLS/pushed"
+  steps="$CALLS/race-steps"
+  if [ -s "$steps" ]; then
+    next=$(head -n 1 "$steps")
+    tail -n +2 "$steps" > "$steps.rest" && mv "$steps.rest" "$steps"
+    "$REAL_GIT" --git-dir "$RACE_REPO" update-ref refs/heads/main "$next" || exit 97
+  fi
+  if [ -n "${LIE_AFTER_PUSH:-}" ]; then
+    "$REAL_GIT" "$@" || exit 96
+    echo "error: the connection was reset" >&2
+    exit 1
+  fi
 fi
 exec "$REAL_GIT" "$@""#;
-
-/// The header each token travels in: basic auth of `x-access-token:<token>`.
-const FORGEJO_HEADER: &str = "Authorization: basic eC1hY2Nlc3MtdG9rZW46Zm9yZ2Vqby10ZXN0LXRva2Vu";
-const GITHUB_HEADER: &str = "Authorization: basic eC1hY2Nlc3MtdG9rZW46Z2l0aHViLXRlc3QtdG9rZW4=";
 
 #[derive(Clone, Copy)]
 pub enum Side {
@@ -109,7 +136,8 @@ pub struct Rig {
 
 impl Rig {
     /// Empty remotes, a scratch repository to build commits in, and the
-    /// stub `curl` first on the script's PATH.
+    /// stubs first on the script's PATH. The remotes accept forced pushes on
+    /// purpose: a script that forced would get its way here.
     pub fn new(name: &str) -> Self {
         let root = scratch_path(&format!("main-sync-{name}"));
         let _ = fs::remove_dir_all(&*root);
@@ -141,6 +169,10 @@ impl Rig {
         self.path(&format!("{}.git", side.name()))
     }
 
+    fn url(&self, side: Side) -> String {
+        format!("file://{}", self.repo(side))
+    }
+
     /// A new commit with an empty tree, as its hash.
     pub fn commit(&self, parent: Option<&str>, message: &str) -> String {
         let work = format!("--git-dir={}", self.path("work.git"));
@@ -152,29 +184,17 @@ impl Rig {
         self.git(&args)
     }
 
-    /// Points a remote's main at `commit`, whatever it held.
-    pub fn set_main(&self, side: Side, commit: &str) {
+    /// Copies `commit` into a remote under `remote_ref`, whatever it held.
+    fn store(&self, side: Side, commit: &str, remote_ref: &str) {
         let work = format!("--git-dir={}", self.path("work.git"));
-        let refspec = format!("{commit}:refs/heads/main");
-        self.git(&[
-            &work,
-            "push",
-            "--quiet",
-            "--force",
-            &self.repo(side),
-            &refspec,
-        ]);
+        let refspec = format!("{commit}:{remote_ref}");
+        let repo = self.repo(side);
+        self.git(&[&work, "push", "--quiet", "--force", &repo, &refspec]);
     }
 
-    /// Mains that each hold one commit the other lacks, over a shared base:
-    /// `(base, forgejo, github)`.
-    pub fn split(&self, forgejo_message: &str, github_message: &str) -> (String, String, String) {
-        let base = self.commit(None, "base");
-        let forgejo = self.commit(Some(&base), forgejo_message);
-        let github = self.commit(Some(&base), github_message);
-        self.set_main(Side::Forgejo, &forgejo);
-        self.set_main(Side::Github, &github);
-        (base, forgejo, github)
+    /// Points a remote's main at `commit`, whatever it held.
+    pub fn set_main(&self, side: Side, commit: &str) {
+        self.store(side, commit, "refs/heads/main");
     }
 
     pub fn main_of(&self, side: Side) -> Option<String> {
@@ -191,27 +211,38 @@ impl Rig {
             .then(|| String::from_utf8(output.stdout).unwrap().trim().to_string())
     }
 
-    /// Makes `side`'s main move to `commit` right before the script pushes.
-    pub fn race_before_push(&mut self, side: Side, commit: &str) {
-        // The remote must hold the commit before its main can point at it.
-        let work = format!("--git-dir={}", self.path("work.git"));
-        let refspec = format!("{commit}:refs/race/pending");
-        self.git(&[&work, "push", "--quiet", &self.repo(side), &refspec]);
+    /// Makes `side`'s main move to the next of `steps` right before each of
+    /// the script's pushes.
+    pub fn race_before_push(&mut self, side: Side, steps: &[&str]) {
+        for (n, commit) in steps.iter().enumerate() {
+            self.store(side, commit, &format!("refs/race/{n}"));
+        }
+        fs::write(self.root.join("calls/race-steps"), steps.join("\n") + "\n").unwrap();
         let repo = self.repo(side);
         self.set("RACE_REPO", &repo);
-        self.set("RACE_COMMIT", commit);
+    }
+
+    /// Makes `side` deny every push, as a server policy would; the rig's own
+    /// pushes included, so call it last.
+    pub fn refuse_pushes(&self, side: Side) {
+        let hook = self
+            .root
+            .join(format!("{}.git/hooks/pre-receive", side.name()));
+        write_script(&hook, "echo 'denied by policy' >&2\nexit 1");
     }
 
     /// The API calls the script made, as `METHOD URL AUTHORIZATION`.
     pub fn api_calls(&self) -> Vec<String> {
-        fs::read_to_string(self.root.join("calls/curl.log"))
-            .map(|log| log.lines().map(str::to_string).collect())
-            .unwrap_or_default()
+        self.lines("calls/curl.log")
     }
 
     /// The git command lines the script ran.
     pub fn git_commands(&self) -> Vec<String> {
-        fs::read_to_string(self.root.join("calls/git.log"))
+        self.lines("calls/git.log")
+    }
+
+    fn lines(&self, relative: &str) -> Vec<String> {
+        fs::read_to_string(self.root.join(relative))
             .map(|log| log.lines().map(str::to_string).collect())
             .unwrap_or_default()
     }
@@ -221,8 +252,9 @@ impl Rig {
         fs::read_to_string(self.root.join(format!("calls/body-{call}"))).unwrap()
     }
 
-    /// Runs the script against the two remotes. No token may reach its
-    /// output, whatever happened.
+    /// Runs the script against the two remotes, then checks what must hold
+    /// whatever happened: no token in its output, each remote addressed with
+    /// its own token only, and no push but a plain one.
     pub fn run(&self) -> Run {
         let path = format!("{}:{}", self.path("stubs"), std::env::var("PATH").unwrap());
         let mut command = self.isolated(Command::new("bash"));
@@ -231,15 +263,8 @@ impl Rig {
             .env("PATH", path)
             .env("CALLS", self.path("calls"))
             .env("REAL_GIT", &self.real_git)
-            .env(
-                "SYNC_FORGEJO_URL",
-                format!("file://{}", self.repo(Side::Forgejo)),
-            )
-            .env(
-                "SYNC_GITHUB_URL",
-                format!("file://{}", self.repo(Side::Github)),
-            )
-            .env("SYNC_FORGEJO_API", FORGEJO_API)
+            .env("SYNC_FORGEJO_URL", self.url(Side::Forgejo))
+            .env("SYNC_GITHUB_URL", self.url(Side::Github))
             .env("SYNC_GITHUB_API", GITHUB_API)
             .env("FORGEJO_TOKEN", FORGEJO_TOKEN)
             .env("GITHUB_FORWARD_TOKEN", GITHUB_TOKEN)
@@ -257,24 +282,46 @@ impl Rig {
                 "token in output:\n{transcript}"
             );
         }
-        self.assert_each_remote_gets_only_its_own_token();
+        for line in self.git_commands() {
+            self.assert_own_token_only(&line);
+            assert_plain_push(&line);
+            assert!(
+                !line.contains(" fetch ") || line.contains(" --no-tags "),
+                "{line}"
+            );
+        }
+        for line in self.lines("calls/curl-argv.log") {
+            assert!(
+                !line.contains(GITHUB_TOKEN),
+                "token on curl's command line: {line}"
+            );
+            assert!(
+                line.contains("--max-time "),
+                "curl without a time limit: {line}"
+            );
+        }
+        // The scratch directory, with the header file, is gone.
+        let left: Vec<_> = fs::read_dir(self.root.join("tmp")).unwrap().collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
         run
     }
 
-    /// Every git command that names a remote carries that remote's token
-    /// and not the other's.
-    fn assert_each_remote_gets_only_its_own_token(&self) {
-        let log = fs::read_to_string(self.root.join("calls/git.log")).unwrap_or_default();
-        let forgejo = format!("file://{}", self.repo(Side::Forgejo));
-        let github = format!("file://{}", self.repo(Side::Github));
-        for line in log.lines() {
-            let (own, other) = match (line.contains(&forgejo), line.contains(&github)) {
-                (false, false) => continue,
-                (true, false) => (FORGEJO_HEADER, GITHUB_HEADER),
-                (false, true) => (GITHUB_HEADER, FORGEJO_HEADER),
-                (true, true) => panic!("one git command names both remotes: {line}"),
-            };
-            assert!(line.contains(own) && !line.contains(other), "{line}");
+    /// A git command that names a remote carries that remote's token, scoped
+    /// to that remote's URL, as its only header, and a stall limit.
+    fn assert_own_token_only(&self, line: &str) {
+        let forgejo = self.url(Side::Forgejo);
+        let github = self.url(Side::Github);
+        let (url, own, other) = match (line.contains(&forgejo), line.contains(&github)) {
+            (false, false) => return,
+            (true, false) => (forgejo, FORGEJO_HEADER, GITHUB_HEADER),
+            (false, true) => (github, GITHUB_HEADER, FORGEJO_HEADER),
+            (true, true) => panic!("one git command names both remotes: {line}"),
+        };
+        let scoped = format!("[http.{url}.extraHeader={own}]");
+        assert!(line.contains(&scoped) && !line.contains(other), "{line}");
+        assert_eq!(line.matches("extraHeader").count(), 1, "{line}");
+        for limit in ["[http.lowSpeedLimit=1000]", "[http.lowSpeedTime=60]"] {
+            assert!(line.contains(limit), "{line}");
         }
     }
 
@@ -288,6 +335,7 @@ impl Rig {
             "GIT_INDEX_FILE",
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CONFIG_COUNT",
         ] {
             command.env_remove(var);
         }
@@ -321,6 +369,25 @@ impl Rig {
         );
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
+}
+
+/// A push is `push --quiet <remote> <hash>:refs/heads/main` and nothing
+/// else: no force flag, no `+` refspec, no mirror or delete.
+fn assert_plain_push(line: &str) {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let Some(at) = words.iter().position(|word| *word == "push") else {
+        return;
+    };
+    let refspec = words.get(at + 3).copied().unwrap_or_default();
+    let plain = words.get(at + 1) == Some(&"--quiet")
+        && words
+            .get(at + 2)
+            .is_some_and(|url| url.starts_with("file://"))
+        && refspec.len() == 40 + ":refs/heads/main".len()
+        && refspec.ends_with(":refs/heads/main")
+        && refspec[..40].bytes().all(|b| b.is_ascii_hexdigit())
+        && words.get(at + 4).is_some_and(|next| next.starts_with('['));
+    assert!(plain, "not a plain fast-forward push: {line}");
 }
 
 /// Held while a stub is written and while this process starts a child.
