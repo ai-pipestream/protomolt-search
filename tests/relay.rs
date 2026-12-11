@@ -124,6 +124,8 @@ mod child_loss;
 mod dictionaries_and_diagnostics;
 #[path = "relay/fetches_and_bitmaps.rs"]
 mod fetches_and_bitmaps;
+#[path = "relay/leaf_count.rs"]
+mod leaf_count;
 #[path = "relay/lexical_and_hybrid_fanout.rs"]
 mod lexical_and_hybrid_fanout;
 #[path = "relay/map_moves_and_route_health.rs"]

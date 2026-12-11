@@ -212,10 +212,11 @@ impl CoordinatorServiceImpl {
             }));
         }
         let mut fold = ShardQualityFold::default();
-        for task in tasks {
+        for (shard, task) in tasks.into_iter().enumerate() {
             let (backend, health) = task.await.map_err(|error| {
                 Status::internal(format!("quality preflight task failed: {error}"))
             })??;
+            self.note_leaf_shards(shard, &backend)?;
             fold.absorb(backend, health)?;
         }
         Ok(fold.finish(self.topology_generation))

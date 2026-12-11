@@ -317,6 +317,7 @@ impl CoordinatorServiceImpl {
                     Status::internal("dense execution preflight deleted_docs overflow")
                 })?;
             fold.absorb_state(shard, addr, &backend)?;
+            self.note_leaf_shards(shard, &backend)?;
             let descriptor = backend.descriptor.ok_or_else(|| {
                 Status::failed_precondition(
                     "dense execution preflight found an unconfigured vector shard",

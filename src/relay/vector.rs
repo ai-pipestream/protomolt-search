@@ -10,8 +10,8 @@ use super::{grpc_timeout, RelayService};
 
 /// The children's vector backends as one: static provider identity and
 /// configuration must match child for child while dynamic execution regime
-/// capabilities intersect across children, rows sum with checked arithmetic,
-/// and an unconfigured child refuses by name.
+/// capabilities intersect across children, rows and leaf shards sum with
+/// checked arithmetic, and an unconfigured child refuses by name.
 pub fn merge_vector_backend(
     children: &[String],
     reports: &[crate::pb::GetVectorBackendResponse],
@@ -63,7 +63,31 @@ pub fn merge_vector_backend(
             .iter()
             .fold(0u64, |acc, r| acc.wrapping_add(r.stats_epoch)),
         stats_incarnation: state_hash.finish().0.to_vec(),
+        leaf_shards: summed_leaf_shards(children, reports)?,
     })
+}
+
+/// The leaf shards a relay answers for: its children's, summed. A child
+/// that reports none is refused by name, as a node reports itself.
+fn summed_leaf_shards(
+    children: &[String],
+    reports: &[crate::pb::GetVectorBackendResponse],
+) -> Result<u32, Status> {
+    let mut leaves: u32 = 0;
+    for (shard, report) in reports.iter().enumerate() {
+        let name = children.get(shard).map_or("", String::as_str);
+        if report.leaf_shards == 0 {
+            return Err(Status::failed_precondition(format!(
+                "relay: child {shard} ({name}) reports no leaf shards"
+            )));
+        }
+        leaves = leaves.checked_add(report.leaf_shards).ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "relay: child {shard} ({name}) overflows the summed leaf shard count"
+            ))
+        })?;
+    }
+    Ok(leaves)
 }
 
 /// Propagate the child host profile when every child reports an identical
@@ -184,8 +208,10 @@ impl RelayService {
     /// The children's provider identity as the one shard the parent
     /// sees: the root's dense preflight asks each shard for it before a
     /// public query scores anything, so a relay answers with the
-    /// descriptor and configuration its children share, rows summed,
-    /// and refuses by name when a child differs.
+    /// descriptor and configuration its children share, rows and leaf
+    /// shards summed, and refuses by name when a child differs. It keeps
+    /// each child's leaf shards, the count its coverage gives a child it
+    /// loses as a whole.
     pub(super) async fn handle_get_vector_backend(
         &self,
         request: Request<crate::pb::GetVectorBackendRequest>,
@@ -206,6 +232,9 @@ impl RelayService {
             .await?,
         );
         let merged = merge_vector_backend(&children, &reports)?;
+        for (child, report) in reports.iter().enumerate() {
+            frozen.note_leaf_shards(child, report)?;
+        }
         self.still_current(&pinned, "GetVectorBackend")?;
         Ok(Response::new(merged))
     }
@@ -348,57 +377,5 @@ impl RelayService {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::merge_vector_backend;
-    use crate::pb::{GetVectorBackendResponse, VectorBackendDescriptor, VectorQualityContract};
-
-    fn child_report(rows: u64, caps: &[&str]) -> GetVectorBackendResponse {
-        GetVectorBackendResponse {
-            descriptor: Some(VectorBackendDescriptor {
-                backend_kind: "embedded-turbovec".into(),
-                backend_version: "1".into(),
-                dim: 32,
-                bits_per_dimension: 4,
-                metric: "dot".into(),
-                score_direction: 1,
-                scoring_fingerprint: "fp-v1".into(),
-                quality_contract: VectorQualityContract::ExhaustiveNativeScore as i32,
-                capabilities: caps.iter().map(|s| (*s).to_string()).collect(),
-            }),
-            num_vectors: rows,
-            stats_incarnation: vec![1; 32],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn merge_vector_backend_intersects_dynamic_capabilities_in_either_child_order() {
-        let children = vec!["c0".to_string(), "c1".to_string()];
-        let staged = child_report(
-            40_000,
-            &["batch_query", "exhaustive_completion", "staged_top_k"],
-        );
-        let small = child_report(2_048, &["batch_query", "exhaustive_completion"]);
-
-        for pair in [[staged.clone(), small.clone()], [small, staged.clone()]] {
-            let merged = merge_vector_backend(&children, &pair).unwrap();
-            assert_eq!(merged.num_vectors, 42_048);
-            assert_eq!(
-                merged.descriptor.unwrap().capabilities,
-                vec![
-                    "batch_query".to_string(),
-                    "exhaustive_completion".to_string()
-                ]
-            );
-        }
-
-        let missing_completion = child_report(2_048, &["batch_query"]);
-        assert!(merge_vector_backend(&children, &[staged.clone(), missing_completion]).is_err());
-
-        let mut missing_incarnation = staged.clone();
-        missing_incarnation.stats_incarnation.clear();
-        let err = merge_vector_backend(&children, &[staged, missing_incarnation]).unwrap_err();
-        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
-        assert!(err.message().contains("stats_incarnation"), "{err}");
-    }
-}
+#[path = "vector_tests.rs"]
+mod tests;

@@ -2149,6 +2149,11 @@ message GetVectorBackendResponse {
   uint64 wal_high_watermark = 8;
   uint64 stats_epoch = 9;
   bytes stats_incarnation = 10;
+  // The leaf shards this target answers for: 1 for a node, and for a relay
+  // the sum of its children's. Never 0. A parent that gets no coverage from
+  // the target, such as one that loses it as a whole, counts it as this many
+  // shards (QueryCoverage).
+  uint32 leaf_shards = 11;
 }
 
 message ConfigureVectorBackendRequest {
