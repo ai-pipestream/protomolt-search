@@ -615,7 +615,7 @@ service SearchService {
 
   // Measure the dense techniques this fleet serves on its own hardware,
   // against the exhaustive technique for the same sample queries, and
-  // return (or install) the version-2 policy AUTO routes through. Admin.
+  // return (or install) the policy AUTO routes through. Admin.
   rpc OptimizeDensePolicy(OptimizeDensePolicyRequest) returns (OptimizeDensePolicyResponse);
 }
 
@@ -6431,7 +6431,8 @@ message DensePolicyPoint {
   DenseExecutionShape shape = 17;
   // Measured latency of the approximate technique at this point and of the
   // exhaustive technique for the same queries, through the same route and
-  // fleet. AUTO selects the point only where approximate_p50_us is lower.
+  // fleet. AUTO selects the point only where approximate_p50_us is at most
+  // the document's max_speed_ratio_ppm of exhaustive_p50_us.
   // QPS fields record sequential single-query rate (queries / sum(latency_s)),
   // i.e. 1 / mean latency, not concurrent multi-client throughput.
   uint32 approximate_p50_us = 18;
@@ -6458,12 +6459,13 @@ enum DenseExecutionShape {
   DENSE_EXECUTION_SHAPE_STREAMING = 2;
 }
 
-// The version-2 dense execution policy document, persisted as binary
+// The dense execution policy document, persisted as binary
 // protobuf. It binds measured evidence to one provider, score space,
 // corpus generation and shape; AUTO selects approximation only through a
 // point whose measured recall meets `target_recall_ppm`.
 message DenseExecutionPolicyDocument {
-  // Must be 2.
+  // Must be 3: version 2 predates max_speed_ratio_ppm and
+  // min_measured_queries and is not read.
   uint32 format_version = 1;
   string policy_id = 2;
   string embedding_model = 3;
@@ -6488,6 +6490,14 @@ message DenseExecutionPolicyDocument {
   // Tombstone count and ordered per-shard mutation digest at measurement time.
   uint64 deleted_docs = 15;
   string corpus_fingerprint = 16;
+  // The speed rule the points serve under: AUTO selects a point only when
+  // its approximate_p50_us is at most this share, in parts per million, of
+  // its exhaustive_p50_us. One sweep's p50s differ by noise, so a point
+  // must win by a margin. A document under another rule is refused.
+  uint32 max_speed_ratio_ppm = 17;
+  // The fewest sample queries a sweep measures, which measured_queries
+  // meets. A document under another floor is refused.
+  uint32 min_measured_queries = 18;
 }
 
 message OptimizeDensePolicyRequest {
@@ -6500,7 +6510,8 @@ message OptimizeDensePolicyRequest {
   // k bands to measure. Empty: 10, 100, 1000 and 10000 that fit the corpus
   // and the coordinator's max_k. A k named here above either is refused.
   repeated uint32 k = 5;
-  // Sample queries, concatenated at the fleet's dimension; at least one.
+  // Sample queries, concatenated at the fleet's dimension: at least as many
+  // as the min_measured_queries this server writes into its documents.
   repeated float query_vectors = 6;
   // Required bound on the sweep's wall time. A sweep that reaches it fails
   // with DEADLINE_EXCEEDED naming how many cells finished: no policy is

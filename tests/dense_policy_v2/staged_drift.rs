@@ -45,7 +45,7 @@ fn staged_policy_for(
         deleted_docs: live.deleted_docs,
         corpus_fingerprint: live.corpus_fingerprint.clone(),
         dimensions: live.dimensions,
-        measured_queries: 16,
+        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
         target_recall_ppm: 950_000,
         hardware_fingerprint: fleet_fingerprint(&hosts),
         node_count: 2,
@@ -54,6 +54,8 @@ fn staged_policy_for(
             point(DenseScorePrecision::Quantized, q_depth),
             point(DenseScorePrecision::Fp32, fp32_depth),
         ],
+        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
+        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
     })
     .unwrap()
 }

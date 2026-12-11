@@ -50,8 +50,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// Abort a sweep under way once a hedge delay is live. The code differs
-    /// from the refusal before a sweep because a precision pass reads
-    /// FAILED_PRECONDITION as a fleet that does not serve that precision.
+    /// from the refusal before a sweep: this fleet changed under a sweep
+    /// that had started, which a retry on a steady fleet can measure.
     pub(super) fn abort_if_hedged(&self) -> Result<(), Status> {
         self.hedged_replicas()
             .map_or(Ok(()), |why| Err(Status::aborted(why)))
@@ -100,7 +100,37 @@ impl CoordinatorServiceImpl {
         })
     }
 
-    /// Re-verify both `LiveIdentity` and normalized shard `DenseHostProfile`s
+    /// The error a sweep ends with. A FAILED_PRECONDITION is the fleet
+    /// refusing what discovery found it serves, which is either a fleet that
+    /// changed under the sweep or a refusal discovery cannot see. The fleet
+    /// is profiled again to tell them apart: a change fails the sweep
+    /// ABORTED, which a retry on a steady fleet can clear. An unchanged
+    /// fleet, or a recheck that cannot finish, leaves the refusal its code.
+    pub(super) async fn sweep_failed(
+        &self,
+        expected: &Fleet,
+        status: Status,
+        deadline: Instant,
+    ) -> Status {
+        if status.code() != tonic::Code::FailedPrecondition {
+            return status;
+        }
+        match self.verify_unchanged_fleet(expected, deadline).await {
+            Err(changed) if changed.code() == tonic::Code::Aborted => Status::with_metadata(
+                tonic::Code::Aborted,
+                format!(
+                    "{}; the sweep stopped at: {}",
+                    changed.message(),
+                    status.message()
+                ),
+                status.metadata().clone(),
+            ),
+            _ => status,
+        }
+    }
+
+    /// Re-verify `LiveIdentity`, the provider capabilities the sweep chose its
+    /// passes and techniques from, and normalized shard `DenseHostProfile`s
     /// within `deadline` before returning or installing sweep evidence.
     pub(super) async fn verify_unchanged_fleet(
         &self,
@@ -122,6 +152,12 @@ impl CoordinatorServiceImpl {
         if post.identity != expected.identity {
             return Err(Status::aborted(
                 "optimize dense policy: corpus mutated during sweep; retry on quiescent corpus",
+            ));
+        }
+        if post.caps != expected.caps {
+            return Err(Status::aborted(
+                "optimize dense policy: shard capabilities changed during sweep; retry on a \
+                 steady fleet",
             ));
         }
         self.abort_if_hedged()?;
