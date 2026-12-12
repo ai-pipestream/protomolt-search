@@ -107,7 +107,7 @@ fn every_field_of_the_spec_changes_the_fingerprint() {
 fn the_corpus_fingerprint_is_pinned() {
     assert_eq!(
         analysis_fingerprint(Some(&body_spec())),
-        0x55eb_d3a6_febd_2ac3,
+        0xcc7e_2e4f_fbdc_8187,
         "the corpus analyzer fingerprint changed"
     );
 }

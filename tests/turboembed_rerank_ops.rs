@@ -18,6 +18,8 @@
 //!    `TCENT001` spherical k-means Voronoi routing centroids).
 
 mod common;
+#[path = "turboembed_rerank_ops/corpus_export.rs"]
+mod corpus_export;
 #[path = "turboembed_rerank_ops/kserve.rs"]
 mod kserve;
 #[path = "turboembed_rerank_ops/priority.rs"]
