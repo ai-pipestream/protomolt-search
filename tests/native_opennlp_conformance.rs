@@ -8,7 +8,7 @@ use pipestream_search::analyzer::{
     analyze_document, analyze_document_with_options, body_spec, turbo_handshake, AnalysisBackend,
     RemoteCallOptions, SessionLayers, CHAR_FILTER_ACCENT_FOLD, CHAR_FILTER_DEHYPHENATE,
     CHAR_FILTER_FULL_CASE_FOLD, CHAR_FILTER_HTML_ENTITY, CHAR_FILTER_HTML_STRIP, CHAR_FILTER_NFKC,
-    CHAR_FILTER_STRIP_INVISIBLE, CHAR_FILTER_WHITESPACE, NATIVE_ANALYSIS_BACKEND,
+    CHAR_FILTER_STRIP_INVISIBLE, CHAR_FILTER_WHITESPACE, CORPUS_LANGUAGE, NATIVE_ANALYSIS_BACKEND,
     SOURCE_NORMALIZED_STEMS, STEMMER_PORTER, TERM_VECTOR_MODE_FULL, TOKENIZER_UAX29,
     TURBO_ANALYSIS_BACKEND,
 };
@@ -246,7 +246,7 @@ async fn aligned_view_html_nfkc_and_dehyphenation_project_utf8_and_utf16_cleanly
         tokenizer: TokenizerKind::Uax29,
         stemmer: StemmerKind::Porter,
         term_source: TermSourceKind::NormalizedStems,
-        sentence_language: "eng".into(),
+        sentence_language: CORPUS_LANGUAGE.into(),
         emit_lattice: true,
     });
     let direct = lex.analyze(source).expect("direct LexicalAnalyzer");

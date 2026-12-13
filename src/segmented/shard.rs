@@ -192,7 +192,8 @@ impl SegmentedShard {
             if held != 0 && fingerprint != 0 && held != fingerprint {
                 return Err(format!(
                     "field {:?} was sealed under analyzer fingerprint {held:#x}; this ingest \
-                     analyzes under {fingerprint:#x}",
+                     analyzes under {fingerprint:#x}; the two differ in term identity or corpus \
+                     sentence language",
                     self.tail.field_name(f)
                 ));
             }
