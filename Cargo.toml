@@ -62,7 +62,7 @@ http-body-util = { version = "0.1", optional = true }
 # hyper-rustls is the connector, webpki-roots the public trust anchors,
 # rustls and rustls-pki-types add the cluster CA from `--tls-ca` to the
 # same trust store. Nothing here is a second TLS stack; `tls` only.
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring"], optional = true }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring", "webpki-roots"], optional = true }
 webpki-roots = { version = "1", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }

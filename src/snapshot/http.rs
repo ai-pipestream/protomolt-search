@@ -127,12 +127,10 @@ fn error_chain(error: impl std::error::Error) -> String {
     text
 }
 
-/// The HTTPS connector: rustls over the process-default provider, the
-/// web's roots plus the cluster CA from `--tls-ca`, HTTP/1.1.
-/// `ClientConfig::builder()` takes the provider an embedder installed, or
-/// installs the one the rustls crate features name (`ring`, the provider
-/// tonic links; the only one in `Cargo.lock`), with rustls's safe default
-/// protocol versions (TLS 1.2 and 1.3).
+/// The HTTPS connector: rustls over the process-default provider when an
+/// embedder installed one, else the `ring` provider tonic links, with the
+/// web's roots plus the cluster CA from `--tls-ca`, HTTP/1.1, and rustls's
+/// safe default protocol versions (TLS 1.2 and 1.3).
 #[cfg(feature = "tls")]
 fn https_connector(
 ) -> Result<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>
@@ -148,7 +146,18 @@ fn https_connector(
                 .map_err(|e| format!("cluster CA certificate: {e}"))?;
         }
     }
-    let config = rustls::ClientConfig::builder()
+    let provider = if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
+        provider.clone()
+    } else {
+        // The default connector resolves and installs the enabled provider.
+        let _ = hyper_rustls::HttpsConnectorBuilder::new().with_webpki_roots();
+        rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .ok_or("rustls crypto provider is not installed")?
+    };
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS protocol versions: {e}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(hyper_rustls::HttpsConnectorBuilder::new()
