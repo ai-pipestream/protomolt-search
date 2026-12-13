@@ -76,7 +76,17 @@ async fn serve_tls_files(server: Arc<FileServer>, cert: &str, key: &str) -> u16 
             .collect::<Result<_, _>>()
             .unwrap();
     let key = rustls_pki_types::PrivateKeyDer::from_pem_slice(&pem(key)).unwrap();
-    let config = rustls::ServerConfig::builder()
+    let provider = if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
+        provider.clone()
+    } else {
+        let _ = hyper_rustls::HttpsConnectorBuilder::new().with_webpki_roots();
+        rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .expect("hyper-rustls installs the enabled provider")
+    };
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .unwrap();
