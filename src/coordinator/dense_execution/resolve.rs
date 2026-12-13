@@ -216,7 +216,7 @@ impl CoordinatorServiceImpl {
         Ok(facts.rows)
     }
 
-    /// Read the live corpus and provider identity a version-2 policy binds to.
+    /// Read the live corpus and provider identity a policy binds to.
     pub async fn live_dense_identity(&self) -> Result<crate::dense_policy::LiveIdentity, Status> {
         let facts = match self.clustered_quality_identity().await? {
             Some(identity) => DenseProviderFacts::clustered(identity, false),

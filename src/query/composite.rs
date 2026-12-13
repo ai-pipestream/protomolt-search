@@ -77,6 +77,7 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
         .await?;
     if let Some(p) = run.prof.as_mut() {
         p.selection_ms = ms(t_sel);
+        p.shards_skipped = exec.shards_skipped;
     }
     let boost_id = legacy.as_ref().map(|(id, _)| id.as_str());
     let filter_ids = &base.plan.filter_ids;

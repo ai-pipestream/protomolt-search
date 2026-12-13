@@ -1,10 +1,10 @@
 //! Run `OptimizeDensePolicy` against a live coordinator: the coordinator
 //! measures its fleet's dense techniques on its own hardware and returns the
-//! version-2 policy, which this tool writes to `--out`; `--install` also has
+//! policy, which this tool writes to `--out`; `--install` also has
 //! the coordinator replace the file at its `--dense-execution-policy` path and
 //! serve it. A sweep that reaches `--max-runtime-ms` fails and writes nothing.
-//! Supply a representative held-out sample (at least 64 queries is
-//! recommended, as each cell qualifies on worst-query recall).
+//! Supply a representative held-out sample of at least 64 queries; the
+//! coordinator refuses a smaller one.
 //!
 //! ```text
 //! dense_optimize --coord=http://127.0.0.1:59291 \
@@ -17,7 +17,7 @@
 //! `--queries` is a raw little-endian f32 rows file of `--dim` columns; the
 //! first `--sample` rows are sent.
 
-use pipestream_search::dense_policy::DenseExecutionPolicy;
+use pipestream_search::dense_policy::{DenseExecutionPolicy, MIN_MEASURED_QUERIES};
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::OptimizeDensePolicyRequest;
 use pipestream_search::security::ToolClient;
@@ -64,7 +64,7 @@ fn read_queries(path: &str, dim: usize, sample: usize) -> Result<Vec<f32>, Error
 async fn main() -> Result<(), Error> {
     let coord = required("coord")?;
     let dim: usize = number("dim", None)?;
-    let sample: usize = number("sample", Some(64))?;
+    let sample: usize = number("sample", Some(MIN_MEASURED_QUERIES as usize))?;
     let ks = match arg("k") {
         Some(list) => list
             .split(',')

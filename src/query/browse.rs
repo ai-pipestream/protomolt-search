@@ -129,6 +129,7 @@ async fn execute_browse(run: &mut Run<'_>, walk: BrowseWalk<'_>) -> Result<Query
         p.selection_ms = ms(t_sel);
         p.segments_total = rows.prune.segments_total;
         p.segments_skipped = rows.prune.segments_skipped;
+        p.shards_skipped = rows.shards_skipped;
     }
     let search_ids: Vec<String> = walk.id.map(str::to_string).into_iter().collect();
     let mut hits = browse_hits(&rows, base_rank, &matched(search_ids, &plan.filter_ids));

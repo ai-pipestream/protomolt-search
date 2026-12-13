@@ -30,15 +30,24 @@ pub(super) type FacetedHits = (
 );
 
 /// [`FacetedHits`] plus merged match-set column stats, exact distinct-value
-/// counts, and segment-pruning telemetry.
+/// counts, and what the round's pruning ruled out.
 pub(super) type AggregatedHits = (
     Vec<Bm25Hit>,
     Vec<crate::pb::FacetFieldCounts>,
     Vec<crate::pb::RangeFacetCounts>,
     Vec<crate::pb::ColumnStats>,
     Vec<crate::pb::FacetCardinality>,
-    crate::segment_prune::PruneStats,
+    RoundPrune,
 );
+
+/// What one lexical round ruled out before scoring: the sealed segments
+/// its consulted shards skipped, and the shards its placement mask kept
+/// the round from.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RoundPrune {
+    pub(super) segments: crate::segment_prune::PruneStats,
+    pub(super) shards_skipped: u32,
+}
 
 /// The evaluated values for one candidate set (`fetch_values`).
 pub struct FetchedValues {

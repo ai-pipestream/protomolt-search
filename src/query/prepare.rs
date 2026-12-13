@@ -10,7 +10,7 @@ use super::prepare_depth::{plan_depths, selection_depth, PoolUse};
 use super::refuse;
 use super::run::{Base, Run};
 use super::selection::{Plan, Shape};
-use crate::coordinator::{CompiledAggregate, CoordinatorServiceImpl, RequestFilters};
+use crate::coordinator::{CompiledAggregate, CoordinatorServiceImpl};
 use crate::pb::{CompositeScorer, LexicalQuery, QueryRequest};
 use crate::turbo_bridge::query_plan::BoundOnePassQuery;
 
@@ -31,15 +31,9 @@ pub(super) async fn prepare<'a>(
     check_dense_highlight(req, &plan.shape)?;
     let (filter, one_pass) = bind_filter(coordinator, plan)?;
     if let Some(p) = prof.as_mut() {
-        // The shards the plan's filter rules out before fan-out; a plan
-        // without a filter skips none.
-        let filters = RequestFilters::compile(&plan.geo_filters, &filter)?;
-        let (total, mut skipped) = coordinator.shard_prune_counts(&filters);
-        if coordinator.scoped_vector_scan() {
-            skipped = 0;
-        }
-        p.shards_total = total;
-        p.shards_skipped = skipped;
+        // The route reports the shards its own fan-out skipped; the
+        // knob may change before it reads the mask.
+        p.shards_total = coordinator.shards_total();
     }
     let mut dense = resolve_dense(&base, &filter).await?;
     dense.fp32_pool = fp32_pool(&plan.shape, &dense)?;

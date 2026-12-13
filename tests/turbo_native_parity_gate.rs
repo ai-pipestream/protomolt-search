@@ -186,8 +186,8 @@ fn persisted_analysis_fingerprints_are_not_interchangeable() {
     let spec = body_spec();
     let native = analysis_fingerprint(Some(&spec));
     let turbo = turbo_field_config(Some(&spec)).unwrap().fingerprint();
-    assert_eq!(native, 6_191_274_826_942_720_707);
-    assert_eq!(turbo.id64, 15_619_606_854_316_132_687);
+    assert_eq!(native, 14_735_265_951_865_667_975);
+    assert_eq!(turbo.id64, 13_601_822_709_386_695_756);
     assert_ne!(native, turbo.id64);
     assert_eq!(turbo.to_hex().len(), 64);
 }

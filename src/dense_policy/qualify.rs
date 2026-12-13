@@ -37,8 +37,9 @@ pub enum Qualification {
 
 impl DenseExecutionPolicy {
     /// The fastest point the key matches exactly whose measured recall meets
-    /// the target and whose approximate technique measured faster than the
-    /// exhaustive one: lowest p50, then fewest candidates, then FAST.
+    /// the target and whose approximate p50 is at most the document's
+    /// `max_speed_ratio_ppm` of the exhaustive one: lowest p50, then fewest
+    /// candidates, then FAST.
     pub fn qualify(&self, key: RequestKey) -> Qualification {
         let id = self.policy_id();
         if key.k == 0 {
@@ -53,11 +54,12 @@ impl DenseExecutionPolicy {
             ));
         }
         let target = self.target_recall_ppm();
+        let ratio = self.document().max_speed_ratio_ppm;
         let mut matching: Vec<&DensePolicyPoint> = self
             .points()
             .iter()
             .filter(|p| matches(p, &key) && p.measured_recall_ppm >= target)
-            .filter(|p| p.approximate_p50_us < p.exhaustive_p50_us)
+            .filter(|p| fast_enough(p, ratio))
             .collect();
         matching.sort_by_key(|p| {
             (
@@ -76,9 +78,9 @@ impl DenseExecutionPolicy {
                 point: **point,
             })),
             None => Qualification::Unqualified(format!(
-                "policy {id:?} measured no point both meeting {target} ppm recall and faster \
-                 than the exhaustive technique for k={} depth {} at selectivity {} ppm, {} \
-                 precision, {} shape",
+                "policy {id:?} measured no point both meeting {target} ppm recall and at \
+                 most {ratio} ppm of the exhaustive technique's p50 for k={} depth {} at \
+                 selectivity {} ppm, {} precision, {} shape",
                 key.k,
                 key.candidate_depth,
                 key.filter_selectivity_ppm,
@@ -87,6 +89,12 @@ impl DenseExecutionPolicy {
             )),
         }
     }
+}
+
+/// Whether the approximate p50 is at most `ratio_ppm` of the exhaustive p50.
+fn fast_enough(point: &DensePolicyPoint, ratio_ppm: u32) -> bool {
+    u64::from(point.approximate_p50_us) * 1_000_000
+        <= u64::from(point.exhaustive_p50_us) * u64::from(ratio_ppm)
 }
 
 fn matches(point: &DensePolicyPoint, key: &RequestKey) -> bool {

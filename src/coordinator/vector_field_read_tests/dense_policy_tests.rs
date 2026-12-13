@@ -43,7 +43,7 @@ fn build_doc_view_policy(
             deleted_docs: live.deleted_docs,
             corpus_fingerprint: live.corpus_fingerprint.clone(),
             dimensions: 16,
-            measured_queries: 20,
+            measured_queries: crate::dense_policy::MIN_MEASURED_QUERIES,
             target_recall_ppm: 950_000,
             hardware_fingerprint: crate::dense_policy::fleet_fingerprint(&hosts),
             node_count: 1,
@@ -52,6 +52,8 @@ fn build_doc_view_policy(
                 doc_view_policy_point(1_000_000, 1, 990_000),
                 doc_view_policy_point(500_000, 2, 980_000),
             ],
+            max_speed_ratio_ppm: crate::dense_policy::MAX_SPEED_RATIO_PPM,
+            min_measured_queries: crate::dense_policy::MIN_MEASURED_QUERIES,
         },
     )
     .unwrap()

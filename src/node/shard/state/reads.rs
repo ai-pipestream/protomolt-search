@@ -193,7 +193,7 @@ impl ShardState {
             let reason = if offered == 0 {
                 "explicit mapped analysis cannot be omitted"
             } else {
-                "the two score different term identities"
+                "the two differ in term identity or corpus sentence language"
             };
             return Err(Status::failed_precondition(format!(
                 "field {field:?} was built with analyzer fingerprint {held:#x} but the query's terms were analyzed under {offered:#x}; {reason}"

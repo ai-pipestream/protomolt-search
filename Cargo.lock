@@ -349,9 +349,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "js-sys",
@@ -431,9 +431,9 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "cpufeatures"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -572,6 +572,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "escape8259"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f1f0d310082fd5de539d4f41601182241147498444a7695c520288a0cdbead6"
 
 [[package]]
 name = "fastrand"
@@ -812,9 +818,9 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hybrid-array"
-version = "0.4.15"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
 ]
@@ -871,9 +877,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.21"
+version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
+checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
 dependencies = [
  "bytes",
  "futures-channel",
@@ -885,6 +891,7 @@ dependencies = [
  "libc",
  "pin-project-lite",
  "socket2",
+ "sync_wrapper",
  "tokio",
  "tower-service",
  "tracing",
@@ -1140,6 +1147,18 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "libtest-mimic"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14e6ba06f0ade6e504aff834d7c34298e5155c6baca353cc6a4aaff2f9fd7f33"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap",
+ "escape8259",
+]
 
 [[package]]
 name = "linux-raw-sys"
@@ -1578,6 +1597,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "libc",
+ "libtest-mimic",
  "memmap2",
  "openraft",
  "pipestream-search",
@@ -2375,7 +2395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2557,9 +2577,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonic"
-version = "0.14.9"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2cdfc673aabd30fe8fee92e65837b644c37c5d47f0f97ae6d5e0f1237d15e1b"
+checksum = "4afa42e3e9b8699a6306ba7dc44fb6f276300b0e1ea1a53f6e7a1571575c7673"
 dependencies = [
  "async-trait",
  "axum",
@@ -2589,9 +2609,9 @@ dependencies = [
 
 [[package]]
 name = "tonic-build"
-version = "0.14.9"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac6d916d206ed7bdda1778ddff9bda43303789c258877e7bc22fb44ee5c984b4"
+checksum = "a0b9d275c2aa9925b202586dcf4817db808c7d9bd81f23d7a5e06e45f6659cf6"
 dependencies = [
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -2601,9 +2621,9 @@ dependencies = [
 
 [[package]]
 name = "tonic-health"
-version = "0.14.9"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc97d645691d64d96db1afe386d0d2918ac84ab56e2c91e153f22f6349a378cd"
+checksum = "2ea03605624f4bc66b3ba086f7454353276dcf0c99b56ebd6c282c3703e59a66"
 dependencies = [
  "prost",
  "tokio",
@@ -2614,9 +2634,9 @@ dependencies = [
 
 [[package]]
 name = "tonic-prost"
-version = "0.14.9"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eba464054e2226f182a34489b8b079bf4c6e3e7ab5fd7fc30e024f24aa92a484"
+checksum = "661635665bad9a3fe07d971e82b445144a7821a2e30658a8ba42ac16a7018179"
 dependencies = [
  "bytes",
  "prost",
@@ -2625,9 +2645,9 @@ dependencies = [
 
 [[package]]
 name = "tonic-prost-build"
-version = "0.14.9"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ea216ddc448e08e7839ab09e20e60b06b6a1c32745ccb212c0ebd161c199f1b"
+checksum = "9dd5b286cbca4792d6754dd3d65bd3f5ecf0c5166b5e25494bff9458a3f7c87d"
 dependencies = [
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -2641,9 +2661,9 @@ dependencies = [
 
 [[package]]
 name = "tonic-reflection"
-version = "0.14.9"
+version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eb4700e220803efd45baf3babaa1958c79adc9e0fe6fbd4422f9188d1e57d26"
+checksum = "71f2f25ce56a36028d3938067ddc9959564de50e31c099dbbd6b9631c6eb7157"
 dependencies = [
  "prost",
  "prost-types",
@@ -2777,7 +2797,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "turbo"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "libc",
  "serde",
@@ -2796,7 +2816,7 @@ dependencies = [
 [[package]]
 name = "turbo-analysis"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-sha256",
 ]
@@ -2804,7 +2824,7 @@ dependencies = [
 [[package]]
 name = "turbo-analysis-embed"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo",
  "turbo-analysis",
@@ -2821,7 +2841,7 @@ dependencies = [
 [[package]]
 name = "turbo-analysis-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-calibration",
@@ -2831,7 +2851,7 @@ dependencies = [
 [[package]]
 name = "turbo-calibration"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-sha256",
@@ -2840,7 +2860,7 @@ dependencies = [
 [[package]]
 name = "turbo-chunker"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -2852,7 +2872,7 @@ dependencies = [
 [[package]]
 name = "turbo-client"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "bytes",
  "prost",
@@ -2895,7 +2915,7 @@ dependencies = [
 [[package]]
 name = "turbo-coref"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -2905,7 +2925,7 @@ dependencies = [
 [[package]]
 name = "turbo-depparse"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -2918,7 +2938,7 @@ dependencies = [
 [[package]]
 name = "turbo-doccat"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo",
  "turbo-analysis",
@@ -2939,7 +2959,7 @@ dependencies = [
 [[package]]
 name = "turbo-encoding"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-encoding-layers",
@@ -2949,7 +2969,7 @@ dependencies = [
 [[package]]
 name = "turbo-encoding-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
 ]
@@ -2957,7 +2977,7 @@ dependencies = [
 [[package]]
 name = "turbo-entity-linker"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -2974,7 +2994,7 @@ dependencies = [
 [[package]]
 name = "turbo-formats"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -2990,7 +3010,7 @@ dependencies = [
 [[package]]
 name = "turbo-geo"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3005,7 +3025,7 @@ dependencies = [
 [[package]]
 name = "turbo-glossary"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3018,7 +3038,7 @@ dependencies = [
 [[package]]
 name = "turbo-glossary-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3028,7 +3048,7 @@ dependencies = [
 [[package]]
 name = "turbo-grammar"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3038,7 +3058,7 @@ dependencies = [
 [[package]]
 name = "turbo-group"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3047,7 +3067,7 @@ dependencies = [
 [[package]]
 name = "turbo-hunspell"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3058,7 +3078,7 @@ dependencies = [
 [[package]]
 name = "turbo-keywords"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3068,7 +3088,7 @@ dependencies = [
 [[package]]
 name = "turbo-langdetect"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
 ]
@@ -3076,7 +3096,7 @@ dependencies = [
 [[package]]
 name = "turbo-langspan"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3089,7 +3109,7 @@ dependencies = [
 [[package]]
 name = "turbo-lemmatizer"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3101,7 +3121,7 @@ dependencies = [
 [[package]]
 name = "turbo-matcher"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3113,7 +3133,7 @@ dependencies = [
 [[package]]
 name = "turbo-maxent"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-sha256",
  "turbo-unicode",
@@ -3122,7 +3142,7 @@ dependencies = [
 [[package]]
 name = "turbo-morfologik"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3134,7 +3154,7 @@ dependencies = [
 [[package]]
 name = "turbo-namefind"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3147,7 +3167,7 @@ dependencies = [
 [[package]]
 name = "turbo-ngram"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-maxent",
  "turbo-unicode",
@@ -3156,7 +3176,7 @@ dependencies = [
 [[package]]
 name = "turbo-normalize"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3172,7 +3192,7 @@ dependencies = [
 [[package]]
 name = "turbo-normalize-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3183,7 +3203,7 @@ dependencies = [
 [[package]]
 name = "turbo-numeric"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3193,7 +3213,7 @@ dependencies = [
 [[package]]
 name = "turbo-pii"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3208,7 +3228,7 @@ dependencies = [
 [[package]]
 name = "turbo-query"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3238,12 +3258,12 @@ dependencies = [
 [[package]]
 name = "turbo-random"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 
 [[package]]
 name = "turbo-relation"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "serde_json",
  "turbo",
@@ -3258,7 +3278,7 @@ dependencies = [
 [[package]]
 name = "turbo-sentdetect"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3269,7 +3289,7 @@ dependencies = [
 [[package]]
 name = "turbo-sequence"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3280,12 +3300,12 @@ dependencies = [
 [[package]]
 name = "turbo-sha256"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 
 [[package]]
 name = "turbo-stem"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3300,7 +3320,7 @@ dependencies = [
 [[package]]
 name = "turbo-stem-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3309,7 +3329,7 @@ dependencies = [
 [[package]]
 name = "turbo-stopword"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3320,7 +3340,7 @@ dependencies = [
 [[package]]
 name = "turbo-stopword-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3329,7 +3349,7 @@ dependencies = [
 [[package]]
 name = "turbo-suggest"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "memmap2",
  "turbo-analysis",
@@ -3343,7 +3363,7 @@ dependencies = [
 [[package]]
 name = "turbo-tokenize"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3355,7 +3375,7 @@ dependencies = [
 [[package]]
 name = "turbo-tokenize-layers"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3364,7 +3384,7 @@ dependencies = [
 [[package]]
 name = "turbo-train"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-calibration",
  "turbo-maxent",
@@ -3376,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "turbo-trainer"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo",
 ]
@@ -3384,12 +3404,12 @@ dependencies = [
 [[package]]
 name = "turbo-unicode"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 
 [[package]]
 name = "turbo-us-zip"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3399,7 +3419,7 @@ dependencies = [
 [[package]]
 name = "turbo-vector-index"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3409,7 +3429,7 @@ dependencies = [
 [[package]]
 name = "turbo-wordnet"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "turbo-analysis",
  "turbo-analysis-layers",
@@ -3419,7 +3439,7 @@ dependencies = [
 [[package]]
 name = "turbo-zoo"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 dependencies = [
  "serde",
  "serde_json",
@@ -3431,7 +3451,7 @@ dependencies = [
 [[package]]
 name = "turbo-zstd"
 version = "0.1.0"
-source = "git+https://github.com/ai-pipestream/turboembed.git?rev=0d119556fe9beabb9e429f5c2afe3733ab3025fe#0d119556fe9beabb9e429f5c2afe3733ab3025fe"
+source = "git+https://github.com/ai-pipestream/turboembed.git?rev=2381e5acfdea0960b93743874d4b7334d53d42c9#2381e5acfdea0960b93743874d4b7334d53d42c9"
 
 [[package]]
 name = "turbovec"

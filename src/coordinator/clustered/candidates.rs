@@ -68,7 +68,7 @@ impl TopKCollector {
         Ok(None)
     }
 
-    fn finish(self) -> ClusteredVectorResult {
+    fn finish(self, shards_skipped: u32) -> ClusteredVectorResult {
         let Self {
             k,
             tie_complete,
@@ -92,6 +92,7 @@ impl TopKCollector {
                 .into_iter()
                 .map(|hit| (hit.vector_id, hit.score))
                 .collect(),
+            shards_skipped,
         }
     }
 }
@@ -190,10 +191,14 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
     ) -> Result<ClusteredVectorResult, Status> {
         if k == 0 {
-            return Ok(ClusteredVectorResult { hits: Vec::new() });
+            return Ok(ClusteredVectorResult {
+                hits: Vec::new(),
+                shards_skipped: 0,
+            });
         }
+        let mask = self.clustered_mask(request_id, filters);
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, initial_floor)
+            .open_clustered_stream(request_id, vector, filters, mask.as_ref(), initial_floor)
             .await?;
         let mut collector = TopKCollector {
             k: k as usize,
@@ -229,7 +234,7 @@ impl CoordinatorServiceImpl {
                 .collect(),
             completion.scoring_fingerprint.clone(),
         );
-        Ok(collector.finish())
+        Ok(collector.finish(mask.map_or(0, |mask| mask.skipped_count())))
     }
 
     /// Exact product-shard-local vector legs over one provider stream. The
@@ -242,12 +247,13 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
         ranges: &[ProductLabelRange],
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<Vec<(u64, f64)>>, Status> {
         if k == 0 {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
         }
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, None)
+            .open_clustered_stream(request_id, vector, filters, mask, None)
             .await?;
         let mut legs = LocalLegs {
             k: k as usize,

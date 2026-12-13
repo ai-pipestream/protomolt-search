@@ -250,7 +250,7 @@ impl NodeServiceImpl {
                 let remote = crate::analyzer::remote_client_for(endpoint, &Default::default())?;
                 crate::vocab::export_corpus_statistics_to_kserve(
                     &remote,
-                    "eng",
+                    crate::analyzer::CORPUS_LANGUAGE,
                     "shard-vocab",
                     doc_count,
                     &freqs,

@@ -293,7 +293,8 @@ dense_execution_policy = "/etc/pipestream/books-policy.binpb"
     )
     .unwrap_err();
     let _ = std::fs::remove_file(&v1_toml);
-    assert!(load_err.contains("version-2"), "{load_err}");
+    let version = format!("version-{}", crate::dense_policy::FORMAT_VERSION);
+    assert!(load_err.contains(&version), "{load_err}");
 }
 
 #[test]

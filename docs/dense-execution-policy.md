@@ -1,15 +1,15 @@
 # Dense execution policy
 
 `DENSE_EXECUTION_MODE_AUTO` selects an approximate technique only through
-measured evidence: a version-2 policy, bound to one provider, score space,
+measured evidence: a version-3 policy, bound to one provider, score space,
 corpus generation, shard mutation state, hardware profile and execution shape,
 that names the request keys at which an approximate technique met the policy's
-recall target and measured faster than the exhaustive selection. Without a
-qualifying point `AUTO` runs the exhaustive technique at the requested
-precision and reports why in `dense_execution.fallback_reason`. Explicit
-`BALANCED` and `FAST` never consult a policy: they run versioned built-in
-presets and report `policy_qualified = false` with no measured-recall claim
-([Query API](query-api.md#dense-execution-contract)).
+recall target and measured faster than the exhaustive selection by a fixed
+margin. Without a qualifying point `AUTO` runs the exhaustive technique at the
+requested precision and reports why in `dense_execution.fallback_reason`.
+Explicit `BALANCED` and `FAST` never consult a policy: they run versioned
+built-in presets and report `policy_qualified = false` with no measured-recall
+claim ([Query API](query-api.md#dense-execution-contract)).
 
 ## The policy document
 
@@ -18,24 +18,32 @@ A coordinator loads one policy with `--dense-execution-policy=<path>` (or
 file is a binary `DenseExecutionPolicyDocument` protobuf (`search.proto`),
 fingerprinted by SHA-256 of its bytes and persisted atomically via
 `OpenOptions::create_new` on a unique `.tmp.<pid>.<seq>` file, `sync_all`,
-`rename`, and a mandatory parent-directory `sync_all`. Across the dense v2
-upgrade, `format_version` is `2` and requires the full v2 field set
-(coordinators, relays, nodes, and policy artifacts upgrade together). Loading
+`rename`, and a mandatory parent-directory `sync_all`. `format_version` is
+`3` and requires the full field set (coordinators, relays, nodes, and policy
+artifacts upgrade together). Loading
 is strict and fails startup by name. A configured path with no file there
 fails startup too: a coordinator told to serve a policy never starts without
 one.
 
-- `format_version` must be `2`; the version-1 TOML schema is refused at load.
+- `format_version` must be `3`. Earlier versions are refused at load: the
+  version-1 TOML schema, and version 2, which predates the speed rule below.
+  Rebuild such a file as **First policy** describes.
 - The file is exactly the bytes this version writes for the document. A file
   carrying any other field (a control an earlier build put on a point, say)
   is refused, never loaded with that field dropped.
 - `policy_id`, `embedding_model`, `provider_backend`,
   `scoring_fingerprint`, `corpus_fingerprint` and `hardware_fingerprint`
-  are non-empty (after trimming); `corpus_rows`, `dimensions`,
-  `measured_queries` and `node_count` are positive; `hosts` is non-empty and
+  are non-empty (after trimming); `corpus_rows`, `dimensions` and
+  `node_count` are positive; `hosts` is non-empty and
   lists `node_count` profiled `DenseHostProfile` entries whose canonical digest
   equals `hardware_fingerprint`; `deleted_docs <= corpus_rows`;
   `target_recall_ppm` is in `1..=1000000`.
+- The document states the speed rule its points serve under, and it must be
+  this build's: `max_speed_ratio_ppm` is `900000` (a point's approximate p50
+  is at most 90% of its exhaustive p50) and `min_measured_queries` is `64`,
+  which `measured_queries` meets. A document built under another rule is
+  refused, and a coordinator started with one does not start; rebuild it as
+  **First policy** below describes.
 - Every point names `mode` (`BALANCED` or `FAST`), `technique`
   (`HNSW_WALK` or `BITPLANE_STAGED`), `selection_precision` and
   `output_precision` (`FP32` or `QUANTIZED`), `filter_strategy` (`SPEED` or
@@ -97,15 +105,16 @@ one.
    `RRF`/`SCORE_BLEND`/`CASCADE` composite leg rounds) match the request, any
    explicit `selection_k` equals `candidates`,
    `measured_recall_ppm >= target_recall_ppm`, **and** its approximate
-   technique measured faster than the exhaustive one
-   (`approximate_p50_us < exhaustive_p50_us`). Among qualifying points the
-   fastest p50 wins, then fewest `candidates`, then `FAST` before `BALANCED`.
-   Nothing is interpolated across keys, precisions, routings, shapes, or
-   hardware. A single-leaf `AUTO` request that names a `selection_k` no point
-   serves (none measured it, or the policy drifted) is answered exhaustively
-   like any other unqualified request; the exhaustive answer has no candidate
-   depth. Without a policy installed there is nothing for the depth to select,
-   and naming it is refused as on any other mode.
+   technique measured faster than the exhaustive one by the document's margin
+   (`approximate_p50_us * 1000000 <= exhaustive_p50_us * max_speed_ratio_ppm`).
+   Among qualifying points the fastest p50 wins, then fewest `candidates`,
+   then `FAST` before `BALANCED`. Nothing is interpolated across keys,
+   precisions, routings, shapes, or hardware. A single-leaf `AUTO` request
+   that names a `selection_k` no point serves (none measured it, or the
+   policy drifted) is answered exhaustively like any other unqualified
+   request; the exhaustive answer has no candidate depth. Without a policy
+   installed there is nothing for the depth to select, and naming it is
+   refused as on any other mode.
 5. **Live capability drift.** The live fleet must advertise every capability
    the qualifying point requires (`walks`, `staged_top_k`, `mask_enumeration`,
    `patience_early_stop`, matching native selection precision, and shard-local `FP32` sidecars for quantized `FP32`
@@ -162,22 +171,34 @@ the CLI) measures a homogeneous shard fleet under a single-flight guard and
 produces the policy:
 
 - **Sample.** Supply representative held-out sample query vectors at the
-  fleet's dimension (at least 64 queries is recommended, as each cell
-  qualifies on worst-query recall).
+  fleet's dimension, at least 64 of them: a sweep with fewer is refused
+  (`INVALID_ARGUMENT`), because each cell qualifies on worst-query recall and
+  serves on a p50 that over a handful of queries is noise.
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
-  exact-vector sidecars are available, reranked `FP32`), the coordinator runs
-  an untimed exhaustive warm-up `Query` before timing `k` bands (default 10,
-  100, 1,000 and 10,000 within `max_k.min(corpus_rows)`; a `k` the request
-  names above that limit is refused, not dropped). Each truth cell
-  verifies `ExhaustiveCertified` coverage without fallback; each candidate
-  technique is measured at depths `k`, `2k`, `4k` and `8k`, verifying zero
-  fallback, checking the receipt's output precision and candidate depth
-  against the cell, and recording the bound `filter_strategy` from the
-  execution receipt. Native approximate cells invoke in-process
-  `SearchService::query` at `k = depth`, matching the per-shard candidate
-  fetch (`fetch_k = depth`) that served `AUTO` dispatches for
-  `policy_depth = depth` while scoring top-`k` recall in `O(k)` via
-  pre-indexed ground-truth ID sets.
+  fleet discovery reported the `fp32_sidecar` capability, reranked `FP32`),
+  the coordinator runs an untimed exhaustive warm-up `Query` before timing
+  `k` bands (default 10, 100, 1,000 and 10,000 within
+  `max_k.min(corpus_rows)`; a `k` the request names above that limit is
+  refused, not dropped). Every error fails the sweep and names the pass, the
+  step (warm-up, truth run, or a cell's mode, technique and depth) and its
+  `k`. A pass never ends with points for some `k` and none for the rest, and
+  a sweep never ends with one pass's points alone. A `FAILED_PRECONDITION`
+  is the fleet refusing what discovery found it serves, so the fleet is
+  profiled again: if its identity, capabilities, host profiles or hedging
+  changed, the sweep fails `ABORTED`, which a retry on a steady fleet can
+  clear. Otherwise, or when that recheck cannot finish, the refusal keeps
+  its code. The `fp32_sidecar` capability follows from exhaustive completion,
+  not from a count of sidecar rows, so a shard missing exact-vector sidecars
+  fails the `FP32` warm-up with its own "rebuild or backfill" refusal. Each
+  truth cell verifies `ExhaustiveCertified` coverage without fallback; each
+  candidate technique is measured at depths `k`, `2k`, `4k` and `8k`,
+  verifying zero fallback, checking the receipt's output precision and
+  candidate depth against the cell, and recording the bound
+  `filter_strategy` from the execution receipt. Native approximate cells
+  invoke in-process `SearchService::query` at `k = depth`, matching the
+  per-shard candidate fetch (`fetch_k = depth`) that served `AUTO`
+  dispatches for `policy_depth = depth` while scoring top-`k` recall in
+  `O(k)` via pre-indexed ground-truth ID sets.
 - **Unfiltered Selectivity Scope.** `OptimizeDensePolicy` measures unfiltered
   queries and records `filter_selectivity_ppm_min = filter_selectivity_ppm_max
   = 1_000_000`. On coordinators configured with restrictive
@@ -194,21 +215,23 @@ produces the policy:
   (`allow_partial_results = false`), so a shard that fails or times out fails
   the sweep. A measured query a replica answered after its primary failed
   comes back `QUERY_STATUS_WARN` and ends the sweep with `ABORTED`.
-- **Latency is one pass.** Each cell is timed once, sequentially, over the
-  sample queries on a live fleet. `AUTO` serves a point only when its
-  `approximate_p50_us` is below its `exhaustive_p50_us`, with no margin and no
-  minimum sample count, so two sweeps of one fleet can disagree on which
-  near-tie points serve. Timing never changes a point's measured recall, but
-  it picks which qualifying point answers: the technique and the depth, each
-  at its own measured recall at or above the target.
+- **Latency is one pass, with a margin.** Each cell is timed once,
+  sequentially, over at least 64 sample queries on a live fleet. `AUTO`
+  serves a point only when its `approximate_p50_us` is at most 90% of its
+  `exhaustive_p50_us`, so a point that won by noise does not serve. Two
+  sweeps of one fleet can still disagree on a point whose two p50s sit near
+  that line. Timing never changes a point's measured recall, but it picks
+  which qualifying point answers: the technique and the depth, each at its
+  own measured recall at or above the target.
 - **Bound & Recheck.** `max_runtime_ms` bounds fleet discovery, warm-up, every
   in-flight `Query` RPC, cell scoring, and post-sweep verification. A sweep
   that reaches `max_runtime_ms` before finishing every cell never installs a
   policy (even when `install = true`) and fails with `DEADLINE_EXCEEDED` naming
-  how many cells finished. After a complete sweep, `LiveIdentity` and
-  normalized shard `DenseHostProfile`s are re-verified within the deadline and
-  abort with `ABORTED` if concurrent mutations or hardware changes occurred
-  mid-sweep.
+  how many cells finished. After a complete sweep, `LiveIdentity`, the
+  provider capabilities the sweep chose its passes and techniques from, and
+  normalized shard `DenseHostProfile`s are re-verified within the deadline
+  and abort with `ABORTED` if concurrent mutations, capability changes or
+  hardware changes occurred mid-sweep.
 - **Install.** With `install`, `PolicySlot::install` serializes persistence
   under an async mutex, writes and fsyncs the policy on the blocking pool
   without holding the serving `RwLock` write guard, and swaps the serving `Arc`

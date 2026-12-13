@@ -328,13 +328,9 @@ impl CoordinatorServiceImpl {
             .collect()
     }
 
-    /// `(shards in the topology, shards the filter skips)` for a profile.
-    pub fn shard_prune_counts(&self, filters: &RequestFilters) -> (u32, u32) {
-        let total = self.node_addrs.len() as u32;
-        let skipped = self
-            .shard_mask(filters.tree.as_ref())
-            .map_or(0, |mask| mask.skipped_count());
-        (total, skipped)
+    /// Shards in the topology the request runs on, for a profile.
+    pub(crate) fn shards_total(&self) -> u32 {
+        self.node_addrs.len() as u32
     }
 
     /// The known-column accumulator for one fan-out, with the leaves a

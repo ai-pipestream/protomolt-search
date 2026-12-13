@@ -86,7 +86,10 @@ impl CoordinatorServiceImpl {
         run: &DecomposedRun<'_>,
     ) -> Result<DenseScanExecution, Status> {
         if let Some(identity) = self.clustered_quality_identity().await? {
-            return Ok(clustered_scan_execution(identity.rows));
+            return Ok(DenseScanExecution {
+                shards_skipped: run.mask.as_ref().map_or(0, |mask| mask.skipped_count()),
+                ..clustered_scan_execution(identity.rows)
+            });
         }
         let summaries: Vec<StreamSearchSummary> = run
             .summaries
