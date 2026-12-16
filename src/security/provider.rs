@@ -2,12 +2,12 @@
 //!
 //! tonic and hyper-rustls take the process-default rustls provider when
 //! one is installed and fall back to the one their crate features name
-//! when none is. A dependency that names another provider feature
-//! (`turbo-client`'s `tls` names `tonic/tls-ring`) makes that fallback
-//! the other provider, so each place in this crate that builds TLS
-//! configuration asks [`tls_provider`] first. A generated client's
-//! `connect` to an `https://` address builds its own configuration inside
-//! tonic and is outside that rule until `ring` leaves the build.
+//! when none is. This crate's features name aws-lc-rs alone, and each
+//! place that builds TLS configuration asks [`tls_provider`] first, so a
+//! default another crate or an embedder installed is checked instead of
+//! followed blindly. A generated client's `connect` to an `https://`
+//! address builds its own configuration inside tonic and lands on
+//! aws-lc-rs through that fallback.
 
 use std::sync::{Arc, OnceLock};
 
