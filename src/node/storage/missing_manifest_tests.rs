@@ -170,33 +170,27 @@ fn unflushed_shard_with_segments(label: &str, segments: &[&str]) -> NodeConfig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sealed_segments_past_a_first_seal_refuse_without_a_manifest() {
+async fn segments_renamed_before_a_first_publication_still_open() {
     tokio::task::spawn_blocking(|| {
-        for segments in [&["seg-00000001", "seg-00000002"][..], &["seg-00000007"]] {
-            let config = unflushed_shard_with_segments("orphan-segments", segments);
-            let refusal = refusal_of(&config);
-            assert!(
-                refusal.contains("is missing but sealed segments"),
-                "{refusal}"
-            );
-            assert!(refusal.contains(segments[segments.len() - 1]), "{refusal}");
+        for segments in [
+            &["seg-00000001"][..],
+            &["source-0a1b-1-0", "source-0a1b-1-1"],
+        ] {
+            let config = unflushed_shard_with_segments("unpublished-segments", segments);
+            let root = segments_root(config.index_path.as_ref().unwrap());
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            assert!(served_texts(&node).is_empty());
+            drop(node);
+            for segment in segments {
+                let kept = root.join("segments").join(segment);
+                assert_eq!(
+                    entry_at(&kept),
+                    Entry::Directory,
+                    "the open removes no segment"
+                );
+            }
             remove_shard(&config);
         }
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_seal_cut_before_its_publication_still_opens() {
-    tokio::task::spawn_blocking(|| {
-        let config = unflushed_shard_with_segments("first-seal-crash", &["seg-00000001"]);
-        let root = segments_root(config.index_path.as_ref().unwrap());
-        std::fs::write(root.join("segments").join("stray-file"), b"not a segment").unwrap();
-        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        assert!(served_texts(&node).is_empty());
-        drop(node);
-        remove_shard(&config);
     })
     .await
     .unwrap();

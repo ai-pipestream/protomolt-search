@@ -3,7 +3,7 @@
 //! The log is cut back to this tip at open, so a tip read as 0 over a
 //! shard that published rows destroys every sealed record. A catalog
 //! with no manifest has sealed nothing only when nothing else on disk
-//! says it did.
+//! proves it did.
 
 use std::path::Path;
 
@@ -14,8 +14,7 @@ use crate::segments::SegmentCatalog;
 /// The rows the shard's catalog has sealed: the applied tip of its log,
 /// read straight from the manifest so WAL reconciliation does not depend
 /// on attachment order. A manifest that cannot be read is refused, and so
-/// is a missing one beside a live-doc overlay that covers rows or sealed
-/// segments past a first seal.
+/// is a missing one beside a live-doc overlay that covers sealed rows.
 pub(in crate::node) fn sealed_row_tip(index_path: &Path) -> Result<u64, String> {
     let root = segments_root(index_path);
     match SegmentCatalog::read_manifest(&root)? {
@@ -32,42 +31,31 @@ pub(in crate::node) fn sealed_row_tip(index_path: &Path) -> Result<u64, String> 
     }
 }
 
-/// The directory a first seal renames into place before it publishes the
-/// manifest.
-const FIRST_SEGMENT: &str = "seg-00000001";
-
-/// Refuse a shard whose catalog has no manifest while its directory holds
-/// what only a publication leaves: a live-doc overlay over sealed rows (a
-/// flush writes the overlay after it publishes the manifest), or sealed
-/// segment directories past a first seal. One state is left to open: the
-/// first segment alone with no overlay rows. A crash between a first
-/// seal's rename and its publication leaves exactly that, its flush was
-/// never acknowledged, and the next seal names the unpublished segment.
+/// Refuse a shard whose catalog has no manifest while its live-doc
+/// overlay covers sealed rows: a flush writes the overlay after it
+/// publishes the manifest, so that pair is a manifest that was lost.
+///
+/// Segment directories without a manifest are not such evidence. A first
+/// seal and a first row publication both rename their segments into place
+/// before they publish, so a crash between the two leaves directories
+/// that no flush acknowledged, and the publication's own recovery needs
+/// the shard open.
 pub(in crate::node) fn refuse_rows_without_manifest(index_path: &Path) -> Result<(), String> {
-    let root = segments_root(index_path);
-    let manifest = SegmentCatalog::manifest_path(&root);
     let overlay = live_docs_sidecar_path(index_path);
-    if probe_path_exists(&overlay, "live-docs sidecar")? {
-        let rows = LiveDocs::open(&overlay)
-            .map_err(|error| format!("load {}: {error}", overlay.display()))?
-            .persisted_rows();
-        if rows > 0 {
-            return Err(format!(
-                "{} is missing but the live-doc overlay {} covers {rows} sealed rows; restore \
-                 the manifest from a snapshot or a backup",
-                manifest.display(),
-                overlay.display()
-            ));
-        }
+    if !probe_path_exists(&overlay, "live-docs sidecar")? {
+        return Ok(());
     }
-    let sealed = sealed_segments(&root)?;
-    if sealed.is_empty() || sealed == [FIRST_SEGMENT] {
+    let rows = LiveDocs::open(&overlay)
+        .map_err(|error| format!("load {}: {error}", overlay.display()))?
+        .persisted_rows();
+    if rows == 0 {
         return Ok(());
     }
     Err(format!(
-        "{} is missing but sealed segments {sealed:?} are there; restore the manifest from a \
-         snapshot or a backup",
-        manifest.display()
+        "{} is missing but the live-doc overlay {} covers {rows} sealed rows; restore the \
+         manifest from a snapshot or a backup",
+        SegmentCatalog::manifest_path(&segments_root(index_path)).display(),
+        overlay.display()
     ))
 }
 

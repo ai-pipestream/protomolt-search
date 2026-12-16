@@ -73,9 +73,12 @@ async fn no_live_manifest_restores_the_old_catalog() {
         let config = flushed_shard("swap-between");
         let (root, old) = catalog_paths(&config);
         std::fs::rename(&root, &old).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("half-installed"), b"staged").unwrap();
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(served_texts(&node).len(), 4);
         assert_eq!(entry_at(&old), Entry::Missing);
+        assert_eq!(entry_at(&root.join("half-installed")), Entry::Missing);
         drop(node);
         remove_shard(&config);
     })
