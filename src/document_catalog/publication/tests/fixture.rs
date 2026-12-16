@@ -109,6 +109,9 @@ impl Fixture {
             .stage_document_projection(
                 self.source.clone(),
                 StageDocumentProjectionRequest {
+                    vector_embedding: rows
+                        .is_some()
+                        .then(|| crate::pb::VectorEmbedding::dot_product("test-model", 8)),
                     projection: Some(PrepareDocumentProjectionRequest {
                         history_id: receipt.history_id.clone(),
                         document_key: key.to_vec(),

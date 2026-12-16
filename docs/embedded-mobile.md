@@ -307,6 +307,10 @@ columns this shard does not declare"). Entry 0 is what an unqualified
 accepted, and such a query then searches that column without a refusal: `["title",
 "body"]` indexes both and answers a body term with no hits.
 
+**Embedding.** `MappedBind.vector_embedding` is required: the model id,
+dimension, similarity and normalization of the vector field
+([vector field identity](vector-field-binding.md#the-embedding)).
+
 **Analysis.** The native analyzer has no default spec. `MappedBind.field_analysis`
 must name every projected text path, the body included; a path it names that the table lacks refuses
 ("bound analysis field ... is absent from the shard"). Queries carry the same spec.

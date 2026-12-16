@@ -25,6 +25,7 @@ async fn version(
             .expected_plan_fingerprint
             .clear();
         request.field_analysis.clear();
+        request.vector_embedding = None;
     }
     let candidate = node
         .stage_document_projection(fixture.catalog.clone(), request)

@@ -96,6 +96,9 @@ including native analysis of non-body wrapped and nested text.
 
 ## Explicit mapped analysis (2026-09-05, feature branch)
 
+`MappedBind.vector_embedding` is required and states the model, dimension,
+similarity and normalization of the vector field; see
+[vector field identity](vector-field-binding.md#the-embedding).
 `MappedBind.field_analysis` is required and supplies one `MappedFieldAnalysis` for
 **every projected TEXT path**, including the selected body. It is the only way
 a bind states analysis: the body-only `MappedBind.analysis` field is retired

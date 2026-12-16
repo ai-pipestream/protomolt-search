@@ -405,7 +405,6 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
     assert_eq!(local_second.hits.len(), 2);
     assert!(local_second.next_cursor.is_empty());
     assert_eq!(local_second, network_second);
-
     let mut stream = embedded
         .query_stream(QueryStreamRequest {
             collection: String::new(),
@@ -427,7 +426,6 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
     }
     assert_eq!(completions, 1);
     assert_eq!(final_response.unwrap(), local_response);
-
     let health = embedded.cluster_health().await.unwrap();
     assert_eq!(health.targets.len(), 2);
     assert!(health.targets.iter().all(|shard| shard.reachable));
@@ -443,7 +441,6 @@ async fn local_mutations_and_persistence_survive_reopen() {
     let index = root.join("private-shard.index");
     let corpus = unit_vectors(4, DIM, 0xF105_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
-
     let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
         EmbeddedShardConfig::persistent(&index, 0),
     ))
@@ -513,7 +510,6 @@ async fn local_mutations_and_persistence_survive_reopen() {
     assert_eq!(flushed.len(), 1);
     assert!(flushed[0].written);
     drop(runtime);
-
     let reopened = EmbeddedSearch::open(EmbeddedSearchConfig::single(
         EmbeddedShardConfig::persistent(&index, 0),
     ))
@@ -528,7 +524,6 @@ async fn local_mutations_and_persistence_survive_reopen() {
         vec![0, 3]
     );
     drop(reopened);
-
     let refusal = EmbeddedSearch::create(EmbeddedSearchConfig::single(
         EmbeddedShardConfig::persistent(&index, 0),
     ))
@@ -559,7 +554,6 @@ async fn descriptor_plan_and_mapped_ingest_use_the_embedded_schema() {
     let plan = planned.plan.unwrap();
     assert_eq!(plan.vector_path, "embedding");
     assert_eq!(plan.doc_id_path, "id");
-
     let corpus = unit_vectors(1, DIM, 0xB10D_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 0xB10D_0002));
     runtime
@@ -575,6 +569,12 @@ async fn descriptor_plan_and_mapped_ingest_use_the_embedded_schema() {
             vec![
                 IngestMappedRequest {
                     payload: Some(ingest_mapped_request::Payload::Bind(MappedBind {
+                        vector_embedding: Some(
+                            pipestream_search::pb::VectorEmbedding::dot_product(
+                                "test-model",
+                                DIM as u32,
+                            ),
+                        ),
                         descriptor_set,
                         message_type: "private.v1.Record".into(),
                         expected_fingerprint: plan.fingerprint.clone(),

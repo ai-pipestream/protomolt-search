@@ -184,6 +184,10 @@ fn encode(i: usize) -> Vec<u8> {
 fn bind() -> MappedBind {
     let plan = derive_plan(&case_set(), "law.v1.Case").expect("the Case plan derives");
     MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         collection: String::new(),
         descriptor_set: case_set(),
         message_type: "law.v1.Case".into(),
@@ -1112,7 +1116,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
         ..config(Some(rest), 1_000)
     })
     .await;
-
     let doc = |year: Option<i64>, court: &str, code: Option<i64>| {
         let mut integers = Vec::new();
         if let Some(year) = year {
@@ -1163,7 +1166,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
             );
         }
     };
-
     // The leaf "old" (year < 2000): a row the predicate holds on passes
     // with or without the code; a row it is false on is refused naming
     // the node, the outcome, and the leaf the row belongs to, whether or
@@ -1204,7 +1206,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
         .unwrap_err();
     refused(err, &[&format!("carries code {rest}")]);
     assert_eq!(health_docs(&old_node).await, 2);
-
     // The leaf "recent.rest": an earlier node at either level that is
     // true on the row names itself.
     add(rest_node.clone(), doc(Some(2021), "ca9", None))
@@ -1225,7 +1226,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
         .unwrap_err();
     refused(err, &["node \"old\" (year < 2000) is true", "leaf \"old\""]);
     assert_eq!(health_docs(&rest_node).await, 1);
-
     // Replay is not re-checked: flush, reopen with the tree, same rows.
     NodeServiceClient::connect(old_node.clone())
         .await

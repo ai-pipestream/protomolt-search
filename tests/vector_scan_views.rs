@@ -30,12 +30,19 @@ impl Drop for Fixture {
 }
 
 async fn fixture(coalesce: bool) -> Fixture {
-    let binding = pipestream_search::mapping::derive_plan(
-        include_bytes!("fixtures/vector-binding/descriptor.bin"),
-        "vector_binding.Named",
+    let binding = pipestream_search::mapped_vector::bind(
+        &pipestream_search::mapping::derive_plan(
+            include_bytes!("fixtures/vector-binding/descriptor.bin"),
+            "vector_binding.Named",
+        )
+        .unwrap()
+        .vector_binding
+        .unwrap(),
+        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            16,
+        )),
     )
-    .unwrap()
-    .vector_binding
     .unwrap();
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(

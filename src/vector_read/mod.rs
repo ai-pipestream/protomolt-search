@@ -10,9 +10,14 @@ pub(crate) fn check_binding(
     held: &mut Option<Option<MappedVectorBinding>>,
 ) -> Result<(), Status> {
     if let Some(binding) = actual {
-        crate::mapped_vector::validate(binding, &binding.plan_fingerprint).map_err(|error| {
-            Status::failed_precondition(format!("invalid node vector binding: {}", error.message()))
-        })?;
+        crate::mapped_vector::validate_bound(binding, &binding.plan_fingerprint).map_err(
+            |error| {
+                Status::failed_precondition(format!(
+                    "invalid node vector binding: {}",
+                    error.message()
+                ))
+            },
+        )?;
     }
     // A request with no vector leg names no field, and checks only that the
     // answering shards agree with each other.

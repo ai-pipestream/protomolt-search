@@ -166,7 +166,7 @@ async fn empty_generations_recover_and_transfer_bindings_without_source_rows() {
                 tonic::Code::FailedPrecondition
             );
             let mut invalid = request;
-            invalid.vector_binding.extend([8, 1]);
+            invalid.vector_binding.extend([8, 2]);
             assert_eq!(
                 reopened
                     .apply_wal_binding(Request::new(invalid))

@@ -11,13 +11,15 @@ use prost::Message;
 use tonic::Code;
 
 fn binding() -> MappedVectorBinding {
-    derive_plan(
+    let derived = derive_plan(
         include_bytes!("fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
     )
     .unwrap()
     .vector_binding
-    .unwrap()
+    .unwrap();
+    let embedding = pipestream_search::pb::VectorEmbedding::dot_product("test-model", 16);
+    pipestream_search::mapped_vector::bind(&derived, Some(&embedding)).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -36,6 +36,7 @@ pub(super) async fn publish_key(
     stage.projection.as_mut().unwrap().document_key = key.to_vec();
     if rows.is_none() {
         stage.field_analysis.clear();
+        stage.vector_embedding = None;
         stage
             .projection
             .as_mut()

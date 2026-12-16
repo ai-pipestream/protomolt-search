@@ -345,6 +345,10 @@ async fn explicit_policy_crosses_rpc_bind_and_persistent_source_boundaries() {
         ..Default::default()
     };
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         descriptor_set: bytes.clone(),
         message_type: "explicit.Record".into(),
         body_path: "body".into(),

@@ -176,7 +176,15 @@ fn invalid_vector_bindings_leave_no_record() {
     let binding = crate::pb::wal::LoggedBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: crate::mapped_vector::bind(
+            &plan.vector_binding.unwrap(),
+            Some(&crate::pb::VectorEmbedding::dot_product(
+                "test-model",
+                plan.dim,
+            )),
+        )
+        .unwrap()
+        .encode_to_vec(),
         ..Default::default()
     };
     for case in 0..3 {

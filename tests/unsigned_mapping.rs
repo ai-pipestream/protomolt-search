@@ -241,6 +241,10 @@ fn ambiguous_column_names_refuse_during_planning() {
 fn mapped_bind() -> pb::MappedBind {
     let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: TYPE.into(),
         field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
@@ -277,7 +281,6 @@ fn inspect_disk(path: &std::path::Path, expected: &std::collections::BTreeMap<u6
     for part in 0..segments.len() {
         inspect(segments.bm25(part));
     }
-
     assert_eq!(&found, expected);
 }
 

@@ -13,12 +13,19 @@ use prost::Message;
 use tonic::{Code, Request};
 
 async fn leaf(offset: u64, different_binding: bool, empty: bool) -> NodeServiceImpl {
-    let mut binding = derive_plan(
-        include_bytes!("fixtures/vector-binding/descriptor.bin"),
-        "vector_binding.Named",
+    let mut binding = pipestream_search::mapped_vector::bind(
+        &derive_plan(
+            include_bytes!("fixtures/vector-binding/descriptor.bin"),
+            "vector_binding.Named",
+        )
+        .unwrap()
+        .vector_binding
+        .unwrap(),
+        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            16,
+        )),
     )
-    .unwrap()
-    .vector_binding
     .unwrap();
     if different_binding {
         binding.plan_fingerprint = "b".repeat(64);

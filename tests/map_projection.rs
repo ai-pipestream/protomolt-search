@@ -874,6 +874,10 @@ async fn mapped_maps_cross_rpc_binding_reopen_and_compaction() {
         .plan
         .unwrap();
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         descriptor_set: schema.clone(),
         message_type: "map_projection.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
@@ -1003,6 +1007,10 @@ async fn mapped_bind_requires_the_declared_map_column_families() {
     let result = client
         .ingest_mapped(tokio_stream::iter([pb::IngestMappedRequest {
             payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
+                vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+                    "test-model",
+                    plan.dim,
+                )),
                 descriptor_set: schema,
                 message_type: "map_projection.Record".into(),
                 field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
@@ -1401,6 +1409,10 @@ async fn mapped_integer_maps_bind_persist_and_compact_without_rounding() {
     let resp = planner.plan_index(req).await.unwrap().into_inner();
     let plan = resp.plan.unwrap();
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         descriptor_set: schema.clone(),
         message_type: "map_projection.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),

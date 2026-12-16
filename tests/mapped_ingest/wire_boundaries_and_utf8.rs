@@ -18,6 +18,10 @@ fn boundary_bind(syntax: &str) -> MappedBind {
     let descriptor_set = boundary_case_set(syntax);
     let plan = derive_plan(&descriptor_set, "law.v1.Case").unwrap();
     MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         descriptor_set,
         expected_fingerprint: plan.fingerprint,
         ..bind()

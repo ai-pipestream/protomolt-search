@@ -49,6 +49,10 @@ fn mapped_stream(vectors: &[f32], count: usize) -> Vec<IngestMappedRequest> {
     let fds = FileDescriptorSet { file: vec![file] }.encode_to_vec();
     let plan = derive_plan(&fds, "lazy.v1.Article").unwrap();
     let bind = MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         descriptor_set: fds,
         message_type: "lazy.v1.Article".into(),
         expected_fingerprint: plan.fingerprint,

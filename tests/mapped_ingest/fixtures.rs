@@ -225,9 +225,15 @@ pub(crate) async fn seed_calibration(addr: &str) {
         .unwrap();
 }
 
+/// The embedding every Case fixture vector comes from.
+pub(crate) fn case_embedding() -> pipestream_search::pb::VectorEmbedding {
+    pipestream_search::pb::VectorEmbedding::dot_product("case-model", DIM as u32)
+}
+
 pub(crate) fn bind() -> MappedBind {
     let plan = derive_plan(&case_set(), "law.v1.Case").expect("the Case plan derives");
     MappedBind {
+        vector_embedding: Some(case_embedding()),
         collection: String::new(),
         descriptor_set: case_set(),
         message_type: "law.v1.Case".into(),
@@ -316,7 +322,12 @@ pub(crate) fn expected_binding() -> pipestream_search::postings::StoredBinding {
         materialize_sha: String::new(),
         analysis_sha,
         analysis_contract,
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: pipestream_search::mapped_vector::bind(
+            plan.vector_binding.as_ref().unwrap(),
+            Some(&case_embedding()),
+        )
+        .unwrap()
+        .encode_to_vec(),
         plan_fingerprint: plan.fingerprint,
     }
 }

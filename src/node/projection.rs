@@ -138,9 +138,12 @@ impl NodeServiceImpl {
         let target = self.stage_target()?;
         let mut info = stage_info(&batch, &target.expected);
         if batch.deleted {
-            if !request.field_analysis.is_empty() || request.materialize.is_some() {
+            if !request.field_analysis.is_empty()
+                || request.materialize.is_some()
+                || request.vector_embedding.is_some()
+            {
                 return Err(Status::invalid_argument(
-                    "deletion staging cannot declare analysis or materialization",
+                    "deletion staging cannot declare analysis, materialization or an embedding",
                 ));
             }
             return Ok(StagedDocumentCandidate {
@@ -173,6 +176,7 @@ impl NodeServiceImpl {
             collection: self.config.collection.clone(),
             field_analysis: request.field_analysis,
             materialize: request.materialize.clone(),
+            vector_embedding: request.vector_embedding,
         };
         let (directory, shadow, analysis) = self.open_stage_shadow(bind, target).await?;
         let input = PreparedSource {

@@ -104,6 +104,10 @@ fn chunk_of(parent: usize, ordinal: usize, row: usize) -> ChunkDoc {
 fn opinion_bind() -> MappedBind {
     let plan = derive_plan(&opinion_set(), "law2.v1.Opinion").expect("the Opinion plan derives");
     MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         collection: String::new(),
         descriptor_set: opinion_set(),
         message_type: "law2.v1.Opinion".into(),

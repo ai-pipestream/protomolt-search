@@ -140,6 +140,10 @@ fn plan_and_ingest(handle: u64) {
     let plan = planned.plan.expect("mobile fixture plan");
     assert_eq!(plan.index_definition, Some(definition.clone()));
     let bind = MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         collection: String::new(),
         descriptor_set,
         message_type: "private.v1.Record".into(),

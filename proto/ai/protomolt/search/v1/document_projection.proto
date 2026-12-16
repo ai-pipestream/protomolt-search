@@ -56,6 +56,9 @@ message StageDocumentProjectionRequest {
   // 1 byte to 1 GiB of final private staging files. Checked before returning
   // the candidate; this is not a filesystem quota or a decoder heap limit.
   uint64 max_staged_bytes = 4;
+  // REQUIRED with a source, as MappedBind.vector_embedding. Deletions require
+  // it to be absent.
+  VectorEmbedding vector_embedding = 5;
 }
 
 // Description of a private candidate. It carries no filesystem paths, commit

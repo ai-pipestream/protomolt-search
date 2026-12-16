@@ -23,7 +23,15 @@ pub(super) fn bound_walless_catalog(label: &str) -> PathBuf {
     let binding = crate::postings::StoredBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: crate::mapped_vector::bind(
+            &plan.vector_binding.unwrap(),
+            Some(&crate::pb::VectorEmbedding::dot_product(
+                "test-model",
+                plan.dim,
+            )),
+        )
+        .unwrap()
+        .encode_to_vec(),
         ..Default::default()
     };
     SegmentCatalog::open(crate::node::segments_root(&index_path))

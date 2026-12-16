@@ -82,6 +82,10 @@ fn binding() -> StoredBinding {
     // The fixture's vectors have this test's shape, not the descriptor's.
     let vector_binding = pipestream_search::pb::MappedVectorBinding {
         declared_dimensions: DIM as u32,
+        embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         ..plan.vector_binding.unwrap()
     };
     StoredBinding {
@@ -787,7 +791,6 @@ async fn walless_compaction_refusals_name_the_cause() {
     assert!(err.contains("build threads"), "{err}");
     assert!(err.contains("MiB"), "{err}");
     let _ = std::fs::remove_dir_all(&work);
-
     // A leftover of an interrupted build is refused by name, and the
     // serving catalog is untouched by it.
     let junk = root.join("segments").join("cmp-000099-0000");
@@ -893,7 +896,6 @@ async fn walless_compaction_preserves_the_derived_declaration() {
     seed(&addr, 300).await;
     let response = compact(&addr, partition_request()).await.unwrap();
     assert_eq!(response.rows_after, 300);
-
     // Every output segment carries the declaration entry (kind 15) with
     // the declaration's fingerprint, and the derived values survive.
     let manifest = read_manifest(&index_path);
@@ -954,7 +956,6 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
         1,
         "the catalog serves the pre-compaction set"
     );
-
     // Crash after the publish: the new manifest (the serving set
     // replaced by the staged outputs) is already in place; the rollback
     // restores the backup over it.
@@ -973,7 +974,6 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     write_rollback_marker(&fx);
     pipestream_search::compaction::recover_interrupted(&fx.index_path).unwrap();
     fixture_helpers::assert_rolled_back(&fx);
-
     // Torn staging without a marker (a crash during the build) is never
     // adopted: the catalog opens as it was and the leftover simply sits
     // there for the next run to refuse by name.

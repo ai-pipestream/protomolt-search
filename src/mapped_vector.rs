@@ -1,10 +1,16 @@
 //! Canonical identity of the vector plane in a descriptor-derived indexing plan.
 use crate::mapping::MappingError;
-use crate::pb::{ColumnFamily, MappedKind, MappedPlan, MappedVectorBinding};
+use crate::pb::{
+    ColumnFamily, MappedKind, MappedPlan, MappedVectorBinding, VectorEmbedding,
+    VectorEmbeddingSimilarity as Similarity,
+};
 use prost::Message;
 use tonic::Status;
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
+
+/// How far a vector's squared length may be from one under `normalize`.
+pub const UNIT_LENGTH_TOLERANCE: f32 = 1e-3;
 
 /// Derive the exact indexed name and source path. A name is not an alias for a
 /// different plane: collisions and built-in text/lineage names are invalid.
@@ -41,9 +47,102 @@ pub fn from_plan(plan: &MappedPlan) -> Result<MappedVectorBinding, MappingError>
         source_path: vector.path.clone(),
         declared_dimensions: plan.dim,
         plan_fingerprint: plan.fingerprint.clone(),
+        embedding: None,
     };
     validate(&binding, &plan.fingerprint)?;
     Ok(binding)
+}
+
+impl VectorEmbedding {
+    /// The embedding of `model` at `dims` dimensions, compared by dot product
+    /// with no claim that its vectors are normalized.
+    pub fn dot_product(model: &str, dims: u32) -> Self {
+        Self {
+            model: model.into(),
+            dims,
+            similarity: Similarity::DotProduct as i32,
+            normalize: false,
+        }
+    }
+}
+
+/// The durable form of a plan's vector identity: the derived declaration
+/// bound to the embedding a bind states. Refuses a missing or contradictory
+/// embedding; nothing is defaulted.
+pub fn bind(
+    derived: &MappedVectorBinding,
+    embedding: Option<&VectorEmbedding>,
+) -> Result<MappedVectorBinding, MappingError> {
+    let embedding = embedding.ok_or_else(|| {
+        MappingError::invalid_argument(
+            "vector_embedding is required: state the model, dimension, similarity and \
+             normalization of the vector field",
+        )
+    })?;
+    check_embedding(embedding)?;
+    let dims = embedding.dims;
+    if derived.declared_dimensions != 0 && derived.declared_dimensions != dims {
+        return Err(MappingError::invalid_argument(format!(
+            "vector_embedding declares {dims} dimensions for model {:?}, but the descriptor \
+             declares {} for vector field {:?}",
+            embedding.model, derived.declared_dimensions, derived.field
+        )));
+    }
+    Ok(MappedVectorBinding {
+        declared_dimensions: dims,
+        embedding: Some(embedding.clone()),
+        ..derived.clone()
+    })
+}
+
+/// The embedding a durable binding may carry.
+fn check_embedding(embedding: &VectorEmbedding) -> Result<(), MappingError> {
+    if embedding.model.is_empty() || embedding.model.trim() != embedding.model {
+        return Err(MappingError::invalid_argument(
+            "vector_embedding requires an exact model id",
+        ));
+    }
+    if embedding.dims == 0 {
+        return Err(MappingError::invalid_argument(
+            "vector_embedding requires a positive dimension",
+        ));
+    }
+    match Similarity::try_from(embedding.similarity) {
+        Ok(Similarity::DotProduct | Similarity::MaxInnerProduct) => Ok(()),
+        Ok(Similarity::Cosine) if embedding.normalize => Ok(()),
+        Ok(Similarity::Cosine) => Err(MappingError::invalid_argument(
+            "vector_embedding COSINE requires normalize: the engine scores inner products, \
+             which equal cosine only over unit vectors",
+        )),
+        Ok(Similarity::Unspecified) | Err(_) => Err(MappingError::invalid_argument(
+            "vector_embedding requires an explicit similarity",
+        )),
+    }
+}
+
+/// Refuse a vector that is not the bound embedding's: another dimension, or
+/// not unit length when the embedding normalizes.
+pub fn check_vector(binding: &MappedVectorBinding, vector: &[f32]) -> Result<(), String> {
+    let embedding = binding.embedding.as_ref().expect("a durable binding");
+    if vector.len() != binding.declared_dimensions as usize {
+        return Err(format!(
+            "the vector has {} floats; model {:?} is bound at {} dimensions",
+            vector.len(),
+            embedding.model,
+            binding.declared_dimensions
+        ));
+    }
+    if embedding.normalize {
+        let squared: f32 = vector.iter().map(|value| value * value).sum();
+        if (squared - 1.0).abs() > UNIT_LENGTH_TOLERANCE || squared.is_nan() {
+            return Err(format!(
+                "the vector's squared length is {squared}; model {:?} is bound as normalized, \
+                 so every vector must have unit length",
+                embedding.model
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Validate a decoded declaration against the fingerprint of its containing
@@ -75,6 +174,24 @@ pub fn validate(
     Ok(())
 }
 
+/// Validate a durable binding: the derived identity plus its embedding.
+pub fn validate_bound(
+    binding: &MappedVectorBinding,
+    expected_fingerprint: &str,
+) -> Result<(), MappingError> {
+    validate(binding, expected_fingerprint)?;
+    let embedding = binding.embedding.as_ref().ok_or_else(|| {
+        MappingError::failed_precondition("mapped vector binding carries no embedding")
+    })?;
+    check_embedding(embedding)?;
+    if binding.declared_dimensions != embedding.dims {
+        return Err(MappingError::failed_precondition(
+            "mapped vector binding and its embedding disagree on the dimension",
+        ));
+    }
+    Ok(())
+}
+
 /// Canonical codec for persistence and control-plane handoff. Empty means no
 /// declaration; callers must not treat it as an implicit vector-field grant.
 pub fn decode(
@@ -86,7 +203,7 @@ pub fn decode(
     }
     let binding = MappedVectorBinding::decode(bytes)
         .map_err(|_| Status::invalid_argument("malformed mapped vector binding"))?;
-    validate(&binding, expected_fingerprint)?;
+    validate_bound(&binding, expected_fingerprint)?;
     if binding.encode_to_vec() != bytes {
         return Err(Status::invalid_argument(
             "mapped vector binding is not canonical",
@@ -94,3 +211,6 @@ pub fn decode(
     }
     Ok(Some(binding))
 }
+
+#[cfg(test)]
+mod tests;

@@ -41,7 +41,15 @@ fn binding() -> StoredBinding {
         index_contract: index_contract::from_plan(&plan).unwrap(),
         plan_fingerprint: plan.fingerprint.clone(),
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: pipestream_search::mapped_vector::bind(
+            &plan.vector_binding.unwrap(),
+            Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+                "test-model",
+                plan.dim,
+            )),
+        )
+        .unwrap()
+        .encode_to_vec(),
         ..Default::default()
     }
 }
@@ -418,7 +426,6 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     };
     source.apply_wal_binding(request.clone()).await.unwrap();
     source.flush(pb::FlushRequest {}).await.unwrap();
-
     let volatile_config = NodeConfig {
         vector_field: "semantic".into(),
         index_path: None,
@@ -436,7 +443,6 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     assert!(error.contains("did not persist"), "{error}");
     volatile_server.abort();
     let _ = volatile_server.await;
-
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let old_address = format!("http://{}", listener.local_addr().unwrap());
     let old_config = config("old");
@@ -489,7 +495,6 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     );
     old_server.abort();
     let _ = old_server.await;
-
     let config = config("target-segments");
     let (replica, server) = common::start_empty_node(config.clone()).await;
     let cursor = sync_once(&ReplicaCursor {

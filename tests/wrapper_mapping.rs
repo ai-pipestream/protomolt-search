@@ -41,7 +41,6 @@ fn wrapper_fields_use_the_declared_path_and_hints() {
             "{path}"
         );
     }
-
     assert!(plan.fields.iter().any(|field| field.path == "renamed"
         && field.name == "total"
         && field.family == pb::ColumnFamily::I64 as i32));
@@ -480,6 +479,10 @@ fn wrapped_ids_and_bodies_work_in_chunk_scopes() {
 fn bind() -> pb::MappedBind {
     let plan = derive_plan(DESCRIPTOR, "wrapper_fixture.Record").unwrap();
     pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: "wrapper_fixture.Record".into(),
         field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
@@ -490,6 +493,10 @@ fn bind() -> pb::MappedBind {
 }
 fn explicit_bind() -> pb::MappedBind {
     pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         field_analysis: vec![
             pb::MappedFieldAnalysis {
                 path: "body".into(),
@@ -541,7 +548,6 @@ fn inspect_sources(path: &std::path::Path, expected: &std::collections::BTreeMap
     for part in 0..segments.len() {
         inspect(segments.bm25(part));
     }
-
     assert_eq!(&found, expected);
 }
 #[tokio::test]

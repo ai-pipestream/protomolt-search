@@ -158,6 +158,10 @@ async fn mapped_numeric_presence_survives_reopen_and_compaction_replay() {
         .await
         .unwrap();
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: "integer_presence.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
@@ -390,7 +394,14 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
                 // Isolate materialization compatibility. Missing vector declarations
                 // have their own migration refusal test in mapped_ingest.
                 vector_binding: prost::Message::encode_to_vec(
-                    plan.vector_binding.as_ref().unwrap(),
+                    &pipestream_search::mapped_vector::bind(
+                        plan.vector_binding.as_ref().unwrap(),
+                        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+                            "test-model",
+                            8,
+                        )),
+                    )
+                    .unwrap(),
                 ),
                 ..Default::default()
             })
@@ -399,6 +410,10 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
         let offered = client
             .ingest_mapped(tokio_stream::iter(vec![pb::IngestMappedRequest {
                 payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
+                    vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+                        "test-model",
+                        8,
+                    )),
                     descriptor_set: DESCRIPTOR.to_vec(),
                     message_type: "integer_presence.Record".into(),
                     expected_fingerprint: plan.fingerprint.clone(),

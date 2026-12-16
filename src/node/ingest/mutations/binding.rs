@@ -25,12 +25,21 @@ impl NodeServiceImpl {
                  review it, and bind the fingerprint you saw",
             ));
         }
-        let extractor = crate::mapping::Extractor::with_definition(
+        let mut extractor = crate::mapping::Extractor::with_definition(
             &bind.descriptor_set,
             &bind.message_type,
             &bind.body_path,
             bind.index_definition.as_ref(),
         )?;
+        let vector = crate::mapped_vector::bind(
+            extractor
+                .plan()
+                .vector_binding
+                .as_ref()
+                .expect("derived vector binding"),
+            bind.vector_embedding.as_ref(),
+        )?;
+        extractor.bind_vector(vector.clone());
         let analysis = crate::mapped_analysis::MappedAnalysis::resolve(bind, &extractor)?;
         if self
             .config
@@ -65,18 +74,10 @@ impl NodeServiceImpl {
             materialize_sha: materialize_sha(bind.materialize.as_ref()),
             analysis_sha: analysis.digest.clone(),
             analysis_contract: analysis.contract.clone(),
-            vector_binding: prost::Message::encode_to_vec(
-                plan.vector_binding
-                    .as_ref()
-                    .expect("derived vector binding"),
-            ),
+            vector_binding: prost::Message::encode_to_vec(&vector),
         };
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
-        let vector = plan
-            .vector_binding
-            .as_ref()
-            .expect("derived vector binding");
         self.validate_vector_column_name(&vector.field, guard.bm25.as_ref())?;
         Self::verify_or_record_mapped_binding(&mut guard, incoming)?;
         Ok((extractor, analysis))
@@ -173,7 +174,7 @@ impl NodeServiceImpl {
                     differs.push("the field analysis specs".to_string());
                 }
                 if bound.vector_binding != incoming.vector_binding {
-                    differs.push("the vector field binding".to_string());
+                    differs.push("the vector field binding or its embedding".to_string());
                 }
                 if bound.index_contract != incoming.index_contract {
                     differs.push("the explicit index policy".to_string());

@@ -7029,6 +7029,31 @@ message MappedPlan {
   IndexDefinition index_definition = 12;
 }
 
+// The embedding a vector field holds: the four values of the indexing hints'
+// EmbeddingSpec, stated for vectors the client embedded. Nothing is defaulted.
+message VectorEmbedding {
+  // Exact embedding model id.
+  string model = 1;
+  // Positive dimension of the model's vectors. It equals the dimension the
+  // descriptor declares for the field, when it declares one.
+  uint32 dims = 2;
+  // The similarity the vectors are compared under. The engine scores inner
+  // products.
+  VectorEmbeddingSimilarity similarity = 3;
+  // The vectors are L2-normalized. Every ingested vector must then have unit
+  // length. Required for COSINE.
+  bool normalize = 4;
+}
+
+enum VectorEmbeddingSimilarity {
+  // Refused: a binding names its similarity.
+  VECTOR_EMBEDDING_SIMILARITY_UNSPECIFIED = 0;
+  VECTOR_EMBEDDING_SIMILARITY_DOT_PRODUCT = 1;
+  VECTOR_EMBEDDING_SIMILARITY_MAX_INNER_PRODUCT = 2;
+  // Served as the inner product of unit vectors, so it requires normalize.
+  VECTOR_EMBEDDING_SIMILARITY_COSINE = 3;
+}
+
 // Canonical vector identity derived from MappedPlan. The current plan supports
 // exactly one vector plane. Runtime enforcement must also verify the durable
 // shard binding; this message alone cannot authorize a request.
@@ -7036,9 +7061,14 @@ message MappedVectorBinding {
   uint32 format_version = 1;
   string field = 2;
   string source_path = 3;
-  // Zero means the descriptor leaves the dimension to the first document.
+  // In a derived plan, the dimension the descriptor declares, zero when it
+  // declares none. In a durable binding, always the embedding's dimension.
   uint32 declared_dimensions = 4;
   string plan_fingerprint = 5;
+  // The embedding the field's vectors come from. Absent in a derived plan,
+  // which is a schema property; required in a durable binding, where the
+  // bind declares it (MappedBind.vector_embedding).
+  VectorEmbedding embedding = 6;
 }
 
 // One message on the IngestMapped stream: the bind first, then
@@ -7109,6 +7139,10 @@ message MappedBind {
   // The same explicit policy reviewed through PlanIndex. The node re-derives
   // it and verifies expected_fingerprint before accepting any source rows.
   IndexDefinition index_definition = 9;
+  // REQUIRED: the embedding the plan's vector field holds. The shard is
+  // durably bound to its four values, and a later bind that states others is
+  // refused.
+  VectorEmbedding vector_embedding = 10;
 }
 
 message MappedFieldAnalysis {
