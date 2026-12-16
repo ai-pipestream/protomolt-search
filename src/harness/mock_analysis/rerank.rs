@@ -117,5 +117,6 @@ pub(super) fn rerank_and_highlight(inner: RerankAndHighlightRequest) -> RerankAn
         highlight_model: None,
         offsets: inner.offsets,
         results,
+        rerank_input_tokens: 0,
     }
 }
