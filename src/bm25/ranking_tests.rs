@@ -6,18 +6,23 @@ use crate::postings::{AnalyzedDoc, Bm25Index, Bm25Reader, Bm25Store};
 use crate::scorefn::{ColumnRef, NumericRead, ScoreChain, Stage, StageOp};
 use std::collections::BinaryHeap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Directory(PathBuf);
 
 impl Directory {
+    /// A directory no other fixture of this process or of another one
+    /// has: the clock alone repeats between two tests on parallel threads.
     fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "bm25-signed-ranking-{}-{nonce}",
-            std::process::id()
+            "bm25-signed-ranking-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).unwrap();
         Self(path)
