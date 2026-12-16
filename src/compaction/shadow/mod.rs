@@ -47,6 +47,20 @@ fn create_rewritten_wal(
     Ok((new_wal, bound_first))
 }
 
+/// Refuse a build whose log replayed fewer rows than the shard serves:
+/// its image would publish as the whole shard and drop the rest.
+fn check_log_covers_shard(pre: &Preflight, replayed: u64) -> Result<(), Status> {
+    if replayed < pre.rows_now {
+        return Err(Status::failed_precondition(format!(
+            "the log at {} covers {replayed} rows but the shard serves {}; a compaction from \
+             it would drop the others, so it publishes none",
+            pre.gen_dir.display(),
+            pre.rows_now
+        )));
+    }
+    Ok(())
+}
+
 fn append_compacted_row(
     new_wal: &mut WalWriter,
     slot_offset: u64,
@@ -185,6 +199,7 @@ impl NodeServiceImpl {
                  contradictory bindings",
             ));
         }
+        check_log_covers_shard(pre, build.rows_before)?;
         new_wal
             .flush()
             .map_err(|e| Status::internal(format!("fsync the rewritten WAL generation: {e}")))?;
