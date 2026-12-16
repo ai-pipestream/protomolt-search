@@ -153,6 +153,7 @@ async fn a_relay_that_sends_no_coverage_counts_the_leaves_it_reported() {
         let root =
             CoordinatorServiceImpl::new(relays.clone()).with_bm25(analysis, Default::default());
         let hybrid = HybridSearchRequest {
+            field: "vector".into(),
             text: "court".into(),
             vector: vector.clone(),
             k: LEX_K,
