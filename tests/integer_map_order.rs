@@ -33,6 +33,70 @@ fn request(lexical: bool) -> pb::QueryRequest {
 }
 
 #[tokio::test]
+async fn a_selector_of_the_wrong_shape_for_its_column_is_refused() {
+    let (address, server) = common::start_empty_node(NodeConfig {
+        map_unsigned_integer_fields: vec!["values".into()],
+        facet_fields: vec!["court".into()],
+        analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        ..Default::default()
+    })
+    .await;
+    let mut client = NodeServiceClient::connect(address.clone()).await.unwrap();
+    client
+        .add_documents(tokio_stream::iter(vec![pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            facets: vec![pb::FacetValue {
+                field: "court".into(),
+                value: "scotus".into(),
+            }],
+            map_unsigned_integers: vec![pb::MapUnsignedIntegerEntry {
+                field: "values".into(),
+                key: "".into(),
+                value: 7,
+            }],
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    let coordinator = CoordinatorServiceImpl::new(vec![address])
+        .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default());
+    // A keyed selector on a plain or lineage column, and a map column with no key.
+    for (column, map_key) in [
+        ("court", Some(String::new())),
+        ("parent_id", Some(String::new())),
+        ("values", None),
+        ("values", Some("missing".to_string())),
+    ] {
+        let mut sorted = request(true);
+        sorted.sort = vec![pb::QuerySort {
+            column: column.into(),
+            map_key: map_key.clone(),
+            descending: false,
+        }];
+        let mut collapsed = request(true);
+        collapsed.collapse = Some(pb::CollapseSpec {
+            column: column.into(),
+            map_key: map_key.clone(),
+            inner_hits: 1,
+        });
+        for (shape, req) in [("sort", sorted), ("collapse", collapsed)] {
+            let error = coordinator
+                .query(tonic::Request::new(req))
+                .await
+                .expect_err(&format!("{shape} on {column} {map_key:?}"));
+            assert_eq!(
+                error.code(),
+                tonic::Code::InvalidArgument,
+                "{shape} on {column} {map_key:?}: {error}"
+            );
+        }
+    }
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
 async fn unsigned_map_sort_and_collapse_do_not_round_large_neighbors() {
     let (address, server) = common::start_empty_node(NodeConfig {
         map_unsigned_integer_fields: vec!["values".into()],

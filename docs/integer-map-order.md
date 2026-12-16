@@ -103,8 +103,8 @@ whitespace checks.
 The full validation ran in one systemd scope with `MemoryMax=8G` and
 `MemorySwapMax=0`; peak usage including file cache was 8 GiB. All 359 recorded
 source and fixture inputs remained unchanged during the final run. Descriptor
-comparison against `51f25dd` confirms existing declarations are unchanged:
-three map selectors and two response acknowledgements were added.
+comparison against `51f25dd` confirmed existing declarations were unchanged
+at that commit.
 
 Two failures were reproduced before their fixes: a valid map sort rejected as
 an empty column, and collapse accepting incompatible unsigned/signed map

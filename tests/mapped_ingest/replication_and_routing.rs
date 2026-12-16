@@ -313,3 +313,68 @@ async fn routed_mapped_ingest_uses_stable_keys_and_requires_one_generation() {
         handle.abort();
     }
 }
+
+#[tokio::test]
+async fn a_stored_binding_without_an_analysis_contract_still_replicates() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "tvmapped_replication_contractless_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut nodes = Vec::new();
+    for name in ["primary.tv", "replica.tv"] {
+        nodes.push(
+            start_empty_node(NodeConfig {
+                index_path: Some(root.join(name)),
+                wal: true,
+                ..case_node_config(analysis.clone())
+            })
+            .await,
+        );
+    }
+    let stored = pipestream_search::postings::StoredBinding {
+        analysis_sha: String::new(),
+        analysis_contract: Vec::new(),
+        ..expected_binding()
+    };
+    NodeServiceClient::connect(nodes[0].0.clone())
+        .await
+        .unwrap()
+        .apply_wal_binding(pipestream_search::pb::ApplyWalBindingRequest {
+            plan_fingerprint: stored.plan_fingerprint.clone(),
+            body_path: stored.body_path.clone(),
+            vector_binding: stored.vector_binding.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    pipestream_search::replication::sync_once(&pipestream_search::replication::ReplicaCursor {
+        primary: nodes[0].0.clone(),
+        replica: nodes[1].0.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("catch-up of a binding without an analysis contract");
+    for name in ["primary.tv", "replica.tv"] {
+        let generation = pipestream_search::reshard::resolve_gen(&pipestream_search::wal::wal_dir(
+            &root.join(name),
+        ))
+        .unwrap();
+        let binding = pipestream_search::reshard::read_generation_binding(&generation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding, stored, "{name}");
+    }
+    // The replicated shard refuses a bind, which always carries a contract.
+    let refused = send(&nodes[1].0, bind(), vec![]).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
+    for (_, node) in nodes {
+        node.abort();
+        let _ = node.await;
+    }
+    mock.abort();
+    let _ = mock.await;
+    let _ = std::fs::remove_dir_all(&root);
+}

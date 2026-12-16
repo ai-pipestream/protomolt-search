@@ -313,6 +313,24 @@ fn malformed_presence_and_value_bytes_refuse_before_serving() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The encoded analysis contract of a binding whose only text path is `body`,
+/// and its digest.
+fn body_analysis_contract() -> (Vec<u8>, String) {
+    use pipestream_search::pb;
+    let contract = prost::Message::encode_to_vec(&pb::MappedAnalysisContract {
+        fields: vec![pb::MappedAnalysisColumn {
+            path: "body".into(),
+            name: "body".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
+        }],
+    });
+    let mut hasher = turbo_sha256::Sha256::new();
+    hasher.update(b"protomolt.search.mapped-analysis.v1\0");
+    hasher.update(&contract);
+    let digest = hasher.finish().to_hex();
+    (contract, digest)
+}
+
 #[tokio::test]
 async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match() {
     use pb::node_service_client::NodeServiceClient;
@@ -324,17 +342,7 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
     };
     const DESCRIPTOR: &[u8] = include_bytes!("fixtures/integer-presence/descriptor.bin");
     let plan = derive_plan(DESCRIPTOR, "integer_presence.Record").unwrap();
-    let analysis_contract = prost::Message::encode_to_vec(&pb::MappedAnalysisContract {
-        fields: vec![pb::MappedAnalysisColumn {
-            path: "body".into(),
-            name: "body".into(),
-            analysis: Some(body_spec()),
-        }],
-    });
-    let mut hasher = turbo_sha256::Sha256::new();
-    hasher.update(b"protomolt.search.mapped-analysis.v1\0");
-    hasher.update(&analysis_contract);
-    let analysis_sha = hasher.finish().to_hex();
+    let (analysis_contract, analysis_sha) = body_analysis_contract();
     // Content hashes produced by materialize_sha at main 816c279, before
     // computed MIN stopped disappearing. Float-only semantics are unchanged.
     for (kind, expression, legacy_hash) in [

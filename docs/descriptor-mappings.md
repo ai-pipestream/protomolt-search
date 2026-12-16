@@ -139,9 +139,9 @@ TVBM2508 integrity envelope. Explicit binding upgrades its WAL manifest to
 **format 4 before appending the record**. Existing kind 6 bindings and legacy
 WALs remain readable; identity-only WALs still need format 3. Older readers
 refuse the new binding kind and WAL format. Replication requires the receiver to
-echo the installed digest; a missing/different acknowledgement fails catch-up,
-and `ApplyWalBinding` refuses a request without `analysis_sha` and
-`analysis_contract`. Deploy matching nodes, coordinators and regenerated
+echo the installed digest; a missing/different acknowledgement fails catch-up.
+`ApplyWalBinding` still transfers a stored binding that has no analysis
+contract, with `analysis_sha` and `analysis_contract` empty. Deploy matching nodes, coordinators and regenerated
 clients together.
 
 A shard durably bound without an analysis contract (kind 6) still opens and
