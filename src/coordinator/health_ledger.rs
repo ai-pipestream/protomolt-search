@@ -1,6 +1,8 @@
 //! Which shards a query found unhealthy, and whether they have answered
 //! cleanly since. Events are ordered by a counter, never by a clock, so the
-//! same sequence of queries and probes always reads the same way.
+//! same sequence of queries and probes always reads the same way. The
+//! ledger also keeps how many leaf shards each target last said it answers
+//! for, so that losing a relay counts the leaves behind it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +16,8 @@ struct ShardRecord {
     reason: i32,
     probe_ok: u64,
     query_ok: u64,
+    /// The leaf shards the target last reported; 0 before any report.
+    leaves: u32,
 }
 
 /// One coordinator's record, keyed by each shard's primary address and
@@ -56,6 +60,24 @@ impl HealthLedger {
     /// The shard's primary answered a health probe.
     pub(crate) fn probe_ok(&self, primary: &str) {
         self.record(primary, |shard, event| shard.probe_ok = event);
+    }
+
+    /// The target at `primary` reported that it answers for `leaves` leaf
+    /// shards. A report of none says nothing and is not kept.
+    pub(crate) fn leaves_reported(&self, primary: &str, leaves: u32) {
+        if leaves == 0 {
+            return;
+        }
+        let mut shards = self.shards.lock().expect("health ledger poisoned");
+        shards.entry(primary.to_string()).or_default().leaves = leaves;
+    }
+
+    /// The leaf shards behind each of `primaries`: what it reported last,
+    /// or one while it has reported nothing.
+    pub(crate) fn leaves(&self, primaries: &[String]) -> Vec<u32> {
+        let shards = self.shards.lock().expect("health ledger poisoned");
+        let reported = |primary: &String| shards.get(primary).map_or(0, |shard| shard.leaves);
+        primaries.iter().map(|p| reported(p).max(1)).collect()
     }
 
     /// The issue that stands against a shard: the last one recorded, until
@@ -111,6 +133,25 @@ mod tests {
         ledger.issue(SHARD, QueryIssueReason::ShardTimeout);
         assert_eq!(ledger.standing(SHARD), Some(QueryIssueReason::ShardTimeout));
         assert_eq!(ledger.standing("http://shard-b"), None);
+    }
+
+    #[test]
+    fn a_target_counts_as_the_leaves_it_last_reported_and_as_one_before() {
+        let ledger = HealthLedger::default();
+        let both = [SHARD.to_string(), "http://shard-b".to_string()];
+        assert_eq!(ledger.leaves(&both), [1, 1]);
+        ledger.issue(SHARD, QueryIssueReason::ShardTimeout);
+        assert_eq!(ledger.leaves(&both), [1, 1], "a mark is no report");
+        ledger.leaves_reported(SHARD, 4);
+        ledger.leaves_reported(SHARD, 0);
+        assert_eq!(ledger.leaves(&both), [4, 1], "a report of none is not kept");
+        ledger.leaves_reported(SHARD, 3);
+        assert_eq!(ledger.leaves(&both), [3, 1]);
+        assert_eq!(
+            ledger.standing(SHARD),
+            Some(QueryIssueReason::ShardTimeout),
+            "reports leave the shard's health as it was"
+        );
     }
 
     #[test]

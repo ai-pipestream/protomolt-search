@@ -130,6 +130,7 @@ impl NodeServiceImpl {
                 wal_high_watermark,
                 stats_epoch,
                 stats_incarnation,
+                leaf_shards: 1,
             }));
         };
         let config = index
@@ -145,6 +146,7 @@ impl NodeServiceImpl {
             wal_high_watermark,
             stats_epoch,
             stats_incarnation,
+            leaf_shards: 1,
         }))
     }
 
