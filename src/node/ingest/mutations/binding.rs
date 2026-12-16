@@ -203,6 +203,11 @@ impl NodeServiceImpl {
         incoming: crate::postings::StoredBinding,
         populated_err: &'static str,
     ) -> Result<(), Status> {
+        let vector =
+            crate::mapped_vector::decode(&incoming.vector_binding, &incoming.plan_fingerprint)?;
+        if let Some(vector) = &vector {
+            guard.check_bound_vector_field(&vector.field)?;
+        }
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));
         }

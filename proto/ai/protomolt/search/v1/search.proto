@@ -5031,7 +5031,7 @@ message HybridSearchRequest {
   optional uint32 shard_timeout_ms = 26;
   optional uint32 query_timeout_ms = 27;
   bool include_shard_stats = 28;
-  // Required when the vector leg runs, as `SearchRequest.field`.
+  // Required, as `SearchRequest.field`.
   string field = 29;
 }
 

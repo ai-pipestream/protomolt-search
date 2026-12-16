@@ -48,6 +48,7 @@ impl Fixture {
         let target = SegmentCatalog::open(root.join("target")).unwrap();
         let node = NodeServiceImpl::open(
             NodeConfig {
+                vector_field: "embedding".into(),
                 collection: "books".into(),
                 index_path: Some(root.join("private-target")),
                 wal: false,

@@ -289,7 +289,7 @@ machine. A child with no rows is an empty catalog. The written
 `shard-map.toml` carries the new tree under `[placement]` and one
 `[[shards]]` per child with its `placement` code and hash range,
 addresses left to fill in; each child serves under
-`--index=<out>/shard-<i>.tv`, `--placement-column`,
+`--index=<out>/shard-<i>.tv`, `--vector-field`, `--placement-column`,
 `--placement-leaf=<its code>`, and `--placement-tree=<that map>`, and a
 child's code that is no leaf of the old tree is refused by name if it
 is started under the old map. Documents are re-analyzed through the

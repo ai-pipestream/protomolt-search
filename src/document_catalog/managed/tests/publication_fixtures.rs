@@ -71,6 +71,7 @@ pub(super) fn target_named(dir: &Directory, key: &[u8], path: &str) -> ManagedTa
     let plan = crate::mapping::derive_plan(DESCRIPTOR, TYPE).unwrap();
     let node = NodeServiceImpl::open(
         NodeConfig {
+            vector_field: "embedding".into(),
             collection: "books".into(),
             index_path: Some(dir.0.join(path)),
             wal: false,

@@ -162,3 +162,62 @@ async fn hybrid_and_policy_optimization_refuse_a_request_without_a_field() {
     );
     stop([node]).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn query_boosts_and_boolean_dense_leaves_refuse_an_empty_field() {
+    let (address, node) = shard("title", 0).await;
+    let coordinator = CoordinatorServiceImpl::new(vec![address]);
+    let dense = |id: &str, field: &str, mode: DenseExecutionMode| SearchQuery {
+        id: id.into(),
+        query: Some(search_query::Query::Dense(DenseQuery {
+            field: field.into(),
+            vector: vectors()[..DIM].to_vec(),
+            execution_mode: mode as i32,
+            ..Default::default()
+        })),
+    };
+    let leaf = |id: &str, field: &str| SelectionQuery {
+        node: Some(selection_query::Node::Search(dense(
+            id,
+            field,
+            DenseExecutionMode::Exhaustive,
+        ))),
+    };
+    let boosted = |field: &str| QueryRequest {
+        k: 4,
+        selection: Some(leaf("dense", "title")),
+        boosts: vec![BoostQuery {
+            query: Some(dense("boost", field, DenseExecutionMode::Unspecified)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let boolean = |field: &str| QueryRequest {
+        k: 4,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Boolean(BooleanQuery {
+                must: vec![leaf("dense", field)],
+                ..Default::default()
+            })),
+        }),
+        ..Default::default()
+    };
+    for (shape, build) in [
+        ("boost", &boosted as &dyn Fn(&str) -> QueryRequest),
+        ("boolean", &boolean),
+    ] {
+        let served = coordinator.query(Request::new(build("title"))).await;
+        assert!(served.is_ok(), "{shape}: {:?}", served.err());
+        for (field, code) in [
+            ("", Code::InvalidArgument),
+            ("vector", Code::FailedPrecondition),
+        ] {
+            let refused = coordinator
+                .query(Request::new(build(field)))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), code, "{shape} {field:?}: {refused}");
+        }
+    }
+    stop([node]).await;
+}

@@ -32,7 +32,8 @@ impl CoordinatorServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard;
-        if self.document_visibility.is_some() {
+        // An empty pool still asks every shard, so each checks the name.
+        if self.scoped_vector_scan() || by_shard.is_empty() {
             let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
             for shard in asked {
                 by_shard.entry(shard as u32).or_default();

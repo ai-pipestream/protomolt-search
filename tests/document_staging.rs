@@ -174,6 +174,7 @@ impl Fixture {
         std::fs::create_dir(&root).unwrap();
         let plan = mapping::derive_plan(DESCRIPTOR, TYPE).unwrap();
         let config = NodeConfig {
+            vector_field: "embedding".into(),
             collection: "books".into(),
             index_path: Some(root.join("index")),
             wal: false,

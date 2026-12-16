@@ -3,11 +3,12 @@
 Every vector read names the exact vector field it reads: vector search, hybrid
 search, dense query clauses, scans, membership, native candidate scoring and
 original-FP32 candidate scoring. A request without a name is refused with
-`INVALID_ARGUMENT`. Each shard declares one vector field. A shard with a
-[durable mapped binding](vector-binding-storage.md) that names a vector field
-declares that name; any other shard declares the name its node was started
-with (`--vector-field`, or `vector_field` in the config file, required for
-every shard). A node resolves the name under the same read guard that protects
+`INVALID_ARGUMENT`. Each shard declares one vector field: the name its node
+was started with (`--vector-field`, or `vector_field` in the config file,
+required for every shard). A [durable mapped binding](vector-binding-storage.md)
+that names a vector field must name the same one. A bind whose vector field
+differs from the node's setting is refused, a node does not start over a stored
+binding that names another field, and neither name takes precedence. A node resolves the name under the same read guard that protects
 membership or scores and refuses any other name with `FAILED_PRECONDITION`. A
 grant on `semantic` cannot authorize a vector whose source path is `signal`
 merely because its dimension matches. A declared nonzero dimension must agree
@@ -20,8 +21,8 @@ binding. A scan without a document view or field grant runs without receipts:
 each shard still checks the name, but the coordinator does not compare the
 shards' bindings with each other. A coordinator with a clustered TurboVec
 collection reads it as the process-wide `vector_field` and refuses any other
-name. `NodeConfig::default()` and embedded shards declare `vector` unless set
-otherwise.
+name. `NodeConfig::default()`, which in-process and embedded construction start
+from, declares `vector`; an empty name is refused.
 
 ## Selection and read consistency
 
@@ -39,8 +40,10 @@ including an empty one. Responses carry the physical version, view fingerprint
 and known-column flags. The coordinator validates those receipts before merging
 scores, rejects unrequested IDs, duplicate ownership and nonfinite scores, and
 requires the authority's referenced columns to exist somewhere in the admitted
-shard set. Scoped native scoring contacts every shard even when some have
-no candidate IDs, so empty shards participate in binding and view validation.
+shard set. Native scoring under a document view or a field grant contacts every
+shard even when some have no candidate IDs, so empty shards participate in
+binding and view validation. Without either, only shards that own a candidate
+are asked.
 
 A coordinator scoring call without an admitted read set captures one first and
 validates it after fan-out. Query execution uses its existing root read set.
@@ -70,11 +73,9 @@ provider currently lacks this product-field receipt contract and refuses scoped
 scoring. Network delegation and direct-node authorization remain unfinished.
 These internal APIs must not be exposed as an alternate authorization path.
 
-The wire change is twenty additive fields across six existing messages, with no
-new routes. Existing field numbers, declarations and storage formats are
-unchanged. A new coordinator requires scoring receipts from every product node;
-an older node cannot silently serve as a scoped peer. Upgrade nodes and
-coordinators together. This change alone does not require reindexing. The
+Nodes and coordinators run the same schema: a request without a field name is
+refused, and a coordinator requires scoring receipts from every product node of
+a scoped read. Storage formats are unchanged, so this needs no reindexing. The
 mapped binding and source-rebuild requirements are described in the storage
 note.
 

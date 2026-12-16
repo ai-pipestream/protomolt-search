@@ -11124,7 +11124,7 @@ export type HybridSearchRequest = Message<"ai.protomolt.search.v1.HybridSearchRe
   includeShardStats: boolean;
 
   /**
-   * Required when the vector leg runs, as `SearchRequest.field`.
+   * Required, as `SearchRequest.field`.
    *
    * @generated from field: string field = 29;
    */

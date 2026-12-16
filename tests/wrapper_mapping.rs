@@ -606,6 +606,7 @@ async fn wrapper_lifecycle(explicit: bool) {
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("shard.tv");
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(path.clone()),
         wal: true,
         wal_buckets: 2,
@@ -1002,6 +1003,7 @@ async fn native_embedded_mapped_non_body_text_has_its_own_analysis() {
 async fn embedded_wrappers(explicit: bool) {
     use pipestream_search::embedded::{EmbeddedSearch, EmbeddedSearchConfig, EmbeddedShardConfig};
     let mut shard = EmbeddedShardConfig::in_memory(0);
+    shard.node.vector_field = "embedding".into();
     shard.node.bm25_fields = vec!["body".into(), "nested_caption".into()];
     shard.node.facet_fields = ["enabled", "status", "keyword_id"]
         .into_iter()

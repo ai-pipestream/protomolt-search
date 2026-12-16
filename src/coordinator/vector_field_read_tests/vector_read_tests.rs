@@ -110,7 +110,7 @@ async fn assert_alias_and_unnamed_fields_refused(
             .await
             .unwrap_err()
             .code(),
-        tonic::Code::PermissionDenied
+        tonic::Code::InvalidArgument
     );
 }
 
@@ -184,7 +184,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     );
     assert_eq!(
         owner
-            .exact_vector_scores(&vector, &[0, 100], "semantic")
+            .exact_vector_scores(&vector, &[], "semantic")
             .await
             .err()
             .unwrap()
@@ -225,7 +225,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
         .await
         .is_err());
     assert!(unbound
-        .exact_vector_scores(&vector, &[0], "semantic")
+        .exact_vector_scores(&vector, &[], "semantic")
         .await
         .is_err());
 }

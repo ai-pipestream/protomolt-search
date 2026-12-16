@@ -32,9 +32,8 @@ partition dependent; the new contract does not change that fusion's semantics.
 
 The four wire fields are additive: `ShardLegsRequest.read_context = 15`,
 `ShardLegsResponse.read_receipt = 5`, `HybridShardRequest.read_context = 18`, and
-`HybridShardResponse.read_receipt = 4`. Requests without a context retain their
-legacy response shape. New scoped consumers refuse a missing receipt from an
-older node. The package remains `ai.protomolt.search.v1`; source and index formats
+`HybridShardResponse.read_receipt = 4`. A request without a context gets no receipt. Scoped consumers refuse a missing
+receipt. The package remains `ai.protomolt.search.v1`; source and index formats
 are unchanged, so this protocol change alone needs no reindexing.
 
 ## Authorization scope and remaining work

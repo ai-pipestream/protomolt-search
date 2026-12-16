@@ -97,6 +97,7 @@ fn agent_template(
             .shards
             .first()
             .map(|shard| shard.vector_field.clone())
+            .or_else(|| cfg.vector_field.clone())
             .unwrap_or_default(),
         wal_buckets: cfg.shards.first().map_or(64, |s| s.wal_buckets),
         vocab_window_docs: cfg.vocab_window_docs,

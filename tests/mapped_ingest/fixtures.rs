@@ -203,6 +203,7 @@ pub(crate) fn doc(i: usize) -> CaseDoc {
 
 pub(crate) fn case_node_config(analysis: String) -> NodeConfig {
     NodeConfig {
+        vector_field: "embedding".into(),
         analysis_addr: Some(analysis),
         bm25_fields: vec!["body".into(), "meta_author".into()],
         facet_fields: vec!["id".into(), "status".into(), "published".into()],

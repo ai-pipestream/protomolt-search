@@ -233,6 +233,9 @@ impl NodeServiceImpl {
         mut config: NodeConfig,
         phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     ) -> Result<Self, String> {
+        if config.vector_field.is_empty() {
+            return Err("a shard requires a vector field name (--vector-field)".into());
+        }
         declare_placement_column(&mut config);
         declare_derived_columns(&mut config)?;
         check_placement_columns(&config)?;

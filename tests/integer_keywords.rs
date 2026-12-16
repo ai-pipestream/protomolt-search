@@ -150,6 +150,7 @@ async fn large_keyword_values_survive_mapped_ingest_queries_and_persistence() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("shard.tv");
     let config = pipestream_search::node::NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(path.clone()),
         analysis_addr: Some(analysis.clone()),
         facet_fields: plan

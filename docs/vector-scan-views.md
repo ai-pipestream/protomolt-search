@@ -50,13 +50,13 @@ it. No fleet performance claim is made for that cost.
 ## Consumers and compatibility
 
 The context and receipt are trusted-planner metadata, not credentials. A
-consumer opting in must require ReadReady first, validate the field, authority
+consumer opting in must require ReadReady first, validate the binding, authority
 view, column handshake and admitted version, and only then consume scan output.
 It must require every participating shard to finish. Receiving a receipt alone
 is not successful scan completion or durable storage acknowledgment.
 
-The coordinator now supplies read contexts for named or authority-scoped vector
-scans. `SearchRequest.field` and `DenseQuery.field` carry the indexed name through
+The coordinator supplies read contexts for vector scans under a document view
+or a field grant. `SearchRequest.field` and `DenseQuery.field` carry the indexed name through
 selection and candidate scoring. A barrier validates all initial receipts before
 sharing floors, merging candidates or publishing provisional results. Readers
 stop after their initial receipt until the whole read set is admitted; failures

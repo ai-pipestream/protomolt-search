@@ -173,6 +173,12 @@ impl NodeServiceImpl {
         self
     }
 
+    /// Refuse a shard whose stored mapped binding names another vector field
+    /// than this node was started with.
+    pub fn check_declared_vector_field(&self) -> Result<(), tonic::Status> {
+        crate::node::read_shard(&self.state).check_declared_vector_field()
+    }
+
     /// The shard's configuration.
     pub fn config(&self) -> &NodeConfig {
         &self.config

@@ -542,6 +542,7 @@ async fn local_mutations_and_persistence_survive_reopen() {
 async fn descriptor_plan_and_mapped_ingest_use_the_embedded_schema() {
     let mut shard = EmbeddedShardConfig::in_memory(0);
     shard.node.facet_fields = vec!["id".into()];
+    shard.node.vector_field = "embedding".into();
     let runtime = EmbeddedSearch::open(EmbeddedSearchConfig::single(shard))
         .await
         .unwrap();

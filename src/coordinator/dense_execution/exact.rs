@@ -95,15 +95,6 @@ impl CoordinatorServiceImpl {
                 "FP32 rerank needs a non-empty query vector",
             ));
         }
-        if ids.is_empty() && self.document_visibility.is_none() {
-            return Ok(ExactRerankScores {
-                scores: HashMap::new(),
-                rows: 0,
-                logical_bytes: 0,
-                pages_touched: 0,
-                tasks: 0,
-            });
-        }
         self.refuse_kept_rows(ids, "FP32 rerank")?;
         let mut requested = ids.to_vec();
         requested.sort_unstable();

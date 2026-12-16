@@ -172,3 +172,60 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
         assert!(down.message().contains(refused), "{route}: {down}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet
+        .coordinator()
+        .with_clustered_turbovec(clustered_backend().await, "vector");
+    let global_rank = HybridLegOptions {
+        fusion_mode: FusionMode::GlobalRank as i32,
+        leg_k: 8,
+        ..Default::default()
+    };
+    for (field, code) in [
+        ("", tonic::Code::InvalidArgument),
+        ("embedding", tonic::Code::FailedPrecondition),
+    ] {
+        let search = coordinator
+            .search(Request::new(SearchRequest {
+                field: field.into(),
+                vector: fleet.qvec.clone(),
+                k: 4,
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(search.code(), code, "search {field:?}: {search}");
+        // The cascade a request without a fusion runs, and the raw legs.
+        for legs in [None, Some(global_rank)] {
+            let hybrid = coordinator
+                .hybrid_search(Request::new(HybridSearchRequest {
+                    field: field.into(),
+                    text: "zebra".into(),
+                    vector: fleet.qvec.clone(),
+                    k: 4,
+                    legs,
+                    ..Default::default()
+                }))
+                .await
+                .unwrap_err();
+            assert_eq!(hybrid.code(), code, "hybrid {field:?} {legs:?}: {hybrid}");
+        }
+        let balanced = DenseExecutionMode::Balanced as i32;
+        let boosted = QueryRequest {
+            k: 4,
+            selection: Some(common::dense_selection(
+                "vec",
+                fleet.qvec.clone(),
+                balanced,
+                0,
+            )),
+            boosts: vec![common::dense_boost("boost", field, fleet.qvec.clone(), 0)],
+            ..Default::default()
+        };
+        let boost = query(&coordinator, boosted).await.unwrap_err();
+        assert_eq!(boost.code(), code, "boost {field:?}: {boost}");
+    }
+}

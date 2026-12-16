@@ -34,6 +34,7 @@ async fn node_vector_reads_bind_fields_filter_before_scoring_and_fence_even_empt
     };
     let scope = VisibilityScope::new(Some(&visibility)).unwrap();
     let (address, handle) = common::start_empty_node(NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("segments.tv")),
         slot_offset: 100,
         facet_fields: vec!["audience".into()],

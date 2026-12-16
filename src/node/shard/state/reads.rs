@@ -53,15 +53,36 @@ impl ShardState {
             return Err(Status::invalid_argument("a vector read requires a field"));
         }
         let binding = self.stored_vector_binding()?;
-        let declared = binding
-            .as_ref()
-            .map_or(self.vector_field.as_str(), |held| held.field.as_str());
-        if declared != field {
+        if let Some(held) = &binding {
+            self.check_bound_vector_field(&held.field)?;
+        }
+        if self.vector_field != field {
             return Err(Status::failed_precondition(format!(
                 "vector field {field:?} is not the one this shard declares"
             )));
         }
         Ok(binding)
+    }
+
+    /// A mapped binding and the node's own setting must name the same vector
+    /// field: neither takes precedence over the other.
+    pub(crate) fn check_bound_vector_field(&self, bound: &str) -> Result<(), Status> {
+        if self.vector_field == bound {
+            return Ok(());
+        }
+        Err(Status::failed_precondition(format!(
+            "the mapped binding names vector field {bound:?}, but this node declares {:?} \
+             (--vector-field); start the node with the binding's name",
+            self.vector_field
+        )))
+    }
+
+    /// Check the binding this shard already holds against the node's setting.
+    pub(crate) fn check_declared_vector_field(&self) -> Result<(), Status> {
+        match self.stored_vector_binding()? {
+            Some(held) => self.check_bound_vector_field(&held.field),
+            None => Ok(()),
+        }
     }
 
     fn stored_vector_binding(&self) -> Result<Option<crate::pb::MappedVectorBinding>, Status> {

@@ -304,6 +304,7 @@ async fn unsigned_mapped_queries_sources_and_keys_survive_reopen_and_compaction(
     let path = dir.join("shard.tv");
     let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(path.clone()),
         wal: true,
         wal_buckets: 2,
@@ -444,6 +445,7 @@ async fn mapped_binding_refuses_legacy_fingerprints_and_signed_column_tables() {
         .collect();
     for wrong_columns in [false, true] {
         let config = NodeConfig {
+            vector_field: "embedding".into(),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             integer_fields: if wrong_columns {
                 unsigned
@@ -502,6 +504,7 @@ async fn unsigned_materialization_rejects_wrong_target_even_when_input_is_absent
     };
     let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         integer_fields: vec!["signed_hint".into(), "derived".into()],
         unsigned_integer_fields: plan

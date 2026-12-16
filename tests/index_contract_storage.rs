@@ -234,6 +234,7 @@ async fn empty_binding_recovers_from_synced_wal_without_an_index_image() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("segments.tv");
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(path.clone()),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -398,6 +399,7 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
         .join(format!("index_contract_replication_{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let config = |name: &str| NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join(format!("{name}.tv"))),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -418,6 +420,7 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     source.flush(pb::FlushRequest {}).await.unwrap();
 
     let volatile_config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: None,
         wal: false,
         ..config("volatile")
@@ -501,6 +504,7 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     // A snapshot receiver has no WAL fallback: the image/catalog itself
     // must carry the policy even when no source rows exist.
     let snapshot_config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("snapshot-segments.tv")),
         wal: false,
         ..config.clone()

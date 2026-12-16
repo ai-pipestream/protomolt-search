@@ -41,6 +41,7 @@
           <select id="exec-mode" title="DenseQuery.execution_mode: how the candidate set is selected"><option value="DENSE_EXECUTION_MODE_EXHAUSTIVE">exhaustive, certified</option><option value="DENSE_EXECUTION_MODE_BALANCED">balanced</option><option value="DENSE_EXECUTION_MODE_FAST">fast</option><option value="DENSE_EXECUTION_MODE_AUTO">auto</option></select></div>
         <div class="field"><label for="precision">Precision</label>
           <select id="precision" title="DenseQuery.precision: the score precision"><option value="">native</option><option value="DENSE_PRECISION_REQUEST_FP32">FP32</option><option value="DENSE_PRECISION_REQUEST_QUANTIZED">quantized</option></select></div>
+        <div class="field"><label for="vector-field">Vector field</label><input id="vector-field" title="DenseQuery.field: the vector field the shards declare (required)" placeholder="the nodes' --vector-field"></div>
         <div class="field"><label for="vector">Vector</label><textarea id="vector" rows="2" placeholder="paste [f32,...] or leave empty to embed the query text"></textarea></div>
       </div>
       <div id="shape-boolean" class="hidden">

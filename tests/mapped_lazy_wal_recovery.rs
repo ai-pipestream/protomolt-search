@@ -76,6 +76,7 @@ fn mapped_stream(vectors: &[f32], count: usize) -> Vec<IngestMappedRequest> {
 
 fn node_config(index_path: &Path, backend: &str) -> NodeConfig {
     NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(index_path.to_path_buf()),
         vector_backend: backend.into(),
         analysis_addr: Some("native".into()),

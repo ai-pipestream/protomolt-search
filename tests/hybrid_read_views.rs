@@ -52,6 +52,7 @@ async fn leaf(offset: u64, different_binding: bool, empty: bool) -> NodeServiceI
     let node = NodeServiceImpl::new(
         Some(index),
         NodeConfig {
+            vector_field: "semantic".into(),
             slot_offset: offset,
             ..Default::default()
         },
@@ -184,6 +185,14 @@ async fn fused_legs_preserve_view_binding_and_versions_through_nested_relays() {
     let empty = client.shard_legs(conflict).await.unwrap().into_inner();
     assert!(empty.vector_hits.is_empty() && empty.bm25_hits.is_empty());
     assert!(empty.read_receipt.is_some());
+    // Legs that carry no vector name no field, and the relays still compose
+    // the bound shards' receipts.
+    let mut unnamed = request.clone();
+    unnamed.k = 0;
+    unnamed.vector.clear();
+    unnamed.vector_field.clear();
+    let composed = client.shard_legs(unnamed).await.unwrap().into_inner();
+    assert!(composed.read_receipt.is_some());
     for field in ["signal", "body", "missing"] {
         let mut empty = request.clone();
         empty.k = 0;

@@ -1303,7 +1303,8 @@ runs shard 1. Static membership — both configs list the same node set.
 
    ```bash
    pipestream-search --role=coordinator --nodes=host-a:50051,host-b:50051 \
-       --coord-listen=127.0.0.1:59999 --demo-query --query-dim=128
+       --coord-listen=127.0.0.1:59999 --demo-query --query-dim=128 \
+       --vector-field=embedding
    ```
 
    (spins a throwaway coordinator against the running nodes and prints the

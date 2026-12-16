@@ -336,6 +336,7 @@ async fn explicit_policy_crosses_rpc_bind_and_persistent_source_boundaries() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("shard.tv");
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(path.clone()),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),

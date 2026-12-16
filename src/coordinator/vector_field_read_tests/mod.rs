@@ -70,6 +70,7 @@ fn node_rows_with_private_terms(
         crate::node::NodeServiceImpl::new(
             Some(index),
             crate::node::NodeConfig {
+                vector_field: "semantic".into(),
                 slot_offset: offset,
                 facet_fields: vec!["audience".into()],
                 ..Default::default()

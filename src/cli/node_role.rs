@@ -101,6 +101,7 @@ fn open_shard_node(
     if let Some(ref nlp_spec) = cfg.turbo_nlp_columns {
         node = node.with_nlp_columns(nlp_spec.clone());
     }
+    node.check_declared_vector_field()?;
     Ok(node)
 }
 

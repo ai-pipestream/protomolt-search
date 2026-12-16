@@ -157,12 +157,15 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let dense_fields = boolean_dense_fields(plan);
+        for field in &dense_fields {
+            access::require_vector_field(field)?;
+        }
         self.check_boolean_fields(plan)?;
         let (spine, spine_offsets) = boolean_spine(plan);
-        let mask = (self.document_visibility.is_none()
-            && dense_fields.iter().all(|field| field.is_empty()))
-        .then(|| self.shard_mask(spine.as_ref()))
-        .flatten();
+        let scoped_dense = !dense_fields.is_empty() && self.scoped_vector_scan();
+        let mask = (self.document_visibility.is_none() && !scoped_dense)
+            .then(|| self.shard_mask(spine.as_ref()))
+            .flatten();
         let shards_total = self.node_addrs.len() as u32;
         let shards_skipped = mask.as_ref().map_or(0, |m| m.skipped_count());
         let known = spine_known(plan, mask.as_ref(), &spine_offsets);

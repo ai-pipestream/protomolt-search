@@ -895,6 +895,7 @@ async fn mapped_maps_cross_rpc_binding_reopen_and_compaction() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("segments.tv");
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(path),
         wal: true,
         unsigned_integer_fields: vec!["id".into()],
@@ -990,6 +991,7 @@ async fn mapped_bind_requires_the_declared_map_column_families() {
     let plan =
         derive_plan_with_definition(&schema, "map_projection.Record", Some(&policy)).unwrap();
     let (address, server) = common::start_empty_node(pipestream_search::node::NodeConfig {
+        vector_field: "semantic".into(),
         unsigned_integer_fields: vec!["id".into()],
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
         ..Default::default()
@@ -1298,6 +1300,7 @@ async fn assert_wrong_integer_map_family_refused(fx: &IntMapFixture) {
     // A wrong-family declaration must fail at bind, before accepting rows or
     // installing a durable binding on the receiver.
     let (wrong, wrong_task) = common::start_empty_node(NodeConfig {
+        vector_field: "semantic".into(),
         unsigned_integer_fields: vec!["id".into()],
         map_numeric_fields: vec!["attrs".into(), "weights".into()],
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
@@ -1417,6 +1420,7 @@ async fn mapped_integer_maps_bind_persist_and_compact_without_rounding() {
         .join(format!("mapped-integer-maps-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("segments.tv")),
         wal: true,
         wal_buckets: 2,

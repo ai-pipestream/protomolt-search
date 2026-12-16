@@ -14,7 +14,9 @@ pub(crate) fn check_binding(
             Status::failed_precondition(format!("invalid node vector binding: {}", error.message()))
         })?;
     }
-    if actual.is_some_and(|binding| binding.field != field) {
+    // A request with no vector leg names no field, and checks only that the
+    // answering shards agree with each other.
+    if !field.is_empty() && actual.is_some_and(|binding| binding.field != field) {
         return Err(Status::failed_precondition(
             "node answered for a vector field other than the requested one",
         ));

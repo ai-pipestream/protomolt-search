@@ -118,6 +118,7 @@ fn opinion_bind() -> MappedBind {
 
 fn opinion_node_config(analysis: String) -> NodeConfig {
     NodeConfig {
+        vector_field: "embedding".into(),
         analysis_addr: Some(analysis),
         bm25_fields: vec!["body".into(), "case_name".into()],
         facet_fields: vec!["id".into(), "court_code".into(), "cid".into()],

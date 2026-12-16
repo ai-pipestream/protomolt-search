@@ -46,6 +46,7 @@ async fn fixture(coalesce: bool) -> Fixture {
     std::fs::create_dir_all(root.parent().unwrap()).unwrap();
     std::fs::create_dir(&root).unwrap();
     let (addr, task) = common::start_empty_node(NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("shard.tv")),
         seal_tail_docs: 2,
         coalesce,

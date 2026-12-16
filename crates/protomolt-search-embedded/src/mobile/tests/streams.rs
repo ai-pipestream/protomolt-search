@@ -204,6 +204,7 @@ fn lifecycle_stream_persistence_and_no_egress_cross_the_byte_abi() {
     let request = MobileOpenRequest {
         shards: vec![MobileShardConfig {
             index_path: root.join("private.tv").to_string_lossy().into_owned(),
+            vector_field: Some("semantic".into()),
             facet_fields: vec!["id".into()],
             ..Default::default()
         }],

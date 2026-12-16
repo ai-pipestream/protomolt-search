@@ -140,6 +140,7 @@ async fn mapped_numeric_presence_survives_reopen_and_compaction_replay() {
     let label = "segments";
     let dir = directory(label);
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(dir.join("shard.tv")),
         wal: true,
         wal_buckets: 2,
@@ -363,6 +364,7 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
             (vec!["value".into()], vec!["derived".into()])
         };
         let (addr, node) = common::start_empty_node(NodeConfig {
+            vector_field: "embedding".into(),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["id".into()],
             integer_fields: integers,
