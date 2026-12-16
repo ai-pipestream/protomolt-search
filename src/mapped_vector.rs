@@ -79,7 +79,7 @@ pub fn bind(
              normalization of the vector field",
         )
     })?;
-    check_embedding(embedding)?;
+    check_embedding(embedding).map_err(MappingError::invalid_argument)?;
     let dims = embedding.dims;
     if derived.declared_dimensions != 0 && derived.declared_dimensions != dims {
         return Err(MappingError::invalid_argument(format!(
@@ -95,35 +95,45 @@ pub fn bind(
     })
 }
 
+/// Longest model id a binding carries: it is copied into every read receipt.
+pub const MAX_MODEL_ID_BYTES: usize = 256;
+
 /// The embedding a durable binding may carry.
-fn check_embedding(embedding: &VectorEmbedding) -> Result<(), MappingError> {
-    if embedding.model.is_empty() || embedding.model.trim() != embedding.model {
-        return Err(MappingError::invalid_argument(
-            "vector_embedding requires an exact model id",
+fn check_embedding(embedding: &VectorEmbedding) -> Result<(), String> {
+    let model = &embedding.model;
+    if model.is_empty()
+        || model.len() > MAX_MODEL_ID_BYTES
+        || model.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "vector_embedding requires an exact model id: 1 to {MAX_MODEL_ID_BYTES} bytes \
+             with no whitespace or control characters"
         ));
     }
     if embedding.dims == 0 {
-        return Err(MappingError::invalid_argument(
-            "vector_embedding requires a positive dimension",
-        ));
+        return Err("vector_embedding requires a positive dimension".into());
     }
     match Similarity::try_from(embedding.similarity) {
         Ok(Similarity::DotProduct | Similarity::MaxInnerProduct) => Ok(()),
         Ok(Similarity::Cosine) if embedding.normalize => Ok(()),
-        Ok(Similarity::Cosine) => Err(MappingError::invalid_argument(
+        Ok(Similarity::Cosine) => Err(
             "vector_embedding COSINE requires normalize: the engine scores inner products, \
-             which equal cosine only over unit vectors",
-        )),
-        Ok(Similarity::Unspecified) | Err(_) => Err(MappingError::invalid_argument(
-            "vector_embedding requires an explicit similarity",
-        )),
+             which equal cosine only over unit vectors"
+                .into(),
+        ),
+        Ok(Similarity::Unspecified) | Err(_) => {
+            Err("vector_embedding requires an explicit similarity".into())
+        }
     }
 }
 
 /// Refuse a vector that is not the bound embedding's: another dimension, or
 /// not unit length when the embedding normalizes.
 pub fn check_vector(binding: &MappedVectorBinding, vector: &[f32]) -> Result<(), String> {
-    let embedding = binding.embedding.as_ref().expect("a durable binding");
+    let embedding = binding
+        .embedding
+        .as_ref()
+        .ok_or("the vector binding carries no embedding")?;
     if vector.len() != binding.declared_dimensions as usize {
         return Err(format!(
             "the vector has {} floats; model {:?} is bound at {} dimensions",
@@ -183,7 +193,7 @@ pub fn validate_bound(
     let embedding = binding.embedding.as_ref().ok_or_else(|| {
         MappingError::failed_precondition("mapped vector binding carries no embedding")
     })?;
-    check_embedding(embedding)?;
+    check_embedding(embedding).map_err(MappingError::failed_precondition)?;
     if binding.declared_dimensions != embedding.dims {
         return Err(MappingError::failed_precondition(
             "mapped vector binding and its embedding disagree on the dimension",
@@ -192,8 +202,9 @@ pub fn validate_bound(
     Ok(())
 }
 
-/// Canonical codec for persistence and control-plane handoff. Empty means no
-/// declaration; callers must not treat it as an implicit vector-field grant.
+/// Canonical codec for persistence and control-plane handoff. Empty bytes
+/// are a binding that declares no vector field: it grants no vector name and
+/// no embedding. Bytes that declare a field always carry its embedding.
 pub fn decode(
     bytes: &[u8],
     expected_fingerprint: &str,

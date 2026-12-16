@@ -85,7 +85,9 @@ impl ShardState {
         }
     }
 
-    fn stored_vector_binding(&self) -> Result<Option<crate::pb::MappedVectorBinding>, Status> {
+    pub(crate) fn stored_vector_binding(
+        &self,
+    ) -> Result<Option<crate::pb::MappedVectorBinding>, Status> {
         let binding = self
             .mapped_binding
             .as_ref()
@@ -101,23 +103,29 @@ impl ShardState {
             .transpose()?
             .flatten();
         if let Some(binding) = &binding {
-            if binding.declared_dimensions != 0 {
-                for dim in [
-                    self.index.as_ref().and_then(|index| index.dim_opt()),
-                    self.exact_vectors.as_ref().and_then(|exact| exact.dim()),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if dim != binding.declared_dimensions as usize {
-                        return Err(Status::failed_precondition(
-                            "vector shape disagrees with its durable field binding",
-                        ));
-                    }
-                }
+            // A Matryoshka shard stores a prefix of the model's dimensions; the
+            // exact stored width is checked where the node's settings are known
+            // (`NodeServiceImpl::check_store_dimension`). No store is wider.
+            if self
+                .vector_store_dims()
+                .any(|dim| dim > binding.declared_dimensions as usize)
+            {
+                return Err(Status::failed_precondition(
+                    "vector shape disagrees with its durable field binding",
+                ));
             }
         }
         Ok(binding)
+    }
+
+    /// The dimension of each vector store this shard holds.
+    pub(crate) fn vector_store_dims(&self) -> impl Iterator<Item = usize> {
+        [
+            self.index.as_ref().and_then(|index| index.dim_opt()),
+            self.exact_vectors.as_ref().and_then(|exact| exact.dim()),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// Check the named field, then capture proof of the physical view before

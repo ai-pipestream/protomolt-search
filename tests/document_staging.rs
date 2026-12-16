@@ -470,7 +470,7 @@ async fn wrong_collection_or_unpinned_analysis_cannot_build_a_candidate() {
     assert!(error.message().contains("collection"));
     let node = NodeServiceImpl::open(fixture.config.clone(), None).unwrap();
     let mut request = fixture.request(&receipt);
-    (request.field_analysis, request.vector_embedding) = (Vec::new(), None);
+    request.field_analysis.clear();
     assert_eq!(
         node.stage_document_projection(fixture.catalog.clone(), request)
             .await

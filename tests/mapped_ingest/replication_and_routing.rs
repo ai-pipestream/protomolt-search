@@ -235,6 +235,24 @@ async fn routed_mapped_ingest_uses_stable_keys_and_requires_one_generation() {
         assert_eq!(health.document_slots, 1);
     }
 
+    // A routed bind states its embedding even when it routes no document.
+    let unstated = RoutedMappedBind {
+        collection: String::new(),
+        required_topology_generation: 10,
+        bind: Some(MappedBind {
+            vector_embedding: None,
+            ..bind()
+        }),
+    };
+    let error = client
+        .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
+            payload: Some(routed_ingest_mapped_request::Payload::Bind(unstated)),
+        }]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(error.message().contains("vector_embedding is required"));
+
     let error = client
         .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
             payload: Some(routed_ingest_mapped_request::Payload::Bind(

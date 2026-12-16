@@ -15845,8 +15845,9 @@ export const MappedPlanSchema: GenMessage<MappedPlan> = /*@__PURE__*/
   messageDesc(file_ai_protomolt_search_v1_search, 274);
 
 /**
- * The embedding a vector field holds: the four values of the indexing hints'
- * EmbeddingSpec, stated for vectors the client embedded. Nothing is defaulted.
+ * The embedding a vector field holds, stated by the client that embedded the
+ * vectors: model, dimension, similarity and normalization. It is independent
+ * of any EmbeddingSpec hint in the descriptor. Nothing is defaulted.
  *
  * @generated from message ai.protomolt.search.v1.VectorEmbedding
  */

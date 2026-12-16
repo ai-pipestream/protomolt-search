@@ -79,8 +79,65 @@ impl NodeServiceImpl {
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
         self.validate_vector_column_name(&vector.field, guard.bm25.as_ref())?;
+        self.check_store_dimension(&guard, &vector)?;
         Self::verify_or_record_mapped_binding(&mut guard, incoming)?;
         Ok((extractor, analysis))
+    }
+
+    /// The dimension this node stores for a model of `dims` dimensions: the
+    /// Matryoshka active prefix when one is configured and fits, else `dims`.
+    fn stored_dimension(&self, dims: u32) -> usize {
+        self.config
+            .matryoshka_active_dim
+            .filter(|&active| active <= dims)
+            .unwrap_or(dims) as usize
+    }
+
+    /// Refuse a binding whose embedding the shard's existing vector stores
+    /// cannot hold, before the binding is recorded.
+    pub(in crate::node) fn check_store_dimension(
+        &self,
+        guard: &ShardState,
+        vector: &crate::pb::MappedVectorBinding,
+    ) -> Result<(), Status> {
+        if guard.mapped_binding.is_some() {
+            // An existing binding is compared whole; its stores were checked.
+            return Ok(());
+        }
+        let stored = self.stored_dimension(vector.declared_dimensions);
+        match guard.vector_store_dims().find(|&dim| dim != stored) {
+            None => Ok(()),
+            Some(dim) => Err(Status::failed_precondition(format!(
+                "the shard's vector store has {dim} dimensions, but the bound embedding of \
+                 {} dimensions is stored at {stored}",
+                vector.declared_dimensions
+            ))),
+        }
+    }
+
+    /// Hold vectors written outside a mapped stream to the bound embedding.
+    pub(in crate::node) fn check_unmapped_vectors(
+        guard: &ShardState,
+        batch: &crate::pb::AddVectorsRequest,
+    ) -> Result<(), Status> {
+        let Some(stored) = guard.mapped_binding.as_ref() else {
+            return Ok(());
+        };
+        let Some(bound) =
+            crate::mapped_vector::decode(&stored.vector_binding, &stored.plan_fingerprint)?
+        else {
+            return Ok(());
+        };
+        if batch.dim != 0 && batch.dim != bound.declared_dimensions {
+            return Err(Status::invalid_argument(format!(
+                "batch dim {} is not the {} dimensions of the bound embedding",
+                batch.dim, bound.declared_dimensions
+            )));
+        }
+        for vector in batch.vectors.chunks(bound.declared_dimensions as usize) {
+            crate::mapped_vector::check_vector(&bound, vector).map_err(Status::invalid_argument)?;
+        }
+        Ok(())
     }
 
     fn validate_mapped_columns(&self, extractor: &crate::mapping::Extractor) -> Result<(), Status> {

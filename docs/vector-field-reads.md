@@ -11,8 +11,10 @@ differs from the node's setting is refused, a node does not start over a stored
 binding that names another field, and neither name takes precedence. A node resolves the name under the same read guard that protects
 membership or scores and refuses any other name with `FAILED_PRECONDITION`. A
 grant on `semantic` cannot authorize a vector whose source path is `signal`
-merely because its dimension matches. A declared nonzero dimension must agree
-with any present provider and FP32 stores.
+merely because its dimension matches. The binding's dimension is its embedding's. A bind is refused when the shard's
+provider or FP32 store has another width than the node stores for that
+dimension: the dimension itself, or the Matryoshka active prefix when one is
+configured and fits. No read is served from a store wider than the binding.
 
 The node returns the actual `MappedVectorBinding` of a bound shard, including
 on empty results. Membership, candidate scoring and scoped scans validate the

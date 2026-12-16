@@ -2200,8 +2200,13 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
 - **Vector field identity (2026-09-06, feature branch).** Indexing plans expose
   a typed vector binding with its indexed name, source path, dimension and plan
   fingerprint. Planning and mapped bind refuse names shared with other planes.
-  Durable binding and query enforcement remain in progress. See
-  [vector field binding](docs/vector-field-binding.md).
+  See [vector field binding](docs/vector-field-binding.md).
+- **Embedding binding (#392).** `MappedBind.vector_embedding` is required and
+  states the model id, dimension, similarity and normalization of the vector
+  field. The shard stores it in its durable binding and refuses another
+  embedding, a vector of another dimension, a non-unit vector under
+  `normalize`, and any stored binding that carries none. See
+  [the embedding](docs/vector-field-binding.md#the-embedding).
 
 - **Scoped lineage reads (2026-09-06, feature branch).** Candidate parent/group
   resolution applies document views and admitted physical versions. Collapse

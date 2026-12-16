@@ -669,9 +669,7 @@ fn vector_binding_names_the_derived_plane_and_refuses_forged_or_noncanonical_cla
         Some(bound)
     );
     assert!(mapped_vector::decode(&binding.encode_to_vec(), &plan.fingerprint).is_err());
-    assert!(mapped_vector::decode(&[], &plan.fingerprint)
-        .unwrap()
-        .is_none());
+    assert_eq!(mapped_vector::decode(&[], &plan.fingerprint).unwrap(), None);
     assert!(mapped_vector::decode(&wire, &"0".repeat(64)).is_err());
     for suffix in [vec![8, 1], vec![80, 1], vec![18, 1, b'x']] {
         let mut malformed = wire.clone();

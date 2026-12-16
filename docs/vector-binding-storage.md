@@ -1,15 +1,20 @@
 # Stored vector field bindings
 
 `StoredBinding.vector_binding` retains the canonical `MappedVectorBinding`
-derived during mapped ingest. The exact bytes travel with the plan, body,
+a mapped bind records: the vector identity the plan derives, bound to the
+embedding the bind states ([the embedding](vector-field-binding.md#the-embedding)),
+at format version 2. The exact bytes travel with the plan, body,
 materialization and analysis identities. The field name is not reconstructed
 from the first source document, a row position or a scalar column.
 
 Initial mapped ingest requires an empty unbound shard, or an exactly matching
 existing binding. A populated unbound shard cannot acquire a descriptor claim
-over old rows. Legacy bindings with no vector declaration remain readable, but
-cannot accept the new named binding through an implicit upgrade. Rebuild from
-original sources to change a binding. The plan fingerprint algorithm itself is
+over old rows. A binding with no vector declaration remains readable: it grants
+no vector name and no embedding, and cannot accept a named binding through an
+implicit upgrade. A version-1 declaration, which carries no embedding, is
+refused wherever a binding is read or received: index images, WAL records,
+segment manifests, replication and `ApplyWalBinding`. Rebuild from original
+sources to change a binding. The plan fingerprint algorithm itself is
 unchanged.
 
 ## Index and WAL formats

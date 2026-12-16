@@ -27,6 +27,20 @@ async fn a_bind_without_a_complete_embedding_is_refused() {
         ),
         (
             Some(VectorEmbedding {
+                model: "case model".into(),
+                ..stated.clone()
+            }),
+            "no whitespace or control characters",
+        ),
+        (
+            Some(VectorEmbedding {
+                model: "m".repeat(257),
+                ..stated.clone()
+            }),
+            "1 to 256 bytes",
+        ),
+        (
+            Some(VectorEmbedding {
                 dims: 0,
                 ..stated.clone()
             }),
@@ -151,4 +165,56 @@ async fn a_replica_does_not_take_a_binding_without_its_embedding() {
     );
     request.vector_binding = stored.vector_binding.clone();
     client.apply_wal_binding(request).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bind_the_shards_vector_store_cannot_hold_is_refused() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    let wider = bind_with(Some(VectorEmbedding {
+        dims: 2 * DIM as u32,
+        ..case_embedding()
+    }));
+    let refused = send(&addr, wider, vec![doc(0).encode()]).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let needle = "the shard's vector store has 8 dimensions, but the bound embedding of 16";
+    assert!(refused.message().contains(needle), "{refused}");
+    // The refused bind was not recorded: the model's own dimension binds.
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+}
+
+async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: u32) -> Result<(), tonic::Status> {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let batch = pipestream_search::pb::AddVectorsRequest {
+        materialized_rows: Vec::new(),
+        vectors,
+        dim,
+    };
+    client
+        .add_vectors(tokio_stream::iter([batch]))
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn vectors_written_outside_a_mapped_stream_are_held_to_the_embedding() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    let normalized = bind_with(Some(VectorEmbedding {
+        normalize: true,
+        ..case_embedding()
+    }));
+    send(&addr, normalized, vec![doc(0).encode()])
+        .await
+        .unwrap();
+    let doubled: Vec<f32> = doc(1).embedding.iter().map(|value| value * 2.0).collect();
+    let refused = add_vectors(&addr, doubled, DIM as u32).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert!(refused.message().contains("unit length"), "{refused}");
+    let refused = add_vectors(&addr, vec![0.5; 4], 4).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    let needle = "batch dim 4 is not the 8 dimensions of the bound embedding";
+    assert!(refused.message().contains(needle), "{refused}");
 }

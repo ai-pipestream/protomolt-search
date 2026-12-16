@@ -7029,8 +7029,9 @@ message MappedPlan {
   IndexDefinition index_definition = 12;
 }
 
-// The embedding a vector field holds: the four values of the indexing hints'
-// EmbeddingSpec, stated for vectors the client embedded. Nothing is defaulted.
+// The embedding a vector field holds, stated by the client that embedded the
+// vectors: model, dimension, similarity and normalization. It is independent
+// of any EmbeddingSpec hint in the descriptor. Nothing is defaulted.
 message VectorEmbedding {
   // Exact embedding model id.
   string model = 1;

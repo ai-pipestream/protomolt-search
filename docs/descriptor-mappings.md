@@ -584,5 +584,5 @@ bytes.
 `MappedPlan.vector_binding` provides a typed description of the derived vector
 plane. Vector inference runs before the column-name collision check, and the
 vector column must remain distinct from scalar/text/map/geo columns and built-in
-text/lineage keys. See [vector field binding](vector-field-binding.md) for
-compatibility and the remaining durable/query integration.
+text/lineage keys. The derived form carries no embedding; a bind states it. See
+[vector field binding](vector-field-binding.md).

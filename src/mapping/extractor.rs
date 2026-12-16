@@ -148,6 +148,11 @@ impl Extractor {
         self.bound_vector = Some(binding);
     }
 
+    /// The durable vector binding this extractor was bound to, when it was.
+    pub fn bound_vector(&self) -> Option<&pb::MappedVectorBinding> {
+        self.bound_vector.as_ref()
+    }
+
     pub fn plan(&self) -> &pb::MappedPlan {
         &self.plan
     }

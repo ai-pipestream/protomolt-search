@@ -15,7 +15,8 @@ dimension, the similarity and whether the vectors are normalized. The shard
 stores those four values in its durable `MappedVectorBinding`, whose declared
 dimension is then always the embedding's. Nothing is defaulted:
 
-- No embedding, an empty or padded model id, dimension zero or an unspecified
+- No embedding, a model id that is empty, longer than 256 bytes or contains
+  whitespace or control characters, dimension zero or an unspecified
   similarity is `INVALID_ARGUMENT`.
 - A dimension other than the one the descriptor declares for the field, when it
   declares one, is `INVALID_ARGUMENT` and names both.
@@ -29,10 +30,20 @@ dimension is then always the embedding's. Nothing is defaulted:
   normalization is `FAILED_PRECONDITION`: an index only ever holds one
   embedding. Changing it means rebuilding from the original documents.
 
+The same rules hold on every write path. A routed bind is checked by the
+coordinator before any document is routed. Catalog staging checks every
+projected row. `AddVectors` into a bound shard must send the embedding's
+dimension and, under `normalize`, unit vectors. A bind is `FAILED_PRECONDITION`
+when the shard's existing vector store has another width than the node stores
+for the embedding's dimension (the Matryoshka active prefix when one is
+configured and fits, else the dimension itself).
+
 The embedding is part of the binding bytes, so every place that compares
 bindings compares it: replication, `ApplyWalBinding`, segment manifests,
 compaction, snapshots and the receipts a coordinator checks across shards. A
-stored binding without an embedding (format version 1) is not read.
+stored vector declaration without an embedding (format version 1) is not read.
+A binding that declares no vector field at all stays what it was: it names no
+field and no embedding.
 `StageDocumentProjectionRequest.vector_embedding` carries the same declaration
 for catalog projections, and is absent for a deletion.
 
