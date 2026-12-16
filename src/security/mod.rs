@@ -14,6 +14,8 @@
 //!   its own key, so a leaked client token cannot forge a floor.
 
 mod principals;
+#[cfg(feature = "tls")]
+mod provider;
 mod quota;
 mod streams;
 mod tls;
@@ -22,6 +24,8 @@ mod tool_client;
 mod udp;
 
 pub use principals::{PrincipalConfig, Principals};
+#[cfg(feature = "tls")]
+pub use provider::{key_exchange_groups, tls_provider};
 pub use quota::{Permit, Principal};
 pub use streams::{Guarded, MeteredIngest};
 #[cfg(feature = "net")]

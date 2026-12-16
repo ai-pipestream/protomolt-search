@@ -124,7 +124,7 @@ async fn serve_operator(host: Arc<RaftHost>, cert: &str) -> Served {
     let (shutdown, stopping) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(
         Server::builder()
-            .tls_config(server_tls(cert).server_config(false))
+            .tls_config(server_tls(cert).server_config(false).unwrap())
             .unwrap()
             .add_service(service.into_server())
             .serve_with_incoming_shutdown(
@@ -151,7 +151,7 @@ async fn serve_diagnostics(host: Arc<RaftHost>, cert: &str) -> Served {
     let (shutdown, stopping) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(
         Server::builder()
-            .tls_config(server_tls(cert).server_config(false))
+            .tls_config(server_tls(cert).server_config(false).unwrap())
             .unwrap()
             .add_service(service.into_server(pipestream_search::MAX_MESSAGE_BYTES))
             .serve_with_incoming_shutdown(

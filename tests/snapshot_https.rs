@@ -59,7 +59,7 @@ async fn serve_tls_node(node: NodeServiceImpl) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(
         tonic::transport::Server::builder()
-            .tls_config(tls.server_config(true))
+            .tls_config(tls.server_config(true).unwrap())
             .unwrap()
             .add_service(node.into_server(pipestream_search::MAX_MESSAGE_BYTES))
             .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener)),
@@ -76,14 +76,7 @@ async fn serve_tls_files(server: Arc<FileServer>, cert: &str, key: &str) -> u16 
             .collect::<Result<_, _>>()
             .unwrap();
     let key = rustls_pki_types::PrivateKeyDer::from_pem_slice(&pem(key)).unwrap();
-    let provider = if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
-        provider.clone()
-    } else {
-        let _ = hyper_rustls::HttpsConnectorBuilder::new().with_webpki_roots();
-        rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .expect("hyper-rustls installs the enabled provider")
-    };
+    let provider = pipestream_search::security::tls_provider().unwrap();
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -127,7 +120,7 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
         serve_tls_node(NodeServiceImpl::open(config(dir.join("source.tv")), None).unwrap()).await;
     let endpoint = Endpoint::from_shared(source.clone())
         .unwrap()
-        .tls_config(client_tls().client_config())
+        .tls_config(client_tls().client_config().unwrap())
         .unwrap();
     let mut client = NodeServiceClient::new(endpoint.connect_lazy());
     let (tx, rx) = mpsc::channel(8);
@@ -214,7 +207,7 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
     let health = NodeServiceClient::new(
         Endpoint::from_shared(target.clone())
             .unwrap()
-            .tls_config(client_tls().client_config())
+            .tls_config(client_tls().client_config().unwrap())
             .unwrap()
             .connect_lazy(),
     )

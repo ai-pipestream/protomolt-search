@@ -127,10 +127,10 @@ fn error_chain(error: impl std::error::Error) -> String {
     text
 }
 
-/// The HTTPS connector: rustls over the process-default provider when an
-/// embedder installed one, else the `ring` provider tonic links, with the
-/// web's roots plus the cluster CA from `--tls-ca`, HTTP/1.1, and rustls's
-/// safe default protocol versions (TLS 1.2 and 1.3).
+/// The HTTPS connector: rustls over the process's selected provider
+/// (`security::tls_provider`, aws-lc-rs), the web's roots plus the cluster
+/// CA from `--tls-ca`, HTTP/1.1, with rustls's safe default protocol
+/// versions (TLS 1.2 and 1.3).
 #[cfg(feature = "tls")]
 fn https_connector(
 ) -> Result<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>
@@ -146,16 +146,7 @@ fn https_connector(
                 .map_err(|e| format!("cluster CA certificate: {e}"))?;
         }
     }
-    let provider = if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
-        provider.clone()
-    } else {
-        // The default connector resolves and installs the enabled provider.
-        let _ = hyper_rustls::HttpsConnectorBuilder::new().with_webpki_roots();
-        rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .ok_or("rustls crypto provider is not installed")?
-    };
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let config = rustls::ClientConfig::builder_with_provider(crate::security::tls_provider()?)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("TLS protocol versions: {e}"))?
         .with_root_certificates(roots)
@@ -227,22 +218,11 @@ mod tests {
 
     #[cfg(feature = "tls")]
     #[test]
-    fn the_https_connector_builds_over_the_ring_provider() {
+    fn the_https_connector_builds_over_the_selected_provider() {
         https_connector().unwrap();
-        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-        let suites = |list: &[rustls::SupportedCipherSuite]| -> Vec<_> {
-            list.iter().map(|s| s.suite()).collect()
-        };
-        assert_eq!(
-            suites(&provider.cipher_suites),
-            suites(rustls::crypto::ring::DEFAULT_CIPHER_SUITES)
-        );
-        let groups = |list: &[&dyn rustls::crypto::SupportedKxGroup]| -> Vec<_> {
-            list.iter().map(|g| g.name()).collect()
-        };
-        assert_eq!(
-            groups(&provider.kx_groups),
-            groups(rustls::crypto::ring::DEFAULT_KX_GROUPS)
-        );
+        let groups = crate::security::key_exchange_groups;
+        let default = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let aws = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(groups(default), groups(&aws));
     }
 }

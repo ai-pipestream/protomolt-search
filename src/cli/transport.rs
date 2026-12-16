@@ -35,7 +35,7 @@ pub(super) fn secured_server(
     match tls {
         None => Ok(Server::builder()),
         #[cfg(feature = "tls")]
-        Some(tls) => Ok(Server::builder().tls_config(tls.server_config(require_client))?),
+        Some(tls) => Ok(Server::builder().tls_config(tls.server_config(require_client)?)?),
         #[cfg(not(feature = "tls"))]
         Some(_) => {
             let _ = require_client;

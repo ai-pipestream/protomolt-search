@@ -44,14 +44,15 @@ pub struct KserveCallPolicy {
 
 impl KserveCallPolicy {
     /// Builds a [`turbo_client::RemoteEndpointConfig`] for `endpoint` with the
-    /// requested priority lane and optional per-call timeout.
+    /// requested priority lane and optional per-call timeout. TLS material
+    /// is refused when the process cannot use the aws-lc-rs provider.
     #[cfg(feature = "net")]
     pub fn endpoint_config(
         &self,
         endpoint: &str,
         priority: turbo_client::RemotePriority,
         timeout: Option<Duration>,
-    ) -> turbo_client::RemoteEndpointConfig {
+    ) -> Result<turbo_client::RemoteEndpointConfig, Status> {
         let mut cfg = turbo_client::RemoteEndpointConfig::new(endpoint).with_priority(priority);
         if let Some(tok) = &self.bearer_token {
             cfg = cfg.with_bearer_token(tok.clone());
@@ -61,12 +62,13 @@ impl KserveCallPolicy {
         }
         #[cfg(feature = "tls")]
         if let Some(mtls) = &self.mtls {
+            crate::security::tls_provider().map_err(Status::failed_precondition)?;
             cfg.tls = Some(turbo_client::RemoteTlsConfig {
                 server_ca_pem: mtls.server_ca_pem.clone(),
                 client_identity_pem: mtls.client_identity_pem.clone(),
                 domain_name: mtls.domain_name.clone(),
             });
         }
-        cfg
+        Ok(cfg)
     }
 }
