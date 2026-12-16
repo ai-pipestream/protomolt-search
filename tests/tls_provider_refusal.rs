@@ -1,6 +1,9 @@
-//! A process whose rustls default is not the provider this crate selects
-//! is refused by every TLS configuration builder. One test, so the foreign
-//! provider is installed before anything in this process builds TLS.
+//! A process whose rustls default offers other algorithms than the
+//! provider this crate selects gets the same named error from the public
+//! TLS configuration builders: the server and client configs, the channel
+//! helper, the `turbo-kserve` call policy and the analysis endpoint config.
+//! One test, so the foreign provider is installed before anything in this
+//! process builds TLS.
 #![cfg(feature = "tls")]
 
 use pipestream_search::security::{apply_client_tls, tls_provider, ClientTls, ServerTls};
@@ -17,7 +20,7 @@ fn foreign_provider() -> rustls::crypto::CryptoProvider {
 }
 
 #[test]
-fn a_foreign_process_default_refuses_every_tls_builder() {
+fn a_foreign_process_default_refuses_the_tls_builders() {
     foreign_provider().install_default().unwrap();
     let refusal = tls_provider().unwrap_err();
     assert!(refusal.contains("aws-lc-rs"), "{refusal}");
@@ -42,6 +45,15 @@ fn a_foreign_process_default_refuses_every_tls_builder() {
         apply_client_tls(endpoint, Some(&client)).unwrap_err(),
         refusal
     );
+
+    let options = pipestream_search::analyzer::RemoteCallOptions {
+        tls: Some(client.clone()),
+        ..Default::default()
+    };
+    let status = pipestream_search::analyzer::remote_endpoint_config_for("127.0.0.1:1", &options)
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(status.message(), refusal);
 
     let policy = KserveCallPolicy {
         bearer_token: None,

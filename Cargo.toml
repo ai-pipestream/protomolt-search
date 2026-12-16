@@ -58,7 +58,7 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 # HTTPS for that source over the rustls stack tonic's `tls` feature
-# links (rustls 0.23 with `aws-lc-rs`, the provider `security::provider`
+# links (rustls 0.23 with `aws-lc-rs`, the provider `security::tls_provider`
 # selects for the whole process): hyper-rustls is the connector,
 # webpki-roots the public trust anchors, rustls and rustls-pki-types add
 # the cluster CA from `--tls-ca` to the same trust store. Nothing here is

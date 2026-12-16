@@ -220,8 +220,9 @@ mod tests {
     #[test]
     fn the_https_connector_builds_over_the_selected_provider() {
         https_connector().unwrap();
-        let selected = crate::security::tls_provider().unwrap();
+        let groups = crate::security::key_exchange_groups;
         let default = rustls::crypto::CryptoProvider::get_default().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&selected, default));
+        let aws = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(groups(default), groups(&aws));
     }
 }
