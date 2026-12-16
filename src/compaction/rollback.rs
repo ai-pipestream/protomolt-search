@@ -162,19 +162,29 @@ fn must(what: &str, result: std::io::Result<()>) {
     }
 }
 
-/// Whether the file or directory a cutover leaves at `path` is there.
-/// Only "not found" is absence. A stat error, or an entry of another kind
-/// (a link, wherever it leads), stops the rollback: skipping the step
-/// would leave the new generation's state in place under the old one's.
+/// Whether the file or directory a cutover leaves at `path` is there,
+/// following links (a shard directory may be a link to another disk).
+/// Only "not found" with no entry at the path is absence. A stat error, a
+/// link whose target is missing, or an entry of the other kind stops the
+/// rollback: skipping the step would leave the new generation's state in
+/// place under the old one's.
 fn left_behind(what: &str, path: &Path, directory: bool) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(entry) if entry.is_dir() == directory && !entry.file_type().is_symlink() => true,
+    match std::fs::metadata(path) {
+        Ok(entry) if entry.is_dir() == directory => true,
         Ok(_) => panic!(
             "compaction rollback: {what}: {} is not a {}",
             path.display(),
             if directory { "directory" } else { "file" }
         ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                panic!(
+                    "compaction rollback: {what}: {} is a link to a missing target",
+                    path.display()
+                );
+            }
+            false
+        }
         Err(error) => panic!("compaction rollback: {what}: {}: {error}", path.display()),
     }
 }

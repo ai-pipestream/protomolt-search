@@ -131,7 +131,7 @@ pub(in crate::node) fn check_wal_tables(
         return Ok(());
     };
     let dir = wal::wal_dir(index_path);
-    if !dir.exists() {
+    if !super::paths::probe_path_exists(&dir, "WAL directory")? {
         return Ok(());
     }
     let Some((_, gen_dir)) =

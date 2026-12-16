@@ -134,10 +134,29 @@ fn remove_dir_if_present(path: &Path, context: &str) -> std::io::Result<()> {
     }
 }
 
+/// The swap renames whole directories, so it never leaves a live root
+/// that holds sealed segments without a manifest. That state is a lost
+/// manifest beside an old backup: removing the root would delete the
+/// sealed data, so the recovery refuses and removes nothing.
+fn refuse_sealed_root(root: &Path, old: &Path) -> std::io::Result<()> {
+    let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let sealed = super::sealed_tip::sealed_segments(root).map_err(invalid)?;
+    if sealed.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "segment catalog backup {} is kept: the live catalog {} has no manifest but holds \
+         sealed segments {sealed:?}; restore its manifest, or remove it to fall back to the backup",
+        old.display(),
+        root.display()
+    )))
+}
+
 /// Crash recovery for a segment-layout snapshot install: the swap renames the live catalog to
 /// `.segments.snap-old` and the staged one into place. `snap-old`
-/// present with no live manifest means the crash fell between the two
-/// renames — the previous catalog is whole, rename it back; a live
+/// present with no live manifest and no sealed segment in the live root
+/// means the crash fell between the two renames: the previous catalog is
+/// whole, rename it back. A live
 /// manifest that reads means the new catalog is live — delete the old
 /// one. A live manifest that does not read decides neither: the backup
 /// may be the only catalog left, so the recovery refuses and removes
@@ -159,6 +178,7 @@ pub fn recover_segments_swap(index_path: &Path) -> std::io::Result<()> {
         if live.is_some() {
             remove_dir_if_present(&old, "remove retired segment catalog backup")?;
         } else {
+            refuse_sealed_root(&root, &old)?;
             remove_dir_if_present(&root, "remove incomplete segment catalog")?;
             std::fs::rename(&old, &root).map_err(|error| {
                 std::io::Error::new(
@@ -190,7 +210,7 @@ pub fn recover_segments_swap(index_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(in crate::node) fn probe_path_exists(path: &Path, context: &str) -> Result<bool, String> {
+pub(crate) fn probe_path_exists(path: &Path, context: &str) -> Result<bool, String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {

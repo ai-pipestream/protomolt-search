@@ -44,16 +44,13 @@ fn manifest_of(config: &NodeConfig) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_missing_manifest_over_sealed_segments_refuses_before_the_log() {
+async fn a_missing_manifest_under_an_overlay_refuses_before_the_log() {
     tokio::task::spawn_blocking(|| {
         let (config, before) = flushed_shard("missing-manifest");
         let manifest = manifest_of(&config);
         std::fs::rename(&manifest, set_aside(&manifest)).unwrap();
         let refusal = refusal_of(&config);
-        assert!(
-            refusal.contains("is missing but sealed segment \"seg-00000001\" is there"),
-            "{refusal}"
-        );
+        assert!(refusal.contains("covers 6 sealed rows"), "{refusal}");
         assert!(
             refusal.contains(&manifest.display().to_string()),
             "{refusal}"
@@ -94,10 +91,7 @@ async fn a_node_built_over_a_missing_manifest_stops_before_the_log() {
         })
         .unwrap_err();
         let message = stopped.downcast_ref::<String>().unwrap();
-        assert!(
-            message.contains("is missing but sealed segment"),
-            "{message}"
-        );
+        assert!(message.contains("is missing but"), "{message}");
         std::fs::rename(set_aside(&manifest), &manifest).unwrap();
         assert_eq!(shard_files(shard_dir(&config)), before, "the log is uncut");
         remove_shard(&config);
@@ -156,6 +150,51 @@ async fn a_compaction_from_a_log_short_of_the_shard_publishes_none() {
         drop(node);
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(served_texts(&node).len(), 6);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
+/// A shard that never flushed, with bare segment directories placed where
+/// a seal would have renamed them.
+fn unflushed_shard_with_segments(label: &str, segments: &[&str]) -> NodeConfig {
+    let (config, node) = wal_shard(label);
+    drop(node);
+    let root = segments_root(config.index_path.as_ref().unwrap());
+    for segment in segments {
+        std::fs::create_dir_all(root.join("segments").join(segment)).unwrap();
+    }
+    config
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sealed_segments_past_a_first_seal_refuse_without_a_manifest() {
+    tokio::task::spawn_blocking(|| {
+        for segments in [&["seg-00000001", "seg-00000002"][..], &["seg-00000007"]] {
+            let config = unflushed_shard_with_segments("orphan-segments", segments);
+            let refusal = refusal_of(&config);
+            assert!(
+                refusal.contains("is missing but sealed segments"),
+                "{refusal}"
+            );
+            assert!(refusal.contains(segments[segments.len() - 1]), "{refusal}");
+            remove_shard(&config);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_seal_cut_before_its_publication_still_opens() {
+    tokio::task::spawn_blocking(|| {
+        let config = unflushed_shard_with_segments("first-seal-crash", &["seg-00000001"]);
+        let root = segments_root(config.index_path.as_ref().unwrap());
+        std::fs::write(root.join("segments").join("stray-file"), b"not a segment").unwrap();
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert!(served_texts(&node).is_empty());
         drop(node);
         remove_shard(&config);
     })

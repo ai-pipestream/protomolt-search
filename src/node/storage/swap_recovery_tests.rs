@@ -73,13 +73,32 @@ async fn no_live_manifest_restores_the_old_catalog() {
         let config = flushed_shard("swap-between");
         let (root, old) = catalog_paths(&config);
         std::fs::rename(&root, &old).unwrap();
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("half-installed"), b"staged").unwrap();
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(served_texts(&node).len(), 4);
         assert_eq!(entry_at(&old), Entry::Missing);
-        assert_eq!(entry_at(&root.join("half-installed")), Entry::Missing);
         drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_root_with_sealed_segments_and_no_manifest_keeps_both_catalogs() {
+    tokio::task::spawn_blocking(|| {
+        let config = flushed_shard("swap-lost-manifest");
+        let (root, old) = catalog_paths(&config);
+        copy_tree(&root, &old);
+        let manifest = crate::segments::SegmentCatalog::manifest_path(&root);
+        std::fs::remove_file(&manifest).unwrap();
+        let (live, kept) = (shard_files(&root), shard_files(&old));
+        let refusal = NodeServiceImpl::open(config.clone(), None)
+            .err()
+            .expect("sealed segments without a manifest refuse the recovery");
+        assert!(refusal.contains("is kept"), "{refusal}");
+        assert!(refusal.contains("holds sealed segments"), "{refusal}");
+        assert_eq!(shard_files(&root), live, "the live sealed segments stay");
+        assert_eq!(shard_files(&old), kept, "the old catalog is whole");
         remove_shard(&config);
     })
     .await

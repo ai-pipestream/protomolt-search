@@ -5,10 +5,11 @@ mod seal;
 mod sealed_tip;
 mod wal;
 
+pub(crate) use self::paths::probe_path_exists;
 pub use self::paths::{
     exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, segments_root,
 };
-pub(in crate::node) use self::paths::{export_staging_dir, probe_path_exists, segments_old_dir};
+pub(in crate::node) use self::paths::{export_staging_dir, segments_old_dir};
 pub(crate) use self::paths::{generation_tmp_dir, heap_store};
 pub(in crate::node) use self::sealed_tip::{refuse_rows_without_manifest, sealed_row_tip};
 pub(in crate::node) use self::wal::{

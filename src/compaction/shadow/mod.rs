@@ -52,7 +52,8 @@ fn create_rewritten_wal(
 fn check_log_covers_shard(pre: &Preflight, replayed: u64) -> Result<(), Status> {
     if replayed < pre.rows_now {
         return Err(Status::failed_precondition(format!(
-            "the log at {} covers {replayed} rows but the shard serves {}; a compaction from              it would drop the others, so it publishes none",
+            "the log at {} covers {replayed} rows but the shard serves {}; a compaction from \
+             it would drop the others, so it publishes none",
             pre.gen_dir.display(),
             pre.rows_now
         )));

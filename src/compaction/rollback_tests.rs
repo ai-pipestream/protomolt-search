@@ -410,3 +410,17 @@ fn a_rewritten_generation_that_cannot_be_read_stops_the_rollback() {
     let message = stops(|| sync_dir(&looped));
     assert!(message.contains(&looped.display().to_string()), "{message}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_directory_reached_through_a_link_is_synced_and_a_dangling_link_stops() {
+    let index_path = shard_with_sidecar("linked-dir", None);
+    let target = index_path.with_extension("other-disk");
+    std::fs::create_dir_all(&target).unwrap();
+    let linked = index_path.with_extension("linked");
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+    sync_dir(&linked);
+    std::fs::remove_dir(&target).unwrap();
+    let message = stops(|| sync_dir(&linked));
+    assert!(message.contains("link to a missing target"), "{message}");
+}

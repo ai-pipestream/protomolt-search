@@ -28,7 +28,7 @@ fn child_root(path: &Path) -> PathBuf {
 /// The child as a source shard: its catalog, its live overlay, no log.
 pub(crate) fn open_child(path: &Path) -> Result<(SegmentSourceShard, SourceTables), String> {
     let root = child_root(path);
-    if !root.exists() {
+    if !crate::node::probe_path_exists(&root, "segment catalog")? {
         return Err(format!("{}: no segment catalog", root.display()));
     }
     let set = Arc::new(crate::segments::OpenedSegmentSet::open(&root)?);
