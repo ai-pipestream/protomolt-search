@@ -117,7 +117,8 @@ pub(in crate::node) use self::shard::{
 pub(in crate::node) use self::snapshot::stream_file;
 pub(in crate::node) use self::storage::{
     check_wal_tables, export_staging_dir, internal_backend_config, open_wal, probe_path_exists,
-    segments_old_dir, wire_backend_config, wire_backend_descriptor,
+    refuse_rows_without_manifest, sealed_row_tip, segments_old_dir, wire_backend_config,
+    wire_backend_descriptor,
 };
 
 pub(in crate::node) use std::collections::HashMap;

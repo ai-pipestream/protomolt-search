@@ -353,3 +353,60 @@ fn a_live_manifest_it_cannot_read_refuses_the_rollback_before_its_first_step() {
         }
     }
 }
+
+/// A link to itself where a cutover leaves a file or a directory: every
+/// read through it fails, and not with "not found".
+fn loop_at(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    std::os::unix::fs::symlink(path, path).unwrap();
+}
+
+fn stops(step: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    let stopped = std::panic::catch_unwind(step).expect_err("the rollback stops");
+    stopped.downcast_ref::<String>().unwrap().clone()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_sidecar_that_cannot_be_read_stops_the_rollback() {
+    let index_path = shard_with_sidecar("kept-loop", Some(b"after"));
+    let kept = live_docs_backup_path(&index_path);
+    loop_at(&kept);
+    let message = stops(|| restore_live_docs(&index_path, &marker(true)));
+    assert!(message.contains(&kept.display().to_string()), "{message}");
+    assert_eq!(sidecar(&index_path).as_deref(), Some(&b"after"[..]));
+    assert!(std::fs::symlink_metadata(&kept).is_ok(), "the copy stays");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_sidecar_that_cannot_be_read_stops_the_rollback() {
+    let index_path = shard_with_sidecar("new-loop", None);
+    let live = crate::node::live_docs_sidecar_path(&index_path);
+    loop_at(&live);
+    let message = stops(|| restore_live_docs(&index_path, &marker(false)));
+    assert!(message.contains(&live.display().to_string()), "{message}");
+    assert!(
+        std::fs::symlink_metadata(&live).is_ok(),
+        "nothing is removed"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rewritten_generation_that_cannot_be_read_stops_the_rollback() {
+    let index_path = shard_with_sidecar("gen-loop", None);
+    let wal_dir = wal::wal_dir(&index_path);
+    std::fs::create_dir_all(&wal_dir).unwrap();
+    let new_gen = wal::gen_dir(&wal_dir, 0);
+    loop_at(&new_gen);
+    let message = stops(|| remove_rewritten_generation(&index_path, &marker(true)));
+    assert!(
+        message.contains(&new_gen.display().to_string()),
+        "{message}"
+    );
+    let looped = index_path.with_extension("looped");
+    loop_at(&looped);
+    let message = stops(|| sync_dir(&looped));
+    assert!(message.contains(&looped.display().to_string()), "{message}");
+}

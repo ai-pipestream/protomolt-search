@@ -26,7 +26,7 @@ fn child_root(path: &Path) -> PathBuf {
 }
 
 /// The child as a source shard: its catalog, its live overlay, no log.
-pub(super) fn open_child(path: &Path) -> Result<(SegmentSourceShard, SourceTables), String> {
+pub(crate) fn open_child(path: &Path) -> Result<(SegmentSourceShard, SourceTables), String> {
     let root = child_root(path);
     if !root.exists() {
         return Err(format!("{}: no segment catalog", root.display()));
@@ -55,14 +55,8 @@ pub(super) fn open_child(path: &Path) -> Result<(SegmentSourceShard, SourceTable
             .unwrap_or_default(),
     );
     let overlay_path = crate::node::live_docs_sidecar_path(&index_path);
-    let overlay = if overlay_path.exists() {
-        Some(
-            crate::live_docs::LiveDocs::open(&overlay_path)
-                .map_err(|e| format!("open {}: {e}", overlay_path.display()))?,
-        )
-    } else {
-        None
-    };
+    let overlay = crate::live_docs::LiveDocs::open_if_present(&overlay_path)
+        .map_err(|e| format!("open {}: {e}", overlay_path.display()))?;
     let shard = SegmentSourceShard {
         gen: PathBuf::new(),
         root,

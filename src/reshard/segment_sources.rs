@@ -221,14 +221,8 @@ fn open_source_shard(gen: &Path, pinned: &mut PinnedSources) -> Result<SegmentSo
     let deleted = sealed_tail_deletes(gen, &manifest, rows, &root)?;
     pinned.admit(&set, &root, &manifest)?;
     let overlay_path = crate::node::live_docs_sidecar_path(&index_path_of_root(&root));
-    let overlay = if overlay_path.exists() {
-        Some(
-            crate::live_docs::LiveDocs::open(&overlay_path)
-                .map_err(|e| format!("open {}: {e}", overlay_path.display()))?,
-        )
-    } else {
-        None
-    };
+    let overlay = crate::live_docs::LiveDocs::open_if_present(&overlay_path)
+        .map_err(|e| format!("open {}: {e}", overlay_path.display()))?;
     Ok(SegmentSourceShard {
         gen: gen.to_path_buf(),
         root,

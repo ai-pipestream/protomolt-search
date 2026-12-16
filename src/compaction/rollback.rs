@@ -162,6 +162,23 @@ fn must(what: &str, result: std::io::Result<()>) {
     }
 }
 
+/// Whether the file or directory a cutover leaves at `path` is there.
+/// Only "not found" is absence. A stat error, or an entry of another kind
+/// (a link, wherever it leads), stops the rollback: skipping the step
+/// would leave the new generation's state in place under the old one's.
+fn left_behind(what: &str, path: &Path, directory: bool) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(entry) if entry.is_dir() == directory && !entry.file_type().is_symlink() => true,
+        Ok(_) => panic!(
+            "compaction rollback: {what}: {} is not a {}",
+            path.display(),
+            if directory { "directory" } else { "file" }
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("compaction rollback: {what}: {}: {error}", path.display()),
+    }
+}
+
 /// Read the marker; one that cannot be read, or that another build's
 /// format wrote, is refused.
 fn read_marker(path: &Path) -> Result<CommitMarker, String> {
@@ -253,7 +270,7 @@ fn restore_live_docs(index_path: &Path, marker: &CommitMarker) {
     let kept = live_docs_backup_path(index_path);
     if marker.live_docs_kept {
         // Gone once an interrupted rollback has put it back.
-        if kept.exists() {
+        if left_behind("find the kept live-docs sidecar", &kept, false) {
             must(
                 "restore the live-docs sidecar",
                 std::fs::rename(&kept, &live),
@@ -261,13 +278,13 @@ fn restore_live_docs(index_path: &Path, marker: &CommitMarker) {
         }
         // Renaming a link onto another link of the same file, as when no
         // flush ran since the cutover, leaves both names.
-        if kept.exists() {
+        if left_behind("find the kept live-docs sidecar", &kept, false) {
             must(
                 "remove the kept live-docs sidecar",
                 std::fs::remove_file(&kept),
             );
         }
-    } else if live.exists() {
+    } else if left_behind("find the live-docs sidecar", &live, false) {
         must(
             "remove the live-docs sidecar the new generation wrote",
             std::fs::remove_file(&live),
@@ -279,7 +296,7 @@ fn restore_live_docs(index_path: &Path, marker: &CommitMarker) {
 fn remove_rewritten_generation(index_path: &Path, marker: &CommitMarker) {
     let wal_dir = wal::wal_dir(index_path);
     let new_gen = wal::gen_dir(&wal_dir, marker.new_wal_generation);
-    if new_gen.exists() {
+    if left_behind("find the rewritten WAL generation", &new_gen, true) {
         must(
             "remove the rewritten WAL generation",
             std::fs::remove_dir_all(&new_gen),
@@ -386,7 +403,7 @@ fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
 /// Sync `dir` itself when it exists, so the removals in it are durable
 /// whether this run or an interrupted one made them.
 fn sync_dir(dir: &Path) {
-    if dir.is_dir() {
+    if left_behind("find the directory to sync", dir, true) {
         // `fsync_parent` syncs the directory that holds its argument.
         must("fsync", crate::postings::fsync_parent(&dir.join("entry")));
     }

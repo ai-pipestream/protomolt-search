@@ -136,15 +136,27 @@ fn remove_dir_if_present(path: &Path, context: &str) -> std::io::Result<()> {
 
 /// Crash recovery for a segment-layout snapshot install: the swap renames the live catalog to
 /// `.segments.snap-old` and the staged one into place. `snap-old`
-/// present with no live catalog means the crash fell between the two
-/// renames — the previous catalog is whole, rename it back; both present
-/// means the new catalog is live — delete the old one. Stray export
-/// staging directories are unreceived garbage and are removed.
+/// present with no live manifest means the crash fell between the two
+/// renames — the previous catalog is whole, rename it back; a live
+/// manifest that reads means the new catalog is live — delete the old
+/// one. A live manifest that does not read decides neither: the backup
+/// may be the only catalog left, so the recovery refuses and removes
+/// nothing. Stray export staging directories are unreceived garbage and
+/// are removed.
 pub fn recover_segments_swap(index_path: &Path) -> std::io::Result<()> {
     let root = segments_root(index_path);
     let old = segments_old_dir(index_path);
     if probe_path_exists_io(&old, "segment catalog backup")? {
-        if probe_path_exists_io(&root.join("segments.json"), "segment catalog manifest")? {
+        let live = crate::segments::SegmentCatalog::read_manifest(&root).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "segment catalog backup {} is kept: the live manifest does not read: {error}",
+                    old.display()
+                ),
+            )
+        })?;
+        if live.is_some() {
             remove_dir_if_present(&old, "remove retired segment catalog backup")?;
         } else {
             remove_dir_if_present(&root, "remove incomplete segment catalog")?;

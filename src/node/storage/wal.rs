@@ -106,24 +106,12 @@ pub(crate) fn wal_manifest(
     }
 }
 
-/// The rows the shard's catalog has sealed: the applied tip of its log.
-/// Read straight from the manifest so WAL reconciliation does not depend
-/// on attachment order. Panics, like the rest of the WAL open path, on a
-/// manifest it cannot read: guessing a tip of 0 would truncate every
-/// sealed record from the log.
+/// The applied tip of the shard's log ([`sealed_row_tip`]). Panics, like
+/// the rest of the WAL open path, on a catalog whose tip cannot be
+/// established: guessing a tip of 0 would truncate every sealed record
+/// from the log.
 fn catalog_row_tip(index_path: &Path) -> u64 {
-    let manifest = crate::segments::SegmentCatalog::read_manifest(&segments_root(index_path))
-        .unwrap_or_else(|error| panic!("wal reconciliation: {error}"));
-    manifest
-        .map(|manifest| {
-            manifest
-                .segments
-                .iter()
-                .map(|segment| segment.base_label.saturating_add(segment.rows))
-                .max()
-                .unwrap_or(0)
-        })
-        .unwrap_or(0)
+    sealed_row_tip(index_path).unwrap_or_else(|error| panic!("wal reconciliation: {error}"))
 }
 
 /// The WAL-resume table check as a returned error: a log whose
