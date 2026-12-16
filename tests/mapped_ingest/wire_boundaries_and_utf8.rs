@@ -18,6 +18,10 @@ fn boundary_bind(syntax: &str) -> MappedBind {
     let descriptor_set = boundary_case_set(syntax);
     let plan = derive_plan(&descriptor_set, "law.v1.Case").unwrap();
     MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         descriptor_set,
         expected_fingerprint: plan.fingerprint,
         ..bind()
@@ -53,6 +57,7 @@ async fn boundary_hits(addr: &str, analysis: &str) -> Vec<pipestream_search::pb:
         .with_bm25(Some(analysis.to_string()), Default::default())
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: 16,
             projections: ["id", "number", "signed_number"]
                 .into_iter()

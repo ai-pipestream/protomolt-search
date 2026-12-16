@@ -3,13 +3,15 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 fn setup() -> (Arc<VectorReadBarrier>, Vec<VectorReadReceipt>) {
-    let binding = crate::mapping::derive_plan(
+    let derived = crate::mapping::derive_plan(
         include_bytes!("../../tests/fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
     )
     .unwrap()
     .vector_binding
     .unwrap();
+    let embedding = crate::pb::VectorEmbedding::dot_product("test-model", 16);
+    let binding = crate::mapped_vector::bind(&derived, Some(&embedding)).unwrap();
     let view = Some(DocumentVisibility {
         filter: crate::cel::compile_filter("audience == 'public'").unwrap(),
     });

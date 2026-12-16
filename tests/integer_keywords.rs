@@ -150,6 +150,7 @@ async fn large_keyword_values_survive_mapped_ingest_queries_and_persistence() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("shard.tv");
     let config = pipestream_search::node::NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(path.clone()),
         analysis_addr: Some(analysis.clone()),
         facet_fields: plan
@@ -173,8 +174,13 @@ async fn large_keyword_values_survive_mapped_ingest_queries_and_persistence() {
     let values = [0, (1u64 << 53) + 1, i64::MAX as u64, 1u64 << 63, u64::MAX];
     let mut requests = vec![pb::IngestMappedRequest {
         payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
+            vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+                "test-model",
+                8,
+            )),
             descriptor_set: DESCRIPTOR.to_vec(),
             message_type: "integer_keywords.Record".into(),
+            field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
             expected_fingerprint: plan.fingerprint,
             body_path: "body".into(),
             ..Default::default()
@@ -207,6 +213,7 @@ async fn large_keyword_values_survive_mapped_ingest_queries_and_persistence() {
         let response = coordinator
             .bm25_search(tonic::Request::new(pb::Bm25SearchRequest {
                 text: "word".into(),
+                analysis: Some(pipestream_search::analyzer::body_spec()),
                 k: 10,
                 filter: format!("unsigned_value == \"{value}\""),
                 projections: vec![pb::NamedProjection {

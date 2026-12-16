@@ -159,8 +159,10 @@ async fn start_fixture() -> Fixture {
         handles.push(handle);
     }
     Fixture {
-        stream: CoordinatorServiceImpl::new(addrs.clone()).with_stream_search(true),
-        bidi: CoordinatorServiceImpl::new(addrs),
+        stream: CoordinatorServiceImpl::new(addrs.clone())
+            .with_stream_search(true)
+            .with_vector_field("vector"),
+        bidi: CoordinatorServiceImpl::new(addrs).with_vector_field("vector"),
         corpus,
         handles,
         mock,
@@ -183,6 +185,7 @@ async fn document_search(
 ) -> SearchResponse {
     coordinator
         .search(tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: query.to_vec(),
@@ -210,6 +213,7 @@ async fn document_mode_matches_bidi_collapse_and_retrieves_chunk_groups() {
     let bidi = fx
         .bidi
         .search(tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: query.clone(),
@@ -352,6 +356,7 @@ async fn plain_streaming_search_is_untouched() {
     let plain = fx
         .stream
         .search(tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k: 5,
             vector: query.clone(),
@@ -397,7 +402,9 @@ async fn lineage_free_shards_self_parent() {
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
 
-    let coordinator = CoordinatorServiceImpl::new(vec![addr]).with_stream_search(true);
+    let coordinator = CoordinatorServiceImpl::new(vec![addr])
+        .with_stream_search(true)
+        .with_vector_field("vector");
     let streamed = document_search(&coordinator, &corpus[..DIM], 3).await;
     assert_eq!(streamed.hits.len(), 3);
     const SELF_PARENT_TAG: u64 = 1 << 63;

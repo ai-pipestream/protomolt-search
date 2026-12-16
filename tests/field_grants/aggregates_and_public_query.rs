@@ -154,7 +154,7 @@ async fn public_query_redacts_stored_dimensions_and_inner_hit_identity_without_c
     let owner = cluster_subset(true, false, true).await;
     let request_body = QueryRequest {
         collapse: Some(CollapseSpec {
-            map: None,
+            map_key: None,
             column: "color".into(),
             inner_hits: 2,
         }),
@@ -288,7 +288,7 @@ async fn public_query_admits_every_field_before_statistics_or_selection() {
         },
         QueryRequest {
             sort: vec![QuerySort {
-                map: None,
+                map_key: None,
                 column: "secret".into(),
                 descending: false,
             }],
@@ -296,7 +296,7 @@ async fn public_query_admits_every_field_before_statistics_or_selection() {
         },
         QueryRequest {
             collapse: Some(CollapseSpec {
-                map: None,
+                map_key: None,
                 column: "secret".into(),
                 inner_hits: 2,
             }),

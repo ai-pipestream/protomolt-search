@@ -31,6 +31,7 @@ async fn materialized_columns_ride_the_bind() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: N_DOCS as u32,
             filter: "price2 >= 3.0".into(),
             projections: vec![NamedProjection {

@@ -262,6 +262,7 @@ async fn backup_captures_two_owned_indexes_in_key_order() {
         .stage_document_projection(
             f.source.clone(),
             StageDocumentProjectionRequest {
+                vector_embedding: Some(crate::pb::VectorEmbedding::dot_product("test-model", 8)),
                 projection: Some(PrepareDocumentProjectionRequest {
                     history_id: candidate.info().history_id.clone(),
                     document_key: KEY.to_vec(),

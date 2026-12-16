@@ -63,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let vector = analyzer::embed_text(&analysis_addr, q).await?;
         let r = client
             .hybrid_search(HybridSearchRequest {
+                field: "vector".into(),
                 request_id: String::new(),
                 text: q.clone(),
                 vector,

@@ -154,6 +154,7 @@ impl Fixture {
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
+                        field: "vector".into(),
                         vector: self.vectors[row * DIM..(row + 1) * DIM].to_vec(),
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,

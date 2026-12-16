@@ -33,7 +33,8 @@ use crate::reshard::{open_segment_sources, tree_children, SegmentSourceShard, So
 pub use self::digest::civil_year;
 use self::digest::{digest, tally};
 pub use self::report::{CheckTally, ColumnCheck, ReconcileOptions, ReconcileReport};
-use self::rows::{digest_rows, open_child, Digested};
+pub(crate) use self::rows::open_child;
+use self::rows::{digest_rows, Digested};
 
 const NAMED: usize = 20;
 

@@ -19,9 +19,9 @@ use turbo_client::proto::result::{
     InspectDocumentGraphRequest, ListOutputFormatsRequest, ListOutputFormatsResponse,
     LoadBundleRequest, LoadBundleResponse, MultiResVectorsResult, ProcessingReceipt,
     ProfileCapabilities, ProjectChunksRequest, ProjectChunksResponse, ProjectSearchDocumentRequest,
-    RecordsResult, RerankAndHighlightRequest, RerankAndHighlightResponse, RerankScoresResult,
-    SearchDocumentProjection, SparseTermsResult, TokenVectorsResult, TypedDocumentResult,
-    UnloadBundleRequest, UnloadBundleResponse,
+    RecordsResult, ReloadConfigRequest, ReloadConfigResponse, RerankAndHighlightRequest,
+    RerankAndHighlightResponse, RerankScoresResult, SearchDocumentProjection, SparseTermsResult,
+    TokenVectorsResult, TypedDocumentResult, UnloadBundleRequest, UnloadBundleResponse,
 };
 
 use crate::analyzer::wire::{
@@ -175,6 +175,7 @@ impl AnalysisService for MockAnalysis {
             profiles,
             runtime_warnings: Vec::new(),
             runtime_warnings_dropped: 0,
+            methods: Vec::new(),
         }))
     }
 
@@ -405,6 +406,15 @@ impl AnalysisService for MockAnalysis {
     ) -> Result<Response<FormatDocumentResponse>, Status> {
         Err(Status::unimplemented(
             "MockAnalysis does not serve FormatDocument",
+        ))
+    }
+
+    async fn reload_config(
+        &self,
+        _req: Request<ReloadConfigRequest>,
+    ) -> Result<Response<ReloadConfigResponse>, Status> {
+        Err(Status::unimplemented(
+            "MockAnalysis does not serve ReloadConfig",
         ))
     }
 }

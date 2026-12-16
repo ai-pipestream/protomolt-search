@@ -336,6 +336,7 @@ async fn explicit_policy_crosses_rpc_bind_and_persistent_source_boundaries() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("shard.tv");
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(path.clone()),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -344,12 +345,16 @@ async fn explicit_policy_crosses_rpc_bind_and_persistent_source_boundaries() {
         ..Default::default()
     };
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         descriptor_set: bytes.clone(),
         message_type: "explicit.Record".into(),
         body_path: "body".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         index_definition: Some(definition.clone()),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         ..Default::default()
     };
     let data = document(&bytes, 7);

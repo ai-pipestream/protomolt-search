@@ -27,6 +27,7 @@ async fn fleets() -> Fleets {
     let over = |addrs: Vec<String>| {
         CoordinatorServiceImpl::new(addrs)
             .with_bm25(Some(nodes.analysis.clone()), Default::default())
+            .with_vector_field("vector")
     };
     let mut with_dead = nodes.addrs.clone();
     with_dead.push(DEAD.into());
@@ -105,7 +106,6 @@ async fn an_unreachable_shard_leaves_a_warn_answer_when_the_request_does_not_say
         assert_eq!(whole.coverage, coverage(2, 2, 0), "{name}");
         assert!(whole.issues.is_empty(), "{name}");
         assert!(!whole.hits.is_empty(), "{name}");
-
         let unsaid = query(&fleets.lenient, asking(selection.clone(), None))
             .await
             .unwrap();
@@ -135,7 +135,6 @@ async fn a_streamed_dense_scan_warns_of_an_unreachable_shard_and_certifies_nothi
     assert_eq!(whole.status, QueryStatus::Success as i32);
     let certified = DenseCoverage::ExhaustiveCertified as i32;
     assert_eq!(dense_coverage(&whole), Some(certified));
-
     let streamed = query(&fleets.lenient.clone().with_stream_search(true), request())
         .await
         .unwrap();
@@ -287,7 +286,8 @@ async fn a_route_that_needs_every_shard_counts_each_one_and_fails_without_one() 
 async fn a_fleet_none_of_whose_shards_answers_fails_whatever_the_request_accepts() {
     let fleets = fleets().await;
     let nobody = CoordinatorServiceImpl::new(vec![DEAD.into(), DEAD.into()])
-        .with_allow_partial_results(true);
+        .with_allow_partial_results(true)
+        .with_vector_field("vector");
     let request = asking(dense_leaf("vec", &fleets.qvec), Some(true));
     let error = query(&nobody, request.clone())
         .await
@@ -318,7 +318,9 @@ async fn shards_that_score_in_different_spaces_fail_whatever_the_request_accepts
     let (odd_addr, _odd_task) = start_shard(odd).await;
     let mut addrs = nodes.addrs.clone();
     addrs.push(odd_addr);
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_allow_partial_results(true);
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_allow_partial_results(true)
+        .with_vector_field("vector");
 
     let request = asking(dense_leaf("vec", &nodes.qvec), Some(true));
     let error = query(&coordinator, request.clone())
@@ -358,7 +360,7 @@ async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() 
             let members = match rpc {
                 "ResolveFilterBitmap" => coordinator.filter_membership(&everything).await,
                 "ResolveLexicalBitmap" => coordinator.lexical_membership("zebra", None).await,
-                _ => coordinator.vector_membership("").await,
+                _ => coordinator.vector_membership("vector").await,
             };
             members.map(|_| ())
         };
@@ -393,6 +395,7 @@ async fn a_variant_comparison_needs_every_shard_whatever_its_arms_accept() {
         ..Default::default()
     };
     let hybrid = HybridSearchRequest {
+        field: "vector".into(),
         text: "zebra".into(),
         vector: fleet.qvec.clone(),
         k: 8,

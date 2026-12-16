@@ -133,6 +133,7 @@ impl NodeServiceImpl {
                 wal,
                 parents: None,
                 mapped_binding,
+                vector_field: config.vector_field.clone(),
                 stats_epoch: 1,
                 files_current: false,
                 stats_incarnation: Default::default(),
@@ -170,6 +171,17 @@ impl NodeServiceImpl {
     pub fn with_stream_poll_delay(mut self, delay: std::time::Duration) -> Self {
         self.stream_poll_delay = Some(delay);
         self
+    }
+
+    /// Refuse a shard whose stored mapped binding names another vector field
+    /// than this node was started with, or whose vector stores are not the
+    /// width this node's settings store the bound embedding at.
+    pub fn check_declared_vector_field(&self) -> Result<(), tonic::Status> {
+        let guard = crate::node::read_shard(&self.state);
+        guard.check_declared_vector_field()?;
+        guard
+            .vector_store_dims()
+            .try_for_each(|dim| self.check_bound_store_width(&guard, dim))
     }
 
     /// The shard's configuration.

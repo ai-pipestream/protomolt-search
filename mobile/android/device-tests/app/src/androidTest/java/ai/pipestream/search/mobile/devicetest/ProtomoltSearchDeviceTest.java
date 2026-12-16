@@ -126,6 +126,7 @@ public final class ProtomoltSearchDeviceTest {
         Mobile.MobileShardConfig shard = Mobile.MobileShardConfig.newBuilder()
                 .setIndexPath(index.getAbsolutePath())
                 .addFacetFields("id")
+                .setVectorField("embedding")
                 .build();
         return Mobile.MobileOpenRequest.newBuilder().addShards(shard).build().toByteArray();
     }
@@ -144,7 +145,14 @@ public final class ProtomoltSearchDeviceTest {
                 .setMessageType("private.v1.Record")
                 .setExpectedFingerprint(FINGERPRINT)
                 .setBodyPath("body")
-                .setAnalysis(bodySpec())
+                .addFieldAnalysis(Search.MappedFieldAnalysis.newBuilder()
+                        .setPath("body")
+                        .setAnalysis(bodySpec()))
+                .setVectorEmbedding(Search.VectorEmbedding.newBuilder()
+                        .setModel("device-model")
+                        .setDims(32)
+                        .setSimilarity(Search.VectorEmbeddingSimilarity
+                                .VECTOR_EMBEDDING_SIMILARITY_DOT_PRODUCT))
                 .build();
         Mobile.MobileIngestMappedBatch batch = Mobile.MobileIngestMappedBatch.newBuilder()
                 .setShard(0)

@@ -16,6 +16,7 @@
 //!     --targets=950000,990000,999000,1000000 \
 //!     --ground-truth=brute:/corpus/embeddings.bin \
 //!     --embedding-model=minilm-static-256 --profile-id=court-2026-09 \
+//!     --vector-field=embedding \
 //!     --default-target=990000 --out=/etc/protomolt/dense-quality.toml
 //! ```
 //!
@@ -221,6 +222,7 @@ async fn main() -> Result<(), Error> {
     let depths = parse_list("depths", None)?;
     let targets = parse_list("targets", Some("950000,990000,999000,1000000"))?;
     let embedding_model = required("embedding-model")?;
+    let vector_field = required("vector-field")?;
     let profile_id = required("profile-id")?;
     let default_target = arg("default-target")
         .map(|t| t.parse::<u32>())
@@ -311,6 +313,7 @@ async fn main() -> Result<(), Error> {
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
     let spec = MeasureSpec {
+        field: &vector_field,
         collection,
         profile_id,
         embedding_model,

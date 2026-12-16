@@ -140,6 +140,7 @@ async fn mapped_numeric_presence_survives_reopen_and_compaction_replay() {
     let label = "segments";
     let dir = directory(label);
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(dir.join("shard.tv")),
         wal: true,
         wal_buckets: 2,
@@ -157,11 +158,15 @@ async fn mapped_numeric_presence_survives_reopen_and_compaction_replay() {
         .await
         .unwrap();
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: "integer_presence.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         body_path: "body".into(),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         materialize: Some(pb::MaterializeSpec {
             columns: vec![pb::MaterializedColumn {
                 name: "derived".into(),
@@ -313,6 +318,24 @@ fn malformed_presence_and_value_bytes_refuse_before_serving() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The encoded analysis contract of a binding whose only text path is `body`,
+/// and its digest.
+fn body_analysis_contract() -> (Vec<u8>, String) {
+    use pipestream_search::pb;
+    let contract = prost::Message::encode_to_vec(&pb::MappedAnalysisContract {
+        fields: vec![pb::MappedAnalysisColumn {
+            path: "body".into(),
+            name: "body".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
+        }],
+    });
+    let mut hasher = turbo_sha256::Sha256::new();
+    hasher.update(b"protomolt.search.mapped-analysis.v1\0");
+    hasher.update(&contract);
+    let digest = hasher.finish().to_hex();
+    (contract, digest)
+}
+
 #[tokio::test]
 async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match() {
     use pb::node_service_client::NodeServiceClient;
@@ -324,6 +347,7 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
     };
     const DESCRIPTOR: &[u8] = include_bytes!("fixtures/integer-presence/descriptor.bin");
     let plan = derive_plan(DESCRIPTOR, "integer_presence.Record").unwrap();
+    let (analysis_contract, analysis_sha) = body_analysis_contract();
     // Content hashes produced by materialize_sha at main 816c279, before
     // computed MIN stopped disappearing. Float-only semantics are unchanged.
     for (kind, expression, legacy_hash) in [
@@ -344,6 +368,7 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
             (vec!["value".into()], vec!["derived".into()])
         };
         let (addr, node) = common::start_empty_node(NodeConfig {
+            vector_field: "embedding".into(),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["id".into()],
             integer_fields: integers,
@@ -364,10 +389,19 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
                 plan_fingerprint: plan.fingerprint.clone(),
                 body_path: "body".into(),
                 materialize_sha: legacy_hash.into(),
+                analysis_sha: analysis_sha.clone(),
+                analysis_contract: analysis_contract.clone(),
                 // Isolate materialization compatibility. Missing vector declarations
                 // have their own migration refusal test in mapped_ingest.
                 vector_binding: prost::Message::encode_to_vec(
-                    plan.vector_binding.as_ref().unwrap(),
+                    &pipestream_search::mapped_vector::bind(
+                        plan.vector_binding.as_ref().unwrap(),
+                        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+                            "test-model",
+                            8,
+                        )),
+                    )
+                    .unwrap(),
                 ),
                 ..Default::default()
             })
@@ -376,11 +410,15 @@ async fn old_integer_materialization_hashes_refuse_but_float_hashes_still_match(
         let offered = client
             .ingest_mapped(tokio_stream::iter(vec![pb::IngestMappedRequest {
                 payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
+                    vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+                        "test-model",
+                        8,
+                    )),
                     descriptor_set: DESCRIPTOR.to_vec(),
                     message_type: "integer_presence.Record".into(),
                     expected_fingerprint: plan.fingerprint.clone(),
                     body_path: "body".into(),
-                    analysis: Some(body_spec()),
+                    field_analysis: plan.text_analysis(&body_spec()),
                     materialize: Some(pb::MaterializeSpec {
                         columns: vec![pb::MaterializedColumn {
                             name: "derived".into(),

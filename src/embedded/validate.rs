@@ -27,6 +27,11 @@ pub(super) fn validate_config(config: &mut EmbeddedSearchConfig) -> Result<(), E
             validate_catalog_separation(shard, shard_config, catalog, catalog_path.as_deref())?;
         }
         normalize_analysis_backend(shard, shard_config)?;
+        if shard_config.node.vector_field.is_empty() {
+            return Err(EmbeddedError::InvalidConfig(format!(
+                "embedded shard {shard} has an empty vector field name"
+            )));
+        }
         if shard_config.node.wal && shard_config.node.index_path.is_none() {
             return Err(EmbeddedError::InvalidConfig(format!(
                 "embedded shard {shard} enables WAL without an index path"

@@ -32,9 +32,9 @@ fn refuse_retired_artifacts(path: &Path) -> Result<(), String> {
 }
 
 /// Refuse retired artifacts, recover an interrupted catalog swap and
-/// compaction cutover, then refuse a source-managed catalog opened under
-/// another collection or with a WAL. Returns whether the catalog declares
-/// its generation.
+/// compaction cutover, then refuse a catalog with published rows and no
+/// manifest, and a source-managed catalog opened under another collection
+/// or with a WAL. Returns whether the catalog declares its generation.
 fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
@@ -46,6 +46,7 @@ fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     crate::compaction::recover_interrupted(path)?;
     let Some(manifest) = crate::segments::SegmentCatalog::read_manifest(&segments_root(path))?
     else {
+        refuse_rows_without_manifest(path)?;
         return Ok(false);
     };
     if let Some(owner) = &manifest.source_owner {
@@ -189,6 +190,31 @@ fn load_persisted_artifacts(
     })
 }
 
+/// The rows the loaded catalog holds, as the opened shard will count them.
+fn loaded_rows(artifacts: &LoadedArtifacts) -> usize {
+    artifacts.index.as_ref().map_or(0, VectorIndex::len).max(
+        artifacts
+            .bm25
+            .as_ref()
+            .map_or(0, |s| s.next_doc_id() as usize),
+    )
+}
+
+/// Refuse an overlay that covers more rows than the catalog holds, before
+/// the log opens: the WAL open cuts the log back to the catalog's tip, so
+/// a refusal after it would leave the sealed records already gone.
+fn check_overlay_rows(artifacts: &LoadedArtifacts) -> Result<(), String> {
+    let exact = artifacts.exact_vectors.as_ref().map_or(0, |e| e.len());
+    let rows = loaded_rows(artifacts).max(exact) as u64;
+    if artifacts.live_docs.persisted_rows() > rows {
+        return Err(format!(
+            "live-doc overlay describes {} rows but the shard has only {rows}",
+            artifacts.live_docs.persisted_rows()
+        ));
+    }
+    Ok(())
+}
+
 fn load_retained_vectors(
     config: &NodeConfig,
     artifacts: &LoadedArtifacts,
@@ -196,12 +222,7 @@ fn load_retained_vectors(
     let Some(path) = config.index_path.as_ref() else {
         return Ok(crate::multi_res::MultiResVectors::default());
     };
-    let physical = artifacts.index.as_ref().map_or(0, VectorIndex::len).max(
-        artifacts
-            .bm25
-            .as_ref()
-            .map_or(0, |s| s.next_doc_id() as usize),
-    );
+    let physical = loaded_rows(artifacts);
     let payload = crate::multi_res::sidecar_path(path);
     let multi_res_vectors = if let Some(provider) =
         artifacts.index.as_ref().and_then(VectorIndex::as_segmented)
@@ -233,6 +254,9 @@ impl NodeServiceImpl {
         mut config: NodeConfig,
         phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     ) -> Result<Self, String> {
+        if config.vector_field.is_empty() {
+            return Err("a shard requires a vector field name (--vector-field)".into());
+        }
         declare_placement_column(&mut config);
         declare_derived_columns(&mut config)?;
         check_placement_columns(&config)?;
@@ -255,6 +279,7 @@ impl NodeServiceImpl {
                 ));
             }
         }
+        check_overlay_rows(&artifacts)?;
         let multi_res_vectors = load_retained_vectors(&config, &artifacts)?;
         let LoadedArtifacts {
             index,

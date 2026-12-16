@@ -113,6 +113,7 @@ async fn assert_mixed_relay_refuses(relay_addr: &str, qvec: &[f32], streaming: b
     assert_eq!(comp_err.code(), tonic::Code::Internal);
     let raw_err = coord
         .search(Request::new(SearchRequest {
+            field: "vector".into(),
             k: 5,
             vector: qvec.to_vec(),
             enumerate_all: true,
@@ -315,7 +316,7 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_clustered_turbovec(backend.clone());
+        .with_clustered_turbovec(backend.clone(), "vector");
 
     assert_clustered_uncertified_routes(&coord, &qvec).await;
 
@@ -344,7 +345,8 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
 
     sidecar_rows::assert_sidecar_behind_refuses(&backend, &corpus[..(rows / 2) * DIM], &qvec).await;
     sidecar_rows::assert_sidecar_ahead_serves_balanced_only(&backend, &corpus, &qvec).await;
-    let sidecarless = CoordinatorServiceImpl::new(Vec::new()).with_clustered_turbovec(backend);
+    let sidecarless =
+        CoordinatorServiceImpl::new(Vec::new()).with_clustered_turbovec(backend, "vector");
     let no_sidecar = sidecarless
         .query(Request::new(QueryRequest {
             k: 5,

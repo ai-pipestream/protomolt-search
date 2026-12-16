@@ -147,6 +147,7 @@ fn staging(
         projection.index_definition = None;
         request.field_analysis.clear();
         request.materialize = None;
+        request.vector_embedding = None;
     }
     Ok(request)
 }

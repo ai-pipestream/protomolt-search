@@ -26,6 +26,9 @@ pub struct Extractor {
     /// Chunked plans: which leaves live inside the CHUNKS scope and
     /// carry per-chunk values. `None` for a flat plan.
     pub(super) chunked: Option<ChunkShape>,
+    /// The durable vector binding of the bind this extractor serves, whose
+    /// embedding every extracted vector must match.
+    pub(super) bound_vector: Option<pb::MappedVectorBinding>,
 }
 
 /// The chunk scope's shape, compiled at bind.
@@ -138,6 +141,16 @@ impl Extractor {
         body_path: &str,
     ) -> Result<Extractor, MappingError> {
         Self::with_definition(descriptor_set, message_type, body_path, None)
+    }
+
+    /// Hold every extracted vector to `binding`'s embedding.
+    pub fn bind_vector(&mut self, binding: pb::MappedVectorBinding) {
+        self.bound_vector = Some(binding);
+    }
+
+    /// The durable vector binding this extractor was bound to, when it was.
+    pub fn bound_vector(&self) -> Option<&pb::MappedVectorBinding> {
+        self.bound_vector.as_ref()
     }
 
     pub fn plan(&self) -> &pb::MappedPlan {

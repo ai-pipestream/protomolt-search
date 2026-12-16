@@ -113,6 +113,7 @@ fn court_filtered_auto(vector: &[f32]) -> QueryRequest {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
+                                field: "vector".into(),
                                 vector: vector.to_vec(),
                                 execution_mode: DenseExecutionMode::Auto as i32,
                                 ..Default::default()
@@ -192,9 +193,10 @@ async fn multi_shard_replica_filtered_auto_selectivity_never_materializes_id_set
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_topology_generation(GENERATION);
+        .with_topology_generation(GENERATION)
+        .with_vector_field("vector");
     let live = base.live_dense_identity().await.unwrap();
-    let vec_ids = base.vector_membership("").await.unwrap().ids;
+    let vec_ids = base.vector_membership("vector").await.unwrap().ids;
     let flt = RequestFilters {
         tree: pipestream_search::cel::compile_filter("court == 'ca9'").unwrap(),
         ..Default::default()
@@ -326,7 +328,8 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_topology_generation(GENERATION);
+        .with_topology_generation(GENERATION)
+        .with_vector_field("vector");
     let live = base.live_dense_identity().await.unwrap();
     // 26 vector rows (0..13 and 20..33): even IDs have tenant='acme' (7 + 7 = 14 rows);
     // IDs divisible by 6 have tenant='acme' && court='ca9' ({0,6,12,24,30} = 5 rows).

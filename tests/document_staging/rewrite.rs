@@ -36,6 +36,7 @@ pub(super) async fn publish_key(
     stage.projection.as_mut().unwrap().document_key = key.to_vec();
     if rows.is_none() {
         stage.field_analysis.clear();
+        stage.vector_embedding = None;
         stage
             .projection
             .as_mut()
@@ -195,4 +196,59 @@ async fn rebuild_budget_failures_leave_source_and_serving_state_unchanged() {
         .verify_source_rewrite(&after, &f.root.join("adaptive-proof"), 2)
         .unwrap();
     assert_eq!(scratch_count(&f), 0);
+}
+
+#[tokio::test]
+async fn staging_holds_a_source_and_a_deletion_to_the_embedding_rules() {
+    use pipestream_search::pb::VectorEmbedding;
+    let fixture = Fixture::new();
+    let node = NodeServiceImpl::open(fixture.config.clone(), None).unwrap();
+    let receipt = fixture.accept(1, Some(source(2, false)));
+    let refusal = |embedding: Option<VectorEmbedding>| {
+        let mut request = fixture.request(&receipt);
+        request.vector_embedding = embedding;
+        let (node, catalog) = (&node, fixture.catalog.clone());
+        async move {
+            let refused = node.stage_document_projection(catalog, request).await;
+            let refused = refused.err().unwrap();
+            assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
+            refused.message().to_string()
+        }
+    };
+    // A source states its embedding; the fixture's vectors are 8 floats of
+    // 0.25, squared length 0.5.
+    assert!(refusal(None).await.contains("vector_embedding is required"));
+    let wider = VectorEmbedding::dot_product("test-model", 16);
+    assert!(refusal(Some(wider))
+        .await
+        .contains("the vector has 8 floats"));
+    let mut normalized = VectorEmbedding::dot_product("test-model", 8);
+    normalized.normalize = true;
+    assert!(refusal(Some(normalized)).await.contains("unit length"));
+    assert_eq!(fixture.stages(), 0);
+
+    // A deletion projects no vectors and states none.
+    let deleted = fixture.accept(2, None);
+    let mut request = fixture.request(&deleted);
+    let projection = request.projection.as_mut().unwrap();
+    projection.expected_plan_fingerprint.clear();
+    request.field_analysis.clear();
+    let refused = node.stage_document_projection(fixture.catalog.clone(), request);
+    let refused = refused.await.err().unwrap();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    assert!(refused.message().contains("an embedding"), "{refused}");
+}
+
+#[tokio::test]
+async fn staging_refuses_another_embedding_than_the_published_one() {
+    let fixture = Fixture::new();
+    let node = Arc::new(NodeServiceImpl::open(fixture.config.clone(), None).unwrap());
+    publish_key(&fixture, node.clone(), b"first", 1, Some(2)).await;
+    let receipt = fixture.accept(1, Some(source(2, false)));
+    let mut request = fixture.request(&receipt);
+    request.vector_embedding.as_mut().unwrap().model = "another-model".into();
+    let refused = node.stage_document_projection(fixture.catalog.clone(), request);
+    let refused = refused.await.err().unwrap();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(refused.message().contains("embedding binding"), "{refused}");
 }

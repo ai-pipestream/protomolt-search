@@ -71,6 +71,7 @@ fn auto_precision_request(
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: vector.to_vec(),
                     execution_mode: DenseExecutionMode::Auto as i32,
                     precision: precision as i32,

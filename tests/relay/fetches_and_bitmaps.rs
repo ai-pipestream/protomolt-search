@@ -318,6 +318,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     assert_eq!(scotus, LEX_ROWS, "every other document is scotus");
     let vectors = relay
         .resolve_vector_bitmap(pipestream_search::pb::VectorBitmapRequest {
+            field: "vector".into(),
             ..Default::default()
         })
         .await
@@ -342,6 +343,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     let mut relay = NodeServiceClient::connect(relay_addr).await.unwrap();
     let err = relay
         .resolve_vector_bitmap(pipestream_search::pb::VectorBitmapRequest {
+            field: "vector".into(),
             ..Default::default()
         })
         .await
@@ -350,6 +352,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     assert!(err.message().contains("gap"), "{}", err.message());
     let err = relay
         .vector_rescore(pipestream_search::pb::VectorRescoreRequest {
+            field: "vector".into(),
             vector: leaves.corpus[..DIM].to_vec(),
             candidate_ids: vec![0],
 

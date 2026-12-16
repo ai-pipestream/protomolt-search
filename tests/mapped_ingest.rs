@@ -95,6 +95,8 @@ pub(crate) use fixtures::*;
 mod chunked_opinions;
 #[path = "mapped_ingest/columns_restart_and_timestamps.rs"]
 mod columns_restart_and_timestamps;
+#[path = "mapped_ingest/embedding_binding.rs"]
+mod embedding_binding;
 #[path = "mapped_ingest/live_and_replay_reshard.rs"]
 mod live_and_replay_reshard;
 #[path = "mapped_ingest/planes_and_refusals.rs"]

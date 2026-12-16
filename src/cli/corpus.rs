@@ -293,7 +293,8 @@ pub(super) async fn build_corpus(
             "vector backend: clustered TurboVec ({} coordinator)",
             backend.transport_name()
         );
-        coordinator = coordinator.with_clustered_turbovec(backend);
+        let field = cfg.vector_field.as_deref().unwrap_or_default();
+        coordinator = coordinator.with_clustered_turbovec(backend, field);
     }
     if let Some(map) = dataset.shard_map {
         coordinator = with_shard_map(&dataset, map, coordinator)?;

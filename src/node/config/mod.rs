@@ -37,6 +37,10 @@ pub struct NodeConfig {
     /// Vector backend used for new and loaded generations. File extensions
     /// never select a backend.
     pub vector_backend: String,
+    /// Name every vector read must give for this shard (--vector-field). A
+    /// mapped binding that names a vector field replaces it. `Default`
+    /// declares `vector`; a served process sets it from its configuration.
+    pub vector_field: String,
     /// Added to every local slot to produce the global vector id reported
     /// in [`SearchShardDone`]. Shards must have disjoint ranges.
     pub slot_offset: u64,
@@ -197,6 +201,7 @@ impl Default for NodeConfig {
         Self {
             max_k: crate::coordinator::DEFAULT_MAX_K,
             vector_backend: EMBEDDED_TURBOVEC.to_string(),
+            vector_field: "vector".to_string(),
             slot_offset: 0,
             chunk_blocks: DEFAULT_CHUNK_BLOCKS,
             share_floors: true,

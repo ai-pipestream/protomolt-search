@@ -37,6 +37,7 @@ async fn assert_recovered_rewrite_serves_version_two(
 async fn hit_count(runtime: &EmbeddedSearch) -> usize {
     runtime
         .search(SearchRequest {
+            field: "embedding".into(),
             k: 2,
             vector: vec![0.25; 8],
             ..Default::default()

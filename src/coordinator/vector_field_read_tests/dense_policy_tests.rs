@@ -229,7 +229,8 @@ async fn assert_each_served_query_counts_its_drift_once(stale: &CoordinatorServi
 #[tokio::test]
 async fn dense_policy_selectivity_uses_authorized_vector_membership() {
     let nodes = vec![node_rows(0, false, 4, 2)];
-    let owner = CoordinatorServiceImpl::with_local_nodes(nodes.clone());
+    let owner =
+        CoordinatorServiceImpl::with_local_nodes(nodes.clone()).with_vector_field("semantic");
     let reader = owner
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()

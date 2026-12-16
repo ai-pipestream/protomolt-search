@@ -69,7 +69,7 @@ async fn assert_forbidden_inputs_skip_io(reader: CoordinatorServiceImpl) {
     for (sort, terms, filter) in [
         (
             vec![BrowseSort {
-                map: None,
+                map_key: None,
                 column: "body".into(),
                 descending: false,
             }],
@@ -79,7 +79,7 @@ async fn assert_forbidden_inputs_skip_io(reader: CoordinatorServiceImpl) {
         (vec![], vec![], "audience == 'public'"),
         (
             vec![BrowseSort {
-                map: None,
+                map_key: None,
                 column: "parent_id".into(),
                 descending: false,
             }],
@@ -130,7 +130,7 @@ async fn browse_checks_fields_before_io_and_uses_the_authority_view() {
     let access = body_color_access();
     let reader = owner.for_access(Some(&access), "aggregate").unwrap();
     let sort = [BrowseSort {
-        map: None,
+        map_key: None,
         column: "color".into(),
         descending: false,
     }];

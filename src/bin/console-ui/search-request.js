@@ -166,7 +166,7 @@ export function lexicalLeafWithOptions(id, text) {
 }
 
 export function denseLeaf(id, vector) {
-  const dense = { vector };
+  const dense = { field: $('vector-field').value.trim(), vector };
   dense.execution_mode = $('exec-mode').value;
   if ($('precision').value) dense.precision = $('precision').value;
   return { search: { id, dense } };

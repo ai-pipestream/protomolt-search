@@ -11,13 +11,15 @@ use prost::Message;
 use tonic::Code;
 
 fn binding() -> MappedVectorBinding {
-    derive_plan(
+    let derived = derive_plan(
         include_bytes!("fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
     )
     .unwrap()
     .vector_binding
-    .unwrap()
+    .unwrap();
+    let embedding = pipestream_search::pb::VectorEmbedding::dot_product("test-model", 16);
+    pipestream_search::mapped_vector::bind(&derived, Some(&embedding)).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -34,6 +36,7 @@ async fn node_vector_reads_bind_fields_filter_before_scoring_and_fence_even_empt
     };
     let scope = VisibilityScope::new(Some(&visibility)).unwrap();
     let (address, handle) = common::start_empty_node(NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("segments.tv")),
         slot_offset: 100,
         facet_fields: vec!["audience".into()],
@@ -175,6 +178,11 @@ async fn node_vector_reads_bind_fields_filter_before_scoring_and_fence_even_empt
         scored.hits[0].score.to_bits()
     );
     assert_eq!(unrestricted.hits.len(), 3);
+    let unnamed = client
+        .resolve_vector_bitmap(VectorBitmapRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(unnamed.code(), Code::InvalidArgument);
     for field in ["body", "signal", "missing"] {
         assert_eq!(
             client

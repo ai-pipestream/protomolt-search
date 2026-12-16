@@ -135,6 +135,11 @@ pub async fn bm25_stages(
     .await
 }
 
+/// `coord` reading the `vector` field every helper here names.
+fn named(coord: &CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+    coord.clone().with_vector_field("vector")
+}
+
 pub async fn hybrid_filtered(
     coord: &CoordinatorServiceImpl,
     id: &str,
@@ -145,12 +150,13 @@ pub async fn hybrid_filtered(
     filters: &RequestFilters,
 ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
+        field: "vector".into(),
         text: text.into(),
         vector: vector.to_vec(),
         ..Default::default()
     };
     let query = HybridQuery::from_request(id, &req, k, legs, filters)?;
-    coord.fanout_hybrid_context(query).await
+    named(coord).fanout_hybrid_context(query).await
 }
 
 pub async fn hybrid(
@@ -173,6 +179,7 @@ pub async fn hybrid_debug(
     legs: HybridLegs,
 ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
+        field: "vector".into(),
         text: text.into(),
         vector: vector.to_vec(),
         debug: true,
@@ -180,7 +187,7 @@ pub async fn hybrid_debug(
     };
     let filters = RequestFilters::default();
     let query = HybridQuery::from_request(id, &req, k, legs, &filters)?;
-    coord.fanout_hybrid_context(query).await
+    named(coord).fanout_hybrid_context(query).await
 }
 
 pub async fn cascade(
@@ -193,12 +200,13 @@ pub async fn cascade(
     filters: &RequestFilters,
 ) -> Result<(Vec<CascadeHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
+        field: "vector".into(),
         text: text.into(),
         vector: vector.to_vec(),
         ..Default::default()
     };
     let query = CascadeQuery::from_request(id, &req, k, min_vector_score, filters)?;
-    coord.fanout_cascade_context(query).await
+    named(coord).fanout_cascade_context(query).await
 }
 
 pub async fn cascade_debug(
@@ -210,6 +218,7 @@ pub async fn cascade_debug(
     min_vector_score: f32,
 ) -> Result<(Vec<CascadeHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
+        field: "vector".into(),
         text: text.into(),
         vector: vector.to_vec(),
         debug: true,
@@ -217,5 +226,5 @@ pub async fn cascade_debug(
     };
     let filters = RequestFilters::default();
     let query = CascadeQuery::from_request(id, &req, k, min_vector_score, &filters)?;
-    coord.fanout_cascade_context(query).await
+    named(coord).fanout_cascade_context(query).await
 }

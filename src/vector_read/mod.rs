@@ -10,12 +10,21 @@ pub(crate) fn check_binding(
     held: &mut Option<Option<MappedVectorBinding>>,
 ) -> Result<(), Status> {
     if let Some(binding) = actual {
-        crate::mapped_vector::validate(binding, &binding.plan_fingerprint).map_err(|error| {
-            Status::failed_precondition(format!("invalid node vector binding: {}", error.message()))
-        })?;
+        crate::mapped_vector::validate_bound(binding, &binding.plan_fingerprint).map_err(
+            |error| {
+                Status::failed_precondition(format!(
+                    "invalid node vector binding: {}",
+                    error.message()
+                ))
+            },
+        )?;
     }
-    if !field.is_empty() && actual.is_none_or(|binding| binding.field != field) {
-        return Err(Status::failed_precondition("node did not acknowledge the requested vector field; use matching node and coordinator builds"));
+    // A request with no vector leg names no field, and checks only that the
+    // answering shards agree with each other.
+    if !field.is_empty() && actual.is_some_and(|binding| binding.field != field) {
+        return Err(Status::failed_precondition(
+            "node answered for a vector field other than the requested one",
+        ));
     }
     if let Some(expected) = held {
         if expected.as_ref() != actual {
@@ -152,7 +161,6 @@ impl VectorReadBarrier {
             .flatten()
             .ok_or_else(|| Status::internal("vector read shard is outside admission"))?;
         Ok(VectorReadContext {
-            field: self.field.clone(),
             visibility: self.visibility.clone(),
             expected_stats_epoch: claim.epoch,
             expected_stats_incarnation: claim.incarnation(),

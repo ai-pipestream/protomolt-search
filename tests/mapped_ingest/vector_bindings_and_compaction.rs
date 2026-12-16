@@ -143,6 +143,8 @@ async fn empty_generations_recover_and_transfer_bindings_without_source_rows() {
             let request = pipestream_search::pb::ApplyWalBindingRequest {
                 plan_fingerprint: expected.plan_fingerprint,
                 body_path: expected.body_path,
+                analysis_sha: expected.analysis_sha,
+                analysis_contract: expected.analysis_contract,
                 vector_binding: expected.vector_binding,
                 ..Default::default()
             };
@@ -164,7 +166,7 @@ async fn empty_generations_recover_and_transfer_bindings_without_source_rows() {
                 tonic::Code::FailedPrecondition
             );
             let mut invalid = request;
-            invalid.vector_binding.extend([8, 1]);
+            invalid.vector_binding.extend([8, 2]);
             assert_eq!(
                 reopened
                     .apply_wal_binding(Request::new(invalid))
@@ -204,8 +206,8 @@ async fn compaction_keeps_vector_bindings_in_images_and_rewritten_logs() {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("mapped-vector-compaction-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    for (explicit, erase_all) in [(false, false), (true, false), (false, true), (true, true)] {
-        let path = root.join(format!("segments-{explicit}-{erase_all}.tv"));
+    for erase_all in [false, true] {
+        let path = root.join(format!("segments-{erase_all}.tv"));
         let (address, node) = start_empty_node(NodeConfig {
             index_path: Some(path.clone()),
             wal: true,
@@ -213,13 +215,9 @@ async fn compaction_keeps_vector_bindings_in_images_and_rewritten_logs() {
         })
         .await;
         seed_calibration(&address).await;
-        send(
-            &address,
-            if explicit { explicit_bind() } else { bind() },
-            (0..4).map(|i| doc(i).encode()).collect(),
-        )
-        .await
-        .unwrap();
+        send(&address, bind(), (0..4).map(|i| doc(i).encode()).collect())
+            .await
+            .unwrap();
         let mut client = NodeServiceClient::connect(address.clone()).await.unwrap();
         client
             .flush(pipestream_search::pb::FlushRequest {})
@@ -286,7 +284,7 @@ async fn compaction_keeps_vector_bindings_in_images_and_rewritten_logs() {
         // Install over the real snapshot stream, then reopen without WAL:
         // only the transferred image can supply the binding on this receiver.
         let target_config = NodeConfig {
-            index_path: Some(root.join(format!("snapshot-segments-{explicit}-{erase_all}.tv"))),
+            index_path: Some(root.join(format!("snapshot-segments-{erase_all}.tv"))),
             wal: false,
             ..case_node_config(analysis.clone())
         };
@@ -344,13 +342,9 @@ async fn compaction_keeps_vector_bindings_in_images_and_rewritten_logs() {
             // on the next peer snapshot install.
             let (restored, restored_handle) =
                 common::start_opened_node(target_config.clone()).await;
-            let inserted = send(
-                &restored,
-                if explicit { explicit_bind() } else { bind() },
-                vec![doc(0).encode()],
-            )
-            .await
-            .unwrap();
+            let inserted = send(&restored, bind(), vec![doc(0).encode()])
+                .await
+                .unwrap();
             assert_eq!(inserted.first_id, 0);
             let mut restored_client = NodeServiceClient::connect(restored.clone()).await.unwrap();
             restored_client
@@ -358,7 +352,7 @@ async fn compaction_keeps_vector_bindings_in_images_and_rewritten_logs() {
                 .await
                 .unwrap();
             let mut second_config = target_config;
-            second_config.index_path = Some(root.join(format!("second-segments-{explicit}.tv")));
+            second_config.index_path = Some(root.join("second-segments.tv"));
             let (second, second_handle) = start_empty_node(second_config).await;
             let installed = pipestream_search::snapshot::install_snapshot_from(
                 &second,

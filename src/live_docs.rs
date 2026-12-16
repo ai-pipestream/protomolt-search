@@ -29,6 +29,17 @@ pub struct LiveDocs {
 }
 
 impl LiveDocs {
+    /// The overlay at `path`, `None` only when nothing is at the path. A
+    /// stat error or a link to a missing target is returned: a caller that
+    /// took either for no overlay would bring every deleted row back.
+    pub fn open_if_present(path: &Path) -> io::Result<Option<Self>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Self::open(path).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         let bytes = std::fs::read(path)?;
         if bytes.len() < HEADER_BYTES || &bytes[..8] != MAGIC {

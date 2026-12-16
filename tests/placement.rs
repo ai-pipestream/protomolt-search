@@ -184,14 +184,17 @@ fn encode(i: usize) -> Vec<u8> {
 fn bind() -> MappedBind {
     let plan = derive_plan(&case_set(), "law.v1.Case").expect("the Case plan derives");
     MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         collection: String::new(),
         descriptor_set: case_set(),
         message_type: "law.v1.Case".into(),
+        field_analysis: plan.text_analysis(&body_spec()),
         expected_fingerprint: plan.fingerprint,
         body_path: "title".into(),
-        analysis: Some(body_spec()),
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: None,
     }
 }
@@ -209,6 +212,9 @@ fn config(leaf: Option<i64>, slot_offset: u64) -> NodeConfig {
         placement_leaf: leaf,
         slot_offset,
         wal: false,
+        // The name the mapped binding gives the vector field, so a shard
+        // with no document yet declares the same field as a bound one.
+        vector_field: "embedding".into(),
         ..Default::default()
     }
 }
@@ -325,8 +331,9 @@ fn lexical(id: &str, text: &str) -> SelectionQuery {
 }
 
 fn dense(id: &str) -> SelectionQuery {
-    common::dense_selection(
+    common::dense_field_selection(
         id,
+        "embedding",
         vectors()[..DIM].to_vec(),
         pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         0,
@@ -433,7 +440,6 @@ shards = 1
     assert_eq!(placement.leaves()[1].code, 1i64 << 54);
     let codes: Vec<Option<u64>> = map.shards.iter().map(|s| s.placement).collect();
     assert_eq!(codes, vec![Some(0), Some(1u64 << 54)]);
-
     let addrs = vec!["a:1".to_string(), "b:1".to_string()];
     let ranges = vec![Some((0, u64::MAX)); 2];
     let build = |codes: Vec<Option<i64>>, tree: Option<PlacementTreeConfig>| {
@@ -514,7 +520,6 @@ async fn routed_ingest_places_each_document_in_its_leaf() {
         .route_stable_key_in(b"law.v1.Case/case-0", Some(12345))
         .unwrap_err();
     assert!(err.contains("inside placement leaf 12345"), "{err}");
-
     for (_, handle) in nodes {
         handle.abort();
     }
@@ -630,7 +635,6 @@ async fn a_direct_ingest_takes_the_pinned_leaf_or_is_refused_by_name() {
     })
     .await;
     let (unpinned, unpinned_handle) = start_empty_node(config(None, 1_000)).await;
-
     let doc = |placement: Option<i64>| AddDocumentsRequest {
         text: "a direct opinion about search".into(),
         analysis: Some(body_spec()),
@@ -859,7 +863,6 @@ async fn skipping_shards_changes_no_answer() {
     let consulting = coordinator(&addrs, false);
     let all: Vec<usize> = (0..corpus().len()).collect();
     routed(&pruning, &all).await.unwrap();
-
     for (name, selection, skipped) in cases() {
         let a = query(&pruning, selection.clone()).await;
         let b = query(&consulting, selection).await;
@@ -1113,7 +1116,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
         ..config(Some(rest), 1_000)
     })
     .await;
-
     let doc = |year: Option<i64>, court: &str, code: Option<i64>| {
         let mut integers = Vec::new();
         if let Some(year) = year {
@@ -1164,7 +1166,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
             );
         }
     };
-
     // The leaf "old" (year < 2000): a row the predicate holds on passes
     // with or without the code; a row it is false on is refused naming
     // the node, the outcome, and the leaf the row belongs to, whether or
@@ -1205,7 +1206,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
         .unwrap_err();
     refused(err, &[&format!("carries code {rest}")]);
     assert_eq!(health_docs(&old_node).await, 2);
-
     // The leaf "recent.rest": an earlier node at either level that is
     // true on the row names itself.
     add(rest_node.clone(), doc(Some(2021), "ca9", None))
@@ -1226,7 +1226,6 @@ async fn a_pinned_shard_with_the_tree_refuses_a_row_the_tree_routes_elsewhere() 
         .unwrap_err();
     refused(err, &["node \"old\" (year < 2000) is true", "leaf \"old\""]);
     assert_eq!(health_docs(&rest_node).await, 1);
-
     // Replay is not re-checked: flush, reopen with the tree, same rows.
     NodeServiceClient::connect(old_node.clone())
         .await

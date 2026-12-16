@@ -87,6 +87,7 @@ fn node_args(port: u16, index: &Path, slot_offset: u64) -> Vec<String> {
         format!("--index={}", index.display()),
         format!("--slot-offset={slot_offset}"),
         "--chunk-blocks=8".into(),
+        "--vector-field=vector".into(),
     ]
 }
 
@@ -137,6 +138,7 @@ async fn coordinator_topk(coord: &str, query: &[f32], k: u32) -> Vec<(u64, u32)>
         .unwrap();
     let response = client
         .search(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: query.to_vec(),

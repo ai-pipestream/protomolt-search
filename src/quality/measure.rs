@@ -119,6 +119,8 @@ pub struct MeasureSpec<'a> {
     pub collection: String,
     pub profile_id: String,
     pub embedding_model: String,
+    /// The vector field every measured query reads.
+    pub field: &'a str,
     /// Held-out query vectors, `dimensions` floats each.
     pub queries: &'a [f32],
     pub dimensions: u32,
@@ -136,6 +138,16 @@ pub struct MeasureSpec<'a> {
     /// `OFFSET_STRIDE`) numbers shard `s`'s rows from `s * stride`.
     /// `None` takes row `i` as doc id `i`.
     pub brute_id_map: Option<BruteIdMap>,
+}
+
+impl<'a> MeasureSpec<'a> {
+    fn probe(&self, vector: &'a [f32], index: usize) -> report::Probe<'a> {
+        report::Probe {
+            vector,
+            field: self.field,
+            index,
+        }
+    }
 }
 
 /// Row position to doc id for a brute-force rows file laid out in shard

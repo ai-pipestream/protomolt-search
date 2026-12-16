@@ -202,6 +202,7 @@ impl NodeServiceImpl {
             crate::mapped_vector::decode(&vector_binding, &incoming.plan_fingerprint)?
         {
             self.validate_vector_column_name(&vector.field, guard.bm25.as_ref())?;
+            self.check_store_dimension(&guard, &vector)?;
         }
         let already_bound = Self::apply_binding_locked(&mut guard, incoming)?;
         Ok(Response::new(crate::pb::ApplyWalBindingResponse {

@@ -155,10 +155,8 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
         // Doc 3: unrelated text, vector closest to query vector if unfiltered!
         "Unrelated industrial transformer maintenance manual.",
     ];
-
     let corpus_vecs = unit_vectors(4, DIM, 0x1040_BEEF);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus_vecs);
-
     let mut nodes = Vec::new();
     for shard in 0..2usize {
         let node = Arc::new(
@@ -241,6 +239,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: doc3_vec.clone(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
@@ -302,6 +301,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
+                        field: "vector".into(),
                         vector: doc3_vec,
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,

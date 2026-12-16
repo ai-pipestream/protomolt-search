@@ -655,21 +655,21 @@ fn vector_binding_names_the_derived_plane_and_refuses_forged_or_noncanonical_cla
     };
     let plan = derive_plan(&schema().encode_to_vec(), "audit.Doc").unwrap();
     let binding = plan.vector_binding.as_ref().unwrap();
-    assert_eq!(binding.format_version, 1);
+    assert_eq!(binding.format_version, 2);
     assert_eq!(binding.field, "embedding");
     assert_eq!(binding.source_path, "embedding");
     assert_eq!(binding.declared_dimensions, 0);
     assert_eq!(binding.plan_fingerprint, plan.fingerprint);
-    let wire = binding.encode_to_vec();
+    // The derived form is not a durable binding until a bind states its embedding.
+    let embedding = pipestream_search::pb::VectorEmbedding::dot_product("audit-model", 4);
+    let bound = mapped_vector::bind(binding, Some(&embedding)).unwrap();
+    let wire = bound.encode_to_vec();
     assert_eq!(
-        mapped_vector::decode(&wire, &plan.fingerprint)
-            .unwrap()
-            .as_ref(),
-        Some(binding)
+        mapped_vector::decode(&wire, &plan.fingerprint).unwrap(),
+        Some(bound)
     );
-    assert!(mapped_vector::decode(&[], &plan.fingerprint)
-        .unwrap()
-        .is_none());
+    assert!(mapped_vector::decode(&binding.encode_to_vec(), &plan.fingerprint).is_err());
+    assert_eq!(mapped_vector::decode(&[], &plan.fingerprint).unwrap(), None);
     assert!(mapped_vector::decode(&wire, &"0".repeat(64)).is_err());
     for suffix in [vec![8, 1], vec![80, 1], vec![18, 1, b'x']] {
         let mut malformed = wire.clone();
@@ -680,7 +680,7 @@ fn vector_binding_names_the_derived_plane_and_refuses_forged_or_noncanonical_cla
         let mut forged = binding.clone();
         match case {
             0 => forged.format_version = 0,
-            1 => forged.format_version = 2,
+            1 => forged.format_version = 1,
             2 => forged.field.clear(),
             3 => forged.source_path.clear(),
             4 => forged.field = "body".into(),

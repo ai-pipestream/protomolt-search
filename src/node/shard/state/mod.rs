@@ -3,6 +3,7 @@
 use crate::node::*;
 
 mod reads;
+pub(in crate::node) use self::reads::VectorRead;
 
 /// Corpus shares after tombstones and the mandatory document view.
 pub(in crate::node) fn live_field_stats(
@@ -119,6 +120,8 @@ pub(crate) struct ShardState {
     /// RAM authority for the mapped-plan identity every mapped stream must
     /// match; loaded on attach, recorded in WAL markers, persisted at flush.
     pub(crate) mapped_binding: Option<crate::postings::StoredBinding>,
+    /// The vector field this shard declares when no mapped binding names one.
+    pub(crate) vector_field: String,
     /// Monotonic BM25 mutation counter enforced via `TermStats` claims; starts
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,

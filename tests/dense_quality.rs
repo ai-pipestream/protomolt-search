@@ -151,6 +151,7 @@ impl Fixture {
         default_target_recall_ppm: Option<u32>,
     ) -> MeasureSpec<'a> {
         MeasureSpec {
+            field: "vector",
             collection: String::new(),
             profile_id: "held-out-4096".into(),
             embedding_model: "test-unit-vectors".into(),
@@ -180,6 +181,7 @@ fn dense_leaf(
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 execution_mode: execution as i32,
                 precision: precision as i32,
@@ -551,7 +553,6 @@ async fn auto_with_fp32_rerank_resolves_the_depth_through_the_profile_default() 
     let coordinator = fixture
         .coordinator()
         .with_dense_quality_profile(loaded.clone());
-
     let mut auto_hits = Vec::new();
     for q in 0..QUERIES {
         let vector = fixture.query(q);
@@ -587,7 +588,6 @@ async fn auto_with_fp32_rerank_resolves_the_depth_through_the_profile_default() 
         point.candidates > K,
         "the ladder resolved the default at selection_k = k"
     );
-
     fixture.reopen().await;
     let reopened = fixture
         .coordinator()

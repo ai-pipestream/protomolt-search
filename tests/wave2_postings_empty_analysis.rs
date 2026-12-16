@@ -395,7 +395,15 @@ async fn compaction_from_segments_preserves_leading_middle_and_trailing_empty_ro
     let binding = StoredBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: pipestream_search::mapped_vector::bind(
+            &plan.vector_binding.unwrap(),
+            Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+                "test-model",
+                plan.dim,
+            )),
+        )
+        .unwrap()
+        .encode_to_vec(),
         ..Default::default()
     };
     SegmentCatalog::open(segments_root(&index_path))

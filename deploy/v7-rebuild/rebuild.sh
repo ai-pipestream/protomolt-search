@@ -400,6 +400,7 @@ start_node() {
     "${NICE_PREFIX[@]}" "$BIN" --role=node \
       --node-listen="$LISTEN_HOST:$port" \
       --index="$OUT/shard-$i.tv" \
+      --vector-field=vector \
       --slot-offset="${OFFSETS[i]}" \
       --chunk-blocks="$CHUNK_BLOCKS" \
       --dim="$DIM" --bit-width=4 \

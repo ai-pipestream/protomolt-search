@@ -105,7 +105,7 @@ async fn execute_browse(run: &mut Run<'_>, walk: BrowseWalk<'_>) -> Result<Query
         .sort
         .iter()
         .map(|s| crate::pb::BrowseSort {
-            map: s.map.clone(),
+            map_key: s.map_key.clone(),
             column: s.column.clone(),
             descending: s.descending,
         })

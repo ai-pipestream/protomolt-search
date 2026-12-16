@@ -13,12 +13,19 @@ use prost::Message;
 use tonic::{Code, Request};
 
 async fn leaf(offset: u64, different_binding: bool, empty: bool) -> NodeServiceImpl {
-    let mut binding = derive_plan(
-        include_bytes!("fixtures/vector-binding/descriptor.bin"),
-        "vector_binding.Named",
+    let mut binding = pipestream_search::mapped_vector::bind(
+        &derive_plan(
+            include_bytes!("fixtures/vector-binding/descriptor.bin"),
+            "vector_binding.Named",
+        )
+        .unwrap()
+        .vector_binding
+        .unwrap(),
+        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            16,
+        )),
     )
-    .unwrap()
-    .vector_binding
     .unwrap();
     if different_binding {
         binding.plan_fingerprint = "b".repeat(64);
@@ -52,6 +59,7 @@ async fn leaf(offset: u64, different_binding: bool, empty: bool) -> NodeServiceI
     let node = NodeServiceImpl::new(
         Some(index),
         NodeConfig {
+            vector_field: "semantic".into(),
             slot_offset: offset,
             ..Default::default()
         },
@@ -84,6 +92,7 @@ async fn request_for(
         .unwrap()
         .into_inner();
     ShardLegsRequest {
+        vector_field: "semantic".into(),
         k: 8,
         vector: vec![0.25; 16],
         terms: vec!["word".into()],
@@ -93,7 +102,6 @@ async fn request_for(
         expected_stats_epoch: stats.stats_epoch,
         expected_stats_incarnation: stats.stats_incarnation.clone(),
         read_context: Some(VectorReadContext {
-            field: "semantic".into(),
             visibility,
             expected_stats_epoch: stats.stats_epoch,
             expected_stats_incarnation: stats.stats_incarnation,
@@ -184,13 +192,21 @@ async fn fused_legs_preserve_view_binding_and_versions_through_nested_relays() {
     let empty = client.shard_legs(conflict).await.unwrap().into_inner();
     assert!(empty.vector_hits.is_empty() && empty.bm25_hits.is_empty());
     assert!(empty.read_receipt.is_some());
+    // Legs that carry no vector name no field, and the relays still compose
+    // the bound shards' receipts.
+    let mut unnamed = request.clone();
+    unnamed.k = 0;
+    unnamed.vector.clear();
+    unnamed.vector_field.clear();
+    let composed = client.shard_legs(unnamed).await.unwrap().into_inner();
+    assert!(composed.read_receipt.is_some());
     for field in ["signal", "body", "missing"] {
         let mut empty = request.clone();
         empty.k = 0;
         empty.vector.clear();
         empty.terms.clear();
         empty.global_doc_frequencies.clear();
-        empty.read_context.as_mut().unwrap().field = field.into();
+        empty.vector_field = field.into();
         assert_eq!(
             client.shard_legs(empty).await.unwrap_err().code(),
             Code::FailedPrecondition

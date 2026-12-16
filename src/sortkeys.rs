@@ -13,33 +13,31 @@ use std::cmp::Ordering;
 
 use crate::pb;
 
-/// Map-selector ordering and static type acknowledgement.
-pub const MAP_SORT_CONTRACT_VERSION: u32 = 1;
-
-/// Resolve the physical field named by an explicit column or map selector.
-/// Requiring exactly one keeps old public decoders from executing a fallback.
-pub fn target_field<'a>(
-    column: &'a str,
-    map: Option<&'a pb::MapRead>,
-) -> Result<&'a str, tonic::Status> {
-    match (column.is_empty(), map) {
-        (false, None) => Ok(column),
-        (true, Some(map)) if !map.column.is_empty() => Ok(&map.column),
-        _ => Err(tonic::Status::invalid_argument(
-            "sort/collapse requires exactly one nonempty column or map column selector",
-        )),
+/// The physical field a sort or collapse selector reads: its column, which a
+/// selector names whether or not a map key picks one of its entries.
+pub fn target_field(column: &str) -> Result<&str, tonic::Status> {
+    if column.is_empty() {
+        return Err(tonic::Status::invalid_argument(
+            "sort/collapse requires a nonempty column",
+        ));
     }
+    Ok(column)
 }
 
 /// Human-readable selector, without treating a map key as CEL source.
-pub fn target_name(column: &str, map: Option<&pb::MapRead>) -> String {
-    map.map_or_else(
-        || column.to_string(),
-        |m| format!("{}[{:?}]", m.column, m.key),
-    )
+pub fn target_name(column: &str, map_key: Option<&str>) -> String {
+    map_key.map_or_else(|| column.to_string(), |key| format!("{column}[{key:?}]"))
 }
 
-/// Validate every child's acknowledgement and static type before composition.
+/// The map entry a selector reads, absent for a plain column.
+pub fn map_read(column: &str, map_key: Option<&str>) -> Option<pb::MapRead> {
+    map_key.map(|key| pb::MapRead {
+        column: column.to_string(),
+        key: key.to_string(),
+    })
+}
+
+/// Validate every child's static type before composition.
 /// A map column can be typed while its key is absent from this child.
 pub fn validate_browse_metadata(
     sort: &[pb::BrowseSort],
@@ -47,13 +45,6 @@ pub fn validate_browse_metadata(
 ) -> Result<(), tonic::Status> {
     use pb::ScalarValueType as Type;
     let refuse = tonic::Status::failed_precondition;
-    if sort.iter().any(|s| s.map.is_some())
-        && response.sort_contract_version < MAP_SORT_CONTRACT_VERSION
-    {
-        return Err(refuse(
-            "shard omitted the map sort contract acknowledgement; update every node and relay",
-        ));
-    }
     if response.sort_columns_known.len() != sort.len()
         || response.sort_column_types.len() != sort.len()
     {
@@ -73,7 +64,7 @@ pub fn validate_browse_metadata(
             .map_err(|_| refuse("shard returned an unknown sort column type"))?;
         if kind == Type::Boolean
             || (known && kind == Type::Unspecified)
-            || (sort.map.is_none() && known != (kind != Type::Unspecified))
+            || (sort.map_key.is_none() && known != (kind != Type::Unspecified))
         {
             return Err(refuse(
                 "shard sort column type disagrees with its known flag",

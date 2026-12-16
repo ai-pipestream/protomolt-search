@@ -307,9 +307,12 @@ columns this shard does not declare"). Entry 0 is what an unqualified
 accepted, and such a query then searches that column without a refusal: `["title",
 "body"]` indexes both and answers a body term with no hits.
 
+**Embedding.** `MappedBind.vector_embedding` is required: the model id,
+dimension, similarity and normalization of the vector field
+([vector field identity](vector-field-binding.md#the-embedding)).
+
 **Analysis.** The native analyzer has no default spec. `MappedBind.field_analysis`
-must name every projected text path, the body included, and is mutually exclusive
-with the legacy `analysis` field; a path it names that the table lacks refuses
+must name every projected text path, the body included; a path it names that the table lacks refuses
 ("bound analysis field ... is absent from the shard"). Queries carry the same spec.
 A host without the Rust `body_spec()` helper builds it from the enum values:
 tokenizer 1 (whitespace), stemmer 2 (Porter), term-vector mode 1 (full),

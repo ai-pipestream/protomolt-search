@@ -48,6 +48,10 @@ impl Extractor {
                 "the document has no vector",
             ));
         }
+        if let Some(bound) = &self.bound_vector {
+            crate::mapped_vector::check_vector(bound, &vector)
+                .map_err(|refusal| refuse_at(&self.leaves[self.vector].path, refusal))?;
+        }
         if self.plan.dim != 0 && vector.len() != self.plan.dim as usize {
             return Err(refuse_at(
                 &self.leaves[self.vector].path,

@@ -3,19 +3,10 @@
 use super::*;
 
 #[tokio::test]
-async fn clocked_wal_catches_a_replica_up_idempotently() {
-    replicated_binding(false).await;
-}
-#[tokio::test]
-async fn explicit_analysis_replication_preserves_the_binding_and_is_idempotent() {
-    replicated_binding(true).await;
-}
-async fn replicated_binding(explicit: bool) {
+async fn clocked_wal_catches_a_replica_up_idempotently_and_preserves_the_binding() {
     let (analysis, _mock) = start_mock_analysis().await;
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "tvmapped_replication_{explicit}_{}",
-        std::process::id()
-    ));
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("tvmapped_replication_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let (primary, primary_handle) = start_empty_node(NodeConfig {
@@ -38,11 +29,7 @@ async fn replicated_binding(explicit: bool) {
     let response = client
         .ingest_mapped(tokio_stream::iter([
             IngestMappedRequest {
-                payload: Some(ingest_mapped_request::Payload::Bind(if explicit {
-                    explicit_bind()
-                } else {
-                    bind()
-                })),
+                payload: Some(ingest_mapped_request::Payload::Bind(bind())),
             },
             IngestMappedRequest {
                 payload: Some(ingest_mapped_request::Payload::RoutedDocument(
@@ -80,34 +67,32 @@ async fn replicated_binding(explicit: bool) {
         .expect("idempotent empty catch-up");
     assert!(second.clock >= first.clock);
 
-    if explicit {
-        let mut replica_client = NodeServiceClient::connect(replica.clone()).await.unwrap();
-        for extra in [false, true] {
-            let error = replica_client
-                .add_documents(tokio_stream::iter([
-                    pipestream_search::pb::AddDocumentsRequest {
-                        text: "rogue".into(),
-                        analysis: extra.then(pipestream_search::analyzer::body_spec),
-                        fields: if extra {
-                            vec![pipestream_search::pb::DocumentField {
-                                field: "meta_author".into(),
-                                text: "rogue".into(),
-                                analysis: None,
-                            }]
-                        } else {
-                            Vec::new()
-                        },
-                        ..Default::default()
+    let mut replica_client = NodeServiceClient::connect(replica.clone()).await.unwrap();
+    for extra in [false, true] {
+        let error = replica_client
+            .add_documents(tokio_stream::iter([
+                pipestream_search::pb::AddDocumentsRequest {
+                    text: "rogue".into(),
+                    analysis: extra.then(pipestream_search::analyzer::body_spec),
+                    fields: if extra {
+                        vec![pipestream_search::pb::DocumentField {
+                            field: "meta_author".into(),
+                            text: "rogue".into(),
+                            analysis: None,
+                        }]
+                    } else {
+                        Vec::new()
                     },
-                ]))
-                .await
-                .unwrap_err();
-            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert!(
-                error.message().contains("explicit mapped binding"),
-                "{error}"
-            );
-        }
+                    ..Default::default()
+                },
+            ]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            error.message().contains("explicit mapped binding"),
+            "{error}"
+        );
     }
 
     let source = NodeServiceClient::connect(primary)
@@ -132,19 +117,15 @@ async fn replicated_binding(explicit: bool) {
         &common::catalog::segment_bm25(&root.join("replica.tv"), 0),
     )
     .unwrap();
-    if explicit {
-        let generation = pipestream_search::reshard::resolve_gen(&pipestream_search::wal::wal_dir(
-            &root.join("primary.tv"),
-        ))
+    let generation = pipestream_search::reshard::resolve_gen(&pipestream_search::wal::wal_dir(
+        &root.join("primary.tv"),
+    ))
+    .unwrap();
+    let source_binding = pipestream_search::reshard::read_generation_binding(&generation)
+        .unwrap()
         .unwrap();
-        let source_binding = pipestream_search::reshard::read_generation_binding(&generation)
-            .unwrap()
-            .unwrap();
-        assert_eq!(source_binding.analysis_sha.len(), 64);
-        assert_eq!(replica_store.binding(), Some(&source_binding));
-    } else {
-        assert_eq!(replica_store.binding(), Some(&expected_binding()));
-    }
+    assert_eq!(source_binding, expected_binding());
+    assert_eq!(replica_store.binding(), Some(&source_binding));
     assert_eq!(
         replica_store.protobuf_source(0).unwrap(),
         Some((
@@ -254,6 +235,24 @@ async fn routed_mapped_ingest_uses_stable_keys_and_requires_one_generation() {
         assert_eq!(health.document_slots, 1);
     }
 
+    // A routed bind states its embedding even when it routes no document.
+    let unstated = RoutedMappedBind {
+        collection: String::new(),
+        required_topology_generation: 10,
+        bind: Some(MappedBind {
+            vector_embedding: None,
+            ..bind()
+        }),
+    };
+    let error = client
+        .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
+            payload: Some(routed_ingest_mapped_request::Payload::Bind(unstated)),
+        }]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(error.message().contains("vector_embedding is required"));
+
     let error = client
         .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
             payload: Some(routed_ingest_mapped_request::Payload::Bind(
@@ -331,4 +330,69 @@ async fn routed_mapped_ingest_uses_stable_keys_and_requires_one_generation() {
     for handle in handles {
         handle.abort();
     }
+}
+
+#[tokio::test]
+async fn a_stored_binding_without_an_analysis_contract_still_replicates() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "tvmapped_replication_contractless_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut nodes = Vec::new();
+    for name in ["primary.tv", "replica.tv"] {
+        nodes.push(
+            start_empty_node(NodeConfig {
+                index_path: Some(root.join(name)),
+                wal: true,
+                ..case_node_config(analysis.clone())
+            })
+            .await,
+        );
+    }
+    let stored = pipestream_search::postings::StoredBinding {
+        analysis_sha: String::new(),
+        analysis_contract: Vec::new(),
+        ..expected_binding()
+    };
+    NodeServiceClient::connect(nodes[0].0.clone())
+        .await
+        .unwrap()
+        .apply_wal_binding(pipestream_search::pb::ApplyWalBindingRequest {
+            plan_fingerprint: stored.plan_fingerprint.clone(),
+            body_path: stored.body_path.clone(),
+            vector_binding: stored.vector_binding.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    pipestream_search::replication::sync_once(&pipestream_search::replication::ReplicaCursor {
+        primary: nodes[0].0.clone(),
+        replica: nodes[1].0.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("catch-up of a binding without an analysis contract");
+    for name in ["primary.tv", "replica.tv"] {
+        let generation = pipestream_search::reshard::resolve_gen(&pipestream_search::wal::wal_dir(
+            &root.join(name),
+        ))
+        .unwrap();
+        let binding = pipestream_search::reshard::read_generation_binding(&generation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding, stored, "{name}");
+    }
+    // The replicated shard refuses a bind, which always carries a contract.
+    let refused = send(&nodes[1].0, bind(), vec![]).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
+    for (_, node) in nodes {
+        node.abort();
+        let _ = node.await;
+    }
+    mock.abort();
+    let _ = mock.await;
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -66,6 +66,8 @@ pub(super) struct PreparedSource {
     key: Vec<u8>,
     analysis: crate::mapped_analysis::MappedAnalysis,
     materialize: Option<crate::pb::MaterializeSpec>,
+    /// The stage's durable vector binding: every row is held to its embedding.
+    vector: crate::pb::MappedVectorBinding,
 }
 impl PreparedSource {
     pub(super) fn next(&mut self) -> Result<Option<IngestDoc>, Status> {
@@ -81,6 +83,8 @@ impl PreparedSource {
             field.analysis = self.analysis.fields.get(&field.field).cloned();
         }
         req.materialize = self.materialize.clone();
+        crate::mapped_vector::check_vector(&self.vector, &row.vector)
+            .map_err(Status::invalid_argument)?;
         Ok(Some(IngestDoc {
             req,
             vector: Some(row.vector),
@@ -88,6 +92,13 @@ impl PreparedSource {
             logged: false,
         }))
     }
+}
+
+/// The vector binding a stage's bind recorded.
+fn stage_vector(shadow: &NodeServiceImpl) -> Result<crate::pb::MappedVectorBinding, Status> {
+    read_shard(&shadow.state)
+        .stored_vector_binding()?
+        .ok_or_else(|| Status::data_loss("the stage recorded no vector binding"))
 }
 
 /// The target's read version, binding and provider shape captured for one stage.
@@ -138,9 +149,12 @@ impl NodeServiceImpl {
         let target = self.stage_target()?;
         let mut info = stage_info(&batch, &target.expected);
         if batch.deleted {
-            if !request.field_analysis.is_empty() || request.materialize.is_some() {
+            if !request.field_analysis.is_empty()
+                || request.materialize.is_some()
+                || request.vector_embedding.is_some()
+            {
                 return Err(Status::invalid_argument(
-                    "deletion staging cannot declare analysis or materialization",
+                    "deletion staging cannot declare analysis, materialization or an embedding",
                 ));
             }
             return Ok(StagedDocumentCandidate {
@@ -173,7 +187,7 @@ impl NodeServiceImpl {
             collection: self.config.collection.clone(),
             field_analysis: request.field_analysis,
             materialize: request.materialize.clone(),
-            ..Default::default()
+            vector_embedding: request.vector_embedding,
         };
         let (directory, shadow, analysis) = self.open_stage_shadow(bind, target).await?;
         let input = PreparedSource {
@@ -182,6 +196,7 @@ impl NodeServiceImpl {
             key: batch.document_key,
             analysis,
             materialize: request.materialize,
+            vector: stage_vector(&shadow)?,
         };
         if shadow.ingest_prepared(input).await? != info.rows {
             return Err(Status::data_loss(
@@ -295,7 +310,7 @@ impl NodeServiceImpl {
             let shadow = Self::new(index, config).with_phrase_index(phrases);
             let (_, analysis) = shadow.bind_mapped(&bind)?;
             if bound.is_some() && bound != read_shard(&shadow.state).mapped_binding {
-                return Err(Status::failed_precondition("projection differs from the target's durable mapping, analysis or materialization binding"));
+                return Err(Status::failed_precondition("projection differs from the target's durable mapping, analysis, materialization or embedding binding"));
             }
             Ok::<_, Status>((directory, shadow, analysis))
         })

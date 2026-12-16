@@ -201,6 +201,7 @@ async fn signature(node: &Node) -> Signature {
     vector[0] = 1.0;
     let vectors = client
         .exact_vector_rescore(ExactVectorRescoreRequest {
+            field: "vector".into(),
             vector,
             candidate_ids: vec![0, 1],
             ..Default::default()

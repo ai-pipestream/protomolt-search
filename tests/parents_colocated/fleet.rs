@@ -120,6 +120,7 @@ pub(super) async fn stream_scan(
     exact: bool,
 ) -> tonic::Streaming<StreamSearchResponse> {
     let start = stream_search_request::Payload::Start(StartStreamSearch {
+        vector_field: "vector".into(),
         vector: chunk_vector(0),
         collapse_parents: collapse,
         exact_fp32_scan: exact,
@@ -150,6 +151,7 @@ pub(super) async fn shard_answers(
     collapse: bool,
 ) -> [bool; 3] {
     let start = search_shard_request::Payload::Start(StartShardSearch {
+        vector_field: "vector".into(),
         vector: chunk_vector(0),
         k: K,
         collapse_parents: collapse,

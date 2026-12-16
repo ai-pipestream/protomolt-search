@@ -989,11 +989,15 @@ message SortValue {
 // One sort key: an i64, u64, f64, or facet column, or one of the lineage
 // keys `parent_id` / `group_id`, ascending or descending.
 message BrowseSort {
+  reserved 3;
+  reserved "map";
+  // Required. With `map_key`, the map column that holds the entry.
   string column = 1;
   bool descending = 2;
-  // Exactly one of column or map must be set. Includes the empty string key.
-  // Requires sort_contract_version >= 1 on every child response.
-  MapRead map = 3;
+  // Present = order by this entry of the map column `column`; the empty
+  // key is a valid entry. Absent = `column` is a plain column or a
+  // lineage key.
+  optional string map_key = 4;
 }
 
 // Resolved scalar type for sorting and projected-value merging. UNSPECIFIED
@@ -1046,9 +1050,8 @@ message BrowseShardResponse {
   bytes stats_incarnation = 13;
   bytes visibility_fingerprint = 14;
   repeated bool visibility_columns_known = 15;
-  // Version 1 acknowledges map selectors and static map types, including empty
-  // columns. Required for any map sort; omission from any child refuses.
-  uint32 sort_contract_version = 16;
+  reserved 16;
+  reserved "sort_contract_version";
 }
 
 message FilterBitmapRequest {
@@ -1092,9 +1095,9 @@ message VectorBitmapRequest {
   // Restricted membership requires document metadata satisfying this predicate.
   // Unrestricted membership retains vector-only rows.
   DocumentVisibility visibility = 1;
-  // Exact indexed vector name. Empty selects the shard's single vector index
-  // without a field restriction. A named request requires the node's durable
-  // mapped vector declaration.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 2;
 }
 
@@ -1479,9 +1482,10 @@ message SearchShardRequest {
 // Opens a shard scan. Exactly one per `SearchShard` stream, first message.
 // Trusted planner context for a physical vector scan. This is not a credential.
 // Presence opts into ReadReady before any floor, candidate, or completion frame.
+// The field read is named on the scan request itself, with or without a context.
 message VectorReadContext {
-  // Exact indexed vector name; empty cannot satisfy a field-restricted grant.
-  string field = 1;
+  reserved 1;
+  reserved "field";
   DocumentVisibility visibility = 2;
   // Both identify the admitted physical version; zero/empty offers no claim.
   uint64 expected_stats_epoch = 3;
@@ -1540,8 +1544,12 @@ message StartShardSearch {
   // Compiled filter tree (see FilterExpr), ANDed with `geo_filters`
   // when both are set. Absent = no filter.
   FilterExpr filter = 7;
-  // Opt-in field, authority-view and generation handshake before scan output.
+  // Opt-in authority-view and generation handshake before scan output.
   VectorReadContext read_context = 8;
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
+  string vector_field = 23;
   // The enumerate threshold of a filtered search on a provider with filter
   // regimes (docs/hnsw.md, "Filters"): a segment whose mask allows at most
   // this many rows is scored row by row, exactly, and a larger one is
@@ -1805,8 +1813,12 @@ message StartStreamSearch {
   // Absent preserves the Batch -> Summary protocol. A requesting client
   // must require IdentityReady; a Summary alone is not identity support.
   StreamIdentityLimits identity_limits = 8;
-  // Opt-in field, authority-view and generation handshake before scan output.
+  // Opt-in authority-view and generation handshake before scan output.
   VectorReadContext read_context = 9;
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
+  string vector_field = 26;
   // How many candidates the planner asked the shard to consider for this
   // query: the request's k. A configured-ANN provider (hnsw) walks its
   // graph to this depth and refuses the scan without it, since the beam is
@@ -2384,10 +2396,9 @@ message SearchRequest {
   // default; an unknown name, or no name where named collections exist
   // and no default is configured, refuses by name.
   string collection = 7;
-  // Exact indexed vector name. A named read requires a durable mapped binding
-  // and compatible read receipts from every product shard. Empty selects the
-  // shard's single vector index without a field restriction; it cannot
-  // satisfy a field-restricted grant.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 8;
   // The enumerate threshold the shards answer the filter under, as
   // `StartShardSearch.enumerate_max_rows`. Absent = each provider's own.
@@ -4865,6 +4876,9 @@ message HybridShardRequest {
   bytes expected_stats_incarnation = 17;
   // Same opt-in read contract as ShardLegsRequest; both legs share the view.
   VectorReadContext read_context = 18;
+  // Required when the vector leg runs: the exact name of the vector field,
+  // which a shard refuses unless it is the one it declares.
+  string vector_field = 29;
   // When true, each returned `HybridLegHit` carries inline `rerank_candidate` (#105).
   bool include_rerank_candidate = 19;
   // Dense vector-leg execution controls forwarded to the shard.
@@ -5022,6 +5036,8 @@ message HybridSearchRequest {
   optional uint32 shard_timeout_ms = 26;
   optional uint32 query_timeout_ms = 27;
   bool include_shard_stats = 28;
+  // Required, as `SearchRequest.field`.
+  string field = 29;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5159,10 +5175,13 @@ message ShardLegsRequest {
   // 32-byte opaque lifetime identity, paired with the statistics epoch.
   // Nonzero claims require both; replacements generate a fresh identity.
   bytes expected_stats_incarnation = 14;
-  // Trusted planner's vector field, authority view and physical read claim.
+  // Trusted planner's authority view and physical read claim.
   // Applies to both legs, including empty or disabled legs. An opt-in caller
   // must validate read_receipt before consuming the response.
   VectorReadContext read_context = 15;
+  // Required when the vector leg runs: the exact name of the vector field,
+  // which a shard refuses unless it is the one it declares.
+  string vector_field = 26;
   // When true, each returned `RawLegHit` carries inline `rerank_candidate` (#105).
   bool include_rerank_candidate = 16;
   // Dense vector-leg execution controls forwarded to the shard.
@@ -5367,8 +5386,9 @@ message VectorRescoreRequest {
   // Global candidate doc ids to score. Ids outside this shard's range,
   // or beyond its live slots, are ignored.
   repeated uint64 candidate_ids = 2;
-  // Exact indexed name, checked against the generation binding. Empty reads
-  // without a field restriction and cannot establish a field permission.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 3;
   // Authority predicate supplied by a trusted planner, not a credential.
   DocumentVisibility visibility = 4;
@@ -5769,18 +5789,24 @@ message Explanation {
 
 // One sort key (docs/query-api.md "Sorting").
 message QuerySort {
-  // An i64, u64, f64, or facet column, or `parent_id` / `group_id`.
+  reserved 3;
+  reserved "map";
+  // Required. An i64, u64, f64, or facet column, or `parent_id` /
+  // `group_id`; with `map_key`, a string or numeric map column.
   string column = 1;
   bool descending = 2;
-  // A string or numeric map entry. Exactly one of column or map must be set.
-  // Empty keys are valid. Absent entries are excluded from the sorted set.
-  MapRead map = 3;
+  // Present = order by this entry of the map column `column`; the empty
+  // key is a valid entry. Absent entries are excluded from the sorted set.
+  optional string map_key = 4;
 }
 
 // A collapse (docs/query-api.md "Collapse").
 message CollapseSpec {
-  // The key: an i64, u64 or facet column, or the lineage keys `parent_id` /
-  // `group_id`. A document without a value forms no group and is
+  reserved 3;
+  reserved "map";
+  // Required. The key: an i64, u64 or facet column, or the lineage keys
+  // `parent_id` / `group_id`; with `map_key`, a string, i64 or u64 map
+  // column. A document without a value forms no group and is
   // dropped from a collapsed result, as the sort rule drops it.
   string column = 1;
   // Hits listed per group, the representative first; 0 lists the
@@ -5788,9 +5814,10 @@ message CollapseSpec {
   // complete (no hit outside the served candidate pool can belong in
   // it).
   uint32 inner_hits = 2;
-  // A string, i64 or u64 map entry. Exactly one of column or map must be set.
-  // Absent entries form no group; floating map values are not group identities.
-  MapRead map = 3;
+  // Present = group by this entry of the map column `column`; the empty
+  // key is a valid entry. Absent entries form no group; floating map
+  // values are not group identities.
+  optional string map_key = 4;
 }
 
 // One node of the selection tree.
@@ -5969,10 +5996,9 @@ message DenseQuery {
   DenseQualityPolicy quality = 3;
   // Candidate selection contract. UNSPECIFIED is refused.
   DenseExecutionMode execution_mode = 4;
-  // Exact indexed vector name. A named read requires a durable mapped binding
-  // and compatible read receipts from every product shard. Empty selects the
-  // shard's single vector index without a field restriction; it cannot
-  // satisfy a field-restricted grant.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 5;
   // Requested score precision; AUTO is the provider's native precision.
   DensePrecisionRequest precision = 6;
@@ -6520,6 +6546,8 @@ message OptimizeDensePolicyRequest {
   // Write the policy to the coordinator's configured policy path and serve
   // it immediately; refused without a configured path.
   bool install = 8;
+  // Required: the vector field the sweep measures, as `SearchRequest.field`.
+  string field = 9;
 }
 
 message OptimizeDensePolicyResponse {
@@ -7006,6 +7034,32 @@ message MappedPlan {
   IndexDefinition index_definition = 12;
 }
 
+// The embedding a vector field holds, stated by the client that embedded the
+// vectors: model, dimension, similarity and normalization. It is independent
+// of any EmbeddingSpec hint in the descriptor. Nothing is defaulted.
+message VectorEmbedding {
+  // Exact embedding model id.
+  string model = 1;
+  // Positive dimension of the model's vectors. It equals the dimension the
+  // descriptor declares for the field, when it declares one.
+  uint32 dims = 2;
+  // The similarity the vectors are compared under. The engine scores inner
+  // products.
+  VectorEmbeddingSimilarity similarity = 3;
+  // The vectors are L2-normalized. Every ingested vector must then have unit
+  // length. Required for COSINE.
+  bool normalize = 4;
+}
+
+enum VectorEmbeddingSimilarity {
+  // Refused: a binding names its similarity.
+  VECTOR_EMBEDDING_SIMILARITY_UNSPECIFIED = 0;
+  VECTOR_EMBEDDING_SIMILARITY_DOT_PRODUCT = 1;
+  VECTOR_EMBEDDING_SIMILARITY_MAX_INNER_PRODUCT = 2;
+  // Served as the inner product of unit vectors, so it requires normalize.
+  VECTOR_EMBEDDING_SIMILARITY_COSINE = 3;
+}
+
 // Canonical vector identity derived from MappedPlan. The current plan supports
 // exactly one vector plane. Runtime enforcement must also verify the durable
 // shard binding; this message alone cannot authorize a request.
@@ -7013,9 +7067,14 @@ message MappedVectorBinding {
   uint32 format_version = 1;
   string field = 2;
   string source_path = 3;
-  // Zero means the descriptor leaves the dimension to the first document.
+  // In a derived plan, the dimension the descriptor declares, zero when it
+  // declares none. In a durable binding, always the embedding's dimension.
   uint32 declared_dimensions = 4;
   string plan_fingerprint = 5;
+  // The embedding the field's vectors come from. Absent in a derived plan,
+  // which is a schema property; required in a durable binding, where the
+  // bind declares it (MappedBind.vector_embedding).
+  VectorEmbedding embedding = 6;
 }
 
 // One message on the IngestMapped stream: the bind first, then
@@ -7062,11 +7121,8 @@ message MappedBind {
   // their engine names.
   string body_path = 4;
 
-  // Body analysis options for every document on the stream. Absent =
-  // sidecar defaults, the same rule as AddDocumentsRequest.analysis.
-  // With no field_analysis, non-body text uses sidecar defaults.
-  // Mutually exclusive with field_analysis. Analyzer names remain labels.
-  AnalysisSpec analysis = 5;
+  reserved 5;
+  reserved "analysis";
 
   // CEL materialization (docs/cel-values.md) applied to every mapped
   // document: derived columns computed from the document's OWN mapped
@@ -7077,18 +7133,22 @@ message MappedBind {
   // The collection this bind writes into; a node of another
   // collection refuses (docs/collections.md).
   string collection = 7;
-  // Explicit analysis for EVERY projected TEXT path, including the body.
-  // Paths are source-relative (e.g. nested.caption), not engine column names.
-  // Duplicate, unknown, non-text, missing paths and absent specs refuse.
-  // Specs must name explicit nonzero enums; token/normalized-stem sources
-  // require nonempty normalizer chains. Server defaults are refused.
-  // Order does not matter. The complete contract is bound even on an empty
-  // stream; Flush makes it durable. Changing it requires rebuilding from sources.
-  // Empty selects body-only analysis.
+  // REQUIRED: explicit analysis for EVERY projected TEXT path, including
+  // the body. Paths are source-relative (e.g. nested.caption), not engine
+  // column names. Duplicate, unknown, non-text, missing paths and absent
+  // specs refuse. Specs must name explicit nonzero enums; token/normalized-stem
+  // sources require nonempty normalizer chains. Server defaults are refused.
+  // Analyzer names remain labels. Order does not matter. The complete contract
+  // is bound even on an empty stream; Flush makes it durable. Changing it
+  // requires rebuilding from sources.
   repeated MappedFieldAnalysis field_analysis = 8;
   // The same explicit policy reviewed through PlanIndex. The node re-derives
   // it and verifies expected_fingerprint before accepting any source rows.
   IndexDefinition index_definition = 9;
+  // REQUIRED: the embedding the plan's vector field holds. The shard is
+  // durably bound to its four values, and a later bind that states others is
+  // refused.
+  VectorEmbedding vector_embedding = 10;
 }
 
 message MappedFieldAnalysis {
@@ -8566,7 +8626,9 @@ message BooleanPlanLexical {
 // A dense clause: the universe of rows with a vector. Scored with the
 // provider's calibrated products, or the FP32 rows when `exact_fp32`.
 message BooleanPlanDense {
-  // Exact indexed vector field; empty selects the shard's single vector index.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 3;
   repeated float vector = 1;
   bool exact_fp32 = 2;

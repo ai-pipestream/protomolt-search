@@ -66,7 +66,7 @@ cargo build --release
 # "coordinator"). It invents a small demo corpus and runs one search.
 ./target/release/pipestream-search --role=both \
     --demo-vectors=20000 --dim=128 --bit-width=4 --allow-plaintext \
-    --nodes=127.0.0.1:50051 --demo-query
+    --vector-field=embedding --nodes=127.0.0.1:50051 --demo-query
 ```
 
 ### 2. Real documents, real cluster (Docker)
@@ -445,12 +445,12 @@ cargo build --release
 # on a 20% sample and seeded), one self-issued search at the end.
 ./target/release/pipestream-search --role=both \
     --demo-vectors=20000 --dim=128 --bit-width=4 --allow-plaintext \
-    --nodes=127.0.0.1:50051 --demo-query
+    --vector-field=embedding --nodes=127.0.0.1:50051 --demo-query
 
 # A real shard node over a persisted embedded-TurboVec image.
 ./target/release/pipestream-search --role=node \
     --vector-backend=embedded-turbovec --index=/data/shard-0.tv \
-    --slot-offset=0 --node-listen=0.0.0.0:50051
+    --vector-field=embedding --slot-offset=0 --node-listen=0.0.0.0:50051
 
 # A coordinator over three nodes.
 ./target/release/pipestream-search --role=coordinator \
@@ -517,6 +517,7 @@ floor_sharing = true
 bm25_stream = true                              # exact lexical candidates; false is the unary A/B route
 floor_delta = 0.0                              # min raise before a floor publishes (0 = every raise)
 vector_backend = "embedded-turbovec"            # default provider for shards
+vector_field = "embedding"                     # required: the name every vector read must give (per shard: [[shards]] vector_field)
 shard_timeout_ms = 120000                      # safety timeout on one shard's part of a query
 query_timeout_ms = 120000                      # safety timeout on a whole query
 allow_partial_results = true                   # answer with QUERY_STATUS_WARN without a shard that cannot answer
@@ -770,6 +771,7 @@ turbo-kserve --listen=127.0.0.1:59101 &
 
 # 2. a pipestream-search node+coordinator pointed at it
 pipestream-search --role=both --index=/tmp/tv-live/shard-0.tv \
+    --vector-field=embedding \
     --node-listen=127.0.0.1:50051 --coord-listen=127.0.0.1:50050 \
     --nodes=127.0.0.1:50051 --analysis-addr=127.0.0.1:59101 &
 
@@ -1274,6 +1276,7 @@ runs shard 1. Static membership — both configs list the same node set.
    [[shards]]
    listen = "0.0.0.0:50051"
    index = "/data/turbovec/shard-1.tv"
+   vector_field = "embedding"
    slot_offset = 50000          # = vectors in shard 0 (contiguous offsets)
    ```
 
@@ -1289,6 +1292,7 @@ runs shard 1. Static membership — both configs list the same node set.
    [[shards]]
    listen = "0.0.0.0:50051"
    index = "/data/turbovec/shard-0.tv"
+   vector_field = "embedding"
    slot_offset = 0
    ```
 
@@ -1299,7 +1303,8 @@ runs shard 1. Static membership — both configs list the same node set.
 
    ```bash
    pipestream-search --role=coordinator --nodes=host-a:50051,host-b:50051 \
-       --coord-listen=127.0.0.1:59999 --demo-query --query-dim=128
+       --coord-listen=127.0.0.1:59999 --demo-query --query-dim=128 \
+       --vector-field=embedding
    ```
 
    (spins a throwaway coordinator against the running nodes and prints the
@@ -1314,10 +1319,10 @@ runs shard 1. Static membership — both configs list the same node set.
    ```bash
    # per shard, on the machine owning it (setsid to survive ssh):
    setsid nohup pipestream-search --role=node --index=/tmp/wiki-shards/shard-N.tv \
-       --slot-offset=OFFSET --node-listen=0.0.0.0:PORT \
+       --vector-field=embedding --slot-offset=OFFSET --node-listen=0.0.0.0:PORT \
        --floor-sharing=true  > node-sharing.log 2>&1 &
    setsid nohup pipestream-search --role=node --index=/tmp/wiki-shards/shard-N.tv \
-       --slot-offset=OFFSET --node-listen=0.0.0.0:PORT2 \
+       --vector-field=embedding --slot-offset=OFFSET --node-listen=0.0.0.0:PORT2 \
        --floor-sharing=false > node-nosharing.log 2>&1 &
 
    # then, anywhere with corpus access for probe vectors:
@@ -2195,8 +2200,13 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
 - **Vector field identity (2026-09-06, feature branch).** Indexing plans expose
   a typed vector binding with its indexed name, source path, dimension and plan
   fingerprint. Planning and mapped bind refuse names shared with other planes.
-  Durable binding and query enforcement remain in progress. See
-  [vector field binding](docs/vector-field-binding.md).
+  See [vector field binding](docs/vector-field-binding.md).
+- **Embedding binding (#392).** `MappedBind.vector_embedding` is required and
+  states the model id, dimension, similarity and normalization of the vector
+  field. The shard stores it in its durable binding and refuses another
+  embedding, a vector of another dimension, a non-unit vector under
+  `normalize`, and any stored binding that carries none. See
+  [the embedding](docs/vector-field-binding.md#the-embedding).
 
 - **Scoped lineage reads (2026-09-06, feature branch).** Candidate parent/group
   resolution applies document views and admitted physical versions. Collapse
@@ -2285,12 +2295,13 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   unknown. See [query analysis](docs/descriptor-mappings.md#query-analysis-identity-2026-09-05-feature-branch).
 
 - **Explicit mapped text analysis (2026-09-05, feature branch).**
-  `MappedBind.field_analysis` supplies specifications for every projected TEXT
-  path, including native nested/wrapped non-body fields. The full resolved
+  `MappedBind.field_analysis` is required and supplies specifications for every
+  projected TEXT path, including native nested/wrapped non-body fields; the
+  body-only `MappedBind.analysis` is retired. The full resolved
   contract and digest persist across empty-stream restart, sealing, compaction,
   resharding and replication. Absent fields retain their analysis fingerprints.
-  Explicit bindings use BM25 kind 12 and WAL format 4; legacy bindings remain
-  readable. See [mapped analysis](docs/descriptor-mappings.md#explicit-mapped-analysis-2026-09-05-feature-branch).
+  Bindings use BM25 kind 12 and WAL format 4; a stored binding without an
+  analysis contract remains readable but matches no bind. See [mapped analysis](docs/descriptor-mappings.md#explicit-mapped-analysis-2026-09-05-feature-branch).
 
 - **Scalar wrapper projection (2026-09-05, feature branch).** Standard scalar
   wrappers project at their declared field paths and retain message presence.

@@ -81,9 +81,7 @@ impl CoordinatorServiceImpl {
         ids: &[u64],
         field: &str,
     ) -> Result<super::super::ExactRerankScores, Status> {
-        if let Some(fields) = &self.field_permissions {
-            fields.vector(field)?;
-        }
+        self.for_vector_field(field)?;
         if self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
             let result = Box::pin(pinned.exact_vector_scores(vector, ids, field)).await;
@@ -96,15 +94,6 @@ impl CoordinatorServiceImpl {
             return Err(Status::invalid_argument(
                 "FP32 rerank needs a non-empty query vector",
             ));
-        }
-        if ids.is_empty() && field.is_empty() && self.document_visibility.is_none() {
-            return Ok(ExactRerankScores {
-                scores: HashMap::new(),
-                rows: 0,
-                logical_bytes: 0,
-                pages_touched: 0,
-                tasks: 0,
-            });
         }
         self.refuse_kept_rows(ids, "FP32 rerank")?;
         let mut requested = ids.to_vec();

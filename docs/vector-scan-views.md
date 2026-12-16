@@ -1,7 +1,8 @@
 # Authority views in vector scans
 
+Every scan start names its vector field in `vector_field`.
 `StartShardSearch.read_context` and `StartStreamSearch.read_context` opt into a
-`VectorReadContext`. It names the indexed vector field, the authority's document
+`VectorReadContext`. It carries the authority's document
 view, and an optional admitted physical epoch/incarnation. This extends the
 [field-aware membership and candidate-score contract](vector-field-reads.md) to
 the scan kernels that supply top-k, live floors and streamed candidates.
@@ -39,7 +40,7 @@ and then scan a different generation of the same size.
 Parent maps now carry a `StatsClaim`. A cached map must match both that claim
 and the requested row count. Publishing a newly built map verifies the claim
 under the write lock; taking the scan's final read lock verifies it again.
-A concurrent change refuses the scan, including an unscoped legacy scan, rather
+A concurrent change refuses the scan, including an unscoped scan, rather
 than returning parent groups from a different generation. This fixes cache
 consistency; it does not make the existing fallback parent IDs stable public
 document keys. The shared mutation version conservatively invalidates this cache
@@ -49,13 +50,13 @@ it. No fleet performance claim is made for that cost.
 ## Consumers and compatibility
 
 The context and receipt are trusted-planner metadata, not credentials. A
-consumer opting in must require ReadReady first, validate the field, authority
+consumer opting in must require ReadReady first, validate the binding, authority
 view, column handshake and admitted version, and only then consume scan output.
 It must require every participating shard to finish. Receiving a receipt alone
 is not successful scan completion or durable storage acknowledgment.
 
-The coordinator now supplies read contexts for named or authority-scoped vector
-scans. `SearchRequest.field` and `DenseQuery.field` carry the indexed name through
+The coordinator supplies read contexts for vector scans under a document view
+or a field grant. `SearchRequest.field` and `DenseQuery.field` carry the indexed name through
 selection and candidate scoring. A barrier validates all initial receipts before
 sharing floors, merging candidates or publishing provisional results. Readers
 stop after their initial receipt until the whole read set is admitted; failures

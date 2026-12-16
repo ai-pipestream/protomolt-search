@@ -140,14 +140,17 @@ fn plan_and_ingest(handle: u64) {
     let plan = planned.plan.expect("mobile fixture plan");
     assert_eq!(plan.index_definition, Some(definition.clone()));
     let bind = MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         collection: String::new(),
         descriptor_set,
         message_type: "private.v1.Record".into(),
+        field_analysis: plan.text_analysis(&body_spec()),
         expected_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        analysis: Some(body_spec()),
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: Some(definition),
     };
     let ingest = MobileIngestMappedBatch {
@@ -205,6 +208,7 @@ fn lifecycle_stream_persistence_and_no_egress_cross_the_byte_abi() {
     let request = MobileOpenRequest {
         shards: vec![MobileShardConfig {
             index_path: root.join("private.tv").to_string_lossy().into_owned(),
+            vector_field: Some("semantic".into()),
             facet_fields: vec!["id".into()],
             ..Default::default()
         }],

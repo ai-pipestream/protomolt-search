@@ -35,6 +35,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: N_DOCS as u32,
             projections: [
                 "price",
@@ -100,6 +101,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     let filtered: Vec<u64> = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: N_DOCS as u32,
             filter: "year >= 1992 && price > 0.0".into(),
             ..Default::default()
@@ -119,6 +121,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     // embedding returns doc 2 first.
     let top = coordinator
         .search(Request::new(SearchRequest {
+            field: "embedding".into(),
             k: 1,
             vector: embedding_of(2),
             ..Default::default()
@@ -314,6 +317,7 @@ async fn closed_enum_unknowns_preserve_presence_and_prior_values_in_query() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: 3,
             projections: vec![NamedProjection {
                 name: "status".into(),
@@ -352,6 +356,7 @@ async fn lockstep_refusal_when_document_leg_is_ahead() {
     let (tx, rx) = mpsc::channel(4);
     tx.send(AddDocumentsRequest {
         text: "a plain document with no vector".into(),
+        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     })
     .await
@@ -360,4 +365,34 @@ async fn lockstep_refusal_when_document_leg_is_ahead() {
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
 
     expect_refusal(send(&addr, bind(), vec![doc(0).encode()]).await, "lockstep");
+}
+
+#[tokio::test]
+async fn a_bind_whose_vector_field_differs_from_the_node_setting_is_refused() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (address, node) = start_empty_node(NodeConfig {
+        vector_field: "vector".into(),
+        ..case_node_config(analysis)
+    })
+    .await;
+    let refused = send(&address, bind(), vec![]).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    for needle in ["\"embedding\"", "\"vector\"", "--vector-field"] {
+        assert!(refused.message().contains(needle), "{refused}");
+    }
+    // The refused bind left the shard unbound, declaring its own setting.
+    let mut client = NodeServiceClient::connect(address).await.unwrap();
+    for (field, bound) in [("vector", true), ("embedding", false)] {
+        let membership = client
+            .resolve_vector_bitmap(pipestream_search::pb::VectorBitmapRequest {
+                field: field.into(),
+                visibility: None,
+            })
+            .await;
+        assert_eq!(membership.is_ok(), bound, "{field}");
+    }
+    node.abort();
+    let _ = node.await;
+    mock.abort();
+    let _ = mock.await;
 }

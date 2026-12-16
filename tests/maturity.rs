@@ -69,7 +69,8 @@ async fn cluster_health_reports_reachable_and_unreachable_targets() {
         format!("http://{}", l.local_addr().unwrap())
     };
     let coordinator = CoordinatorServiceImpl::new(vec![cluster.node_addrs[0].clone(), dead])
-        .with_replicas(vec![None, Some(cluster.node_addrs[1].clone())]);
+        .with_replicas(vec![None, Some(cluster.node_addrs[1].clone())])
+        .with_vector_field("vector");
     let report = coordinator
         .cluster_health(Request::new(ClusterHealthRequest {
             collection: String::new(),
@@ -103,8 +104,9 @@ async fn replica_failover_returns_identical_results() {
     };
     let mut addrs = cluster.node_addrs.clone();
     let real = std::mem::replace(&mut addrs[1], dead);
-    let coordinator =
-        CoordinatorServiceImpl::new(addrs).with_replicas(vec![None, Some(real), None]);
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_replicas(vec![None, Some(real), None])
+        .with_vector_field("vector");
 
     let result = coordinator
         .fanout_search("failover-test", &query, K, false, &Default::default())
@@ -129,7 +131,8 @@ async fn hedged_query_returns_identical_results() {
             shard_timeout: std::time::Duration::from_secs(30),
             hedge_delay: Some(std::time::Duration::from_millis(1)),
             ..Default::default()
-        });
+        })
+        .with_vector_field("vector");
 
     for round in 0..5 {
         let result = coordinator
@@ -168,7 +171,8 @@ async fn hedge_counters_record_a_fired_leg() {
             shard_timeout: std::time::Duration::from_secs(30),
             hedge_delay: Some(std::time::Duration::from_millis(100)),
             ..Default::default()
-        });
+        })
+        .with_vector_field("vector");
 
     let result = coordinator
         .fanout_search("hedge-counter-test", &query, K, false, &Default::default())
@@ -190,10 +194,12 @@ async fn the_shard_timeout_fires_on_a_hanging_node() {
     let (hanging, guard) = hanging_addr().await;
     let mut addrs = cluster.node_addrs.clone();
     addrs[2] = hanging;
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_limits(FanoutLimits {
-        shard_timeout: std::time::Duration::from_millis(300),
-        ..Default::default()
-    });
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_limits(FanoutLimits {
+            shard_timeout: std::time::Duration::from_millis(300),
+            ..Default::default()
+        })
+        .with_vector_field("vector");
 
     let query = unit_vectors(1, DIM, 0xDEAD_11E5);
     let err = coordinator
@@ -216,9 +222,10 @@ async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
     let (hanging, guard) = hanging_addr().await;
     let mut addrs = cluster.node_addrs.clone();
     addrs[2] = hanging.clone();
-    let coordinator = CoordinatorServiceImpl::new(addrs);
+    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
 
     let request = SearchRequest {
+        field: "vector".into(),
         vector: unit_vectors(1, DIM, 0xDEAD_11E5),
         k: K,
         allow_partial_results: Some(true),
@@ -283,7 +290,8 @@ async fn pooled_channel_reconnects_after_node_restart() {
             .serve_with_incoming(nodelay_incoming(listener)),
     );
 
-    let coordinator = CoordinatorServiceImpl::new(vec![format!("http://{addr}")]);
+    let coordinator =
+        CoordinatorServiceImpl::new(vec![format!("http://{addr}")]).with_vector_field("vector");
     let query = unit_vectors(1, DIM, 0x2EC0_44EC);
     let expected = monolithic_topk(&monolithic, &query, K as usize);
     let before = coordinator
@@ -364,7 +372,7 @@ async fn floor_delta_gate_never_changes_results() {
         handles.push(handle);
     }
 
-    let coordinator = CoordinatorServiceImpl::new(addrs);
+    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
     let query = unit_vectors(1, DIM, 0xDE17_A001);
     let expected = monolithic_topk(&monolithic, &query, K as usize);
     let result = coordinator

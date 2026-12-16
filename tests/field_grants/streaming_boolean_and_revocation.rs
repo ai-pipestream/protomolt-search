@@ -122,7 +122,7 @@ async fn field_granted_boolean_browse_and_boost_queries_match_unrestricted_execu
         QueryRequest {
             selection: Some(filter),
             sort: vec![QuerySort {
-                map: None,
+                map_key: None,
                 column: "boost".into(),
                 descending: true,
             }],

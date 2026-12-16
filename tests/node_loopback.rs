@@ -31,6 +31,7 @@ async fn drive_scan(addr: &str, query: &[f32], inject_floor: Option<f32>) -> Sca
     let (tx, rx) = mpsc::channel::<SearchShardRequest>(8);
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            vector_field: "vector".into(),
             request_id: "loopback".to_string(),
             k: K,
             vector: query.to_vec(),

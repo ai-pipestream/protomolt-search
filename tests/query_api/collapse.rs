@@ -7,7 +7,7 @@ async fn collapse_groups_the_pool_by_key_with_inner_hits_and_pages() {
     let (coordinator, qvec, _handles) = start_fleet().await;
     let collapse = |column: &str, inner_hits: u32| {
         Some(CollapseSpec {
-            map: None,
+            map_key: None,
             column: column.into(),
             inner_hits,
         })
@@ -255,7 +255,7 @@ async fn collapse_groups_the_pool_by_key_with_inner_hits_and_pages() {
             selection: Some(lexical_leaf("lex", "document")),
             collapse: collapse("court", 1),
             sort: vec![QuerySort {
-                map: None,
+                map_key: None,
                 column: "year".into(),
                 descending: true,
             }],

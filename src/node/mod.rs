@@ -112,12 +112,14 @@ pub(in crate::node) use self::shard::{
     live_field_stats, projected_value, prune_segments, resolve_shard_filters,
     score_exact_slots_checked, uint_min_max_as_f64, unknown_range_counts, validate_lat_lon,
     AdmittedDocPass, DocPassSpec, EmptyColumns, IngestGuard, ResolvedShardFilters, SegmentPrune,
-    ShardFilterInputs, ShardNumericRead,
+    ShardFilterInputs, ShardNumericRead, VectorRead,
 };
 pub(in crate::node) use self::snapshot::stream_file;
+pub(crate) use self::storage::probe_path_exists;
 pub(in crate::node) use self::storage::{
-    check_wal_tables, export_staging_dir, internal_backend_config, open_wal, probe_path_exists,
-    segments_old_dir, wire_backend_config, wire_backend_descriptor,
+    check_wal_tables, export_staging_dir, internal_backend_config, open_wal,
+    refuse_rows_without_manifest, sealed_row_tip, segments_old_dir, wire_backend_config,
+    wire_backend_descriptor,
 };
 
 pub(in crate::node) use std::collections::HashMap;

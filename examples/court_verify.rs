@@ -49,6 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let response = client
         .search(SearchRequest {
+            field: "vector".into(),
             request_id: "verify".into(),
             k,
             vector: first.vector,

@@ -133,6 +133,7 @@ async fn the_backend_read_asks_a_replica_only_where_the_search_after_it_does() {
     use pipestream_search::pb::QueryStage;
     let fleet = FaultyFleet::start().await;
     let request = SearchRequest {
+        field: "vector".into(),
         k: 8,
         vector: fleet.qvec.clone(),
         ..Default::default()
@@ -172,6 +173,7 @@ async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() 
     // This call reads the vector backend in the probe only, and accepts a
     // partial answer: a shard that timed out would be left out of it.
     let hybrid = |shard_timeout_ms: u32| HybridSearchRequest {
+        field: "vector".into(),
         text: "zebra".into(),
         vector: fleet.qvec.clone(),
         k: 8,
@@ -247,6 +249,7 @@ async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out()
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator().with_stream_search(true);
     let request = SearchRequest {
+        field: "vector".into(),
         k: 8,
         vector: fleet.qvec.clone(),
         include_rerank_candidate: true,
@@ -283,6 +286,7 @@ async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out()
 async fn a_decomposed_hybrid_asks_its_shards_to_hold_their_rows_to_the_query_deadline() {
     let fleet = FaultyFleet::start().await;
     let request = HybridSearchRequest {
+        field: "vector".into(),
         text: "zebra".into(),
         vector: fleet.qvec.clone(),
         k: 8,

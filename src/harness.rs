@@ -213,7 +213,8 @@ pub fn write_shards(
         let path = dir.join(format!("shard-{i}.vector"));
         shard.index.write(&path).map_err(std::io::Error::other)?;
         println!(
-            "[[shards]]\nlisten = \"0.0.0.0:{}\"\nindex = \"{}\"\nslot_offset = {}\n",
+            "[[shards]]\nlisten = \"0.0.0.0:{}\"\nindex = \"{}\"\nslot_offset = {}\n\
+             vector_field = \"TODO\"  # the name vector reads must give\n",
             base_port + i as u16,
             path.display(),
             shard.slot_offset

@@ -25,6 +25,7 @@ fn composite_request(
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "dense".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 execution_mode: mode as i32,
                 ..Default::default()
@@ -238,6 +239,7 @@ async fn assert_decomposed_avoids_staged(coordinator: &CoordinatorServiceImpl, q
 
 async fn assert_hybrid_raw_shape_controls(coordinator: &CoordinatorServiceImpl, qvec: &[f32]) {
     let hybrid = |mode: FusionMode, staged: bool| HybridSearchRequest {
+        field: "vector".into(),
         text: "appellate review".into(),
         vector: qvec.to_vec(),
         k: 5,

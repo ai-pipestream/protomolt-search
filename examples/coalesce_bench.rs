@@ -33,6 +33,7 @@ async fn one_query(addr: &str, vector: Vec<f32>, k: u32) -> usize {
     let (tx, rx) = mpsc::channel::<SearchShardRequest>(2);
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            vector_field: "vector".into(),
             request_id: String::new(),
             k,
             vector,

@@ -151,6 +151,7 @@ async fn half_specified_patience_is_refused_on_the_node() {
         let started = client
             .stream_search(tokio_stream::iter(vec![StreamSearchRequest {
                 payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+                    vector_field: "vector".into(),
                     request_id: "half-patience".into(),
                     vector: fixture.query_vector.clone(),
                     candidate_depth: Some(64),

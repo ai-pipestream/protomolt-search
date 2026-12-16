@@ -275,6 +275,7 @@ impl Extractor {
             vector: compiled.vector.expect("derive_plan resolved the vector"),
             doc_id: compiled.doc_id.expect("derive_plan resolved the id"),
             chunked: compiled.chunked,
+            bound_vector: None,
         })
     }
 }

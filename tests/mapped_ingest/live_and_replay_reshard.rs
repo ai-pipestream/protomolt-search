@@ -191,19 +191,10 @@ async fn live_reshard_catches_the_tail_and_cuts_over_without_stopping_queries() 
 /// (markers), and resharded children come out bound to the same plan
 /// their parent was written under.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reshard_replay_carries_the_binding() {
-    reshard_binding(false).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicit_analysis_reshard_replay_keeps_the_complete_binding() {
-    reshard_binding(true).await;
-}
-async fn reshard_binding(explicit: bool) {
+async fn reshard_replay_carries_the_complete_binding() {
     let (analysis, _mock) = start_mock_analysis().await;
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "tvmapped_reshard_{explicit}_{}",
-        std::process::id()
-    ));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("tvmapped_reshard_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let index_path = dir.join("shard.tv");
@@ -216,13 +207,9 @@ async fn reshard_binding(explicit: bool) {
     })
     .await;
     seed_calibration(&addr).await;
-    send(
-        &addr,
-        if explicit { explicit_bind() } else { bind() },
-        (0..4).map(|i| doc(i).encode()).collect(),
-    )
-    .await
-    .expect("mapped ingest succeeds");
+    send(&addr, bind(), (0..4).map(|i| doc(i).encode()).collect())
+        .await
+        .expect("mapped ingest succeeds");
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client
         .flush(pipestream_search::pb::FlushRequest {})
@@ -264,10 +251,7 @@ async fn reshard_binding(explicit: bool) {
     let source_binding = pipestream_search::reshard::read_generation_binding(&gen)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        source_binding.analysis_sha.len(),
-        if explicit { 64 } else { 0 }
-    );
+    assert_eq!(source_binding, expected_binding());
     let out_dir = dir.join("out");
     let output = pipestream_search::reshard::merge(
         &[gen],

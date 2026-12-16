@@ -1,7 +1,7 @@
 //! Exact weighted hybrid search with conservative vector floors and certified close-out.
 
 use super::hybrid::accept_hybrid_receipt;
-use super::hybrid_context::HybridRound;
+use super::hybrid_context::{HybridRound, ShardVectorRead};
 use super::*;
 use crate::hnsw::distance::dot_underflow_slack;
 

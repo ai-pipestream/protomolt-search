@@ -349,6 +349,8 @@ pub struct CoordinatorServiceImpl {
     /// it once as one provider; it never learns or re-fans its shard topology.
     #[cfg(feature = "net")]
     clustered_vectors: Option<ClusteredTurboVecBackend>,
+    /// The name the clustered collection's vectors are read as.
+    clustered_vector_field: String,
     /// Optional measured candidate-depth contract for FP32 reranking.
     dense_quality_profile: Option<Arc<crate::quality::DenseQualityProfile>>,
     /// Synonym table applied to lexical queries unless disabled per request.

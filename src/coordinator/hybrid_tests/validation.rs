@@ -135,6 +135,7 @@ fn hybrid_inputs_validate_filters_and_coordinates_even_for_empty_searches() {
 fn borrowed_request_constructors_preserve_preanalysis_and_normalized_options() {
     let filters = RequestFilters::default();
     let request = HybridSearchRequest {
+        field: "vector".into(),
         text: "raw text".into(),
         vector: vec![0.5],
         pre_analyzed_terms: vec!["prepared".into()],

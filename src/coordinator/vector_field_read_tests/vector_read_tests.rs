@@ -110,7 +110,7 @@ async fn assert_alias_and_unnamed_fields_refused(
             .await
             .unwrap_err()
             .code(),
-        tonic::Code::PermissionDenied
+        tonic::Code::InvalidArgument
     );
 }
 
@@ -198,7 +198,8 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     .unwrap()
     .vector_binding
     .unwrap();
-    assert!(CoordinatorServiceImpl::check_vector_binding("semantic", None, &mut None).is_err());
+    // A shard with no binding declares its field through its own setting.
+    assert!(CoordinatorServiceImpl::check_vector_binding("semantic", None, &mut None).is_ok());
     let mut bad = binding.clone();
     bad.field = "signal".into();
     assert!(

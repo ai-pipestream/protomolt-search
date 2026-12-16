@@ -24,6 +24,7 @@ cargo build --release
 # one shard node
 ./target/release/pipestream-search --role=node \
     --index=/data/shard-0.tv --node-listen=0.0.0.0:50051 --slot-offset=0 \
+    --vector-field=embedding \
     --analysis-addr=native --bm25-fields=body --facet-fields=court
 
 # a coordinator over three nodes
@@ -34,7 +35,8 @@ cargo build --release
 Real deployments use a TOML file instead: `--config cluster.toml`, or
 `PIPESTREAM_SEARCH_CONFIG`. Settings resolve in the order CLI flag, environment
 variable, config file, built-in default. Each shard gets a `[[shards]]` block
-with its `listen`, `index`, and `slot_offset`.
+with its `listen`, `index`, `slot_offset`, and `vector_field` (or one top-level
+`vector_field` for all of them).
 
 Text analysis is required. `--analysis-addr=native` uses the in-process
 analyzer; an address points at the OpenNLP analysis sidecar, which adds

@@ -53,6 +53,7 @@ impl CoordinatorServiceImpl {
         let mapped_bind = bind
             .bind
             .ok_or_else(|| Status::invalid_argument("routed mapped bind is missing bind"))?;
+        check_routed_embedding(&mapped_bind)?;
         // Evaluate any configured placement tree over each document's columns
         // to select its target leaf; shards stamp their pinned leaf code.
         let placer = match self.placement.as_ref() {
@@ -171,4 +172,19 @@ impl CoordinatorServiceImpl {
             shards,
         })
     }
+}
+
+/// Refuse a routed bind whose embedding no shard would accept, before any
+/// document is routed: a stream with no documents contacts no shard.
+fn check_routed_embedding(bind: &crate::pb::MappedBind) -> Result<(), Status> {
+    let extractor = crate::mapping::Extractor::with_definition(
+        &bind.descriptor_set,
+        &bind.message_type,
+        &bind.body_path,
+        bind.index_definition.as_ref(),
+    )?;
+    let derived = extractor.plan().vector_binding.as_ref();
+    let derived = derived.ok_or_else(|| Status::internal("the plan derived no vector binding"))?;
+    crate::mapped_vector::bind(derived, bind.vector_embedding.as_ref())?;
+    Ok(())
 }

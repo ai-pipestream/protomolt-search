@@ -160,7 +160,7 @@ fn requests() -> Vec<QueryRequest> {
                 collapse: Some(CollapseSpec {
                     column: "chunk_id".into(),
                     inner_hits: 4,
-                    map: None,
+                    map_key: None,
                 }),
                 ..Default::default()
             });
@@ -173,7 +173,7 @@ fn requests() -> Vec<QueryRequest> {
             sort: vec![QuerySort {
                 column: "chunk_id".into(),
                 descending: true,
-                map: None,
+                map_key: None,
             }],
             ..Default::default()
         });

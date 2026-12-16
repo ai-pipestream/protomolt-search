@@ -179,6 +179,7 @@ async fn embed_ingest_hybrid_loop() {
     });
     let semantic = runtime
         .hybrid_search(HybridSearchRequest {
+            field: "vector".into(),
             text: "home loan".into(),
             vector: embedder.embed("home loan").unwrap(),
             k: 2,
@@ -205,6 +206,7 @@ async fn embed_ingest_hybrid_loop() {
     // BOTH legs.
     let fused = runtime
         .hybrid_search(HybridSearchRequest {
+            field: "vector".into(),
             text: "smoothie recipe".into(),
             vector: embedder.embed("smoothie recipe").unwrap(),
             k: 2,

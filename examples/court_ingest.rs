@@ -495,7 +495,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         node_handles.push(handle);
     }
     let coordinator = CoordinatorServiceImpl::new(node_addrs.clone())
-        .with_bm25(Some(analysis_addr), Default::default());
+        .with_bm25(Some(analysis_addr), Default::default())
+        .with_vector_field("vector");
     let backend = harness::embedded_backend_request(dim, 4, &shift, &scale);
     let results = coordinator
         .fanout_vector_backend(&BroadcastVectorBackendRequest {
@@ -601,7 +602,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into_inner();
             let (vectors, dim) = feeder.await.unwrap();
             assert_eq!(docs.added as usize, n);
-
             let t0 = Instant::now();
             let (tx, rx) = mpsc::channel(8);
             let vf = tokio::spawn(async move {
@@ -653,6 +653,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &chunk.text[..chunk.text.len().min(120)]
         );
         let req = HybridSearchRequest {
+            field: "vector".into(),
             text: chunk.text.clone(),
             vector: vector.to_vec(),
             analysis: Some(spec.clone()),
@@ -866,7 +867,8 @@ async fn run_remote(
         .with_bm25(
             Some(arg("analysis-addr", "http://127.0.0.1:59111")),
             Default::default(),
-        );
+        )
+        .with_vector_field("vector");
     let backend = harness::embedded_backend_request(dim, 4, &shift, &scale);
     let results = coordinator
         .fanout_vector_backend(&BroadcastVectorBackendRequest {
@@ -886,7 +888,6 @@ async fn run_remote(
         assert!(r.ok, "vector backend rejected by {}: {}", r.node, r.error);
     }
     eprintln!("vector backend broadcast to {} shards OK", results.len());
-
     let spec = analysis_spec();
     for (shard, addr) in node_addrs
         .iter()
@@ -896,7 +897,6 @@ async fn run_remote(
     {
         let t0 = Instant::now();
         let (start, end) = bounds[shard];
-
         let n = end - start;
         let mut client = NodeServiceClient::new(security.connect(addr).await?);
 

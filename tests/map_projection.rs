@@ -874,11 +874,15 @@ async fn mapped_maps_cross_rpc_binding_reopen_and_compaction() {
         .plan
         .unwrap();
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         descriptor_set: schema.clone(),
         message_type: "map_projection.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         index_definition: Some(policy.clone()),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         ..Default::default()
     };
     let frames = |bind: pb::MappedBind, docs: Vec<Vec<u8>>| {
@@ -895,6 +899,7 @@ async fn mapped_maps_cross_rpc_binding_reopen_and_compaction() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("segments.tv");
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(path),
         wal: true,
         unsigned_integer_fields: vec!["id".into()],
@@ -990,6 +995,7 @@ async fn mapped_bind_requires_the_declared_map_column_families() {
     let plan =
         derive_plan_with_definition(&schema, "map_projection.Record", Some(&policy)).unwrap();
     let (address, server) = common::start_empty_node(pipestream_search::node::NodeConfig {
+        vector_field: "semantic".into(),
         unsigned_integer_fields: vec!["id".into()],
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
         ..Default::default()
@@ -1001,11 +1007,15 @@ async fn mapped_bind_requires_the_declared_map_column_families() {
     let result = client
         .ingest_mapped(tokio_stream::iter([pb::IngestMappedRequest {
             payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
+                vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+                    "test-model",
+                    plan.dim,
+                )),
                 descriptor_set: schema,
                 message_type: "map_projection.Record".into(),
+                field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
                 expected_fingerprint: plan.fingerprint,
                 index_definition: Some(policy),
-                analysis: Some(pipestream_search::analyzer::body_spec()),
                 ..Default::default()
             })),
         }]))
@@ -1298,6 +1308,7 @@ async fn assert_wrong_integer_map_family_refused(fx: &IntMapFixture) {
     // A wrong-family declaration must fail at bind, before accepting rows or
     // installing a durable binding on the receiver.
     let (wrong, wrong_task) = common::start_empty_node(NodeConfig {
+        vector_field: "semantic".into(),
         unsigned_integer_fields: vec!["id".into()],
         map_numeric_fields: vec!["attrs".into(), "weights".into()],
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
@@ -1398,11 +1409,15 @@ async fn mapped_integer_maps_bind_persist_and_compact_without_rounding() {
     let resp = planner.plan_index(req).await.unwrap().into_inner();
     let plan = resp.plan.unwrap();
     let bind = pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            plan.dim,
+        )),
         descriptor_set: schema.clone(),
         message_type: "map_projection.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         index_definition: Some(policy),
-        analysis: Some(body_spec()),
+        field_analysis: plan.text_analysis(&body_spec()),
         ..Default::default()
     };
     let sources = (1..=3).map(|id| integer_maps_source(&schema, id)).collect();
@@ -1417,6 +1432,7 @@ async fn mapped_integer_maps_bind_persist_and_compact_without_rounding() {
         .join(format!("mapped-integer-maps-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("segments.tv")),
         wal: true,
         wal_buckets: 2,

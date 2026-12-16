@@ -1,0 +1,268 @@
+//! A mapped bind states the embedding its vector field holds, and the shard
+//! refuses every bind and vector that disagrees with it.
+
+use super::*;
+use pipestream_search::pb::{VectorEmbedding, VectorEmbeddingSimilarity};
+
+fn bind_with(embedding: Option<VectorEmbedding>) -> MappedBind {
+    MappedBind {
+        vector_embedding: embedding,
+        ..bind()
+    }
+}
+
+#[tokio::test]
+async fn a_bind_without_a_complete_embedding_is_refused() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    let stated = case_embedding();
+    let cases = [
+        (None, "vector_embedding is required"),
+        (
+            Some(VectorEmbedding {
+                model: String::new(),
+                ..stated.clone()
+            }),
+            "exact model id",
+        ),
+        (
+            Some(VectorEmbedding {
+                model: "case model".into(),
+                ..stated.clone()
+            }),
+            "no whitespace or control characters",
+        ),
+        (
+            Some(VectorEmbedding {
+                model: "m".repeat(257),
+                ..stated.clone()
+            }),
+            "1 to 256 bytes",
+        ),
+        (
+            Some(VectorEmbedding {
+                dims: 0,
+                ..stated.clone()
+            }),
+            "positive dimension",
+        ),
+        (
+            Some(VectorEmbedding {
+                similarity: VectorEmbeddingSimilarity::Unspecified as i32,
+                ..stated.clone()
+            }),
+            "explicit similarity",
+        ),
+        (
+            Some(VectorEmbedding {
+                similarity: VectorEmbeddingSimilarity::Cosine as i32,
+                ..stated.clone()
+            }),
+            "COSINE requires normalize",
+        ),
+    ];
+    for (embedding, needle) in cases {
+        let refused = send(&addr, bind_with(embedding), vec![doc(0).encode()])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{needle}");
+        assert!(refused.message().contains(needle), "{refused}");
+    }
+    // Nothing was bound by a refused bind.
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bound_shard_refuses_another_model_dimension_or_similarity() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+    let stated = case_embedding();
+    let others = [
+        VectorEmbedding {
+            model: "another-model".into(),
+            ..stated.clone()
+        },
+        VectorEmbedding {
+            dims: stated.dims * 2,
+            ..stated.clone()
+        },
+        VectorEmbedding {
+            similarity: VectorEmbeddingSimilarity::MaxInnerProduct as i32,
+            ..stated.clone()
+        },
+        VectorEmbedding {
+            normalize: true,
+            ..stated.clone()
+        },
+    ];
+    for other in others {
+        let refused = send(&addr, bind_with(Some(other.clone())), vec![doc(1).encode()])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{other:?}");
+        let needle = "the vector field binding or its embedding differs";
+        assert!(refused.message().contains(needle), "{refused}");
+    }
+    // The same embedding binds again.
+    let again = send(&addr, bind(), vec![doc(1).encode()]).await.unwrap();
+    assert_eq!(again.total, 2);
+}
+
+#[tokio::test]
+async fn a_vector_that_is_not_the_bound_embeddings_is_refused() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    let normalized = bind_with(Some(VectorEmbedding {
+        normalize: true,
+        ..case_embedding()
+    }));
+    let mut short = doc(0);
+    short.embedding.pop();
+    expect_refusal(
+        send(&addr, normalized.clone(), vec![short.encode()]).await,
+        "the vector has 7 floats; model \"case-model\" is bound at 8 dimensions",
+    );
+    let mut long = doc(0);
+    long.embedding.iter_mut().for_each(|value| *value *= 2.0);
+    expect_refusal(
+        send(&addr, normalized.clone(), vec![long.encode()]).await,
+        "is bound as normalized, so every vector must have unit length",
+    );
+    // The fixture's own vectors are unit length.
+    let accepted = send(&addr, normalized, vec![doc(0).encode()])
+        .await
+        .unwrap();
+    assert_eq!(accepted.added, 1);
+}
+
+#[tokio::test]
+async fn a_replica_does_not_take_a_binding_without_its_embedding() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    let stored = expected_binding();
+    let derived = derive_plan(&case_set(), "law.v1.Case")
+        .unwrap()
+        .vector_binding
+        .unwrap();
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let mut request = pipestream_search::pb::ApplyWalBindingRequest {
+        plan_fingerprint: stored.plan_fingerprint.clone(),
+        body_path: stored.body_path.clone(),
+        materialize_sha: stored.materialize_sha.clone(),
+        analysis_sha: stored.analysis_sha.clone(),
+        analysis_contract: stored.analysis_contract.clone(),
+        vector_binding: derived.encode_to_vec(),
+        index_contract: stored.index_contract.clone(),
+        collection: String::new(),
+    };
+    let refused = client.apply_wal_binding(request.clone()).await.unwrap_err();
+    assert!(
+        refused.message().contains("carries no embedding"),
+        "{refused}"
+    );
+    request.vector_binding = stored.vector_binding.clone();
+    client.apply_wal_binding(request).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bind_the_shards_vector_store_cannot_hold_is_refused() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    let wider = bind_with(Some(VectorEmbedding {
+        dims: 2 * DIM as u32,
+        ..case_embedding()
+    }));
+    let refused = send(&addr, wider, vec![doc(0).encode()]).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let needle = "the shard's vector store has 8 dimensions, but the bound embedding of 16";
+    assert!(refused.message().contains(needle), "{refused}");
+    // The refused bind was not recorded: the model's own dimension binds.
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+}
+
+async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: u32) -> Result<(), tonic::Status> {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let batch = pipestream_search::pb::AddVectorsRequest {
+        materialized_rows: Vec::new(),
+        vectors,
+        dim,
+    };
+    client
+        .add_vectors(tokio_stream::iter([batch]))
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn vectors_written_outside_a_mapped_stream_are_held_to_the_embedding() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    let normalized = bind_with(Some(VectorEmbedding {
+        normalize: true,
+        ..case_embedding()
+    }));
+    send(&addr, normalized, vec![doc(0).encode()])
+        .await
+        .unwrap();
+    let doubled: Vec<f32> = doc(1).embedding.iter().map(|value| value * 2.0).collect();
+    let refused = add_vectors(&addr, doubled, DIM as u32).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert!(refused.message().contains("unit length"), "{refused}");
+    let refused = add_vectors(&addr, vec![0.5; 4], 4).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    let needle = "batch dim 4 is not the 8 dimensions of the bound embedding";
+    assert!(refused.message().contains(needle), "{refused}");
+}
+
+#[tokio::test]
+async fn a_bound_shard_takes_no_vector_store_of_another_width() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    // A bind with no documents leaves a bound shard with no vector store.
+    send(&addr, bind(), Vec::new()).await.unwrap();
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let narrow =
+        pipestream_search::harness::embedded_backend_request(4, BIT_WIDTH, &[-1.0; 4], &[0.5; 4]);
+    let refused = client.configure_vector_backend(narrow).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let needle = "a vector store of 4 dimensions cannot hold the bound embedding";
+    assert!(refused.message().contains(needle), "{refused}");
+    seed_calibration(&addr).await;
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_matryoshka_shard_stores_the_bound_embedding_at_its_active_prefix() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let config = NodeConfig {
+        matryoshka_active_dim: Some(8),
+        ..case_node_config(analysis)
+    };
+    let (addr, _node) = start_empty_node(config).await;
+    // The bind states the model's 16 dimensions; the store holds 8 of them.
+    let wide = bind_with(Some(VectorEmbedding::dot_product("wide-model", 16)));
+    let wide_doc = |i: usize| {
+        let mut wide = doc(i);
+        wide.embedding = vec![0.25; 16];
+        wide.encode()
+    };
+    send(&addr, wide.clone(), vec![wide_doc(0)]).await.unwrap();
+    let again = send(&addr, wide, vec![wide_doc(1)]).await.unwrap();
+    assert_eq!(again.total, 2);
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let read = pipestream_search::pb::GetVectorBackendRequest::default();
+    let backend = client.get_vector_backend(read).await.unwrap().into_inner();
+    assert_eq!(
+        (backend.descriptor.unwrap().dim, backend.num_vectors),
+        (8, 2)
+    );
+    // Neither the model's width nor the stored prefix: refused by name.
+    let refused = add_vectors(&addr, vec![0.5; 6], 6).await.unwrap_err();
+    let needle = "batch dim 6 is not the 16 dimensions of the bound embedding";
+    assert!(refused.message().contains(needle), "{refused}");
+}

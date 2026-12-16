@@ -115,7 +115,10 @@ pub(super) fn prepare_exec_filters(
         &exec.start.geo_filters,
         &exec.geo_regions,
         exec.start.filter.as_ref(),
-        exec.start.read_context.as_ref(),
+        VectorRead {
+            field: Some(&exec.start.vector_field),
+            context: exec.start.read_context.as_ref(),
+        },
         exec.segment_pruning,
     )?;
     let (geo_columns_known, filter_columns_known) = filter_known_flags(
@@ -283,6 +286,7 @@ async fn enqueue_coalesced_scan(
     }
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let job = ScanJob {
+        vector_field: exec.start.vector_field,
         read_context: exec.start.read_context,
         ready_tx: exec.ready_tx,
         vector: exec.start.vector,

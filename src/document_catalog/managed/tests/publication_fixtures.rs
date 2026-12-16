@@ -71,6 +71,7 @@ pub(super) fn target_named(dir: &Directory, key: &[u8], path: &str) -> ManagedTa
     let plan = crate::mapping::derive_plan(DESCRIPTOR, TYPE).unwrap();
     let node = NodeServiceImpl::open(
         NodeConfig {
+            vector_field: "embedding".into(),
             collection: "books".into(),
             index_path: Some(dir.0.join(path)),
             wal: false,
@@ -90,6 +91,7 @@ pub(super) fn target_named(dir: &Directory, key: &[u8], path: &str) -> ManagedTa
         node: Arc::new(node),
         index_key: key.to_vec(),
         stage: StageDocumentProjectionRequest {
+            vector_embedding: Some(crate::pb::VectorEmbedding::dot_product("test-model", 8)),
             projection: Some(PrepareDocumentProjectionRequest {
                 expected_plan_fingerprint: plan.fingerprint,
                 max_rows: 100,

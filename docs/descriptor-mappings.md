@@ -96,13 +96,18 @@ including native analysis of non-body wrapped and nested text.
 
 ## Explicit mapped analysis (2026-09-05, feature branch)
 
-A nonempty `MappedBind.field_analysis` supplies one `MappedFieldAnalysis` for
-**every projected TEXT path**, including the selected body. Use source paths
+`MappedBind.vector_embedding` is required and states the model, dimension,
+similarity and normalization of the vector field; see
+[vector field identity](vector-field-binding.md#the-embedding).
+`MappedBind.field_analysis` is required and supplies one `MappedFieldAnalysis` for
+**every projected TEXT path**, including the selected body. It is the only way
+a bind states analysis: the body-only `MappedBind.analysis` field is retired
+(tag 5 is reserved), and a bind with no `field_analysis` refuses. Use source paths
 such as `nested.caption` or `chunks.body`, not physical names such as
 `nested_caption`. The plan still chooses projections and physical field names;
 analyzer hints are descriptive labels, while these specifications control analysis.
 Duplicates, missing paths, non-text/source-only paths, missing specifications,
-unknown enum values and combining this list with legacy `analysis` refuse at bind.
+and unknown enum values refuse at bind.
 
 Specifications must name tokenizer, stemmer, mode and source explicitly. Token
 and normalized-stem sources also require an explicit nonempty normalizer chain;
@@ -128,8 +133,7 @@ Mapped ingest applies each field's specification and initializes fingerprints fo
 bound text columns, including absent ones, before sealing segments. WAL replay,
 replication, compaction and resharding retain the binding and its declared text
 fields. Reopening recovers a binding from the WAL even if its stream accepted no
-rows. A different analysis contract requires rebuilding from original sources;
-removing the explicit contract does not convert an existing index to legacy mode.
+rows. A different analysis contract requires rebuilding from original sources.
 
 Persistence uses BM25 table kind **12**: the three legacy u16-length-prefixed
 strings, the analysis digest as a fourth string, then a u32 byte length and the
@@ -139,13 +143,14 @@ TVBM2508 integrity envelope. Explicit binding upgrades its WAL manifest to
 WALs remain readable; identity-only WALs still need format 3. Older readers
 refuse the new binding kind and WAL format. Replication requires the receiver to
 echo the installed digest; a missing/different acknowledgement fails catch-up.
-Deploy matching nodes, coordinators and regenerated clients before using the
-new field. Existing servers do not understand this additive request field.
+`ApplyWalBinding` still transfers a stored binding that has no analysis
+contract, with `analysis_sha` and `analysis_contract` empty. Deploy matching nodes, coordinators and regenerated
+clients together.
 
-An empty `field_analysis` preserves legacy behavior: `analysis` applies only to
-the body and non-body fields use sidecar defaults. It does not provide native
-non-body analysis. Explicit bindings use a different durable identity and cannot
-be appended to a legacy binding without rebuilding.
+A shard durably bound without an analysis contract (kind 6) still opens and
+serves reads, but no bind can match it: a mapped stream needs an explicit
+contract, which is a different durable identity. Rebuild such a shard from
+original sources.
 
 ## Timestamp projection validation (2026-09-05, feature branch)
 
@@ -470,8 +475,7 @@ of the bound type. The contract, piece by piece:
   receiving a successful bind is not an independent durable-write receipt.
 
 Analyzer-name resolution remains explicit client work: the plan records labels,
-while `field_analysis` supplies the concrete specifications. Only legacy bindings
-leave non-body analysis to sidecar defaults.
+while `field_analysis` supplies the concrete specifications.
 
 ### Query analysis identity (2026-09-05, feature branch)
 
@@ -580,5 +584,5 @@ bytes.
 `MappedPlan.vector_binding` provides a typed description of the derived vector
 plane. Vector inference runs before the column-name collision check, and the
 vector column must remain distinct from scalar/text/map/geo columns and built-in
-text/lineage keys. See [vector field binding](vector-field-binding.md) for
-compatibility and the remaining durable/query integration.
+text/lineage keys. The derived form carries no embedding; a bind states it. See
+[vector field binding](vector-field-binding.md).

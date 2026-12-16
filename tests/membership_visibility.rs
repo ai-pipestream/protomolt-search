@@ -88,8 +88,8 @@ async fn membership(
         .into_inner();
     let vector = client
         .resolve_vector_bitmap(VectorBitmapRequest {
+            field: "vector".into(),
             visibility,
-            ..Default::default()
         })
         .await
         .unwrap()
@@ -245,15 +245,18 @@ async fn vector_only_rows_have_no_authorized_document_membership() {
         .await
         .unwrap();
     let all = client
-        .resolve_vector_bitmap(VectorBitmapRequest::default())
+        .resolve_vector_bitmap(VectorBitmapRequest {
+            field: "vector".into(),
+            visibility: None,
+        })
         .await
         .unwrap()
         .into_inner();
     assert_eq!(ids(all.base_label, all.label_count, &all.bits).len(), 3);
     let restricted = client
         .resolve_vector_bitmap(VectorBitmapRequest {
+            field: "vector".into(),
             visibility: Some(view("!has(audience)")),
-            ..Default::default()
         })
         .await
         .unwrap()
@@ -305,8 +308,8 @@ async fn malformed_views_refuse_on_all_membership_routes_even_when_empty() {
         assert_eq!(
             client
                 .resolve_vector_bitmap(VectorBitmapRequest {
+                    field: "vector".into(),
                     visibility: Some(visibility),
-                    ..Default::default()
                 })
                 .await
                 .unwrap_err()

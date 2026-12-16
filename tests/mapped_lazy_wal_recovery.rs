@@ -49,6 +49,10 @@ fn mapped_stream(vectors: &[f32], count: usize) -> Vec<IngestMappedRequest> {
     let fds = FileDescriptorSet { file: vec![file] }.encode_to_vec();
     let plan = derive_plan(&fds, "lazy.v1.Article").unwrap();
     let bind = MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         descriptor_set: fds,
         message_type: "lazy.v1.Article".into(),
         expected_fingerprint: plan.fingerprint,
@@ -76,6 +80,7 @@ fn mapped_stream(vectors: &[f32], count: usize) -> Vec<IngestMappedRequest> {
 
 fn node_config(index_path: &Path, backend: &str) -> NodeConfig {
     NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(index_path.to_path_buf()),
         vector_backend: backend.into(),
         analysis_addr: Some("native".into()),
@@ -129,6 +134,7 @@ async fn verify_lazy_case(root: &Path, backend: &str) {
     assert_locked_manifest_and_split(&gen_dir, &root.join("split"), backend);
     let mut reopened = open(cfg);
     let req = ShardLegsRequest {
+        vector_field: "embedding".into(),
         vector: corpus[0..DIM].to_vec(),
         terms: vec!["token2".into()],
         global_doc_count: 4,

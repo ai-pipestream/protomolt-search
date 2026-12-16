@@ -195,6 +195,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
         let response = SearchService::search(
             &coordinator,
             Request::new(SearchRequest {
+                field: "vector".into(),
                 k: 20,
                 vector: query.clone(),
                 ..Default::default()
@@ -217,6 +218,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
         let streamed = SearchService::search(
             &coordinator.clone().with_stream_search(true),
             Request::new(SearchRequest {
+                field: "vector".into(),
                 k: 20,
                 vector: query.clone(),
                 ..Default::default()
@@ -240,6 +242,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
         let response = SearchService::hybrid_search(
             &coordinator,
             Request::new(HybridSearchRequest {
+                field: "vector".into(),
                 text: "common revised".into(),
                 vector: query.clone(),
                 k: 20,
@@ -263,7 +266,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
             k: 100_000,
             first_page: true,
             sort: vec![BrowseSort {
-                map: None,
+                map_key: None,
                 column: "num".into(),
                 descending: false,
             }],

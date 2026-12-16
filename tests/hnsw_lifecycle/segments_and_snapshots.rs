@@ -210,6 +210,7 @@ async fn search_shard(
     let (tx, rx) = mpsc::channel(8);
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            vector_field: "vector".into(),
             request_id: "lifecycle".into(),
             k,
             vector,

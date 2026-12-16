@@ -147,7 +147,7 @@ fn wal_row_watermark(gen: &Path, bucket_count: u32) -> Result<(u64, BTreeSet<u64
     let mut deleted = BTreeSet::new();
     for bucket in 0..bucket_count {
         let path = wal::bucket_path(gen, bucket);
-        if !path.exists() {
+        if !crate::node::probe_path_exists(&path, "WAL bucket")? {
             continue;
         }
         let mut reader =
@@ -207,7 +207,7 @@ pub(crate) fn open_segment_sources(
 /// sources before it pinned.
 fn open_source_shard(gen: &Path, pinned: &mut PinnedSources) -> Result<SegmentSourceShard, String> {
     let root = segments_root_of_gen(gen)?;
-    if !root.exists() {
+    if !crate::node::probe_path_exists(&root, "segment catalog")? {
         return Err(format!(
             "{}: no segment catalog at {}; the source was never flushed, split it from \
              the logs",
@@ -221,14 +221,8 @@ fn open_source_shard(gen: &Path, pinned: &mut PinnedSources) -> Result<SegmentSo
     let deleted = sealed_tail_deletes(gen, &manifest, rows, &root)?;
     pinned.admit(&set, &root, &manifest)?;
     let overlay_path = crate::node::live_docs_sidecar_path(&index_path_of_root(&root));
-    let overlay = if overlay_path.exists() {
-        Some(
-            crate::live_docs::LiveDocs::open(&overlay_path)
-                .map_err(|e| format!("open {}: {e}", overlay_path.display()))?,
-        )
-    } else {
-        None
-    };
+    let overlay = crate::live_docs::LiveDocs::open_if_present(&overlay_path)
+        .map_err(|e| format!("open {}: {e}", overlay_path.display()))?;
     Ok(SegmentSourceShard {
         gen: gen.to_path_buf(),
         root,

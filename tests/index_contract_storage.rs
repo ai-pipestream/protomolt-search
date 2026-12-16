@@ -41,7 +41,15 @@ fn binding() -> StoredBinding {
         index_contract: index_contract::from_plan(&plan).unwrap(),
         plan_fingerprint: plan.fingerprint.clone(),
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: pipestream_search::mapped_vector::bind(
+            &plan.vector_binding.unwrap(),
+            Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+                "test-model",
+                plan.dim,
+            )),
+        )
+        .unwrap()
+        .encode_to_vec(),
         ..Default::default()
     }
 }
@@ -234,6 +242,7 @@ async fn empty_binding_recovers_from_synced_wal_without_an_index_image() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("segments.tv");
     let config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(path.clone()),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -398,6 +407,7 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
         .join(format!("index_contract_replication_{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let config = |name: &str| NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join(format!("{name}.tv"))),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -416,8 +426,8 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     };
     source.apply_wal_binding(request.clone()).await.unwrap();
     source.flush(pb::FlushRequest {}).await.unwrap();
-
     let volatile_config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: None,
         wal: false,
         ..config("volatile")
@@ -433,7 +443,6 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     assert!(error.contains("did not persist"), "{error}");
     volatile_server.abort();
     let _ = volatile_server.await;
-
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let old_address = format!("http://{}", listener.local_addr().unwrap());
     let old_config = config("old");
@@ -486,7 +495,6 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     );
     old_server.abort();
     let _ = old_server.await;
-
     let config = config("target-segments");
     let (replica, server) = common::start_empty_node(config.clone()).await;
     let cursor = sync_once(&ReplicaCursor {
@@ -501,6 +509,7 @@ async fn replication_requires_policy_acknowledgment_and_persists_it_on_empty_rec
     // A snapshot receiver has no WAL fallback: the image/catalog itself
     // must carry the policy even when no source rows exist.
     let snapshot_config = NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("snapshot-segments.tv")),
         wal: false,
         ..config.clone()

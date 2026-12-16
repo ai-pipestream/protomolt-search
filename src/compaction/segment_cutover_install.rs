@@ -64,6 +64,7 @@ fn install_fenced(
         wal: None,
         parents: None,
         mapped_binding,
+        vector_field: guard.vector_field.clone(),
         stats_epoch: guard.stats_epoch,
         files_current: false,
         stats_incarnation: Default::default(),

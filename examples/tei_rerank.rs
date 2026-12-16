@@ -372,7 +372,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         queries.len(),
         t.elapsed()
     );
-
     let t = Instant::now();
     let quant_pools: Vec<Vec<u64>> = {
         let mut out: Vec<Option<Vec<u64>>> = vec![None; queries.len()];
@@ -388,6 +387,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 inflight.spawn(async move {
                     let hits = client
                         .search(SearchRequest {
+                            field: "vector".into(),
                             request_id: String::new(),
                             k: pool_k as u32,
                             vector,

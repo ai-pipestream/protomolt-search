@@ -3,11 +3,90 @@
 
 use super::*;
 
+/// What one request reads from a shard's vectors: the field it names, absent
+/// only when the request runs no vector leg, and its admitted read context.
+#[derive(Clone, Copy)]
+pub(in crate::node) struct VectorRead<'a> {
+    pub(in crate::node) field: Option<&'a str>,
+    pub(in crate::node) context: Option<&'a crate::pb::VectorReadContext>,
+}
+
+impl<'a> VectorRead<'a> {
+    /// A scan: the vector leg always runs.
+    pub(in crate::node) fn scan(
+        field: &'a str,
+        context: Option<&'a crate::pb::VectorReadContext>,
+    ) -> Self {
+        Self::leg(true, field, context)
+    }
+
+    /// The vector leg of a hybrid shard request.
+    pub(in crate::node) fn of_legs(req: &'a crate::pb::ShardLegsRequest) -> Self {
+        Self::leg(
+            req.k > 0 && !req.vector.is_empty(),
+            &req.vector_field,
+            req.read_context.as_ref(),
+        )
+    }
+
+    /// A request whose vector leg is optional names a field whenever the leg
+    /// runs; a name given without a leg is still checked.
+    pub(in crate::node) fn leg(
+        runs: bool,
+        field: &'a str,
+        context: Option<&'a crate::pb::VectorReadContext>,
+    ) -> Self {
+        Self {
+            field: (runs || !field.is_empty()).then_some(field),
+            context,
+        }
+    }
+}
+
 impl ShardState {
     /// Resolve from the durable generation, never from a caller's field grant.
     pub(in crate::node) fn vector_binding(
         &self,
         field: &str,
+    ) -> Result<Option<crate::pb::MappedVectorBinding>, Status> {
+        if field.is_empty() {
+            return Err(Status::invalid_argument("a vector read requires a field"));
+        }
+        let binding = self.stored_vector_binding()?;
+        if let Some(held) = &binding {
+            self.check_bound_vector_field(&held.field)?;
+        }
+        if self.vector_field != field {
+            return Err(Status::failed_precondition(format!(
+                "vector field {field:?} is not the one this shard declares"
+            )));
+        }
+        Ok(binding)
+    }
+
+    /// A mapped binding and the node's own setting must name the same vector
+    /// field: neither takes precedence over the other.
+    pub(crate) fn check_bound_vector_field(&self, bound: &str) -> Result<(), Status> {
+        if self.vector_field == bound {
+            return Ok(());
+        }
+        Err(Status::failed_precondition(format!(
+            "the mapped binding names vector field {bound:?}, but this node declares {:?} \
+             (--vector-field); start the node with the binding's name",
+            self.vector_field
+        )))
+    }
+
+    /// Check the binding this shard already holds against the node's setting.
+    pub(crate) fn check_declared_vector_field(&self) -> Result<(), Status> {
+        match self.stored_vector_binding()? {
+            Some(held) => self.check_bound_vector_field(&held.field),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn stored_vector_binding(
+        &self,
     ) -> Result<Option<crate::pb::MappedVectorBinding>, Status> {
         let binding = self
             .mapped_binding
@@ -23,37 +102,43 @@ impl ShardState {
             })
             .transpose()?
             .flatten();
-        if !field.is_empty() && binding.as_ref().is_none_or(|held| held.field != field) {
-            return Err(Status::failed_precondition(
-                "requested vector field is not bound on this generation",
-            ));
-        }
         if let Some(binding) = &binding {
-            if binding.declared_dimensions != 0 {
-                for dim in [
-                    self.index.as_ref().and_then(|index| index.dim_opt()),
-                    self.exact_vectors.as_ref().and_then(|exact| exact.dim()),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if dim != binding.declared_dimensions as usize {
-                        return Err(Status::failed_precondition(
-                            "vector shape disagrees with its durable field binding",
-                        ));
-                    }
-                }
+            // A Matryoshka shard stores a prefix of the model's dimensions; the
+            // exact stored width is checked where the node's settings are known
+            // (`NodeServiceImpl::check_store_dimension`). No store is wider.
+            if self
+                .vector_store_dims()
+                .any(|dim| dim > binding.declared_dimensions as usize)
+            {
+                return Err(Status::failed_precondition(
+                    "vector shape disagrees with its durable field binding",
+                ));
             }
         }
         Ok(binding)
     }
 
-    /// Capture proof of the physical view before any scan data is emitted.
+    /// The dimension of each vector store this shard holds.
+    pub(crate) fn vector_store_dims(&self) -> impl Iterator<Item = usize> {
+        [
+            self.index.as_ref().and_then(|index| index.dim_opt()),
+            self.exact_vectors.as_ref().and_then(|exact| exact.dim()),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Check the named field, then capture proof of the physical view before
+    /// any scan data is emitted.
     pub(in crate::node) fn vector_read_receipt(
         &self,
-        context: Option<&crate::pb::VectorReadContext>,
+        read: VectorRead<'_>,
     ) -> Result<Option<crate::pb::VectorReadReceipt>, Status> {
-        let Some(context) = context else {
+        let vector_binding = match read.field {
+            Some(field) => self.vector_binding(field)?,
+            None => self.stored_vector_binding()?,
+        };
+        let Some(context) = read.context else {
             return Ok(None);
         };
         let scope = crate::visibility::VisibilityScope::new(context.visibility.as_ref())?;
@@ -70,7 +155,7 @@ impl ShardState {
                 .and_then(|view| view.filter.as_ref()),
         );
         Ok(Some(crate::pb::VectorReadReceipt {
-            vector_binding: self.vector_binding(&context.field)?,
+            vector_binding,
             stats_epoch: self.stats_epoch,
             stats_incarnation: self.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
@@ -84,11 +169,11 @@ impl ShardState {
         geo_filters: &[crate::pb::GeoFilter],
         geo_regions: &[crate::geo::GeoRegion],
         user: Option<&crate::pb::FilterExpr>,
-        context: Option<&crate::pb::VectorReadContext>,
+        read: VectorRead<'_>,
         prune: bool,
     ) -> Result<(ResolvedShardFilters, Option<crate::pb::VectorReadReceipt>), Status> {
-        let receipt = self.vector_read_receipt(context)?;
-        let visibility = context.and_then(|context| context.visibility.as_ref());
+        let receipt = self.vector_read_receipt(read)?;
+        let visibility = read.context.and_then(|context| context.visibility.as_ref());
         let combined = crate::visibility::intersect_filter(visibility, user.cloned())?;
         let (filter, mut allow, stats) = resolve_shard_filters(
             self.bm25.as_ref(),

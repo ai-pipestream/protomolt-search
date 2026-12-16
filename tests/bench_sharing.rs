@@ -33,7 +33,8 @@ struct BenchRun {
 
 async fn bench(share_floors: bool) -> BenchRun {
     let cluster = Cluster::start(N, CHUNK_BLOCKS, share_floors).await;
-    let coordinator = CoordinatorServiceImpl::new(cluster.node_addrs.clone());
+    let coordinator =
+        CoordinatorServiceImpl::new(cluster.node_addrs.clone()).with_vector_field("vector");
 
     let mut run = BenchRun {
         wall_times_ms: Vec::with_capacity(QUERIES),

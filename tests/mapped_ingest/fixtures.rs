@@ -203,6 +203,7 @@ pub(crate) fn doc(i: usize) -> CaseDoc {
 
 pub(crate) fn case_node_config(analysis: String) -> NodeConfig {
     NodeConfig {
+        vector_field: "embedding".into(),
         analysis_addr: Some(analysis),
         bm25_fields: vec!["body".into(), "meta_author".into()],
         facet_fields: vec!["id".into(), "status".into(), "published".into()],
@@ -224,34 +225,24 @@ pub(crate) async fn seed_calibration(addr: &str) {
         .unwrap();
 }
 
+/// The embedding every Case fixture vector comes from.
+pub(crate) fn case_embedding() -> pipestream_search::pb::VectorEmbedding {
+    pipestream_search::pb::VectorEmbedding::dot_product("case-model", DIM as u32)
+}
+
 pub(crate) fn bind() -> MappedBind {
     let plan = derive_plan(&case_set(), "law.v1.Case").expect("the Case plan derives");
     MappedBind {
+        vector_embedding: Some(case_embedding()),
         collection: String::new(),
         descriptor_set: case_set(),
         message_type: "law.v1.Case".into(),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         expected_fingerprint: plan.fingerprint,
         body_path: "title".into(),
-        analysis: None,
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: None,
     }
-}
-
-pub(crate) fn explicit_bind() -> MappedBind {
-    let mut binding = bind();
-    binding.field_analysis = derive_plan(&case_set(), "law.v1.Case")
-        .unwrap()
-        .fields
-        .into_iter()
-        .filter(|field| field.family == pipestream_search::pb::ColumnFamily::TextField as i32)
-        .map(|field| pipestream_search::pb::MappedFieldAnalysis {
-            path: field.path,
-            analysis: Some(pipestream_search::analyzer::body_spec()),
-        })
-        .collect();
-    binding
 }
 
 pub(crate) async fn send(
@@ -296,19 +287,48 @@ pub(crate) fn expect_refusal(result: Result<IngestMappedResponse, tonic::Status>
     );
 }
 
+/// The durable analysis contract `bind()` resolves to, hashed here
+/// independently of the engine: TEXT paths in path order, the body path
+/// landing as `body`.
+fn expected_analysis(plan: &pipestream_search::pb::MappedPlan) -> (String, Vec<u8>) {
+    let mut fields: Vec<_> = plan
+        .fields
+        .iter()
+        .filter(|field| field.family == pipestream_search::pb::ColumnFamily::TextField as i32)
+        .map(|field| pipestream_search::pb::MappedAnalysisColumn {
+            path: field.path.clone(),
+            name: if field.path == "title" {
+                "body".into()
+            } else {
+                field.name.clone()
+            },
+            analysis: Some(pipestream_search::analyzer::body_spec()),
+        })
+        .collect();
+    fields.sort_by(|a, b| a.path.cmp(&b.path));
+    let contract = pipestream_search::pb::MappedAnalysisContract { fields }.encode_to_vec();
+    let mut hasher = turbo_sha256::Sha256::new();
+    hasher.update(b"protomolt.search.mapped-analysis.v1\0");
+    hasher.update(&contract);
+    (hasher.finish().to_hex(), contract)
+}
+
 pub(crate) fn expected_binding() -> pipestream_search::postings::StoredBinding {
+    let plan = derive_plan(&case_set(), "law.v1.Case").unwrap();
+    let (analysis_sha, analysis_contract) = expected_analysis(&plan);
     pipestream_search::postings::StoredBinding {
         index_contract: Vec::new(),
-        plan_fingerprint: derive_plan(&case_set(), "law.v1.Case").unwrap().fingerprint,
         body_path: "title".into(),
         materialize_sha: String::new(),
-        analysis_sha: String::new(),
-        analysis_contract: Vec::new(),
-        vector_binding: derive_plan(&case_set(), "law.v1.Case")
-            .unwrap()
-            .vector_binding
-            .unwrap()
-            .encode_to_vec(),
+        analysis_sha,
+        analysis_contract,
+        vector_binding: pipestream_search::mapped_vector::bind(
+            plan.vector_binding.as_ref().unwrap(),
+            Some(&case_embedding()),
+        )
+        .unwrap()
+        .encode_to_vec(),
+        plan_fingerprint: plan.fingerprint,
     }
 }
 

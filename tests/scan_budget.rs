@@ -160,6 +160,7 @@ async fn scan_a_few_times(coordinator: &CoordinatorServiceImpl, corpus: &[f32]) 
         let hits = SearchService::search(
             coordinator,
             Request::new(SearchRequest {
+                field: "vector".into(),
                 request_id: format!("scan-{i}"),
                 k: 5,
                 vector,

@@ -59,7 +59,6 @@ struct ChunkWithSecondary {
 
 fn source_with_present_empty_secondary(count: usize) -> ProtobufSource {
     use prost_reflect::{DescriptorPool, DynamicMessage, Value};
-
     // Decode through reflection so custom FieldOptions remain unknown fields
     // on descriptor messages instead of being discarded by prost_types.
     let pool = DescriptorPool::global();
@@ -118,7 +117,6 @@ fn source_with_present_empty_secondary(count: usize) -> ProtobufSource {
         .as_list_mut()
         .unwrap()
         .push(Value::Message(field));
-
     let mut payload = ParentWithSecondary {
         id: u64::MAX,
         chunks: (0..count)
@@ -175,6 +173,7 @@ impl Fixture {
         std::fs::create_dir(&root).unwrap();
         let plan = mapping::derive_plan(DESCRIPTOR, TYPE).unwrap();
         let config = NodeConfig {
+            vector_field: "embedding".into(),
             collection: "books".into(),
             index_path: Some(root.join("index")),
             wal: false,
@@ -223,6 +222,10 @@ impl Fixture {
     }
     fn request(&self, receipt: &DocumentWriteReceipt) -> StageDocumentProjectionRequest {
         StageDocumentProjectionRequest {
+            vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+                "test-model",
+                8,
+            )),
             projection: Some(PrepareDocumentProjectionRequest {
                 history_id: receipt.history_id.clone(),
                 document_key: KEY.to_vec(),
@@ -348,7 +351,6 @@ async fn staged_projection_keeps_present_empty_secondary_text_but_ingest_omits_i
         path: "chunks.secondary".into(),
         analysis: Some(body_spec()),
     });
-
     let prepared = fixture
         .catalog
         .prepare_projection(request.projection.as_ref().unwrap())
@@ -366,7 +368,6 @@ async fn staged_projection_keeps_present_empty_secondary_text_but_ingest_omits_i
             .expect("explicitly present secondary field");
         assert_eq!(empty.text, "");
     }
-
     let node = Arc::new(NodeServiceImpl::open(fixture.config.clone(), None).unwrap());
     let candidate = node
         .stage_document_projection(fixture.catalog.clone(), request)
@@ -442,7 +443,7 @@ async fn zero_row_sources_keep_binding_and_original_bytes_distinct_from_deletion
         .unwrap()
         .expected_plan_fingerprint
         .clear();
-    request.field_analysis.clear();
+    (request.field_analysis, request.vector_embedding) = (Vec::new(), None);
     let deletion = node
         .stage_document_projection(fixture.catalog.clone(), request)
         .await
@@ -705,6 +706,7 @@ async fn assert_active_rows(
     assert_eq!(lexical.doc_ids, ids);
     let dense = node
         .exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
+            field: "embedding".into(),
             vector: vec![0.25; 8],
             candidate_ids: (0..8).collect(),
             expected_stats_epoch: activation.stats_epoch,
@@ -813,7 +815,7 @@ async fn zero_rows_and_deletion_publish_without_dummy_documents() {
         .unwrap()
         .expected_plan_fingerprint
         .clear();
-    request.field_analysis.clear();
+    (request.field_analysis, request.vector_embedding) = (Vec::new(), None);
     let deletion = node
         .stage_document_projection(fixture.catalog.clone(), request)
         .await
@@ -832,7 +834,7 @@ async fn zero_rows_and_deletion_publish_without_dummy_documents() {
         .unwrap()
         .expected_plan_fingerprint
         .clear();
-    request.field_analysis.clear();
+    (request.field_analysis, request.vector_embedding) = (Vec::new(), None);
     let candidate = node
         .stage_document_projection(fixture.catalog.clone(), request)
         .await
@@ -915,6 +917,7 @@ async fn embedded_owner_publishes_and_recovers_through_the_real_search_path() {
         .await
         .unwrap();
     let query = SearchRequest {
+        field: "embedding".into(),
         k: 2,
         vector: vec![0.25; 8],
         ..Default::default()
@@ -1039,7 +1042,7 @@ async fn source_owner_survives_reopen_and_fences_legacy_storage_and_snapshots() 
                 .unwrap()
                 .expected_plan_fingerprint
                 .clear();
-            request.field_analysis.clear();
+            (request.field_analysis, request.vector_embedding) = (Vec::new(), None);
         }
         let candidate = node
             .stage_document_projection(fixture.catalog.clone(), request)
@@ -1187,7 +1190,6 @@ async fn empty_declared_generation_reopens_with_schema_analysis_and_vector_state
         .iter()
         .any(|f| f.analysis_fingerprint.is_some()));
     assert_eq!(declaration.vector.as_ref().unwrap().dimension, 8);
-
     // A private rewrite fixture exercises reopen only. It is never published to
     // the source journal, and does not claim an accepted/searchable receipt.
     let mut config = fixture.config.clone();

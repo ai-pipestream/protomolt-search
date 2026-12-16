@@ -11,6 +11,13 @@ use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::pb::AddDocumentsRequest;
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "missing_manifest_tests.rs"]
+mod missing_manifest;
+#[path = "stat_error_tests.rs"]
+mod stat_error;
+#[path = "swap_recovery_tests.rs"]
+mod swap_recovery;
+
 const DIM: usize = 64;
 
 /// A WAL shard over a fresh catalog in its own directory.

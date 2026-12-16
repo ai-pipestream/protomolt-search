@@ -527,7 +527,6 @@ async fn facets_aggregation_browse_and_the_stream_report_the_counts() {
         pooled.aggregate.as_ref().unwrap().matched,
         (PER_YEAR + 1) as u64
     );
-
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     let filter = pipestream_search::cel::compile_filter("year >= 2002").unwrap();
     let folded = client
@@ -573,6 +572,7 @@ async fn facets_aggregation_browse_and_the_stream_report_the_counts() {
     let (tx, rx) = mpsc::channel(2);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "prune-stream".to_string(),
             vector: corpus()[..DIM].to_vec(),
             filter,

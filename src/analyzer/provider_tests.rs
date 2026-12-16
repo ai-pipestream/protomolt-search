@@ -186,7 +186,7 @@ fn turbo_inprocess_nlp_pass_breaks_sentences_as_english() {
     };
     assert_ne!(
         sentiment("en"),
-        sentiment("eng"),
+        sentiment("und"),
         "the text must score differently when \"Mr.\" ends a sentence"
     );
     let doc = analyze_document_turbo(

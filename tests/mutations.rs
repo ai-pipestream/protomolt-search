@@ -131,6 +131,7 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
         );
         let rescored = node
             .exact_vector_rescore(ExactVectorRescoreRequest {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 candidate_ids: (0..ROWS as u64).collect(),
                 max_logical_bytes: 0,
@@ -191,6 +192,7 @@ fn fp32_balanced_query(vector: &[f32], k: u32) -> QueryRequest {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "dense".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: vector.to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                     precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
@@ -303,6 +305,7 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
         .is_empty());
     assert!(node
         .exact_vector_rescore(ExactVectorRescoreRequest {
+            field: "vector".into(),
             vector: corpus[..DIM].to_vec(),
             candidate_ids: vec![0],
             max_logical_bytes: 0,

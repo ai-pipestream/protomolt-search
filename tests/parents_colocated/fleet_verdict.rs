@@ -22,6 +22,7 @@ fn coordinator(addrs: &[&str], stream: bool) -> CoordinatorServiceImpl {
 /// every row when it is empty.
 async fn collapse_through(coordinator: &CoordinatorServiceImpl, filter: &str) -> SearchResponse {
     let request = SearchRequest {
+        field: "vector".into(),
         k: K,
         vector: chunk_vector(0),
         collapse_parents: true,
@@ -279,6 +280,7 @@ async fn only_a_collapse_scan_answers_for_its_rows() {
     );
     for stream in [false, true] {
         let request = SearchRequest {
+            field: "vector".into(),
             k: K,
             vector: chunk_vector(0),
             ..Default::default()

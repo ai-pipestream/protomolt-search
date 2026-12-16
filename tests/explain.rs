@@ -33,8 +33,7 @@ const N_DOCS: usize = 2 * SHARD_DOCS;
 const COURTS: [&str; 3] = ["ca9", "ca2", "scotus"];
 
 /// The query adapter's corpus: even docs mention "zebra", every doc
-/// carries `year = i`; vectors are the seeded unit corpus and the
-/// query vector is doc 0's own.
+/// carries `year = i`; vectors are the seeded unit corpus and the query vector is doc 0's own.
 async fn start_fleet() -> (CoordinatorServiceImpl, Vec<f32>, Vec<ShardGuard>) {
     let analysis = NATIVE_ANALYSIS_BACKEND.to_string();
     let corpus = unit_vectors(N_DOCS, DIM, 0xC0FE_0001);
@@ -553,6 +552,7 @@ async fn the_scorer_and_a_window_boost_wrap_the_selection_tree() {
         query: Some(SearchQuery {
             id: "boost".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: qvec.clone(),
                 ..Default::default()
             })),
@@ -685,7 +685,7 @@ async fn shapes_without_a_score_refuse_explain_by_name() {
             explain: true,
             selection: Some(lexical_leaf("lex", lexical_query("document"))),
             sort: vec![QuerySort {
-                map: None,
+                map_key: None,
                 column: "year".into(),
                 descending: true,
             }],

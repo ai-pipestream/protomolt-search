@@ -1,9 +1,7 @@
 mod common;
 
-use pipestream_search::{
-    mapping::{derive_plan, Extractor, MappingError},
-    pb,
-};
+use pipestream_search::mapping::{derive_plan, Extractor, MappingError};
+use pipestream_search::pb;
 use prost::Message;
 
 const DESCRIPTOR: &[u8] = include_bytes!("fixtures/unsigned-mapping/descriptor.bin");
@@ -241,12 +239,17 @@ fn ambiguous_column_names_refuse_during_planning() {
 }
 
 fn mapped_bind() -> pb::MappedBind {
+    let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: TYPE.into(),
-        expected_fingerprint: derive_plan(DESCRIPTOR, TYPE).unwrap().fingerprint,
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
+        expected_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     }
 }
@@ -278,7 +281,6 @@ fn inspect_disk(path: &std::path::Path, expected: &std::collections::BTreeMap<u6
     for part in 0..segments.len() {
         inspect(segments.bm25(part));
     }
-
     assert_eq!(&found, expected);
 }
 
@@ -305,6 +307,7 @@ async fn unsigned_mapped_queries_sources_and_keys_survive_reopen_and_compaction(
     let path = dir.join("shard.tv");
     let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(path.clone()),
         wal: true,
         wal_buckets: 2,
@@ -445,6 +448,7 @@ async fn mapped_binding_refuses_legacy_fingerprints_and_signed_column_tables() {
         .collect();
     for wrong_columns in [false, true] {
         let config = NodeConfig {
+            vector_field: "embedding".into(),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             integer_fields: if wrong_columns {
                 unsigned
@@ -503,6 +507,7 @@ async fn unsigned_materialization_rejects_wrong_target_even_when_input_is_absent
     };
     let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         integer_fields: vec!["signed_hint".into(), "derived".into()],
         unsigned_integer_fields: plan

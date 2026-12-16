@@ -153,8 +153,8 @@ retrieval routes. Hosts provide protobuf policies or a trusted `Authorizer`.
 
 The [membership boundary](membership-visibility.md) checks user filter inputs
 and lexical body use before planning, independently of authority-owned predicate
-columns. A field-restricted vector membership call requires an explicit durable indexed
-vector field. Public Query admission is described in the document-authorized query contract above.
+columns. A field-restricted vector membership call names the vector field its shards
+declare. Public Query admission is described in the document-authorized query contract above.
 
 The [candidate value-fetch boundary](candidate-fetch.md) also checks an
 authority-bound coordinator's field policy before fetching projections and

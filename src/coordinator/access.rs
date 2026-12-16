@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A request that reads vectors names the field it reads.
+pub(super) fn require_vector_field(field: &str) -> Result<(), Status> {
+    if field.is_empty() {
+        return Err(Status::invalid_argument("a vector read requires a field"));
+    }
+    Ok(())
+}
+
 impl CoordinatorServiceImpl {
     /// Bind an authority decision to a private execution clone. Every public
     /// route calls this before work; uncertified restricted routes refuse.
@@ -55,19 +63,45 @@ impl CoordinatorServiceImpl {
         Ok(scoped)
     }
 
+    /// This coordinator reading the named vector field. Every vector read
+    /// runs on one; each shard refuses a name it does not declare.
     pub(crate) fn for_vector_field(&self, field: &str) -> Result<Self, Status> {
+        require_vector_field(field)?;
         if let Some(fields) = &self.field_permissions {
             fields.vector(field)?;
         }
-        let mut scoped = self.clone();
-        scoped.vector_read_field = (!field.is_empty()).then(|| field.to_string());
-        Ok(scoped)
+        let mut named = self.clone();
+        named.vector_read_field = Some(field.to_string());
+        Ok(named)
+    }
+
+    /// Name the vector field this coordinator's direct fan-out calls read.
+    /// A served request names its own.
+    pub fn with_vector_field(mut self, field: &str) -> Self {
+        self.vector_read_field = Some(field.to_string());
+        self
+    }
+
+    pub(crate) fn vector_field(&self) -> Result<&str, Status> {
+        self.vector_read_field
+            .as_deref()
+            .ok_or_else(|| Status::invalid_argument("a vector read requires a field"))
+    }
+
+    /// A clustered collection answers for exactly the field it was
+    /// configured as; no shard checks the name on that route.
+    pub(super) fn check_clustered_field(&self) -> Result<(), Status> {
+        if self.has_clustered_vectors() && self.vector_field()? != self.clustered_vector_field {
+            return Err(Status::failed_precondition(format!(
+                "vector field {:?} is not the one the clustered collection declares",
+                self.vector_field()?
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn scoped_vector_scan(&self) -> bool {
-        self.vector_read_field.is_some()
-            || self.document_visibility.is_some()
-            || self.field_permissions.is_some()
+        self.document_visibility.is_some() || self.field_permissions.is_some()
     }
 
     pub(super) fn check_vector_scan(
@@ -76,12 +110,13 @@ impl CoordinatorServiceImpl {
         collapse: bool,
     ) -> Result<(), Status> {
         if let Some(fields) = &self.field_permissions {
-            fields.vector(self.vector_read_field.as_deref().unwrap_or(""))?;
+            fields.vector(self.vector_field()?)?;
             fields.filter(&filters.geo, filters.tree.as_ref())?;
             if collapse {
                 fields.dictionary("parent_id")?;
             }
         }
+        self.check_clustered_field()?;
         if self.scoped_vector_scan() && self.has_clustered_vectors() {
             return Err(Status::failed_precondition(
                 "scoped vector scans require product-node read receipts",
@@ -136,7 +171,7 @@ impl CoordinatorServiceImpl {
                 Status::failed_precondition("vector scans require an admitted physical read set")
             })?;
         crate::vector_read::VectorReadBarrier::new(
-            self.vector_read_field.clone().unwrap_or_default(),
+            self.vector_field()?.to_string(),
             self.document_visibility.clone(),
             claims
                 .iter()

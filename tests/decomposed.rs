@@ -13,8 +13,7 @@
 
 mod common;
 
-use std::collections::HashMap;
-
+use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use pipestream_search::coordinator::{CoordinatorServiceImpl, HybridLegs};
 use pipestream_search::fusion::{Combination, Normalization};
 use pipestream_search::node::NodeConfig;
@@ -24,10 +23,9 @@ use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, FusionMode, HybridHit, HybridLegOptions,
     HybridSearchRequest, VectorRescoreRequest,
 };
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-
-use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 
 const DIM: usize = 64;
 const SHARD_DOCS: usize = 16;
@@ -36,8 +34,7 @@ const N_DOCS: usize = SHARD_DOCS * N_SHARDS;
 
 /// Doc texts: a third of the corpus mentions "zebra" with varying term
 /// frequency, a handful add "crossing", the rest match nothing — so the
-/// BM25 leg has real spread, real absentees, and a boundary that moves
-/// with leg_k.
+/// BM25 leg has real spread, real absentees, and a boundary that moves with leg_k.
 fn build_texts() -> Vec<String> {
     (0..N_DOCS)
         .map(|i| {
@@ -68,7 +65,6 @@ async fn start_fixture() -> Fixture {
     let corpus = unit_vectors(N_DOCS, DIM, 0xDEC0_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let texts = build_texts();
-
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
     for shard in 0..N_SHARDS {
@@ -141,8 +137,9 @@ async fn start_fixture() -> Fixture {
         addrs.push(addr);
         handles.push(handle);
     }
-    let coordinator =
-        CoordinatorServiceImpl::new(addrs.clone()).with_bm25(Some(analysis), Default::default());
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(Some(analysis), Default::default())
+        .with_vector_field("vector");
     Fixture {
         coordinator,
         addrs,
@@ -336,8 +333,7 @@ async fn decomposed_min_vector_score_gates_the_result_set_exactly() {
     let query = fx.corpus[..DIM].to_vec();
     let k = 8u32;
     // A floor at the deep vector list's 20th score keeps exactly 20
-    // docs eligible (ties by construction of distinct unit vectors are
-    // absent at this boundary).
+    // docs eligible (ties by construction of distinct unit vectors are absent at this boundary).
     let deep_v = fx
         .coordinator
         .fanout_stream_search(
@@ -397,6 +393,7 @@ async fn vector_rescore_matches_full_search_bitwise() {
         let candidates = vec![base, base + 3, base + 7, 9_999_999];
         let hits = client
             .vector_rescore(VectorRescoreRequest {
+                field: "vector".into(),
                 vector: query.clone(),
                 candidate_ids: candidates,
                 ..Default::default()
@@ -421,6 +418,7 @@ async fn vector_rescore_matches_full_search_bitwise() {
         // Empty candidate list: empty answer, not an error.
         let empty = client
             .vector_rescore(VectorRescoreRequest {
+                field: "vector".into(),
                 vector: query.clone(),
                 candidate_ids: vec![],
                 ..Default::default()
@@ -442,6 +440,7 @@ async fn decomposed_rejects_disabled_or_negative_legs() {
         let status = fx
             .coordinator
             .hybrid_search(tonic::Request::new(HybridSearchRequest {
+                field: "vector".into(),
                 request_id: String::new(),
                 text: "zebra".to_string(),
                 vector: query.clone(),
@@ -478,6 +477,7 @@ async fn decomposed_serves_through_hybrid_search_with_debug() {
     let response = fx
         .coordinator
         .hybrid_search(tonic::Request::new(HybridSearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             text: "zebra crossing".to_string(),
             vector: query.clone(),

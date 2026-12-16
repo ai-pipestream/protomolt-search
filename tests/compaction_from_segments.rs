@@ -4,8 +4,7 @@
 //! `CompactShard` on such a catalog transplants the sealed segments
 //! through `FieldTranspose` — never the analyzer — keyed by the
 //! partition column, catches the tail up by sealing it, and cuts over
-//! under the same shadow/marker/closing-flush contract as the log
-//! replay (docs/mutations.md).
+//! under the same shadow/marker/closing-flush contract as the log replay (docs/mutations.md).
 //!
 //! Pinned here:
 //!
@@ -21,8 +20,7 @@
 //!   adopted; the cutover's crash windows roll back at open.
 //! - The refusals: a catalog that does not qualify (no sealed segments,
 //!   no generation binding) keeps the old
-//!   by-name refusal, and the build knobs are the from-segments path's
-//!   alone.
+//!   by-name refusal, and the build knobs are the from-segments path's alone.
 
 mod common;
 
@@ -74,18 +72,26 @@ const EXTRAS: [&str; 4] = ["one", "two", "three", "four"];
 
 /// The generation binding a qualifying catalog carries: published onto
 /// the empty catalog before the node first opens it, exactly where the
-/// re-placement split's children get theirs (the segments then carry it
-/// from the bound tail).
+/// re-placement split's children get theirs (the segments then carry it from the bound tail).
 fn binding() -> StoredBinding {
     let plan = derive_plan(
         include_bytes!("fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
     )
     .unwrap();
+    // The fixture's vectors have this test's shape, not the descriptor's.
+    let vector_binding = pipestream_search::pb::MappedVectorBinding {
+        declared_dimensions: DIM as u32,
+        embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
+        ..plan.vector_binding.unwrap()
+    };
     StoredBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: vector_binding.encode_to_vec(),
         ..Default::default()
     }
 }
@@ -102,10 +108,10 @@ fn config(index_path: PathBuf, analysis: &str) -> NodeConfig {
         index_path: Some(index_path),
         analysis_addr: Some(analysis.to_string()),
         wal: false,
+        vector_field: "semantic".into(),
         seal_tail_docs: SEAL as u32,
         facet_fields: vec!["grp".into()],
-        // `other` is declared and never carried: the outputs must still
-        // declare it.
+        // `other` is declared and never carried: the outputs must still declare it.
         integer_fields: vec!["num".into(), "other".into()],
         numeric_fields: vec!["score".into()],
         position_fields: vec!["body".into()],
@@ -116,8 +122,7 @@ fn config(index_path: PathBuf, analysis: &str) -> NodeConfig {
 
 /// One fixture row: unique text (so hits map across renumbering), the
 /// partition column `num` (runs of three share a key), a facet, a
-/// numeric, lineage, and the stored original source plus public
-/// identity.
+/// numeric, lineage, and the stored original source plus public identity.
 #[derive(Clone, Debug)]
 struct Row {
     text: String,
@@ -433,6 +438,7 @@ async fn observe(addr: &str, analysis: &str) -> Reads {
         let response = SearchService::search(
             &coordinator,
             Request::new(SearchRequest {
+                field: "semantic".into(),
                 vector: query,
                 k: 20,
                 ..Default::default()
@@ -457,7 +463,7 @@ async fn observe(addr: &str, analysis: &str) -> Reads {
             k: 5_000,
             first_page: true,
             sort: vec![BrowseSort {
-                map: None,
+                map_key: None,
                 column: "num".into(),
                 descending: false,
             }],
@@ -785,7 +791,6 @@ async fn walless_compaction_refusals_name_the_cause() {
     assert!(err.contains("build threads"), "{err}");
     assert!(err.contains("MiB"), "{err}");
     let _ = std::fs::remove_dir_all(&work);
-
     // A leftover of an interrupted build is refused by name, and the
     // serving catalog is untouched by it.
     let junk = root.join("segments").join("cmp-000099-0000");
@@ -805,7 +810,6 @@ async fn walless_compaction_refusals_name_the_cause() {
         .into_inner();
     assert_eq!(health.bm25_docs, 200);
     std::fs::remove_dir_all(&junk).unwrap();
-
     bare_handle.abort();
     unbound_handle.abort();
     handle.abort();
@@ -890,10 +894,8 @@ async fn walless_compaction_preserves_the_derived_declaration() {
     })
     .await;
     seed(&addr, 300).await;
-
     let response = compact(&addr, partition_request()).await.unwrap();
     assert_eq!(response.rows_after, 300);
-
     // Every output segment carries the declaration entry (kind 15) with
     // the declaration's fingerprint, and the derived values survive.
     let manifest = read_manifest(&index_path);
@@ -954,7 +956,6 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
         1,
         "the catalog serves the pre-compaction set"
     );
-
     // Crash after the publish: the new manifest (the serving set
     // replaced by the staged outputs) is already in place; the rollback
     // restores the backup over it.
@@ -973,7 +974,6 @@ fn an_interrupted_walless_cutover_rolls_back_at_open() {
     write_rollback_marker(&fx);
     pipestream_search::compaction::recover_interrupted(&fx.index_path).unwrap();
     fixture_helpers::assert_rolled_back(&fx);
-
     // Torn staging without a marker (a crash during the build) is never
     // adopted: the catalog opens as it was and the leftover simply sits
     // there for the next run to refuse by name.

@@ -18,6 +18,7 @@ impl CoordinatorServiceImpl {
             }
             let grpc_budget = crate::relay::grpc_timeout(request.metadata());
             let req = request.into_inner();
+            access::require_vector_field(&req.field)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let (mut response, _) = scoped.execute_hybrid_with_evidence(req).await?;
@@ -33,8 +34,14 @@ impl CoordinatorServiceImpl {
     /// scan did.
     pub(crate) async fn execute_hybrid_with_evidence(
         &self,
-        req: HybridSearchRequest,
+        mut req: HybridSearchRequest,
     ) -> Result<(HybridSearchResponse, DenseScanExecution), Status> {
+        if !req.field.is_empty() {
+            let named = self.for_vector_field(&req.field)?;
+            req.field.clear();
+            return Box::pin(named.execute_hybrid_with_evidence(req)).await;
+        }
+        self.vector_field()?;
         let k = self.resolve_k(req.k)?;
         validate_hybrid_rpc_query(&req)?;
         let request_id = Self::next_hybrid_request_id(&req.request_id);

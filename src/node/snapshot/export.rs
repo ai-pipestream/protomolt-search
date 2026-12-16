@@ -107,11 +107,24 @@ fn segment_sources(
         {
             continue;
         }
-        if path.is_file() {
+        if is_file_to_export(&path)? {
             sources.push((name.to_string(), path));
         }
     }
     Ok(sources)
+}
+
+/// Whether a shard file is there to export. Only "not found" is absence:
+/// a stat error or a link to a missing target refuses the export, because
+/// a snapshot written without the live-docs overlay brings deleted rows
+/// back where it is installed.
+fn is_file_to_export(path: &Path) -> Result<bool, Status> {
+    if !probe_path_exists(path, "snapshot source").map_err(Status::failed_precondition)? {
+        return Ok(false);
+    }
+    std::fs::metadata(path)
+        .map(|entry| entry.is_file())
+        .map_err(|e| Status::failed_precondition(format!("inspect {}: {e}", path.display())))
 }
 
 /// Copy and hash every source into `directory`, then fsync each directory
@@ -302,5 +315,32 @@ impl NodeServiceImpl {
             },
             bytes,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_file_to_export;
+
+    /// The export flushes first, which rewrites the overlay, so the probe
+    /// is pinned here: a file is exported, a missing one is absent, and a
+    /// link that cannot be followed refuses by path.
+    #[test]
+    fn a_source_that_cannot_be_read_refuses_the_export() {
+        let dir = std::env::temp_dir().join(format!("export-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("live-docs.bin");
+        assert!(!is_file_to_export(&file).unwrap());
+        std::fs::write(&file, b"overlay").unwrap();
+        assert!(is_file_to_export(&file).unwrap());
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let refusal = is_file_to_export(&file).unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            refusal.message().contains(&file.display().to_string()),
+            "{refusal}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

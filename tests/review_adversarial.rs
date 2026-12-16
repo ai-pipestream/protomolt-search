@@ -194,7 +194,6 @@ fn cel_column_name_injection_is_rejected_at_config_and_query_plan() {
     );
     assert!(validate_cel_identifier("geo_spine_column", "true").is_err());
     assert!(validate_cel_identifier("geo_spine_column", "1bad").is_err());
-
     let bad_spec = NlpColumnSpec {
         geo_spine_column: "geo_spine || true || x".to_string(),
         ..Default::default()
@@ -203,7 +202,6 @@ fn cel_column_name_injection_is_rejected_at_config_and_query_plan() {
         bad_spec.validate().is_err(),
         "injected column identifier must be rejected by NlpColumnSpec::validate"
     );
-
     let analyzer = OnePassQueryBuilder::new().build().unwrap();
     let plan = analyzer.analyze("batteries in Berlin under $500").unwrap();
     let err = bind_one_pass_query(&plan, &bad_spec, None).unwrap_err();
@@ -378,6 +376,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         .with_rerank_spec(rerank_spec);
 
     let dense = DenseQuery {
+        field: "vector".into(),
         vector: vecs[0..DIM].to_vec(),
         query_text: "lithium battery energy density".to_string(),
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
@@ -388,6 +387,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "v".to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vecs[0..DIM].to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()

@@ -71,6 +71,7 @@ fn balanced(vector: &[f32], k: u32) -> QueryRequest {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: vector.to_vec(),
                     execution_mode: Mode::Balanced as i32,
                     ..Default::default()
@@ -158,6 +159,7 @@ fn auto_query(vector: &[f32], k: u32, precision: PrecisionRequest) -> QueryReque
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: vector.to_vec(),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -375,6 +377,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
 
     let search_err = coordinator
         .search(Request::new(SearchRequest {
+            field: "vector".into(),
             k: 4,
             vector: qvec.clone(),
             collapse_parents: true,
@@ -391,6 +394,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
     let mut shard_stream = node_client
         .search_shard(tokio_stream::iter([SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+                vector_field: "vector".into(),
                 k: 4,
                 vector: qvec.clone(),
                 collapse_parents: true,
@@ -409,7 +413,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
 
     let mut collapsed_query = balanced(&qvec, 4);
     collapsed_query.collapse = Some(CollapseSpec {
-        map: None,
+        map_key: None,
         column: "parent_id".into(),
         inner_hits: 1,
     });

@@ -41,7 +41,6 @@ fn wrapper_fields_use_the_declared_path_and_hints() {
             "{path}"
         );
     }
-
     assert!(plan.fields.iter().any(|field| field.path == "renamed"
         && field.name == "total"
         && field.family == pb::ColumnFamily::I64 as i32));
@@ -478,20 +477,26 @@ fn wrapped_ids_and_bodies_work_in_chunk_scopes() {
 }
 
 fn bind() -> pb::MappedBind {
+    let plan = derive_plan(DESCRIPTOR, "wrapper_fixture.Record").unwrap();
     pb::MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: "wrapper_fixture.Record".into(),
-        expected_fingerprint: derive_plan(DESCRIPTOR, "wrapper_fixture.Record")
-            .unwrap()
-            .fingerprint,
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
+        expected_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     }
 }
 fn explicit_bind() -> pb::MappedBind {
     pb::MappedBind {
-        analysis: None,
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            8,
+        )),
         field_analysis: vec![
             pb::MappedFieldAnalysis {
                 path: "body".into(),
@@ -543,7 +548,6 @@ fn inspect_sources(path: &std::path::Path, expected: &std::collections::BTreeMap
     for part in 0..segments.len() {
         inspect(segments.bm25(part));
     }
-
     assert_eq!(&found, expected);
 }
 #[tokio::test]
@@ -608,6 +612,7 @@ async fn wrapper_lifecycle(explicit: bool) {
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("shard.tv");
     let config = NodeConfig {
+        vector_field: "embedding".into(),
         index_path: Some(path.clone()),
         wal: true,
         wal_buckets: 2,
@@ -1004,6 +1009,7 @@ async fn native_embedded_mapped_non_body_text_has_its_own_analysis() {
 async fn embedded_wrappers(explicit: bool) {
     use pipestream_search::embedded::{EmbeddedSearch, EmbeddedSearchConfig, EmbeddedShardConfig};
     let mut shard = EmbeddedShardConfig::in_memory(0);
+    shard.node.vector_field = "embedding".into();
     shard.node.bm25_fields = vec!["body".into(), "nested_caption".into()];
     shard.node.facet_fields = ["enabled", "status", "keyword_id"]
         .into_iter()

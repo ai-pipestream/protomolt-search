@@ -73,6 +73,18 @@ pub(super) struct VectorShape<'a> {
     pub(super) dim: usize,
     pub(super) bit_width: usize,
     pub(super) backend: &'a str,
+    /// The process-wide vector field name, when one is set.
+    pub(super) field: Option<&'a str>,
+}
+
+/// The vector field a shard declares: its own, else the process-wide one.
+fn vector_field(own: Option<&str>, shape: VectorShape, at: &str) -> Result<String, String> {
+    match own.or(shape.field) {
+        Some(name) if !name.is_empty() => Ok(name.to_string()),
+        _ => Err(format!(
+            "{at}: a shard requires a vector field name (--vector-field or vector_field)"
+        )),
+    }
 }
 
 /// The shard set and the process-wide vocabulary sizing its shards share.
@@ -147,6 +159,7 @@ fn cli_shard(
     Ok(ShardConfig {
         listen,
         vector_backend: defaults.shape.backend.to_string(),
+        vector_field: vector_field(None, defaults.shape, "--index/--demo-vectors")?,
         wal: defaults.wal && demo.is_none(),
         wal_buckets: defaults.wal_buckets,
         vocab: defaults.vocab && demo.is_none(),
@@ -196,6 +209,7 @@ fn file_shard(
             .vector_backend
             .clone()
             .unwrap_or_else(|| defaults.shape.backend.to_string()),
+        vector_field: vector_field(shard.vector_field.as_deref(), defaults.shape, &at)?,
         wal: shard.wal.unwrap_or(defaults.wal) && demo.is_none(),
         wal_buckets: wal_buckets(shard.wal_buckets.unwrap_or(defaults.wal_buckets), &at)?,
         vocab: shard.vocab.unwrap_or(defaults.vocab) && demo.is_none(),

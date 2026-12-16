@@ -82,6 +82,7 @@ async fn gated_walk(
     let (tx, rx) = mpsc::channel(8);
     tx.send(frame(stream_search_request::Payload::Start(
         crate::pb::StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: format!("walk-{token}"),
             vector: crate::harness::unit_vectors(1, DIM, 0x24A),
             candidate_depth: Some(64),

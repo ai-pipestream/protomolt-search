@@ -74,6 +74,7 @@ bm25_k1 = 1.2
 collection = "opinions"
 listen = "0.0.0.0:59300"
 index = "/data/opinions/shard0.tv"
+vector_field = "embedding"
 ```
 
 Per collection: `nodes` or `shard_map` (only one), `analysis_addr`,

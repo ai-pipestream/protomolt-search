@@ -124,14 +124,8 @@ impl CoordinatorServiceImpl {
         ids: &[u64],
         field: &str,
     ) -> Result<HashMap<u64, f32>, Status> {
-        if let Some(fields) = &self.field_permissions {
-            fields.vector(field)?;
-        }
-        if self.has_clustered_vectors()
-            && (!field.is_empty()
-                || self.document_visibility.is_some()
-                || self.field_permissions.is_some())
-        {
+        self.for_vector_field(field)?.check_clustered_field()?;
+        if self.has_clustered_vectors() && self.scoped_vector_scan() {
             return Err(Status::failed_precondition(
                 "scoped vector scoring requires a product-node field binding",
             ));
@@ -141,11 +135,11 @@ impl CoordinatorServiceImpl {
                 "a dense boost needs a non-empty vector",
             ));
         }
-        if ids.is_empty() && field.is_empty() && self.document_visibility.is_none() {
-            return Ok(HashMap::new());
-        }
         #[cfg(feature = "net")]
         if let Some(clustered) = &self.clustered_vectors {
+            if ids.is_empty() {
+                return Ok(HashMap::new());
+            }
             let k = u32::try_from(ids.len()).map_err(|_| {
                 Status::resource_exhausted("dense boost candidate set does not fit u32")
             })?;

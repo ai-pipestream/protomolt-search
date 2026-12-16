@@ -198,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vector = analyzer::embed_text(&analysis_addr, &query).await?;
     let plain = client
         .search(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: vector.clone(),
@@ -214,9 +215,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(format!("{} hits", plain.hits.len()))
         },
     );
-
     let doc_mode = client
         .search(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: vector.clone(),
@@ -342,7 +343,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err("no scoring hits".to_string())
         },
     );
-
     let case_only = client
         .bm25_search(Bm25SearchRequest {
             explain: false,
@@ -392,7 +392,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err("no scoring hits: case_name is empty or was not ingested".to_string())
         },
     );
-
     let fused = client
         .bm25_search(Bm25SearchRequest {
             explain: false,
@@ -460,6 +459,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (wv, wb) = (1.0f32, 0.5f32);
     let decomposed = client
         .hybrid_search(HybridSearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             text: query.clone(),
             vector: vector.clone(),
@@ -520,6 +520,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // correctness bug, not a performance detail.
     let again = client
         .hybrid_search(HybridSearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             text: query.clone(),
             vector: vector.clone(),
@@ -549,9 +550,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err("results differ".to_string())
         }
     });
-
     let plain_again = client
         .search(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector,
@@ -714,7 +715,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
     );
-
     println!("\n{} passed, {} failed", r.passed, r.failed);
     if r.failed > 0 {
         std::process::exit(1);

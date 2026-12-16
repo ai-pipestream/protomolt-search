@@ -40,7 +40,10 @@ under the shard's write lock, so no search observes a partly applied batch.
 `NodeService.IngestMapped` takes your serialized protobuf messages as they
 already are. The first message is a `MappedBind` with the descriptor set,
 the message type, the plan fingerprint you reviewed, which text field is the
-body, and the analysis spec. The node derives the plan again and rejects a
+body, an analysis spec for every text field (`field_analysis`, required), and the
+embedding the vector field holds (`vector_embedding`, required: model id,
+dimension, similarity, normalize).
+The node derives the plan again and rejects a
 fingerprint mismatch naming both values. It also checks up front that the
 shard declares every column the plan writes to, and names every gap in one
 message.

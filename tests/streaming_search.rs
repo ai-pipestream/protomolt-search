@@ -75,7 +75,7 @@ fn bits(hits: &[pipestream_search::pb::ScoredHit]) -> Vec<(u64, u32)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streaming_matches_monolithic_and_fanout_exactly() {
     let (addrs, monolithic) = multi_chunk_cluster().await;
-    let coordinator = CoordinatorServiceImpl::new(addrs);
+    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
 
     for qi in 0..6u64 {
         let query = unit_vectors(1, DIM, 0x57AE_0000 + qi);
@@ -134,7 +134,8 @@ async fn streaming_matches_monolithic_and_fanout_exactly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streaming_matches_on_seeded_default_cluster() {
     let cluster = Cluster::start(24_576, 8, true).await;
-    let coordinator = CoordinatorServiceImpl::new(cluster.node_addrs.clone());
+    let coordinator =
+        CoordinatorServiceImpl::new(cluster.node_addrs.clone()).with_vector_field("vector");
 
     for qi in 0..3u64 {
         let query = unit_vectors(1, DIM, 0x5EED_57AE + qi);
@@ -177,7 +178,7 @@ async fn streaming_matches_on_seeded_default_cluster() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn initial_floor_is_deterministic_and_lossless() {
     let (addrs, _monolithic) = multi_chunk_cluster().await;
-    let coordinator = CoordinatorServiceImpl::new(addrs);
+    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
     let query = unit_vectors(1, DIM, 0xF100_0001);
 
     let unfloored = coordinator
@@ -254,6 +255,7 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
     let (tx, rx) = mpsc::channel(2);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "grpc-cancel".to_string(),
             vector: query,
             initial_floor: None,

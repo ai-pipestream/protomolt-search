@@ -34,7 +34,11 @@ fn node_rows_with_private_terms(
         "vector_binding.Named",
     )
     .unwrap();
-    let mut binding = plan.vector_binding.unwrap();
+    let mut binding = crate::mapped_vector::bind(
+        &plan.vector_binding.unwrap(),
+        Some(&crate::pb::VectorEmbedding::dot_product("test-model", 16)),
+    )
+    .unwrap();
     if fingerprint_override {
         binding.plan_fingerprint = "b".repeat(64);
     }
@@ -70,6 +74,7 @@ fn node_rows_with_private_terms(
         crate::node::NodeServiceImpl::new(
             Some(index),
             crate::node::NodeConfig {
+                vector_field: "semantic".into(),
                 slot_offset: offset,
                 facet_fields: vec!["audience".into()],
                 ..Default::default()

@@ -79,6 +79,12 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             value: config.bit_width.to_string(),
             description: "Quantized bits per dimension (--bit-width).",
         },
+        FixedKnob {
+            name: "vector_field",
+            kind: KnobKind::String,
+            value: config.vector_field.clone(),
+            description: "The name every vector read of this shard must give.",
+        },
     ]
 }
 

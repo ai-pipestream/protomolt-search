@@ -223,6 +223,7 @@ fn dense_leaf(vector: &[f32]) -> SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
@@ -255,6 +256,7 @@ async fn coordinator_routes_and_streaming_phases_move() {
         .unwrap();
     let search = client
         .search(SearchRequest {
+            field: "vector".into(),
             request_id: "metrics-search".into(),
             k: K,
             vector: query.clone(),

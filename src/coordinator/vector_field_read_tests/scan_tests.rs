@@ -81,6 +81,8 @@ async fn every_scoped_scan_mode_uses_the_same_authorized_read_set() {
 async fn incompatible_scan_receipts_refuse_before_provisional_disclosure() {
     let (progress, observed) = watch::channel(None);
     let reader = CoordinatorServiceImpl::with_local_nodes(vec![node(0, false), node(100, true)])
+        .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
+        .unwrap()
         .for_vector_field("semantic")
         .unwrap()
         .with_query_progress(progress);
@@ -94,6 +96,8 @@ async fn incompatible_scan_receipts_refuse_before_provisional_disclosure() {
     assert!(observed.borrow().is_none());
     let nodes = vec![node(0, false), node(100, false)];
     let reader = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
+        .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
+        .unwrap()
         .for_vector_field("semantic")
         .unwrap();
     let (pinned, _) = reader.pin_read_versions().await.unwrap();
@@ -189,6 +193,8 @@ async fn pushed_boolean_dense_domains_preserve_optional_negative_and_vector_only
 #[tokio::test]
 async fn a_scoped_stream_open_refuses_a_skip_mask() {
     let reader = CoordinatorServiceImpl::with_local_nodes(vec![node(0, false), node(100, false)])
+        .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
+        .unwrap()
         .for_vector_field("semantic")
         .unwrap();
     let (pinned, _) = reader.pin_read_versions().await.unwrap();

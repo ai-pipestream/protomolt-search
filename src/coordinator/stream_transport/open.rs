@@ -62,6 +62,7 @@ impl<'a> StreamOpen<'a> {
 
     fn start(
         &self,
+        vector_field: &str,
         read_context: Option<crate::pb::VectorReadContext>,
         floor_token: u64,
         filter: Option<crate::pb::FilterExpr>,
@@ -71,6 +72,7 @@ impl<'a> StreamOpen<'a> {
         let filters = self.filters;
         StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+                vector_field: vector_field.to_string(),
                 read_context,
                 request_id: self.request_id.to_string(),
                 vector: self.vector.to_vec(),
@@ -148,6 +150,7 @@ impl CoordinatorServiceImpl {
             req_tx
                 .try_send(
                     query.start(
+                        self.vector_field()?,
                         admission
                             .as_ref()
                             .map(|barrier| barrier.context(shard))

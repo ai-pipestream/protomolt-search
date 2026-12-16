@@ -74,6 +74,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<(FanoutResult, DenseScanExecution), Status> {
         #[cfg(feature = "net")]
         if self.clustered_vectors.is_some() {
+            self.check_vector_scan(input.filters(), false)?;
             let rows = self
                 .clustered_quality_identity()
                 .await?

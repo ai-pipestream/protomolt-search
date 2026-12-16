@@ -164,6 +164,7 @@ async fn vector_search(
 ) -> Result<Vec<u64>, tonic::Status> {
     coord
         .search(Request::new(SearchRequest {
+            field: "vector".into(),
             k,
             vector: query.to_vec(),
             filter: filter.into(),
@@ -299,6 +300,7 @@ async fn every_fusion_mode_filters_both_legs() {
     ] {
         let response = coord
             .hybrid_search(Request::new(HybridSearchRequest {
+                field: "vector".into(),
                 text: "opinion".into(),
                 vector: query.clone(),
                 k: N_DOCS as u32,

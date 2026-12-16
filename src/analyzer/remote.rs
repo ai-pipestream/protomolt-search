@@ -178,6 +178,8 @@ async fn decode_projected_graph(
         }),
         binding: Some(wire_session.to_binding()),
         analyzer_config_digest,
+        measure_quality: false,
+        quality_language: String::new(),
     };
     let prio = link.remote.config().default_priority;
     let proj_req = link

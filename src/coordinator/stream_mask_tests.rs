@@ -41,8 +41,7 @@ const OLD: Filter = Filter {
 /// Shard 0's leaf implies the first clause, so pruning sends shard 0
 /// only the second, and its one flag stands for the request's second
 /// leaf. Only shard 0 holds `era`: a flag read in the wrong order
-/// leaves `era` unresolved, which the coordinator refuses and the
-/// relay reports in its summary.
+/// leaves `era` unresolved, which the coordinator refuses and the relay reports in its summary.
 const ERA: Filter = Filter {
     name: "era",
     cel: "year < 2000 && era >= 0",
@@ -108,6 +107,7 @@ fn placed(coordinator: CoordinatorServiceImpl, pruning: bool) -> CoordinatorServ
             Default::default(),
         )
         .with_stream_search(true)
+        .with_vector_field("vector")
         .with_topology_generation(1)
         .with_shard_pruning(pruning)
         .with_hot_topology_placed(vec![Some((0, u64::MAX)); 2], Some((tree, codes.to_vec())))
@@ -120,8 +120,7 @@ fn local(pruning: bool) -> CoordinatorServiceImpl {
     placed(CoordinatorServiceImpl::with_local_nodes(nodes), pruning)
 }
 
-/// One case: a filter, the starting `shard_pruning`, and the point in
-/// the request where it flips.
+/// One case: a filter, the starting `shard_pruning`, and the point in the request where it flips.
 #[derive(Clone, Copy)]
 struct Case {
     filter: Filter,
@@ -196,6 +195,7 @@ async fn a_streamed_search_keeps_the_skip_set_it_read() {
             let id = case.id(if collapse { "collapse" } else { "rows" });
             case.flip(&coordinator, &id);
             let request = SearchRequest {
+                field: "vector".into(),
                 request_id: id.clone(),
                 k: K,
                 vector: vec![0.25; DIM],
@@ -300,6 +300,7 @@ fn hybrid_legs(mode: FusionMode) -> HybridLegs {
 
 fn hybrid_request() -> HybridSearchRequest {
     HybridSearchRequest {
+        field: "vector".into(),
         text: "word".into(),
         vector: vec![0.25; DIM],
         analysis: Some(crate::analyzer::body_spec()),
@@ -374,6 +375,7 @@ async fn relay_scan(
 ) -> Result<StreamSearchSummary, Status> {
     let mut client = NodeServiceClient::connect(relay.to_string()).await.unwrap();
     let start = StartStreamSearch {
+        vector_field: "vector".into(),
         request_id: request_id.into(),
         vector: vec![0.25; DIM],
         candidate_depth: Some(K),

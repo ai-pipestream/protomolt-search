@@ -1,7 +1,7 @@
 # Map sorting and collapse
 
 Status: implemented on `feat/integer-map-storage-2026-09`. QuerySort and
-CollapseSpec accept an explicit protobuf MapRead, including an empty key.
+CollapseSpec select a map entry with `column` plus `map_key`, including an empty key.
 Signed and unsigned integer entries retain their full-width values through
 selection, relay composition, pagination and group identity. String maps can
 also sort and collapse; floating maps can sort. See
@@ -9,14 +9,17 @@ also sort and collapse; floating maps can sort. See
 
 ## Protobuf selectors
 
-Exactly one of `column` or `map` must be set. The map's column is nonempty;
-its key is a literal string, including empty strings, quotes and Unicode.
+`column` is always required. `map_key` is present to select one entry of the
+map column `column`, and absent for a plain column or lineage key, the same
+rule as range facets, score stages and string predicates. The key is a literal
+string, including empty strings, quotes and Unicode.
 Keys are not parsed as CEL. Integer-keyed source maps use the canonical string
 keys described in [map projection](map-projection.md).
 
 ```textproto
 sort {
-  map { column: "counts" key: "" }
+  column: "counts"
+  map_key: ""
   descending: true
 }
 sort { column: "title" }
@@ -26,13 +29,15 @@ A collapse uses the same selector:
 
 ```textproto
 collapse {
-  map { column: "counts" key: "" }
+  column: "counts"
+  map_key: ""
   inner_hits: 3
 }
 ```
 
-`QuerySort.map`, `CollapseSpec.map` and the internal `BrowseSort.map` use tag 3.
-Existing column and direction/inner-hit fields retain their numbers. The sort
+`QuerySort.map_key`, `CollapseSpec.map_key` and the internal
+`BrowseSort.map_key` use tag 4; the retired `map` message at tag 3 is reserved
+in all three. Existing column and direction/inner-hit fields retain their numbers. The sort
 and collapse shape restrictions are unchanged: sort orders a browse or one
 lexical leaf's exact membership; collapse groups a scored candidate pool by its
 existing relevance order. Sort and collapse do not combine in one request.
@@ -55,16 +60,12 @@ Each node declares the type of every sort column even when no rows qualify.
 Map types remain concrete when a key is unknown or the configured node has no
 documents. Coordinators and relays compare those declarations independently of
 key-known flags, rejecting signed/unsigned disagreements even in empty children.
-Relays check row types and acknowledgements before truncating child pages.
+Relays check row types before truncating child pages. Coordinators, relays
+and nodes must run the same schema: `BrowseShardResponse` tag 16
+(`sort_contract_version`) is reserved and no version acknowledgement is
+exchanged.
 
-`BrowseShardResponse.sort_contract_version` at tag 16 must be at least 1 on
-**every** consulted child when any map selector is present. A zero acknowledgement
-refuses even if that child returned no rows or another child resolved the key.
-Relays advertise version 1 only after checking each child. This prevents older
-nodes from dropping an unknown map selector and contributing a silent omission.
-Legacy scalar sorts do not require the new acknowledgement.
-
-A valid public map selector has an empty `column`. Collapse fetches use
+Collapse fetches use
 `ValueExpr.map` (tag 16) and resolve empty fetches against configured column
 families, checking agreed declared types across every consulted node or relay
 even when no candidate rows qualify. Floating map keys refuse as group
@@ -102,8 +103,8 @@ whitespace checks.
 The full validation ran in one systemd scope with `MemoryMax=8G` and
 `MemorySwapMax=0`; peak usage including file cache was 8 GiB. All 359 recorded
 source and fixture inputs remained unchanged during the final run. Descriptor
-comparison against `51f25dd` confirms existing declarations are unchanged:
-three map selectors and two response acknowledgements were added.
+comparison against `51f25dd` confirmed existing declarations were unchanged
+at that commit.
 
 Two failures were reproduced before their fixes: a valid map sort rejected as
 an empty column, and collapse accepting incompatible unsigned/signed map

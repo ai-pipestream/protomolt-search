@@ -104,21 +104,25 @@ fn chunk_of(parent: usize, ordinal: usize, row: usize) -> ChunkDoc {
 fn opinion_bind() -> MappedBind {
     let plan = derive_plan(&opinion_set(), "law2.v1.Opinion").expect("the Opinion plan derives");
     MappedBind {
+        vector_embedding: Some(pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            DIM as u32,
+        )),
         collection: String::new(),
         descriptor_set: opinion_set(),
         message_type: "law2.v1.Opinion".into(),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         expected_fingerprint: plan.fingerprint,
         // Empty: the scope's only TEXT field is the body by default.
         body_path: String::new(),
-        analysis: None,
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: None,
     }
 }
 
 fn opinion_node_config(analysis: String) -> NodeConfig {
     NodeConfig {
+        vector_field: "embedding".into(),
         analysis_addr: Some(analysis),
         bm25_fields: vec!["body".into(), "case_name".into()],
         facet_fields: vec!["id".into(), "court_code".into(), "cid".into()],
@@ -185,6 +189,7 @@ async fn chunked_ingest_denormalizes_and_collapses() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "alpha".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: 10,
             filter: "year >= 1991 && page >= 11".into(),
             projections: ["id", "cid", "year", "page"]
@@ -239,6 +244,7 @@ async fn chunked_ingest_denormalizes_and_collapses() {
     // the reduced parent id the lineage carries.
     let hits = coordinator
         .search(Request::new(SearchRequest {
+            field: "embedding".into(),
             k: 5,
             vector: unit_vectors(16, DIM, 99)[..DIM].to_vec(),
             collapse_parents: true,

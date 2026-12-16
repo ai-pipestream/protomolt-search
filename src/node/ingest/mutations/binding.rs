@@ -25,12 +25,21 @@ impl NodeServiceImpl {
                  review it, and bind the fingerprint you saw",
             ));
         }
-        let extractor = crate::mapping::Extractor::with_definition(
+        let mut extractor = crate::mapping::Extractor::with_definition(
             &bind.descriptor_set,
             &bind.message_type,
             &bind.body_path,
             bind.index_definition.as_ref(),
         )?;
+        let vector = crate::mapped_vector::bind(
+            extractor
+                .plan()
+                .vector_binding
+                .as_ref()
+                .expect("derived vector binding"),
+            bind.vector_embedding.as_ref(),
+        )?;
+        extractor.bind_vector(vector.clone());
         let analysis = crate::mapped_analysis::MappedAnalysis::resolve(bind, &extractor)?;
         if self
             .config
@@ -65,21 +74,104 @@ impl NodeServiceImpl {
             materialize_sha: materialize_sha(bind.materialize.as_ref()),
             analysis_sha: analysis.digest.clone(),
             analysis_contract: analysis.contract.clone(),
-            vector_binding: prost::Message::encode_to_vec(
-                plan.vector_binding
-                    .as_ref()
-                    .expect("derived vector binding"),
-            ),
+            vector_binding: prost::Message::encode_to_vec(&vector),
         };
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
-        let vector = plan
-            .vector_binding
-            .as_ref()
-            .expect("derived vector binding");
         self.validate_vector_column_name(&vector.field, guard.bm25.as_ref())?;
+        self.check_store_dimension(&guard, &vector)?;
         Self::verify_or_record_mapped_binding(&mut guard, incoming)?;
         Ok((extractor, analysis))
+    }
+
+    /// The dimension this node stores for a model of `dims` dimensions: the
+    /// Matryoshka active prefix when one is configured and fits, else `dims`.
+    fn stored_dimension(&self, dims: u32) -> usize {
+        self.config
+            .matryoshka_active_dim
+            .filter(|&active| active <= dims)
+            .unwrap_or(dims) as usize
+    }
+
+    /// Refuse a binding whose embedding the shard's existing vector stores
+    /// cannot hold, before the binding is recorded.
+    pub(in crate::node) fn check_store_dimension(
+        &self,
+        guard: &ShardState,
+        vector: &crate::pb::MappedVectorBinding,
+    ) -> Result<(), Status> {
+        if guard.mapped_binding.is_some() {
+            // An existing binding is compared whole; its stores were checked.
+            return Ok(());
+        }
+        let stored = self.stored_dimension(vector.declared_dimensions);
+        match guard.vector_store_dims().find(|&dim| dim != stored) {
+            None => Ok(()),
+            Some(dim) => Err(Status::failed_precondition(format!(
+                "the shard's vector store has {dim} dimensions, but the bound embedding of \
+                 {} dimensions is stored at {stored}",
+                vector.declared_dimensions
+            ))),
+        }
+    }
+
+    /// The width the bound embedding is stored at, when the shard is bound.
+    fn bound_store_width(
+        &self,
+        guard: &ShardState,
+    ) -> Result<Option<(crate::pb::MappedVectorBinding, usize)>, Status> {
+        Ok(guard.stored_vector_binding()?.map(|bound| {
+            let stored = self.stored_dimension(bound.declared_dimensions);
+            (bound, stored)
+        }))
+    }
+
+    /// Refuse a vector store of `dim` dimensions on a shard whose bound
+    /// embedding is stored at another width.
+    pub(in crate::node) fn check_bound_store_width(
+        &self,
+        guard: &ShardState,
+        dim: usize,
+    ) -> Result<(), Status> {
+        match self.bound_store_width(guard)? {
+            Some((bound, stored)) if stored != dim => Err(Status::failed_precondition(format!(
+                "a vector store of {dim} dimensions cannot hold the bound embedding: its {} \
+                 dimensions are stored at {stored}",
+                bound.declared_dimensions
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Hold vectors written outside a mapped stream to the bound embedding.
+    /// A batch is either the embedding's own width, checked like a mapped
+    /// vector, or the narrower width this node stores it at: the node's own
+    /// replicated Matryoshka prefixes, which carry no length to check.
+    pub(in crate::node) fn check_unmapped_vectors(
+        &self,
+        guard: &ShardState,
+        batch: &crate::pb::AddVectorsRequest,
+    ) -> Result<(), Status> {
+        let Some((bound, stored)) = self.bound_store_width(guard)? else {
+            return Ok(());
+        };
+        let full = bound.declared_dimensions as usize;
+        let dim = match batch.dim {
+            0 => stored,
+            dim => dim as usize,
+        };
+        if dim != full && dim != stored {
+            return Err(Status::invalid_argument(format!(
+                "batch dim {dim} is not the {full} dimensions of the bound embedding"
+            )));
+        }
+        if dim == full {
+            for vector in batch.vectors.chunks_exact(full) {
+                crate::mapped_vector::check_vector(&bound, vector)
+                    .map_err(Status::invalid_argument)?;
+            }
+        }
+        Ok(())
     }
 
     fn validate_mapped_columns(&self, extractor: &crate::mapping::Extractor) -> Result<(), Status> {
@@ -173,7 +265,7 @@ impl NodeServiceImpl {
                     differs.push("the field analysis specs".to_string());
                 }
                 if bound.vector_binding != incoming.vector_binding {
-                    differs.push("the vector field binding".to_string());
+                    differs.push("the vector field binding or its embedding".to_string());
                 }
                 if bound.index_contract != incoming.index_contract {
                     differs.push("the explicit index policy".to_string());
@@ -203,6 +295,11 @@ impl NodeServiceImpl {
         incoming: crate::postings::StoredBinding,
         populated_err: &'static str,
     ) -> Result<(), Status> {
+        let vector =
+            crate::mapped_vector::decode(&incoming.vector_binding, &incoming.plan_fingerprint)?;
+        if let Some(vector) = &vector {
+            guard.check_bound_vector_field(&vector.field)?;
+        }
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));
         }

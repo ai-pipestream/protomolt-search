@@ -78,6 +78,8 @@ fn build_request(
         max_tokens: 0,
         stride: 0,
         max_answer_tokens: 0,
+        top_n: 0,
+        highlight_min_score: None,
         qa_null_threshold: None,
     }
 }

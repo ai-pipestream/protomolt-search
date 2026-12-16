@@ -49,9 +49,10 @@ use turbo_client::proto::result::{
     DocumentWindowResponse, ExtractionResult, FormatDocumentRequest, FormatDocumentResponse,
     InspectDocumentGraphRequest, ListOutputFormatsRequest, ListOutputFormatsResponse,
     LoadBundleRequest, LoadBundleResponse, MultiResVectorsResult, ProjectChunksRequest,
-    ProjectChunksResponse, ProjectSearchDocumentRequest, RecordsResult, RerankAndHighlightRequest,
-    RerankAndHighlightResponse, RerankScoresResult, SearchDocumentProjection, SparseTermsResult,
-    TokenVectorsResult, TypedDocumentResult, UnloadBundleRequest, UnloadBundleResponse,
+    ProjectChunksResponse, ProjectSearchDocumentRequest, RecordsResult, ReloadConfigRequest,
+    ReloadConfigResponse, RerankAndHighlightRequest, RerankAndHighlightResponse,
+    RerankScoresResult, SearchDocumentProjection, SparseTermsResult, TokenVectorsResult,
+    TypedDocumentResult, UnloadBundleRequest, UnloadBundleResponse,
 };
 use turbo_client::proto::{
     InferTensorContents, ModelInferRequest, ModelInferResponse, ModelMetadataRequest,
@@ -569,6 +570,13 @@ impl AnalysisService for DemoAnalysis {
         req: Request<FormatDocumentRequest>,
     ) -> Result<Response<FormatDocumentResponse>, Status> {
         self.0.format_document(req).await
+    }
+
+    async fn reload_config(
+        &self,
+        req: Request<ReloadConfigRequest>,
+    ) -> Result<Response<ReloadConfigResponse>, Status> {
+        self.0.reload_config(req).await
     }
 }
 

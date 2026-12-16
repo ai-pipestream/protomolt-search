@@ -65,7 +65,10 @@ impl BatchContext<'_> {
             &job.geo_filters,
             &job.geo_regions,
             job.filter.as_ref(),
-            job.read_context.as_ref(),
+            VectorRead {
+                field: Some(&job.vector_field),
+                context: job.read_context.as_ref(),
+            },
             self.segment_pruning,
         )?;
         if let Some(receipt) = receipt {

@@ -1,11 +1,55 @@
 # Vector field identity in indexing plans
 
 `MappedPlan.vector_binding` describes the one vector plane derived from the
-protobuf descriptor. The version-1 `MappedVectorBinding` names its exact indexed
+protobuf descriptor. The version-2 `MappedVectorBinding` names its exact indexed
 column, source path, declared dimension and containing plan fingerprint. A
 hinted name is used verbatim; it is not replaced by the source path or an
-implicit body-field alias. Dimension zero retains the existing meaning that the
-first document supplies the dimension.
+implicit body-field alias. In a derived plan, dimension zero means the
+descriptor declares none.
+
+## The embedding
+
+A derived plan describes a schema and carries no embedding. A bind states it:
+`MappedBind.vector_embedding` is required and names the model id, the
+dimension, the similarity and whether the vectors are normalized. The shard
+stores those four values in its durable `MappedVectorBinding`, whose declared
+dimension is then always the embedding's. Nothing is defaulted:
+
+- No embedding, a model id that is empty, longer than 256 bytes or contains
+  whitespace or control characters, dimension zero or an unspecified
+  similarity is `INVALID_ARGUMENT`.
+- A dimension other than the one the descriptor declares for the field, when it
+  declares one, is `INVALID_ARGUMENT` and names both.
+- The engine scores inner products. `DOT_PRODUCT` and `MAX_INNER_PRODUCT` are
+  served as stated. `COSINE` requires `normalize`, because the inner product
+  equals cosine only over unit vectors. There is no L2 value.
+- With `normalize`, a document whose vector's squared length is further than
+  0.001 from one is refused. A vector of another dimension is always refused.
+  Both refusals name the model.
+- A later bind that states another model, dimension, similarity or
+  normalization is `FAILED_PRECONDITION`: an index only ever holds one
+  embedding. Changing it means rebuilding from the original documents.
+
+The same rules hold on every write path. A routed bind is checked by the
+coordinator before any document is routed. Catalog staging checks every
+projected row. `AddVectors` into a bound shard sends the embedding's dimension
+and, under `normalize`, unit vectors. On a node that stores a Matryoshka active
+prefix it may instead send that prefix width, which is how the node's own
+replicated rows travel; a prefix carries no length to check.
+
+A node stores the embedding at its dimension, or at the Matryoshka active
+prefix when one is configured and fits. A vector store of any other width is
+`FAILED_PRECONDITION`: at the first bind, at `ConfigureVectorBackend` on a
+bound shard, and when a node starts on a bound shard.
+
+The embedding is part of the binding bytes, so every place that compares
+bindings compares it: replication, `ApplyWalBinding`, segment manifests,
+compaction, snapshots and the receipts a coordinator checks across shards. A
+stored vector declaration without an embedding (format version 1) is not read.
+A binding that declares no vector field at all stays what it was: it names no
+field and no embedding.
+`StageDocumentProjectionRequest.vector_embedding` carries the same declaration
+for catalog projections, and is absent for a deletion.
 
 The binding is derived after vector inference. Planning now checks column-name
 collisions after that inference as well: previously a repeated float field could

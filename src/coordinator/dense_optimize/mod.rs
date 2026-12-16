@@ -116,8 +116,14 @@ fn resolve_ks(req_ks: &[u32], limit: u64) -> Result<Vec<u32>, Status> {
 impl CoordinatorServiceImpl {
     pub(crate) async fn run_optimize_dense_policy(
         &self,
-        req: OptimizeDensePolicyRequest,
+        mut req: OptimizeDensePolicyRequest,
     ) -> Result<OptimizeDensePolicyResponse, Status> {
+        if !req.field.is_empty() {
+            let named = self.for_vector_field(&req.field)?;
+            req.field.clear();
+            return Box::pin(named.run_optimize_dense_policy(req)).await;
+        }
+        self.vector_field()?;
         validate(&req)?;
         if req.install && self.dense_execution_policy.path().is_none() {
             return Err(Status::failed_precondition(

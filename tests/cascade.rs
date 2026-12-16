@@ -178,14 +178,16 @@ async fn cascade_includes_whole_boundary_tie_group_and_is_deterministic() {
     let corpus = build_corpus();
     let (shift, scale) = fit_calibration(DIM, 4, &corpus.vectors);
     let (addrs, handles) = start_fleet(&analysis, &corpus, 3, &shift, &scale, true).await;
-    let coordinator =
-        CoordinatorServiceImpl::new(addrs).with_bm25(Some(analysis), Default::default());
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_bm25(Some(analysis), Default::default())
+        .with_vector_field("vector");
 
     let first = coordinator
         .fanout_cascade_context(
             pipestream_search::coordinator::CascadeQuery::from_request(
                 "c1",
                 &pipestream_search::pb::HybridSearchRequest {
+                    field: "vector".into(),
                     text: "zebra".into(),
                     vector: corpus.query.to_vec(),
                     ..Default::default()
@@ -204,6 +206,7 @@ async fn cascade_includes_whole_boundary_tie_group_and_is_deterministic() {
             pipestream_search::coordinator::CascadeQuery::from_request(
                 "c2",
                 &pipestream_search::pb::HybridSearchRequest {
+                    field: "vector".into(),
                     text: "zebra".into(),
                     vector: corpus.query.to_vec(),
                     ..Default::default()
@@ -249,10 +252,12 @@ async fn distributed_cascade_matches_monolithic_exactly() {
     let (addrs, handles) = start_fleet(&analysis, &corpus, 3, &shift, &scale, true).await;
     let (mono_addrs, mono_handles) = start_fleet(&analysis, &corpus, 1, &shift, &scale, true).await;
 
-    let distributed =
-        CoordinatorServiceImpl::new(addrs).with_bm25(Some(analysis.clone()), Default::default());
-    let monolithic =
-        CoordinatorServiceImpl::new(mono_addrs).with_bm25(Some(analysis), Default::default());
+    let distributed = CoordinatorServiceImpl::new(addrs)
+        .with_bm25(Some(analysis.clone()), Default::default())
+        .with_vector_field("vector");
+    let monolithic = CoordinatorServiceImpl::new(mono_addrs)
+        .with_bm25(Some(analysis), Default::default())
+        .with_vector_field("vector");
 
     for k in [2u32, 4, 12] {
         let got = distributed
@@ -260,6 +265,7 @@ async fn distributed_cascade_matches_monolithic_exactly() {
                 pipestream_search::coordinator::CascadeQuery::from_request(
                     "d",
                     &pipestream_search::pb::HybridSearchRequest {
+                        field: "vector".into(),
                         text: "zebra".into(),
                         vector: corpus.query.to_vec(),
                         ..Default::default()
@@ -278,6 +284,7 @@ async fn distributed_cascade_matches_monolithic_exactly() {
                 pipestream_search::coordinator::CascadeQuery::from_request(
                     "m",
                     &pipestream_search::pb::HybridSearchRequest {
+                        field: "vector".into(),
                         text: "zebra".into(),
                         vector: corpus.query.to_vec(),
                         ..Default::default()
@@ -315,7 +322,7 @@ async fn floor_shared_candidates_equal_full_scan_candidates() {
     let mut per_mode = Vec::new();
     for share in [true, false] {
         let (addrs, handles) = start_fleet(&analysis, &corpus, 3, &shift, &scale, share).await;
-        let coordinator = CoordinatorServiceImpl::new(addrs);
+        let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
         let result = coordinator
             .fanout_search("e", &corpus.query, 2, true, &Default::default())
             .await

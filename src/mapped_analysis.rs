@@ -18,19 +18,6 @@ impl MappedAnalysis {
         bind: &MappedBind,
         extractor: &crate::mapping::Extractor,
     ) -> Result<Self, Status> {
-        if bind.field_analysis.is_empty() {
-            return Ok(Self {
-                body: bind.analysis.clone(),
-                fields: BTreeMap::new(),
-                digest: String::new(),
-                contract: Vec::new(),
-            });
-        }
-        if bind.analysis.is_some() {
-            return Err(Status::invalid_argument(
-                "field_analysis and legacy body analysis are mutually exclusive",
-            ));
-        }
         let text_fields: BTreeMap<_, _> = extractor
             .plan()
             .fields
@@ -95,12 +82,9 @@ impl MappedAnalysis {
     }
 
     pub fn validate_native(&self) -> Result<(), Status> {
-        // Legacy mode keeps its existing body-only/default behavior. Explicit mode
-        // checks every declared field, including those absent from all documents.
-        if !self.digest.is_empty() {
-            for spec in self.body.iter().chain(self.fields.values()) {
-                crate::analyzer::validate_native_spec(spec)?;
-            }
+        // Every declared field is checked, including those absent from all documents.
+        for spec in self.body.iter().chain(self.fields.values()) {
+            crate::analyzer::validate_native_spec(spec)?;
         }
         Ok(())
     }
@@ -272,7 +256,7 @@ mod tests {
                 3 => bind.field_analysis[1].path = "unsigned".into(),
                 4 => bind.field_analysis[1].path = "payload".into(),
                 5 => bind.field_analysis[1].analysis = None,
-                6 => bind.analysis = Some(body_spec()),
+                6 => bind.field_analysis.clear(),
                 7 => bind.field_analysis[1].analysis = Some(AnalysisSpec::default()),
                 8 => bind.field_analysis[1].analysis.as_mut().unwrap().tokenizer = 900,
                 9 => bind.field_analysis[0]
@@ -286,18 +270,12 @@ mod tests {
             }
             assert!(resolve(&bind).is_err(), "case {change}");
         }
-        let mut legacy = bind();
-        legacy.field_analysis.clear();
-        legacy.analysis = Some(body_spec());
-        let resolved = resolve(&legacy).unwrap();
-        assert_eq!(resolved.body, legacy.analysis);
-        assert!(resolved.digest.is_empty());
-        assert!(resolved.fields.is_empty());
     }
     #[test]
     fn contract_decode_checks_identity_shape_and_canonical_encoding() {
         let resolved = resolve(&bind()).unwrap();
         decode_contract(&resolved.digest, &resolved.contract, "body").unwrap();
+        assert!(decode_contract(&resolved.digest, &[], "body").is_err());
         assert!(decode_contract(&resolved.digest, &resolved.contract, "another").is_err());
         for change in 0..6 {
             let mut contract =

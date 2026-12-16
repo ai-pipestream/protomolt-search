@@ -173,7 +173,6 @@ async fn fused_distributed_equals_monolithic_over_the_wire() {
     let (mono_addr, mono) = start_empty_node(two_field_node(&analysis, 0, None)).await;
     let all: Vec<(&str, Option<&str>)> = CORPUS.concat();
     add_documents(&mono_addr, &all).await;
-
     let distributed = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(Some(analysis.clone()), Default::default());
     let monolithic = CoordinatorServiceImpl::new(vec![mono_addr.clone()])
@@ -517,6 +516,7 @@ async fn shard_legs_bm25_params_reach_scoring() {
         async move {
             client
                 .shard_legs(ShardLegsRequest {
+                    vector_field: "vector".into(),
                     expected_stats_epoch: 0,
                     expected_stats_incarnation: Vec::new(),
                     request_id: String::new(),

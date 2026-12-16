@@ -70,6 +70,7 @@ async fn single_leaves_execute_their_ordinary_routes() {
     .unwrap();
     let direct = coordinator
         .search(Request::new(SearchRequest {
+            field: "vector".into(),
             k: 5,
             vector: qvec.clone(),
             ..Default::default()
@@ -105,6 +106,7 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: qvec.clone(),
                     execution_mode: mode as i32,
                     ..Default::default()
@@ -258,6 +260,7 @@ candidates = {ROWS}
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: query_vector.clone(),
                     quality: Some(DenseQualityPolicy {
                         target_recall_ppm: 1_000_000,

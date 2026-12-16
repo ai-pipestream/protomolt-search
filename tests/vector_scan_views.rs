@@ -2,8 +2,9 @@ mod common;
 
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
+    coordinator::CoordinatorServiceImpl,
     node::NodeConfig,
-    pb::{node_service_client::NodeServiceClient, *},
+    pb::{node_service_client::NodeServiceClient, search_service_server::SearchService, *},
     visibility::VisibilityScope,
 };
 use prost::Message;
@@ -16,6 +17,7 @@ struct Fixture {
     root: std::path::PathBuf,
     client: NodeServiceClient<Channel>,
     task: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+    field: String,
     context: VectorReadContext,
     binding: MappedVectorBinding,
     vector: Vec<f32>,
@@ -28,12 +30,19 @@ impl Drop for Fixture {
 }
 
 async fn fixture(coalesce: bool) -> Fixture {
-    let binding = pipestream_search::mapping::derive_plan(
-        include_bytes!("fixtures/vector-binding/descriptor.bin"),
-        "vector_binding.Named",
+    let binding = pipestream_search::mapped_vector::bind(
+        &pipestream_search::mapping::derive_plan(
+            include_bytes!("fixtures/vector-binding/descriptor.bin"),
+            "vector_binding.Named",
+        )
+        .unwrap()
+        .vector_binding
+        .unwrap(),
+        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
+            "test-model",
+            16,
+        )),
     )
-    .unwrap()
-    .vector_binding
     .unwrap();
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -44,6 +53,7 @@ async fn fixture(coalesce: bool) -> Fixture {
     std::fs::create_dir_all(root.parent().unwrap()).unwrap();
     std::fs::create_dir(&root).unwrap();
     let (addr, task) = common::start_empty_node(NodeConfig {
+        vector_field: "semantic".into(),
         index_path: Some(root.join("shard.tv")),
         seal_tail_docs: 2,
         coalesce,
@@ -134,8 +144,8 @@ async fn fixture(coalesce: bool) -> Fixture {
         task,
         binding,
         vector,
+        field: "semantic".into(),
         context: VectorReadContext {
-            field: "semantic".into(),
             visibility: Some(visibility),
             expected_stats_epoch: membership.stats_epoch,
             expected_stats_incarnation: membership.stats_incarnation,
@@ -170,6 +180,7 @@ async fn shard_scan(
     let mut stream = client
         .search_shard(tokio_stream::iter([SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+                vector_field: fixture.field.clone(),
                 vector: fixture.vector.clone(),
                 k: 10,
                 collapse_parents: collapse,
@@ -220,6 +231,7 @@ async fn streaming_scan(
     let mut stream = client
         .stream_search(tokio_stream::iter([StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+                vector_field: fixture.field.clone(),
                 vector: fixture.vector.clone(),
                 collapse_parents: collapse,
                 read_context: context.clone(),
@@ -339,8 +351,9 @@ async fn invalid_or_stale_scan_contexts_refuse_before_any_receipt_or_hit() {
         let mut fixture = fixture(coalesce).await;
         for case in 0..4 {
             let mut context = fixture.context.clone();
+            fixture.field = if case == 0 { "signal" } else { "semantic" }.into();
             match case {
-                0 => context.field = "signal".into(),
+                0 => {}
                 1 => context.expected_stats_epoch += 1,
                 2 => context.expected_stats_incarnation = vec![9; 32],
                 _ => context.visibility = Some(DocumentVisibility::default()),
@@ -399,6 +412,7 @@ async fn streamed_identity_resolution_cannot_escape_the_scans_authority_view() {
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: fixture.field.clone(),
             vector: fixture.vector.clone(),
             read_context: Some(fixture.context.clone()),
             identity_limits: Some(StreamIdentityLimits {
@@ -454,10 +468,8 @@ async fn relay_refuses_a_scoped_scan_before_dialing_any_children() {
     let response = client
         .stream_search(tokio_stream::iter([StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
-                read_context: Some(VectorReadContext {
-                    field: "semantic".into(),
-                    ..Default::default()
-                }),
+                vector_field: "semantic".into(),
+                read_context: Some(VectorReadContext::default()),
                 ..Default::default()
             })),
         }]))
@@ -707,42 +719,37 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn public_named_dense_selection_matches_the_legacy_field_and_refuses_an_alias() {
-    use pipestream_search::{
-        coordinator::CoordinatorServiceImpl, pb::search_service_server::SearchService,
-    };
+async fn public_dense_selection_requires_the_declared_field_and_refuses_an_alias() {
     let fixture = fixture(false).await;
     for streaming in [false, true] {
         let coordinator = CoordinatorServiceImpl::new(vec![fixture.address.clone()])
             .with_stream_search(streaming)
             .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default());
         let request = SearchRequest {
+            field: "semantic".into(),
             vector: fixture.vector.clone(),
             k: 4,
             ..Default::default()
         };
-        let legacy = coordinator
+        let named = coordinator
             .search(tonic::Request::new(request.clone()))
             .await
             .unwrap()
             .into_inner();
-        let named = coordinator
-            .search(tonic::Request::new(SearchRequest {
-                field: "semantic".into(),
-                ..request.clone()
-            }))
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(legacy.hits, named.hits);
-        let wrong = coordinator
-            .search(tonic::Request::new(SearchRequest {
-                field: "signal".into(),
-                ..request
-            }))
-            .await
-            .unwrap_err();
-        assert_eq!(wrong.code(), Code::FailedPrecondition);
+        assert_eq!(named.hits.len(), 3);
+        for (field, code) in [
+            ("", Code::InvalidArgument),
+            ("signal", Code::FailedPrecondition),
+        ] {
+            let refused = coordinator
+                .search(tonic::Request::new(SearchRequest {
+                    field: field.into(),
+                    ..request.clone()
+                }))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), code);
+        }
         for field in ["", "semantic", "signal"] {
             let sel = common::dense_field_selection(
                 "dense",
@@ -758,10 +765,10 @@ async fn public_named_dense_selection_matches_the_legacy_field_and_refuses_an_al
                 ..Default::default()
             };
             let response = coordinator.query(tonic::Request::new(query)).await;
-            if field == "signal" {
-                assert_eq!(response.unwrap_err().code(), Code::FailedPrecondition);
-            } else {
-                assert_eq!(response.unwrap().into_inner().hits.len(), legacy.hits.len());
+            match field {
+                "" => assert_eq!(response.unwrap_err().code(), Code::InvalidArgument),
+                "signal" => assert_eq!(response.unwrap_err().code(), Code::FailedPrecondition),
+                _ => assert_eq!(response.unwrap().into_inner().hits.len(), named.hits.len()),
             }
         }
     }
