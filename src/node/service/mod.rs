@@ -174,9 +174,14 @@ impl NodeServiceImpl {
     }
 
     /// Refuse a shard whose stored mapped binding names another vector field
-    /// than this node was started with.
+    /// than this node was started with, or whose vector stores are not the
+    /// width this node's settings store the bound embedding at.
     pub fn check_declared_vector_field(&self) -> Result<(), tonic::Status> {
-        crate::node::read_shard(&self.state).check_declared_vector_field()
+        let guard = crate::node::read_shard(&self.state);
+        guard.check_declared_vector_field()?;
+        guard
+            .vector_store_dims()
+            .try_for_each(|dim| self.check_bound_store_width(&guard, dim))
     }
 
     /// The shard's configuration.

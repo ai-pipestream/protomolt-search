@@ -115,27 +115,61 @@ impl NodeServiceImpl {
         }
     }
 
+    /// The width the bound embedding is stored at, when the shard is bound.
+    fn bound_store_width(
+        &self,
+        guard: &ShardState,
+    ) -> Result<Option<(crate::pb::MappedVectorBinding, usize)>, Status> {
+        Ok(guard.stored_vector_binding()?.map(|bound| {
+            let stored = self.stored_dimension(bound.declared_dimensions);
+            (bound, stored)
+        }))
+    }
+
+    /// Refuse a vector store of `dim` dimensions on a shard whose bound
+    /// embedding is stored at another width.
+    pub(in crate::node) fn check_bound_store_width(
+        &self,
+        guard: &ShardState,
+        dim: usize,
+    ) -> Result<(), Status> {
+        match self.bound_store_width(guard)? {
+            Some((bound, stored)) if stored != dim => Err(Status::failed_precondition(format!(
+                "a vector store of {dim} dimensions cannot hold the bound embedding: its {} \
+                 dimensions are stored at {stored}",
+                bound.declared_dimensions
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// Hold vectors written outside a mapped stream to the bound embedding.
+    /// A batch is either the embedding's own width, checked like a mapped
+    /// vector, or the narrower width this node stores it at: the node's own
+    /// replicated Matryoshka prefixes, which carry no length to check.
     pub(in crate::node) fn check_unmapped_vectors(
+        &self,
         guard: &ShardState,
         batch: &crate::pb::AddVectorsRequest,
     ) -> Result<(), Status> {
-        let Some(stored) = guard.mapped_binding.as_ref() else {
+        let Some((bound, stored)) = self.bound_store_width(guard)? else {
             return Ok(());
         };
-        let Some(bound) =
-            crate::mapped_vector::decode(&stored.vector_binding, &stored.plan_fingerprint)?
-        else {
-            return Ok(());
+        let full = bound.declared_dimensions as usize;
+        let dim = match batch.dim {
+            0 => stored,
+            dim => dim as usize,
         };
-        if batch.dim != 0 && batch.dim != bound.declared_dimensions {
+        if dim != full && dim != stored {
             return Err(Status::invalid_argument(format!(
-                "batch dim {} is not the {} dimensions of the bound embedding",
-                batch.dim, bound.declared_dimensions
+                "batch dim {dim} is not the {full} dimensions of the bound embedding"
             )));
         }
-        for vector in batch.vectors.chunks(bound.declared_dimensions as usize) {
-            crate::mapped_vector::check_vector(&bound, vector).map_err(Status::invalid_argument)?;
+        if dim == full {
+            for vector in batch.vectors.chunks_exact(full) {
+                crate::mapped_vector::check_vector(&bound, vector)
+                    .map_err(Status::invalid_argument)?;
+            }
         }
         Ok(())
     }

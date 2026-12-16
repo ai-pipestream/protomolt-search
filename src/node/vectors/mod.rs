@@ -130,6 +130,7 @@ impl NodeServiceImpl {
         };
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
+        self.check_bound_store_width(&guard, dim)?;
         let result = match guard.index.as_ref() {
             Some(index) if !index.is_empty() => Err(Status::failed_precondition(format!(
                 "shard holds {} vectors; vector backend configuration is locked for the generation",
@@ -179,7 +180,7 @@ impl NodeServiceImpl {
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
         let mut guard = write_shard(&self.state);
-        Self::check_unmapped_vectors(&guard, &batch)?;
+        self.check_unmapped_vectors(&guard, &batch)?;
         self.apply_batch_locked(&mut guard, batch, stable_routing_key)
     }
 }

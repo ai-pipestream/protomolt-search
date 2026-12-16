@@ -218,3 +218,51 @@ async fn vectors_written_outside_a_mapped_stream_are_held_to_the_embedding() {
     let needle = "batch dim 4 is not the 8 dimensions of the bound embedding";
     assert!(refused.message().contains(needle), "{refused}");
 }
+
+#[tokio::test]
+async fn a_bound_shard_takes_no_vector_store_of_another_width() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    // A bind with no documents leaves a bound shard with no vector store.
+    send(&addr, bind(), Vec::new()).await.unwrap();
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let narrow =
+        pipestream_search::harness::embedded_backend_request(4, BIT_WIDTH, &[-1.0; 4], &[0.5; 4]);
+    let refused = client.configure_vector_backend(narrow).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let needle = "a vector store of 4 dimensions cannot hold the bound embedding";
+    assert!(refused.message().contains(needle), "{refused}");
+    seed_calibration(&addr).await;
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_matryoshka_shard_stores_the_bound_embedding_at_its_active_prefix() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let config = NodeConfig {
+        matryoshka_active_dim: Some(8),
+        ..case_node_config(analysis)
+    };
+    let (addr, _node) = start_empty_node(config).await;
+    // The bind states the model's 16 dimensions; the store holds 8 of them.
+    let wide = bind_with(Some(VectorEmbedding::dot_product("wide-model", 16)));
+    let wide_doc = |i: usize| {
+        let mut wide = doc(i);
+        wide.embedding = vec![0.25; 16];
+        wide.encode()
+    };
+    send(&addr, wide.clone(), vec![wide_doc(0)]).await.unwrap();
+    let again = send(&addr, wide, vec![wide_doc(1)]).await.unwrap();
+    assert_eq!(again.total, 2);
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let read = pipestream_search::pb::GetVectorBackendRequest::default();
+    let backend = client.get_vector_backend(read).await.unwrap().into_inner();
+    assert_eq!(
+        (backend.descriptor.unwrap().dim, backend.num_vectors),
+        (8, 2)
+    );
+    // Neither the model's width nor the stored prefix: refused by name.
+    let refused = add_vectors(&addr, vec![0.5; 6], 6).await.unwrap_err();
+    let needle = "batch dim 6 is not the 16 dimensions of the bound embedding";
+    assert!(refused.message().contains(needle), "{refused}");
+}
