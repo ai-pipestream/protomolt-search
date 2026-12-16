@@ -74,6 +74,9 @@ final class ProtomoltSearchDeviceTests: XCTestCase {
             + Wire.string(3, fingerprint)
             + Wire.string(4, "body")
             + Wire.message(8, Wire.string(1, "body") + Wire.message(2, bodySpec()))
+            // vector_embedding: model, 32 dimensions, DOT_PRODUCT.
+            + Wire.message(10, Wire.string(1, "device-model")
+                + Wire.varintField(2, 32) + Wire.varintField(3, 1))
         let request = Wire.message(1, bind)
         let documentRequest = Wire.message(2, document())
         let batch = Wire.message(2, request) + Wire.message(2, documentRequest)
@@ -120,6 +123,7 @@ final class ProtomoltSearchDeviceTests: XCTestCase {
 
     private func openRequest(_ path: String) -> Data {
         let shard = Wire.string(1, path) + Wire.string(8, "id")
+            + Wire.string(31, "embedding")
         return Wire.message(1, shard)
     }
 
