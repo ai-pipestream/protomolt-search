@@ -39,9 +39,14 @@ impl ServerTls {
     /// The tonic configuration: with `require_client` the listener
     /// refuses connections without a client certificate from the CA
     /// (node listeners); without it the certificate is accepted when
-    /// offered and checked per call by cluster control.
+    /// offered and checked per call by cluster control. Refused when the
+    /// process cannot use the aws-lc-rs provider.
     #[cfg(feature = "tls")]
-    pub fn server_config(&self, require_client: bool) -> tonic::transport::ServerTlsConfig {
+    pub fn server_config(
+        &self,
+        require_client: bool,
+    ) -> Result<tonic::transport::ServerTlsConfig, String> {
+        super::tls_provider()?;
         let mut config = tonic::transport::ServerTlsConfig::new().identity(
             tonic::transport::Identity::from_pem(&self.cert_pem, &self.key_pem),
         );
@@ -50,7 +55,7 @@ impl ServerTls {
                 .client_ca_root(tonic::transport::Certificate::from_pem(ca))
                 .client_auth_optional(!require_client);
         }
-        config
+        Ok(config)
     }
 }
 
@@ -102,8 +107,11 @@ impl ClientTls {
         })
     }
 
+    /// The tonic configuration for a channel. Refused when the process
+    /// cannot use the aws-lc-rs provider.
     #[cfg(feature = "tls")]
-    pub fn client_config(&self) -> tonic::transport::ClientTlsConfig {
+    pub fn client_config(&self) -> Result<tonic::transport::ClientTlsConfig, String> {
+        super::tls_provider()?;
         let mut config = tonic::transport::ClientTlsConfig::new()
             .ca_certificate(tonic::transport::Certificate::from_pem(&self.ca_pem));
         if let Some((cert, key)) = &self.identity_pem {
@@ -112,7 +120,7 @@ impl ClientTls {
         if let Some(domain) = &self.domain {
             config = config.domain_name(domain.clone());
         }
-        config
+        Ok(config)
     }
 }
 
@@ -217,7 +225,7 @@ pub fn apply_client_tls(
         None => Ok(endpoint),
         #[cfg(feature = "tls")]
         Some(tls) => endpoint
-            .tls_config(tls.client_config())
+            .tls_config(tls.client_config()?)
             .map_err(|e| format!("client TLS: {e}")),
         #[cfg(not(feature = "tls"))]
         Some(_) => Err("this build has no TLS support (feature `tls` is off)".to_string()),

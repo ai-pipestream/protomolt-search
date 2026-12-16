@@ -168,7 +168,12 @@ impl RaftHost {
         );
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tonic::transport::Server::builder()
-            .tls_config(transport.server_tls.server_config(true))
+            .tls_config(
+                transport
+                    .server_tls
+                    .server_config(true)
+                    .map_err(Status::failed_precondition)?,
+            )
             .map_err(|e| Status::internal(format!("raft listener TLS: {e}")))?
             .add_service(service.into_server(&transport.limits))
             .serve_with_incoming_shutdown(crate::harness::nodelay_incoming(socket), async {

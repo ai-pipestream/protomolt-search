@@ -58,13 +58,14 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 # HTTPS for that source over the rustls stack tonic's `tls` feature
-# links (rustls 0.23 with `ring`, the provider already in the tree):
-# hyper-rustls is the connector, webpki-roots the public trust anchors,
-# rustls and rustls-pki-types add the cluster CA from `--tls-ca` to the
-# same trust store. Nothing here is a second TLS stack; `tls` only.
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring"], optional = true }
+# links (rustls 0.23 with `aws-lc-rs`, the provider `security::provider`
+# selects for the whole process): hyper-rustls is the connector,
+# webpki-roots the public trust anchors, rustls and rustls-pki-types add
+# the cluster CA from `--tls-ca` to the same trust store. Nothing here is
+# a second TLS stack; `tls` only.
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "aws-lc-rs"], optional = true }
 webpki-roots = { version = "1", optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
 redb = "5"
 # OS entropy for cursor signing; already present through the transport tree.
@@ -122,7 +123,7 @@ local-core = ["turbo-client/local-core"]
 default = ["net", "tls"]
 tls = [
     "net",
-    "tonic/tls-ring",
+    "tonic/tls-aws-lc",
     "turbo-client/tls",
     "dep:hyper-rustls",
     "dep:webpki-roots",
@@ -178,7 +179,7 @@ hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", 
 # The HTTPS repository test (tests/snapshot_https.rs) serves a directory
 # over TLS from the test certificates; tokio-rustls is the acceptor the
 # tree already links through tonic. TEST-ONLY.
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 # The CEL differential oracle (tests/cel_filters.rs): the reference
 # interpreter the compiled ordinal path is held to agreement with,
 # wherever stock CEL is defined. TEST-ONLY by design — the serving

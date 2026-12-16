@@ -89,6 +89,7 @@ pub fn remote_endpoint_config_for(
     }
     #[cfg(feature = "tls")]
     if let Some(tls) = tls_ref {
+        crate::security::tls_provider().map_err(Status::failed_precondition)?;
         cfg = cfg.with_tls(turbo_client::RemoteTlsConfig {
             server_ca_pem: tls.ca_pem.clone(),
             client_identity_pem: tls.identity_pem.clone(),

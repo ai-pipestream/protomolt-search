@@ -75,7 +75,7 @@ async fn serve_node(config: NodeConfig, tls: &ServerTls) -> (String, Handle) {
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(
         Server::builder()
-            .tls_config(tls.server_config(true))
+            .tls_config(tls.server_config(true).unwrap())
             .unwrap()
             .add_service(node.into_server(pipestream_search::MAX_MESSAGE_BYTES))
             .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener)),
@@ -95,7 +95,7 @@ async fn serve_coordinator(
     let max = pipestream_search::MAX_MESSAGE_BYTES;
     let handle = tokio::spawn(
         Server::builder()
-            .tls_config(tls.server_config(false))
+            .tls_config(tls.server_config(false).unwrap())
             .unwrap()
             .add_optional_service(control.map(|c| c.into_server(max)))
             .add_service(set.into_server(max))

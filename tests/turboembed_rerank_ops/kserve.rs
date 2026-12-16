@@ -36,11 +36,13 @@ async fn kserve_security_priority_deadlines_pool_eviction_and_vocabulary_feedbac
             domain_name: Some("kserve.internal".into()),
         }),
     };
-    let tls_ep = tls_policy.endpoint_config(
-        "https://127.0.0.1:8443",
-        RemotePriority::Interactive,
-        Some(Duration::from_secs(3)),
-    );
+    let tls_ep = tls_policy
+        .endpoint_config(
+            "https://127.0.0.1:8443",
+            RemotePriority::Interactive,
+            Some(Duration::from_secs(3)),
+        )
+        .unwrap();
     assert_eq!(tls_ep.default_priority, RemotePriority::Interactive);
     assert_eq!(tls_ep.bearer_token.as_deref(), Some("secret-kserve-token"));
 
@@ -63,11 +65,15 @@ async fn kserve_security_priority_deadlines_pool_eviction_and_vocabulary_feedbac
         bearer_token: Some("secret-kserve-token".into()),
         mtls: None,
     };
-    let auth_client = RemoteClient::new(auth_policy.endpoint_config(
-        &addr,
-        RemotePriority::Interactive,
-        Some(Duration::from_secs(5)),
-    ));
+    let auth_client = RemoteClient::new(
+        auth_policy
+            .endpoint_config(
+                &addr,
+                RemotePriority::Interactive,
+                Some(Duration::from_secs(5)),
+            )
+            .unwrap(),
+    );
 
     assert_eq!(
         export_corpus_statistics_to_kserve(
