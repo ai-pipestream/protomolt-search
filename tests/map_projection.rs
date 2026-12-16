@@ -878,7 +878,7 @@ async fn mapped_maps_cross_rpc_binding_reopen_and_compaction() {
         message_type: "map_projection.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         index_definition: Some(policy.clone()),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         ..Default::default()
     };
     let frames = |bind: pb::MappedBind, docs: Vec<Vec<u8>>| {
@@ -1003,9 +1003,9 @@ async fn mapped_bind_requires_the_declared_map_column_families() {
             payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
                 descriptor_set: schema,
                 message_type: "map_projection.Record".into(),
+                field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
                 expected_fingerprint: plan.fingerprint,
                 index_definition: Some(policy),
-                analysis: Some(pipestream_search::analyzer::body_spec()),
                 ..Default::default()
             })),
         }]))
@@ -1402,7 +1402,7 @@ async fn mapped_integer_maps_bind_persist_and_compact_without_rounding() {
         message_type: "map_projection.Record".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         index_definition: Some(policy),
-        analysis: Some(body_spec()),
+        field_analysis: plan.text_analysis(&body_spec()),
         ..Default::default()
     };
     let sources = (1..=3).map(|id| integer_maps_source(&schema, id)).collect();

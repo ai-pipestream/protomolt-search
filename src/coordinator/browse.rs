@@ -48,7 +48,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<BrowseRows, Status> {
         let k = self.resolve_k(k)?;
         for key in sort {
-            crate::sortkeys::target_field(&key.column, key.map.as_ref())?;
+            crate::sortkeys::target_field(&key.column)?;
         }
         if let Some(fields) = &self.field_permissions {
             fields.browse(filters, sort, lexical_terms)?;
@@ -227,7 +227,7 @@ impl<'a> BrowseFold<'a> {
                 {
                     return Err(Status::failed_precondition(format!(
                         "sort column {:?} has incompatible types across shards: {:?} and {:?}",
-                        crate::sortkeys::target_name(&sort[i].column, sort[i].map.as_ref()),
+                        crate::sortkeys::target_name(&sort[i].column, sort[i].map_key.as_deref()),
                         self.sort_types[i],
                         kind
                     )));
@@ -295,7 +295,7 @@ impl<'a> BrowseFold<'a> {
             if !known {
                 return Err(Status::invalid_argument(format!(
                     "sort column or map entry {:?} is not declared on any shard; check the column and key",
-                    crate::sortkeys::target_name(&sort.column, sort.map.as_ref())
+                    crate::sortkeys::target_name(&sort.column, sort.map_key.as_deref())
                 )));
             }
         }

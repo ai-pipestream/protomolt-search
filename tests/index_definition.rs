@@ -349,7 +349,7 @@ async fn explicit_policy_crosses_rpc_bind_and_persistent_source_boundaries() {
         body_path: "body".into(),
         expected_fingerprint: plan.fingerprint.clone(),
         index_definition: Some(definition.clone()),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         ..Default::default()
     };
     let data = document(&bytes, 7);

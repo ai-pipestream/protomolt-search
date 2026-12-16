@@ -457,7 +457,7 @@ async fn observe(addr: &str, analysis: &str) -> Reads {
             k: 5_000,
             first_page: true,
             sort: vec![BrowseSort {
-                map: None,
+                map_key: None,
                 column: "num".into(),
                 descending: false,
             }],

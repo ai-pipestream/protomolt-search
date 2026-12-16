@@ -57,20 +57,20 @@ impl FieldScope {
             )?;
         }
         for QuerySort {
-            map,
+            map_key: _,
             column,
             descending: _,
         } in sort
         {
-            self.dictionary(crate::sortkeys::target_field(column, map.as_ref())?)?;
+            self.dictionary(crate::sortkeys::target_field(column)?)?;
         }
         if let Some(CollapseSpec {
-            map,
+            map_key: _,
             column,
             inner_hits: _,
         }) = collapse
         {
-            self.dictionary(crate::sortkeys::target_field(column, map.as_ref())?)?;
+            self.dictionary(crate::sortkeys::target_field(column)?)?;
         }
         self.fetch_values(&crate::coordinator::compile_projections(projections)?, &[])?;
         if let Some(spec) = highlight {

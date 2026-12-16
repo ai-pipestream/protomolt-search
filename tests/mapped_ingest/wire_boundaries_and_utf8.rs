@@ -53,6 +53,7 @@ async fn boundary_hits(addr: &str, analysis: &str) -> Vec<pipestream_search::pb:
         .with_bm25(Some(analysis.to_string()), Default::default())
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: 16,
             projections: ["id", "number", "signed_number"]
                 .into_iter()

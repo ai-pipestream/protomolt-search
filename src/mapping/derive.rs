@@ -27,6 +27,21 @@ pub fn derive_plan(
     derive_plan_with_definition(descriptor_set, message_type, None)
 }
 
+impl pb::MappedPlan {
+    /// One analysis spec for every TEXT path of this plan: the complete
+    /// `MappedBind.field_analysis` of a client that analyzes all its text alike.
+    pub fn text_analysis(&self, spec: &pb::AnalysisSpec) -> Vec<pb::MappedFieldAnalysis> {
+        self.fields
+            .iter()
+            .filter(|field| field.family == pb::ColumnFamily::TextField as i32)
+            .map(|field| pb::MappedFieldAnalysis {
+                path: field.path.clone(),
+                analysis: Some(spec.clone()),
+            })
+            .collect()
+    }
+}
+
 /// Derive a plan using an explicit policy, or legacy descriptor inference.
 pub fn derive_plan_with_definition(
     descriptor_set: &[u8],

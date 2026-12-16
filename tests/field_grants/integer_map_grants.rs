@@ -189,18 +189,16 @@ async fn exact_integer_maps_require_separate_use_and_disclosure_grants() {
     );
     for collapse in [false, true] {
         let mut ordered = public_query();
-        let map = MapRead {
-            column: "unsigned".into(),
-            key: "".into(),
-        };
         if collapse {
             ordered.collapse = Some(CollapseSpec {
-                map: Some(map),
+                column: "unsigned".into(),
+                map_key: Some(String::new()),
                 ..Default::default()
             });
         } else {
             ordered.sort = vec![QuerySort {
-                map: Some(map),
+                column: "unsigned".into(),
+                map_key: Some(String::new()),
                 ..Default::default()
             }];
         }

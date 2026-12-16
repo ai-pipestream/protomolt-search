@@ -409,7 +409,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
 
     let mut collapsed_query = balanced(&qvec, 4);
     collapsed_query.collapse = Some(CollapseSpec {
-        map: None,
+        map_key: None,
         column: "parent_id".into(),
         inner_hits: 1,
     });

@@ -55,37 +55,32 @@ impl Column {
 
 fn resolve_map_column(
     store: &Bm25Shard,
-    map: &crate::pb::MapRead,
+    column: &str,
+    key: &str,
 ) -> Result<Option<Column>, Status> {
     let families = [
-        store.map_numeric_index(&map.column),
-        store.map_integer_index(&map.column),
-        store.map_unsigned_integer_index(&map.column),
-        store.map_facet_index(&map.column),
+        store.map_numeric_index(column),
+        store.map_integer_index(column),
+        store.map_unsigned_integer_index(column),
+        store.map_facet_index(column),
     ];
     if families.iter().filter(|c| c.is_some()).count() > 1 {
         return Err(Status::invalid_argument(format!(
             "sort map column {:?} exists in more than one family on this shard",
-            map.column
+            column
         )));
     }
     Ok(if let Some(ci) = families[0] {
-        Some(Column::MapNumeric(
-            ci,
-            store.map_numeric_key_ord(ci, &map.key),
-        ))
+        Some(Column::MapNumeric(ci, store.map_numeric_key_ord(ci, key)))
     } else if let Some(ci) = families[1] {
-        Some(Column::MapInteger(
-            ci,
-            store.map_integer_key_ord(ci, &map.key),
-        ))
+        Some(Column::MapInteger(ci, store.map_integer_key_ord(ci, key)))
     } else if let Some(ci) = families[2] {
         Some(Column::MapUnsignedInteger(
             ci,
-            store.map_unsigned_integer_key_ord(ci, &map.key),
+            store.map_unsigned_integer_key_ord(ci, key),
         ))
     } else {
-        families[3].map(|ci| Column::MapFacet(ci, store.map_facet_key_ord(ci, &map.key)))
+        families[3].map(|ci| Column::MapFacet(ci, store.map_facet_key_ord(ci, key)))
     })
 }
 
@@ -93,6 +88,9 @@ fn resolve_column(
     store: &Bm25Shard,
     sort: &crate::pb::BrowseSort,
 ) -> Result<Option<Column>, Status> {
+    if let Some(key) = &sort.map_key {
+        return resolve_map_column(store, &sort.column, key);
+    }
     let families = [
         store.numeric_index(&sort.column),
         store.integer_index(&sort.column),
@@ -105,9 +103,7 @@ fn resolve_column(
             sort.column
         )));
     }
-    Ok(if let Some(map) = &sort.map {
-        resolve_map_column(store, map)?
-    } else if let Some(ni) = store.numeric_index(&sort.column) {
+    Ok(if let Some(ni) = store.numeric_index(&sort.column) {
         Some(Column::Numeric(ni))
     } else if let Some(ii) = store.integer_index(&sort.column) {
         Some(Column::Integer(ii))

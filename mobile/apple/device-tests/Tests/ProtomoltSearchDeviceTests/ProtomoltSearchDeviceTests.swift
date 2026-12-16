@@ -73,7 +73,7 @@ final class ProtomoltSearchDeviceTests: XCTestCase {
             + Wire.string(2, "private.v1.Record")
             + Wire.string(3, fingerprint)
             + Wire.string(4, "body")
-            + Wire.message(5, bodySpec())
+            + Wire.message(8, Wire.string(1, "body") + Wire.message(2, bodySpec()))
         let request = Wire.message(1, bind)
         let documentRequest = Wire.message(2, document())
         let batch = Wire.message(2, request) + Wire.message(2, documentRequest)

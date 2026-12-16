@@ -262,7 +262,7 @@ impl RelayService {
                 return Err(Status::invalid_argument("browse requires k > 0"));
             }
             for sort in &req.sort {
-                crate::sortkeys::target_field(&sort.column, sort.map.as_ref())?;
+                crate::sortkeys::target_field(&sort.column)?;
             }
             let opened = self.open_children(
                 "BrowseShard",

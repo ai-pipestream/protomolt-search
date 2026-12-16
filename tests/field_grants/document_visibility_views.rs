@@ -55,7 +55,7 @@ async fn document_queries_and_every_stream_revision_match_the_visible_corpus() {
         QueryRequest {
             selection: Some(filter("boost > 0")),
             sort: vec![QuerySort {
-                map: None,
+                map_key: None,
                 column: "boost".into(),
                 descending: true,
             }],
@@ -68,7 +68,7 @@ async fn document_queries_and_every_stream_revision_match_the_visible_corpus() {
         },
         QueryRequest {
             collapse: Some(CollapseSpec {
-                map: None,
+                map_key: None,
                 column: "color".into(),
                 inner_hits: 4,
             }),
@@ -286,7 +286,7 @@ async fn document_views_compose_with_field_redaction_and_pagination() {
     );
     let query = QueryRequest {
         collapse: Some(CollapseSpec {
-            map: None,
+            map_key: None,
             column: "color".into(),
             inner_hits: 4,
         }),

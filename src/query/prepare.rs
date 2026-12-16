@@ -179,7 +179,7 @@ fn check_sort(req: &QueryRequest, shape: &Shape<'_>, scorer_present: bool) -> Re
         return Ok(());
     }
     for sort in &req.sort {
-        crate::sortkeys::target_field(&sort.column, sort.map.as_ref())?;
+        crate::sortkeys::target_field(&sort.column)?;
     }
     match shape {
         Shape::Browse => {}
@@ -242,7 +242,7 @@ fn check_collapse(req: &QueryRequest, shape: &Shape<'_>) -> Result<(), Status> {
     let Some(collapse) = &req.collapse else {
         return Ok(());
     };
-    crate::sortkeys::target_field(&collapse.column, collapse.map.as_ref())?;
+    crate::sortkeys::target_field(&collapse.column)?;
     if matches!(shape, Shape::Browse) {
         return Err(refuse(
             "collapse needs a SCORED selection: a browse has no order to pick a \

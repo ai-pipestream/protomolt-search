@@ -148,7 +148,7 @@ async fn eval_col_collapse(
         collapse: Some(CollapseSpec {
             column: "court".into(),
             inner_hits: 2,
-            map: None,
+            map_key: None,
         }),
         ..Default::default()
     };

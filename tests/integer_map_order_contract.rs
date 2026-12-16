@@ -5,90 +5,79 @@ use prost::Message;
 
 fn sort() -> pb::BrowseSort {
     pb::BrowseSort {
-        map: Some(pb::MapRead {
-            column: "values".into(),
-            key: "".into(),
-        }),
+        column: "values".into(),
+        map_key: Some(String::new()),
         ..Default::default()
     }
 }
 fn share(kind: pb::ScalarValueType, known: bool) -> pb::BrowseShardResponse {
     pb::BrowseShardResponse {
-        sort_contract_version: 1,
         sort_columns_known: vec![known],
         sort_column_types: vec![kind as i32],
         ..Default::default()
     }
 }
-#[derive(Clone, PartialEq, Message)]
-struct LegacySort {
-    #[prost(string, tag = "1")]
-    column: String,
-    #[prost(bool, tag = "2")]
-    descending: bool,
-}
 
 #[test]
-fn map_selectors_have_no_legacy_column_fallback() {
-    let modern = pb::QuerySort {
-        map: sort().map,
-        ..Default::default()
-    };
-    let old = LegacySort::decode(modern.encode_to_vec().as_slice()).unwrap();
-    assert!(old.column.is_empty()); // The old public Query validator rejects this.
-    assert!(sortkeys::target_field(&old.column, None).is_err());
-    let map = pb::MapRead {
+fn selectors_require_a_column_and_tell_the_empty_key_from_no_key() {
+    assert!(sortkeys::target_field("").is_err());
+    assert_eq!(sortkeys::target_field("values").unwrap(), "values");
+    assert_eq!(sortkeys::target_name("values", None), "values");
+    assert_eq!(sortkeys::target_name("values", Some("")), "values[\"\"]");
+    assert_eq!(sortkeys::map_read("values", None), None);
+    assert_eq!(
+        sortkeys::map_read("values", Some("")),
+        Some(pb::MapRead {
+            column: "values".into(),
+            key: String::new(),
+        })
+    );
+    let plain = pb::QuerySort {
         column: "values".into(),
-        key: "".into(),
-    };
-    assert_eq!(sortkeys::target_field("", Some(&map)).unwrap(), "values");
-    assert!(sortkeys::target_field("fallback", Some(&map)).is_err());
-    assert!(sortkeys::target_field("", Some(&pb::MapRead::default())).is_err());
-    let collapse = pb::CollapseSpec {
-        map: Some(map),
         ..Default::default()
     };
-    let old = LegacySort::decode(collapse.encode_to_vec().as_slice()).unwrap();
-    assert!(old.column.is_empty());
+    let keyed = pb::QuerySort {
+        map_key: Some(String::new()),
+        ..plain.clone()
+    };
+    let decoded = pb::QuerySort::decode(keyed.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded.map_key.as_deref(), Some(""));
+    assert_ne!(keyed.encode_to_vec(), plain.encode_to_vec());
+    let collapse = pb::CollapseSpec {
+        column: "values".into(),
+        map_key: Some(String::new()),
+        ..Default::default()
+    };
+    let decoded = pb::CollapseSpec::decode(collapse.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded.map_key.as_deref(), Some(""));
 }
 
 #[test]
-fn every_child_must_acknowledge_map_sort_even_when_it_returns_no_rows() {
+fn a_map_sort_key_may_be_absent_from_a_child_but_a_plain_column_may_not() {
     let req = pb::BrowseShardRequest {
         k: 1,
         sort: vec![sort()],
         ..Default::default()
     };
     let current = share(pb::ScalarValueType::UnsignedInteger, true);
-    let mut legacy = share(pb::ScalarValueType::Unspecified, false);
-    legacy.sort_contract_version = 0;
-    assert!(sortkeys::validate_browse_metadata(&req.sort, &legacy)
-        .unwrap_err()
-        .message()
-        .contains("acknowledgement"));
-    for shares in [
-        vec![current.clone(), legacy.clone()],
-        vec![legacy.clone(), current.clone()],
-    ] {
-        assert!(merge_browse_pages(&req, &shares)
-            .unwrap_err()
-            .message()
-            .contains("acknowledgement"));
-    }
-    let merged = merge_browse_pages(
-        &req,
-        &[current, share(pb::ScalarValueType::UnsignedInteger, false)],
-    )
-    .unwrap();
-    assert_eq!(merged.sort_contract_version, 1);
-    assert!(merge_browse_pages(&req, &[merged, legacy]).is_err());
+    let keyless = share(pb::ScalarValueType::UnsignedInteger, false);
+    sortkeys::validate_browse_metadata(&req.sort, &keyless).unwrap();
+    merge_browse_pages(&req, &[current, keyless.clone()]).unwrap();
     let scalar = vec![pb::BrowseSort {
         column: "values".into(),
         ..Default::default()
     }];
-    let mut legacy_scalar = share(pb::ScalarValueType::UnsignedInteger, true);
-    legacy_scalar.sort_contract_version = 0;
-    sortkeys::validate_browse_metadata(&scalar, &legacy_scalar).unwrap();
+    assert!(sortkeys::validate_browse_metadata(&scalar, &keyless)
+        .unwrap_err()
+        .message()
+        .contains("known flag"));
+    let unsized_share = pb::BrowseShardResponse::default();
+    assert!(
+        sortkeys::validate_browse_metadata(&req.sort, &unsized_share)
+            .unwrap_err()
+            .message()
+            .contains("type metadata")
+    );
 }
 
 #[test]
@@ -163,7 +152,8 @@ async fn empty_node_map_types_are_checked_through_nested_relays() {
     let req = pb::QueryRequest {
         k: 10,
         sort: vec![pb::QuerySort {
-            map: sort().map,
+            column: "values".into(),
+            map_key: Some(String::new()),
             ..Default::default()
         }],
         selection: Some(pb::SelectionQuery {
@@ -217,7 +207,8 @@ async fn empty_node_map_types_are_checked_through_nested_relays() {
             let mut collapse = req.clone();
             collapse.sort.clear();
             collapse.collapse = Some(pb::CollapseSpec {
-                map: sort().map,
+                column: "values".into(),
+                map_key: Some(String::new()),
                 ..Default::default()
             });
             let collapsed = coordinator.query(tonic::Request::new(collapse)).await;
@@ -240,7 +231,7 @@ async fn empty_node_map_types_are_checked_through_nested_relays() {
                     Some(pb::sort_value::Value::UnsignedInteger(u64::MAX))
                 );
                 let mut missing = req.clone();
-                missing.sort[0].map.as_mut().unwrap().key = "unseen".into();
+                missing.sort[0].map_key = Some("unseen".into());
                 assert_eq!(
                     coordinator
                         .query(tonic::Request::new(missing))

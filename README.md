@@ -2285,12 +2285,13 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   unknown. See [query analysis](docs/descriptor-mappings.md#query-analysis-identity-2026-09-05-feature-branch).
 
 - **Explicit mapped text analysis (2026-09-05, feature branch).**
-  `MappedBind.field_analysis` supplies specifications for every projected TEXT
-  path, including native nested/wrapped non-body fields. The full resolved
+  `MappedBind.field_analysis` is required and supplies specifications for every
+  projected TEXT path, including native nested/wrapped non-body fields; the
+  body-only `MappedBind.analysis` is retired. The full resolved
   contract and digest persist across empty-stream restart, sealing, compaction,
   resharding and replication. Absent fields retain their analysis fingerprints.
-  Explicit bindings use BM25 kind 12 and WAL format 4; legacy bindings remain
-  readable. See [mapped analysis](docs/descriptor-mappings.md#explicit-mapped-analysis-2026-09-05-feature-branch).
+  Bindings use BM25 kind 12 and WAL format 4; a stored binding without an
+  analysis contract remains readable but matches no bind. See [mapped analysis](docs/descriptor-mappings.md#explicit-mapped-analysis-2026-09-05-feature-branch).
 
 - **Scalar wrapper projection (2026-09-05, feature branch).** Standard scalar
   wrappers project at their declared field paths and retain message presence.

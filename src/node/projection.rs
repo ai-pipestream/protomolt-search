@@ -173,7 +173,6 @@ impl NodeServiceImpl {
             collection: self.config.collection.clone(),
             field_analysis: request.field_analysis,
             materialize: request.materialize.clone(),
-            ..Default::default()
         };
         let (directory, shadow, analysis) = self.open_stage_shadow(bind, target).await?;
         let input = PreparedSource {

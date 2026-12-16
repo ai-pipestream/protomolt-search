@@ -478,20 +478,18 @@ fn wrapped_ids_and_bodies_work_in_chunk_scopes() {
 }
 
 fn bind() -> pb::MappedBind {
+    let plan = derive_plan(DESCRIPTOR, "wrapper_fixture.Record").unwrap();
     pb::MappedBind {
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: "wrapper_fixture.Record".into(),
-        expected_fingerprint: derive_plan(DESCRIPTOR, "wrapper_fixture.Record")
-            .unwrap()
-            .fingerprint,
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
+        expected_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     }
 }
 fn explicit_bind() -> pb::MappedBind {
     pb::MappedBind {
-        analysis: None,
         field_analysis: vec![
             pb::MappedFieldAnalysis {
                 path: "body".into(),

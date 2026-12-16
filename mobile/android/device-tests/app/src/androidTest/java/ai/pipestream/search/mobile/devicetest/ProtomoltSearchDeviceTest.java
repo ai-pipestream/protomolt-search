@@ -144,7 +144,9 @@ public final class ProtomoltSearchDeviceTest {
                 .setMessageType("private.v1.Record")
                 .setExpectedFingerprint(FINGERPRINT)
                 .setBodyPath("body")
-                .setAnalysis(bodySpec())
+                .addFieldAnalysis(Search.MappedFieldAnalysis.newBuilder()
+                        .setPath("body")
+                        .setAnalysis(bodySpec()))
                 .build();
         Mobile.MobileIngestMappedBatch batch = Mobile.MobileIngestMappedBatch.newBuilder()
                 .setShard(0)

@@ -99,7 +99,7 @@ fn query_request(column: &str) -> QueryRequest {
         sort: vec![QuerySort {
             column: column.into(),
             descending: false,
-            map: None,
+            map_key: None,
         }],
         projections: vec![NamedProjection {
             name: "p".into(),
@@ -226,7 +226,7 @@ fn aggregate_browse_and_response_paths_judge_inputs() {
     let sort = vec![BrowseSort {
         column: "court_hash".into(),
         descending: false,
-        map: None,
+        map_key: None,
     }];
     assert!(both().browse(&filters, &sort, &[]).is_ok());
     denied(no_input().browse(&filters, &sort, &[]));

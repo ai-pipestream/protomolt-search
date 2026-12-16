@@ -47,9 +47,9 @@ async fn collapse_keys(
     selector: &crate::pb::CollapseSpec,
     ids: &[u64],
 ) -> Result<HashMap<u64, GroupKey>, Status> {
-    let column = crate::sortkeys::target_name(&selector.column, selector.map.as_ref());
+    let column = crate::sortkeys::target_name(&selector.column, selector.map_key.as_deref());
     let mut keys = HashMap::with_capacity(ids.len());
-    if selector.map.is_none() && (column == "parent_id" || column == "group_id") {
+    if selector.map_key.is_none() && (column == "parent_id" || column == "group_id") {
         for (id, v) in coordinator.lineage_key(ids, &column).await? {
             keys.insert(id, GroupKey::UnsignedInteger(v));
         }
@@ -58,10 +58,12 @@ async fn collapse_keys(
     let compiled = vec![crate::pb::CompiledProjection {
         name: column.clone(),
         expr: Some(crate::pb::ValueExpr {
-            expr: Some(match &selector.map {
-                Some(map) => crate::pb::value_expr::Expr::Map(map.clone()),
-                None => crate::pb::value_expr::Expr::Column(column.clone()),
-            }),
+            expr: Some(
+                match crate::sortkeys::map_read(&selector.column, selector.map_key.as_deref()) {
+                    Some(map) => crate::pb::value_expr::Expr::Map(map),
+                    None => crate::pb::value_expr::Expr::Column(column.clone()),
+                },
+            ),
         }),
     }];
     let fetched = coordinator.fetch_values(ids, &compiled, &[]).await?;
@@ -220,7 +222,7 @@ fn short_pool(
              fewer than the {needed} the page needs; deepening it would change the \
              ranking under the cursor; re-run from the first page with a larger \
              selection_k",
-            crate::sortkeys::target_name(&collapse.column, collapse.map.as_ref())
+            crate::sortkeys::target_name(&collapse.column, collapse.map_key.as_deref())
         )));
     }
     Ok(None)

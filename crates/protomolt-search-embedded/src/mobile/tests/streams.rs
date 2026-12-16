@@ -143,11 +143,10 @@ fn plan_and_ingest(handle: u64) {
         collection: String::new(),
         descriptor_set,
         message_type: "private.v1.Record".into(),
+        field_analysis: plan.text_analysis(&body_spec()),
         expected_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        analysis: Some(body_spec()),
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: Some(definition),
     };
     let ingest = MobileIngestMappedBatch {

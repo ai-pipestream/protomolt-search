@@ -3,19 +3,10 @@
 use super::*;
 
 #[tokio::test]
-async fn clocked_wal_catches_a_replica_up_idempotently() {
-    replicated_binding(false).await;
-}
-#[tokio::test]
-async fn explicit_analysis_replication_preserves_the_binding_and_is_idempotent() {
-    replicated_binding(true).await;
-}
-async fn replicated_binding(explicit: bool) {
+async fn clocked_wal_catches_a_replica_up_idempotently_and_preserves_the_binding() {
     let (analysis, _mock) = start_mock_analysis().await;
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "tvmapped_replication_{explicit}_{}",
-        std::process::id()
-    ));
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("tvmapped_replication_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let (primary, primary_handle) = start_empty_node(NodeConfig {
@@ -38,11 +29,7 @@ async fn replicated_binding(explicit: bool) {
     let response = client
         .ingest_mapped(tokio_stream::iter([
             IngestMappedRequest {
-                payload: Some(ingest_mapped_request::Payload::Bind(if explicit {
-                    explicit_bind()
-                } else {
-                    bind()
-                })),
+                payload: Some(ingest_mapped_request::Payload::Bind(bind())),
             },
             IngestMappedRequest {
                 payload: Some(ingest_mapped_request::Payload::RoutedDocument(
@@ -80,34 +67,32 @@ async fn replicated_binding(explicit: bool) {
         .expect("idempotent empty catch-up");
     assert!(second.clock >= first.clock);
 
-    if explicit {
-        let mut replica_client = NodeServiceClient::connect(replica.clone()).await.unwrap();
-        for extra in [false, true] {
-            let error = replica_client
-                .add_documents(tokio_stream::iter([
-                    pipestream_search::pb::AddDocumentsRequest {
-                        text: "rogue".into(),
-                        analysis: extra.then(pipestream_search::analyzer::body_spec),
-                        fields: if extra {
-                            vec![pipestream_search::pb::DocumentField {
-                                field: "meta_author".into(),
-                                text: "rogue".into(),
-                                analysis: None,
-                            }]
-                        } else {
-                            Vec::new()
-                        },
-                        ..Default::default()
+    let mut replica_client = NodeServiceClient::connect(replica.clone()).await.unwrap();
+    for extra in [false, true] {
+        let error = replica_client
+            .add_documents(tokio_stream::iter([
+                pipestream_search::pb::AddDocumentsRequest {
+                    text: "rogue".into(),
+                    analysis: extra.then(pipestream_search::analyzer::body_spec),
+                    fields: if extra {
+                        vec![pipestream_search::pb::DocumentField {
+                            field: "meta_author".into(),
+                            text: "rogue".into(),
+                            analysis: None,
+                        }]
+                    } else {
+                        Vec::new()
                     },
-                ]))
-                .await
-                .unwrap_err();
-            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert!(
-                error.message().contains("explicit mapped binding"),
-                "{error}"
-            );
-        }
+                    ..Default::default()
+                },
+            ]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            error.message().contains("explicit mapped binding"),
+            "{error}"
+        );
     }
 
     let source = NodeServiceClient::connect(primary)
@@ -132,19 +117,15 @@ async fn replicated_binding(explicit: bool) {
         &common::catalog::segment_bm25(&root.join("replica.tv"), 0),
     )
     .unwrap();
-    if explicit {
-        let generation = pipestream_search::reshard::resolve_gen(&pipestream_search::wal::wal_dir(
-            &root.join("primary.tv"),
-        ))
+    let generation = pipestream_search::reshard::resolve_gen(&pipestream_search::wal::wal_dir(
+        &root.join("primary.tv"),
+    ))
+    .unwrap();
+    let source_binding = pipestream_search::reshard::read_generation_binding(&generation)
+        .unwrap()
         .unwrap();
-        let source_binding = pipestream_search::reshard::read_generation_binding(&generation)
-            .unwrap()
-            .unwrap();
-        assert_eq!(source_binding.analysis_sha.len(), 64);
-        assert_eq!(replica_store.binding(), Some(&source_binding));
-    } else {
-        assert_eq!(replica_store.binding(), Some(&expected_binding()));
-    }
+    assert_eq!(source_binding, expected_binding());
+    assert_eq!(replica_store.binding(), Some(&source_binding));
     assert_eq!(
         replica_store.protobuf_source(0).unwrap(),
         Some((

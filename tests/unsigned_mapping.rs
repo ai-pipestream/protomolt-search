@@ -1,9 +1,7 @@
 mod common;
 
-use pipestream_search::{
-    mapping::{derive_plan, Extractor, MappingError},
-    pb,
-};
+use pipestream_search::mapping::{derive_plan, Extractor, MappingError};
+use pipestream_search::pb;
 use prost::Message;
 
 const DESCRIPTOR: &[u8] = include_bytes!("fixtures/unsigned-mapping/descriptor.bin");
@@ -241,12 +239,13 @@ fn ambiguous_column_names_refuse_during_planning() {
 }
 
 fn mapped_bind() -> pb::MappedBind {
+    let plan = derive_plan(DESCRIPTOR, TYPE).unwrap();
     pb::MappedBind {
         descriptor_set: DESCRIPTOR.to_vec(),
         message_type: TYPE.into(),
-        expected_fingerprint: derive_plan(DESCRIPTOR, TYPE).unwrap().fingerprint,
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
+        expected_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     }
 }

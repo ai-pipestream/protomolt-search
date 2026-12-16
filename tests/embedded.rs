@@ -574,15 +574,12 @@ async fn descriptor_plan_and_mapped_ingest_use_the_embedded_schema() {
             vec![
                 IngestMappedRequest {
                     payload: Some(ingest_mapped_request::Payload::Bind(MappedBind {
-                        collection: String::new(),
                         descriptor_set,
                         message_type: "private.v1.Record".into(),
                         expected_fingerprint: plan.fingerprint.clone(),
                         body_path: "body".into(),
-                        analysis: Some(body_spec()),
-                        materialize: None,
-                        field_analysis: Vec::new(),
-                        index_definition: None,
+                        field_analysis: plan.text_analysis(&body_spec()),
+                        ..Default::default()
                     })),
                 },
                 IngestMappedRequest {

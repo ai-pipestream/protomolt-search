@@ -187,11 +187,10 @@ fn bind() -> MappedBind {
         collection: String::new(),
         descriptor_set: case_set(),
         message_type: "law.v1.Case".into(),
+        field_analysis: plan.text_analysis(&body_spec()),
         expected_fingerprint: plan.fingerprint,
         body_path: "title".into(),
-        analysis: Some(body_spec()),
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: None,
     }
 }

@@ -28,7 +28,6 @@ impl BrowseEcho<'_> {
         page: BrowsePage,
     ) -> Result<Response<crate::pb::BrowseShardResponse>, Status> {
         Ok(Response::new(crate::pb::BrowseShardResponse {
-            sort_contract_version: crate::sortkeys::MAP_SORT_CONTRACT_VERSION,
             stats_epoch: self.guard.stats_epoch,
             stats_incarnation: self.guard.stats_incarnation.bytes()?,
             visibility_fingerprint: self.scope.fingerprint().to_vec(),
@@ -123,10 +122,10 @@ impl BrowseWalk<'_> {
 /// The declared value type of a map sort column on a document-less shard.
 fn configured_map_sort_type(config: &NodeConfig, sort: &crate::pb::BrowseSort) -> i32 {
     use crate::pb::ScalarValueType as Type;
-    let Some(map) = &sort.map else {
+    if sort.map_key.is_none() {
         return Type::Unspecified as i32;
-    };
-    let name = &map.column;
+    }
+    let name = &sort.column;
     (if config.map_integer_fields.contains(name) {
         Type::Integer
     } else if config.map_unsigned_integer_fields.contains(name) {
@@ -178,7 +177,7 @@ impl NodeServiceImpl {
         req: &crate::pb::BrowseShardRequest,
     ) -> Result<Response<crate::pb::BrowseShardResponse>, Status> {
         for sort in &req.sort {
-            crate::sortkeys::target_field(&sort.column, sort.map.as_ref())?;
+            crate::sortkeys::target_field(&sort.column)?;
         }
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let filter =

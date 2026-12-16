@@ -175,6 +175,7 @@ async fn large_keyword_values_survive_mapped_ingest_queries_and_persistence() {
         payload: Some(pb::ingest_mapped_request::Payload::Bind(pb::MappedBind {
             descriptor_set: DESCRIPTOR.to_vec(),
             message_type: "integer_keywords.Record".into(),
+            field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
             expected_fingerprint: plan.fingerprint,
             body_path: "body".into(),
             ..Default::default()
@@ -207,6 +208,7 @@ async fn large_keyword_values_survive_mapped_ingest_queries_and_persistence() {
         let response = coordinator
             .bm25_search(tonic::Request::new(pb::Bm25SearchRequest {
                 text: "word".into(),
+                analysis: Some(pipestream_search::analyzer::body_spec()),
                 k: 10,
                 filter: format!("unsigned_value == \"{value}\""),
                 projections: vec![pb::NamedProjection {

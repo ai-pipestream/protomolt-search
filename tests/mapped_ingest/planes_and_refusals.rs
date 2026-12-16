@@ -35,6 +35,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: N_DOCS as u32,
             projections: [
                 "price",
@@ -100,6 +101,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     let filtered: Vec<u64> = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: N_DOCS as u32,
             filter: "year >= 1992 && price > 0.0".into(),
             ..Default::default()
@@ -314,6 +316,7 @@ async fn closed_enum_unknowns_preserve_presence_and_prior_values_in_query() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "case".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: 3,
             projections: vec![NamedProjection {
                 name: "status".into(),
@@ -352,6 +355,7 @@ async fn lockstep_refusal_when_document_leg_is_ahead() {
     let (tx, rx) = mpsc::channel(4);
     tx.send(AddDocumentsRequest {
         text: "a plain document with no vector".into(),
+        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     })
     .await

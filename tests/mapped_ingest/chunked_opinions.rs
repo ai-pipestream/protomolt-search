@@ -107,12 +107,11 @@ fn opinion_bind() -> MappedBind {
         collection: String::new(),
         descriptor_set: opinion_set(),
         message_type: "law2.v1.Opinion".into(),
+        field_analysis: plan.text_analysis(&pipestream_search::analyzer::body_spec()),
         expected_fingerprint: plan.fingerprint,
         // Empty: the scope's only TEXT field is the body by default.
         body_path: String::new(),
-        analysis: None,
         materialize: None,
-        field_analysis: Vec::new(),
         index_definition: None,
     }
 }
@@ -185,6 +184,7 @@ async fn chunked_ingest_denormalizes_and_collapses() {
     let hits = coordinator
         .bm25_search(Request::new(Bm25SearchRequest {
             text: "alpha".into(),
+            analysis: Some(pipestream_search::analyzer::body_spec()),
             k: 10,
             filter: "year >= 1991 && page >= 11".into(),
             projections: ["id", "cid", "year", "page"]

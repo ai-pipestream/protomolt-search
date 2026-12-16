@@ -100,18 +100,14 @@ async fn verify(coordinator: &CoordinatorServiceImpl, expected_count: usize) {
     assert_eq!(baseline.hits.len(), expected_count);
     for column in ["signed", "unsigned"] {
         for key in ["", QUOTED_KEY] {
-            let selector = pb::MapRead {
-                column: column.into(),
-                key: key.into(),
-            };
             for descending in [false, true] {
                 for lexical in [false, true] {
                     let mut req = request(lexical);
                     req.sort = vec![
                         pb::QuerySort {
-                            map: Some(selector.clone()),
+                            column: column.into(),
+                            map_key: Some(key.into()),
                             descending,
-                            ..Default::default()
                         },
                         pb::QuerySort {
                             column: "row".into(),
@@ -166,7 +162,7 @@ async fn verify(coordinator: &CoordinatorServiceImpl, expected_count: usize) {
                         // A changed map key cannot reuse this signed cursor.
                         let mut changed = req.clone();
                         changed.cursor = response.next_cursor.clone();
-                        changed.sort[0].map.as_mut().unwrap().key.push('x');
+                        changed.sort[0].map_key.as_mut().unwrap().push('x');
                         assert!(coordinator
                             .query(tonic::Request::new(changed))
                             .await
@@ -197,9 +193,9 @@ async fn verify(coordinator: &CoordinatorServiceImpl, expected_count: usize) {
             }
             let mut req = request(true);
             req.collapse = Some(pb::CollapseSpec {
-                map: Some(selector),
+                column: column.into(),
+                map_key: Some(key.into()),
                 inner_hits: 100,
-                ..Default::default()
             });
             let full = coordinator
                 .query(tonic::Request::new(req.clone()))

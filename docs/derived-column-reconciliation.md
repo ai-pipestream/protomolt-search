@@ -133,9 +133,9 @@ The feature checkpoints allocate `ValueExpr.map` at tag 16,
 ColumnFamily MAP_I64/MAP_U64 at 9/10 and the corresponding map query
 representations at 9/10. Calendar/hash additions must not reuse those numbers.
 
-The map-order increment adds `QuerySort.map`, `CollapseSpec.map` and
-`BrowseSort.map` at tag 3, and `BrowseShardResponse.sort_contract_version` at
-16, while empty `FetchValues` calls resolve declared types against configured
+The map-order increment adds `QuerySort.map_key`, `CollapseSpec.map_key` and
+`BrowseSort.map_key` at tag 4 (tag 3 and `BrowseShardResponse` tag 16 are
+reserved), while empty `FetchValues` calls resolve declared types against configured
 families (`FetchValuesResponse` tag 11 is reserved). Preserve these selectors
 and per-child type checks during reconciliation. The route table is unchanged,
 and the map operators and column families live under `ai.protomolt.search.v1`.

@@ -989,11 +989,15 @@ message SortValue {
 // One sort key: an i64, u64, f64, or facet column, or one of the lineage
 // keys `parent_id` / `group_id`, ascending or descending.
 message BrowseSort {
+  reserved 3;
+  reserved "map";
+  // Required. With `map_key`, the map column that holds the entry.
   string column = 1;
   bool descending = 2;
-  // Exactly one of column or map must be set. Includes the empty string key.
-  // Requires sort_contract_version >= 1 on every child response.
-  MapRead map = 3;
+  // Present = order by this entry of the map column `column`; the empty
+  // key is a valid entry. Absent = `column` is a plain column or a
+  // lineage key.
+  optional string map_key = 4;
 }
 
 // Resolved scalar type for sorting and projected-value merging. UNSPECIFIED
@@ -1046,9 +1050,8 @@ message BrowseShardResponse {
   bytes stats_incarnation = 13;
   bytes visibility_fingerprint = 14;
   repeated bool visibility_columns_known = 15;
-  // Version 1 acknowledges map selectors and static map types, including empty
-  // columns. Required for any map sort; omission from any child refuses.
-  uint32 sort_contract_version = 16;
+  reserved 16;
+  reserved "sort_contract_version";
 }
 
 message FilterBitmapRequest {
@@ -5764,18 +5767,24 @@ message Explanation {
 
 // One sort key (docs/query-api.md "Sorting").
 message QuerySort {
-  // An i64, u64, f64, or facet column, or `parent_id` / `group_id`.
+  reserved 3;
+  reserved "map";
+  // Required. An i64, u64, f64, or facet column, or `parent_id` /
+  // `group_id`; with `map_key`, a string or numeric map column.
   string column = 1;
   bool descending = 2;
-  // A string or numeric map entry. Exactly one of column or map must be set.
-  // Empty keys are valid. Absent entries are excluded from the sorted set.
-  MapRead map = 3;
+  // Present = order by this entry of the map column `column`; the empty
+  // key is a valid entry. Absent entries are excluded from the sorted set.
+  optional string map_key = 4;
 }
 
 // A collapse (docs/query-api.md "Collapse").
 message CollapseSpec {
-  // The key: an i64, u64 or facet column, or the lineage keys `parent_id` /
-  // `group_id`. A document without a value forms no group and is
+  reserved 3;
+  reserved "map";
+  // Required. The key: an i64, u64 or facet column, or the lineage keys
+  // `parent_id` / `group_id`; with `map_key`, a string, i64 or u64 map
+  // column. A document without a value forms no group and is
   // dropped from a collapsed result, as the sort rule drops it.
   string column = 1;
   // Hits listed per group, the representative first; 0 lists the
@@ -5783,9 +5792,10 @@ message CollapseSpec {
   // complete (no hit outside the served candidate pool can belong in
   // it).
   uint32 inner_hits = 2;
-  // A string, i64 or u64 map entry. Exactly one of column or map must be set.
-  // Absent entries form no group; floating map values are not group identities.
-  MapRead map = 3;
+  // Present = group by this entry of the map column `column`; the empty
+  // key is a valid entry. Absent entries form no group; floating map
+  // values are not group identities.
+  optional string map_key = 4;
 }
 
 // One node of the selection tree.
@@ -7057,11 +7067,8 @@ message MappedBind {
   // their engine names.
   string body_path = 4;
 
-  // Body analysis options for every document on the stream. Absent =
-  // sidecar defaults, the same rule as AddDocumentsRequest.analysis.
-  // With no field_analysis, non-body text uses sidecar defaults.
-  // Mutually exclusive with field_analysis. Analyzer names remain labels.
-  AnalysisSpec analysis = 5;
+  reserved 5;
+  reserved "analysis";
 
   // CEL materialization (docs/cel-values.md) applied to every mapped
   // document: derived columns computed from the document's OWN mapped
@@ -7072,14 +7079,14 @@ message MappedBind {
   // The collection this bind writes into; a node of another
   // collection refuses (docs/collections.md).
   string collection = 7;
-  // Explicit analysis for EVERY projected TEXT path, including the body.
-  // Paths are source-relative (e.g. nested.caption), not engine column names.
-  // Duplicate, unknown, non-text, missing paths and absent specs refuse.
-  // Specs must name explicit nonzero enums; token/normalized-stem sources
-  // require nonempty normalizer chains. Server defaults are refused.
-  // Order does not matter. The complete contract is bound even on an empty
-  // stream; Flush makes it durable. Changing it requires rebuilding from sources.
-  // Empty selects body-only analysis.
+  // REQUIRED: explicit analysis for EVERY projected TEXT path, including
+  // the body. Paths are source-relative (e.g. nested.caption), not engine
+  // column names. Duplicate, unknown, non-text, missing paths and absent
+  // specs refuse. Specs must name explicit nonzero enums; token/normalized-stem
+  // sources require nonempty normalizer chains. Server defaults are refused.
+  // Analyzer names remain labels. Order does not matter. The complete contract
+  // is bound even on an empty stream; Flush makes it durable. Changing it
+  // requires rebuilding from sources.
   repeated MappedFieldAnalysis field_analysis = 8;
   // The same explicit policy reviewed through PlanIndex. The node re-derives
   // it and verifies expected_fingerprint before accepting any source rows.

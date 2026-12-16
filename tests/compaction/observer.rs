@@ -263,7 +263,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
             k: 100_000,
             first_page: true,
             sort: vec![BrowseSort {
-                map: None,
+                map_key: None,
                 column: "num".into(),
                 descending: false,
             }],

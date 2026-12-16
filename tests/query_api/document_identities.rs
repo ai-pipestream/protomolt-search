@@ -163,7 +163,7 @@ async fn every_query_shape_and_collapse_carries_imported_identity() {
         for collapse in [
             None,
             Some(CollapseSpec {
-                map: None,
+                map_key: None,
                 column: "court".into(),
                 inner_hits: 4,
             }),

@@ -174,6 +174,5 @@ Use `MappedBind.field_analysis` to specify analysis for every projected TEXT
 source path, including the body. Native validation happens before binding even
 for absent fields; the durable contract initializes their fingerprints before
 segment sealing. Nested and wrapped text work through the same native path.
-The legacy body-only binding remains supported, with its existing non-body
-limitations. See [explicit mapped analysis](descriptor-mappings.md#explicit-mapped-analysis-2026-09-05-feature-branch)
+A bind without it refuses. See [explicit mapped analysis](descriptor-mappings.md#explicit-mapped-analysis-2026-09-05-feature-branch)
 for the complete contract and the BM25 kind 12 / WAL format 4 migration.

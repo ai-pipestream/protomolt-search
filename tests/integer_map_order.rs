@@ -31,12 +31,6 @@ fn request(lexical: bool) -> pb::QueryRequest {
         ..Default::default()
     }
 }
-fn selector() -> pb::MapRead {
-    pb::MapRead {
-        column: "values".into(),
-        key: "".into(),
-    }
-}
 
 #[tokio::test]
 async fn unsigned_map_sort_and_collapse_do_not_round_large_neighbors() {
@@ -67,7 +61,8 @@ async fn unsigned_map_sort_and_collapse_do_not_round_large_neighbors() {
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default());
     let mut req = request(false);
     req.sort = vec![pb::QuerySort {
-        map: Some(selector()),
+        column: "values".into(),
+        map_key: Some(String::new()),
         ..Default::default()
     }];
     let result = coordinator
@@ -90,9 +85,9 @@ async fn unsigned_map_sort_and_collapse_do_not_round_large_neighbors() {
     );
     let mut req = request(true);
     req.collapse = Some(pb::CollapseSpec {
-        map: Some(selector()),
+        column: "values".into(),
+        map_key: Some(String::new()),
         inner_hits: 100,
-        ..Default::default()
     });
     let result = coordinator
         .query(tonic::Request::new(req))
@@ -168,16 +163,12 @@ async fn string_and_float_map_selectors_preserve_empty_values_and_missing_entrie
                 ],
             ),
         ] {
-            let map = pb::MapRead {
-                column: column.into(),
-                key: "".into(),
-            };
             for descending in [false, true] {
                 let mut req = request(true);
                 req.sort = vec![pb::QuerySort {
-                    map: Some(map.clone()),
+                    column: column.into(),
+                    map_key: Some(String::new()),
                     descending,
-                    ..Default::default()
                 }];
                 let response = coordinator
                     .query(tonic::Request::new(req))
@@ -199,9 +190,9 @@ async fn string_and_float_map_selectors_preserve_empty_values_and_missing_entrie
             }
             let mut req = request(true);
             req.collapse = Some(pb::CollapseSpec {
-                map: Some(map),
+                column: column.into(),
+                map_key: Some(String::new()),
                 inner_hits: 100,
-                ..Default::default()
             });
             let response = coordinator.query(tonic::Request::new(req)).await;
             if column == "weights" {
