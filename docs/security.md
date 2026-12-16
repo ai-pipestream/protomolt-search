@@ -20,6 +20,25 @@ tonic's `tls` feature) put every listener of the process on TLS. Once
 set, plaintext gRPC is refused — there is no mixed mode and no
 `--allow-plaintext` alongside TLS.
 
+### Crypto provider
+
+The process uses one rustls provider, aws-lc-rs, for its listeners, its
+cluster-internal channels, the `turbo-kserve` channels and the snapshot
+HTTPS client. `security::tls_provider` installs it as the rustls process
+default the first time TLS configuration is built. A default installed
+earlier by an embedder is accepted when it offers the same key exchange
+groups and cipher suites as aws-lc-rs. Any other default gets a named
+error from each of those builders.
+
+One path is outside that rule until `ring` leaves the build. The `ring`
+crate is still linked, because `turbo-client`'s `tls` feature names
+`tonic/tls-ring` (ai-pipestream/turboembed#4458). A generated client's
+`connect("https://...")` with no TLS flags builds its configuration
+inside tonic, which takes the process default when one is installed and
+`ring` otherwise. The example tools that call `connect` directly and get
+an `https://` address before any other TLS setup are in that case. Tools
+given `--tls-ca` go through `ClientTls` and are not.
+
 Without TLS, plaintext is served on **loopback listeners only**. A
 non-loopback listener without TLS refuses to start unless
 `--allow-plaintext` says so on purpose. That is what keeps every
@@ -303,6 +322,8 @@ key, and one principal with its token file.
 - a PEM file without a BEGIN block; a UDP key under 16 bytes; a
   principal with an empty name, a token under 16 bytes, or a repeated
   name or token
+- TLS configuration in a process where a rustls provider other than
+  aws-lc-rs was installed first
 - plaintext, wrong-CA, or certificate-less connections to a node
 - missing / malformed / unknown bearer; `k` over the cap; concurrency
   at the limit; ingest over the rate

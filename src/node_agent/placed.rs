@@ -146,7 +146,7 @@ impl NodeAgent {
             None => tonic::transport::Server::builder(),
             #[cfg(feature = "tls")]
             Some(tls) => tonic::transport::Server::builder()
-                .tls_config(tls.server_config(true))
+                .tls_config(tls.server_config(true)?)
                 .map_err(|e| format!("replica listener TLS: {e}"))?,
             #[cfg(not(feature = "tls"))]
             Some(_) => return Err("this build has no TLS support (feature `tls` is off)".into()),

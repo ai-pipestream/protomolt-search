@@ -47,7 +47,7 @@ async fn serve_gated(receiver: Arc<ReplayJournal>) -> (std::net::SocketAddr, Ser
     );
     let server = tokio::spawn(
         tonic::transport::Server::builder()
-            .tls_config(tls.server_config(true))
+            .tls_config(tls.server_config(true).unwrap())
             .unwrap()
             .add_service(service)
             .serve_with_incoming(crate::harness::nodelay_incoming(listener)),

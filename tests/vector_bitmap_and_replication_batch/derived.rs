@@ -268,7 +268,7 @@ async fn authorized_member_node(declaration: Arc<Declaration>) -> (String, Serve
     let addr = format!("https://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(
         tonic::transport::Server::builder()
-            .tls_config(tls.server_config(true))
+            .tls_config(tls.server_config(true).unwrap())
             .unwrap()
             .add_service(node.into_server(pipestream_search::MAX_MESSAGE_BYTES))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
