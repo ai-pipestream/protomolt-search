@@ -21,6 +21,13 @@ fn refuse_missing_bm25_override(config: &MobileShardConfig) -> Result<(), Bridge
     Ok(())
 }
 
+/// Replace `slot` when the mobile configuration carries a value for it.
+fn set<T>(slot: &mut T, value: Option<T>) {
+    if let Some(value) = value {
+        *slot = value;
+    }
+}
+
 pub(super) fn node_config(config: MobileShardConfig) -> Result<EmbeddedShardConfig, BridgeError> {
     refuse_missing_bm25_override(&config)?;
     if config.in_memory && !config.index_path.is_empty() {
@@ -38,9 +45,8 @@ pub(super) fn node_config(config: MobileShardConfig) -> Result<EmbeddedShardConf
         EmbeddedShardConfig::persistent(PathBuf::from(config.index_path), config.slot_offset)
     };
     let node = &mut shard.node;
-    if let Some(value) = config.vector_backend {
-        node.vector_backend = value;
-    }
+    set(&mut node.vector_backend, config.vector_backend);
+    set(&mut node.vector_field, config.vector_field);
     if let Some(value) = config.bit_width {
         node.bit_width = value as usize;
     }

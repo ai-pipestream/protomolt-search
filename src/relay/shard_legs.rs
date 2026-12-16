@@ -138,9 +138,9 @@ fn merge_leg_shares(
     let mut missing_parts = false;
     for (shard, share) in shares.into_iter().enumerate() {
         match (&req.read_context, share.read_receipt.as_ref()) {
-            (Some(context), Some(receipt)) => {
+            (Some(_), Some(receipt)) => {
                 let bound = receipt.vector_binding.as_ref();
-                crate::vector_read::check_binding(&context.field, bound, &mut binding)?;
+                crate::vector_read::check_binding(&req.vector_field, bound, &mut binding)?;
                 receipts.push(receipt.clone());
             }
             (None, None) => {}

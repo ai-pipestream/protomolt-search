@@ -73,6 +73,7 @@ fn child_start(
     let (start, filters) = (&args.start, &args.filters);
     crate::pb::StartShardSearch {
         allow_partial_results: start.allow_partial_results,
+        vector_field: start.vector_field.clone(),
         read_context: None,
         request_id: start.request_id.clone(),
         k: start.k,

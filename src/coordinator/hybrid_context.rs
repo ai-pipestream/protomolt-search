@@ -255,7 +255,7 @@ impl<'a> HybridRound<'a> {
         &self,
         params: Bm25Params,
         shard: usize,
-        read_context: Option<crate::pb::VectorReadContext>,
+        read: ShardVectorRead<'_>,
         filter: Option<crate::pb::FilterExpr>,
         clustered: bool,
         two_level: bool,
@@ -266,8 +266,14 @@ impl<'a> HybridRound<'a> {
             self.global,
             self.query.legs,
         );
+        let vector = if clustered { Vec::new() } else { vector };
         ShardLegsRequest {
-            read_context,
+            vector_field: if vector.is_empty() {
+                String::new()
+            } else {
+                read.field.to_string()
+            },
+            read_context: read.context,
             analysis_fingerprint: self.analysis_fingerprint,
             request_id: if clustered || two_level {
                 self.query.input.request_id.to_string()
@@ -275,7 +281,7 @@ impl<'a> HybridRound<'a> {
                 String::new()
             },
             k: self.query.legs.leg_k,
-            vector: if clustered { Vec::new() } else { vector },
+            vector,
             terms,
             global_doc_count: self.global.doc_count,
             global_total_doc_length: self.global.total_doc_length,
@@ -300,11 +306,19 @@ impl<'a> HybridRound<'a> {
     }
 }
 
+/// The vector field one shard's legs read and the admitted context they
+/// read it under.
+pub(super) struct ShardVectorRead<'a> {
+    pub(super) field: &'a str,
+    pub(super) context: Option<crate::pb::VectorReadContext>,
+}
+
 pub(super) fn local_fusion_request(
     request: ShardLegsRequest,
     legs: HybridLegs,
 ) -> HybridShardRequest {
     HybridShardRequest {
+        vector_field: request.vector_field,
         read_context: request.read_context,
         analysis_fingerprint: request.analysis_fingerprint,
         request_id: request.request_id,

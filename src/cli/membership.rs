@@ -93,6 +93,11 @@ fn agent_template(
             .first()
             .map(|s| s.vector_backend.clone())
             .unwrap_or_else(|| pipestream_search::vector::EMBEDDED_TURBOVEC.to_string()),
+        vector_field: cfg
+            .shards
+            .first()
+            .map(|shard| shard.vector_field.clone())
+            .unwrap_or_default(),
         wal_buckets: cfg.shards.first().map_or(64, |s| s.wal_buckets),
         vocab_window_docs: cfg.vocab_window_docs,
         vocab_top_k: cfg.vocab_top_k,

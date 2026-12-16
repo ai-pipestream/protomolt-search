@@ -311,7 +311,6 @@ fn generate() -> Result<(), Error> {
             .map(|(doc_id, gain)| Judgment { doc_id, gain })
             .collect();
         hybrid_qrels.sort_by(|a, b| b.gain.cmp(&a.gain).then_with(|| a.doc_id.cmp(&b.doc_id)));
-
         let cases = [
             (WorkloadKind::Lexical, None, lexical_qrels),
             (WorkloadKind::Vector, None, vector_qrels.clone()),
@@ -393,7 +392,6 @@ async fn ingest_protomolt() -> Result<(), Error> {
             dim, 4, &shift, &scale,
         ))
         .await?;
-
     let (doc_tx, doc_rx) = mpsc::channel(32);
     let docs_for_send = corpus.clone();
     let sender = tokio::spawn(async move {
@@ -425,7 +423,6 @@ async fn ingest_protomolt() -> Result<(), Error> {
         .await?
         .into_inner();
     sender.await??;
-
     let (vec_tx, vec_rx) = mpsc::channel(4);
     let vector_sender = tokio::spawn(async move {
         for batch in vectors.chunks(dim * 256) {
@@ -656,6 +653,7 @@ fn filter_leaf(year: i64) -> SelectionQuery {
 fn search_leaf(workload: &Workload, dense: bool) -> SelectionQuery {
     let query = if dense {
         search_query::Query::Dense(DenseQuery {
+            field: "vector".into(),
             vector: workload.vector.clone(),
             execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
             ..Default::default()
@@ -732,6 +730,7 @@ async fn one_protomolt(
         if matches!(workload.kind, WorkloadKind::CollapseVector) {
             let response = client
                 .search(SearchRequest {
+                    field: "vector".into(),
                     request_id: format!("challenge-{}-{iteration}", workload.id),
                     vector: workload.vector.clone(),
                     k: workload.k,
@@ -1042,6 +1041,7 @@ async fn rerank_protomolt() -> Result<(), Error> {
     for workload in vector_workloads {
         let response = client
             .search(SearchRequest {
+                field: "vector".into(),
                 request_id: format!("rerank-sweep-{}", workload.id),
                 vector: workload.vector.clone(),
                 k: max_depth as u32,

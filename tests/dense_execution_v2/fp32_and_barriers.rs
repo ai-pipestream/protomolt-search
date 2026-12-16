@@ -99,6 +99,7 @@ async fn assert_exhaustive_fp32_matches_oracle(
 
 async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, qvec: &[f32]) {
     let bad_search = SearchRequest {
+        field: "vector".into(),
         k: 5,
         vector: qvec.to_vec(),
         enumerate_all: true,
@@ -112,6 +113,7 @@ async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, q
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
 
     let unsupported_enum = SearchRequest {
+        field: "vector".into(),
         k: 5,
         vector: qvec.to_vec(),
         enumerate_all: true,
@@ -124,6 +126,7 @@ async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, q
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
 
     let bad_hybrid = HybridSearchRequest {
+        field: "vector".into(),
         k: 5,
         text: "appellate".into(),
         vector: qvec.to_vec(),
@@ -139,6 +142,7 @@ async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, q
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
 
     let unsupported_hybrid = HybridSearchRequest {
+        field: "vector".into(),
         k: 5,
         text: "appellate".into(),
         vector: qvec.to_vec(),
@@ -158,6 +162,7 @@ async fn assert_half_patience_refused(coordinator: &CoordinatorServiceImpl, qvec
     const MESSAGE: &str = "patience_saturation_ppm and patience_hops must be set together";
     for (saturation, hops) in [(Some(990_000), None), (None, Some(15))] {
         let search = SearchRequest {
+            field: "vector".into(),
             k: 5,
             vector: qvec.to_vec(),
             patience_saturation_ppm: saturation,
@@ -165,6 +170,7 @@ async fn assert_half_patience_refused(coordinator: &CoordinatorServiceImpl, qvec
             ..Default::default()
         };
         let hybrid = HybridSearchRequest {
+            field: "vector".into(),
             k: 5,
             text: "appellate".into(),
             vector: qvec.to_vec(),
@@ -207,6 +213,7 @@ async fn assert_search_shard_collapse_messages(addr: &str, qvec: &[f32]) {
         let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
         let req = SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+                vector_field: "vector".into(),
                 request_id: "collapse-exclusivity".into(),
                 k: 5,
                 vector: qvec.to_vec(),

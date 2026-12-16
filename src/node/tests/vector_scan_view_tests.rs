@@ -5,11 +5,13 @@ use super::*;
 /// A top-10 scan of the constant vector under `context`, with no filters,
 /// floor exchange, or patience options.
 fn scan_job(
+    field: &str,
     context: crate::pb::VectorReadContext,
     ready_tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
     done: tokio::sync::oneshot::Sender<Result<ScanOutcome, Status>>,
 ) -> ScanJob {
     ScanJob {
+        vector_field: field.into(),
         read_context: Some(context),
         ready_tx,
         vector: vec![0.25; 16],
@@ -57,12 +59,11 @@ fn one_coalesced_pass_keeps_each_jobs_authority_and_rejects_only_the_bad_job() {
     let mut outputs = Vec::new();
     for (field, predicate, expected) in [
         ("unbound", "audience == 'public'", None),
-        ("", "audience == 'public'", Some(vec![0])),
-        ("", "audience == 'private'", Some(vec![1])),
-        ("", "!has(audience)", Some(vec![])),
+        ("vector", "audience == 'public'", Some(vec![0])),
+        ("vector", "audience == 'private'", Some(vec![1])),
+        ("vector", "!has(audience)", Some(vec![])),
     ] {
         let context = crate::pb::VectorReadContext {
-            field: field.into(),
             visibility: Some(crate::pb::DocumentVisibility {
                 filter: crate::cel::compile_filter(predicate).unwrap(),
             }),
@@ -71,7 +72,7 @@ fn one_coalesced_pass_keeps_each_jobs_authority_and_rejects_only_the_bad_job() {
         let scope = crate::visibility::VisibilityScope::new(context.visibility.as_ref()).unwrap();
         let (ready_tx, ready_rx) = mpsc::channel(4);
         let (done, outcome) = tokio::sync::oneshot::channel();
-        jobs.push(scan_job(context, ready_tx, done));
+        jobs.push(scan_job(field, context, ready_tx, done));
         outputs.push((scope, expected, ready_rx, outcome));
     }
     run_scan_batch(&node.state, 1, true, jobs);

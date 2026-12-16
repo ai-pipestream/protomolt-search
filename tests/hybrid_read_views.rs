@@ -84,6 +84,7 @@ async fn request_for(
         .unwrap()
         .into_inner();
     ShardLegsRequest {
+        vector_field: "semantic".into(),
         k: 8,
         vector: vec![0.25; 16],
         terms: vec!["word".into()],
@@ -93,7 +94,6 @@ async fn request_for(
         expected_stats_epoch: stats.stats_epoch,
         expected_stats_incarnation: stats.stats_incarnation.clone(),
         read_context: Some(VectorReadContext {
-            field: "semantic".into(),
             visibility,
             expected_stats_epoch: stats.stats_epoch,
             expected_stats_incarnation: stats.stats_incarnation,
@@ -190,7 +190,7 @@ async fn fused_legs_preserve_view_binding_and_versions_through_nested_relays() {
         empty.vector.clear();
         empty.terms.clear();
         empty.global_doc_frequencies.clear();
-        empty.read_context.as_mut().unwrap().field = field.into();
+        empty.vector_field = field.into();
         assert_eq!(
             client.shard_legs(empty).await.unwrap_err().code(),
             Code::FailedPrecondition

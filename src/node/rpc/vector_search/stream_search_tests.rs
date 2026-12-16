@@ -84,6 +84,7 @@ fn shard() -> NodeServiceImpl {
 
 fn start(scan: Scan) -> Frame {
     frame(Inbound::Start(StartStreamSearch {
+        vector_field: "vector".into(),
         request_id: "held".into(),
         vector: vec![0.25; DIM],
         exact_fp32_scan: matches!(scan, Scan::ExactFp32),

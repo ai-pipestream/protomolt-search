@@ -53,6 +53,7 @@ async fn run_auto(
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: unit_vectors(1, TV_DIM, 0x0971_0003),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -130,6 +131,7 @@ async fn run_staged_turbovec_optimize() {
     let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
         .with_dense_execution_policy_at(path.clone(), None);
     let req = OptimizeDensePolicyRequest {
+        field: "vector".into(),
         policy_id: "tv-opt".into(),
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,

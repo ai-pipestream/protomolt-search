@@ -156,6 +156,7 @@ async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
         let resp = SearchService::search(
             c,
             Request::new(SearchRequest {
+                field: "vector".into(),
                 k: 10,
                 vector: queries[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()

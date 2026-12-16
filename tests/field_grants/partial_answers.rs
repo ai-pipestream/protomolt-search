@@ -126,6 +126,7 @@ async fn a_restricted_readers_boost_scores_the_rows_of_the_shards_its_query_stil
     let (owner, vector) = vector_fleet(&stage).await;
     let exhaustive = DenseExecutionMode::Exhaustive as i32;
     let dense = search_query::Query::Dense(DenseQuery {
+        field: "vector".into(),
         vector: vector.clone(),
         ..Default::default()
     });

@@ -214,7 +214,6 @@ async fn many_sealed_segments_answer_every_query_like_one_segment() {
     assert_eq!(set.metadata(1).rows, 3);
     assert_eq!(set.metadata(1).base_label, 3);
     assert!(set.vector(0).is_none(), "documents-only segments");
-
     let segmented = coordinator(&seg);
     let single = coordinator(&one);
     for probe in probes() {
@@ -495,6 +494,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
     let (heap_addr, heap_node) = common::start_opened_node(build(false)).await;
     for q in 0..docs.len() {
         let request = SearchRequest {
+            field: "vector".into(),
             k: 5,
             vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
             ..Default::default()

@@ -160,8 +160,7 @@ fn counts(h: &HealthResponse) -> (u64, u64, u64, u64) {
     (rows_of(h), h.bm25_docs, h.live_docs, h.deleted_docs)
 }
 
-/// The answers the coordinator gives that must not depend on which copy
-/// served them.
+/// The answers the coordinator gives that must not depend on which copy served them.
 async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
     let base = |text: &str| Bm25SearchRequest {
         text: text.to_string(),
@@ -204,6 +203,7 @@ async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
         let resp = SearchService::search(
             c,
             Request::new(SearchRequest {
+                field: "vector".into(),
                 k: 10,
                 vector: queries[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()

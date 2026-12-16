@@ -64,8 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if a.is_empty() || b.is_empty() {
         return Err("--cluster-a and --cluster-b are required".into());
     }
-    let coord_a = CoordinatorServiceImpl::new(a.clone());
-    let coord_b = CoordinatorServiceImpl::new(b.clone());
+    let coord_a = CoordinatorServiceImpl::new(a.clone()).with_vector_field("vector");
+    let coord_b = CoordinatorServiceImpl::new(b.clone()).with_vector_field("vector");
 
     let (dim, reader) = court::EmbeddingReader::open(std::path::Path::new(&probes_path))?;
     // Spread probes through the corpus rather than taking a prefix.

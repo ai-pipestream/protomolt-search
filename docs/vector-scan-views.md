@@ -1,7 +1,8 @@
 # Authority views in vector scans
 
+Every scan start names its vector field in `vector_field`.
 `StartShardSearch.read_context` and `StartStreamSearch.read_context` opt into a
-`VectorReadContext`. It names the indexed vector field, the authority's document
+`VectorReadContext`. It carries the authority's document
 view, and an optional admitted physical epoch/incarnation. This extends the
 [field-aware membership and candidate-score contract](vector-field-reads.md) to
 the scan kernels that supply top-k, live floors and streamed candidates.
@@ -39,7 +40,7 @@ and then scan a different generation of the same size.
 Parent maps now carry a `StatsClaim`. A cached map must match both that claim
 and the requested row count. Publishing a newly built map verifies the claim
 under the write lock; taking the scan's final read lock verifies it again.
-A concurrent change refuses the scan, including an unscoped legacy scan, rather
+A concurrent change refuses the scan, including an unscoped scan, rather
 than returning parent groups from a different generation. This fixes cache
 consistency; it does not make the existing fallback parent IDs stable public
 document keys. The shared mutation version conservatively invalidates this cache

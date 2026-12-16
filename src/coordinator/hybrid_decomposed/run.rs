@@ -75,10 +75,13 @@ impl<'a> DecomposedRun<'a> {
             let request = self.round.shard_request(
                 coordinator.bm25_params,
                 shard,
-                admission
-                    .as_ref()
-                    .map(|barrier| barrier.context(shard))
-                    .transpose()?,
+                ShardVectorRead {
+                    field: coordinator.vector_field()?,
+                    context: admission
+                        .as_ref()
+                        .map(|barrier| barrier.context(shard))
+                        .transpose()?,
+                },
                 CoordinatorServiceImpl::shard_filter_tree(filters, self.mask.as_ref(), shard),
                 true,
                 true,
@@ -169,7 +172,7 @@ impl<'a> DecomposedRun<'a> {
             .fanout_vector_rescore(
                 self.round.query().input().vector(),
                 ids,
-                coordinator.vector_read_field.as_deref().unwrap_or(""),
+                coordinator.vector_field()?,
             )
             .await?;
         for (&doc, &vector) in &scores {

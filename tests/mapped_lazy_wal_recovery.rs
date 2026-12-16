@@ -129,6 +129,7 @@ async fn verify_lazy_case(root: &Path, backend: &str) {
     assert_locked_manifest_and_split(&gen_dir, &root.join("split"), backend);
     let mut reopened = open(cfg);
     let req = ShardLegsRequest {
+        vector_field: "embedding".into(),
         vector: corpus[0..DIM].to_vec(),
         terms: vec!["token2".into()],
         global_doc_count: 4,

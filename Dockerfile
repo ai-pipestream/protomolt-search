@@ -6,7 +6,7 @@
 #
 #   docker build -t pipestream-search .
 #   docker run --rm -p 50051:50051 pipestream-search \
-#     --role=node --index=/shard/shard.tv
+#     --role=node --index=/shard/shard.tv --vector-field=embedding
 
 FROM rust:1-bookworm AS build
 RUN apt-get update \

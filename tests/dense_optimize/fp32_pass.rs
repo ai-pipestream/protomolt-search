@@ -77,6 +77,7 @@ async fn withdraw_while_parked(
 ) -> Status {
     let coordinator = rig.coordinator.clone();
     let req = OptimizeDensePolicyRequest {
+        field: "vector".into(),
         policy_id: "fp32-pass".into(),
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,

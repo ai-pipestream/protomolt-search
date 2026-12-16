@@ -196,11 +196,9 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     let calibration = pipestream_search::vector::embedded_turbovec_calibration(&config)
         .unwrap()
         .unwrap();
-
     let mut embedded = VectorIndex::from_backend_config(DIM, &config).unwrap();
     embedded.add(&corpus, DIM).unwrap();
     embedded.prepare().unwrap();
-
     let cuts = [0, 173, 491, ROWS];
     let mut shards = Vec::new();
     for pair in cuts.windows(2) {
@@ -234,7 +232,6 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     assert!(remote_health.servable, "{}", remote_health.error);
     assert_eq!(local_health.rows, ROWS as u64);
     assert_eq!(remote_health.rows, ROWS as u64);
-
     let queries = harness::unit_vectors(4, DIM, 0xC105_7E02);
     let expected = ranking(&embedded, &queries, K, None);
     let local = clustered_ranking(
@@ -251,7 +248,6 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     );
     assert_eq!(local, expected);
     assert_eq!(remote, expected);
-
     let admitted = vec![3, 172, 173, 490, 491, 767];
     let mut mask = vec![false; ROWS];
     for &id in &admitted {
@@ -324,7 +320,6 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     );
     assert_eq!(local_bitmap, expected_bitmap);
     assert_eq!(remote_bitmap, expected_bitmap);
-
     let ties = clustered_ranking(
         in_process
             .search(vec![0.0; DIM], K as u32, None, None, false)
@@ -335,7 +330,6 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
         ties[0].iter().map(|hit| hit.0).collect::<Vec<_>>(),
         (0..K as u64).collect::<Vec<_>>()
     );
-
     let none = clustered_ranking(
         external
             .search(
@@ -375,14 +369,15 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     let product = CoordinatorServiceImpl::new(product_nodes.clone())
         .with_max_k(ROWS as u32)
         .with_bm25(Some(analysis.clone()), Default::default())
-        .with_clustered_turbovec(in_process.clone());
+        .with_clustered_turbovec(in_process.clone(), "vector");
     let product_external = CoordinatorServiceImpl::new(product_nodes.clone())
         .with_max_k(ROWS as u32)
         .with_bm25(Some(analysis), Default::default())
-        .with_clustered_turbovec(external);
+        .with_clustered_turbovec(external, "vector");
     let public_query = harness::unit_vectors(1, DIM, 0xC105_7E03);
     let expected_public = ranking(&embedded, &public_query, K, Some(&even_mask))[0].clone();
     let routed_req = |request_id: &str| SearchRequest {
+        field: "vector".into(),
         request_id: request_id.to_string(),
         k: K as u32,
         vector: public_query.clone(),
@@ -437,6 +432,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "dense".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: public_query.clone(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                     precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
@@ -465,7 +461,6 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
         clustered_fp32.profile.as_ref().unwrap().rerank_rows,
         ROWS as u64
     );
-
     let identity = in_process.quality_identity().await.unwrap();
     let profile_path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("clustered-quality-{}.toml", std::process::id()));
@@ -493,7 +488,7 @@ candidates = {ROWS}
     .unwrap();
     let quality_product = CoordinatorServiceImpl::new(product_nodes.clone())
         .with_max_k(ROWS as u32)
-        .with_clustered_turbovec(in_process.clone())
+        .with_clustered_turbovec(in_process.clone(), "vector")
         .with_dense_quality_profile(
             pipestream_search::quality::DenseQualityProfile::load(&profile_path).unwrap(),
         );
@@ -505,6 +500,7 @@ candidates = {ROWS}
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "dense".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
+                        field: "vector".into(),
                         vector: public_query.clone(),
                         quality: Some(DenseQualityPolicy {
                             target_recall_ppm: 1_000_000,
@@ -529,8 +525,8 @@ candidates = {ROWS}
         "clustered-held-out"
     );
     let _ = std::fs::remove_file(profile_path);
-
     let tie_request = SearchRequest {
+        field: "vector".into(),
         request_id: "clustered-public-ties".to_string(),
         k: K as u32,
         vector: vec![0.0; DIM],
@@ -550,10 +546,10 @@ candidates = {ROWS}
         .into_inner();
     assert_eq!(local_ties, embedded_ties);
     assert_eq!(external_ties, embedded_ties);
-
     let no_matches = SearchService::search(
         &product,
         Request::new(SearchRequest {
+            field: "vector".into(),
             k: K as u32,
             vector: public_query.clone(),
             filter: r#"court == "nowhere""#.to_string(),
@@ -564,10 +560,10 @@ candidates = {ROWS}
     .unwrap()
     .into_inner();
     assert!(no_matches.hits.is_empty());
-
     let unknown = SearchService::search(
         &product_external,
         Request::new(SearchRequest {
+            field: "vector".into(),
             k: K as u32,
             vector: public_query.clone(),
             filter: r#"kourt == "scotus""#.to_string(),
@@ -595,6 +591,7 @@ candidates = {ROWS}
     assert_eq!(health.rows, ROWS as u64);
 
     let collapse_request = SearchRequest {
+        field: "vector".into(),
         request_id: "clustered-collapse".to_string(),
         k: 9,
         vector: public_query.clone(),
@@ -626,6 +623,7 @@ candidates = {ROWS}
         FusionMode::Decomposed,
     ] {
         let request = HybridSearchRequest {
+            field: "vector".into(),
             request_id: format!("clustered-hybrid-{mode:?}"),
             text: "opinion".to_string(),
             vector: public_query.clone(),
@@ -660,6 +658,7 @@ candidates = {ROWS}
     }
 
     let invalid = SearchRequest {
+        field: "vector".into(),
         k: 1,
         vector: vec![f32::NAN; DIM],
         ..Default::default()
@@ -685,11 +684,12 @@ candidates = {ROWS}
         pipestream_search::MAX_MESSAGE_BYTES,
     )
     .unwrap();
-    let failed_local =
-        CoordinatorServiceImpl::new(product_nodes.clone()).with_clustered_turbovec(dead_in_process);
+    let failed_local = CoordinatorServiceImpl::new(product_nodes.clone())
+        .with_clustered_turbovec(dead_in_process, "vector");
     let failed_external =
-        CoordinatorServiceImpl::new(product_nodes).with_clustered_turbovec(dead_external);
+        CoordinatorServiceImpl::new(product_nodes).with_clustered_turbovec(dead_external, "vector");
     let request = SearchRequest {
+        field: "vector".into(),
         k: 1,
         vector: public_query,
         ..Default::default()

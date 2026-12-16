@@ -208,6 +208,9 @@ fn config(leaf: Option<i64>, slot_offset: u64) -> NodeConfig {
         placement_leaf: leaf,
         slot_offset,
         wal: false,
+        // The name the mapped binding gives the vector field, so a shard
+        // with no document yet declares the same field as a bound one.
+        vector_field: "embedding".into(),
         ..Default::default()
     }
 }
@@ -324,8 +327,9 @@ fn lexical(id: &str, text: &str) -> SelectionQuery {
 }
 
 fn dense(id: &str) -> SelectionQuery {
-    common::dense_selection(
+    common::dense_field_selection(
         id,
+        "embedding",
         vectors()[..DIM].to_vec(),
         pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         0,
@@ -432,7 +436,6 @@ shards = 1
     assert_eq!(placement.leaves()[1].code, 1i64 << 54);
     let codes: Vec<Option<u64>> = map.shards.iter().map(|s| s.placement).collect();
     assert_eq!(codes, vec![Some(0), Some(1u64 << 54)]);
-
     let addrs = vec!["a:1".to_string(), "b:1".to_string()];
     let ranges = vec![Some((0, u64::MAX)); 2];
     let build = |codes: Vec<Option<i64>>, tree: Option<PlacementTreeConfig>| {
@@ -513,7 +516,6 @@ async fn routed_ingest_places_each_document_in_its_leaf() {
         .route_stable_key_in(b"law.v1.Case/case-0", Some(12345))
         .unwrap_err();
     assert!(err.contains("inside placement leaf 12345"), "{err}");
-
     for (_, handle) in nodes {
         handle.abort();
     }
@@ -629,7 +631,6 @@ async fn a_direct_ingest_takes_the_pinned_leaf_or_is_refused_by_name() {
     })
     .await;
     let (unpinned, unpinned_handle) = start_empty_node(config(None, 1_000)).await;
-
     let doc = |placement: Option<i64>| AddDocumentsRequest {
         text: "a direct opinion about search".into(),
         analysis: Some(body_spec()),
@@ -858,7 +859,6 @@ async fn skipping_shards_changes_no_answer() {
     let consulting = coordinator(&addrs, false);
     let all: Vec<usize> = (0..corpus().len()).collect();
     routed(&pruning, &all).await.unwrap();
-
     for (name, selection, skipped) in cases() {
         let a = query(&pruning, selection.clone()).await;
         let b = query(&consulting, selection).await;

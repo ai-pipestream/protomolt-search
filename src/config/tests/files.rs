@@ -86,6 +86,57 @@ fn cli_overrides_file() {
 }
 
 #[test]
+fn every_shard_names_its_vector_field_itself_or_through_the_process() {
+    let body = |top: &str, own: &str| {
+        format!("role = \"node\"\nallow_plaintext = true\n{top}\n[[shards]]\nindex = \"/data/a.tv\"\n{own}\n[[shards]]\nindex = \"/data/b.tv\"\n")
+    };
+    let load = |stem: &str, text: String, flags: &[&str]| {
+        let path = temp_file(stem, &text);
+        let mut all = vec![config_flag(&path)];
+        all.extend(flags.iter().map(|flag| flag.to_string()));
+        let result = parse(&all);
+        let _ = std::fs::remove_file(path);
+        result
+    };
+    let named = body("vector_field = \"title\"", "vector_field = \"body\"");
+    let cfg = load("pipestream_search_vector_field", named, &[]).unwrap();
+    assert_eq!(cfg.shards[0].vector_field, "body");
+    assert_eq!(cfg.shards[1].vector_field, "title");
+    let partial = body("", "vector_field = \"body\"");
+    let error = load(
+        "pipestream_search_vector_field_partial",
+        partial.clone(),
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("shards[1]") && error.contains("--vector-field"),
+        "{error}"
+    );
+    let cfg = load(
+        "pipestream_search_vector_field_flag",
+        partial,
+        &["--vector-field=cli"],
+    )
+    .unwrap();
+    assert_eq!(cfg.shards[1].vector_field, "cli");
+    let empty = body("vector_field = \"\"", "");
+    assert!(load("pipestream_search_vector_field_empty", empty, &[]).is_err());
+    let cli = ["--role=node", "--allow-plaintext", "--demo-vectors=10"].map(String::from);
+    assert!(parse(&cli).unwrap_err().contains("--vector-field"));
+    let clustered = [
+        "--role=coordinator",
+        "--allow-plaintext",
+        "--nodes=10.0.0.1:1",
+    ]
+    .into_iter()
+    .chain(["--turbovec-coordinator=10.0.0.2:1"])
+    .map(String::from)
+    .collect::<Vec<_>>();
+    assert!(parse(&clustered).unwrap_err().contains("--vector-field"));
+}
+
+#[test]
 fn file_shard_needs_exactly_one_source() {
     let path = temp_file(
         "pipestream_search_bad",

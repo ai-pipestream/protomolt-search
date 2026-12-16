@@ -25,6 +25,8 @@ pub struct ShardConfig {
     pub listen: SocketAddr,
     /// Vector provider used to load or construct this shard.
     pub vector_backend: String,
+    /// The name every vector read of this shard must give.
+    pub vector_field: String,
     /// Path to a provider-owned vector image. Mutually exclusive with `demo`.
     pub index_path: Option<PathBuf>,
     /// Build a random demo index instead of loading one.

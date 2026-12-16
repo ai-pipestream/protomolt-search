@@ -90,7 +90,8 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
             Default::default(),
         )
         .with_topology_generation(GENERATION)
-        .with_stream_search(true);
+        .with_stream_search(true)
+        .with_vector_field("vector");
 
     // 1. Both shards walk until they converge, and the identity exchange
     //    resolves the planted hit.
@@ -146,6 +147,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     let (ftx, frx) = mpsc::channel(4);
     ftx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "exhaustive-ignores-finish".into(),
             vector: query_vector.clone(),
             ..Default::default()

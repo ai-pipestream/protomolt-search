@@ -144,6 +144,7 @@ impl Arm {
     fn build(&self, text: &str, vector: &[f32], analysis: Option<&AnalysisSpec>) -> SearchVariant {
         let query = match &self.legs {
             Some(legs) => search_variant::Query::Hybrid(HybridSearchRequest {
+                field: "vector".into(),
                 request_id: String::new(),
                 text: text.to_string(),
                 vector: vector.to_vec(),
@@ -238,7 +239,6 @@ fn parse_arm(spec: &str) -> Result<Arm, String> {
         v.parse::<f32>()
             .map_err(|e| format!("arm {label}: {k}={v:?}: {e}"))
     };
-
     if fields == "hybrid" {
         let mut legs = HybridLegOptions::default();
         // Absent fusion resolves to CASCADE at the server. Requiring it

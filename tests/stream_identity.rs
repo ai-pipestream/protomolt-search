@@ -99,6 +99,7 @@ async fn start(
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             vector: common::unit_vectors(1, 64, 721),
             identity_limits: Some(limits),
             ..Default::default()
@@ -244,6 +245,7 @@ async fn solo_classic_scan_carries_the_same_identity_and_excludes_deleted_rows()
             pipestream_search::pb::SearchShardRequest {
                 payload: Some(pipestream_search::pb::search_shard_request::Payload::Start(
                     pipestream_search::pb::StartShardSearch {
+                        vector_field: "vector".into(),
                         vector: common::unit_vectors(1, 64, 721),
                         k: 4,
                         ..Default::default()

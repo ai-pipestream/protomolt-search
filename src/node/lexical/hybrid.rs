@@ -39,7 +39,7 @@ pub(in crate::node) struct LegCompute<'a> {
     pub(in crate::node) expected_stats_epoch: u64,
     pub(in crate::node) expected_stats_incarnation: &'a [u8],
     pub(in crate::node) filters: &'a LegFilters<'a>,
-    pub(in crate::node) read_context: Option<&'a crate::pb::VectorReadContext>,
+    pub(in crate::node) vector_read: VectorRead<'a>,
     pub(in crate::node) include_rerank_candidate: bool,
     pub(in crate::node) vector_controls: VectorLegControls,
 }
@@ -75,7 +75,7 @@ impl NodeServiceImpl {
             req.filters.geo,
             &req.filters.regions,
             req.filters.tree,
-            req.read_context,
+            req.vector_read,
             self.knobs.segment_pruning(),
         )?;
 
@@ -289,7 +289,11 @@ impl NodeServiceImpl {
                 regions: geo_regions,
                 tree: req.filter.as_ref(),
             },
-            read_context: req.read_context.as_ref(),
+            vector_read: VectorRead::leg(
+                k > 0 && !req.vector.is_empty(),
+                &req.vector_field,
+                req.read_context.as_ref(),
+            ),
             include_rerank_candidate: req.include_rerank_candidate,
             vector_controls: hybrid_vector_controls(&req),
         })?;

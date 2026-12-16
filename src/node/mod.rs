@@ -112,7 +112,7 @@ pub(in crate::node) use self::shard::{
     live_field_stats, projected_value, prune_segments, resolve_shard_filters,
     score_exact_slots_checked, uint_min_max_as_f64, unknown_range_counts, validate_lat_lon,
     AdmittedDocPass, DocPassSpec, EmptyColumns, IngestGuard, ResolvedShardFilters, SegmentPrune,
-    ShardFilterInputs, ShardNumericRead,
+    ShardFilterInputs, ShardNumericRead, VectorRead,
 };
 pub(in crate::node) use self::snapshot::stream_file;
 pub(in crate::node) use self::storage::{

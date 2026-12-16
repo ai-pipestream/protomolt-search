@@ -24,6 +24,7 @@ cargo build --release
 # one shard node
 ./target/release/pipestream-search --role=node \
     --index=/data/shard-0.tv --node-listen=0.0.0.0:50051 --slot-offset=0 \
+    --vector-field=embedding \
     --analysis-addr=native --bm25-fields=body --facet-fields=court
 
 # a coordinator over three nodes

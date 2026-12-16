@@ -246,6 +246,7 @@ async fn ask_of(
         return Ok((answer.status, rows(&answer), answer.coverage, answer.issues));
     }
     let request = SearchRequest {
+        field: "vector".into(),
         k: 8,
         vector: fleet.qvec.clone(),
         shard_timeout_ms: Some(300),

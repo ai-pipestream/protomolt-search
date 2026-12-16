@@ -125,6 +125,7 @@ async fn reranked_query(coordinator: &CoordinatorServiceImpl, vector: &[f32]) ->
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
+                        field: "vector".into(),
                         vector: vector.to_vec(),
                         execution_mode: DenseExecutionMode::Exhaustive as i32,
                         query_text: "appellate jurisdiction".into(),

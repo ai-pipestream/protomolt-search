@@ -56,6 +56,7 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
     let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
         .with_dense_execution_policy_at(path.clone(), None);
     let req = OptimizeDensePolicyRequest {
+        field: "vector".into(),
         policy_id: "fake-staged-opt".into(),
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,
@@ -128,6 +129,7 @@ async fn ann_without_exhaustive_baseline_refuses_optimize_cleanly() {
     // fake-ann has walks=true, exhaustive_scan=false, enumerates=false; verify
     // that optimize refuses cleanly when no certified exhaustive baseline exists.
     let req = OptimizeDensePolicyRequest {
+        field: "vector".into(),
         policy_id: "fake-ann-opt".into(),
         embedding_model: "test".into(),
         target_recall_ppm: 500_000,

@@ -186,6 +186,7 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
             .unwrap();
     }
     let query = SearchRequest {
+        field: "vector".into(),
         k: 3,
         vector: corpus[..DIM].to_vec(),
         ..Default::default()

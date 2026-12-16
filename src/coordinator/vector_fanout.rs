@@ -55,6 +55,7 @@ impl Raised {
 /// (a hedged retry is just a second attempt with the same context).
 #[derive(Clone)]
 pub(super) struct ShardQueryCtx {
+    pub(super) vector_field: Arc<str>,
     pub(super) admission: Option<Arc<crate::vector_read::VectorReadBarrier>>,
     pub(super) request_id: Arc<str>,
     pub(super) vector: Arc<Vec<f32>>,
@@ -102,6 +103,7 @@ pub(super) fn floor_message(floor: f32) -> SearchShardRequest {
 fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequest, Status> {
     Ok(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            vector_field: ctx.vector_field.to_string(),
             read_context: ctx
                 .admission
                 .as_ref()

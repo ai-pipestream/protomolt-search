@@ -44,6 +44,7 @@ async fn leg_disabling_and_vector_floor() {
     let query = corpus[..DIM].to_vec();
     let request = |legs: HybridLegOptions| {
         tonic::Request::new(HybridSearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             text: "zebra".to_string(),
             vector: query.clone(),
@@ -71,6 +72,7 @@ async fn leg_disabling_and_vector_floor() {
         .into_inner();
     let plain = coordinator
         .search(tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k: 8,
             vector: query.clone(),

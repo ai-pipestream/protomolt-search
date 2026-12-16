@@ -212,7 +212,9 @@ impl RelayService {
             // sent them.
             let partial = start.allow_partial_results && start.identity_limits.is_none();
             let args = StreamArgs {
-                coordinator: frozen.relaying(partial),
+                coordinator: frozen
+                    .relaying(partial)
+                    .for_vector_field(&start.vector_field)?,
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

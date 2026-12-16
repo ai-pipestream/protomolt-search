@@ -9,7 +9,7 @@ use pipestream_search::node::{
 use pipestream_search::pb::node_service_server::NodeService;
 use pipestream_search::pb::*;
 use pipestream_search::postings::Bm25Store;
-use pipestream_search::segments::{SegmentCatalog, SegmentSource};
+use pipestream_search::segments::{SegmentCatalog, SegmentRowRetirement, SegmentSource};
 use pipestream_search::vector::EMBEDDED_TURBOVEC;
 use std::path::PathBuf;
 use tonic::Request;
@@ -102,6 +102,7 @@ impl Fixture {
     }
     async fn scores(&self, node: &NodeServiceImpl) -> ExactVectorRescoreResponse {
         node.exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
+            field: "vector".into(),
             vector: self.vectors[..DIM].to_vec(),
             candidate_ids: (0..6).collect(),
             ..Default::default()
@@ -137,6 +138,7 @@ async fn reopen_preserves_document_only_gaps_without_writing_a_sidecar() {
     assert_eq!(response.logical_bytes, 4 * DIM as u64 * 4);
     let limited = node
         .exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
+            field: "vector".into(),
             vector: fixture.vectors[..DIM].to_vec(),
             candidate_ids: (0..6).collect(),
             max_logical_bytes: 4 * DIM as u64 * 4,
@@ -174,7 +176,6 @@ async fn a_same_sized_stale_sidecar_cannot_replace_sealed_vector_values() {
 }
 #[test]
 fn held_views_share_images_across_retirements_and_keep_gaps_during_appends() {
-    use pipestream_search::segments::SegmentRowRetirement;
     let fixture = Fixture::new(true);
     let catalog = SegmentCatalog::open(segments_root(&fixture.index)).unwrap();
     let before = catalog.snapshot();
@@ -326,7 +327,6 @@ fn mismatched_exact_dimensions_cannot_enter_a_catalog() {
 }
 #[tokio::test]
 async fn sealed_retirements_remain_hidden_on_reopen_and_snapshot_install() {
-    use pipestream_search::segments::SegmentRowRetirement;
     let fixture = Fixture::new(true);
     let catalog = SegmentCatalog::open(segments_root(&fixture.index)).unwrap();
     catalog
@@ -473,6 +473,7 @@ fn rescore(
     runtime
         .block_on(
             node.exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
+                field: "vector".into(),
                 vector: fixture.vectors[..DIM].to_vec(),
                 candidate_ids: candidates,
                 expected_stats_epoch: epoch,
@@ -490,7 +491,6 @@ fn publish_replacement(
     claim: pipestream_search::stats_identity::StatsClaim,
     catalog_epoch: u64,
 ) -> pipestream_search::stats_identity::StatsClaim {
-    use pipestream_search::segments::SegmentRowRetirement;
     let stage = fixture.directory.join("stage-0");
     node.publish_segment_rows_blocking(
         claim,

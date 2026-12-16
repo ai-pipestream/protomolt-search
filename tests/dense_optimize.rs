@@ -81,6 +81,7 @@ async fn graph_fleet() -> (Vec<String>, Vec<NodeTask>) {
 
 pub(crate) fn optimize_request(install: bool) -> OptimizeDensePolicyRequest {
     OptimizeDensePolicyRequest {
+        field: "vector".into(),
         policy_id: "graph-optimized".into(),
         embedding_model: "test".into(),
         target_recall_ppm: 900_000,
@@ -99,6 +100,7 @@ pub(crate) fn auto_query(k: u32, dim: usize, precision: DensePrecisionRequest) -
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: unit_vectors(1, dim, 0x0971_0003),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,

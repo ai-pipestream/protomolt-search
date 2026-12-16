@@ -68,6 +68,7 @@ fn lexical_query(text: &str) -> QueryRequest {
 
 fn dense_query(vector: Vec<f32>) -> QueryRequest {
     let d = DenseQuery {
+        field: "vector".into(),
         vector,
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -162,7 +163,6 @@ async fn populated_named_embedded() -> EmbeddedSearch {
 async fn authorized_named_embedded_service_defaults_and_routes_to_its_collection() {
     let embedded = populated_named_embedded().await;
     let service = embedded.authorized_service(named_principals());
-
     let default =
         SearchService::query(&service, authorized(lexical_query("zebra"), "books-reader"))
             .await

@@ -94,7 +94,8 @@ pub(crate) async fn start_fixture() -> Fixture {
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_topology_generation(GENERATION);
+        .with_topology_generation(GENERATION)
+        .with_vector_field("vector");
     Fixture {
         coordinator,
         addrs,
@@ -111,6 +112,7 @@ pub(crate) fn dense_request(vector: &[f32], k: u32, mode: DenseExecutionMode) ->
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: vector.to_vec(),
                     execution_mode: mode as i32,
                     filter_strategy: if mode == DenseExecutionMode::Balanced {
@@ -221,7 +223,7 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         handles.push(handle);
     }
     let fixture = Fixture {
-        coordinator: CoordinatorServiceImpl::new(addrs.clone()),
+        coordinator: CoordinatorServiceImpl::new(addrs.clone()).with_vector_field("vector"),
         addrs: addrs.clone(),
         corpus,
         query_vector: Vec::new(),

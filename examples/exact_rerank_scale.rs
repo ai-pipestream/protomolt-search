@@ -693,7 +693,6 @@ async fn start_public_cluster(
             .add_service(NodeServiceImpl::into_server(node, MAX_MESSAGE_BYTES))
             .serve_with_incoming(nodelay_incoming(listener)),
     );
-
     let coord_listener = TcpListener::bind("127.0.0.1:0").await?;
     let coord_addr = coord_listener.local_addr()?;
     let coordinator = CoordinatorServiceImpl::new(vec![format!("http://{node_addr}")])
@@ -721,6 +720,7 @@ fn fp32_request(query: &[f32], k: usize, depth: usize, sequence: usize) -> Query
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "dense".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: query.to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                     precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,

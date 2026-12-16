@@ -10,7 +10,8 @@ async fn a_map_move_refuses_the_decisions_pinned_under_the_older_map() {
     // The token is pinned to the map revision it was issued under.
     let hot = CoordinatorServiceImpl::new(vec![l0.clone()])
         .with_hot_topology(vec![None])
-        .unwrap();
+        .unwrap()
+        .with_vector_field("vector");
     let (relay_addr, relay, _handle) = start_relay_over(hot).await;
     let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
     let token = client
@@ -57,12 +58,14 @@ async fn a_map_move_refuses_the_decisions_pinned_under_the_older_map() {
     let hold = capability_probe::Peer::start("StreamSearch").await;
     let hot = CoordinatorServiceImpl::new(vec![l0.clone(), hold.addr.clone()])
         .with_hot_topology(vec![None, None])
-        .unwrap();
+        .unwrap()
+        .with_vector_field("vector");
     let (relay_addr, relay, _handle) = start_relay_over(hot).await;
     let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "moved".into(),
             vector: unit_vectors(1, DIM, 0x0C0D_E001),
             ..Default::default()
@@ -119,12 +122,14 @@ async fn a_map_move_refuses_the_decisions_pinned_under_the_older_map() {
     let raw_hold = holding_child().await;
     let hot = CoordinatorServiceImpl::new(vec![l0.clone(), raw_hold])
         .with_hot_topology(vec![None, None])
-        .unwrap();
+        .unwrap()
+        .with_vector_field("vector");
     let (relay_addr, relay, server) = start_relay_over(hot).await;
     let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "moved-raw-tcp".into(),
             vector: unit_vectors(1, DIM, 0x0C0D_E001),
             ..Default::default()
@@ -171,7 +176,7 @@ async fn a_child_error_fails_the_attempt_and_a_stop_yields_an_incomplete_summary
     let leaves = leaves().await;
     let l0 = leaves.addrs[0].clone();
     let relay_addr = relay_over(&[&l0, "http://127.0.0.1:1"]).await;
-    let root = CoordinatorServiceImpl::new(vec![relay_addr.clone()]);
+    let root = CoordinatorServiceImpl::new(vec![relay_addr.clone()]).with_vector_field("vector");
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
     let err = match root
         .fanout_stream_search("dead-child", &query, K, None, &Default::default())
@@ -194,6 +199,7 @@ async fn a_child_error_fails_the_attempt_and_a_stop_yields_an_incomplete_summary
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "stopped".into(),
             vector: query.clone(),
             ..Default::default()

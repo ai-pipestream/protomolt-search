@@ -232,6 +232,7 @@ fn lexical(text: &str) -> SelectionQuery {
 fn dense(vector: Vec<f32>) -> SelectionQuery {
     let execution_mode = pipestream_search::pb::DenseExecutionMode::Exhaustive as i32;
     let q = DenseQuery {
+        field: "vector".into(),
         vector,
         execution_mode,
         ..Default::default()
@@ -617,7 +618,6 @@ async fn main() {
         p.queries,
         p.dir.display()
     );
-
     let vectors = unit_vectors(p.rows, p.dim, 0xB35E_0001);
     let queries: Vec<Vec<f32>> = unit_vectors(p.queries, p.dim, 0xBEE5)
         .chunks(p.dim)

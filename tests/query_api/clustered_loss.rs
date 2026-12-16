@@ -47,13 +47,14 @@ async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_leg
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet
         .coordinator()
-        .with_clustered_turbovec(clustered_backend().await);
+        .with_clustered_turbovec(clustered_backend().await, "vector");
     // The query vector is a shard 1 document's own, so the vector leg
     // ranks that shard's rows first.
     let corpus = fleet_corpus();
     let vector = corpus[SHARD_DOCS * DIM..(SHARD_DOCS + 1) * DIM].to_vec();
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
         let request = HybridSearchRequest {
+            field: "vector".into(),
             text: "zebra".into(),
             vector: vector.clone(),
             k: 8,
@@ -93,7 +94,7 @@ async fn a_vector_query_under_a_clustered_provider_fails_once_a_shard_is_lost() 
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet
         .coordinator()
-        .with_clustered_turbovec(clustered_backend().await);
+        .with_clustered_turbovec(clustered_backend().await, "vector");
     let balanced = DenseExecutionMode::Balanced as i32;
     let selection = common::dense_selection("vec", fleet.qvec.clone(), balanced, 0);
     let request = QueryRequest {
@@ -125,7 +126,7 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet
         .coordinator()
-        .with_clustered_turbovec(clustered_backend().await);
+        .with_clustered_turbovec(clustered_backend().await, "vector");
     let global_rank = HybridLegOptions {
         fusion_mode: FusionMode::GlobalRank as i32,
         leg_k: 8,
@@ -135,6 +136,7 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     // GLOBAL_RANK fuses the raw legs of every shard.
     for (route, legs) in [("cascade", None), ("global rank", Some(global_rank))] {
         let request = HybridSearchRequest {
+            field: "vector".into(),
             text: "zebra".into(),
             vector: fleet.qvec.clone(),
             k: 8,

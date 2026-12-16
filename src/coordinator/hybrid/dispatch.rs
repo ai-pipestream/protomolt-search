@@ -1,6 +1,6 @@
 //! Per-shard dispatch of the hybrid legs and local fusion requests.
 
-use super::super::hybrid_context::{local_fusion_request, HybridRound};
+use super::super::hybrid_context::{local_fusion_request, HybridRound, ShardVectorRead};
 use super::*;
 use crate::pb::QueryStage;
 
@@ -87,10 +87,13 @@ impl CoordinatorServiceImpl {
             let request = round.shard_request(
                 self.bm25_params,
                 shard,
-                admission
-                    .as_ref()
-                    .map(|barrier| barrier.context(shard))
-                    .transpose()?,
+                ShardVectorRead {
+                    field: self.vector_field()?,
+                    context: admission
+                        .as_ref()
+                        .map(|barrier| barrier.context(shard))
+                        .transpose()?,
+                },
                 Self::shard_filter_tree(query.input().filters(), mask, shard),
                 clustered,
                 false,
@@ -126,10 +129,13 @@ impl CoordinatorServiceImpl {
             let request = round.shard_request(
                 self.bm25_params,
                 shard,
-                admission
-                    .as_ref()
-                    .map(|barrier| barrier.context(shard))
-                    .transpose()?,
+                ShardVectorRead {
+                    field: self.vector_field()?,
+                    context: admission
+                        .as_ref()
+                        .map(|barrier| barrier.context(shard))
+                        .transpose()?,
+                },
                 Self::shard_filter_tree(query.input().filters(), mask, shard),
                 clustered,
                 true,

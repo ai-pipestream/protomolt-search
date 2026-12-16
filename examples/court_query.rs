@@ -60,7 +60,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--nodes and --docs-per-shard are required".into());
     }
     let coordinator = CoordinatorServiceImpl::new(nodes.clone())
-        .with_bm25(Some(analysis_addr), Default::default());
+        .with_bm25(Some(analysis_addr), Default::default())
+        .with_vector_field("vector");
     let spec = analysis_spec();
 
     for probe_id in probe_ids {
@@ -99,6 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         println!("text: {:?}", prefix(&doc.text, 140));
         let req = HybridSearchRequest {
+            field: "vector".into(),
             text: doc.text.clone(),
             vector: vector.to_vec(),
             analysis: Some(spec.clone()),

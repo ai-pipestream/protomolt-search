@@ -8,6 +8,8 @@ use pipestream_search::{
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_stream::StreamExt;
 use tonic::codegen::{http, Service};
 
 const FAILED: i32 = pipestream_search::pb::QueryStatus::Failed as i32;
@@ -303,6 +305,7 @@ async fn every_lexical_scoring_route_rejects_another_lifetime() {
         .unwrap_err();
     let legs = client
         .shard_legs(ShardLegsRequest {
+            vector_field: "vector".into(),
             terms: bm25.terms.clone(),
             k: 10,
             global_doc_count: stats.doc_count,
@@ -316,6 +319,7 @@ async fn every_lexical_scoring_route_rejects_another_lifetime() {
         .unwrap_err();
     let hybrid = client
         .hybrid_shard(HybridShardRequest {
+            vector_field: "vector".into(),
             terms: bm25.terms.clone(),
             k: 10,
             global_doc_count: stats.doc_count,
@@ -438,7 +442,6 @@ async fn final_query_validation_rejects_a_retry_that_changed_the_read_generation
         }
         if streaming {
             use pipestream_search::pb::*;
-            use tokio_stream::StreamExt;
             let mut stream = SearchService::query_stream(
                 &coordinator,
                 tonic::Request::new(timed_stream(Some(10_000))),
@@ -550,7 +553,6 @@ async fn query_pins_a_reachable_replica_for_selection_and_values_under_a_failove
 #[tokio::test]
 async fn query_stream_deadline_includes_the_initial_version_probe() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
-    use tokio_stream::StreamExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -709,8 +711,6 @@ async fn public_query_collapse_refuses_lineage_from_a_replacement_lifetime() {
 #[tokio::test]
 async fn stream_identity_reads_obey_deadlines_and_client_drop_without_stalling_execution() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
-    use std::time::Duration;
-    use tokio_stream::StreamExt;
     for deadline in [false, true] {
         let (address, service, handle) = start(node(&["rust", "rust"]).await).await;
         let coordinator = coordinator(address);
@@ -771,7 +771,6 @@ async fn stream_identity_reads_obey_deadlines_and_client_drop_without_stalling_e
 #[tokio::test]
 async fn cancelling_flat_and_fused_lexical_collectors_drops_their_shard_calls() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
-    use std::time::Duration;
     for fused in [false, true] {
         let (address, service, server) = start(node(&["rust", "rust"]).await).await;
         let coordinator = coordinator(address).with_bm25_stream(true);

@@ -13,14 +13,8 @@ impl CoordinatorServiceImpl {
         by_shard: HashMap<u32, Vec<u64>>,
         field: &str,
     ) -> Result<HashMap<u64, f32>, Status> {
-        if let Some(fields) = &self.field_permissions {
-            fields.vector(field)?;
-        }
-        if self.has_clustered_vectors()
-            && (!field.is_empty()
-                || self.document_visibility.is_some()
-                || self.field_permissions.is_some())
-        {
+        self.for_vector_field(field)?.check_clustered_field()?;
+        if self.has_clustered_vectors() && self.scoped_vector_scan() {
             return Err(Status::failed_precondition(
                 "scoped vector scoring requires a product-node field binding",
             ));
@@ -38,7 +32,7 @@ impl CoordinatorServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard;
-        if !field.is_empty() || self.document_visibility.is_some() {
+        if self.document_visibility.is_some() {
             let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
             for shard in asked {
                 by_shard.entry(shard as u32).or_default();

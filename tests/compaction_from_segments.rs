@@ -4,8 +4,7 @@
 //! `CompactShard` on such a catalog transplants the sealed segments
 //! through `FieldTranspose` — never the analyzer — keyed by the
 //! partition column, catches the tail up by sealing it, and cuts over
-//! under the same shadow/marker/closing-flush contract as the log
-//! replay (docs/mutations.md).
+//! under the same shadow/marker/closing-flush contract as the log replay (docs/mutations.md).
 //!
 //! Pinned here:
 //!
@@ -21,8 +20,7 @@
 //!   adopted; the cutover's crash windows roll back at open.
 //! - The refusals: a catalog that does not qualify (no sealed segments,
 //!   no generation binding) keeps the old
-//!   by-name refusal, and the build knobs are the from-segments path's
-//!   alone.
+//!   by-name refusal, and the build knobs are the from-segments path's alone.
 
 mod common;
 
@@ -74,18 +72,22 @@ const EXTRAS: [&str; 4] = ["one", "two", "three", "four"];
 
 /// The generation binding a qualifying catalog carries: published onto
 /// the empty catalog before the node first opens it, exactly where the
-/// re-placement split's children get theirs (the segments then carry it
-/// from the bound tail).
+/// re-placement split's children get theirs (the segments then carry it from the bound tail).
 fn binding() -> StoredBinding {
     let plan = derive_plan(
         include_bytes!("fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
     )
     .unwrap();
+    // The fixture's vectors have this test's shape, not the descriptor's.
+    let vector_binding = pipestream_search::pb::MappedVectorBinding {
+        declared_dimensions: DIM as u32,
+        ..plan.vector_binding.unwrap()
+    };
     StoredBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
-        vector_binding: plan.vector_binding.unwrap().encode_to_vec(),
+        vector_binding: vector_binding.encode_to_vec(),
         ..Default::default()
     }
 }
@@ -102,10 +104,10 @@ fn config(index_path: PathBuf, analysis: &str) -> NodeConfig {
         index_path: Some(index_path),
         analysis_addr: Some(analysis.to_string()),
         wal: false,
+        vector_field: "semantic".into(),
         seal_tail_docs: SEAL as u32,
         facet_fields: vec!["grp".into()],
-        // `other` is declared and never carried: the outputs must still
-        // declare it.
+        // `other` is declared and never carried: the outputs must still declare it.
         integer_fields: vec!["num".into(), "other".into()],
         numeric_fields: vec!["score".into()],
         position_fields: vec!["body".into()],
@@ -116,8 +118,7 @@ fn config(index_path: PathBuf, analysis: &str) -> NodeConfig {
 
 /// One fixture row: unique text (so hits map across renumbering), the
 /// partition column `num` (runs of three share a key), a facet, a
-/// numeric, lineage, and the stored original source plus public
-/// identity.
+/// numeric, lineage, and the stored original source plus public identity.
 #[derive(Clone, Debug)]
 struct Row {
     text: String,
@@ -433,6 +434,7 @@ async fn observe(addr: &str, analysis: &str) -> Reads {
         let response = SearchService::search(
             &coordinator,
             Request::new(SearchRequest {
+                field: "semantic".into(),
                 vector: query,
                 k: 20,
                 ..Default::default()
@@ -805,7 +807,6 @@ async fn walless_compaction_refusals_name_the_cause() {
         .into_inner();
     assert_eq!(health.bm25_docs, 200);
     std::fs::remove_dir_all(&junk).unwrap();
-
     bare_handle.abort();
     unbound_handle.abort();
     handle.abort();
@@ -890,7 +891,6 @@ async fn walless_compaction_preserves_the_derived_declaration() {
     })
     .await;
     seed(&addr, 300).await;
-
     let response = compact(&addr, partition_request()).await.unwrap();
     assert_eq!(response.rows_after, 300);
 

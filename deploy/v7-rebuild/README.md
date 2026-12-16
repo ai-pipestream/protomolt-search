@@ -414,6 +414,7 @@ reshard --logs=$A/shard-0.tv.wal,$A/shard-1.tv.wal,...,$A/shard-5.tv.wal \
   --slot-base=0 --slot-stride=16777216 \
   --analysis-addr=http://127.0.0.1:19202 --analysis-streams=6
 # then per child i: --index=/work/court-corpus/shards-v11/archive/shard-$i.tv \
+#   --vector-field=vector \
 #   --placement-column=placement --placement-leaf=<code from shard-map.toml> \
 #   --placement-tree=<the new map>
 ```

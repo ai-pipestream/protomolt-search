@@ -183,6 +183,7 @@ async fn eval_parent_collapse(
     stage: &str,
 ) -> Vec<(u64, String, u32)> {
     let par_req = SearchRequest {
+        field: "vector".into(),
         request_id: format!("{stage}-pcollapse"),
         k: K as u32,
         vector: qv.to_vec(),

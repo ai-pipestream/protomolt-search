@@ -132,6 +132,7 @@ start_protomolt() {
   taskset -c "$CPUSET" "$ENGINE" \
     --role=both \
     --index="$WORK/protomolt/shard.tv" \
+    --vector-field=vector \
     --dim="$DIMENSIONS" --bit-width=4 \
     --node-listen="127.0.0.1:$NODE_PORT" \
     --coord-listen="127.0.0.1:$COORD_PORT" \

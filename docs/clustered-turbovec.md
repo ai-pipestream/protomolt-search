@@ -118,6 +118,11 @@ Equivalent CLI options are `--turbovec-cluster-nodes`,
 `--turbovec-cluster-state`, `--allow-ephemeral-turbovec-cluster`, and
 `--turbovec-coordinator`.
 
+A clustered backend holds one vector field for the whole process. The
+top-level `vector_field` (`--vector-field`) names it and is required. A vector
+read that omits the field is `INVALID_ARGUMENT`, and one that names another
+field is `FAILED_PRECONDITION`.
+
 ## Product semantics over the stream
 
 Exact vector `Search`, filtered vector `Search`, public dense selections, and

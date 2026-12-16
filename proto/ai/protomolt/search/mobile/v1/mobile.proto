@@ -43,6 +43,8 @@ message MobileShardConfig {
   repeated string unsigned_integer_fields = 28;
   repeated string map_integer_fields = 29;
   repeated string map_unsigned_integer_fields = 30;
+  // The name every vector read of this shard must give.
+  optional string vector_field = 31;
 }
 
 // The complete create/open request. Optional scalars preserve the Rust

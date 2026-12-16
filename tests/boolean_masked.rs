@@ -133,6 +133,7 @@ fn dense(id: &str, q: usize) -> SelectionQuery {
             id: id.to_string(),
             query: Some(pipestream_search::pb::search_query::Query::Dense(
                 DenseQuery {
+                    field: "vector".into(),
                     vector: corpus()[q * DIM..(q + 1) * DIM].to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                     ..Default::default()

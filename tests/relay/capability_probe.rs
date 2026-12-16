@@ -113,6 +113,7 @@ async fn a_map_move_during_capability_probe_refuses_before_any_child_stream() {
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "capability-map-move".into(),
             vector: unit_vectors(1, DIM, 122),
             ..Default::default()
@@ -205,6 +206,7 @@ async fn pending_stream(
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: "capability-lifecycle".into(),
             vector: unit_vectors(1, DIM, 123),
             ..Default::default()
@@ -314,6 +316,7 @@ async fn search_shard_map_movement_interrupts_capability_probe() {
     let (tx, rx) = mpsc::channel(4);
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            vector_field: "vector".into(),
             vector: unit_vectors(1, DIM, 124),
             k: 1,
             ..Default::default()
@@ -365,6 +368,7 @@ async fn pending_shard(
     let (tx, rx) = mpsc::channel(4);
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            vector_field: "vector".into(),
             vector: unit_vectors(1, DIM, 125),
             k: 1,
             ..Default::default()

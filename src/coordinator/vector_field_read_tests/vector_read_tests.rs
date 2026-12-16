@@ -184,7 +184,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     );
     assert_eq!(
         owner
-            .exact_vector_scores(&vector, &[], "semantic")
+            .exact_vector_scores(&vector, &[0, 100], "semantic")
             .await
             .err()
             .unwrap()
@@ -198,7 +198,8 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     .unwrap()
     .vector_binding
     .unwrap();
-    assert!(CoordinatorServiceImpl::check_vector_binding("semantic", None, &mut None).is_err());
+    // A shard with no binding declares its field through its own setting.
+    assert!(CoordinatorServiceImpl::check_vector_binding("semantic", None, &mut None).is_ok());
     let mut bad = binding.clone();
     bad.field = "signal".into();
     assert!(
@@ -224,7 +225,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
         .await
         .is_err());
     assert!(unbound
-        .exact_vector_scores(&vector, &[], "semantic")
+        .exact_vector_scores(&vector, &[0], "semantic")
         .await
         .is_err());
 }

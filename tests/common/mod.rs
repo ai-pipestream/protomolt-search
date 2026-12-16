@@ -179,7 +179,7 @@ pub fn dense_selection(
     mode: i32,
     precision: i32,
 ) -> pipestream_search::pb::SelectionQuery {
-    dense_field_selection(id, "", vector, mode, precision)
+    dense_field_selection(id, "vector", vector, mode, precision)
 }
 
 pub fn dense_field_selection(

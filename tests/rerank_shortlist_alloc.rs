@@ -146,6 +146,7 @@ fn dense_query(q_vec: &[f32], fp32_rerank: bool, reranked: bool) -> QueryRequest
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: q_vec.to_vec(),
                     execution_mode: if fp32_rerank {
                         DenseExecutionMode::Balanced as i32
@@ -201,6 +202,7 @@ fn composite_query(q_vec: &[f32], highlight: bool) -> QueryRequest {
                         node: Some(selection_query::Node::Search(SearchQuery {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
+                                field: "vector".into(),
                                 vector: q_vec.to_vec(),
                                 execution_mode:
                                     pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,

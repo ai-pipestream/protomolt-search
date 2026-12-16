@@ -232,7 +232,6 @@ fn spherical_kmeans(
     let first = (rng.next_u64() as usize) % rows;
     centroids[..dim].copy_from_slice(&base[first * dim..(first + 1) * dim]);
     normalize_in_place(&mut centroids[..dim]);
-
     let mut min_dist = vec![f64::INFINITY; rows];
     for c in 1..shards {
         let prev = &centroids[(c - 1) * dim..c * dim];
@@ -282,7 +281,6 @@ fn spherical_kmeans(
             }
             *slot = best_c;
         });
-
         let mut sums = vec![0.0f64; shards * dim];
         let mut counts = vec![0usize; shards];
         for (r, &c) in assign.iter().enumerate() {
@@ -612,7 +610,9 @@ async fn run_sweep() -> Result<(), String> {
         .max(1);
 
     wait_nodes_ready(&nodes).await?;
-    let coordinator = CoordinatorServiceImpl::new(nodes.clone()).with_stream_search(true);
+    let coordinator = CoordinatorServiceImpl::new(nodes.clone())
+        .with_stream_search(true)
+        .with_vector_field("vector");
 
     #[derive(Clone)]
     struct CellSpec {

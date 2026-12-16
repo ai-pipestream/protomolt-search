@@ -101,10 +101,12 @@ pub(crate) async fn flush(addr: &str) {
 }
 
 pub(crate) fn coordinator(addr: &str) -> CoordinatorServiceImpl {
-    CoordinatorServiceImpl::new(vec![addr.to_string()]).with_bm25(
-        Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-        Default::default(),
-    )
+    CoordinatorServiceImpl::new(vec![addr.to_string()])
+        .with_bm25(
+            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+            Default::default(),
+        )
+        .with_vector_field("vector")
 }
 
 pub(crate) fn speed_dense_leaf(vector: &[f32]) -> SelectionQuery {
@@ -112,6 +114,7 @@ pub(crate) fn speed_dense_leaf(vector: &[f32]) -> SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 execution_mode: DenseExecutionMode::Balanced as i32,
                 filter_strategy: DenseFilterStrategy::Speed as i32,

@@ -146,6 +146,7 @@ fn dense_request(vector: &[f32], k: u32, mode: DenseExecutionMode) -> QueryReque
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: vector.to_vec(),
                     execution_mode: mode as i32,
                     ..Default::default()

@@ -63,6 +63,7 @@ impl CoordinatorServiceImpl {
             vector_read_field: None,
             #[cfg(feature = "net")]
             clustered_vectors: None,
+            clustered_vector_field: String::new(),
             dense_quality_profile: None,
             synonyms: None,
             dense_execution_policy: Default::default(),
@@ -239,11 +240,17 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Route vector work through one distributed TurboVec collection. The
-    /// backend itself owns its only global heap and shard completion.
+    /// Route vector work through one distributed TurboVec collection read
+    /// as `vector_field`. The backend itself owns its only global heap and
+    /// shard completion.
     #[cfg(feature = "net")]
-    pub fn with_clustered_turbovec(mut self, backend: ClusteredTurboVecBackend) -> Self {
+    pub fn with_clustered_turbovec(
+        mut self,
+        backend: ClusteredTurboVecBackend,
+        vector_field: &str,
+    ) -> Self {
         self.clustered_vectors = Some(backend);
+        self.clustered_vector_field = vector_field.to_string();
         self
     }
 

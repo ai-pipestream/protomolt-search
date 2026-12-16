@@ -14,8 +14,10 @@ pub(crate) fn check_binding(
             Status::failed_precondition(format!("invalid node vector binding: {}", error.message()))
         })?;
     }
-    if !field.is_empty() && actual.is_none_or(|binding| binding.field != field) {
-        return Err(Status::failed_precondition("node did not acknowledge the requested vector field; use matching node and coordinator builds"));
+    if actual.is_some_and(|binding| binding.field != field) {
+        return Err(Status::failed_precondition(
+            "node answered for a vector field other than the requested one",
+        ));
     }
     if let Some(expected) = held {
         if expected.as_ref() != actual {
@@ -152,7 +154,6 @@ impl VectorReadBarrier {
             .flatten()
             .ok_or_else(|| Status::internal("vector read shard is outside admission"))?;
         Ok(VectorReadContext {
-            field: self.field.clone(),
             visibility: self.visibility.clone(),
             expected_stats_epoch: claim.epoch,
             expected_stats_incarnation: claim.incarnation(),

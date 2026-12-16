@@ -149,6 +149,7 @@ async fn hedge_floor_cost() {
                     hedge_delay,
                     ..Default::default()
                 })
+                .with_vector_field("vector")
         };
         for (walk, filters) in walks() {
             println!("-- {rows} rows a shard, k {k}, {walk}");

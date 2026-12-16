@@ -77,7 +77,9 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     let (addr_empty, h2) = serve_node(node_empty).await;
     let addrs = vec![addr_hot, addr_cold, addr_empty];
 
-    let coordinator = CoordinatorServiceImpl::new(addrs.clone()).with_stream_search(true);
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_stream_search(true)
+        .with_vector_field("vector");
 
     // 1. Baseline (`floor_prune = None`) vs `gateK` (`g = 0`) vs `clamp` (`g = 500_000`):
     //    exact top-K matches, cold shard prunes sub-floor candidates, empty shard completes.
@@ -248,8 +250,9 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
     let (real, _) = make_hnsw_shard(&unit_vectors(256, LOCAL_DIM, 0x7299), 5_000, None);
     let (real_addr, real_handle) = serve_node(real).await;
 
-    let dedup_coord =
-        CoordinatorServiceImpl::new(vec![dup_addr, real_addr]).with_stream_search(true);
+    let dedup_coord = CoordinatorServiceImpl::new(vec![dup_addr, real_addr])
+        .with_stream_search(true)
+        .with_vector_field("vector");
     let dedup_res = dedup_coord
         .fanout_stream_search(
             "dedup-stream",

@@ -22,12 +22,21 @@ pub(super) fn sorted_positive(name: &str, values: &[u32]) -> Result<Vec<u32>, St
     Ok(values)
 }
 
-pub(super) fn fp32_leaf(vector: &[f32]) -> SelectionQuery {
+/// One held-out query: its vector, the field it reads and its position.
+#[derive(Clone, Copy)]
+pub(super) struct Probe<'a> {
+    pub(super) vector: &'a [f32],
+    pub(super) field: &'a str,
+    pub(super) index: usize,
+}
+
+pub(super) fn fp32_leaf(probe: Probe<'_>) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "dense".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
-                vector: vector.to_vec(),
+                field: probe.field.to_string(),
+                vector: probe.vector.to_vec(),
                 // The profile describes an exhaustive quantized selection
                 // whose pool is rescored in FP32; check_exact refuses any
                 // other technique rather than measuring a different thing.

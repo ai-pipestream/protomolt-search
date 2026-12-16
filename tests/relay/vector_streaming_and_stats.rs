@@ -6,20 +6,21 @@ use super::*;
 async fn one_and_two_relay_levels_equal_the_flat_fanout_bitwise() {
     let leaves = leaves().await;
     let l = &leaves.addrs;
-    let flat = CoordinatorServiceImpl::new(l.clone());
+    let flat = CoordinatorServiceImpl::new(l.clone()).with_vector_field("vector");
 
     // One level, in order: A over leaves 0 and 1, B over 2 and 3.
     let a = relay_over(&[&l[0], &l[1]]).await;
     let b = relay_over(&[&l[2], &l[3]]).await;
-    let one_level = CoordinatorServiceImpl::new(vec![a.clone(), b.clone()]);
+    let one_level =
+        CoordinatorServiceImpl::new(vec![a.clone(), b.clone()]).with_vector_field("vector");
     // One level, permuted and regrouped: children out of slot order,
     // groups that cross the halves, relays out of order at the root.
     let p = relay_over(&[&l[3], &l[1]]).await;
     let q = relay_over(&[&l[2], &l[0]]).await;
-    let permuted = CoordinatorServiceImpl::new(vec![q, p]);
+    let permuted = CoordinatorServiceImpl::new(vec![q, p]).with_vector_field("vector");
     // Two levels: a relay over the two relays, alone under the root.
     let top = relay_over(&[&a, &b]).await;
-    let two_level = CoordinatorServiceImpl::new(vec![top]);
+    let two_level = CoordinatorServiceImpl::new(vec![top]).with_vector_field("vector");
 
     let mut queries: Vec<(String, Vec<f32>)> = (0..6u64)
         .map(|qi| (format!("q{qi}"), unit_vectors(1, DIM, 0x57AE_2E1A + qi)))

@@ -103,9 +103,7 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
-        let vectors = self
-            .vector_membership_bitmaps(self.vector_read_field.as_deref().unwrap_or(""))
-            .await?;
+        let vectors = self.vector_membership_bitmaps(self.vector_field()?).await?;
         let admitted = if caller_filtered {
             let documents = self
                 .filter_membership_bitmaps(filters.expect("caller filter"))

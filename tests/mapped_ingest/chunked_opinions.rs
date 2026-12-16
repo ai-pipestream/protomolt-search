@@ -239,6 +239,7 @@ async fn chunked_ingest_denormalizes_and_collapses() {
     // the reduced parent id the lineage carries.
     let hits = coordinator
         .search(Request::new(SearchRequest {
+            field: "embedding".into(),
             k: 5,
             vector: unit_vectors(16, DIM, 99)[..DIM].to_vec(),
             collapse_parents: true,

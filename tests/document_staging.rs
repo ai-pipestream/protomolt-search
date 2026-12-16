@@ -118,7 +118,6 @@ fn source_with_present_empty_secondary(count: usize) -> ProtobufSource {
         .as_list_mut()
         .unwrap()
         .push(Value::Message(field));
-
     let mut payload = ParentWithSecondary {
         id: u64::MAX,
         chunks: (0..count)
@@ -348,7 +347,6 @@ async fn staged_projection_keeps_present_empty_secondary_text_but_ingest_omits_i
         path: "chunks.secondary".into(),
         analysis: Some(body_spec()),
     });
-
     let prepared = fixture
         .catalog
         .prepare_projection(request.projection.as_ref().unwrap())
@@ -705,6 +703,7 @@ async fn assert_active_rows(
     assert_eq!(lexical.doc_ids, ids);
     let dense = node
         .exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
+            field: "embedding".into(),
             vector: vec![0.25; 8],
             candidate_ids: (0..8).collect(),
             expected_stats_epoch: activation.stats_epoch,
@@ -915,6 +914,7 @@ async fn embedded_owner_publishes_and_recovers_through_the_real_search_path() {
         .await
         .unwrap();
     let query = SearchRequest {
+        field: "embedding".into(),
         k: 2,
         vector: vec![0.25; 8],
         ..Default::default()

@@ -90,6 +90,10 @@ pub struct Config {
     /// vector queries use this backend instead of the vector indexes held by
     /// the product shard nodes.
     pub clustered_turbovec: Option<ClusteredTurboVecConfig>,
+    /// The process-wide vector field name (--vector-field): what shards
+    /// without their own declare, and what a clustered TurboVec collection
+    /// is read as.
+    pub vector_field: Option<String>,
     /// Shards this process owns and serves (roles node/both).
     pub shards: Vec<ShardConfig>,
     /// Scan chunk size in SIMD blocks.

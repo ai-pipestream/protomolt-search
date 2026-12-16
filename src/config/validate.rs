@@ -57,6 +57,14 @@ fn check_roles(config: &Config) -> Result<(), String> {
                 .to_string(),
         );
     }
+    if config.clustered_turbovec.is_some()
+        && config.vector_field.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(
+            "clustered TurboVec requires a vector field name (--vector-field or vector_field)"
+                .to_string(),
+        );
+    }
     if config.demo_query && config.role == Role::Node {
         return Err("--demo-query requires the coordinator or both role".to_string());
     }

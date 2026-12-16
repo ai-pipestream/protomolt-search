@@ -59,6 +59,7 @@ For a single-shard `both` process:
 cargo run --release -- \
   --role=both \
   --index=/data/search/shard-0.tv \
+  --vector-field=embedding \
   --node-listen=127.0.0.1:50051 \
   --coord-listen=127.0.0.1:50050 \
   --nodes=127.0.0.1:50051 \

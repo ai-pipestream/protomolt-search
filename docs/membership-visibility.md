@@ -55,7 +55,7 @@ membership requires `USE` on `body`; disclosure is not needed merely to select
 IDs. The authority predicate may use a column the caller cannot name in their
 own filter. [Field-aware vector reads](vector-field-reads.md) now require `USE`
 on the exact durable vector name for private membership and candidate scoring.
-Unnamed requests cannot satisfy a field grant. The public dense-clause contract
+A request without a vector field name is refused. The public dense-clause contract
 and its remaining authorization integration are still unfinished.
 
 ## Integration boundary

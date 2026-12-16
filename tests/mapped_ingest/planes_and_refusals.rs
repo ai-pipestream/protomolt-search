@@ -121,6 +121,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     // embedding returns doc 2 first.
     let top = coordinator
         .search(Request::new(SearchRequest {
+            field: "embedding".into(),
             k: 1,
             vector: embedding_of(2),
             ..Default::default()

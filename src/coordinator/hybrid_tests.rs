@@ -1,7 +1,7 @@
 //! Hybrid round validation and shared ranking regressions.
 
 use super::hybrid_context::{
-    local_fusion_request, CascadeQuery, HybridInput, HybridQuery, HybridRound,
+    local_fusion_request, CascadeQuery, HybridInput, HybridQuery, HybridRound, ShardVectorRead,
 };
 use super::hybrid_reduce::{finish_two_level, fuse_clustered_shard, GlobalHybrid};
 use super::*;
@@ -11,6 +11,13 @@ mod validation;
 fn query(filters: &RequestFilters) -> HybridQuery<'_> {
     let input = HybridInput::new("request-17", "search", &[1.0], 2, None, filters).unwrap();
     HybridQuery::new(input, default_legs(), false).unwrap()
+}
+
+fn plain_read() -> ShardVectorRead<'static> {
+    ShardVectorRead {
+        field: "vector",
+        context: None,
+    }
 }
 
 fn default_legs() -> HybridLegs {
@@ -88,7 +95,7 @@ fn hybrid_wire_context_preserves_route_identity_and_disabled_legs() {
     )
     .unwrap();
     let round = HybridRound::new(query, &terms, 43, &global, &claims, 1).unwrap();
-    let plain = round.shard_request(Bm25Params::default(), 0, None, None, false, false);
+    let plain = round.shard_request(Bm25Params::default(), 0, plain_read(), None, false, false);
     assert_eq!(plain.request_id, "");
     assert_eq!(plain.vector, [1.0]);
     assert!(plain.terms.is_empty());
@@ -97,11 +104,11 @@ fn hybrid_wire_context_preserves_route_identity_and_disabled_legs() {
     assert_eq!(plain.expected_stats_epoch, 9);
     assert_eq!(plain.expected_stats_incarnation, [7; 32]);
     assert!(plain.include_rerank_candidate);
-    let clustered = round.shard_request(Bm25Params::default(), 0, None, None, true, false);
+    let clustered = round.shard_request(Bm25Params::default(), 0, plain_read(), None, true, false);
     assert_eq!(clustered.request_id, "request-17");
     assert!(clustered.vector.is_empty());
     let local = local_fusion_request(
-        round.shard_request(Bm25Params::default(), 0, None, None, false, true),
+        round.shard_request(Bm25Params::default(), 0, plain_read(), None, false, true),
         query.legs(),
     );
     assert_eq!(local.request_id, "request-17");

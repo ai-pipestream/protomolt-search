@@ -49,6 +49,7 @@ impl CoordinatorServiceImpl {
             }
             let grpc_budget = crate::relay::grpc_timeout(request.metadata());
             let req = request.into_inner();
+            access::require_vector_field(&req.field)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let (mut response, _) = scoped.search_with_evidence(req, false).await?;
@@ -94,6 +95,7 @@ impl CoordinatorServiceImpl {
         req: SearchRequest,
         exact_fp32_scan: bool,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
+        self.vector_field()?;
         let k = self.resolve_k(req.k)?;
         if req.vector.is_empty() {
             return Err(Status::invalid_argument("empty query vector"));
@@ -240,8 +242,7 @@ impl CoordinatorServiceImpl {
     }
 
     /// Document mode on a streaming coordinator aggregates parents here
-    /// from tagged chunk emissions, and the response carries the chunk
-    /// groups of each parent.
+    /// from tagged chunk emissions, and the response carries the chunk groups of each parent.
     async fn search_shards_streaming(
         &self,
         request_id: String,

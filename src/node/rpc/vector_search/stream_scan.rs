@@ -234,7 +234,10 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        ctx.start.read_context.as_ref(),
+        VectorRead {
+            field: Some(&ctx.start.vector_field),
+            context: ctx.start.read_context.as_ref(),
+        },
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;

@@ -104,7 +104,7 @@ async fn assert_scoped_memberships(reader: &CoordinatorServiceImpl, universe: &M
     assert_eq!(denied.code(), tonic::Code::PermissionDenied);
     assert_eq!(denied.message(), "field access is not granted");
     assert_eq!(
-        reader.vector_membership("").await.unwrap_err().code(),
+        reader.vector_membership("vector").await.unwrap_err().code(),
         tonic::Code::PermissionDenied
     );
 }
@@ -157,7 +157,7 @@ async fn membership_error(
             .lexical_membership("alpha", Some(&crate::analyzer::body_spec()))
             .await
             .unwrap_err(),
-        _ => reader.vector_membership("").await.unwrap_err(),
+        _ => reader.vector_membership("vector").await.unwrap_err(),
     }
 }
 
@@ -182,7 +182,11 @@ async fn membership_planning_keeps_authority_separate_from_user_fields_and_versi
     let mut document_reader = owner.for_access(Some(&doc_only), "bm25_search").unwrap();
     document_reader.query_read_versions = reader.query_read_versions.clone();
     assert_eq!(
-        document_reader.vector_membership("").await.unwrap().epochs,
+        document_reader
+            .vector_membership("vector")
+            .await
+            .unwrap()
+            .epochs,
         universe.epochs
     );
     crate::link::NodeLink::local(nodes[0].clone())
@@ -382,12 +386,12 @@ async fn id_decodes_through_scoped_pinned_and_field_copies_count_on_the_owner() 
         .lexical_membership("alpha", Some(&crate::analyzer::body_spec()))
         .await
         .unwrap();
-    scoped.vector_membership("").await.unwrap();
+    scoped.vector_membership("vector").await.unwrap();
     assert_eq!(membership_id_decodes(&owner), 3);
     let (pinned, _) = scoped.pin_read_versions().await.unwrap();
     pinned.filter_membership(&all).await.unwrap();
     assert_eq!(membership_id_decodes(&owner), 4);
-    let field = pinned.for_vector_field("").unwrap();
-    field.vector_membership("").await.unwrap();
+    let field = pinned.for_vector_field("vector").unwrap();
+    field.vector_membership("vector").await.unwrap();
     assert_eq!(membership_id_decodes(&owner), 5);
 }

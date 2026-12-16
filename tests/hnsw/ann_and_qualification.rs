@@ -133,6 +133,7 @@ async fn node_stream(
     let (tx, rx) = mpsc::channel(2);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+            vector_field: "vector".into(),
             request_id: format!("depth-{candidate_depth:?}"),
             vector: vector.to_vec(),
             candidate_depth,

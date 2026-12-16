@@ -168,6 +168,7 @@ async fn boost_rescore_reorders_the_window() {
     let query = corpus[..DIM].to_vec();
     let request = |boost: Option<BoostRescore>, legs: Option<HybridLegOptions>, debug: bool| {
         tonic::Request::new(HybridSearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             text: "zebra".to_string(),
             vector: query.clone(),

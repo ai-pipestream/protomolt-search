@@ -175,6 +175,11 @@ async fn node_vector_reads_bind_fields_filter_before_scoring_and_fence_even_empt
         scored.hits[0].score.to_bits()
     );
     assert_eq!(unrestricted.hits.len(), 3);
+    let unnamed = client
+        .resolve_vector_bitmap(VectorBitmapRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(unnamed.code(), Code::InvalidArgument);
     for field in ["body", "signal", "missing"] {
         assert_eq!(
             client

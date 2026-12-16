@@ -245,6 +245,7 @@ pub(crate) fn fp32_dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                 precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,

@@ -50,7 +50,7 @@ async fn clustered(pruning: bool) -> CoordinatorServiceImpl {
     let backend = ClusteredTurboVecBackend::in_process(CoordinatorService::new(table));
     let nodes = fleet().map(Arc::new).to_vec();
     let coordinator =
-        CoordinatorServiceImpl::with_local_nodes(nodes).with_clustered_turbovec(backend);
+        CoordinatorServiceImpl::with_local_nodes(nodes).with_clustered_turbovec(backend, "vector");
     placed(coordinator, pruning)
 }
 

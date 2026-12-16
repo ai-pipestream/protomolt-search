@@ -9,7 +9,7 @@ use crate::pb::QueryRequest;
 
 use super::super::{choose_points, DenseQualityProfile, ProfileIdentity, ProfileMeasurement};
 use super::brute::brute_topk_many;
-use super::report::{check_exact, describe_unmet, fp32_leaf, p50, sorted_positive};
+use super::report::{check_exact, describe_unmet, fp32_leaf, p50, sorted_positive, Probe};
 use super::{
     live_identity, GroundTruth, LadderRow, LiveIdentity, MeasureSpec, MeasuredProfile, ProfileRoute,
 };
@@ -159,7 +159,8 @@ async fn ground_truth<R: ProfileRoute>(
         GroundTruth::FullDepth => {
             let mut truth = Vec::with_capacity(shape.n_queries);
             for (index, vector) in spec.queries.chunks_exact(shape.dim).enumerate() {
-                truth.push(full_depth_truth(route, vector, index, k_max, identity.rows).await?);
+                let probe = spec.probe(vector, index);
+                truth.push(full_depth_truth(route, probe, k_max, identity.rows).await?);
             }
             truth
         }
@@ -179,8 +180,7 @@ async fn ground_truth<R: ProfileRoute>(
 /// `selection_k = corpus rows`: FP32 rerank over every row.
 async fn full_depth_truth<R: ProfileRoute>(
     route: &mut R,
-    vector: &[f32],
-    index: usize,
+    probe: Probe<'_>,
     k_max: u32,
     rows: u64,
 ) -> Result<Vec<u64>, String> {
@@ -189,10 +189,10 @@ async fn full_depth_truth<R: ProfileRoute>(
     })?;
     let response = route
         .query(QueryRequest {
-            request_id: format!("dense-profile-truth-q{index}"),
+            request_id: format!("dense-profile-truth-q{}", probe.index),
             k: k_max,
             selection_k,
-            selection: Some(fp32_leaf(vector)),
+            selection: Some(fp32_leaf(probe)),
             ..Default::default()
         })
         .await
@@ -203,7 +203,7 @@ async fn full_depth_truth<R: ProfileRoute>(
                 status.message()
             )
         })?;
-    check_exact(&response, k_max, index)?;
+    check_exact(&response, k_max, probe.index)?;
     Ok(response.hits.iter().map(|hit| hit.doc_id).collect())
 }
 
@@ -236,8 +236,13 @@ impl Rung {
     ) -> Result<LadderRow, String> {
         let mut samples = RungSamples::default();
         for (index, vector) in spec.queries.chunks_exact(shape.dim).enumerate() {
-            self.sample(route, vector, index, &truth_k[index], &mut samples)
-                .await?;
+            self.sample(
+                route,
+                spec.probe(vector, index),
+                &truth_k[index],
+                &mut samples,
+            )
+            .await?;
         }
         Ok(self.summarize(shape, samples))
     }
@@ -245,19 +250,18 @@ impl Rung {
     async fn sample<R: ProfileRoute>(
         &self,
         route: &mut R,
-        vector: &[f32],
-        index: usize,
+        probe: Probe<'_>,
         truth: &HashSet<u64>,
         samples: &mut RungSamples,
     ) -> Result<(), String> {
-        let (k, depth) = (self.k, self.depth);
+        let (k, depth, index) = (self.k, self.depth, probe.index);
         let started = Instant::now();
         let response = route
             .query(QueryRequest {
-                request_id: format!("dense-profile-k{k}-d{depth}-q{index}"),
+                request_id: format!("dense-profile-k{k}-d{depth}-q{}", probe.index),
                 k,
                 selection_k: depth,
-                selection: Some(fp32_leaf(vector)),
+                selection: Some(fp32_leaf(probe)),
                 profile: true,
                 ..Default::default()
             })

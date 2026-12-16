@@ -214,7 +214,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         offset += counts[shard] as u64;
     }
     let coordinator = CoordinatorServiceImpl::new(node_addrs.clone())
-        .with_bm25(Some(analysis_addr), Default::default());
+        .with_bm25(Some(analysis_addr), Default::default())
+        .with_vector_field("vector");
 
     // --- 5. Broadcast provider-owned construction state ------------------
     let backend = harness::embedded_backend_request(dim, 4, &shift, &scale);
@@ -278,6 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let global_probe_id = (part * counts[0] + index) as u64;
         println!("\n=== query (doc {global_probe_id}): {text:?}");
         let req = pipestream_search::pb::HybridSearchRequest {
+            field: "vector".into(),
             text: text.into(),
             vector: vector.to_vec(),
             analysis: Some(spec.clone()),

@@ -15,7 +15,6 @@ use turbo_sha256::Sha256;
 
 const DIM: usize = 8;
 const DOCS: u32 = 3;
-
 struct Fixture {
     addr: String,
     vector: Vec<f32>,
@@ -23,9 +22,7 @@ struct Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for task in &self.handles {
-            task.abort();
-        }
+        self.handles.iter().for_each(|task| task.abort());
     }
 }
 impl Fixture {
@@ -211,6 +208,7 @@ async fn every_internal_lexical_route_checks_the_indexed_analysis() {
             expect(
                 client
                     .hybrid_shard(HybridShardRequest {
+                        vector_field: "vector".into(),
                         k: DOCS,
                         vector: fixture.vector.clone(),
                         terms: vec!["word".into()],
@@ -227,6 +225,7 @@ async fn every_internal_lexical_route_checks_the_indexed_analysis() {
             expect(
                 client
                     .shard_legs(ShardLegsRequest {
+                        vector_field: "vector".into(),
                         k: DOCS,
                         vector: fixture.vector.clone(),
                         terms: vec!["word".into()],
@@ -442,6 +441,7 @@ async fn public_queries_carry_identity_through_scoring_sorting_boosts_and_member
             ] {
                 let response = coord
                     .hybrid_search(Request::new(HybridSearchRequest {
+                        field: "vector".into(),
                         text: "word".into(),
                         k: DOCS,
                         vector: fixture.vector.clone(),

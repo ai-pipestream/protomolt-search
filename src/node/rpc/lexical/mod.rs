@@ -142,7 +142,7 @@ impl NodeServiceImpl {
                         regions: geo_regions,
                         tree: req.filter.as_ref(),
                     },
-                    read_context: req.read_context.as_ref(),
+                    vector_read: VectorRead::of_legs(&req),
                     include_rerank_candidate: req.include_rerank_candidate,
                     vector_controls: VectorLegControls {
                         enumerate_max_rows: req.enumerate_max_rows,

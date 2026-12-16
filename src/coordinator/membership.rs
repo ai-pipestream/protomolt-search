@@ -203,9 +203,7 @@ impl CoordinatorServiceImpl {
         &self,
         field: &str,
     ) -> Result<CompactMembershipBitmaps, Status> {
-        if let Some(fields) = &self.field_permissions {
-            fields.vector(field)?;
-        }
+        self.for_vector_field(field)?;
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut tasks = Vec::with_capacity(self.node_addrs.len());

@@ -688,7 +688,7 @@ analysis_addr = "native"
         ),
         (
             "shard.toml",
-            "role = \"both\"\n[[collections]]\nname = \"a\"\nnodes = [\"127.0.0.1:1\"]\n[[shards]]\ncollection = \"zz\"\nlisten = \"127.0.0.1:0\"\nindex = \"/tmp/x.tv\"\n",
+            "role = \"both\"\n[[collections]]\nname = \"a\"\nnodes = [\"127.0.0.1:1\"]\n[[shards]]\ncollection = \"zz\"\nlisten = \"127.0.0.1:0\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n",
             "does not declare",
         ),
     ];

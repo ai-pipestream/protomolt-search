@@ -9,6 +9,7 @@ async fn run_scoped_hybrid(
     legs: HybridLegs,
 ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
     let req = crate::pb::HybridSearchRequest {
+        field: "vector".into(),
         text: "word".into(),
         vector: vec![0.25; 16],
         analysis: Some(crate::analyzer::body_spec()),

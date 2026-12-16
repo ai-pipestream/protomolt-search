@@ -108,9 +108,15 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .max_decoding_message_size(cfg.max_message_bytes)
         .max_encoding_message_size(cfg.max_message_bytes);
+    let field = cfg
+        .shards
+        .first()
+        .map(|shard| shard.vector_field.clone())
+        .or_else(|| cfg.vector_field.clone())
+        .ok_or("--demo-query needs a vector field name (--vector-field)")?;
     let response = client
         .search(SearchRequest {
-            field: String::new(),
+            field,
             collection: String::new(),
             request_id: String::new(),
             k: 10,

@@ -12,6 +12,7 @@ fn dense_mode_query(qvec: &[f32], mode: DenseExecutionMode) -> tonic::Request<Qu
             node: Some(selection_query::Node::Search(SearchQuery {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
+                    field: "vector".into(),
                     vector: qvec.to_vec(),
                     execution_mode: mode as i32,
                     ..Default::default()

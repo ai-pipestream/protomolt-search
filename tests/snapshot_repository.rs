@@ -6,8 +6,7 @@
 //! source (vector Search, BM25 with facets and filters, health counts),
 //! tampering and the wrong manifest digest refuse by name, both layouts
 //! export and install and never mix, a foreign scoring fingerprint
-//! refuses, and the manifest's WAL cutoff is exactly where `sync_once`
-//! resumes.
+//! refuses, and the manifest's WAL cutoff is exactly where `sync_once` resumes.
 
 mod common;
 
@@ -212,6 +211,7 @@ async fn signature(addr: &str) -> Vec<String> {
         let resp = SearchService::search(
             &c,
             Request::new(SearchRequest {
+                field: "vector".into(),
                 k: 10,
                 vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()

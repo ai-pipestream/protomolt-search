@@ -145,7 +145,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
         addrs.push(addr);
         handles.push(handle);
     }
-    let coordinator = CoordinatorServiceImpl::new(addrs);
+    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
     let query = corpus[..DIM].to_vec();
     let k = 4u32;
 
@@ -183,6 +183,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
     // Collapse through the public Search handler, twice for determinism.
     let request = || {
         tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: query.clone(),
@@ -229,6 +230,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
     // shards.
     let all = coordinator
         .search(tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k: 6,
             vector: query.clone(),
@@ -248,6 +250,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
     // Plain search is untouched: no parent ids, chunk-level results.
     let plain = coordinator
         .search(tonic::Request::new(SearchRequest {
+            field: "vector".into(),
             request_id: String::new(),
             k,
             vector: query.clone(),

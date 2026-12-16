@@ -73,6 +73,7 @@ async fn main() -> Result<(), Error> {
         None => Vec::new(),
     };
     let request = OptimizeDensePolicyRequest {
+        field: "vector".into(),
         collection: arg("collection").unwrap_or_default(),
         policy_id: required("policy-id")?,
         embedding_model: required("embedding-model")?,

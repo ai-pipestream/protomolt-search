@@ -133,6 +133,7 @@ impl NodeServiceImpl {
                 wal,
                 parents: None,
                 mapped_binding,
+                vector_field: config.vector_field.clone(),
                 stats_epoch: 1,
                 files_current: false,
                 stats_incarnation: Default::default(),

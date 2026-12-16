@@ -105,6 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let t = Instant::now();
             let r = client
                 .search(SearchRequest {
+                    field: "vector".into(),
                     request_id: String::new(),
                     k,
                     vector: vector.clone(),
@@ -161,6 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let t = Instant::now();
             let r = client
                 .hybrid_search(HybridSearchRequest {
+                    field: "vector".into(),
                     request_id: String::new(),
                     text: q.clone(),
                     vector: vector.clone(),

@@ -260,9 +260,9 @@ async fn run_cell(
     let coordinator = Arc::new(
         CoordinatorServiceImpl::new(nodes.to_vec())
             .with_replicas(replicas.to_vec())
-            .with_limits(limits),
+            .with_limits(limits)
+            .with_vector_field("vector"),
     );
-
     for (qi, (_, vector)) in probes.iter().take(warmup).enumerate() {
         run_query(&coordinator, &format!("sweep-{k}-warm-{qi}"), vector, k).await;
     }
@@ -298,7 +298,6 @@ async fn run_cell(
         indexed.into_iter().map(|(_, outcome)| outcome).collect()
     };
     let elapsed = start.elapsed();
-
     let signature = outcomes
         .first_mut()
         .map(|o| std::mem::take(&mut o.signature))
@@ -575,7 +574,8 @@ async fn run_lexical_cell(
     seed: f32,
 ) -> LexCell {
     let coordinator = CoordinatorServiceImpl::new(addrs.to_vec())
-        .with_bm25(Some(analysis.to_string()), Default::default());
+        .with_bm25(Some(analysis.to_string()), Default::default())
+        .with_vector_field("vector");
     let mut walls = Vec::with_capacity(n_queries);
     let mut signature = Vec::new();
     let mut kth_best = 0.0f32;

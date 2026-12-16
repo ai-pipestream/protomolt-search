@@ -1,8 +1,7 @@
 //! The composite scorer on the public `Query` route (`docs/query-api.md`,
 //! `src/ltr.rs`): dimensions reorder real candidate pools, provenance is
 //! precise enough to recompute every final score client-side, paging
-//! stays inside the fixed pool, and every unsupported interplay refuses
-//! by name.
+//! stays inside the fixed pool, and every unsupported interplay refuses by name.
 
 mod common;
 
@@ -631,6 +630,7 @@ fn dense_boost(id: &str, vector: &[f32]) -> BoostQuery {
         query: Some(SearchQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
+                field: "vector".into(),
                 vector: vector.to_vec(),
                 ..Default::default()
             })),

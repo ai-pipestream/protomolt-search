@@ -1095,9 +1095,9 @@ message VectorBitmapRequest {
   // Restricted membership requires document metadata satisfying this predicate.
   // Unrestricted membership retains vector-only rows.
   DocumentVisibility visibility = 1;
-  // Exact indexed vector name. Empty selects the shard's single vector index
-  // without a field restriction. A named request requires the node's durable
-  // mapped vector declaration.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 2;
 }
 
@@ -1482,9 +1482,10 @@ message SearchShardRequest {
 // Opens a shard scan. Exactly one per `SearchShard` stream, first message.
 // Trusted planner context for a physical vector scan. This is not a credential.
 // Presence opts into ReadReady before any floor, candidate, or completion frame.
+// The field read is named on the scan request itself, with or without a context.
 message VectorReadContext {
-  // Exact indexed vector name; empty cannot satisfy a field-restricted grant.
-  string field = 1;
+  reserved 1;
+  reserved "field";
   DocumentVisibility visibility = 2;
   // Both identify the admitted physical version; zero/empty offers no claim.
   uint64 expected_stats_epoch = 3;
@@ -1543,8 +1544,12 @@ message StartShardSearch {
   // Compiled filter tree (see FilterExpr), ANDed with `geo_filters`
   // when both are set. Absent = no filter.
   FilterExpr filter = 7;
-  // Opt-in field, authority-view and generation handshake before scan output.
+  // Opt-in authority-view and generation handshake before scan output.
   VectorReadContext read_context = 8;
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
+  string vector_field = 23;
   // The enumerate threshold of a filtered search on a provider with filter
   // regimes (docs/hnsw.md, "Filters"): a segment whose mask allows at most
   // this many rows is scored row by row, exactly, and a larger one is
@@ -1808,8 +1813,12 @@ message StartStreamSearch {
   // Absent preserves the Batch -> Summary protocol. A requesting client
   // must require IdentityReady; a Summary alone is not identity support.
   StreamIdentityLimits identity_limits = 8;
-  // Opt-in field, authority-view and generation handshake before scan output.
+  // Opt-in authority-view and generation handshake before scan output.
   VectorReadContext read_context = 9;
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
+  string vector_field = 26;
   // How many candidates the planner asked the shard to consider for this
   // query: the request's k. A configured-ANN provider (hnsw) walks its
   // graph to this depth and refuses the scan without it, since the beam is
@@ -2382,10 +2391,9 @@ message SearchRequest {
   // default; an unknown name, or no name where named collections exist
   // and no default is configured, refuses by name.
   string collection = 7;
-  // Exact indexed vector name. A named read requires a durable mapped binding
-  // and compatible read receipts from every product shard. Empty selects the
-  // shard's single vector index without a field restriction; it cannot
-  // satisfy a field-restricted grant.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 8;
   // The enumerate threshold the shards answer the filter under, as
   // `StartShardSearch.enumerate_max_rows`. Absent = each provider's own.
@@ -4863,6 +4871,9 @@ message HybridShardRequest {
   bytes expected_stats_incarnation = 17;
   // Same opt-in read contract as ShardLegsRequest; both legs share the view.
   VectorReadContext read_context = 18;
+  // Required when the vector leg runs: the exact name of the vector field,
+  // which a shard refuses unless it is the one it declares.
+  string vector_field = 29;
   // When true, each returned `HybridLegHit` carries inline `rerank_candidate` (#105).
   bool include_rerank_candidate = 19;
   // Dense vector-leg execution controls forwarded to the shard.
@@ -5020,6 +5031,8 @@ message HybridSearchRequest {
   optional uint32 shard_timeout_ms = 26;
   optional uint32 query_timeout_ms = 27;
   bool include_shard_stats = 28;
+  // Required when the vector leg runs, as `SearchRequest.field`.
+  string field = 29;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5157,10 +5170,13 @@ message ShardLegsRequest {
   // 32-byte opaque lifetime identity, paired with the statistics epoch.
   // Nonzero claims require both; replacements generate a fresh identity.
   bytes expected_stats_incarnation = 14;
-  // Trusted planner's vector field, authority view and physical read claim.
+  // Trusted planner's authority view and physical read claim.
   // Applies to both legs, including empty or disabled legs. An opt-in caller
   // must validate read_receipt before consuming the response.
   VectorReadContext read_context = 15;
+  // Required when the vector leg runs: the exact name of the vector field,
+  // which a shard refuses unless it is the one it declares.
+  string vector_field = 26;
   // When true, each returned `RawLegHit` carries inline `rerank_candidate` (#105).
   bool include_rerank_candidate = 16;
   // Dense vector-leg execution controls forwarded to the shard.
@@ -5365,8 +5381,9 @@ message VectorRescoreRequest {
   // Global candidate doc ids to score. Ids outside this shard's range,
   // or beyond its live slots, are ignored.
   repeated uint64 candidate_ids = 2;
-  // Exact indexed name, checked against the generation binding. Empty reads
-  // without a field restriction and cannot establish a field permission.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 3;
   // Authority predicate supplied by a trusted planner, not a credential.
   DocumentVisibility visibility = 4;
@@ -5974,10 +5991,9 @@ message DenseQuery {
   DenseQualityPolicy quality = 3;
   // Candidate selection contract. UNSPECIFIED is refused.
   DenseExecutionMode execution_mode = 4;
-  // Exact indexed vector name. A named read requires a durable mapped binding
-  // and compatible read receipts from every product shard. Empty selects the
-  // shard's single vector index without a field restriction; it cannot
-  // satisfy a field-restricted grant.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 5;
   // Requested score precision; AUTO is the provider's native precision.
   DensePrecisionRequest precision = 6;
@@ -6525,6 +6541,8 @@ message OptimizeDensePolicyRequest {
   // Write the policy to the coordinator's configured policy path and serve
   // it immediately; refused without a configured path.
   bool install = 8;
+  // Required: the vector field the sweep measures, as `SearchRequest.field`.
+  string field = 9;
 }
 
 message OptimizeDensePolicyResponse {
@@ -8568,7 +8586,9 @@ message BooleanPlanLexical {
 // A dense clause: the universe of rows with a vector. Scored with the
 // provider's calibrated products, or the FP32 rows when `exact_fp32`.
 message BooleanPlanDense {
-  // Exact indexed vector field; empty selects the shard's single vector index.
+  // Required: the exact name of the vector field to read. A shard refuses a
+  // name other than its declared one: its mapped binding's on a bound shard,
+  // its --vector-field setting otherwise.
   string field = 3;
   repeated float vector = 1;
   bool exact_fp32 = 2;
