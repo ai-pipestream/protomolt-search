@@ -12,7 +12,7 @@ resolver = "2"
 
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
-turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "b21929346b5f7eccdae6f51da2b7a63ed52ba795", optional = true }
+turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "24a04b6e891834d2fed8f2e3747c8bdd68e5fe20", optional = true }
 turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "21471d7fd70ead5950cf4acc8150278ced33dd9b", default-features = false }
 turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "21471d7fd70ead5950cf4acc8150278ced33dd9b" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
