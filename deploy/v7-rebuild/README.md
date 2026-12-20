@@ -13,9 +13,10 @@ configuration and mTLS client identity. Run `plan` with the actual host's disk
 headroom before `up`; the historical size measurements below are estimates,
 not a current capacity guarantee.
 
-The current `turbovec-pipestream-s22` lockfile pins `28e5a111` (the s21 patch
-stack rebased onto upstream `c6cf0ba`, which adds upstream's faster 2-bit
-search), whose reader and writer use the v7 container. The normal loader refuses v5/v6 vector images.
+The current `turbovec-pipestream-s25` lockfile pins `51837e25` (the fork
+collaboration-hook stack rebased onto upstream `c3b043b`, release `1.1.2`),
+whose reader serves v7 and bit-plane v8 containers while planes-eligible
+writes emit v8. The normal loader refuses v5/v6 vector images.
 This v7 container is different from the abandoned per-block calibration branch
 that originally gave this directory its name. Calibration is one explicit
 shared shift/scale pair: fit once and seed every shard from the same
