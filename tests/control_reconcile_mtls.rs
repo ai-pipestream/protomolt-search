@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use pipestream_search::pb::cluster_control_client::ClusterControlClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
-    ClusterHealthRequest, ClusterNodeState, ClusterPlan, GetClusterPlanRequest, NodeCapacity,
-    ReconcileClusterRequest, RegisterNodeRequest, ReportShardRequest, ShardReplicaRole,
-    ShardReplicaState,
+    ClusterHealthRequest, ClusterHealthResponse, ClusterNodeState, ClusterPlan,
+    GetClusterPlanRequest, NodeCapacity, ReconcileClusterRequest, RegisterNodeRequest,
+    ReportShardRequest, ShardReplicaRole, ShardReplicaState,
 };
 use pipestream_search::security::ClientTls;
 use pipestream_search::test_support::ForkGuarded;
@@ -153,6 +153,37 @@ async fn plan_when(
     }
 }
 
+/// The live coordinator's health once it serves `generation` or later. A
+/// tick saves the plan before it publishes it, so a plan read in between
+/// is one step ahead of the coordinator.
+async fn live_at(
+    coordinator: &mut Coordinator,
+    member: Channel,
+    generation: u64,
+) -> ClusterHealthResponse {
+    let mut search = SearchServiceClient::new(member);
+    let give_up = Instant::now() + Duration::from_secs(30);
+    loop {
+        coordinator.assert_running();
+        let health = search
+            .cluster_health(ClusterHealthRequest::default())
+            .await
+            .unwrap()
+            .into_inner();
+        if health.topology_generation >= generation {
+            return health;
+        }
+        assert!(
+            Instant::now() < give_up,
+            "generation {generation} was planned but never published; live {}; \
+             coordinator stderr: {}",
+            health.topology_generation,
+            coordinator.stderr()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Register `node_id` at `addr` and report its ready copy of the one
 /// shard; the plan that report produced. Nothing renews the lease
 /// afterwards.
@@ -260,11 +291,7 @@ async fn the_reconcile_timer_works_on_a_coordinator_that_demands_client_certific
     )
     .await;
     // The promotion is published: the live coordinator fans out under it.
-    let live = SearchServiceClient::new(member_channel)
-        .cluster_health(ClusterHealthRequest::default())
-        .await
-        .unwrap()
-        .into_inner();
+    let live = live_at(&mut coordinator, member_channel, plan.topology_generation).await;
     assert_eq!(live.topology_generation, plan.topology_generation);
     assert_eq!(live.targets[0].addr, REPLICA);
 
