@@ -47,8 +47,9 @@ window on the channel all calls share.
 
 ## Convenience routes
 
-- `GET /api/health`: `ClusterHealth`, shaped for the UI (per target:
-  reachability, live and deleted documents, slot offset, fingerprint).
+- `GET /api/health` (optional `?collection=<name>`): `ClusterHealth`,
+  shaped for the UI (per target: reachability, live and deleted documents,
+  slot offset, fingerprint, collection).
 - `GET /api/config`: what the facade was started with (coordinator,
   nodes, whether TLS, a bearer token, and an analysis sidecar are
   configured), the exposed method list with streaming flags, and the
@@ -59,9 +60,10 @@ window on the channel all calls share.
   and enum reachable from them, from the compiled descriptor set.
 - `POST /api/embed` `{"text"}`: the analysis sidecar's embedding, when
   `--analysis` is given; 501 otherwise.
-- `POST /api/documents` `{"doc_ids": [...]}`: stored text and lineage
-  from the owning nodes, routed by the cluster's slot ranges (at most
-  1000 ids; ids no shard covers are listed under `unrouted`).
+- `POST /api/documents` `{"doc_ids": [...], "collection": "..."}`: stored
+  text and lineage from the owning nodes, routed by the collection's slot
+  ranges (at most 1000 ids; ids no shard covers are listed under
+  `unrouted`).
 - `GET /` and the static files under it: the UI.
 
 ## The UI

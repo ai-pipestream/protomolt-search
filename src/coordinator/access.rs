@@ -42,7 +42,13 @@ impl CoordinatorServiceImpl {
         }
         if !matches!(
             route,
-            "query" | "query_stream" | "bm25_search" | "suggest" | "term_suggest" | "aggregate"
+            "query"
+                | "query_stream"
+                | "bm25_search"
+                | "suggest"
+                | "term_suggest"
+                | "aggregate"
+                | "preview_documents"
         ) {
             return Err(Status::permission_denied(
                 "this route does not yet enforce document or field grants",

@@ -187,10 +187,13 @@ pub(super) async fn route(ctx: &Arc<Ctx>, request: &HttpRequest, segments: &[&st
             format!("POST Connect calls to /bff/v1/{BFF_SERVICE}/<Method>"),
         )
         .reply(),
-        ("GET", ["api", "health"]) => match health(ctx).await {
-            Ok(v) => Reply::json(200, v),
-            Err(e) => Reply::error(502, "UNAVAILABLE", e),
-        },
+        ("GET", ["api", "health"]) => {
+            let collection = param(&request.query, "collection").unwrap_or_default();
+            match health(ctx, collection).await {
+                Ok(v) => Reply::json(200, v),
+                Err(status) => status_reply(&status),
+            }
+        }
         ("GET", ["api", "config"]) => Reply::json(200, config_json(ctx)),
         ("GET", ["api", "describe", service, method]) => match describe(service, method) {
             Ok(v) => Reply::json(200, v),

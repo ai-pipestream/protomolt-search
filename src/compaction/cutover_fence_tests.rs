@@ -86,6 +86,7 @@ impl Fixture {
             .block_on(
                 node.get_documents(tonic::Request::new(crate::pb::GetDocumentsRequest {
                     doc_ids: vec![0, 1],
+                    ..Default::default()
                 })),
             )
             .unwrap()

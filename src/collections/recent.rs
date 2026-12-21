@@ -156,6 +156,7 @@ impl RecentFields for FreezeTopologyWritesResponse {}
 impl RecentFields for PublishTopologyResponse {}
 impl RecentFields for AbortTopologyCutoverResponse {}
 impl RecentFields for OptimizeDensePolicyResponse {}
+impl RecentFields for PreviewDocumentsResponse {}
 
 impl RequestK for PhraseSearchRequest {}
 impl RequestK for AggregateRequest {}
@@ -168,6 +169,9 @@ impl RequestK for PublishTopologyRequest {}
 impl RequestK for AbortTopologyCutoverRequest {}
 impl RequestK for OptimizeDensePolicyRequest {}
 impl RequestK for ClusterHealthRequest {}
+impl RequestK for ListCollectionsRequest {}
+impl RequestK for HealthSummaryRequest {}
+impl RequestK for PreviewDocumentsRequest {}
 // `limit` is not a `k`: it is capped absolutely at MAX_SUGGEST_LIMIT,
 // so only the concurrency quota applies.
 impl RequestK for SuggestRequest {}

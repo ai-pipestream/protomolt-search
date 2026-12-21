@@ -71,7 +71,106 @@ fn physical_span(guard: &ShardState) -> u64 {
         )
 }
 
+fn collect_stored_documents(
+    guard: &ShardState,
+    doc_filter: &crate::filter::DocFilter<'_>,
+    offset: u64,
+    rows: u64,
+    restricted: bool,
+    doc_ids: &[u64],
+) -> Vec<StoredDocument> {
+    let Some(source_metadata) = guard.bm25.as_ref() else {
+        return Vec::new();
+    };
+    let store = source_metadata.as_index();
+    let mut documents = Vec::new();
+    for &id in doc_ids {
+        let Some(delta) = id.checked_sub(offset) else {
+            continue;
+        };
+        if delta >= rows {
+            continue;
+        }
+        let Ok(local) = u32::try_from(delta) else {
+            continue;
+        };
+        if guard.live_docs.is_deleted(local as usize) {
+            continue;
+        }
+        if restricted
+            && (u64::from(local) >= u64::from(source_metadata.next_doc_id())
+                || !doc_filter.passes(local, &ShardNumericRead(source_metadata)))
+        {
+            continue;
+        }
+        if let Some(text) = store.text(local) {
+            documents.push(StoredDocument {
+                doc_id: id,
+                identity: source_metadata.document_identity(local),
+                sentence_spans: store
+                    .doc_sentences(local)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(start, end)| crate::pb::OffsetSpan { start, end })
+                    .collect(),
+                text,
+                lineage: store.lineage(local).map(|l| crate::pb::DocLineage {
+                    parent_id: l.parent_id,
+                    group_id: l.group_id,
+                    span_start: l.span_start,
+                    span_end: l.span_end,
+                }),
+            });
+        }
+    }
+    documents
+}
+
 impl NodeServiceImpl {
+    fn get_document_rows(
+        &self,
+        req: GetDocumentsRequest,
+    ) -> Result<Response<GetDocumentsResponse>, Status> {
+        let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
+        let guard = read_shard(&self.state);
+        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let visibility = req
+            .visibility
+            .as_ref()
+            .and_then(|view| view.filter.as_ref());
+        let (_, visibility_columns_known) =
+            filter_known_flags(guard.bm25.as_ref(), &[], visibility);
+        let doc_filter = crate::filter::DocFilter {
+            deleted: None,
+            geo: Default::default(),
+            pred: guard
+                .bm25
+                .as_ref()
+                .and_then(|store| visibility.map(|filter| store.resolve_filter(filter)))
+                .transpose()?,
+            phrase: Vec::new(),
+        };
+        let slot_offset = self.config.slot_offset;
+        let document_slots = physical_span(&guard);
+        let documents = collect_stored_documents(
+            &guard,
+            &doc_filter,
+            slot_offset,
+            document_slots,
+            req.visibility.is_some(),
+            &req.doc_ids,
+        );
+        Ok(Response::new(GetDocumentsResponse {
+            documents,
+            stats_epoch: guard.stats_epoch,
+            stats_incarnation: guard.stats_incarnation.bytes()?,
+            visibility_fingerprint: scope.fingerprint().to_vec(),
+            visibility_columns_known,
+            slot_offset,
+            document_slots,
+        }))
+    }
+
     fn resolve_parent_rows(
         &self,
         req: ResolveParentsRequest,
@@ -126,45 +225,7 @@ impl NodeServiceImpl {
         request: Request<GetDocumentsRequest>,
     ) -> Result<Response<GetDocumentsResponse>, Status> {
         crate::metrics::timed(Route::GetDocuments, request, |request| async move {
-            let req = request.into_inner();
-            let offset = self.config.slot_offset;
-            let guard = read_shard(&self.state);
-            let mut documents = Vec::new();
-            if let Some(store) = guard.bm25.as_ref() {
-                let source_metadata = store;
-                let store = store.as_index();
-                for id in req.doc_ids {
-                    if id < offset {
-                        continue;
-                    }
-                    let Ok(local) = u32::try_from(id - offset) else {
-                        continue;
-                    };
-                    if guard.live_docs.is_deleted(local as usize) {
-                        continue;
-                    }
-                    if let Some(text) = store.text(local) {
-                        documents.push(StoredDocument {
-                            doc_id: id,
-                            identity: source_metadata.document_identity(local),
-                            sentence_spans: store
-                                .doc_sentences(local)
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|(start, end)| crate::pb::OffsetSpan { start, end })
-                                .collect(),
-                            text,
-                            lineage: store.lineage(local).map(|l| crate::pb::DocLineage {
-                                parent_id: l.parent_id,
-                                group_id: l.group_id,
-                                span_start: l.span_start,
-                                span_end: l.span_end,
-                            }),
-                        });
-                    }
-                }
-            }
-            Ok(Response::new(GetDocumentsResponse { documents }))
+            self.get_document_rows(request.into_inner())
         })
         .await
     }

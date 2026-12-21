@@ -338,7 +338,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (shard, doc_ids) in batch {
             let mut client = NodeServiceClient::connect(nodes[shard].clone()).await?;
             let found = client
-                .get_documents(GetDocumentsRequest { doc_ids })
+                .get_documents(GetDocumentsRequest {
+                    doc_ids,
+                    ..Default::default()
+                })
                 .await?
                 .into_inner();
             for doc in found.documents {
@@ -450,6 +453,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let found = client
                 .get_documents(GetDocumentsRequest {
                     doc_ids: ids.to_vec(),
+                    ..Default::default()
                 })
                 .await?
                 .into_inner();

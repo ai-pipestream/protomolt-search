@@ -26,14 +26,17 @@ pub(crate) struct PreCompactSnapshot {
 }
 
 async fn fetch_texts(cli: &mut NodeServiceClient<Channel>, ids: Vec<u64>) -> BTreeMap<u64, String> {
-    cli.get_documents(GetDocumentsRequest { doc_ids: ids })
-        .await
-        .unwrap()
-        .into_inner()
-        .documents
-        .into_iter()
-        .map(|d| (d.doc_id, d.text))
-        .collect()
+    cli.get_documents(GetDocumentsRequest {
+        doc_ids: ids,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+    .into_inner()
+    .documents
+    .into_iter()
+    .map(|d| (d.doc_id, d.text))
+    .collect()
 }
 
 fn cel_filtered_ann(qv: &[f32], cel: &str) -> QueryRequest {

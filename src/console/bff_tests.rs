@@ -4,6 +4,8 @@
 
 use tokio_stream::StreamExt as _;
 
+use crate::coordinator::preview_snippet as snippet;
+
 use super::*;
 
 fn request(host: Option<&str>, origin: Option<&str>, query: &[(&str, &str)]) -> HttpRequest {

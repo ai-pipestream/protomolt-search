@@ -813,7 +813,10 @@ async fn offsets_predate_normalization_and_compose_with_lineage() {
     // the parent, in the parent's UTF-8 bytes.
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let stored = client
-        .get_documents(pipestream_search::pb::GetDocumentsRequest { doc_ids: vec![0] })
+        .get_documents(pipestream_search::pb::GetDocumentsRequest {
+            doc_ids: vec![0],
+            ..Default::default()
+        })
         .await
         .unwrap()
         .into_inner();
