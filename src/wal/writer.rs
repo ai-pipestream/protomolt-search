@@ -104,7 +104,7 @@ fn resume_at_durable_point(
         );
     }
     let mut writer = WalWriter::resume(gen, manifest)?;
-    writer.fence = FenceLedger::reopened(recovery);
+    writer.fence = FenceLedger::reopened(recovery, sealed_rows);
     Ok(writer)
 }
 
@@ -144,9 +144,11 @@ impl BucketWriter {
         Ok(())
     }
 
-    pub(super) fn flush(&mut self) -> io::Result<()> {
+    /// Hand the buffered frames to the kernel and return a handle whose
+    /// fsync makes them durable.
+    pub(super) fn handle(&mut self) -> io::Result<File> {
         self.file.flush()?;
-        self.file.get_ref().sync_all()
+        self.file.get_ref().try_clone()
     }
 }
 
@@ -186,6 +188,7 @@ impl WalWriter {
         write_manifest(&dir, &manifest)?;
         Ok(Self {
             markers: BucketWriter::create(&markers_path(&dir))?,
+            fence: FenceLedger::starting_over(manifest.started_over()),
             dir,
             manifest,
             buckets: HashMap::new(),
@@ -193,7 +196,6 @@ impl WalWriter {
             next_clock: 1,
             dirty: false,
             sources: None,
-            fence: FenceLedger::default(),
         })
     }
 
@@ -234,6 +236,7 @@ impl WalWriter {
                     write_manifest(&dir, &manifest)?;
                     return Ok(Self {
                         markers: BucketWriter::create(&markers_path(&dir))?,
+                        fence: FenceLedger::starting_over(manifest.started_over()),
                         dir,
                         manifest,
                         buckets: HashMap::new(),
@@ -241,7 +244,6 @@ impl WalWriter {
                         next_clock: 1,
                         dirty: false,
                         sources: None,
-                        fence: FenceLedger::default(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {

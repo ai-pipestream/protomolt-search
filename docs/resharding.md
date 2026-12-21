@@ -82,13 +82,20 @@ index state has its log superset on disk. Per-file sequence numbers with
 CRC framing; a torn tail from a crash is truncated on resume without
 affecting other buckets.
 
-The fsync that makes a state durable follows a `FlushMarker` carrying
-`sealed_rows`, the rows the catalog seals once that state is published.
-A marker is appended before a sealed tail publishes its segment, at the
-end of a `Flush` that leaves no row unsealed, right after a `Bind`, and
-at the head of a generation that starts over sealed rows (a snapshot
-install, a compaction's rewritten log). Every row record before a marker
-is below its count and every row record after it is at or above it.
+A durable state is marked in the log by a `FlushMarker` carrying
+`sealed_rows`, the rows the catalog seals once that state is published,
+counted from the shard's slot offset. A marker is appended before a
+sealed tail publishes its segment (the log is synced through it, with the
+shard lock released, before the segment is published), at the end of a
+`Flush` that leaves no row unsealed, after the snapshot marker of the
+generation an install starts, and after the rows a compaction rewrote
+into its new generation. The `Bind` of a shard that holds no row counts
+as a marker for zero rows. Every row record before a marker is a row
+below its count and every row record after it is a row at or above it,
+so a delete logged after an unsealed row cannot be marked until that row
+seals; the writer therefore puts a marker ahead of the first row that
+follows a delete, which the next sync makes a durable point for the
+deletes before it.
 
 Recovery reconciles the log against the catalog at open: buffered
 appends can outlive a process crash (kernel-cached pages need no fsync),
@@ -97,13 +104,21 @@ not in others. The node finds the last marker whose `sealed_rows` is the
 count its catalog seals, with every clock up to the marker's own on
 disk, and cuts every record after it from every bucket file and from
 `markers.wal`. What stays is clocks `1..=marker`, so the next append
-continues without a gap. The cut records were never durable-acked: a
-delete or a replacement logged after the last marker is lost with the
-rows logged after it, and one logged before it is applied to the
-reopened shard again, because a seal does not rewrite the overlay file.
+continues without a gap. A delete or a replacement logged after the last
+marker is lost with the rows logged after it, and one logged before it
+is applied to the reopened shard again, because a seal does not rewrite
+the overlay file. `Flush` writes that file without the deletes past the
+marker in force, and `ReadWal` flushes until the log ends at one, so
+neither holds what a reopen would cut.
+
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open
-refuses and cuts nothing. If an append fails at runtime, the
+refuses and cuts nothing. That is what a log left behind looks like: the
+log of a shard reopened with logging switched back on after rows were
+written without it, an older generation found after the current one was
+retired as `.broken`, or the old generation after a snapshot install
+that crashed before it rotated the log. Move the stale log aside to
+start a new one over the rows the shard holds. If an append fails at runtime, the
 shard degrades loudly to unlogged: the generation is renamed `.broken`
 and serving continues (an unlogged shard serves fine; it just can only
 be rebuilt, never resharded).

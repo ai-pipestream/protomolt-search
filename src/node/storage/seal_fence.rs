@@ -30,26 +30,52 @@ pub(super) fn publish_binding(guard: &mut ShardState) -> Result<(), Status> {
         .map_err(Status::failed_precondition)
 }
 
-/// Log before data, for a seal: append the flush marker for the
-/// `sealed_rows` the catalog will hold once the frozen tail publishes,
-/// and sync the log through it, under the lock that freezes the tail.
-/// Every row record before the marker is then one of those rows, and the
-/// segment cannot reach disk ahead of the records it was built from. A
-/// log whose append fails is retired like any other; one whose sync fails
-/// refuses the seal with nothing frozen.
-pub(super) fn log_flush_marker(
-    wal: &mut Option<WalWriter>,
-    sealed_rows: u64,
-) -> Result<(), Status> {
+/// Append the flush marker for the `sealed_rows` the catalog will hold
+/// once the tail being frozen publishes, under the lock that freezes it:
+/// every row record before the marker is then one of those rows. A log
+/// whose append fails is retired like any other.
+pub(super) fn log_flush_marker(wal: &mut Option<WalWriter>, sealed_rows: u64) {
     wal_append_or_degrade(wal, wal_record::Op::Flush(FlushMarker { sealed_rows }));
-    wal.as_mut().map_or(Ok(()), sync_log)
+}
+
+/// Log before data, for a seal: hand the log to the kernel under the
+/// lock and return the sync the sealer finishes before its segment
+/// publishes. The fsyncs run without the lock, so a seal beside live
+/// ingest stalls neither readers nor writers for them.
+pub(super) fn begin_log_sync(wal: &mut Option<WalWriter>) -> Result<Option<wal::LogSync>, Status> {
+    wal.as_mut()
+        .map(|wal| {
+            wal.begin_sync()
+                .map_err(|e| Status::internal(format!("wal sync {}: {e}", wal.dir().display())))
+        })
+        .transpose()
+}
+
+/// Finish the sync a freeze began. A failure refuses the seal and leaves
+/// its rows frozen for the next one.
+pub(super) fn finish_log_sync(sync: Option<wal::LogSync>) -> Result<Option<wal::Synced>, Status> {
+    sync.map(|sync| {
+        sync.finish()
+            .map_err(|e| Status::internal(format!("wal fsync before a seal publishes: {e}")))
+    })
+    .transpose()
+}
+
+fn slots(
+    retired: impl Iterator<Item = (u64, u64)>,
+    slot_offset: u64,
+) -> impl Iterator<Item = usize> {
+    retired
+        .filter_map(move |(_, row)| row.checked_sub(slot_offset))
+        .map(|slot| slot as usize)
 }
 
 /// The tombstones of the frozen rows `[base, base + rows)` as their
-/// segment records them: those logged up to the rows' flush marker. A
-/// frozen part picked up after a failed seal has outlived its marker, and
-/// a delete logged since would be cut from the log by a reopen at that
-/// marker while the segment kept it.
+/// segment records them: those logged up to the marker their freeze
+/// appended. A frozen part picked up after a failed seal has outlived
+/// that marker, and a delete logged since can be cut from the log by a
+/// reopen while the segment kept it; the open applies again the ones the
+/// log keeps.
 pub(super) fn frozen_live_docs(
     live_docs: &LiveDocs,
     wal: Option<&WalWriter>,
@@ -60,19 +86,13 @@ pub(super) fn frozen_live_docs(
     let Some(wal) = wal else {
         return Ok(live_docs.slice(base, rows));
     };
-    let marker = wal
-        .pending_flush_marker((base + rows) as u64)
-        .ok_or_else(|| {
-            Status::internal(format!(
-                "the frozen rows {base}..{} have no flush marker pending in the log",
-                base + rows
-            ))
-        })?;
-    let later: Vec<usize> = wal
-        .rows_retired_after(marker)
-        .filter_map(|row| row.checked_sub(slot_offset))
-        .map(|slot| slot as usize)
-        .collect();
+    let marker = wal.first_marker_for((base + rows) as u64).ok_or_else(|| {
+        Status::internal(format!(
+            "the frozen rows {base}..{} have no flush marker in the log",
+            base + rows
+        ))
+    })?;
+    let later: Vec<usize> = slots(wal.retired_after(marker), slot_offset).collect();
     if later.is_empty() {
         return Ok(live_docs.slice(base, rows));
     }
@@ -83,34 +103,41 @@ pub(super) fn frozen_live_docs(
 /// it: without the rows retired after the flush marker in force.
 pub(super) fn durable_live_docs(guard: &ShardState, slot_offset: u64) -> Option<LiveDocs> {
     let wal = guard.wal.as_ref()?;
-    let unfenced: Vec<usize> = wal
-        .rows_retired_after(wal.durable_clock())
-        .filter_map(|row| row.checked_sub(slot_offset))
-        .map(|slot| slot as usize)
-        .collect();
+    let unfenced: Vec<usize> = slots(wal.retired_after(wal.durable_clock()), slot_offset).collect();
     (!unfenced.is_empty()).then(|| guard.live_docs.without(unfenced))
 }
 
-/// The end of a flush that left no row unsealed: everything the log holds
-/// is in the shard's files, so a flush marker for the `sealed_rows` goes
-/// in, is synced, and is in force. A log whose last record is already the
-/// marker in force gets none. With rows still in the tail the marker
-/// would claim them, so the last seal's stays the durable point.
+/// Whether a delete or a replacement logged at or before `clock` is past
+/// the flush marker in force: a crash now would bring its row back.
+pub(super) fn strands_a_tombstone_through(guard: &ShardState, clock: u64) -> bool {
+    guard.wal.as_ref().is_some_and(|wal| {
+        wal.retired_after(wal.durable_clock())
+            .any(|(logged, _)| logged <= clock)
+    })
+}
+
+/// The end of a flush: with no row left unsealed, everything the log
+/// holds is in the shard's files, so a flush marker for the `sealed_rows`
+/// goes in unless the log ends at one. The log is synced, and the last
+/// marker for those rows is in force. With rows still in the tail a new
+/// marker would claim them; the one that precedes the first of them is
+/// the durable point then.
 pub(super) fn mark_flushed(
     guard: &mut ShardState,
     tail_clear: bool,
     sealed_rows: u64,
 ) -> Result<(), Status> {
-    let logged_since = guard
+    let marked = guard
         .wal
         .as_ref()
-        .is_some_and(|wal| wal.high_watermark() > wal.durable_clock());
-    if !tail_clear || !logged_since {
+        .is_none_or(|wal| wal.ends_at_marker_for(sealed_rows));
+    if tail_clear && !marked {
+        log_flush_marker(&mut guard.wal, sealed_rows);
+    }
+    let Some(wal) = guard.wal.as_mut() else {
         return Ok(());
-    }
-    log_flush_marker(&mut guard.wal, sealed_rows)?;
-    if let Some(wal) = guard.wal.as_mut() {
-        wal.flush_marker_in_force(sealed_rows);
-    }
+    };
+    sync_log(wal)?;
+    wal.flush_marker_in_force(sealed_rows);
     Ok(())
 }

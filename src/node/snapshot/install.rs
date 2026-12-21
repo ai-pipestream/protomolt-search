@@ -42,9 +42,18 @@ impl NodeServiceImpl {
         };
         // The installed image is state this fresh log does NOT
         // contain: record it as preexisting so the reshard tool
-        // refuses a log-only replay that would drop the image.
-        let mut manifest =
-            wal_manifest(guard.index.as_ref(), config, source_generation + 1, counts);
+        // refuses a log-only replay that would drop the image. The
+        // document count is the row tip, as at a first open over a
+        // populated shard: a crash before the marker below is synced
+        // reopens a log that started over exactly the rows the catalog
+        // seals.
+        let preexisting = (counts.0, sealed_rows);
+        let mut manifest = wal_manifest(
+            guard.index.as_ref(),
+            config,
+            source_generation + 1,
+            preexisting,
+        );
         let previous = guard.wal.as_ref().expect("checked above").manifest();
         manifest.bucket_bits = previous.bucket_bits;
         manifest.bucket_count = previous.bucket_count;

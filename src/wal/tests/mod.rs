@@ -1,6 +1,7 @@
 use super::frames::*;
 use super::layout::*;
 use super::manifest::*;
+use super::recover::*;
 use super::tail::*;
 use super::writer::*;
 use super::*;
@@ -164,16 +165,14 @@ fn generation_clock_merges_bucket_and_marker_files() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
-fn invalid_vector_bindings_leave_no_record() {
-    let dir = tempdir("mapped-vector");
-    let mut writer = WalWriter::create(&dir, manifest(2)).unwrap();
+/// A mapped binding the writer admits.
+fn logged_binding() -> crate::pb::wal::LoggedBinding {
     let plan = crate::mapping::derive_plan(
         include_bytes!("../../../tests/fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
     )
     .unwrap();
-    let binding = crate::pb::wal::LoggedBinding {
+    crate::pb::wal::LoggedBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
         vector_binding: crate::mapped_vector::bind(
@@ -186,7 +185,14 @@ fn invalid_vector_bindings_leave_no_record() {
         .unwrap()
         .encode_to_vec(),
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn invalid_vector_bindings_leave_no_record() {
+    let dir = tempdir("mapped-vector");
+    let mut writer = WalWriter::create(&dir, manifest(2)).unwrap();
+    let binding = logged_binding();
     for case in 0..3 {
         let mut invalid = binding.clone();
         match case {

@@ -106,10 +106,9 @@ pub(crate) fn wal_manifest(
     }
 }
 
-/// The applied tip of the shard's log ([`sealed_row_tip`]). Panics, like
-/// the rest of the WAL open path, on a catalog whose tip cannot be
-/// established: guessing a tip of 0 would truncate every sealed record
-/// from the log.
+/// The rows the shard's catalog seals ([`sealed_row_tip`]). Panics on a
+/// catalog whose rows cannot be established: a guess of 0 would cut the
+/// log of a shard that sealed rows down to nothing.
 fn catalog_row_tip(index_path: &Path) -> u64 {
     sealed_row_tip(index_path).unwrap_or_else(|error| panic!("wal reconciliation: {error}"))
 }

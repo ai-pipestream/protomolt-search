@@ -50,6 +50,7 @@ mod writer;
 mod tests;
 
 pub use crc::crc32;
+pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};
 pub use layout::{
     bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
@@ -57,6 +58,5 @@ pub use layout::{
 pub use manifest::{
     check_manifest_tables, read_manifest, write_manifest, ColumnTable, WalManifest,
 };
-pub use recover::{cut_to_durable_point, Recovery};
 pub use tail::{read_clocked_records, ClockedTail};
 pub use writer::{open_or_create, WalWriter};

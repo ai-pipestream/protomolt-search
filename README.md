@@ -1150,17 +1150,18 @@ hash-bucketed files per generation:
 Frames are `[u32 len][u32 crc32][prost WalRecord]` with a 1-based gapless
 sequence per file and a generation-wide logical clock, written after the mutation successfully applies under the shard
 lock. Writes are
-buffered; a seal, a Flush and a generation rotation fsync, and the log is
-never on the search path. Each of those fsyncs follows a `FlushMarker`
-naming the rows the catalog seals at that point: one is written before a
-sealed tail publishes its segment and at the end of a Flush that leaves no
-row unsealed. A restarted node keeps the log through the last marker for
-the rows its catalog seals and cuts every later record, by the logical
-clock, from the bucket files and `markers.wal` alike, so the clock stays
-gapless; deletes and replacements at or before that marker are applied
-again, and those after it are gone with the rows written after it. A log
-with no marker for the catalog's rows is refused, not cut. A crash can
-also leave a torn tail frame in any file; replay ignores it (with a
+buffered; a seal, a Flush and a generation rotation fsync (a seal with the
+shard lock released), and the log is never on the search path. A
+`FlushMarker` names the rows the catalog seals at a point of the log: one
+is written before a sealed tail publishes its segment, at the end of a
+Flush that leaves no row unsealed, and ahead of the first unsealed row that
+follows a delete. A restarted node keeps the log through the last synced
+marker for the rows its catalog seals and cuts every later record, by the
+logical clock, from the bucket files and `markers.wal` alike, so the clock
+stays gapless; deletes and replacements at or before that marker are
+applied again, and those after it are gone with the rows written after it.
+A log with no marker for the catalog's rows is refused, not cut. A crash
+can also leave a torn tail frame in any file; replay ignores it (with a
 warning) and the restart removes it. Provider state starts incomplete on a from-scratch
 shard and the small manifest is rewritten atomically when it locks. A snapshot
 install supersedes the log, so the node rotates to `gen-(g+1)` with a

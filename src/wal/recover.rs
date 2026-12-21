@@ -121,15 +121,26 @@ fn retired_row(record: &WalRecord) -> Option<u64> {
     }
 }
 
-fn seals(record: &WalRecord, sealed_rows: u64) -> bool {
+fn is_row(record: &WalRecord) -> bool {
     matches!(
         record.op.as_ref(),
-        Some(wal_record::Op::Flush(marker)) if marker.sealed_rows == sealed_rows
+        Some(wal_record::Op::AddVectors(_) | wal_record::Op::AddDocuments(_))
     )
 }
 
+/// Whether `record` is a durable point of a catalog sealing `sealed_rows`
+/// rows: a flush marker for that count, or the bind of a shard that held
+/// no row, with no row logged before it.
+fn seals(record: &WalRecord, sealed_rows: u64, rows_before: bool) -> bool {
+    match record.op.as_ref() {
+        Some(wal_record::Op::Flush(marker)) => marker.sealed_rows == sealed_rows,
+        Some(wal_record::Op::Bind(_)) => sealed_rows == 0 && !rows_before,
+        _ => false,
+    }
+}
+
 /// Read every file in clock order for as long as the clocks run without
-/// a gap, and return the last flush marker for `sealed_rows` on the way.
+/// a gap, and return the last durable point for `sealed_rows` on the way.
 /// A marker past a gap does not count: the records it claims to follow
 /// are not all on disk.
 fn last_durable_point(
@@ -144,6 +155,7 @@ fn last_durable_point(
         .collect();
     let mut fence = None;
     let mut expected = 1u64;
+    let mut rows_before = false;
     while let Some(Reverse((clock, file))) = order.pop() {
         if clock != expected {
             break;
@@ -153,7 +165,8 @@ fn last_durable_point(
             order.push(Reverse((clock, file)));
         }
         tombstones.extend(retired_row(&record));
-        if seals(&record, sealed_rows) {
+        rows_before |= is_row(&record);
+        if seals(&record, sealed_rows, rows_before) {
             fence = Some(Fence {
                 clock,
                 positions: cursors.iter().map(|cursor| cursor.taken).collect(),
@@ -199,18 +212,18 @@ pub fn cut_to_durable_point(
     let fence = match last_durable_point(&mut cursors, sealed_rows, &mut tombstones)? {
         Some(fence) => fence,
         None => {
-            let started_over = manifest
-                .preexisting_vectors
-                .max(manifest.preexisting_documents);
+            let started_over = manifest.started_over();
             if sealed_rows != started_over {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
-                        "the catalog seals {sealed_rows} rows but the log at {} holds no flush \
-                         marker for them, with every earlier record on disk, and started over \
-                         {started_over} rows; the log does not describe this catalog, so nothing \
-                         was cut. Restore the log, or move it aside to start a new one over the \
-                         rows the shard holds",
+                        "the catalog seals {sealed_rows} rows but the log at {} holds no durable \
+                         point for them (a flush marker for that count with every earlier record \
+                         on disk) and started over {started_over} rows; the log does not describe \
+                         this catalog, so nothing was cut. A snapshot install interrupted before \
+                         it rotated the log, or a log from before logging was switched off or \
+                         retired, leaves this. Restore the log, or move it aside to start a new \
+                         one over the rows the shard holds",
                         gen_dir.display()
                     ),
                 ));

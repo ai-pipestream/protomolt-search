@@ -230,3 +230,28 @@ async fn a_delete_flushed_over_an_unsealed_row_is_cut_with_it() {
     .await
     .unwrap();
 }
+
+/// A delete logged before the row a flush cannot seal is fenced by the
+/// marker the log holds ahead of that row, so the flush makes it durable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delete_logged_before_an_unsealed_row_survives_a_flush_over_it() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("clock-delete-before-tail");
+        flush_rows(&node, "row", 4);
+        delete_row(&node, 1);
+        append_a_document_awaiting_its_vector(&node);
+        node.flush_closing_cutover().unwrap();
+        crash_with_a_synced_log(node);
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        let served = served_texts(&node);
+        assert_eq!(served.len(), 3, "{served:?}");
+        assert!(!served.contains(&"row1 common".to_string()), "{served:?}");
+        let log = replayable_log(&config, &node);
+        assert_eq!(tombstone_records(&log), 1);
+        compacts_to_what_it_serves(&node);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}

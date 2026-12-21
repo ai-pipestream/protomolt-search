@@ -26,6 +26,11 @@ const DIM: usize = 64;
 
 /// A WAL shard over a fresh catalog in its own directory.
 fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    wal_shard_at(label, 0)
+}
+
+/// [`wal_shard`] whose rows are numbered from `slot_offset`.
+fn wal_shard_at(label: &str, slot_offset: u64) -> (NodeConfig, NodeServiceImpl) {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -37,6 +42,7 @@ fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
         index_path: Some(directory.join("shard.vector")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
+        slot_offset,
         ..Default::default()
     };
     (

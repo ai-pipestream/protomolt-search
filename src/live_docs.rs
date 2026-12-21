@@ -169,7 +169,8 @@ impl LiveDocs {
 
     /// A copy in which `slots` are live again. The overlay itself never
     /// brings a row back; this is the view a writer persists when a
-    /// tombstone must not reach disk yet.
+    /// tombstone must not reach disk yet. The revision is kept: it counts
+    /// changes and only grows.
     pub(crate) fn without(&self, slots: impl IntoIterator<Item = usize>) -> LiveDocs {
         let mut out = self.clone();
         let words = Arc::make_mut(&mut out.deleted);

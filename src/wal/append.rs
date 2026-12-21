@@ -1,6 +1,5 @@
 //! Record admission and routing for [`WalWriter`].
 
-use std::fs::File;
 use std::io;
 
 use super::sources;
@@ -140,6 +139,13 @@ impl WalWriter {
             wal_record::Op::AddDocuments(batch) => self.admit_documents(batch)?,
             _ => {}
         }
+        if let Some(marker) = self.fence.marker_ahead_of(&op, self.high_watermark()) {
+            self.write(wal_record::Op::Flush(marker), None)?;
+        }
+        self.write(op, forced)
+    }
+
+    fn write(&mut self, op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
         let hashed = hashed_bucket(&op, self.manifest.bucket_count);
         // A forced bucket applies to record ops; markers keep their file.
         let bucket = match (forced, hashed) {
@@ -165,18 +171,8 @@ impl WalWriter {
     /// Flush all buffers and fsync every open file. Called on Flush and
     /// on generation rotation.
     pub fn flush(&mut self) -> io::Result<()> {
-        // Source bytes must be durable before any referencing row is fsynced.
-        if let Some(sources) = self.sources.as_mut() {
-            sources.flush()?;
-        }
-        for (bucket, writer) in &mut self.buckets {
-            writer
-                .flush()
-                .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?;
-        }
-        self.markers.flush()?;
-        File::open(&self.dir)?.sync_all()?;
-        self.dirty = false;
+        let synced = self.begin_sync()?.finish()?;
+        self.note_synced(synced);
         Ok(())
     }
 }

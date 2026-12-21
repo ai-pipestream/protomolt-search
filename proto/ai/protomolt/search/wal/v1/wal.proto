@@ -70,16 +70,22 @@ message SourceWalBlob {
   }
 }
 
-// A durable point of the shard: once its catalog seals `sealed_rows` rows,
-// every record before this marker is in the shard's files. The node appends
-// and syncs one before a sealed tail publishes its segment, and at the end
-// of a flush that leaves no row unsealed. A node reopening after a crash
-// keeps the log through the last marker whose `sealed_rows` is the count
-// its catalog seals, and cuts every later record from every file.
+// A durable point of the shard: once it is synced and the catalog seals
+// `sealed_rows` rows, the shard reopens with every record up to this marker
+// and none after it. The rows before it are in the catalog's segments; the
+// deletes and replacements before it are applied again at the open. The
+// node appends one before a sealed tail publishes its segment, at the end
+// of a flush that leaves no row unsealed, after a snapshot marker, and
+// after the rows a compaction rewrote; the writer appends one ahead of the
+// first row that follows a delete. A node reopening after a crash keeps the
+// log through the last marker whose `sealed_rows` is the count its catalog
+// seals, and cuts every later record from every file. The bind of a shard
+// with no row is such a point for zero rows.
 message FlushMarker {
   // Rows the catalog seals at this point, counted from the shard's slot
-  // offset. Every row record before the marker is below this count and
-  // every row record after it is at or above it.
+  // offset (record ids are global: slot offset plus row). Every row record
+  // before the marker is a row below this count and every row record after
+  // it is a row at or above it.
   uint64 sealed_rows = 1;
 }
 

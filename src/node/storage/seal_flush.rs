@@ -122,6 +122,18 @@ fn persist_live_docs(
     Ok(())
 }
 
+/// A flush that seals every row it finds fences every delete logged
+/// before it; one that did not must not report them flushed.
+fn refuse_a_stranded_tombstone(guard: &ShardState, acknowledged: u64) -> Result<(), Status> {
+    if super::seal_fence::strands_a_tombstone_through(guard, acknowledged) {
+        return Err(Status::internal(
+            "a delete logged before this flush follows a row the flush did not seal, so a \
+             crash would bring its row back; flush again",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether every row the shard holds is sealed: nothing in the tail and
 /// no frozen part waiting on its publication, on either leg.
 fn tail_is_clear(guard: &ShardState) -> bool {
@@ -151,10 +163,16 @@ impl NodeServiceImpl {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
         };
-        self.open_catalog_for_flush()?;
+        let acknowledged = self.sync_wal_before_images()?;
         // The seal writes its segment with the lock free (see `seal_tail`);
         // the sidecar writes below hold it.
-        let sealed = self.seal_tail_with(mode)?;
+        let mut sealed = self.seal_tail_with(mode)?;
+        // A part a failed seal left frozen went first, under a marker older
+        // than this flush; the rows behind it seal now, so no delete this
+        // flush acknowledges stays past the durable point.
+        if sealed && self.strands_a_tombstone_through(acknowledged) {
+            sealed |= self.seal_tail_with(mode)?;
+        }
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         // The seal checked under a lock it has since dropped; a cutover may
@@ -170,6 +188,9 @@ impl NodeServiceImpl {
         write_empty_tail(&guard, &config_path)?;
         let (clear, rows) = (tail_is_clear(&guard), sealed_rows(&guard));
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
+        if mode != TailSeal::Deferred {
+            refuse_a_stranded_tombstone(&guard, acknowledged)?;
+        }
         persist_live_docs(
             &mut guard,
             &live_docs_sidecar_path(&config_path),
@@ -206,15 +227,28 @@ impl NodeServiceImpl {
         })
     }
 
-    /// A shard built with `NodeServiceImpl::new` has no catalog until its
-    /// first document; a flush opens it so vectors seal into segments.
-    /// The log is synced where data reaches disk: by the seal, under the
-    /// lock that freezes the tail, and by the flush marker ahead of the
-    /// tombstone overlay.
-    fn open_catalog_for_flush(&self) -> Result<(), Status> {
+    /// Log before data: fsync the WAL BEFORE the index images are
+    /// written, so a crash between the two leaves the log a superset
+    /// of the on-disk indexes — never the reverse. An index image
+    /// whose records the log lost would silently drop those records
+    /// from every future replay (reshard, recovery). Returns the log's
+    /// watermark: what this flush acknowledges.
+    fn sync_wal_before_images(&self) -> Result<u64, Status> {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
-        self.ensure_bm25_builder(&mut guard)
+        // A shard built with `NodeServiceImpl::new` has no catalog until its
+        // first document; a flush opens it so vectors seal into segments.
+        self.ensure_bm25_builder(&mut guard)?;
+        let Some(wal) = guard.wal.as_mut() else {
+            return Ok(0);
+        };
+        wal.flush()
+            .map_err(|e| Status::internal(format!("wal fsync {}: {e}", wal.dir().display())))?;
+        Ok(wal.high_watermark())
+    }
+
+    fn strands_a_tombstone_through(&self, clock: u64) -> bool {
+        super::seal_fence::strands_a_tombstone_through(&read_shard(&self.state), clock)
     }
 
     /// Complete a pending compaction cutover and record whether the files

@@ -125,25 +125,26 @@ async fn an_overlay_past_an_older_manifest_refuses_before_the_log() {
     .unwrap();
 }
 
-/// Empty every record file of the shard's current generation, as an open
-/// that took a missing manifest for an empty catalog once left it.
-fn empty_the_log(config: &NodeConfig) {
+fn log_files(config: &NodeConfig) -> Vec<PathBuf> {
     let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
     let (_, gen_dir) = crate::wal::latest_gen(&wal_dir).unwrap().unwrap();
-    let mut emptied = 0;
-    for entry in std::fs::read_dir(&gen_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|extension| extension == "wal") {
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_len(0)
-                .unwrap();
-            emptied += 1;
-        }
-    }
-    assert!(emptied > 1, "the shard logged rows and markers");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&gen_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "wal"))
+        .collect();
+    files.sort();
+    assert!(files.len() > 1, "the shard logged rows and markers");
+    files
+}
+
+fn empty(file: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
 }
 
 /// A log emptied under a node that serves six rows: a compaction from it
@@ -153,7 +154,7 @@ async fn a_compaction_from_a_log_short_of_the_shard_publishes_none() {
     tokio::task::spawn_blocking(|| {
         let (config, _) = flushed_shard("short-log");
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        empty_the_log(&config);
+        log_files(&config).iter().for_each(|file| empty(file));
         let refusal = node
             .compact_shard(&crate::pb::CompactShardRequest::default())
             .unwrap_err();
@@ -172,19 +173,23 @@ async fn a_compaction_from_a_log_short_of_the_shard_publishes_none() {
     .unwrap();
 }
 
-/// A log with no durable point for the rows the catalog seals is not that
-/// catalog's log: the open refuses it and cuts nothing, where a cut by row
-/// id would have accepted any log at all.
+/// A log whose flush markers are gone has no durable point for the rows
+/// the catalog seals, so it is not known to be that catalog's log: the
+/// open refuses it and cuts no row record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_log_short_of_the_shard_refuses_the_open_uncut() {
+async fn a_log_with_no_marker_for_the_shard_refuses_the_open_uncut() {
     tokio::task::spawn_blocking(|| {
-        let (config, _) = flushed_shard("short-log-open");
-        empty_the_log(&config);
+        let (config, _) = flushed_shard("markerless-log");
+        let markers = log_files(&config)
+            .into_iter()
+            .find(|file| file.ends_with("markers.wal"))
+            .expect("a marker file");
+        empty(&markers);
         let before = shard_files(shard_dir(&config));
         let refusal = refusal_of(&config);
         assert!(
             refusal.contains("the catalog seals 6 rows but the log at")
-                && refusal.contains("holds no flush marker for them"),
+                && refusal.contains("holds no durable point for them"),
             "{refusal}"
         );
         assert_eq!(shard_files(shard_dir(&config)), before, "nothing is cut");
