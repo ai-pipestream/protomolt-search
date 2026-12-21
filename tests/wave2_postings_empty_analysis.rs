@@ -236,7 +236,10 @@ async fn snapshot_rows(addrs: &[String]) -> (BTreeMap<u64, String>, BTreeMap<u64
         };
         let doc_ids = client.browse_shard(req).await.unwrap().into_inner().doc_ids;
         let fetched = client
-            .get_documents(GetDocumentsRequest { doc_ids })
+            .get_documents(GetDocumentsRequest {
+                doc_ids,
+                ..Default::default()
+            })
             .await
             .unwrap();
         for doc in fetched.into_inner().documents {

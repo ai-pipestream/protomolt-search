@@ -166,6 +166,7 @@ async fn mixed_child_seals_aligned_then_documents_only() {
     let docs = reopened
         .get_documents(tonic::Request::new(GetDocumentsRequest {
             doc_ids: (0..6).collect(),
+            ..Default::default()
         }))
         .await
         .unwrap()

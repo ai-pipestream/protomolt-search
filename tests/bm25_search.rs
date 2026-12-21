@@ -138,6 +138,7 @@ async fn ingest_through_mock_builds_postings() {
     let docs = client
         .get_documents(GetDocumentsRequest {
             doc_ids: vec![0, 1, 99],
+            ..Default::default()
         })
         .await
         .unwrap()

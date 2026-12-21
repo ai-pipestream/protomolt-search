@@ -86,6 +86,10 @@ pub use dense_execution::dense_policy_drifts;
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
+#[cfg(all(test, feature = "net"))]
+pub(crate) use rpc::preview_snippet;
+#[cfg(feature = "net")]
+pub(crate) use rpc::{MAX_PREVIEW_IDS, PREVIEW_CHARS};
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;

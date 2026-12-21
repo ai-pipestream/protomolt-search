@@ -54,11 +54,14 @@ async fn fetches_by_id_through_relays_equal_the_children() {
             }
             let mut node = NodeServiceClient::connect(l[child].clone()).await.unwrap();
             documents.extend(
-                node.get_documents(GetDocumentsRequest { doc_ids: vec![id] })
-                    .await
-                    .unwrap()
-                    .into_inner()
-                    .documents,
+                node.get_documents(GetDocumentsRequest {
+                    doc_ids: vec![id],
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner()
+                .documents,
             );
             parents.extend(
                 node.resolve_parents(ResolveParentsRequest {
@@ -107,11 +110,30 @@ async fn fetches_by_id_through_relays_equal_the_children() {
         let through = relay
             .get_documents(GetDocumentsRequest {
                 doc_ids: ids.clone(),
+                ..Default::default()
             })
             .await
             .unwrap_or_else(|e| panic!("{name}: {e}"))
             .into_inner();
         assert_eq!(through.documents, documents, "{name}: GetDocuments");
+        let visible_docs = relay
+            .get_documents(GetDocumentsRequest {
+                doc_ids: ids.clone(),
+                visibility: visibility.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .into_inner();
+        assert_eq!(
+            visible_docs
+                .documents
+                .iter()
+                .map(|d| d.doc_id)
+                .collect::<Vec<_>>(),
+            parents.iter().map(|p| p.doc_id).collect::<Vec<_>>(),
+            "{name}: visibility-scoped GetDocuments"
+        );
         let through = relay
             .resolve_parents(ResolveParentsRequest {
                 doc_ids: ids.clone(),

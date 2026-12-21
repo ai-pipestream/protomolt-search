@@ -70,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let docs = client
             .get_documents(GetDocumentsRequest {
                 doc_ids: vec![probe_id],
+                ..Default::default()
             })
             .await?
             .into_inner();
@@ -121,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let top_docs = client
                 .get_documents(GetDocumentsRequest {
                     doc_ids: vec![top.doc_id],
+                    ..Default::default()
                 })
                 .await?
                 .into_inner();
