@@ -117,10 +117,23 @@ git diff --exit-code src/bin/console-ui/bff.js
 
 The hygiene suites enforce the code ceilings:
 
-- hand-written `.rs`, `.ts` and `.js` files stay at or under 450 lines;
-- Rust functions stay at or under 80 lines and 7 parameters;
-- no new `#[allow(...)]`;
-- comments say what the code does now, not how it got there.
+- hand-written `.rs`, `.ts`, `.js` and `.mjs` files stay at or under 600
+  lines, and one over 500 is printed as a warning (`tree_hygiene`). The
+  test, example and benchmark files that were longer when the ceiling was
+  set are listed in `tests/tree_hygiene/oversized.rs` at their size: they
+  may shrink, never grow, and nothing is added to the list;
+- under `src/` and `crates/`, non-test Rust functions stay at or under 80
+  lines and 7 parameters and test functions at or under 120 lines;
+- anywhere in the package, `tests/` included, a Rust function that a branch
+  adds or makes longer stays at or under 80 lines, test or not
+  (`code_hygiene` compares with the merge base);
+- no new unconditional `#[allow(dead_code)]` or
+  `#[allow(clippy::too_many_arguments)]`, and no issue-number, `docs/*.md`
+  or past-state breadcrumbs in comments.
+
+Review keeps the rest: no other new `#[allow(...)]`, no new function with
+more than 7 parameters outside `src/` and `crates/`, and comments that say
+what the code does now, not how it got there.
 
 Tests are never weakened to make a change pass. A failing test either
 finds a bug or pins behavior that changed on purpose; in the second case

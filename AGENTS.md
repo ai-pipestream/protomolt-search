@@ -40,15 +40,19 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
 
 ## Code and documentation ceilings
 
-- `tests/tree_hygiene.rs` has ZERO `RATCHET` entries: never add one.
-  Its global ceilings are 1,500 lines for ordinary Rust files and 2,200 for
-  `*tests.rs`; the working rule is stricter: new/split Rust files stay <=450 lines.
-  Existing files over 500 lines must not grow.
-- `tests/code_hygiene.rs` enforces function and documentation hygiene. New/modified
-  functions, including tests, stay <=80 lines and <=7 parameters. Existing test
-  allowances are not permission to exceed these working limits.
-  Its merge-base rustdoc rule runs `git` and needs the history back to the branch's
-  fork from `main`. In a shallow clone it fails until that history is fetched
+- `tests/tree_hygiene.rs`: every hand-written `.rs`, `.ts`, `.js` and `.mjs` file
+  stays <=600 lines; over 500 is printed as a warning, so split before 600.
+  Files already over 600 are listed in `tests/tree_hygiene/oversized.rs` at their
+  size: they may shrink (lower the entry, delete it at <=600) but never grow.
+  Never add an entry.
+- `tests/code_hygiene.rs` enforces function and documentation hygiene. Under `src/`
+  and `crates/`: non-test functions <=80 lines and <=7 parameters, test functions
+  <=120 lines. Against the merge base, anywhere in the package: no function over
+  80 lines, tests included, is added or made longer (moving one between files is
+  fine, renaming makes it new). Keep new and modified functions <=7 parameters
+  outside `src/` and `crates/` too; only review checks that.
+  Its merge-base rules run `git` and need the history back to the branch's
+  fork from `main`. In a shallow clone they fail until that history is fetched
   (`git fetch --unshallow origin`, then `git fetch origin main`).
 - Add no lint suppressions, compatibility shims, format ladders, environment aliases,
   or copied mode variants. Refactor repeated behavior into cohesive helpers.

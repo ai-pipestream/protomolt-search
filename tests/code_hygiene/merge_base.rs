@@ -51,16 +51,9 @@ pub(crate) fn compare_with_base(
     given: Option<&str>,
     required: bool,
 ) -> Result<Option<Comparison>, String> {
-    let inside = git_line(root, &["rev-parse", "--is-inside-work-tree"]);
-    if inside.as_deref() != Ok("true") {
-        if required || root.join(".git").exists() {
-            let why = inside.err().unwrap_or_else(|| "no work tree".into());
-            let root = root.display();
-            return Err(format!("{root} is not a usable git checkout: {why}"));
-        }
+    let Some(base) = find_base(root, given, required)? else {
         return Ok(None);
-    }
-    let base = base_commit(root, given)?;
+    };
     let mut diff = vec![
         "diff",
         "--name-status",
@@ -78,6 +71,36 @@ pub(crate) fn compare_with_base(
         files.push(Changed { path, base_src });
     }
     Ok(Some(Comparison { base, files }))
+}
+
+/// The commit to compare with, or `None` when `root` is not in a git
+/// checkout and the comparison is not `required`.
+pub(crate) fn find_base(
+    root: &Path,
+    given: Option<&str>,
+    required: bool,
+) -> Result<Option<String>, String> {
+    let inside = git_line(root, &["rev-parse", "--is-inside-work-tree"]);
+    if inside.as_deref() != Ok("true") {
+        if required || root.join(".git").exists() {
+            let why = inside.err().unwrap_or_else(|| "no work tree".into());
+            let root = root.display();
+            return Err(format!("{root} is not a usable git checkout: {why}"));
+        }
+        return Ok(None);
+    }
+    base_commit(root, given).map(Some)
+}
+
+/// What the environment asks of a comparison: the revision named by
+/// [`BASE_ENV`], and whether one is required (`CI` is set).
+pub(crate) fn requested_base() -> (Option<String>, bool) {
+    let given = std::env::var(BASE_ENV).ok();
+    let given = given
+        .as_deref()
+        .and_then(named_revision)
+        .map(str::to_string);
+    (given, std::env::var_os("CI").is_some())
 }
 
 fn base_commit(root: &Path, given: Option<&str>) -> Result<String, String> {
@@ -155,7 +178,7 @@ pub(crate) fn git_command(root: &Path) -> Command {
 }
 
 /// Stdout of `git -C root args`; an error carries what git printed.
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut command = git_command(root);
     let command = command.args(args);
     let output = command
@@ -177,10 +200,8 @@ fn git_line(root: &Path, args: &[&str]) -> Result<String, String> {
 #[test]
 fn rustdoc_blocks_stay_on_the_items_they_documented_at_the_merge_base() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let given = std::env::var(BASE_ENV).ok();
-    let given = given.as_deref().and_then(named_revision);
-    let required = std::env::var_os("CI").is_some();
-    let comparison = match compare_with_base(&root, given, required) {
+    let (given, required) = requested_base();
+    let comparison = match compare_with_base(&root, given.as_deref(), required) {
         Ok(Some(comparison)) => comparison,
         Ok(None) => {
             eprintln!("not a git checkout: rustdoc was not compared with a merge base");
