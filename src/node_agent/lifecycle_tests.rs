@@ -26,13 +26,14 @@ use crate::pb::{
 
 /// A plane whose clock runs `ahead_ms` ahead of this host's. It grants
 /// the scripted lease lengths in order, the last one from then on,
-/// answers a renewal after `answer_after` and a plan read after
-/// `plan_after`, refuses the renewal numbered `refused` as expired, and
-/// notes when each renewal arrived.
+/// answers a registration after `register_after`, a renewal after
+/// `answer_after` and a plan read after `plan_after`, refuses the renewal
+/// numbered `refused` as expired, and notes when each renewal arrived.
 #[derive(Clone)]
 struct ScriptedPlane {
     ahead_ms: i64,
     lengths: Arc<[u64]>,
+    register_after: Duration,
     answer_after: Duration,
     plan_after: Duration,
     refused: Option<usize>,
@@ -46,6 +47,7 @@ impl ScriptedPlane {
         ScriptedPlane {
             ahead_ms,
             lengths: lengths.into(),
+            register_after: Duration::ZERO,
             answer_after: Duration::ZERO,
             plan_after: Duration::ZERO,
             refused: None,
@@ -86,6 +88,7 @@ impl ClusterControl for ScriptedPlane {
         request: Request<RegisterNodeRequest>,
     ) -> Result<Response<NodeLease>, Status> {
         self.registrations.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.register_after).await;
         Ok(Response::new(self.grant(request.into_inner().node_id)))
     }
 
@@ -279,6 +282,18 @@ async fn a_slow_answer_does_not_stretch_the_gap() {
     };
     let seen = renewal_times(&plane, "slow", Duration::from_secs(29)).await;
     assert_eq!(seen, every(5_000, 5));
+}
+
+/// The plane takes 3 s to answer the registration. The first renewal is
+/// timed from when the registration was sent, not from its answer.
+#[tokio::test(start_paused = true)]
+async fn a_slow_registration_answer_comes_out_of_the_first_wait() {
+    let plane = ScriptedPlane {
+        register_after: Duration::from_secs(3),
+        ..ScriptedPlane::new(0, &[15_000])
+    };
+    let seen = renewal_times(&plane, "slowregister", Duration::from_secs(11)).await;
+    assert_eq!(seen, [5_000, 10_000]);
 }
 
 /// The node spends 12 s of a 15 s lease starting up. The first renewal
