@@ -8,15 +8,17 @@ use scratch::scratch_path;
 fn block_skip_must_include_unaligned_query_terms() {
     for scale in [1.0_f32, 0.01] {
         let mut idx = SpladeFieldIndex::default();
-        idx.insert_doc(0, scale.to_bits(), &[("b".into(), 10)]);
+        idx.insert_doc(0, scale.to_bits(), &[("b".into(), 10)])
+            .unwrap();
         for doc in 1..=128 {
             let mut terms = vec![("a".into(), 1)];
             if doc == 2 {
                 terms.push(("b".into(), 10));
             }
-            idx.insert_doc(doc, scale.to_bits(), &terms);
+            idx.insert_doc(doc, scale.to_bits(), &terms).unwrap();
         }
-        idx.insert_doc(129, scale.to_bits(), &[("a".into(), 100)]);
+        idx.insert_doc(129, scale.to_bits(), &[("a".into(), 100)])
+            .unwrap();
         let query = vec![("a".into(), 1.0), ("b".into(), 1.0)];
         let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129);
         assert_eq!(hits.first().map(|h| h.0), Some(2), "scale={scale}, hits={hits:?}, stats={stats:?}; doc 2 scores 11*scale, doc 0 scores 10*scale");
@@ -26,8 +28,10 @@ fn block_skip_must_include_unaligned_query_terms() {
 #[test]
 fn differing_document_scales_must_not_saturate_and_reverse_ranking() {
     let mut idx = SpladeFieldIndex::default();
-    idx.insert_doc(0, 0.00001_f32.to_bits(), &[("x".into(), 65535)]);
-    idx.insert_doc(1, 0.00002_f32.to_bits(), &[("x".into(), 65535)]);
+    idx.insert_doc(0, 0.00001_f32.to_bits(), &[("x".into(), 65535)])
+        .unwrap();
+    idx.insert_doc(1, 0.00002_f32.to_bits(), &[("x".into(), 65535)])
+        .unwrap();
     let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true);
     assert_eq!(
         hits[0].0, 1,
@@ -99,7 +103,8 @@ fn new_column_payloads_are_crc_covered_and_roundtrip() {
 fn single_term_ties_and_admission_use_lower_live_doc_id() {
     let mut idx = SpladeFieldIndex::default();
     for d in 0..300 {
-        idx.insert_doc(d, 1.0_f32.to_bits(), &[("x".into(), 10)]);
+        idx.insert_doc(d, 1.0_f32.to_bits(), &[("x".into(), 10)])
+            .unwrap();
     }
     let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2);
     assert_eq!(hits, vec![(2, 10.0), (3, 10.0), (4, 10.0)]);
@@ -162,8 +167,8 @@ fn sparse_block_max_matches_exhaustive_scores_with_mixed_scales() {
                             .then(|| (format!("t{i}"), ((n >> 16) % 2000 + 1) as f32 / 17.0))
                     })
                     .collect();
-                let (scale, impacts, _) = quantize_splade_impacts(&weights, 5, bits);
-                index.insert_doc(doc, scale.to_bits(), &impacts);
+                let (scale, impacts, _) = quantize_splade_impacts(&weights, 5, bits).unwrap();
+                index.insert_doc(doc, scale.to_bits(), &impacts).unwrap();
                 let score = query.iter().fold(0.0_f32, |sum, (term, weight)| {
                     sum + impacts
                         .iter()
@@ -200,7 +205,9 @@ fn canonical_splade_v2_bytes_reject_v1_magic_and_mixed_scales_survive_transpose(
     use pipestream_search::postings::{AnalyzedDoc, AnalyzedField, Bm25Reader, Bm25Store};
     use pipestream_search::turbo_bridge::splade::{SpladeSectionReader, SPLADE_SECTION_MAGIC};
     let mut uniform = SpladeFieldIndex::default();
-    uniform.insert_doc(3, 1.0_f32.to_bits(), &[("x".into(), 7)]);
+    uniform
+        .insert_doc(3, 1.0_f32.to_bits(), &[("x".into(), 7)])
+        .unwrap();
     let mut bytes = Vec::new();
     uniform.write(&mut bytes).unwrap();
     let mut expected = SPLADE_SECTION_MAGIC.to_vec();
@@ -306,15 +313,21 @@ fn query_lattice_enumerates_paths_and_rejects_excessive_expansion() {
 #[test]
 fn wand_pivot_bound_covers_different_float_accumulation_orders() {
     let mut index = SpladeFieldIndex::default();
-    index.insert_doc(0, 1.0_f32.to_bits(), &[("z".into(), 1)]);
+    index
+        .insert_doc(0, 1.0_f32.to_bits(), &[("z".into(), 1)])
+        .unwrap();
     for doc in 1..=8 {
-        index.insert_doc(doc, 1.0_f32.to_bits(), &[(format!("t{doc}"), 1)]);
+        index
+            .insert_doc(doc, 1.0_f32.to_bits(), &[(format!("t{doc}"), 1)])
+            .unwrap();
     }
-    index.insert_doc(
-        9,
-        1.0_f32.to_bits(),
-        &(0..=8).map(|i| (format!("t{i}"), 1)).collect::<Vec<_>>(),
-    );
+    index
+        .insert_doc(
+            9,
+            1.0_f32.to_bits(),
+            &(0..=8).map(|i| (format!("t{i}"), 1)).collect::<Vec<_>>(),
+        )
+        .unwrap();
     let mut query = vec![("t0".into(), 1.0)];
     query.extend((1..=8).map(|i| (format!("t{i}"), 0.6 * f32::EPSILON)));
     query.push(("z".into(), 1.0 + 7.0 * f32::EPSILON));
