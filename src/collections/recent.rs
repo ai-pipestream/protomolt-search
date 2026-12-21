@@ -1,39 +1,149 @@
-//! What a public request contributes to the coordinator's ring: the `k` it
-//! asked for and the figures its response reports.
+//! Per-request candidate-depth quota admission and diagnostics-ring reporting.
 
 use super::*;
 
-/// The `k` a public request asks for, when it has one: the field a
-/// principal's `max_k` quota is checked against.
-pub(super) trait RequestK {
-    fn k(&self) -> Option<u32> {
-        None
+/// Candidate-depth quota checks (`check_depths`) and diagnostics-ring depth
+/// reporting (`reported_k`) for a public request.
+pub(super) trait RequestDepths {
+    /// Primary `k` recorded in the diagnostics recent-query ring.
+    fn reported_k(&self) -> u32 {
+        0
+    }
+
+    /// Check request bounds and every candidate-depth parameter against
+    /// `principal`'s `max_k` quota (`default_k` is the target coordinator's
+    /// `max_k`).
+    fn check_depths(&self, _principal: &Principal, _default_k: u32) -> Result<(), Status> {
+        Ok(())
     }
 }
 
-macro_rules! request_k {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl RequestK for $ty {
-                fn k(&self) -> Option<u32> {
-                    Some(self.k)
-                }
-            }
-        )*
-    };
+/// Check a primary `k` field where `0` selects the coordinator's `default_k`.
+fn admit_primary_k(principal: &Principal, k: u32, default_k: u32) -> Result<(), Status> {
+    if k == 0 {
+        principal.admit_default_k(default_k)
+    } else {
+        principal.admit_k(k)
+    }
 }
 
-request_k!(
-    SearchRequest,
-    Bm25SearchRequest,
-    HybridSearchRequest,
-    VariantSearchRequest,
-    QueryRequest
-);
+/// Check an auxiliary depth field where `0` leaves the primary depth unchanged.
+fn admit_optional_depth(principal: &Principal, depth: u32) -> Result<(), Status> {
+    if depth > 0 {
+        principal.admit_k(depth)?;
+    }
+    Ok(())
+}
 
-impl RequestK for QueryStreamRequest {
-    fn k(&self) -> Option<u32> {
-        self.query.as_ref().map(|q| q.k)
+/// Check the auxiliary candidate depths (`legs.leg_k` and `boost.window`) of a
+/// [`HybridSearchRequest`].
+fn check_hybrid_auxiliary_depths(
+    req: &HybridSearchRequest,
+    principal: &Principal,
+) -> Result<(), Status> {
+    if let Some(legs) = &req.legs {
+        admit_optional_depth(principal, legs.leg_k)?;
+    }
+    if let Some(boost) = &req.boost {
+        admit_optional_depth(principal, boost.window)?;
+    }
+    Ok(())
+}
+
+impl RequestDepths for SearchRequest {
+    fn reported_k(&self) -> u32 {
+        self.k
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        admit_primary_k(principal, self.k, default_k)
+    }
+}
+
+impl RequestDepths for Bm25SearchRequest {
+    fn reported_k(&self) -> u32 {
+        self.k
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        admit_primary_k(principal, self.k, default_k)
+    }
+}
+
+impl RequestDepths for PhraseSearchRequest {
+    fn reported_k(&self) -> u32 {
+        self.base.as_ref().map_or(0, |base| base.k)
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        if let Some(base) = &self.base {
+            base.check_depths(principal, default_k)?;
+        }
+        Ok(())
+    }
+}
+
+impl RequestDepths for HybridSearchRequest {
+    fn reported_k(&self) -> u32 {
+        self.k
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        admit_primary_k(principal, self.k, default_k)?;
+        check_hybrid_auxiliary_depths(self, principal)
+    }
+}
+
+impl RequestDepths for VariantSearchRequest {
+    fn reported_k(&self) -> u32 {
+        self.k
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        crate::coordinator::check_max_variant_arms(self.variants.len())?;
+        admit_primary_k(principal, self.k, default_k)?;
+        for variant in &self.variants {
+            if let Some(crate::pb::search_variant::Query::Hybrid(hybrid)) = &variant.query {
+                check_hybrid_auxiliary_depths(hybrid, principal)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RequestDepths for QueryRequest {
+    fn reported_k(&self) -> u32 {
+        self.k
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        admit_primary_k(principal, self.k, default_k)?;
+        admit_optional_depth(principal, self.selection_k)?;
+        for boost in &self.boosts {
+            admit_optional_depth(principal, boost.window)?;
+        }
+        let pooled_boolean = (self.scorer.is_some() || !self.boosts.is_empty())
+            && matches!(
+                self.selection.as_ref().and_then(|s| s.node.as_ref()),
+                Some(crate::pb::selection_query::Node::Boolean(_))
+            );
+        if self.selection_k == 0 && pooled_boolean {
+            principal.admit_default_k(default_k)?;
+        }
+        Ok(())
+    }
+}
+
+impl RequestDepths for QueryStreamRequest {
+    fn reported_k(&self) -> u32 {
+        self.query.as_ref().map_or(0, |query| query.k)
+    }
+
+    fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
+        if let Some(query) = &self.query {
+            query.check_depths(principal, default_k)?;
+        }
+        Ok(())
     }
 }
 
@@ -158,23 +268,22 @@ impl RecentFields for AbortTopologyCutoverResponse {}
 impl RecentFields for OptimizeDensePolicyResponse {}
 impl RecentFields for PreviewDocumentsResponse {}
 
-impl RequestK for PhraseSearchRequest {}
-impl RequestK for AggregateRequest {}
-impl RequestK for PlanPlacementRequest {}
-impl RequestK for PlanIndexRequest {}
-impl RequestK for DescribeSchemaRequest {}
-impl RequestK for BroadcastVectorBackendRequest {}
-impl RequestK for FreezeTopologyWritesRequest {}
-impl RequestK for PublishTopologyRequest {}
-impl RequestK for AbortTopologyCutoverRequest {}
-impl RequestK for OptimizeDensePolicyRequest {}
-impl RequestK for ClusterHealthRequest {}
-impl RequestK for ListCollectionsRequest {}
-impl RequestK for HealthSummaryRequest {}
-impl RequestK for PreviewDocumentsRequest {}
+impl RequestDepths for AggregateRequest {}
+impl RequestDepths for PlanPlacementRequest {}
+impl RequestDepths for PlanIndexRequest {}
+impl RequestDepths for DescribeSchemaRequest {}
+impl RequestDepths for BroadcastVectorBackendRequest {}
+impl RequestDepths for FreezeTopologyWritesRequest {}
+impl RequestDepths for PublishTopologyRequest {}
+impl RequestDepths for AbortTopologyCutoverRequest {}
+impl RequestDepths for OptimizeDensePolicyRequest {}
+impl RequestDepths for ClusterHealthRequest {}
+impl RequestDepths for ListCollectionsRequest {}
+impl RequestDepths for HealthSummaryRequest {}
+impl RequestDepths for PreviewDocumentsRequest {}
 // `limit` is not a `k`: it is capped absolutely at MAX_SUGGEST_LIMIT,
 // so only the concurrency quota applies.
-impl RequestK for SuggestRequest {}
+impl RequestDepths for SuggestRequest {}
 // `limit` is per term and capped absolutely too.
-impl RequestK for TermSuggestRequest {}
-impl RequestK for Streaming<RoutedIngestMappedRequest> {}
+impl RequestDepths for TermSuggestRequest {}
+impl RequestDepths for Streaming<RoutedIngestMappedRequest> {}
