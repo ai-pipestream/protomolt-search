@@ -49,7 +49,13 @@ Useful settings:
   exhaustive scorer for an A/B. Results are identical either way.
 - `--bm25-stream` (default true) uses the coordinator-owned lexical candidate
   stream; `false` is the exact unary A/B route.
-- `--max-message-mib` (default 64) caps gRPC messages in both directions.
+- `--max-message-mib` (default 256) caps gRPC messages in both directions.
+- `--max-search-message-mib` (default 4) caps the request of a public call
+  that carries a query. Routed ingest, `PlanIndex`, `DescribeSchema` and
+  `OptimizeDensePolicy` keep `--max-message-mib`. It cannot be set above
+  `--max-message-mib`.
+- `--max-concurrent-streams` (default 256) caps the HTTP/2 streams one
+  connection to the coordinator listener holds open at once.
 
 Every flag also reads one environment variable, `PIPESTREAM_SEARCH_` plus the
 flag in upper case with underscores (`--shard-map-reload-ms` reads

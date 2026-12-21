@@ -126,7 +126,9 @@ is denied; loading a bearer file without an explicit `[policy]` refuses startup.
 
 The check happens in `CollectionSet`, the one place every public call
 passes through, before the collection is resolved: the principal is
-known before any shard is asked.
+known before any shard is asked. The server a listener mounts for the
+set checks the token once more ahead of that, on the request head (see
+[request bounds](#request-bounds-on-the-public-listener)).
 
 ## Workspace and collection capabilities
 
@@ -243,6 +245,35 @@ boundary and old-token migration.
 | `concurrency` | requests in flight at once; a streaming query holds its slot until the client is done reading | `RESOURCE_EXHAUSTED` naming the principal and the limit; nothing queues |
 | `ingest_docs_per_sec` | a token bucket with one second of burst, charged one token per routed document as it streams | the stream ends with `RESOURCE_EXHAUSTED` naming the rate; the batch is not trimmed |
 
+## Request bounds on the public listener
+
+Three bounds apply before a `SearchService` handler runs, so a caller
+cannot make the coordinator hold a request it is going to refuse.
+
+- **The token is checked on the request head.** `CollectionSet::into_server`
+  returns `collections::PublicSearchServer`, which authenticates from the
+  headers when principals are configured. A missing, malformed or unknown
+  token is answered `UNAUTHENTICATED` with none of the request body read.
+  The handler authenticates again; that is where the principal, its
+  capabilities and its quotas apply.
+- **A query's request is held to `--max-search-message-mib`** (default 4).
+  The calls whose request carries documents, a descriptor set or sample
+  vectors keep `--max-message-mib` (default 256): `RoutedIngestMapped`,
+  `PlanIndex`, `DescribeSchema` and `OptimizeDensePolicy`. Every other
+  call is a query, and so is a call added later until it is listed with
+  those four. A message whose length prefix is over its ceiling is
+  refused `OUT_OF_RANGE` naming the limit, from the prefix alone. Responses
+  keep `--max-message-mib` on every call. Unset, the query ceiling is its
+  default or `--max-message-mib`, whichever is smaller; set above
+  `--max-message-mib` it refuses startup.
+- **`--max-concurrent-streams`** (default 256) is the number of HTTP/2
+  streams one connection to the coordinator listener may hold open at
+  once. The listener advertises it, so a gRPC client queues the calls
+  past it, and the listener refuses a stream opened past it anyway
+  (`REFUSED_STREAM`). Zero refuses startup. Node and relay listeners take
+  no cap: a coordinator multiplexes every query in flight to a node over
+  one connection.
+
 ## Signed UDP datagrams
 
 The streaming-search fast lane (`docs/streaming-query.md`) duplicates
@@ -324,6 +355,9 @@ key, and one principal with its token file.
 - plaintext, wrong-CA, or certificate-less connections to a node
 - missing / malformed / unknown bearer; `k` over the cap; concurrency
   at the limit; ingest over the rate
+- a request over its call's message ceiling; an HTTP/2 stream past the
+  coordinator listener's cap; `--max-search-message-mib` of zero or above
+  `--max-message-mib`; `--max-concurrent-streams=0`
 - cluster control without a client certificate
 
 ## What this does not do
@@ -338,6 +372,16 @@ key, and one principal with its token file.
   those still trust cluster membership. A public bearer is not that membership.
 - No automatic access-policy file reload or persisted revision high watermark
   in the command-line process; dynamic authority providers own that lifecycle.
+- No bound on connections to the coordinator listener, or on request bytes
+  in flight across them: each connection may hold its stream cap times the
+  message ceiling.
+- No capability check ahead of the body: the collection a call names is in
+  its message. A caller with any valid token has a `PlanIndex`,
+  `DescribeSchema` or `OptimizeDensePolicy` request read up to
+  `--max-message-mib` before `PERMISSION_DENIED`.
+- The head-first token check and the query ceiling cover `SearchService`
+  only. `DiagnosticsService` and `ClusterControl` on the same listener
+  still read a request of up to `--max-message-mib` before their own checks.
 
 ## Tests
 
@@ -355,6 +399,14 @@ configuration refusals. `src/node.rs` unit-tests the signed floor lane
 (forged, wrong-key, replayed, and stale sequences leave the floor
 untouched); `src/stream_signal.rs` and `src/security.rs` unit-test the
 frames, HMAC vectors, principals, and buckets.
+
+`tests/public_request_limits.rs` drives the mounted server with a request
+body that counts the bytes pulled from it: a bad token is refused with
+none read, a query one byte over its ceiling is refused from its first
+frame, and the four payload calls are read whole above the query ceiling.
+`tests/public_stream_cap.rs` starts the binary and speaks HTTP/2 frames
+to it: the advertised cap, the refusal of the stream past it, and the
+place a finished stream frees.
 
 `tests/authorization.rs` checks the public route capability table, workspace
 bindings, resolved defaults, hidden collection names, scoped health listing,
