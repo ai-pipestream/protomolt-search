@@ -1,6 +1,6 @@
 //! Geo-point dual-writer round-trips, corruption refusal, and partial-kind tiling.
 
-use super::sealed_bm25::sealed;
+use super::common::sealed_bm25::sealed;
 use super::*;
 
 /// The v7 round-trip for geo columns: the kinded table entry, the

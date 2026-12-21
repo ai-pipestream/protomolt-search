@@ -60,6 +60,10 @@ pinned order across fields.
 
 ## File layout
 
+On disk this layout is the payload of the v8 integrity envelope: a saved
+file starts with `TVBM2508`, and a file that starts with `TVBM2506` is
+refused.
+
 ```
 magic "TVBM2506"
 header:

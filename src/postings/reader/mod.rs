@@ -288,7 +288,8 @@ impl Bm25Reader {
     }
 
     /// Open a v8 `.bm25` file read-only: the integrity envelope, the
-    /// checksum of every section the open reads, then full structural
+    /// checksum of every section but `texts` and each field's `postings`
+    /// (those wait for [`Self::verify_integrity`]), then full structural
     /// validation of the payload (see `validate_structure_v6`). Any other
     /// file — a bare payload, another build's format, malformed bytes —
     /// returns `InvalidData`, never a panic. Touches only the header,

@@ -14,13 +14,14 @@ pub(super) use self::integrity::{integrity_eager, parse_integrity, IntegrityTabl
 use super::Bm25Reader;
 
 /// v6 payload shape: multi-field. A payload is what the v8 envelope
-/// ([`MAGIC_V8`]) wraps, never a file by itself; this magic leads it only
-/// in the temporary file a save has not yet sealed. Variable-length
-/// header holding an explicit section table (shared `texts` / `text_index` /
-/// `lineages` offsets plus a field table locating each field's
-/// `doc_lengths` / `postings` / `directory` sections); section-internal
-/// pointers (`text_index` entries and directory run offsets) are relative
-/// to their section's start so sections survive relocation.
+/// ([`MAGIC_V8`]) wraps, never a file by itself: the writer emits it under
+/// this magic and the seal replaces the magic with the envelope's.
+/// Variable-length header holding an explicit section table (shared
+/// `texts` / `text_index` / `lineages` offsets plus a field table locating
+/// each field's `doc_lengths` / `postings` / `directory` sections);
+/// section-internal pointers (`text_index` entries and directory run
+/// offsets) are relative to their section's start so sections survive
+/// relocation.
 pub(super) const MAGIC_V6: &[u8; 8] = b"TVBM2506";
 /// v7 payload shape: v6 plus a kinded per-document column table.
 /// The header gains a
@@ -196,9 +197,14 @@ pub(super) const SPLADE_ENTRY_PREFIX: &str = "splade:";
 /// has no checksums at all — checksums that can vanish silently protect
 /// nothing.
 pub(super) const MAGIC_V8: &[u8; 8] = b"TVBM2508";
+/// The v8 trailer's closing magic; the trailer is `u64 integrity_off,
+/// u64 base_version, TVBMINTG`.
+pub(super) const TRAILER_MAGIC: &[u8; 8] = b"TVBMINTG";
+/// Byte length of the v8 trailer.
+pub(super) const TRAILER_LEN: u64 = 24;
 
-/// Refuse `file` unless it leads with [`MAGIC_V8`]. Every way into a
-/// `.bm25` file starts here, so a bare payload or the file of another
+/// Refuse `file` unless it leads with [`MAGIC_V8`]. The reader and the
+/// loader both start here, so a bare payload or the file of another
 /// build is turned away by name before any of it is parsed.
 pub(super) fn check_magic(file: &[u8]) -> io::Result<()> {
     let found = file.get(..8).unwrap_or(file);
@@ -214,11 +220,6 @@ pub(super) fn check_magic(file: &[u8]) -> io::Result<()> {
         ),
     ))
 }
-/// The v8 trailer's closing magic; the trailer is `u64 integrity_off,
-/// u64 base_version, TVBMINTG`.
-pub(super) const TRAILER_MAGIC: &[u8; 8] = b"TVBMINTG";
-/// Byte length of the v8 trailer.
-pub(super) const TRAILER_LEN: u64 = 24;
 
 /// fsync the directory holding `path`, making a just-renamed entry
 /// durable. `sync_all` on the file covers its bytes and inode, not the

@@ -1,12 +1,9 @@
 mod common;
 
+use common::sealed_bm25::{assert_refused, sealed};
 use pipestream_search::postings::{
     AnalyzedDoc, Bm25Reader, Bm25Store, ColumnKind::*, SpillBuilder, StoredBinding,
 };
-
-#[path = "common/sealed_bm25.rs"]
-mod sealed_bm25;
-use sealed_bm25::sealed;
 
 fn directory(name: &str) -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -247,9 +244,7 @@ fn unsigned_presence_metadata_and_truncation_are_checked() {
         bad.push(bytes[..cut].to_vec());
     }
     for bytes in bad {
-        std::fs::write(&path, sealed(&bytes)).unwrap();
-        assert!(Bm25Store::load(&path).is_err());
-        assert!(Bm25Reader::open(&path).is_err());
+        assert_refused(&path, &bytes);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

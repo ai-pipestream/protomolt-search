@@ -7,7 +7,7 @@ use prost::Message;
 
 #[path = "common/sealed_bm25.rs"]
 mod sealed_bm25;
-use sealed_bm25::sealed;
+use sealed_bm25::{assert_refused, sealed};
 
 fn binding(explicit_analysis: bool) -> StoredBinding {
     let plan = derive_plan(
@@ -105,16 +105,12 @@ fn named_vector_binding_survives_both_writers_and_empty_stores() {
             assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
             assert_eq!(Bm25Store::load(&path).unwrap().binding(), Some(&binding));
             for cut in cursor..cursor + 4 + vector_len {
-                std::fs::write(&path, sealed(&raw[..cut])).unwrap();
-                assert!(Bm25Store::load(&path).is_err());
-                assert!(Bm25Reader::open(&path).is_err());
+                assert_refused(&path, &raw[..cut]);
             }
             for old_kind in [6, 12] {
                 let mut bad = raw.clone();
                 bad[kind] = old_kind;
-                std::fs::write(&path, sealed(&bad)).unwrap();
-                assert!(Bm25Store::load(&path).is_err());
-                assert!(Bm25Reader::open(&path).is_err());
+                assert_refused(&path, &bad);
             }
             for replacement in [vec![], vec![8, 2], {
                 let mut bytes = binding.vector_binding.clone();
@@ -125,9 +121,7 @@ fn named_vector_binding_survives_both_writers_and_empty_stores() {
                 bad.extend((replacement.len() as u32).to_le_bytes());
                 bad.extend(replacement);
                 bad.extend(&raw[cursor + 4 + vector_len..]);
-                std::fs::write(&path, sealed(&bad)).unwrap();
-                assert!(Bm25Store::load(&path).is_err());
-                assert!(Bm25Reader::open(&path).is_err());
+                assert_refused(&path, &bad);
             }
         }
     }

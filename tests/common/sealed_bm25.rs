@@ -5,6 +5,9 @@
 //! from the bytes given. The reader then finds nothing wrong with the
 //! envelope, and what it refuses is the payload.
 
+use std::path::Path;
+
+use pipestream_search::postings::{Bm25Reader, Bm25Store};
 use pipestream_search::wal::crc32;
 
 /// `payload` (the bytes of `Bm25Store::write_v6_to`, changed or cut as the
@@ -33,4 +36,12 @@ pub fn sealed(payload: &[u8]) -> Vec<u8> {
     file.extend(base_version.to_le_bytes());
     file.extend(b"TVBMINTG");
     file
+}
+
+/// Seal `payload` at `path` and require both the loader and the reader to
+/// refuse it.
+pub fn assert_refused(path: &Path, payload: &[u8]) {
+    std::fs::write(path, sealed(payload)).unwrap();
+    assert!(Bm25Store::load(path).is_err(), "the loader accepted it");
+    assert!(Bm25Reader::open(path).is_err(), "the reader accepted it");
 }

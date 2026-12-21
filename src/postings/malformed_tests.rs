@@ -104,8 +104,9 @@ fn truncated_file_errors_never_panics() {
 }
 
 /// A payload cut at every byte length past its magic, under an envelope
-/// sealed to match, must error, never panic: the cut no checksum sees,
-/// which only the structural validator can refuse.
+/// sealed to match, must error, never panic. No checksum sees the cut:
+/// from 52 bytes up only the structural validator can refuse it, and a
+/// shorter payload is refused by the envelope's own floor.
 #[test]
 fn truncated_payload_under_a_matching_envelope_errors_never_panics() {
     let dir = test_dir("truncate-sealed");

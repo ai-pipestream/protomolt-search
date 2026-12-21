@@ -25,6 +25,10 @@ milliseconds the argument is over" — it is.
 
 ## Storage: the v7 format (`TVBM2507`)
 
+On disk this layout is the payload of the v8 integrity envelope: a saved
+file starts with `TVBM2508`, and a file that starts with `TVBM2507` is
+refused.
+
 The track-1 plan assumed "the v6 section table has room for new section
 types". That premise was WRONG: v6 has no typed section table — every
 section is located by a positional header slot, and
@@ -69,7 +73,7 @@ facet fields still writes v6, byte-identical to every pre-facet build
 (the writers gate the additions rather than forking, and the dual-writer
 byte-identity test pins both cases). Either shape is a payload inside the
 v8 integrity envelope; a file without the envelope is refused, as is a v7
-payload with zero facet fields. Existing shards and the track-2 rebuild are
+payload whose column table is empty. Existing shards and the track-2 rebuild are
 untouched until a shard declares `--facet-fields`.
 
 Facet values are opaque identifiers: never analyzed, counted exactly as

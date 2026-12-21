@@ -1,10 +1,7 @@
 mod common;
 
+use common::sealed_bm25::sealed;
 use pipestream_search::postings::{AnalyzedDoc, Bm25Reader, Bm25Store, SpillBuilder};
-
-#[path = "common/sealed_bm25.rs"]
-mod sealed_bm25;
-use sealed_bm25::sealed;
 
 fn directory(name: &str) -> std::path::PathBuf {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
