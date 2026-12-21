@@ -1,7 +1,15 @@
 //! The HTTP(S) repository source: the artifact request and the client
 //! that sends it.
 
+use std::time::Duration;
+
 use tonic::Status;
+
+/// How long one request may take to connect, finish its TLS handshake
+/// and deliver the response head.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a response body may go without delivering a frame.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The URL of `file` under the repository `base` (with or without a
 /// trailing slash).
@@ -72,6 +80,14 @@ pub(super) enum Fetcher {
             http_body_util::Empty<bytes::Bytes>,
         >,
     ),
+    /// The in-memory repository of the fetch tests.
+    #[cfg(test)]
+    Scripted(
+        hyper_util::client::legacy::Client<
+            super::scripted::Connector,
+            http_body_util::Empty<bytes::Bytes>,
+        >,
+    ),
 }
 
 impl Fetcher {
@@ -102,15 +118,44 @@ impl Fetcher {
         ))
     }
 
+    /// Send `request` and wait for the response head. A repository that
+    /// does not deliver one within `RESPONSE_TIMEOUT` is abandoned, and
+    /// dropping the pending request closes its connection.
     pub(super) async fn request(
         &self,
         request: hyper::Request<http_body_util::Empty<bytes::Bytes>>,
     ) -> Result<hyper::Response<hyper::body::Incoming>, String> {
-        match self {
-            Fetcher::Plain(client) => client.request(request).await.map_err(error_chain),
-            #[cfg(feature = "tls")]
-            Fetcher::Tls(client) => client.request(request).await.map_err(error_chain),
+        let response = async {
+            match self {
+                Fetcher::Plain(client) => client.request(request).await.map_err(error_chain),
+                #[cfg(feature = "tls")]
+                Fetcher::Tls(client) => client.request(request).await.map_err(error_chain),
+                #[cfg(test)]
+                Fetcher::Scripted(client) => client.request(request).await.map_err(error_chain),
+            }
+        };
+        match tokio::time::timeout(RESPONSE_TIMEOUT, response).await {
+            Ok(response) => response,
+            Err(_) => Err(format!(
+                "no response within {} s",
+                RESPONSE_TIMEOUT.as_secs()
+            )),
         }
+    }
+}
+
+/// The next frame of a response body, `None` at its end. A body that
+/// delivers nothing for `IDLE_TIMEOUT` is an error like a broken one.
+pub(super) async fn next_frame(
+    body: &mut hyper::body::Incoming,
+) -> Option<Result<hyper::body::Frame<bytes::Bytes>, String>> {
+    use http_body_util::BodyExt;
+    match tokio::time::timeout(IDLE_TIMEOUT, body.frame()).await {
+        Ok(frame) => frame.map(|frame| frame.map_err(error_chain)),
+        Err(_) => Some(Err(format!(
+            "no body bytes for {} s",
+            IDLE_TIMEOUT.as_secs()
+        ))),
     }
 }
 
