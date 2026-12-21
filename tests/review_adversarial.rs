@@ -54,16 +54,16 @@ use scratch::scratch_path;
 #[test]
 fn block_skip_must_include_unaligned_query_terms() {
     for scale in [1.0_f32, 0.01] {
-        let mut idx = SpladeFieldIndex::default();
-        idx.insert_doc(0, scale.to_bits(), &[("b".into(), 10)]);
+        let (mut idx, sb) = (SpladeFieldIndex::default(), scale.to_bits());
+        idx.insert_doc(0, sb, &[("b".into(), 10)]).unwrap();
         for doc in 1..=128 {
             let mut terms = vec![("a".into(), 1)];
             if doc == 2 {
                 terms.push(("b".into(), 10));
             }
-            idx.insert_doc(doc, scale.to_bits(), &terms);
+            idx.insert_doc(doc, sb, &terms).unwrap();
         }
-        idx.insert_doc(129, scale.to_bits(), &[("a".into(), 100)]);
+        idx.insert_doc(129, sb, &[("a".into(), 100)]).unwrap();
         let query = vec![("a".into(), 1.0), ("b".into(), 1.0)];
         let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129);
         assert_eq!(
@@ -76,9 +76,9 @@ fn block_skip_must_include_unaligned_query_terms() {
 
 #[test]
 fn differing_document_scales_must_not_saturate_and_reverse_ranking() {
-    let mut idx = SpladeFieldIndex::default();
-    idx.insert_doc(0, 0.00001_f32.to_bits(), &[("x".into(), 65535)]);
-    idx.insert_doc(1, 0.00002_f32.to_bits(), &[("x".into(), 65535)]);
+    let (mut idx, x) = (SpladeFieldIndex::default(), [("x".into(), 65535)]);
+    idx.insert_doc(0, 0.00001_f32.to_bits(), &x).unwrap();
+    idx.insert_doc(1, 0.00002_f32.to_bits(), &x).unwrap();
     let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true);
     assert_eq!(
         hits[0].0, 1,
@@ -149,8 +149,8 @@ fn new_column_payloads_are_crc_covered_and_roundtrip() {
 #[test]
 fn single_term_ties_and_admission_use_lower_live_doc_id() {
     let mut idx = SpladeFieldIndex::default();
-    for d in 0..300 {
-        idx.insert_doc(d, 1.0_f32.to_bits(), &[("x".into(), 10)]);
+    for (d, x) in (0..300).map(|d| (d, [("x".into(), 10)])) {
+        idx.insert_doc(d, 1.0_f32.to_bits(), &x).unwrap();
     }
     let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2);
     assert_eq!(hits, vec![(2, 10.0), (3, 10.0), (4, 10.0)]);
