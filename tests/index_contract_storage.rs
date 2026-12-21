@@ -1,4 +1,6 @@
 mod common;
+#[path = "index_contract_storage/live_tail.rs"]
+mod live_tail;
 
 use pipestream_search::{
     index_contract, mapping, pb,

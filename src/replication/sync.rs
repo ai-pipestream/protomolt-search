@@ -213,7 +213,7 @@ impl ReplicaWriter {
                 snapshot.source_generation
             )),
             Some(wal_record::Op::Bind(binding)) => {
-                apply_logged_binding(&mut self.client, binding, "replica").await
+                apply_logged_binding(&mut self.client, &binding, "replica").await
             }
             Some(wal_record::Op::Flush(_)) | None => Ok(()),
         }

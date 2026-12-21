@@ -6,28 +6,6 @@ use super::live_and_replay_reshard::{
 };
 use super::*;
 
-/// Whether the child serving at `addr` already holds exactly the Case
-/// binding, as its own `ApplyWalBinding` answers.
-async fn already_bound(addr: &str) -> bool {
-    let binding = expected_binding();
-    let request = pipestream_search::pb::ApplyWalBindingRequest {
-        collection: String::new(),
-        plan_fingerprint: binding.plan_fingerprint,
-        body_path: binding.body_path,
-        materialize_sha: binding.materialize_sha,
-        analysis_sha: binding.analysis_sha,
-        analysis_contract: binding.analysis_contract,
-        vector_binding: binding.vector_binding,
-        index_contract: binding.index_contract,
-    };
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
-    let response = client.apply_wal_binding(request).await;
-    response
-        .unwrap_or_else(|error| panic!("child {addr} refuses the source's binding: {error}"))
-        .into_inner()
-        .already_bound
-}
-
 /// The binding in the WAL of the shard at `index_path`.
 fn logged_binding(
     index_path: &std::path::Path,
@@ -78,8 +56,13 @@ async fn a_bind_after_the_baseline_reaches_every_child_through_the_tail() {
     let tailed = catch_up_children_once(&state).await.unwrap();
     assert!(tailed.source_clock > state.source_clock);
     assert_eq!(logged_binding(&source_path), Some(expected_binding()));
-    let rows: u64 = tailed.children.iter().map(|c| c.applied_documents).sum();
-    assert_eq!(rows, 6);
+    let mut rows: Vec<u64> = tailed
+        .children
+        .iter()
+        .map(|c| c.applied_documents)
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [0, 6], "one child takes every row, the other none");
     // Bound, rows routed there or not: each child is a primary next.
     for (child, image) in tailed.children.iter().zip(&baseline.images.children) {
         assert_eq!(
@@ -89,7 +72,6 @@ async fn a_bind_after_the_baseline_reaches_every_child_through_the_tail() {
             child.addr,
             child.applied_documents
         );
-        assert!(already_bound(&child.addr).await, "child {}", child.addr);
     }
     // The cursor of that tail was never written: the retry starts over,
     // finds the children bound and their rows in place, and agrees.

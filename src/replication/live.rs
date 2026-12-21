@@ -226,17 +226,17 @@ impl LiveTail {
                 "source rotated from snapshot generation {}; rebuild the child baseline",
                 snapshot.source_generation
             )),
-            Some(wal_record::Op::Bind(binding)) => self.apply_binding(binding).await,
+            Some(wal_record::Op::Bind(binding)) => self.apply_binding(&binding).await,
             Some(wal_record::Op::Flush(_)) | None => Ok(()),
         }
     }
 
     /// Every child becomes a primary of the source's collection, so each
     /// one takes the source's mapped binding, rows routed to it or not.
-    async fn apply_binding(&mut self, binding: LoggedBinding) -> Result<(), String> {
+    async fn apply_binding(&mut self, binding: &LoggedBinding) -> Result<(), String> {
         for (child, tail) in self.updated.children.iter().zip(&mut self.children) {
             let receiver = format!("live child {}", child.addr);
-            apply_logged_binding(&mut tail.client, binding.clone(), &receiver).await?;
+            apply_logged_binding(&mut tail.client, binding, &receiver).await?;
         }
         Ok(())
     }

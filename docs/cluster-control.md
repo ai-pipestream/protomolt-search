@@ -284,6 +284,10 @@ the same split:
 3. Tail: `replication::catch_up_children_once` streams the source's log
    after the baseline cutoff and applies each record to the child its
    key routes to, until the children are within `--replica-lag-bound`.
+   A mapped binding in that stretch (the source was bound after the
+   baseline was cut) goes to every child, rows routed to it or not, and
+   the tail's clock moves only after each child has acknowledged the
+   analysis, vector and index contracts exactly as logged.
 4. Fence and drain: the source's ingest is fenced
    (`NodeServiceImpl::fence_ingest`; every later ingest stream refuses
    `FAILED_PRECONDITION` naming the children and the action, queries

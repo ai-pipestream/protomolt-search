@@ -12,7 +12,7 @@ use crate::pb::{ApplyWalBindingRequest, ApplyWalBindingResponse};
 /// so a retry is safe.
 pub(super) async fn apply_logged_binding(
     client: &mut NodeServiceClient<Channel>,
-    binding: LoggedBinding,
+    binding: &LoggedBinding,
     receiver: &str,
 ) -> Result<(), String> {
     let request = ApplyWalBindingRequest {
@@ -28,9 +28,9 @@ pub(super) async fn apply_logged_binding(
     let response = client
         .apply_wal_binding(request)
         .await
-        .map_err(|error| format!("replicate mapped binding to the {receiver}: {error}"))?
+        .map_err(|error| format!("apply mapped binding to the {receiver}: {error}"))?
         .into_inner();
-    require_acknowledged(&binding, &response, receiver)
+    require_acknowledged(binding, &response, receiver)
 }
 
 /// A receiver that predates a part of the binding accepts the request and
