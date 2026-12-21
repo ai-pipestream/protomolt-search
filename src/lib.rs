@@ -50,6 +50,8 @@ pub mod document_write_service;
 pub mod embedded;
 pub mod exact_vectors;
 #[cfg(feature = "net")]
+pub mod fail_stop;
+#[cfg(feature = "net")]
 pub mod harness;
 pub mod hnsw;
 pub mod index_contract;

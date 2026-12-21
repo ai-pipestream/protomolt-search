@@ -57,6 +57,42 @@ flag in upper case with underscores (`--shard-map-reload-ms` reads
 underscores. Settings resolve CLI flag, environment variable, config file,
 built-in default.
 
+## When a process panics
+
+A panic in a serving `pipestream-search` process ends the process, in every
+role and on every thread. Standard error gets Rust's panic report (the message,
+the source location, and a backtrace when `RUST_BACKTRACE=1`), then the line
+`a panic ends the serving process: aborting so the supervisor restarts it`, and
+the process aborts. It dies on `SIGABRT` (a shell shows status 134), without
+unwinding and without the shutdown flush.
+
+A panic means an invariant did not hold, or a storage step could neither finish
+nor be undone. The process does not serve past one. Unwinding would end one
+request and leave the rest of the process up: a state lock held at the panic
+stays poisoned, every later request that takes it fails the same way, and the
+process keeps its listeners and its lease, so nothing would restart it.
+
+Run every serving process under a supervisor that restarts it after an abnormal
+exit (`Restart=on-failure` under systemd, a restart policy on a container). The
+restart is a restart after a crash: each shard opens from what is durable.
+`Flush` is the durability point, so rows ingested since the last acknowledged
+`Flush` are lost, and the open treats whatever the abort interrupted as it
+treats a crash at that point.
+
+An abort writes a core file where the host keeps them, and a serving process is
+as large as its indexes. Set the core limit on purpose (`LimitCORE=0` under
+systemd, `ulimit -c 0` in a shell) unless you want the file.
+
+A request that reaches a panic is a bug: report it with the panic report from
+standard error. Until it is fixed, every such request ends the process it
+reaches, and the supervisor's restart count shows it.
+
+The policy is the serving process's own. The operator subcommands (`raft-*`,
+`configure-backend`) and the `console` binary keep Rust's default, where a
+panic ends the task or thread it is on. The embedded runtime installs nothing:
+its mobile bridge answers a panic as an internal error, and the host app
+decides what follows.
+
 ## Replicas
 
 A shard-map entry may name a `replica` serving the same data. On a primary error

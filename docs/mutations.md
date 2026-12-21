@@ -175,8 +175,9 @@ shard then flushes again and keeps every row it serves; a kept
 and the next open removes it. Segment directories the marker names that
 `segments.json` does not list are not served; remove them too (a run without
 a WAL refuses an unpublished `cmp-*` directory by name). A rollback that
-panics in the running node is not this case: the node stops answering and no
-refusal is given.
+panics in the running node is not this case: the panic ends the serving
+process, no refusal is given, and the next open meets what the rollback left
+as it does after a crash.
 
 ### A row caught between its two calls
 
