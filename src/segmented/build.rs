@@ -125,173 +125,98 @@ impl SegmentedShard {
     fn rebuild_dictionaries(&mut self, set: &OpenedSegmentSet) {
         let readers: Vec<&crate::postings::Bm25Reader> =
             (0..set.len()).map(|i| set.bm25(i)).collect();
-        self.facets = (0..self.tail.facet_count())
-            .map(|fi| {
-                UnionDict::build(
-                    &readers
-                        .iter()
-                        .map(|r| r.facet_dictionary(fi))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        self.map_keys = (0..self.tail.map_facet_count())
-            .map(|ci| {
-                UnionDict::build(
-                    &readers
-                        .iter()
-                        .map(|r| r.map_facet_keys(ci))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        self.map_values = (0..self.tail.map_facet_count())
-            .map(|ci| {
-                UnionDict::build(
-                    &readers
-                        .iter()
-                        .map(|r| r.map_facet_values(ci))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        self.map_numeric_keys = (0..self.tail.map_numeric_count())
-            .map(|ci| {
-                UnionDict::build(
-                    &readers
-                        .iter()
-                        .map(|r| r.map_numeric_keys(ci))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        self.map_integer_keys = (0..self.tail.map_integer_count())
-            .map(|ci| {
-                UnionDict::build(
-                    &readers
-                        .iter()
-                        .map(|r| r.map_integer_keys(ci))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        self.map_unsigned_integer_keys = (0..self.tail.map_unsigned_integer_count())
-            .map(|ci| {
-                UnionDict::build(
-                    &readers
-                        .iter()
-                        .map(|r| r.map_unsigned_integer_keys(ci))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
+        self.facets = build_dicts(self.tail.facet_count(), &readers, |r, fi| {
+            r.facet_dictionary(fi)
+        });
+        (self.map_keys, self.map_key_reverse) =
+            build_key_dicts(self.tail.map_facet_count(), &readers, |r, ci| {
+                r.map_facet_keys(ci)
+            });
+        self.map_values = build_dicts(self.tail.map_facet_count(), &readers, |r, ci| {
+            r.map_facet_values(ci)
+        });
+        (self.map_numeric_keys, self.map_numeric_key_reverse) =
+            build_key_dicts(self.tail.map_numeric_count(), &readers, |r, ci| {
+                r.map_numeric_keys(ci)
+            });
+        (self.map_integer_keys, self.map_integer_key_reverse) =
+            build_key_dicts(self.tail.map_integer_count(), &readers, |r, ci| {
+                r.map_integer_keys(ci)
+            });
+        (
+            self.map_unsigned_integer_keys,
+            self.map_unsigned_integer_key_reverse,
+        ) = build_key_dicts(self.tail.map_unsigned_integer_count(), &readers, |r, ci| {
+            r.map_unsigned_integer_keys(ci)
+        });
     }
 
     /// The frozen part's values enter as the tail's did when it froze,
     /// then move to the frozen remap; the real tail syncs after them.
     fn freeze_frozen_dictionaries(&mut self) {
-        if let Some(frozen) = self.frozen.as_ref().map(|f| Arc::clone(&f.store)) {
-            for (fi, dict) in self.facets.iter_mut().enumerate() {
-                dict.sync_tail(frozen.facet_dictionary(fi));
-                dict.freeze_tail();
-            }
-            for (ci, dict) in self.map_keys.iter_mut().enumerate() {
-                dict.sync_tail(frozen.map_facet_keys(ci));
-                dict.freeze_tail();
-            }
-            for (ci, dict) in self.map_values.iter_mut().enumerate() {
-                dict.sync_tail(frozen.map_facet_values(ci));
-                dict.freeze_tail();
-            }
-            for (ci, dict) in self.map_numeric_keys.iter_mut().enumerate() {
-                dict.sync_tail(frozen.map_numeric_keys(ci));
-                dict.freeze_tail();
-            }
-            for (ci, dict) in self.map_integer_keys.iter_mut().enumerate() {
-                dict.sync_tail(frozen.map_integer_keys(ci));
-                dict.freeze_tail();
-            }
-            for (ci, dict) in self.map_unsigned_integer_keys.iter_mut().enumerate() {
-                dict.sync_tail(frozen.map_unsigned_integer_keys(ci));
-                dict.freeze_tail();
-            }
+        let Some(frozen) = self.frozen.as_ref().map(|f| Arc::clone(&f.store)) else {
+            return;
+        };
+        let parts = self.parts.len();
+        for (fi, dict) in self.facets.iter_mut().enumerate() {
+            dict.sync_tail(frozen.facet_dictionary(fi));
+            dict.freeze_tail();
         }
-    }
-
-    pub(super) fn rebuild_key_reverse(&mut self) {
-        let frozen = self.frozen.as_ref().map(|f| &*f.store);
-        self.map_key_reverse = self
-            .map_keys
-            .iter()
-            .enumerate()
-            .map(|(ci, dict)| {
-                KeyReverse::build(
-                    dict,
-                    frozen.map_or(0, |f| f.map_facet_keys(ci).len()),
-                    self.tail.map_facet_keys(ci).len(),
-                )
-            })
-            .collect();
-        self.map_numeric_key_reverse = self
-            .map_numeric_keys
-            .iter()
-            .enumerate()
-            .map(|(ci, dict)| {
-                KeyReverse::build(
-                    dict,
-                    frozen.map_or(0, |f| f.map_numeric_keys(ci).len()),
-                    self.tail.map_numeric_keys(ci).len(),
-                )
-            })
-            .collect();
-        self.map_integer_key_reverse = self
-            .map_integer_keys
-            .iter()
-            .enumerate()
-            .map(|(ci, dict)| {
-                KeyReverse::build(
-                    dict,
-                    frozen.map_or(0, |f| f.map_integer_keys(ci).len()),
-                    self.tail.map_integer_keys(ci).len(),
-                )
-            })
-            .collect();
-        self.map_unsigned_integer_key_reverse = self
-            .map_unsigned_integer_keys
-            .iter()
-            .enumerate()
-            .map(|(ci, dict)| {
-                KeyReverse::build(
-                    dict,
-                    frozen.map_or(0, |f| f.map_unsigned_integer_keys(ci).len()),
-                    self.tail.map_unsigned_integer_keys(ci).len(),
-                )
-            })
-            .collect();
+        freeze_store_key_dicts(parts, &mut self.map_keys, &mut self.map_key_reverse, |ci| {
+            frozen.map_facet_keys(ci)
+        });
+        for (ci, dict) in self.map_values.iter_mut().enumerate() {
+            dict.sync_tail(frozen.map_facet_values(ci));
+            dict.freeze_tail();
+        }
+        freeze_store_key_dicts(
+            parts,
+            &mut self.map_numeric_keys,
+            &mut self.map_numeric_key_reverse,
+            |ci| frozen.map_numeric_keys(ci),
+        );
+        freeze_store_key_dicts(
+            parts,
+            &mut self.map_integer_keys,
+            &mut self.map_integer_key_reverse,
+            |ci| frozen.map_integer_keys(ci),
+        );
+        freeze_store_key_dicts(
+            parts,
+            &mut self.map_unsigned_integer_keys,
+            &mut self.map_unsigned_integer_key_reverse,
+            |ci| frozen.map_unsigned_integer_keys(ci),
+        );
     }
 
     /// Fold the tail's new dictionary entries into the global ones. Runs
     /// after every ingest under the shard's write lock.
     pub fn sync_tail(&mut self) {
+        let tail = &self.tail;
         for (fi, dict) in self.facets.iter_mut().enumerate() {
-            dict.sync_tail(self.tail.facet_dictionary(fi));
+            dict.sync_tail(tail.facet_dictionary(fi));
         }
-        for (ci, dict) in self.map_keys.iter_mut().enumerate() {
-            dict.sync_tail(self.tail.map_facet_keys(ci));
-        }
+        sync_key_dicts(&mut self.map_keys, &mut self.map_key_reverse, |ci| {
+            tail.map_facet_keys(ci)
+        });
         for (ci, dict) in self.map_values.iter_mut().enumerate() {
-            dict.sync_tail(self.tail.map_facet_values(ci));
+            dict.sync_tail(tail.map_facet_values(ci));
         }
-        for (ci, dict) in self.map_numeric_keys.iter_mut().enumerate() {
-            dict.sync_tail(self.tail.map_numeric_keys(ci));
-        }
-        for (ci, dict) in self.map_integer_keys.iter_mut().enumerate() {
-            dict.sync_tail(self.tail.map_integer_keys(ci));
-        }
-        for (ci, dict) in self.map_unsigned_integer_keys.iter_mut().enumerate() {
-            dict.sync_tail(self.tail.map_unsigned_integer_keys(ci));
-        }
-        self.rebuild_key_reverse();
+        sync_key_dicts(
+            &mut self.map_numeric_keys,
+            &mut self.map_numeric_key_reverse,
+            |ci| tail.map_numeric_keys(ci),
+        );
+        sync_key_dicts(
+            &mut self.map_integer_keys,
+            &mut self.map_integer_key_reverse,
+            |ci| tail.map_integer_keys(ci),
+        );
+        sync_key_dicts(
+            &mut self.map_unsigned_integer_keys,
+            &mut self.map_unsigned_integer_key_reverse,
+            |ci| tail.map_unsigned_integer_keys(ci),
+        );
     }
 
     /// Freeze the tail for a seal: the tail becomes a read-only part at
@@ -318,6 +243,7 @@ impl SegmentedShard {
         if !same_tables!(&fresh, &self.tail) {
             return Err("a fresh tail must preserve the shard's field and column tables".into());
         }
+        self.sync_tail();
         let store = Arc::new(std::mem::replace(&mut self.tail, fresh));
         self.frozen = Some(Frozen {
             parents_colocated: std::mem::replace(&mut self.tail_parents_colocated, true),
@@ -337,7 +263,70 @@ impl SegmentedShard {
         {
             dict.freeze_tail();
         }
-        self.rebuild_key_reverse();
+        let parts = self.parts.len();
+        for rev in self
+            .map_key_reverse
+            .iter_mut()
+            .chain(self.map_numeric_key_reverse.iter_mut())
+            .chain(self.map_integer_key_reverse.iter_mut())
+            .chain(self.map_unsigned_integer_key_reverse.iter_mut())
+        {
+            rev.freeze_tail(parts);
+        }
         Ok(store)
+    }
+}
+
+/// Build `count` global dictionaries across the sealed readers.
+fn build_dicts<'a>(
+    count: usize,
+    readers: &[&'a crate::postings::Bm25Reader],
+    slice: impl Fn(&'a crate::postings::Bm25Reader, usize) -> &'a [String],
+) -> Vec<UnionDict> {
+    let mut scratch = Vec::with_capacity(readers.len());
+    (0..count)
+        .map(|ci| {
+            scratch.clear();
+            scratch.extend(readers.iter().map(|r| slice(r, ci)));
+            UnionDict::build(&scratch)
+        })
+        .collect()
+}
+
+/// Build `count` global map-key dictionaries and their sealed reverse tables.
+fn build_key_dicts<'a>(
+    count: usize,
+    readers: &[&'a crate::postings::Bm25Reader],
+    slice: impl Fn(&'a crate::postings::Bm25Reader, usize) -> &'a [String],
+) -> (Vec<UnionDict>, Vec<KeyReverse>) {
+    let dicts = build_dicts(count, readers, slice);
+    let reverse = dicts.iter().map(KeyReverse::build_sealed).collect();
+    (dicts, reverse)
+}
+
+/// Incrementally synchronize map-key dictionaries and their tail reverse tables.
+fn sync_key_dicts<'a>(
+    dicts: &mut [UnionDict],
+    reverse: &mut [KeyReverse],
+    slice: impl Fn(usize) -> &'a [String],
+) {
+    for (ci, (dict, rev)) in dicts.iter_mut().zip(reverse.iter_mut()).enumerate() {
+        dict.sync_tail(slice(ci));
+        rev.sync_tail(dict);
+    }
+}
+
+/// Populate and freeze map-key dictionaries and reverse tables for a held frozen store.
+fn freeze_store_key_dicts<'a>(
+    parts: usize,
+    dicts: &mut [UnionDict],
+    reverse: &mut [KeyReverse],
+    slice: impl Fn(usize) -> &'a [String],
+) {
+    for (ci, (dict, rev)) in dicts.iter_mut().zip(reverse.iter_mut()).enumerate() {
+        dict.sync_tail(slice(ci));
+        rev.sync_tail(dict);
+        dict.freeze_tail();
+        rev.freeze_tail(parts);
     }
 }
