@@ -2,11 +2,10 @@
 //! serving binary's panic policy.
 
 use std::os::unix::process::ExitStatusExt as _;
-use std::process::Command;
 
 use super::*;
 use crate::pb::node_service_server::NodeService as _;
-use crate::test_support::ForkGuarded as _;
+use crate::test_support::{reexecuted, reexecution, without_core_files, ForkGuarded as _};
 
 /// Names the parent to the child this test runs itself in.
 const CHILD_OF: &str = "PSEARCH_TEST_PANIC_UNDER_SHARD_LOCK";
@@ -48,17 +47,12 @@ fn panic_under_the_policy() {
 /// abort comes before any unwinding, so nothing ever sees the poison.
 #[test]
 fn a_panic_under_the_shard_write_lock_ends_the_process() {
-    let parent = std::os::unix::process::parent_id().to_string();
-    if std::env::var(CHILD_OF).is_ok_and(|spawned_by| spawned_by == parent) {
+    if reexecuted(CHILD_OF) {
         panic_under_the_policy();
         return;
     }
-    // The shell only turns core files off for the test it becomes.
-    let output = Command::new("sh")
-        .args(["-c", "ulimit -c 0 && exec \"$@\"", "sh"])
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", TEST, "--nocapture"])
-        .env(CHILD_OF, std::process::id().to_string())
+    let runner = without_core_files(std::env::current_exe().unwrap());
+    let output = reexecution(runner, CHILD_OF, TEST)
         .output_guarded()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

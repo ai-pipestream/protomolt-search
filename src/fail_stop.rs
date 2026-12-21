@@ -12,8 +12,8 @@
 //! supervisor sees a dead process to restart, which opens every shard from
 //! what is durable.
 //!
-//! This is wiring for a binary's entry point. The library never installs
-//! it: an embedding host and a test keep their own handling.
+//! This is wiring for a binary's entry point. Nothing in the library
+//! installs it, so an embedding host keeps its own handling.
 
 use std::io::Write as _;
 
@@ -21,13 +21,13 @@ use std::io::Write as _;
 pub(crate) const NOTICE: &str =
     "a panic ends the serving process: aborting so the supervisor restarts it";
 
-/// End this process on its first panic, on whichever thread: the panic is
-/// reported as it was before, then the process aborts without unwinding.
+/// End this process on its first panic, on whichever thread: the hook in
+/// place reports the panic, then the process aborts without unwinding.
 pub fn install() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         report(panic);
-        // The abort does not wait on a standard error that is gone.
+        // A notice that cannot be written does not stop the abort.
         let _ = writeln!(std::io::stderr(), "{NOTICE}");
         std::process::abort();
     }));

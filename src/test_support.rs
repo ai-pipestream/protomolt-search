@@ -107,15 +107,11 @@ impl ForkGuarded for Command {
 /// without testing anything.
 #[cfg(test)]
 pub(crate) fn reexecuted_alone(marker: &str, test: &str, what: &str) -> bool {
-    let parent = std::os::unix::process::parent_id().to_string();
-    if std::env::var(marker).is_ok_and(|spawned_by| spawned_by == parent) {
+    if reexecuted(marker) {
         return false;
     }
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(marker, std::process::id().to_string())
-        .output_guarded()
-        .unwrap();
+    let runner = Command::new(std::env::current_exe().unwrap());
+    let output = reexecution(runner, marker, test).output_guarded().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -128,6 +124,36 @@ pub(crate) fn reexecuted_alone(marker: &str, test: &str, what: &str) -> bool {
         "isolated {what} test did not run {test}:\n{stdout}"
     );
     true
+}
+
+/// Whether this process is the child a [`reexecution`] under `marker`
+/// spawns: the one that finds its parent's id there.
+#[cfg(test)]
+pub(crate) fn reexecuted(marker: &str) -> bool {
+    let parent = std::os::unix::process::parent_id().to_string();
+    std::env::var(marker).is_ok_and(|spawned_by| spawned_by == parent)
+}
+
+/// `runner`, which starts this lib test binary, told to run the named
+/// test alone as the child [`reexecuted`] recognizes.
+#[cfg(test)]
+pub(crate) fn reexecution(mut runner: Command, marker: &str, test: &str) -> Command {
+    runner
+        .args(["--exact", test, "--nocapture"])
+        .env(marker, std::process::id().to_string());
+    runner
+}
+
+/// `program` started with core files off, for a child that is meant to
+/// abort: a host that keeps core files would collect one per run. The
+/// shell sets the limit and becomes the program, so the child's id and
+/// exit status are the program's own.
+pub fn without_core_files(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "ulimit -c 0 && exec \"$@\"", "sh"])
+        .arg(program);
+    command
 }
 
 /// Descriptors a child may have: past this the hook rejects (`EMFILE`)

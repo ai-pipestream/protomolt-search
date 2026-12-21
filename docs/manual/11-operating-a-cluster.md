@@ -76,22 +76,29 @@ Run every serving process under a supervisor that restarts it after an abnormal
 exit (`Restart=on-failure` under systemd, a restart policy on a container). The
 restart is a restart after a crash: each shard opens from what is durable.
 `Flush` is the durability point, so rows ingested since the last acknowledged
-`Flush` are lost, and the open treats whatever the abort interrupted as it
-treats a crash at that point.
+`Flush` are not promised: the tail that was never sealed is lost, and only
+rows a tail seal had already published can outlast the abort. The open treats
+whatever the abort interrupted as it treats a crash at that point.
 
-An abort writes a core file where the host keeps them, and a serving process is
-as large as its indexes. Set the core limit on purpose (`LimitCORE=0` under
-systemd, `ulimit -c 0` in a shell) unless you want the file.
+A supervisor also bounds restarts. systemd by default gives up on a unit that
+starts more than five times in ten seconds, which a panic at every start, or a
+client that retries a request that panics, can reach. Set `RestartSec` and the
+start limit (`StartLimitBurst`, `StartLimitIntervalSec`) for how a crash loop
+should look on your hosts.
+
+An abort writes a core file where the host keeps them, and a serving process
+can be large. Set the core limit on purpose (`LimitCORE=0` under systemd,
+`ulimit -c 0` in a shell) unless you want the file.
 
 A request that reaches a panic is a bug: report it with the panic report from
 standard error. Until it is fixed, every such request ends the process it
 reaches, and the supervisor's restart count shows it.
 
 The policy is the serving process's own. The operator subcommands (`raft-*`,
-`configure-backend`) and the `console` binary keep Rust's default, where a
-panic ends the task or thread it is on. The embedded runtime installs nothing:
-its mobile bridge answers a panic as an internal error, and the host app
-decides what follows.
+`configure-backend`) run one call and exit, and keep Rust's default. So does
+the `console` binary, where a panic ends the task it is on: it holds no shard
+and no lease. The embedded runtime installs nothing: its mobile bridge answers
+a panic as an internal error, and the host app decides what follows.
 
 ## Replicas
 
