@@ -83,11 +83,48 @@ async fn a_delete_flushed_during_a_compaction_survives_a_crash_after_it() {
     .unwrap();
 }
 
+/// A delete no flush reported, logged behind a row while a compaction
+/// ran, does not hold the cutover back when a document awaiting its
+/// vector keeps the closing flush from sealing: nothing reported is at
+/// risk, and a crash cuts the unflushed row and delete as it would have
+/// before the compaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cutover_over_a_delete_no_flush_reported_commits() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("cutover-unreported-delete");
+        flush_rows(&node, "row", 4);
+        segment_staging_hook::install_at(
+            Point::CaughtUp,
+            config.index_path.clone().unwrap(),
+            |node| {
+                append_rows(node, "late", 1);
+                delete_row(node, 2);
+                append_a_document_awaiting_its_vector(node);
+                Ok(())
+            },
+        );
+        node.compact_shard(&CompactShardRequest::default()).unwrap();
+        assert_eq!(served_texts(&node).len(), 5, "row 2 is deleted");
+        crash_with_a_synced_log(node);
+
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_eq!(served_texts(&node).len(), 4, "the compacted rows");
+        let log = replayable_log(&config, &node);
+        assert_eq!(flush_markers(&log), vec![4]);
+        assert_eq!(tombstone_records(&log), 0);
+        compacts_to_what_it_serves(&node);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
 /// A shard whose compaction cut over with its closing flush refused: a
-/// row and then a delete, each acknowledged by a flush while the build
-/// ran, reached the rewritten generation behind one another, and a
-/// document still awaiting its vector keeps the closing flush from
-/// sealing the row ahead of the delete.
+/// delete, a row and a second delete, each acknowledged by a flush while
+/// the build ran, reached the rewritten generation behind one another,
+/// and a document still awaiting its vector keeps the closing flush from
+/// sealing the row ahead of the second delete.
 fn cut_over_behind_a_flushed_row_and_delete(label: &str) -> (NodeConfig, NodeServiceImpl) {
     let (config, node) = wal_shard(label);
     flush_rows(&node, "row", 4);
@@ -95,6 +132,8 @@ fn cut_over_behind_a_flushed_row_and_delete(label: &str) -> (NodeConfig, NodeSer
         Point::CaughtUp,
         config.index_path.clone().unwrap(),
         |node| {
+            delete_row(node, 1);
+            node.flush_index().map_err(|refusal| refusal.to_string())?;
             append_rows(node, "acked", 1);
             node.flush_index().map_err(|refusal| refusal.to_string())?;
             delete_row(node, 2);
@@ -137,10 +176,10 @@ async fn a_cutover_that_would_strand_a_flushed_delete_stays_pending() {
         crash_with_a_synced_log(node);
 
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        let kept = ["acked0 common", "row0 common", "row1 common", "row3 common"];
+        let kept = ["acked0 common", "row0 common", "row3 common"];
         assert_eq!(sorted(served_texts(&node)), kept.map(String::from));
         let log = replayable_log(&config, &node);
-        assert_eq!(tombstone_records(&log), 1);
+        assert_eq!(tombstone_records(&log), 2);
         compacts_again_to_what_it_serves(&config, &node);
         drop(node);
         remove_shard(&config);
@@ -171,13 +210,12 @@ async fn a_flush_completes_the_pending_cutover_once_its_tail_seals() {
             "acked0 common",
             "documents first",
             "row0 common",
-            "row1 common",
             "row3 common",
         ];
         assert_eq!(sorted(served_texts(&node)), kept.map(String::from));
         let log = replayable_log(&config, &node);
-        assert_eq!(flush_markers(&log), vec![4, 6]);
-        assert_eq!(tombstone_records(&log), 1);
+        assert_eq!(flush_markers(&log), vec![4, 4, 6]);
+        assert_eq!(tombstone_records(&log), 2);
         compacts_again_to_what_it_serves(&config, &node);
         drop(node);
         remove_shard(&config);

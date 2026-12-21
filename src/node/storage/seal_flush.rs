@@ -124,11 +124,19 @@ fn persist_live_docs(
 
 /// A flush that seals every row it finds fences every delete logged
 /// before it; one that did not must not report them flushed. A cutover's
-/// closing flush refuses the same way, before the overlay and before the
-/// cutover commits: the generation it replaced still holds those deletes
-/// and the rows ahead of them.
-fn refuse_a_stranded_tombstone(guard: &ShardState, acknowledged: u64) -> Result<(), Status> {
-    if super::seal_fence::strands_a_tombstone_through(guard, acknowledged) {
+/// closing flush reports nothing new, and refuses only for a delete an
+/// earlier flush reported: until it commits, the generation the cutover
+/// replaced still holds that delete behind its own durable point.
+fn refuse_a_stranded_tombstone(
+    guard: &ShardState,
+    mode: TailSeal,
+    logged_before: u64,
+) -> Result<(), Status> {
+    let through = match (mode, guard.wal.as_ref()) {
+        (TailSeal::Deferred, Some(wal)) => wal.acknowledged_clock(),
+        _ => logged_before,
+    };
+    if super::seal_fence::strands_a_tombstone_through(guard, through) {
         return Err(Status::failed_precondition(
             "a delete logged before this flush follows a row the flush could not seal, so a \
              crash would bring the deleted row back; flush again once that row is complete",
@@ -156,8 +164,9 @@ impl NodeServiceImpl {
     }
 
     /// The flush that closes a compaction cutover: a tail caught between a
-    /// row's documents and its vectors stays in place for the next flush
-    /// instead of refusing the cutover's completion.
+    /// row's documents and its vectors stays in place for the next flush.
+    /// It refuses, and leaves the cutover pending, only when that tail
+    /// keeps a delete an earlier flush reported from becoming durable.
     pub(crate) fn flush_closing_cutover(&self) -> Result<FlushResponse, Status> {
         self.flush_index_with(TailSeal::Deferred)
     }
@@ -191,7 +200,7 @@ impl NodeServiceImpl {
         write_empty_tail(&guard, &config_path)?;
         let (clear, rows) = (tail_is_clear(&guard), sealed_rows(&guard));
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
-        refuse_a_stranded_tombstone(&guard, acknowledged)?;
+        refuse_a_stranded_tombstone(&guard, mode, acknowledged)?;
         persist_live_docs(
             &mut guard,
             &live_docs_sidecar_path(&config_path),
@@ -202,6 +211,9 @@ impl NodeServiceImpl {
             || guard.exact_vectors.is_some()
             || guard.bm25.is_some();
         self.complete_flush(&mut guard)?;
+        if mode != TailSeal::Deferred {
+            super::seal_fence::acknowledge_through(&mut guard, acknowledged);
+        }
         Ok(FlushResponse {
             path: config_path.display().to_string(),
             num_vectors,

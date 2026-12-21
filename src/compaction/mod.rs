@@ -204,6 +204,9 @@ struct Shadow {
     staged: Vec<SegmentMetadata>,
     tail_records: u64,
     epoch_at_open: u64,
+    /// `(source clock, shadow clock)` of each delete and replacement the
+    /// tail applied, in the order logged.
+    tailed_retirements: Vec<(u64, u64)>,
 }
 
 /// The layout every compaction response reports.

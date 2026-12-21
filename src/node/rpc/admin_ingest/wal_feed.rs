@@ -12,25 +12,11 @@ struct PrefixHealth {
 }
 
 /// The records after a requested clock plus the watermark they were read under.
-pub(in crate::node) struct WalPrefix {
+struct WalPrefix {
     generation: u64,
     high_watermark: u64,
-    durable_clock: u64,
     records: Vec<crate::pb::wal::WalRecord>,
     health: PrefixHealth,
-}
-
-impl WalPrefix {
-    /// Whether the prefix may go to a replica: it runs to the watermark,
-    /// and a reopen of this shard would keep every record in it.
-    pub(in crate::node) fn is_durable_from(&self, after_clock: u64) -> bool {
-        let complete = self.high_watermark == after_clock
-            || self
-                .records
-                .last()
-                .is_some_and(|record| record.clock == self.high_watermark);
-        complete && self.durable_clock == self.high_watermark
-    }
 }
 
 fn spawn_wal_feed(
@@ -40,7 +26,6 @@ fn spawn_wal_feed(
     let WalPrefix {
         generation,
         high_watermark,
-        durable_clock: _,
         records,
         health,
     } = prefix;
@@ -82,10 +67,7 @@ fn spawn_wal_feed(
 impl NodeServiceImpl {
     /// Read the WAL records after `req.after_clock` and the shard health they
     /// correspond to, under one read lock.
-    pub(in crate::node) fn read_wal_prefix(
-        &self,
-        req: &ReadWalRequest,
-    ) -> Result<WalPrefix, Status> {
+    fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let guard = read_shard(&self.state);
         let wal = guard.wal.as_ref().ok_or_else(|| {
             Status::failed_precondition("this shard has no WAL; live catch-up is unavailable")
@@ -130,7 +112,6 @@ impl NodeServiceImpl {
         Ok(WalPrefix {
             generation: wal.generation(),
             high_watermark: wal.high_watermark(),
-            durable_clock: wal.durable_clock(),
             records,
             health: PrefixHealth {
                 num_vectors,
@@ -142,8 +123,7 @@ impl NodeServiceImpl {
         })
     }
 
-    /// Flush until the records read end exactly at the advertised
-    /// watermark and that watermark is the log's durable point.
+    /// Flush until the records read end exactly at the advertised watermark.
     async fn durable_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         loop {
             let needs_flush = self
@@ -162,12 +142,16 @@ impl NodeServiceImpl {
                     })??;
             }
             let prefix = self.read_wal_prefix(req)?;
-            // A writer can append after the check above and before the read
-            // lock, or while the flush sealed. Its record then trails the
-            // watermark in a buffer, or lies past the last point a reopen
-            // keeps. Never advertise that watermark: retry, which flushes
-            // again and makes the whole index/WAL prefix durable first.
-            if prefix.is_durable_from(req.after_clock) {
+            // A writer can append after the dirty check and before the read
+            // lock. Its buffered bytes then trail the in-memory watermark.
+            // Never advertise that watermark: retry, which sees dirty=true
+            // and makes the whole index/WAL prefix durable first.
+            if prefix.high_watermark == req.after_clock
+                || prefix
+                    .records
+                    .last()
+                    .is_some_and(|record| record.clock == prefix.high_watermark)
+            {
                 return Ok(prefix);
             }
             tokio::task::yield_now().await;

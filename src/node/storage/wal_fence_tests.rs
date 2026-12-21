@@ -227,34 +227,8 @@ async fn a_rotated_log_reopens_at_its_snapshot_marker() {
     .unwrap();
 }
 
-/// A row a writer logged while a flush sealed is on disk and unsealed: a
-/// prefix that ends at it is not one ReadWal hands out, and the next
-/// flush makes it one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prefix_past_the_durable_point_is_not_exported() {
-    tokio::task::spawn_blocking(|| {
-        let (config, node) = wal_shard("fence-read-wal-unsealed");
-        flush_rows(&node, "row", 4);
-        append_rows(&node, "unsealed", 1);
-        let mut guard = write_shard(&node.state);
-        guard.wal.as_mut().expect("a WAL shard").flush().unwrap();
-        drop(guard);
-        let request = ReadWalRequest {
-            generation: 0,
-            after_clock: 0,
-        };
-        assert!(!node.read_wal_prefix(&request).unwrap().is_durable_from(0));
-        node.flush_index().unwrap();
-        assert!(node.read_wal_prefix(&request).unwrap().is_durable_from(0));
-        drop(node);
-        remove_shard(&config);
-    })
-    .await
-    .unwrap();
-}
-
-/// ReadWal flushes until the log ends at its durable point, so a quiet
-/// shard never sends a replica a record it would cut at its next open.
+/// ReadWal flushes first when the log runs past its durable point, so a
+/// quiet shard never sends a replica a record it would cut at its next open.
 /// The delete here is synced, as a compaction's tail pass leaves it, with
 /// no marker after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

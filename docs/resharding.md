@@ -112,9 +112,14 @@ the overlay file. `Flush` writes that file without the deletes past the
 marker in force and refuses with `FAILED_PRECONDITION` when a delete
 logged before it began is still past that marker, which takes a row it
 could not seal: a part an earlier failed seal left frozen ahead of a tail
-caught mid-row, or such a tail at a compaction's closing flush. `ReadWal`
-flushes until the log ends at the marker in force and hands out only a
-prefix that ends there, so neither holds what a reopen would cut.
+caught mid-row. A compaction's closing flush, which leaves such a tail
+in place, refuses the same way only for a delete an earlier `Flush`
+acknowledged. `ReadWal` flushes first whenever the log runs past the
+marker in force, so on a quiet shard it hands out nothing a reopen would
+cut. A record a writer logs while that flush runs can still be handed
+out ahead of the flush that makes it durable, and while a row waits for
+its vectors the flush, and `ReadWal` with it, refuses naming the tail's
+counts.
 
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open

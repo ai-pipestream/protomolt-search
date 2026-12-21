@@ -116,6 +116,14 @@ pub(super) fn strands_a_tombstone_through(guard: &ShardState, clock: u64) -> boo
     })
 }
 
+/// A flush that returns reports every delete and replacement logged up
+/// to `clock`, where it began, durable.
+pub(super) fn acknowledge_through(guard: &mut ShardState, clock: u64) {
+    if let Some(wal) = guard.wal.as_mut() {
+        wal.note_acknowledged(clock);
+    }
+}
+
 /// The end of a flush: with no row left unsealed, everything the log
 /// holds is in the shard's files, so a flush marker for the `sealed_rows`
 /// goes in unless the log ends at one. The log is synced, and the last

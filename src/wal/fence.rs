@@ -48,6 +48,9 @@ pub(super) struct FenceLedger {
     /// Rows the log retired up to the point a reopen kept, for the node
     /// to retire again; see [`Recovery::tombstones`].
     recovered: Vec<u64>,
+    /// Every delete and replacement up to this clock was reported
+    /// durable by a flush, here or in the generation this one rewrote.
+    acknowledged: u64,
 }
 
 impl FenceLedger {
@@ -69,6 +72,7 @@ impl FenceLedger {
             last_marker: recovery.fence_clock,
             fenced_rows: Some(sealed_rows),
             recovered: recovery.tombstones,
+            acknowledged: recovery.fence_clock,
             ..Self::default()
         }
     }
@@ -239,6 +243,18 @@ impl WalWriter {
             .iter()
             .filter(move |(logged, _)| *logged > clock)
             .copied()
+    }
+
+    /// The clock through which a flush reported this log's deletes and
+    /// replacements durable.
+    pub(crate) fn acknowledged_clock(&self) -> u64 {
+        self.fence.acknowledged
+    }
+
+    /// A flush reported every delete and replacement up to `clock`
+    /// durable.
+    pub(crate) fn note_acknowledged(&mut self, clock: u64) {
+        self.fence.acknowledged = self.fence.acknowledged.max(clock);
     }
 
     /// The rows the reopened log retired up to its durable point, handed

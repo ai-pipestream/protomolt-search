@@ -1152,7 +1152,8 @@ sequence per file and a generation-wide logical clock, written after the mutatio
 lock. Writes are
 buffered; a seal, a Flush, a compaction's catch-up, the first publication
 of a binding and a generation rotation fsync (a seal with the shard lock
-released), and the log is never on the search path. A
+released, but for a shard's first binding), and the log is never on the
+search path. A
 `FlushMarker` names the rows the catalog seals at a point of the log: one
 is written before a sealed tail publishes its segment, at the end of a
 Flush that leaves no row unsealed, and ahead of the first unsealed row that

@@ -208,19 +208,17 @@ async fn a_delete_of_an_unsealed_row_does_not_outlive_it() {
     .unwrap();
 }
 
-/// A flush that cannot seal a row refuses rather than acknowledge the
-/// delete logged after it: the delete is past the last point a reopen
-/// keeps, and it is cut with the row.
+/// A cutover's closing flush reports nothing durable. A delete no flush
+/// reported, logged after a row it cannot seal, stays out of the overlay
+/// it writes and is cut with the row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_flush_refuses_a_delete_behind_a_row_it_cannot_seal() {
+async fn a_delete_no_flush_reported_is_cut_with_the_unsealed_row_before_it() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = wal_shard("clock-delete-over-tail");
         flush_rows(&node, "row", 4);
         append_a_document_awaiting_its_vector(&node);
         delete_row(&node, 1);
-        let refusal = node.flush_closing_cutover().unwrap_err();
-        assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
-        assert!(refusal.message().contains("flush again"), "{refusal:?}");
+        node.flush_closing_cutover().unwrap();
         crash_with_a_synced_log(node);
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(served_texts(&node).len(), 4);

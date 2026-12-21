@@ -256,6 +256,7 @@ impl NodeServiceImpl {
             staged: staged.to_vec(),
             tail_records: 0,
             epoch_at_open,
+            tailed_retirements: Vec::new(),
         })
     }
 
