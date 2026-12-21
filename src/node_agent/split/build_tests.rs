@@ -110,13 +110,14 @@ async fn child_slot_offsets(agent: &NodeAgent, plan: &ClusterPlan) -> Vec<u64> {
 
 #[tokio::test]
 async fn children_start_above_a_larger_sibling_the_plan_is_behind_on() {
-    // The sibling's five ids run from MEBI - 3 up to MEBI + 1.
+    // The sibling's five ids run from MEBI - 4 up to MEBI itself: the
+    // children start above the last id, not on it.
     let agent = agent(vec![
         shard("s0", 0, 2).await,
-        shard("s1", MEBI - 3, 5).await,
+        shard("s1", MEBI - 4, 5).await,
     ]);
     // The plane last heard of the sibling at one row, or not at all.
-    for sibling in [Some(record("s1", MEBI - 3, 1)), None] {
+    for sibling in [Some(record("s1", MEBI - 4, 1)), None] {
         let plan = ClusterPlan {
             replicas: std::iter::once(record("s0", 0, 2)).chain(sibling).collect(),
             ..Default::default()
@@ -138,11 +139,12 @@ async fn children_of_the_only_shard_start_on_the_next_span() {
     assert_eq!(child_slot_offsets(&agent, &plan).await, [MEBI, 2 * MEBI]);
 }
 
-/// A shard's ceiling is the top id it has handed out: by whichever of
-/// its two row counters is ahead, and with the rows it has deleted.
+/// A shard's ceiling is one past the last id it has handed out: by
+/// whichever of its two row counters is ahead, and with the rows it has
+/// deleted.
 #[tokio::test]
 async fn a_siblings_ceiling_counts_its_vectors_and_its_deleted_rows() {
-    let (vectors_only, mut client) = empty_shard("s1", MEBI - 3).await;
+    let (vectors_only, mut client) = empty_shard("s1", MEBI - 4).await;
     let vectors = AddVectorsRequest {
         vectors: (0..5 * DIM).map(|i| (i % 7) as f32 + 1.0).collect(),
         dim: DIM as u32,
@@ -154,16 +156,16 @@ async fn a_siblings_ceiling_counts_its_vectors_and_its_deleted_rows() {
         .unwrap();
     assert_eq!(counts(&vectors_only).await, (5, 0, 5));
 
-    let (tombstoned, mut client) = empty_shard("s1", MEBI - 3).await;
+    let (tombstoned, mut client) = empty_shard("s1", MEBI - 4).await;
     add_documents(&mut client, 5).await;
     let delete = DeleteDocumentsRequest {
-        doc_ids: vec![MEBI - 3, MEBI - 2],
+        doc_ids: vec![MEBI - 4, MEBI - 3],
         ..Default::default()
     };
     client.delete_documents(delete).await.unwrap();
     assert_eq!(counts(&tombstoned).await, (0, 5, 3));
 
-    // Either way the sibling's ids run up to MEBI + 1.
+    // Either way the sibling's last id is MEBI.
     for sibling in [vectors_only, tombstoned] {
         let agent = agent(vec![shard("s0", 0, 2).await, sibling]);
         let plan = ClusterPlan {
