@@ -28,9 +28,10 @@
 //! `Host` must be a loopback name, which a DNS name rebound to this
 //! machine is not, and an `Origin`, when the request carries one, must be
 //! the console's own. A request with a loopback `Host` and no `Origin`
-//! is served, and a browser sends one for another site's image or script
-//! tag: it reaches the explorer's `GET` routes (the convenience reads and
-//! the server streams), and its page cannot read the answer.
+//! is served, and a browser sends one when another site links to, frames
+//! or embeds an address of the console: that reaches the explorer's `GET`
+//! routes (the operator pages, the convenience reads and the server
+//! streams), and the other site cannot read the bodies.
 //!
 //! The HTTP side is hand-rolled HTTP/1.1: persistent connections with
 //! pipelined requests answered in order, `Content-Length` and chunked

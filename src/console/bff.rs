@@ -187,12 +187,12 @@ pub(super) fn guard(ctx: &Ctx, request: &HttpRequest) -> Result<(), BffError> {
     guard_page(ctx, request)
 }
 
-/// Refuses what a page that is not this console's could send. On a
-/// loopback console `Host` must be a loopback name, which a rebound DNS
-/// name is not; that page is same-origin with the name it rebound, so the
-/// `Origin` check alone passes it. An `Origin` must be the authority in
-/// `Host`. Every route that forwards a call with the console's
-/// credentials runs this: the BFF and the raw explorer.
+/// The check the BFF and the raw explorer run before a call is forwarded
+/// with the console's credentials. On a loopback console `Host` must be a
+/// loopback name, which a DNS name rebound to this machine is not; a page
+/// under such a name is same-origin with it, so the `Origin` comparison
+/// alone passes it. An `Origin`, when present, must name the authority in
+/// `Host`. A request with a loopback `Host` and no `Origin` passes.
 pub(super) fn guard_page(ctx: &Ctx, request: &HttpRequest) -> Result<(), BffError> {
     let denied = |m: String| Err(BffError::new(Code::PermissionDenied, m));
     let host = request.headers.host.as_deref().unwrap_or_default();

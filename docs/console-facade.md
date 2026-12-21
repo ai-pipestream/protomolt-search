@@ -66,9 +66,10 @@ window on the channel all calls share.
 
 ## The request check
 
-Every `/api` route, the event streams included, and the `/explorer`
-and `/dashboard` pages forward calls with the facade's own credentials
-or lead to them. Each request to one is checked before anything is
+The `/api` routes and the `/explorer` and `/dashboard` pages are the
+operator's surface. They answer 404 unless the facade runs with
+`--enable-raw-explorer`, and the calls they forward carry the facade's
+own credentials. Each request to one is checked before anything is
 forwarded and answers 403 `PERMISSION_DENIED` unless:
 
 - the `Host` header is a loopback name: `localhost`, an address in
@@ -78,9 +79,12 @@ forwarded and answers 403 `PERMISSION_DENIED` unless:
   authority as `Host`. A page of another site carries its own.
 
 A request with a loopback `Host` and no `Origin` is served. A browser
-sends such a `GET` for an image or script tag on another site's page,
-so that page can start `/api/health`, `/api/config`, `/api/describe`
-and the `GET` form of an event stream; it cannot read what they answer.
+sends such a `GET` when another site's page links to an address of the
+facade, frames it, or embeds it as an image or a classic script. That
+site can open `/explorer` and `/dashboard` that way (framed too: the
+facade sends no frame policy) and start `/api/health`, `/api/config`,
+`/api/describe` and the `GET` form of an event stream. It cannot read
+the bodies of the answers.
 
 ## The UI
 
