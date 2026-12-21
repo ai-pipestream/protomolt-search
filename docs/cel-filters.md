@@ -85,6 +85,16 @@ dictionary is written in byte order at flush, and a file whose
 dictionary predates that refuses them by name rather than walking
 strings per document.
 
+Two ceilings bound the text itself, each a refusal at INVALID_ARGUMENT:
+`cel::MAX_SOURCE_BYTES` (1 MiB) on its length, checked before lexing,
+and `cel::MAX_NESTING` (64 levels) on its depth. A parenthesis, `!`,
+unary minus, list, argument list or map key opens a level, and so does
+a method call on a result. The parser recurses once per level, so
+without the ceiling a few kilobytes of `(` exhaust the handler's stack,
+which aborts the process instead of failing the request. The compiled
+tree's own caps (`filter::MAX_DEPTH`, `filter::MAX_LEAVES`) apply after
+these, as before.
+
 ## Three-valued semantics: the one deliberate deviation
 
 Stock CEL ERRORS on a missing field; proto-default semantics would
@@ -216,6 +226,12 @@ also carries facet counts.
 - `src/cel.rs`: every compiled construct against hand-built trees,
   CEL precedence pins, every refusal by name, RFC 3339 to
   epoch-micros at the epoch, leap day, offsets, fraction flooring.
+- `src/cel/limit_tests.rs`: the nesting ceiling at and one past its
+  edge for every construct that opens a level, the byte ceiling, and,
+  in child processes, hostile nesting refused on a default thread
+  stack and the deepest accepted nesting within half of one.
+- `tests/query_api/filter_limits.rs`: text past either ceiling is
+  INVALID_ARGUMENT on the lexical, vector, hybrid and query routes.
 - `tests/cel_filters.rs`: the distributed selection matrix over a
   three-shard fleet (shard 2 column-less), per-shard dictionary
   divergence, the honest-empty value typo, floor seeding under

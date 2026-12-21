@@ -72,6 +72,12 @@ functions, `matches()`, unknown functions (`math.foo()` refuses naming
 `==`/`!=` operand), lists. The refusal names the construct and, where
 one exists, the supported alternative.
 
+The text is bounded as filter text is (`docs/cel-filters.md`): 1 MiB
+long and 64 levels deep. Here the ternary's else-branch opens a level
+too, and so does each operator that takes the expression before it as
+its left operand, so `a + b + c` is two levels. The compiled tree's own
+32-level cap applies after.
+
 ## 2. Typing: stock CEL's, finished per shard
 
 CEL does not coerce: int arithmetic with a double is an error, so it is
