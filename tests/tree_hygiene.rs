@@ -115,9 +115,12 @@ fn measured_files() -> Vec<(String, usize)> {
     measured
 }
 
+/// An `(path, ceiling)` list in the form of `OVERSIZED`.
+type List<'a> = &'a [(&'a str, usize)];
+
 /// The verdict on one file: `Err` fails the test, `Ok(Some(_))` is a warning.
-fn judge(rel: &str, lines: usize) -> Result<Option<String>, String> {
-    let listed = OVERSIZED.iter().find(|(p, _)| *p == rel).map(|(_, c)| *c);
+fn judge(list: List<'_>, rel: &str, lines: usize) -> Result<Option<String>, String> {
+    let listed = list.iter().find(|(p, _)| *p == rel).map(|(_, c)| *c);
     match listed {
         Some(_) if lines <= CEILING => Err(format!(
             "{rel}: {lines} lines is within the ceiling of {CEILING}; \
@@ -166,23 +169,26 @@ fn oversized_table_is_well_formed() {
     }
 }
 
+/// The entries of `list` naming no measured file.
+fn stale_entries(list: List<'_>, measured: &[(String, usize)]) -> Vec<String> {
+    let stale = list
+        .iter()
+        .filter(|(path, _)| !measured.iter().any(|(rel, _)| rel == path));
+    let message = |(path, _): &(&str, usize)| {
+        format!("{path}: listed in tree_hygiene/oversized.rs but not measured; remove its entry")
+    };
+    stale.map(message).collect()
+}
+
 #[test]
 fn source_files_stay_under_their_line_ceilings() {
     let measured = measured_files();
-    let mut failures = Vec::new();
+    let mut failures = stale_entries(OVERSIZED, &measured);
     let mut warnings = Vec::new();
     for (rel, lines) in &measured {
-        match judge(rel, *lines) {
+        match judge(OVERSIZED, rel, *lines) {
             Ok(warning) => warnings.extend(warning),
             Err(failure) => failures.push(failure),
-        }
-    }
-    for (path, _) in OVERSIZED {
-        if !measured.iter().any(|(rel, _)| rel == path) {
-            failures.push(format!(
-                "{path}: listed in tree_hygiene/oversized.rs but not measured; \
-                 remove its entry"
-            ));
         }
     }
     if !warnings.is_empty() {
@@ -191,6 +197,7 @@ fn source_files_stay_under_their_line_ceilings() {
         let text = format!("tree hygiene warnings:\n  {}\n", warnings.join("\n  "));
         let _ = std::io::stderr().write_all(text.as_bytes());
     }
+    failures.sort();
     assert!(
         failures.is_empty(),
         "tree hygiene failures:\n  {}",
@@ -200,26 +207,76 @@ fn source_files_stay_under_their_line_ceilings() {
 
 #[test]
 fn a_file_is_judged_by_the_ceiling_or_by_its_entry() {
-    let (listed, size) = OVERSIZED[0];
-    assert_eq!(judge(listed, size), Ok(None));
-    assert!(judge(listed, size + 1).is_err(), "a listed file grew");
+    let list: List<'_> = &[("tests/big.rs", 700)];
+    assert_eq!(judge(list, "tests/big.rs", 700), Ok(None));
     assert!(
-        judge(listed, size - 1).is_err(),
+        judge(list, "tests/big.rs", 701).is_err(),
+        "a listed file grew"
+    );
+    assert!(
+        judge(list, "tests/big.rs", 699).is_err(),
         "the entry must follow it down"
     );
-    assert!(judge(listed, CEILING).is_err(), "the entry must go");
+    assert!(
+        judge(list, "tests/big.rs", CEILING).is_err(),
+        "the entry must go"
+    );
     let new = "src/new_module.rs";
     assert!(
-        matches!(judge(new, CEILING), Ok(Some(_))),
+        matches!(judge(list, new, CEILING), Ok(Some(_))),
         "over the warning line"
     );
-    assert_eq!(judge(new, WARN_AT), Ok(None));
+    assert_eq!(judge(list, new, WARN_AT), Ok(None));
     assert!(
-        judge(new, CEILING + 1).is_err(),
+        judge(list, new, CEILING + 1).is_err(),
         "a new file over the ceiling"
     );
-    assert!(is_generated(
-        "ui/src/gen/ai/protomolt/search/v1/search_pb.ts"
-    ));
-    assert!(!is_generated("ui/src/sse.ts"));
+    let measured = [("tests/big.rs".to_string(), 700)];
+    assert!(stale_entries(list, &measured).is_empty());
+    assert_eq!(
+        stale_entries(list, &[]).len(),
+        1,
+        "an entry without its file"
+    );
+}
+
+#[test]
+fn the_walk_measures_hand_written_sources_and_skips_the_rest() {
+    let dir = std::env::temp_dir().join(format!("tree-hygiene-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for rel in [
+        "a.rs",
+        "b/c.ts",
+        "d.js",
+        "e.mjs",
+        "f.txt",
+        "target/g.rs",
+        "b/node_modules/h.js",
+    ] {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create the fixture");
+        fs::write(path, "x\n").expect("write the fixture");
+    }
+    let mut files = Vec::new();
+    collect(&dir, &mut files);
+    let mut found: Vec<_> = files.iter().map(|path| relative(&dir, path)).collect();
+    found.sort();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(found, ["a.rs", "b/c.ts", "d.js", "e.mjs"]);
+
+    let measured: Vec<_> = measured_files().into_iter().map(|(rel, _)| rel).collect();
+    let sample = [
+        "build.rs",
+        "sidecars/route-cost/src/main.rs",
+        "ui/src/sse.ts",
+    ];
+    let sample = sample
+        .iter()
+        .chain(&["tests/console_ui.mjs", "src/bin/console-ui/common.js"]);
+    for rel in sample {
+        assert!(measured.iter().any(|m| m == rel), "{rel} is not measured");
+    }
+    assert!(measured
+        .iter()
+        .all(|rel| !is_generated(rel) && !rel.contains("/target/")));
 }

@@ -117,22 +117,27 @@ git diff --exit-code src/bin/console-ui/bff.js
 
 The hygiene suites enforce the code ceilings:
 
-- hand-written `.rs`, `.ts`, `.js` and `.mjs` files stay at or under 600
-  lines, and one over 500 is printed as a warning (`tree_hygiene`). The
-  test, example and benchmark files that were longer when the ceiling was
-  set are listed in `tests/tree_hygiene/oversized.rs` at their size: they
-  may shrink, never grow, and nothing is added to the list;
+- hand-written `.rs`, `.ts`, `.js` and `.mjs` files under `src/`,
+  `crates/`, `tests/`, `examples/`, `benchmarks/`, `sidecars/` and `ui/`
+  stay at or under 600 lines, and one over 500 is printed as a warning
+  (`tree_hygiene`). The test, example and benchmark files that were longer
+  when the ceiling was set are listed in `tests/tree_hygiene/oversized.rs`
+  at their size: a listed file may shrink, never grow, and the list may
+  lose or lower entries, never gain or raise one;
 - under `src/` and `crates/`, non-test Rust functions stay at or under 80
   lines and 7 parameters and test functions at or under 120 lines;
-- anywhere in the package, `tests/` included, a Rust function that a branch
-  adds or makes longer stays at or under 80 lines, test or not
-  (`code_hygiene` compares with the merge base);
-- no new unconditional `#[allow(dead_code)]` or
+- anywhere in the package, `tests/` included, a Rust function over 80 lines
+  that a branch adds or changes fails, test or not; moving one to another
+  file unchanged is not a change, so split a long function when you edit it;
+- under `src/` and `crates/`, no new unconditional `#[allow(dead_code)]` or
   `#[allow(clippy::too_many_arguments)]`, and no issue-number, `docs/*.md`
   or past-state breadcrumbs in comments.
 
-Review keeps the rest: no other new `#[allow(...)]`, no new function with
-more than 7 parameters outside `src/` and `crates/`, and comments that say
+The merge-base rules (`code_hygiene` compares with the fork from `main`)
+see only files git tracks: `git add` a new file before running them.
+
+Review keeps the rest: no other new `#[allow(...)]`, the parameter limit,
+allows and breadcrumbs outside `src/` and `crates/`, and comments that say
 what the code does now, not how it got there.
 
 Tests are never weakened to make a change pass. A failing test either
