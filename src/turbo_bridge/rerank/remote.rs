@@ -9,7 +9,7 @@ use turbo_client::proto::result::{
     RerankHighlightMode,
 };
 
-use super::snippet::{build_wire_snippet, sort_reranked_hits};
+use super::snippet::finish_reranked_hits;
 use super::{RerankCandidate, RerankSpec, RerankedHit};
 
 /// The remote backend's client, bundle names, and calibration.
@@ -54,6 +54,7 @@ fn build_request(
         })
         .collect();
 
+    let want_highlights = spec.highlight_top_k > 0 && spec.max_snippets_per_candidate > 0;
     RerankAndHighlightRequest {
         query: query_text.to_string(),
         rerank_model: call.rerank_model.to_string(),
@@ -66,13 +67,17 @@ fn build_request(
             domain: String::new(),
             inference_hash: 0,
         }),
-        highlight_mode: if spec.max_snippets_per_candidate == 0 {
-            RerankHighlightMode::None as i32
-        } else {
+        highlight_mode: if want_highlights {
             RerankHighlightMode::Auto as i32
+        } else {
+            RerankHighlightMode::None as i32
         },
         highlight_top_k: spec.highlight_top_k as u32,
-        max_snippets_per_candidate: spec.max_snippets_per_candidate as u32,
+        max_snippets_per_candidate: if want_highlights {
+            spec.max_snippets_per_candidate as u32
+        } else {
+            0
+        },
         language: spec.language.clone(),
         query_tokens: 0,
         max_tokens: 0,
@@ -90,6 +95,7 @@ fn hits_from_response(
     resp: RerankAndHighlightResponse,
 ) -> Result<Vec<RerankedHit>, Status> {
     let mut out = Vec::with_capacity(resp.results.len());
+    let mut spans_by_input = vec![Vec::new(); shortlist.len()];
     for item in resp.results {
         let idx = item.input_index as usize;
         let Some(cand) = shortlist.get(idx) else {
@@ -98,32 +104,18 @@ fn hits_from_response(
                 shortlist.len()
             )));
         };
-        let prob = item.calibrated_probability.clamp(0.0, 1.0);
-        let mut snippets = Vec::with_capacity(item.highlights.len());
-        for h in item.highlights {
-            if let Some(snip) = build_wire_snippet(
-                &spec.field,
-                &cand.text,
-                &cand.sentence_spans,
-                h.span_start,
-                h.span_end,
-                if spec.compose_parent_lineage_offsets {
-                    cand.lineage_span_start
-                } else {
-                    0
-                },
-            ) {
-                snippets.push(snip);
-            }
-        }
+        spans_by_input[idx] = item
+            .highlights
+            .into_iter()
+            .map(|h| (h.span_start, h.span_end))
+            .collect();
         out.push(RerankedHit {
             input_index: idx,
             doc_id: cand.doc_id,
             raw_logit: item.raw_logit,
-            calibrated_probability: prob,
-            snippets,
+            calibrated_probability: item.calibrated_probability.clamp(0.0, 1.0),
+            snippets: Vec::new(),
         });
     }
-    sort_reranked_hits(&mut out);
-    Ok(out)
+    Ok(finish_reranked_hits(spec, shortlist, out, spans_by_input))
 }
