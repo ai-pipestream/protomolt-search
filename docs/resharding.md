@@ -345,15 +345,23 @@ ranges, or mismatched scoring fingerprints fail loudly.
    ```bash
    cargo run --release --example live_reshard -- init \
      --source=http://old:50051 --cutoff=/data/next/live-cutoff.toml \
-     --old-generation=7 --children-map=/data/next/staging-map.toml \
+     --shard-map=/etc/protomolt-search/shard-map.toml \
+     --children-map=/data/next/staging-map.toml \
      --state=/data/next/live.toml
    cargo run --release --example live_reshard -- catch-up \
      --state=/data/next/live.toml
    ```
 
+   `--shard-map` is the coordinator's live map, read only: `init` takes the
+   old generation and the source's hash range from it, and the children must
+   tile that range.
+
 4. Cut over. This freezes only generation-7 routed writes, applies and verifies
-   the final prefix, atomically writes the live map, publishes generation 8,
-   and releases writes:
+   the final prefix, atomically rewrites the live map with the children in the
+   source's entry (every other shard, the placement tree and the derived
+   columns stay as they are), publishes generation 8, and releases writes. A
+   live map that is missing, is not at generation 7, or does not hold the
+   source at the range `init` recorded refuses before anything is frozen:
 
    ```bash
    cargo run --release --example live_reshard -- cutover \

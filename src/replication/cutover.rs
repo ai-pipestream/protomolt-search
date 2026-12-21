@@ -12,12 +12,21 @@ use super::{catch_up_children_once, write_toml_atomic, LiveReshardState};
 /// Freeze old-generation writes, catch up and verify the final WAL prefix,
 /// durably publish the map file, atomically swap the live coordinator map,
 /// and release the barrier. Queries continue on their frozen old snapshots.
+///
+/// `shard_map_path` is the coordinator's live map: the children take the
+/// source's entry in it, and every other shard, the placement tree and
+/// the derived columns stay as they are. A map that is missing, is not at
+/// the old generation, or does not hold the source at its recorded range
+/// refuses before anything is frozen.
 pub async fn atomic_live_cutover(
     coordinator: &str,
     state: &LiveReshardState,
     state_path: &Path,
     shard_map_path: &Path,
 ) -> Result<LiveReshardState, String> {
+    let live_map = crate::config::load_shard_map(shard_map_path)?;
+    // Checked here so a map the children cannot enter never freezes writes.
+    children_map(&live_map, state)?;
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(coordinator))
             .map_err(|error| format!("invalid coordinator address: {error}"))?;
@@ -38,7 +47,7 @@ pub async fn atomic_live_cutover(
     let result = async {
         let caught_up = catch_up_children_once(state).await?;
         caught_up.write(state_path)?;
-        let map = children_map(&caught_up);
+        let map = children_map(&live_map, &caught_up)?;
         write_toml_atomic(shard_map_path, &map, "shard map")?;
         durable_map_published = true;
         publish(&mut control, token, &map).await?;
@@ -62,25 +71,61 @@ pub async fn atomic_live_cutover(
     }
 }
 
-/// The shard map the children serve under at the new generation.
-fn children_map(state: &LiveReshardState) -> ShardMap {
-    ShardMap {
-        generation: state.new_topology_generation,
-        shards: state
-            .children
-            .iter()
-            .map(|child| ShardMapShard {
-                addr: child.addr.clone(),
-                replica: child.replica.clone(),
-                slot_offset: child.slot_offset,
-                hash_lo: Some(child.hash_lo),
-                hash_hi: Some(child.hash_hi),
-                placement: None,
-            })
-            .collect(),
-        placement: None,
-        derived: Vec::new(),
+/// The live map's entry for `source`, by normalized address.
+fn source_entry(map: &ShardMap, source: &str) -> Result<usize, String> {
+    let source = crate::config::normalize_addr(source.to_string());
+    map.shards
+        .iter()
+        .position(|shard| crate::config::normalize_addr(shard.addr.clone()) == source)
+        .ok_or_else(|| format!("the live shard map has no shard at the source {source}"))
+}
+
+/// The hash range the live map gives the shard served at `source`: the
+/// range a live reshard of that shard must tile.
+pub fn source_range_in(map: &ShardMap, source: &str) -> Result<(u64, u64), String> {
+    let entry = &map.shards[source_entry(map, source)?];
+    entry.hash_lo.zip(entry.hash_hi).ok_or_else(|| {
+        format!(
+            "the live shard map gives the source {} no hash range; a live reshard needs a \
+             hash-ranged map",
+            entry.addr
+        )
+    })
+}
+
+/// The live map at the new generation with the children in the source's
+/// place: they take its position and its placement code, and every other
+/// shard, the placement tree and the derived columns are kept.
+pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<ShardMap, String> {
+    if live.generation != state.old_topology_generation {
+        return Err(format!(
+            "the live shard map is at generation {}, but this reshard was started from \
+             generation {}",
+            live.generation, state.old_topology_generation
+        ));
     }
+    let index = source_entry(live, &state.source)?;
+    let range = source_range_in(live, &state.source)?;
+    if range != (state.source_hash_lo, state.source_hash_hi) {
+        return Err(format!(
+            "the live shard map gives the source {} the range {}..={}, but this reshard was \
+             started for {}..={}",
+            state.source, range.0, range.1, state.source_hash_lo, state.source_hash_hi
+        ));
+    }
+    let placement = live.shards[index].placement;
+    let children = state.children.iter().map(|child| ShardMapShard {
+        addr: child.addr.clone(),
+        replica: child.replica.clone(),
+        slot_offset: child.slot_offset,
+        hash_lo: Some(child.hash_lo),
+        hash_hi: Some(child.hash_hi),
+        placement,
+    });
+    let mut map = live.clone();
+    map.generation = state.new_topology_generation;
+    map.shards.splice(index..=index, children);
+    Ok(map)
 }
 
 /// Swap the coordinator's live map under the cutover token.

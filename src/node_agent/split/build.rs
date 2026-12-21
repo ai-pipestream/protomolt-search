@@ -87,6 +87,8 @@ impl NodeAgent {
         let topology = split.plan.topology_generation;
         split.state.live = Some(LiveReshardState {
             source: split.source.addr.clone(),
+            source_hash_lo: split.action.hash_lo,
+            source_hash_hi: split.action.hash_hi,
             source_wal_generation: cutoff.generation,
             source_clock: cutoff.high_watermark,
             old_topology_generation: topology,

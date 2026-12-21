@@ -19,6 +19,8 @@ mod batch;
 mod cutover;
 mod live;
 mod sync;
+#[cfg(test)]
+mod tests;
 
 use std::path::{Path, PathBuf};
 
@@ -27,8 +29,8 @@ use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
 
-pub use self::cutover::atomic_live_cutover;
-pub use self::live::{catch_up_children_once, initialize_live_reshard};
+pub use self::cutover::{atomic_live_cutover, source_range_in};
+pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource};
 pub use self::sync::sync_once;
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
@@ -51,11 +53,14 @@ pub struct LiveChild {
     pub applied_documents: u64,
 }
 
-/// The durable cursor of a live reshard: the source log position the
-/// children hold through, and the topology generations it moves between.
+/// The durable cursor of a live reshard: the source and the hash range
+/// it serves, the source log position the children hold through, and the
+/// topology generations it moves between.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveReshardState {
     pub source: String,
+    pub source_hash_lo: u64,
+    pub source_hash_hi: u64,
     pub source_wal_generation: u64,
     pub source_clock: u64,
     pub old_topology_generation: u64,
@@ -73,6 +78,42 @@ impl LiveReshardState {
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
         write_toml_atomic(path, self, "live-reshard state")
+    }
+
+    /// The children must tile the source's hash range: no gap, no
+    /// overlap, no inversion, and nothing outside it.
+    fn validate_child_ranges(&self) -> Result<(), String> {
+        let (source_lo, source_hi) = (self.source_hash_lo, self.source_hash_hi);
+        if source_lo > source_hi {
+            return Err(format!(
+                "live reshard source range {source_lo}..={source_hi} is inverted"
+            ));
+        }
+        let mut ranges: Vec<(u64, u64)> = self
+            .children
+            .iter()
+            .map(|child| (child.hash_lo, child.hash_hi))
+            .collect();
+        ranges.sort_unstable();
+        let Some(&(_, end)) = ranges.last() else {
+            return Err("live reshard requires at least one child".to_string());
+        };
+        let mut expected = Some(source_lo);
+        for (lo, hi) in ranges {
+            if expected != Some(lo) || lo > hi {
+                return Err(format!(
+                    "live child ranges have a gap, overlap, or inversion at {lo}..={hi}; the \
+                     children must tile the source's {source_lo}..={source_hi}"
+                ));
+            }
+            expected = hi.checked_add(1);
+        }
+        if end != source_hi {
+            return Err(format!(
+                "live child ranges end at {end}, not at the source's {source_hi}"
+            ));
+        }
+        Ok(())
     }
 
     /// The child whose range holds the stable key's hash.

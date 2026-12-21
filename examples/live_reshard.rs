@@ -12,7 +12,8 @@
 //!
 //! ```text
 //! live_reshard init --source=http://old:50051 \
-//!   --cutoff=/data/next/live-cutoff.toml --old-generation=7 \
+//!   --cutoff=/data/next/live-cutoff.toml \
+//!   --shard-map=/etc/protomolt-search/shard-map.toml \
 //!   --children-map=/data/next/staging-map.toml --state=/data/next/live.toml
 //! live_reshard catch-up --state=/data/next/live.toml
 //! live_reshard cutover --state=/data/next/live.toml \
@@ -22,7 +23,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pipestream_search::replication::{LiveChild, LiveReshardState};
+use pipestream_search::replication::{LiveChild, LiveReshardState, LiveSource};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -43,7 +44,7 @@ fn state_path() -> Result<PathBuf, String> {
 }
 
 fn usage() -> &'static str {
-    "usage:\n  live_reshard init --source=URL --cutoff=FILE --old-generation=N \\\n+     --children-map=FILE --state=FILE\n  live_reshard catch-up --state=FILE\n  \
+    "usage:\n  live_reshard init --source=URL --cutoff=FILE --shard-map=FILE \\\n+     --children-map=FILE --state=FILE\n  live_reshard catch-up --state=FILE\n  \
      live_reshard cutover --state=FILE --coordinator=URL --publish-map=FILE"
 }
 
@@ -55,7 +56,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let source = pipestream_search::config::normalize_addr(option("source")?);
             let cutoff_path = option("cutoff")?;
             let cutoff: CutoffFile = toml::from_str(&std::fs::read_to_string(&cutoff_path)?)?;
-            let old_topology_generation: u64 = option("old-generation")?.parse()?;
+            let live_map =
+                pipestream_search::config::load_shard_map(Path::new(&option("shard-map")?))?;
+            let (hash_lo, hash_hi) =
+                pipestream_search::replication::source_range_in(&live_map, &source)?;
             let children_map =
                 pipestream_search::config::load_shard_map(Path::new(&option("children-map")?))?;
             let children = children_map
@@ -79,13 +83,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            let state = pipestream_search::replication::initialize_live_reshard(
-                source,
-                pipestream_search::reshard::WalCutoff {
+            let source = LiveSource {
+                addr: source,
+                hash_lo,
+                hash_hi,
+                cutoff: pipestream_search::reshard::WalCutoff {
                     generation: cutoff.generation,
                     high_watermark: cutoff.high_watermark,
                 },
-                old_topology_generation,
+            };
+            let state = pipestream_search::replication::initialize_live_reshard(
+                source,
+                live_map.generation,
                 children_map.generation,
                 children,
             )
