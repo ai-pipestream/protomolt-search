@@ -21,7 +21,9 @@ fn ranges() -> [(u64, u64); 2] {
     hashes.sort_unstable();
     let upper = &hashes[hashes.len() / 4..];
     let median = upper[upper.len() / 2];
-    let s0_top = median - (u64::MAX - median);
+    let s0_top = median
+        .checked_sub(u64::MAX - median)
+        .expect("the upper key cluster's median lies in the upper half of the hash space");
     assert!(hashes[0] < s0_top && s0_top < upper[0]);
     [(0, s0_top), (s0_top + 1, u64::MAX)]
 }
@@ -185,11 +187,15 @@ async fn one_shard_of_two_splits_into_children_that_tile_its_own_range() {
     assert_eq!(served, ["s0", "s1-0", "s1-1"]);
 
     // The sibling still takes writes; a second pass finds nothing to do.
+    let late = (DOCS + 5..)
+        .find(|i| shard_of(*i) == 0)
+        .expect("some later key routes to the sibling");
+    ingest_keyed(&fleet.addrs[0], late).await.unwrap();
     let health = NodeService::health(&fleet.nodes[0], Request::new(HealthRequest {}))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(health.bm25_docs, rows[0]);
+    assert_eq!(health.bm25_docs, rows[0] + 1);
     fleet.agent.run_once().await.unwrap();
     assert_eq!(completed.load(std::sync::atomic::Ordering::Relaxed), 1);
 }

@@ -121,6 +121,29 @@ fn entries(map: &ShardMap) -> Vec<(String, u64, Option<u64>, Option<u64>)> {
         .collect()
 }
 
+/// A cutover whose child names the sibling's endpoint refuses, and leaves
+/// the map file and the coordinator as they were: nothing is frozen, so
+/// the cutover that follows goes through.
+async fn assert_refused_before_the_freeze(
+    coordinator_addr: &str,
+    state: &LiveReshardState,
+    root: &std::path::Path,
+    sibling: &str,
+) {
+    let map_path = root.join("shard-map.toml");
+    let before = std::fs::read(&map_path).unwrap();
+    let mut colliding = state.clone();
+    colliding.children[1].replica = Some(sibling.to_string());
+    let state_path = root.join("refused-state.toml");
+    let error = atomic_live_cutover(coordinator_addr, &colliding, &state_path, &map_path)
+        .await
+        .expect_err("a child at the sibling's endpoint is not a map the coordinator serves");
+    assert!(error.contains("duplicate topology endpoint"), "{error}");
+    assert!(!error.contains("write-frozen"), "{error}");
+    assert_eq!(std::fs::read(&map_path).unwrap(), before);
+    assert!(!state_path.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_reshard_of_one_shard_of_two_keeps_the_sibling_and_the_derived_columns() {
     let (analysis, _mock) = start_mock_analysis().await;
@@ -165,6 +188,7 @@ async fn live_reshard_of_one_shard_of_two_keeps_the_sibling_and_the_derived_colu
         .unwrap();
     let (coordinator_addr, coordinator_task) = serve_coordinator(coordinator.clone()).await;
     let _coordinator = AbortOnDrop(coordinator_task);
+    assert_refused_before_the_freeze(&coordinator_addr, &state, &root, &sibling).await;
     let state_path = root.join("live-state.toml");
     let done = atomic_live_cutover(&coordinator_addr, &state, &state_path, &map_path)
         .await

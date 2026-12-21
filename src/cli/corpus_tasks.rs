@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use pipestream_search::config::load_shard_map;
 use pipestream_search::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::coordinator::{shard_map_routes, CoordinatorServiceImpl};
 use pipestream_search::pb::cluster_control_server::ClusterControl;
 use pipestream_search::pb::ReconcileClusterRequest;
 use pipestream_search::replication::ReplicaState;
 use tokio::sync::watch::Receiver;
 
-use super::corpus::{topology_routes, CorpusSpec};
+use super::corpus::CorpusSpec;
 use super::{Startup, TaskHandle};
 
 /// A skipping interval of `ms` milliseconds.
@@ -50,7 +50,7 @@ fn reload_shard_map(reload: &CoordinatorServiceImpl, path: &Path) {
         return;
     }
     let generation = candidate.generation;
-    match topology_routes(&candidate)
+    match shard_map_routes(&candidate)
         .and_then(|routes| reload.reload_topology(generation, routes, candidate.placement.as_ref()))
     {
         Ok(()) => eprintln!(

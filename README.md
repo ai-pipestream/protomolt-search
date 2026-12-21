@@ -1215,8 +1215,9 @@ matching `[[shards]]` node config blocks. Invariants, enforced hard:
   range. The coordinator logs the generation at startup; plain `--nodes`
   keeps working as the implicit generation 0.
 
-`--stable-routing` is the hitless 1→N baseline. It partitions by the stable
-product keys recorded by routed mapped ingest and emits `live-cutoff.toml`.
+`--stable-routing` is the hitless 1→N baseline for a source that covers the
+whole hash space (of its map or of its placement leaf). It partitions by the
+stable product keys recorded by routed mapped ingest and emits `live-cutoff.toml`.
 After starting the children, `examples/live_reshard.rs` initializes durable
 catch-up state, tails while the parent serves, and performs the final
 freeze/catch-up/map-publish cutover. See [docs/resharding.md](docs/resharding.md)

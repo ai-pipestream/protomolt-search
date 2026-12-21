@@ -336,6 +336,14 @@ ranges, or mismatched scoring fingerprints fail loudly.
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
 
+   `--split=N` divides the whole hash space, so this baseline fits a source
+   that covers `0..=u64::MAX` (the only shard of its map, or of its
+   placement leaf). For a source that covers a part of the hash space this
+   tool has no baseline: step 3 refuses children that do not tile the
+   source's own range. Split such a shard with the node agent's
+   `SPLIT_SHARD` ([cluster-control.md](cluster-control.md), "Shard split"),
+   which builds its baseline over the source's range.
+
 2. Start the child images on disjoint ports. Copy the emitted shard map to a
    staging path and replace each `addr = "TODO"`; do not place this staging
    map at the coordinator's live `--shard-map` path.
@@ -360,8 +368,10 @@ ranges, or mismatched scoring fingerprints fail loudly.
    the final prefix, atomically rewrites the live map with the children in the
    source's entry (every other shard, the placement tree and the derived
    columns stay as they are), publishes generation 8, and releases writes. A
-   live map that is missing, is not at generation 7, or does not hold the
-   source at the range `init` recorded refuses before anything is frozen:
+   live map that is missing, is not at generation 7, does not hold the
+   source at the range `init` recorded, or that the coordinator would not
+   serve with the children in it (a child at another shard's address, for
+   one) refuses before anything is frozen:
 
    ```bash
    cargo run --release --example live_reshard -- cutover \
