@@ -17,6 +17,8 @@ mod missing_manifest;
 mod stat_error;
 #[path = "swap_recovery_tests.rs"]
 mod swap_recovery;
+#[path = "wal_clock_tests.rs"]
+mod wal_clock;
 
 const DIM: usize = 64;
 
@@ -50,6 +52,12 @@ fn fresh_index() -> VectorIndex {
 
 /// Append rows `{prefix}0`.. with their vectors, then flush them.
 fn flush_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
+    append_rows(node, prefix, rows);
+    node.flush_index().unwrap();
+}
+
+/// Append rows `{prefix}0`.. with their vectors and leave them in the tail.
+fn append_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
     let spec = body_spec();
     for i in 0..rows {
         let text = format!("{prefix}{i} common");
@@ -68,7 +76,6 @@ fn flush_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
         node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
             .unwrap();
     }
-    node.flush_index().unwrap();
 }
 
 /// What stands at a path, read without following a link.
