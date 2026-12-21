@@ -192,3 +192,69 @@ fn merge_completion_replaces_both_adjacent_inputs() {
     assert_eq!(published.replicas[0].shard_id, "merged");
     assert_eq!(published.topology_generation, 2);
 }
+
+#[tokio::test]
+async fn the_timer_tick_promotes_and_publishes_where_a_network_call_needs_a_certificate() {
+    use crate::pb::cluster_control_server::ClusterControl;
+
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        lease_ms: 10_000,
+        replication_factor: 2,
+        ..Default::default()
+    });
+    // The primary's lease ran out long ago; the replica's is current.
+    let primary = register(&plane, "a", "http://a", "az-a", 100);
+    let replica = register(
+        &plane,
+        "b",
+        "http://b",
+        "az-b",
+        crate::control_plane::state::now_ms(),
+    );
+    report(
+        &plane,
+        &primary,
+        "s0",
+        ShardReplicaRole::Primary,
+        10,
+        1,
+        100,
+    );
+    report(
+        &plane,
+        &replica,
+        "s0",
+        ShardReplicaRole::Replica,
+        10,
+        1,
+        100,
+    );
+    let (served, _) = plane.reconcile(false, 100).unwrap();
+    assert_eq!(served.topology_generation, 1);
+
+    let coordinator = CoordinatorServiceImpl::new(vec!["http://a".into()])
+        .with_hot_topology(vec![Some((0, u64::MAX))])
+        .unwrap();
+    let control = ClusterControlService::new(plane)
+        .with_coordinator(coordinator.clone())
+        .with_client_cert_required(true);
+    control.publish_current_topology().unwrap();
+    assert_eq!(coordinator.current_topology_generation(), 1);
+
+    let refused = ClusterControl::reconcile_cluster(
+        &control,
+        tonic::Request::new(crate::pb::ReconcileClusterRequest::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated);
+    assert_eq!(coordinator.current_topology_generation(), 1);
+
+    let plan = control.reconcile_tick().unwrap();
+    assert_eq!(plan.topology_generation, 2);
+    let state_of = |id: &str| plan.nodes.iter().find(|n| n.node_id == id).unwrap().state;
+    assert_eq!(state_of("a"), crate::pb::ClusterNodeState::Expired as i32);
+    assert_eq!(state_of("b"), crate::pb::ClusterNodeState::Active as i32);
+    assert_eq!(coordinator.current_topology_generation(), 2);
+    assert_eq!(coordinator.current_topology_routes()[0].addr, "http://b");
+}

@@ -128,6 +128,24 @@ impl ClusterControlService {
         self.publish_current_topology()
     }
 
+    /// Reconcile the durable state and, unless `dry_run`, publish the
+    /// topology it yields.
+    fn reconcile(&self, dry_run: bool) -> Result<ClusterPlan, Status> {
+        let (plan, _changed) = self.plane.reconcile(dry_run, now_ms())?;
+        if !dry_run {
+            self.publish_if_needed()?;
+        }
+        Ok(plan)
+    }
+
+    /// One tick of this process's reconcile timer. The process acting on
+    /// its own durable state is no caller to authenticate: unlike
+    /// `ReconcileCluster` from the network this checks no membership and
+    /// counts on no RPC route.
+    pub fn reconcile_tick(&self) -> Result<ClusterPlan, Status> {
+        self.reconcile(false)
+    }
+
     /// What the planner needs beyond the durable state: the encoded row
     /// bytes of the provider (one geometry cluster-wide, read from the
     /// live shards' health and required to agree) and each shard's
@@ -313,12 +331,8 @@ impl ClusterControl for ClusterControlService {
         crate::metrics::timed(Route::ReconcileCluster, request, |request| async move {
             self.membership(&request)?;
             self.admit(&request.get_ref().collection)?;
-            let request = request.into_inner();
-            let (plan, _changed) = self.plane.reconcile(request.dry_run, now_ms())?;
-            if !request.dry_run {
-                self.publish_if_needed()?;
-            }
-            Ok(Response::new(plan))
+            self.reconcile(request.into_inner().dry_run)
+                .map(Response::new)
         })
         .await
     }
