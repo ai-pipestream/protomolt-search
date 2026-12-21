@@ -106,10 +106,10 @@ impl ClusterControl for ScriptedPlane {
             renewed_at.push(Instant::now());
             renewed_at.len() - 1
         };
+        tokio::time::sleep(self.answer_after).await;
         if let Some((_, code)) = self.failed.filter(|(failed, _)| *failed == nth) {
             return Err(Status::new(code, "scripted"));
         }
-        tokio::time::sleep(self.answer_after).await;
         Ok(Response::new(self.grant(request.into_inner().node_id)))
     }
 
@@ -230,7 +230,7 @@ async fn run_loops(agent: &NodeAgent, run_for: Duration) {
     tokio::time::sleep(run_for).await;
     stop.send(true).unwrap();
     ended_now(loops).await;
-    remove_data_dir(&agent);
+    remove_data_dir(agent);
 }
 
 /// When the plane saw each renewal, as whole milliseconds after the
@@ -365,16 +365,18 @@ async fn a_node_stopped_during_a_slow_start_sends_no_renewal() {
     remove_data_dir(&agent);
 }
 
-/// The plane is unavailable to the second renewal. The node keeps its
-/// lease and the 6 s length the first renewal was granted, and tries
-/// again a third of that after the attempt that failed.
+/// The plane takes 1.5 s over each renewal and is unavailable to the
+/// second. The node keeps its lease and the 6 s length the first renewal
+/// was granted, and tries again a third of that after the attempt that
+/// failed was sent.
 #[tokio::test(start_paused = true)]
 async fn a_failed_renewal_is_tried_again_on_the_last_granted_length() {
     let plane = ScriptedPlane {
+        answer_after: Duration::from_millis(1_500),
         failed: Some((1, Code::Unavailable)),
         ..ScriptedPlane::new(0, &[15_000, 6_000])
     };
-    let seen = renewal_times(&plane, "failed", Duration::from_secs(10)).await;
+    let seen = renewal_times(&plane, "failed", Duration::from_millis(10_750)).await;
     assert_eq!(seen, [5_000, 7_000, 9_000]);
     assert_eq!(plane.registrations.load(Ordering::SeqCst), 1);
 }
