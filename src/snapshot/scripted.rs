@@ -168,17 +168,23 @@ pub(super) fn head(status: &str, headers: &str, declared: usize) -> Vec<u8> {
         .into_bytes()
 }
 
-/// A whole response in chunked transfer coding, which declares no length.
-pub(super) fn chunked(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-    let mut reply = format!(
-        "HTTP/1.1 {status}\r\n{headers}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-    )
-    .into_bytes();
-    for chunk in body.chunks(1000) {
-        reply.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
-        reply.extend_from_slice(chunk);
-        reply.extend_from_slice(b"\r\n");
-    }
-    reply.extend_from_slice(b"0\r\n\r\n");
-    reply
+/// A response head in chunked transfer coding, which declares no
+/// length. `chunks` and then `LAST_CHUNK` make its body.
+pub(super) fn chunked_head(status: &str, headers: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status}\r\n{headers}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+        .into_bytes()
 }
+
+/// `body` as chunks of up to 1,000 bytes, without the last-chunk marker.
+pub(super) fn chunks(body: &[u8]) -> Vec<u8> {
+    let mut coded = Vec::new();
+    for chunk in body.chunks(1_000) {
+        coded.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        coded.extend_from_slice(chunk);
+        coded.extend_from_slice(b"\r\n");
+    }
+    coded
+}
+
+/// The marker that ends a chunked body.
+pub(super) const LAST_CHUNK: &[u8] = b"0\r\n\r\n";

@@ -5,8 +5,12 @@ use std::time::Duration;
 
 use tonic::Status;
 
-/// How long one request may take to connect, finish its TLS handshake
-/// and deliver the response head.
+/// How long the TCP connects of one request may take together. The
+/// connector splits it evenly across the host's addresses, so a dead
+/// address leaves time for the next one.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one request may take to resolve its host, connect, finish
+/// its TLS handshake and deliver the response head.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a response body may go without delivering a frame.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -111,10 +115,8 @@ impl Fetcher {
                 )));
             }
         }
-        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-        connector.enforce_http(true);
         Ok(Fetcher::Plain(
-            hyper_util::client::legacy::Client::builder(executor).build(connector),
+            hyper_util::client::legacy::Client::builder(executor).build(tcp_connector(true)),
         ))
     }
 
@@ -159,6 +161,16 @@ pub(super) async fn next_frame(
     }
 }
 
+/// The TCP connector under both clients, with `CONNECT_TIMEOUT`.
+/// `http_only` refuses any scheme but http, which the plain client
+/// wants and the HTTPS connector decides for itself.
+fn tcp_connector(http_only: bool) -> hyper_util::client::legacy::connect::HttpConnector {
+    let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+    connector.enforce_http(http_only);
+    connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+    connector
+}
+
 /// An error with its sources, so a refusal names the cause (the TLS
 /// alert, the reset) and not only hyper's category.
 fn error_chain(error: impl std::error::Error) -> String {
@@ -200,7 +212,7 @@ fn https_connector(
         .with_tls_config(config)
         .https_or_http()
         .enable_http1()
-        .build())
+        .wrap_connector(tcp_connector(false)))
 }
 
 /// The `Content-Range` start of a 206 response, when well-formed

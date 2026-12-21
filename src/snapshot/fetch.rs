@@ -108,9 +108,8 @@ impl Attempt<'_> {
             Err(e) => return Ok(Some(format!("GET {url}: {e}"))),
         };
         let (append, skip) = resume_plan(url, &response, resume)?;
-        let room = self
-            .expected_bytes
-            .saturating_sub(if append { self.have } else { 0 });
+        let kept = if append { self.have } else { 0 };
+        let room = self.expected_bytes.saturating_sub(kept);
         if response.body().size_hint().lower() > skip.saturating_add(room) {
             return Err(self.overrun());
         }

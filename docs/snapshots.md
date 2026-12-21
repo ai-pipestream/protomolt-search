@@ -150,20 +150,28 @@ The client bounds what a repository can make a node do:
 
 - **Size.** An artifact is never staged past the size its manifest
   entry declares. A response whose `Content-Length` is more than the
-  artifact still lacks is refused before a byte of it is written. A
-  body with no declared length is cut off at the first frame that
-  would pass that size, and that frame is not written. Either is
-  `INVALID_ARGUMENT` and is not retried.
-- **Time.** A request has 30 seconds to connect, finish its TLS
-  handshake and deliver the response head. A body that delivers
-  nothing for 30 seconds is abandoned. For an artifact both end the
-  attempt the way a broken connection does, so the next attempt
-  resumes from the staged bytes. The manifest is requested once.
+  response can add to the artifact (the bytes still missing, plus any
+  a 206 that starts early repeats; the whole size when a 200 restarts
+  it) is refused before a byte of it is written. A body with no
+  declared length is cut off at the first frame that would pass that
+  size, and that frame is not written. Either is `INVALID_ARGUMENT`
+  and is not retried.
+- **Time.** A request has 30 seconds to resolve its host, connect,
+  finish its TLS handshake and deliver the response head. Inside
+  that, the TCP connects get 10 seconds, split evenly across the
+  host's addresses, so one dead address leaves time for the next. A
+  body that delivers nothing for 30 seconds is abandoned. For an
+  artifact each of these ends the attempt the way a broken connection
+  does, so the next attempt resumes from the staged bytes. The
+  manifest is requested once, under the same limits.
 - **Spacing.** The second attempt at an artifact waits 0.5 seconds,
   and each later attempt waits twice as long as the one before, up to
-  30 seconds: 0.5, 1, 2, 4, 8, 16, 30. A repository that accepts
-  connections and never answers therefore fails the install after
-  301.5 seconds (eight 30-second timeouts and 61.5 seconds of waits).
+  30 seconds: 0.5, 1, 2, 4, 8, 16, 30.
+
+A repository that never answers fails the install at the manifest,
+after 30 seconds. An artifact whose requests stop being answered fails
+it 301.5 seconds after its first attempt (eight 30-second timeouts and
+61.5 seconds of waits).
 
 The time limits are per request and per frame. A repository that
 delivers a few bytes inside every 30-second window is not cut off, and
@@ -176,8 +184,8 @@ missing or wrong?"), 404 as `NOT_FOUND`, any other status as
 status, a body longer than the manifest declares as `INVALID_ARGUMENT`
 with the declared size, an artifact that never completes with the
 attempt count and the last error (a timeout reads "no response within
-30 s" or "no body bytes for 30 s"). Nothing is installed on any refusal, and the staging
-directory is removed.
+30 s" or "no body bytes for 30 s"). Nothing is installed on any
+refusal, and the staging directory is removed.
 
 ## Costs
 
@@ -217,11 +225,16 @@ bearer is the same 401. `src/snapshot/fetch_tests.rs` runs the fetch
 against a scripted in-memory repository on Tokio's paused clock, so the
 times are exact and no test waits: a body past the manifest's size is
 refused with nothing beyond that size staged (with and without a
-declared length, and on a resumed transfer), a repository that never
-answers costs 30 seconds an attempt and 301.5 seconds in all, a body
-that goes quiet is abandoned at 30 seconds and resumed with a `Range`
-request, a slow body that keeps arriving is left alone, the waits
-between attempts are 0.5 to 30 seconds, and the client lets go of every
-connection it gave up on. `src/snapshot/http.rs` unit-tests the request
-builder and the HTTPS connector; `src/snapshot_repository.rs` the
-manifest encoding, path validation, and verification.
+declared length, on a first and on a resumed transfer), a 200 to a
+`Range` request restarts the artifact and a 206 that starts early fills
+it exactly, an artifact that is never answered costs 30 seconds an
+attempt and 301.5 seconds in all, a body that goes quiet is abandoned at
+30 seconds and resumed with a `Range` request, a slow body that keeps
+arriving is left alone, the waits between attempts are 0.5 to 30
+seconds, a manifest request that is not answered or goes quiet fails at
+30 seconds without a second request, and every connection the fetch
+gave up on is closed while the client is still alive. The 10-second
+connect limit has no test: the scripted connector always connects.
+`src/snapshot/http.rs` unit-tests the request builder and the HTTPS
+connector; `src/snapshot_repository.rs` the manifest encoding, path
+validation, and verification.
