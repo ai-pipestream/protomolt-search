@@ -901,11 +901,10 @@ async fn a_column_queried_under_the_wrong_analyzer_is_refused() {
         .await
         .expect_err("a mismatched analyzer must be refused, not scored");
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    let message = err.message();
     assert!(
-        err.message().contains("term identity")
-            && err.message().contains("corpus sentence language"),
-        "error should explain WHY: {}",
-        err.message()
+        message.contains("term identity") && message.contains("corpus sentence language"),
+        "error should explain WHY: {message}"
     );
 
     // 0 means "I do not know my own analyzer", which disables the check
