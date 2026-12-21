@@ -310,10 +310,10 @@ impl NodeServiceImpl {
 
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
-    //! A test seam in a compaction: called on the compaction thread at a
-    //! [`Point`] of the run, so a test can write through the node exactly
-    //! then (or fail the run there). Keyed by point and index path;
-    //! one-shot.
+    //! A test seam in a compaction or a flush: called on the thread that
+    //! runs it at a [`Point`], so a test can write through the node
+    //! exactly then (or fail the run there). Keyed by point and index
+    //! path; one-shot.
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
@@ -332,6 +332,9 @@ pub(crate) mod segment_staging_hook {
         /// From segments: once the cutover has swapped the serving state,
         /// before its closing flush.
         ClosingFlush,
+        /// In any flush of the shard: once the log is synced, before the
+        /// seal, with no lock held.
+        FlushSynced,
     }
 
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;
@@ -371,5 +374,15 @@ pub(crate) mod segment_staging_hook {
             Some(hook) => hook(node),
             None => Ok(()),
         }
+    }
+
+    /// Runs the shard's [`Point::FlushSynced`] hook, on the flushing
+    /// thread.
+    pub(crate) fn run_in_flush(
+        node: &super::NodeServiceImpl,
+        index_path: &Path,
+    ) -> Result<(), tonic::Status> {
+        run(Point::FlushSynced, node, index_path)
+            .map_err(|error| tonic::Status::internal(format!("flush hook: {error}")))
     }
 }

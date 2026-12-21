@@ -49,7 +49,8 @@ pub(super) struct FenceLedger {
     /// to retire again; see [`Recovery::tombstones`].
     recovered: Vec<u64>,
     /// Every delete and replacement up to this clock was reported
-    /// durable by a flush, here or in the generation this one rewrote.
+    /// durable by a flush, here or in the generation this one rewrote,
+    /// or was kept by the reopen that resumed this log.
     acknowledged: u64,
 }
 

@@ -108,12 +108,15 @@ The shape is the live reshard's, in one process:
 6. **Closing flush.** The call then runs `Flush`, which writes the new
    generation's images, removes the marker, and retires the replaced segment
    directories. Any `Flush` completes a pending cutover the same way. A
-   plain flush that meets a tail mid-row (documents ahead of vectors with
-   some vectors present) refuses to seal; the closing flush instead leaves
+   flush that was already running when the cutover swapped the log (the
+   one `ReadWal` or a snapshot export begins with; a `Flush` call waits
+   for the cutover) answers `ABORTED` and is to be sent again. A plain
+   flush that meets a tail mid-row (documents ahead of vectors with some
+   vectors present) refuses to seal; the closing flush instead leaves
    such a tail in place, documents ahead of their vectors included, for the
    next flush once the vectors land, and persists only the sealed rows'
    live overlay, without the deletes logged after the first row it left.
-   When a `Flush` during the run had acknowledged one of those deletes, the
+   When a flush during the run had acknowledged one of those deletes, the
    closing flush refuses instead and the cutover stays pending (see "A row
    caught between its two calls").
 
@@ -202,16 +205,20 @@ for it. What it answers depends on where the run is:
   deletes logged after the first of them are in the rewritten log past its
   durable point: a crash reopens the shard without them, rows a flush
   before the cutover had acknowledged included. A delete or a replacement
-  that a `Flush` acknowledged during the run is not put at that risk: when
-  one sits behind those rows, the closing flush answers
+  that a flush acknowledged during the run (a `Flush`, or the flush
+  `ReadWal` and a snapshot export begin with) is not put at that risk:
+  when one sits behind those rows, the closing flush answers
   `FAILED_PRECONDITION` and the cutover stays pending. The shard serves
   the compacted rows, and the next `Flush` that seals the tail completes
-  the cutover; a plain `Flush` refuses a row still waiting for its vectors
-  here as on any shard. A restart before then rolls back to the generation
-  the run read, which holds that delete and the rows flushed with it. A
-  pending cutover refuses `ReadWal`, a snapshot install and another
-  compaction, and the run's work directory stays to be removed by hand,
-  as after any failure of a run with a WAL.
+  the cutover; a plain `Flush` refuses a tail caught mid-row here as on
+  any shard. A restart before then rolls back to the generation the run
+  read, which holds that delete and the rows flushed with it. A pending
+  cutover refuses `ReadWal`, a snapshot install and another compaction,
+  and the run's work directory stays to be removed by hand, as after any
+  failure of a run with a WAL. Beside a writer that splits rows over two
+  calls and deletes rows, with a replica polling `ReadWal` or a periodic
+  `Flush`, a run ends this way about as often as the cutover finds the
+  writer between its two calls.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the

@@ -145,6 +145,21 @@ fn refuse_a_stranded_tombstone(
     Ok(())
 }
 
+/// A cutover or a snapshot install that swapped the log while the flush
+/// ran leaves it with a watermark from the generation it synced. Clocks
+/// start over in each generation, so the flush can neither report
+/// deletes durable through that watermark nor commit what the swap left
+/// pending.
+fn refuse_a_swapped_log(guard: &ShardState, synced: Option<u64>) -> Result<(), Status> {
+    let live = guard.wal.as_ref().map(WalWriter::generation);
+    if live.is_some() && live != synced {
+        return Err(Status::aborted(
+            "the log moved to a new generation while this flush ran; flush again",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether every row the shard holds is sealed: nothing in the tail and
 /// no frozen part waiting on its publication, on either leg.
 fn tail_is_clear(guard: &ShardState) -> bool {
@@ -175,7 +190,9 @@ impl NodeServiceImpl {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
         };
-        let acknowledged = self.sync_wal_before_images()?;
+        let (generation, acknowledged) = self.sync_wal_before_images()?;
+        #[cfg(test)]
+        crate::compaction::segment_staging_hook::run_in_flush(self, &config_path)?;
         // The seal writes its segment with the lock free (see `seal_tail`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
@@ -190,6 +207,7 @@ impl NodeServiceImpl {
         // The seal checked under a lock it has since dropped; a cutover may
         // have left its marker in between, and this lock covers the ack.
         self.check_no_stranded_marker(&guard)?;
+        refuse_a_swapped_log(&guard, generation)?;
         let num_vectors = guard.index.as_ref().map_or(0, |i| i.len() as u64);
         let num_documents = guard.bm25.as_ref().map_or(0, |b| b.doc_count());
         // The sealed view comes first: a documents-only segment holds
@@ -245,19 +263,19 @@ impl NodeServiceImpl {
     /// of the on-disk indexes — never the reverse. An index image
     /// whose records the log lost would silently drop those records
     /// from every future replay (reshard, recovery). Returns the log's
-    /// watermark: what this flush acknowledges.
-    fn sync_wal_before_images(&self) -> Result<u64, Status> {
+    /// generation and its watermark: what this flush acknowledges.
+    fn sync_wal_before_images(&self) -> Result<(Option<u64>, u64), Status> {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         // A shard built with `NodeServiceImpl::new` has no catalog until its
         // first document; a flush opens it so vectors seal into segments.
         self.ensure_bm25_builder(&mut guard)?;
         let Some(wal) = guard.wal.as_mut() else {
-            return Ok(0);
+            return Ok((None, 0));
         };
         wal.flush()
             .map_err(|e| Status::internal(format!("wal fsync {}: {e}", wal.dir().display())))?;
-        Ok(wal.high_watermark())
+        Ok((Some(wal.generation()), wal.high_watermark()))
     }
 
     fn strands_a_tombstone_through(&self, clock: u64) -> bool {

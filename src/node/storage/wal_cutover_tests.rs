@@ -223,3 +223,49 @@ async fn a_flush_completes_the_pending_cutover_once_its_tail_seals() {
     .await
     .unwrap();
 }
+
+/// A flush that synced the log a compaction then replaced holds a
+/// watermark from that log, whose clocks ran further than the rewritten
+/// one's. Finding the rewritten log at its end, it refuses and reports
+/// nothing durable there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_that_spans_the_cutover_refuses() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("cutover-spanned-flush");
+        flush_rows(&node, "row", 4);
+        append_rows(&node, "gone", 6);
+        (4..10).for_each(|row| delete_row(&node, row));
+        node.flush_index().unwrap();
+        let (synced, at_sync) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        segment_staging_hook::install_at(
+            Point::FlushSynced,
+            config.index_path.clone().unwrap(),
+            move |_| {
+                synced.send(()).unwrap();
+                released.recv().map_err(|gone| gone.to_string())
+            },
+        );
+        let flusher = {
+            let node = node.clone();
+            std::thread::spawn(move || node.flush_index())
+        };
+        at_sync.recv().unwrap();
+        node.compact_shard(&CompactShardRequest::default()).unwrap();
+        release.send(()).unwrap();
+
+        let refusal = flusher.join().unwrap().unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::Aborted, "{refusal:?}");
+        {
+            let guard = read_shard(&node.state);
+            let log = guard.wal.as_ref().expect("a WAL shard");
+            assert!(log.acknowledged_clock() <= log.high_watermark());
+        }
+        node.flush_index().unwrap();
+        assert_eq!(served_texts(&node).len(), 4);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
