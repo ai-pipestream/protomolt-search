@@ -1,5 +1,6 @@
 //! Record admission and routing for [`WalWriter`].
 
+use std::fs::File;
 use std::io;
 
 use super::sources;
@@ -171,8 +172,18 @@ impl WalWriter {
     /// Flush all buffers and fsync every open file. Called on Flush and
     /// on generation rotation.
     pub fn flush(&mut self) -> io::Result<()> {
-        let synced = self.begin_sync()?.finish()?;
-        self.note_synced(synced);
+        // Source bytes must be durable before any referencing row is fsynced.
+        if let Some(sources) = self.sources.as_mut() {
+            sources.flush()?;
+        }
+        for (bucket, writer) in &mut self.buckets {
+            writer
+                .sync()
+                .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?;
+        }
+        self.markers.sync()?;
+        File::open(&self.dir)?.sync_all()?;
+        self.note_synced_through(self.high_watermark());
         Ok(())
     }
 }

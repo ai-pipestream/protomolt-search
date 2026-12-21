@@ -1150,13 +1150,15 @@ hash-bucketed files per generation:
 Frames are `[u32 len][u32 crc32][prost WalRecord]` with a 1-based gapless
 sequence per file and a generation-wide logical clock, written after the mutation successfully applies under the shard
 lock. Writes are
-buffered; a seal, a Flush and a generation rotation fsync (a seal with the
-shard lock released), and the log is never on the search path. A
+buffered; a seal, a Flush, a compaction's catch-up, the first publication
+of a binding and a generation rotation fsync (a seal with the shard lock
+released), and the log is never on the search path. A
 `FlushMarker` names the rows the catalog seals at a point of the log: one
 is written before a sealed tail publishes its segment, at the end of a
 Flush that leaves no row unsealed, and ahead of the first unsealed row that
-follows a delete. A restarted node keeps the log through the last synced
-marker for the rows its catalog seals and cuts every later record, by the
+follows a record no marker covers yet, such as a delete. A restarted node
+keeps the log through the last marker for the rows its catalog seals that
+has every earlier record on disk and cuts every later record, by the
 logical clock, from the bucket files and `markers.wal` alike, so the clock
 stays gapless; deletes and replacements at or before that marker are
 applied again, and those after it are gone with the rows written after it.

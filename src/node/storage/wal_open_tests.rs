@@ -19,6 +19,8 @@ mod stat_error;
 mod swap_recovery;
 #[path = "wal_clock_tests.rs"]
 mod wal_clock;
+#[path = "wal_cutover_tests.rs"]
+mod wal_cutover;
 #[path = "wal_fence_tests.rs"]
 mod wal_fence;
 

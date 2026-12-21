@@ -27,8 +27,7 @@
 //! add/flush/snapshot path, never the search path); [`WalWriter::flush`]
 //! fsyncs every open file. A flush marker names the rows the catalog
 //! seals at each durable point, and a reopening node cuts every file
-//! back to the last one for its catalog ([`cut_to_durable_point`]), by
-//! the generation clock. A crash can also leave a TORN TAIL frame in any
+//! back to the last one for its catalog, by the generation clock. A crash can also leave a TORN TAIL frame in any
 //! file; readers ignore it with a warning, and [`scan_records`] reports
 //! the valid prefix so a reopening node truncates the tail before
 //! appending again. Corruption INSIDE a complete frame (CRC mismatch,

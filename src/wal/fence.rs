@@ -138,7 +138,7 @@ pub(crate) struct Synced {
 }
 
 impl LogSync {
-    /// Fsync every file and the generation directory.
+    /// Fsync every file in the order taken, then the generation directory.
     pub(crate) fn finish(self) -> io::Result<Synced> {
         for file in &self.files {
             file.sync_all()?;
@@ -154,13 +154,13 @@ impl LogSync {
 impl WalWriter {
     /// Hand every buffered record to the kernel and return the handles
     /// whose fsync makes the log durable through the current watermark.
-    /// Source bytes are synced here, ahead of any row that refers to
-    /// them.
+    /// The source file's handle comes first, so its bytes are durable
+    /// ahead of any row that refers to them.
     pub(crate) fn begin_sync(&mut self) -> io::Result<LogSync> {
-        if let Some(sources) = self.sources.as_mut() {
-            sources.flush()?;
+        let mut files = Vec::with_capacity(self.buckets.len() + 2);
+        if let Some(sources) = self.sources.as_ref() {
+            files.push(sources.handle()?);
         }
-        let mut files = Vec::with_capacity(self.buckets.len() + 1);
         for (bucket, writer) in &mut self.buckets {
             files.push(
                 writer
@@ -179,11 +179,14 @@ impl WalWriter {
 
     /// Record a finished sync of this generation.
     pub(crate) fn note_synced(&mut self, synced: Synced) {
-        if synced.generation != self.manifest.generation {
-            return;
+        if synced.generation == self.manifest.generation {
+            self.note_synced_through(synced.through);
         }
-        self.fence.synced = self.fence.synced.max(synced.through);
-        if synced.through == self.high_watermark() {
+    }
+
+    pub(super) fn note_synced_through(&mut self, through: u64) {
+        self.fence.synced = self.fence.synced.max(through);
+        if through == self.high_watermark() {
             self.dirty = false;
         }
     }

@@ -50,9 +50,9 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 
 /// Open a shard's WAL the way a starting node does: resume the newest
 /// generation, cut back to the last durable point of a catalog that
-/// seals `sealed_rows` rows ([`cut_to_durable_point`]: buffered appends
-/// that outlived a crash go, from every file) or, when no log exists,
-/// create generation 0 from `fresh`.
+/// seals `sealed_rows` rows (buffered appends that outlived a crash go,
+/// from every file) or, when no log exists, create generation 0 from
+/// `fresh`.
 ///
 /// Concurrent first-open is idempotent: twin nodes sharing the shard
 /// files can cold-start together. A peer's create is visible (the
@@ -97,7 +97,7 @@ fn resume_at_durable_point(
     if recovery.dropped > 0 {
         eprintln!(
             "wal: cut {} record(s) past clock {} in {} (appends after the last durable point \
-             of the {sealed_rows} sealed rows; never durable-acked)",
+             of the {sealed_rows} sealed rows)",
             recovery.dropped,
             recovery.fence_clock,
             gen.display()
@@ -142,6 +142,11 @@ impl BucketWriter {
         write_frame(&mut self.file, &record.encode_to_vec())?;
         self.next_seq += 1;
         Ok(())
+    }
+
+    pub(super) fn sync(&mut self) -> io::Result<()> {
+        self.file.flush()?;
+        self.file.get_ref().sync_all()
     }
 
     /// Hand the buffered frames to the kernel and return a handle whose

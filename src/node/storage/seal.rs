@@ -269,10 +269,10 @@ impl NodeServiceImpl {
                 };
                 let fresh = heap_store(&self.config).map_err(Status::failed_precondition)?;
                 shard.tail_mut().set_binding(mapped_binding.clone());
-                seal_fence::log_flush_marker(wal, (base + rows) as u64);
                 let store = shard
                     .freeze_tail(fresh, rows as u32)
                     .map_err(Status::internal)?;
+                seal_fence::log_flush_marker(wal, (base + rows) as u64);
                 (base, rows, store)
             }
         };

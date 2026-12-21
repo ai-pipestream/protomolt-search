@@ -94,8 +94,9 @@ as a marker for zero rows. Every row record before a marker is a row
 below its count and every row record after it is a row at or above it,
 so a delete logged after an unsealed row cannot be marked until that row
 seals; the writer therefore puts a marker ahead of the first row that
-follows a delete, which the next sync makes a durable point for the
-deletes before it.
+follows any record no marker covers yet (a delete, a replacement, a
+snapshot marker), which the next sync makes a durable point for the
+records before it.
 
 Recovery reconciles the log against the catalog at open: buffered
 appends can outlive a process crash (kernel-cached pages need no fsync),
@@ -108,8 +109,12 @@ continues without a gap. A delete or a replacement logged after the last
 marker is lost with the rows logged after it, and one logged before it
 is applied to the reopened shard again, because a seal does not rewrite
 the overlay file. `Flush` writes that file without the deletes past the
-marker in force, and `ReadWal` flushes until the log ends at one, so
-neither holds what a reopen would cut.
+marker in force and refuses with `FAILED_PRECONDITION` when a delete
+logged before it began is still past that marker, which takes a row it
+could not seal: a part an earlier failed seal left frozen ahead of a tail
+caught mid-row, or such a tail at a compaction's closing flush. `ReadWal`
+flushes until the log ends at the marker in force and hands out only a
+prefix that ends there, so neither holds what a reopen would cut.
 
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open

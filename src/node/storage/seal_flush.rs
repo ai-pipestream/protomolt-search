@@ -123,12 +123,15 @@ fn persist_live_docs(
 }
 
 /// A flush that seals every row it finds fences every delete logged
-/// before it; one that did not must not report them flushed.
+/// before it; one that did not must not report them flushed. A cutover's
+/// closing flush refuses the same way, before the overlay and before the
+/// cutover commits: the generation it replaced still holds those deletes
+/// and the rows ahead of them.
 fn refuse_a_stranded_tombstone(guard: &ShardState, acknowledged: u64) -> Result<(), Status> {
     if super::seal_fence::strands_a_tombstone_through(guard, acknowledged) {
-        return Err(Status::internal(
-            "a delete logged before this flush follows a row the flush did not seal, so a \
-             crash would bring its row back; flush again",
+        return Err(Status::failed_precondition(
+            "a delete logged before this flush follows a row the flush could not seal, so a \
+             crash would bring the deleted row back; flush again once that row is complete",
         ));
     }
     Ok(())
@@ -188,9 +191,7 @@ impl NodeServiceImpl {
         write_empty_tail(&guard, &config_path)?;
         let (clear, rows) = (tail_is_clear(&guard), sealed_rows(&guard));
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
-        if mode != TailSeal::Deferred {
-            refuse_a_stranded_tombstone(&guard, acknowledged)?;
-        }
+        refuse_a_stranded_tombstone(&guard, acknowledged)?;
         persist_live_docs(
             &mut guard,
             &live_docs_sidecar_path(&config_path),

@@ -112,7 +112,9 @@ The shape is the live reshard's, in one process:
    some vectors present) refuses to seal; the closing flush instead leaves
    such a tail in place, documents ahead of their vectors included, for the
    next flush once the vectors land, and persists only the sealed rows'
-   live overlay, without the deletes logged after the first row it left.
+   live overlay. A delete logged after the first row it left cannot be made
+   durable ahead of that row, so the closing flush then refuses and the
+   cutover stays pending (see "A row caught between its two calls").
 
 The response reports rows before and after, tombstones reclaimed, tail
 records applied (and how many under the lock), the write-lock hold and the
@@ -195,10 +197,16 @@ for it. What it answers depends on where the run is:
 - **Past the cut, with a WAL:** nothing refuses. The log tail carries the
   pair, the closing flush leaves a half-written row in the tail for the next
   flush, and a pair that straddles the cutover is answered as "Costs" below
-  describes. Until that flush, the rows in the tail and the deletes logged
-  after the first of them are in the rewritten log past its durable point:
-  a crash reopens the shard without them, also when a flush before the
-  cutover had acknowledged them.
+  describes. Until that flush, the rows in the tail are in the rewritten
+  log past its durable point: a crash reopens the shard without them, also
+  when a flush before the cutover had acknowledged them. A delete or a
+  replacement logged after the first of those rows cannot become durable
+  ahead of them, so the closing flush answers `FAILED_PRECONDITION` and
+  the cutover stays pending: the shard serves the compacted rows, the
+  first `Flush` after the vectors land completes it, and a crash before
+  then rolls back to the generation the build read, which still holds
+  those rows and that delete. The work directory stays, as after any
+  failure of a run with a WAL.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
