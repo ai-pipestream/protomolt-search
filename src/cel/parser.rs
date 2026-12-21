@@ -13,7 +13,8 @@ use super::refuse;
 /// the parser recurses once per level, and this count is what stops it.
 /// The rules that loop instead of recursing (chained arithmetic and
 /// comparisons, a method call on a result) stack one node per operator
-/// on what precedes it, and stop at the same count.
+/// on what precedes it, and stop once the tree under the next node is
+/// already that many nodes high.
 ///
 /// Neither count is the height of the parsed tree. Each level can hold
 /// a node per precedence rule, seven in the value grammar, so a tree

@@ -174,11 +174,13 @@ fn parentheses_at_the_ceiling_compile_to_the_bare_expression() {
 #[test]
 fn the_deepest_compiled_trees_parse_under_the_ceiling() {
     filter(&wrapped("!(", "a == 1", ")", MAX_DEPTH - 1)).unwrap();
-    let past = filter(&wrapped("!(", "a == 1", ")", MAX_DEPTH));
-    assert!(past.is_err() && !refuses_nesting(&past));
+    let past = filter(&wrapped("!(", "a == 1", ")", MAX_DEPTH)).unwrap_err();
+    let needle = format!("deeper than {MAX_DEPTH} levels");
+    assert!(past.message().contains(&needle), "{}", past.message());
     value(&wrapped("!(", "a > 1", ")", VALUE_MAX_DEPTH - 1)).unwrap();
-    let past = value(&wrapped("!(", "a > 1", ")", VALUE_MAX_DEPTH));
-    assert!(past.is_err() && !refuses_nesting(&past));
+    let past = value(&wrapped("!(", "a > 1", ")", VALUE_MAX_DEPTH)).unwrap_err();
+    let needle = format!("deeper than {VALUE_MAX_DEPTH} levels");
+    assert!(past.message().contains(&needle), "{}", past.message());
 }
 
 /// Width is not depth: a long membership list and a long disjunction

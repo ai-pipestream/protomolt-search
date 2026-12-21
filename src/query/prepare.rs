@@ -73,12 +73,7 @@ fn bind_filter(
     coordinator: &CoordinatorServiceImpl,
     plan: &Plan<'_>,
 ) -> Result<(String, Option<BoundOnePassQuery>), Status> {
-    let mut filter = plan
-        .cel
-        .iter()
-        .map(|c| format!("({c})"))
-        .collect::<Vec<_>>()
-        .join(" && ");
+    let filter = all_of(&plan.cel);
     let Some((q_analyzer, q_cols)) = coordinator.one_pass_query() else {
         return Ok((filter, None));
     };
@@ -100,14 +95,28 @@ fn bind_filter(
         q_cols,
         (!filter.is_empty()).then_some(filter.as_str()),
     )?;
-    if !bound.synthesized_cel.is_empty() {
-        filter = if filter.is_empty() {
-            bound.synthesized_cel.clone()
-        } else {
-            format!("({filter}) && ({})", bound.synthesized_cel)
-        };
+    if bound.synthesized_cel.is_empty() {
+        return Ok((filter, Some(bound)));
     }
-    Ok((filter, Some(bound)))
+    let mut parts = plan.cel.clone();
+    parts.push(&bound.synthesized_cel);
+    Ok((all_of(&parts), Some(bound)))
+}
+
+/// One expression that holds when every part does. A part on its own
+/// passes through as written, so it meets the CEL front-end's ceilings
+/// exactly as its caller wrote it. Joined parts each take one bracket,
+/// which is one of their [`crate::cel::MAX_NESTING`] levels, and count
+/// together against [`crate::cel::MAX_SOURCE_BYTES`].
+fn all_of(parts: &[&str]) -> String {
+    match parts {
+        [part] => (*part).to_string(),
+        _ => parts
+            .iter()
+            .map(|part| format!("({part})"))
+            .collect::<Vec<_>>()
+            .join(" && "),
+    }
 }
 
 /// A dense selection's snippets are cut by the Stage-2 text reranker,

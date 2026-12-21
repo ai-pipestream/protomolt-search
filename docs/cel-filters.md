@@ -88,15 +88,20 @@ strings per document.
 Two ceilings bound the text itself, each a refusal at INVALID_ARGUMENT:
 `cel::MAX_SOURCE_BYTES` (1 MiB) on its length, checked before lexing,
 and `cel::MAX_NESTING` (64 levels) on how deep it nests. A parenthesis,
-`!`, unary minus, list, argument list or map key opens a level; a run
-of method calls on one result is held to the same count. The parser
+`!`, unary minus, list, argument list or map key opens a level, and a
+method call is refused on a result whose tree is already that many
+nodes high. The parser
 recurses once per level, so without the ceiling a few kilobytes of `(`
 exhaust the handler's stack, which aborts the process instead of
 failing the request. 64 is twice `filter::MAX_DEPTH`: a negation and a
 bracket for every level a compiled tree may hold. Text that spends more
 than that is refused even when the tree it describes is shallow. The
 compiled tree's own caps (`filter::MAX_DEPTH`, `filter::MAX_LEAVES`)
-apply after these, as before.
+apply after these, as before. On the `Query` route several filter
+leaves under one AND are one expression, as they already are for the
+compiled tree's caps: each takes a bracket, one of its 64 levels, and
+they count together against the 1 MiB. A single filter leaf is compiled
+as written.
 
 ## Three-valued semantics: the one deliberate deviation
 
@@ -235,7 +240,9 @@ also carries facet counts.
   hostile nesting refused on a default thread stack and the deepest
   accepted nesting within half of one.
 - `tests/query_api/filter_limits.rs`: text past either ceiling is
-  INVALID_ARGUMENT on the lexical, vector, hybrid and query routes.
+  INVALID_ARGUMENT on the lexical, vector, hybrid and query routes, a
+  filter at the nesting ceiling is served on each, and joined filter
+  leaves are served one level under it.
 - `tests/cel_filters.rs`: the distributed selection matrix over a
   three-shard fleet (shard 2 column-less), per-shard dictionary
   divergence, the honest-empty value typo, floor seeding under

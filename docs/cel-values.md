@@ -74,9 +74,10 @@ one exists, the supported alternative.
 
 The text is bounded as filter text is (`docs/cel-filters.md`): 1 MiB
 long, nesting 64 levels. Here the ternary's else-branch opens a level
-too, and a run of operators that each take the expression before them
-as their left operand (`a + b + c` is a run of two) is held to the same
-count. The compiled tree's own 32-level cap applies after.
+too, and an operator is refused when the expression before it, which
+it takes as its left operand, is already a tree that many nodes high
+(`a + b + c` stacks two). The compiled tree's own 32-level cap applies
+after.
 
 ## 2. Typing: stock CEL's, finished per shard
 
