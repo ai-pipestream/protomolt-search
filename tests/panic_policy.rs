@@ -24,7 +24,7 @@ const NOTICE: &str = "a panic ends the serving process: aborting so the supervis
 const LISTENING: &str = "NodeService listening on";
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// A node process, killed when a failed assertion drops it.
+/// A node process, killed when it is dropped.
 struct Node {
     process: Child,
     log: PathBuf,

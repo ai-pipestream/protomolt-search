@@ -63,23 +63,24 @@ A panic in a serving `pipestream-search` process ends the process, in every
 role and on every thread. Standard error gets Rust's panic report (the message,
 the source location, and a backtrace when `RUST_BACKTRACE=1`), then the line
 `a panic ends the serving process: aborting so the supervisor restarts it`, and
-the process aborts. It dies on `SIGABRT` (a shell shows status 134), without
-unwinding and without the shutdown flush. As process 1 of a container, which
-is how the image's entry point runs it unless the runtime adds an init
-(`docker run --init`), the kernel does not deliver a process its own abort
-signal; the C library then stops on a faulting instruction, and the container
-exits with status 139 and "Segmentation fault" instead.
+the process aborts. It dies on `SIGABRT` (a shell shows status 134, systemd
+`status=6/ABRT`), without unwinding and without the shutdown flush. As process
+1 of a container, which is how the image's entry point runs it unless the
+runtime adds an init (`docker run --init`), the kernel does not deliver a
+process its own abort signal; the C library then stops on a faulting
+instruction, and the container exits with status 139 (`SIGSEGV`) instead.
 
 A panic means an invariant did not hold, or a storage step could neither finish
 nor be undone. The process does not serve past one. Unwinding would end one
-request and leave the rest of the process up: a state lock held at the panic
-stays poisoned, every later request that takes it panics on the poison, and the
-process keeps its listeners and its lease, so nothing would restart it.
+request and leave the rest of the process up: a state lock held for writing at
+the panic stays poisoned, every later request that takes it panics on the
+poison, and the process keeps its listeners and its lease, so nothing would
+restart it.
 
 The policy has no exceptions, and that includes a panic some layer would have
-caught. The text analysis library contains a panic in one of its annotators and
-fails only the document or the query text that caused it; in a serving process
-the same panic ends the process before that layer sees it.
+caught. The text analysis library contains a panic in one of its analysis
+steps and fails only the document or the query text that caused it; in a
+serving process the same panic ends the process before that layer sees it.
 
 Run every serving process under a supervisor that restarts it after an abnormal
 exit (`Restart=on-failure` under systemd, a restart policy on a container). The

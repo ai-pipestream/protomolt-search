@@ -51,6 +51,11 @@ fn a_panic_under_the_shard_write_lock_ends_the_process() {
         panic_under_the_policy();
         return;
     }
+    // A child that is not the direct child would spawn its own, without end.
+    assert!(
+        std::env::var_os(CHILD_OF).is_none(),
+        "spawned for this test, but not by its parent"
+    );
     let runner = without_core_files(std::env::current_exe().unwrap());
     let output = reexecution(runner, CHILD_OF, TEST)
         .output_guarded()
