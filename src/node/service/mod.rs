@@ -103,7 +103,10 @@ fn open_vocab(config: &NodeConfig) -> Option<Arc<crate::vocab::VocabularyListene
 
 impl NodeServiceImpl {
     /// Wrap an optional preloaded index in a node service. Panics where
-    /// [`Self::open`] returns its refusal.
+    /// [`Self::open`] returns its refusal. The stored documents and
+    /// overlay are not loaded here: the deletes a reopened log holds below
+    /// its durable point stay unapplied until [`Self::with_live_docs`]
+    /// attaches an overlay.
     pub fn new(index: Option<VectorIndex>, config: NodeConfig) -> Self {
         Self::with_log(index, config).unwrap_or_else(|refusal| panic!("{refusal}"))
     }

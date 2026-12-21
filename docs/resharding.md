@@ -78,7 +78,10 @@ log, or its assigned ids would be reused and the duplicate would poison
 every replay. Durability is unaffected by the ordering: both sides are
 volatile until a seal or a `Flush`, and each fsyncs the log BEFORE it
 publishes a segment or writes the tombstone overlay, so every durable
-index state has its log superset on disk. Per-file sequence numbers with
+index state has its log superset on disk. A compaction's catch-up, the
+first publication of a binding and a generation rotation fsync the log
+too; a seal does it with the shard lock released, but for a shard's
+first binding. Per-file sequence numbers with
 CRC framing; a torn tail from a crash is truncated on resume without
 affecting other buckets.
 
@@ -91,8 +94,9 @@ shard lock released, before the segment is published), at the end of a
 generation an install starts, and after the rows a compaction rewrote
 into its new generation. The `Bind` of a shard that holds no row counts
 as a marker for zero rows. Every row record before a marker is a row
-below its count and every row record after it is a row at or above it,
-so a delete logged after an unsealed row cannot be marked until that row
+below its count and every row record after it is a row at or above it
+(vectors for rows already sealed without them are refused before they
+are logged), so a delete logged after an unsealed row cannot be marked until that row
 seals; the writer therefore puts a marker ahead of the first row that
 follows any record no marker covers yet (a delete, a replacement, a
 snapshot marker), which the next sync makes a durable point for the
@@ -116,7 +120,8 @@ caught mid-row. A compaction's closing flush, which leaves such a tail
 in place, refuses the same way only for a delete an earlier flush
 acknowledged. A flush that synced one generation of the log and finds
 another at its end, because a compaction cutover or a snapshot install
-swapped it meanwhile, answers `ABORTED`. `ReadWal` flushes first
+swapped it meanwhile, answers `ABORTED`, and the caller retries (the
+same from `ReadWal`, whose first step is that flush). `ReadWal` flushes first
 whenever the log runs past the marker in force, so on a quiet shard it
 hands out nothing a reopen would cut. A record a writer logs while that
 flush runs, or after it once the record has reached the file (it is
