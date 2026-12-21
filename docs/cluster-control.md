@@ -233,7 +233,11 @@ leases stated it sends none. Against such a plane:
 - A renewal is extended by the plane and logged by the node as a
   failure. The node keeps the lease it holds, keeps serving, and goes on
   renewing on the last length a lease stated. This arises only when an
-  older plane replaces a newer one under a running node.
+  older plane replaces a newer one under a running node. If that plane
+  no longer holds the node's lease (the swap outlasted it), each renewal
+  is refused and the registration that follows is granted and not
+  taken: the node keeps a token the plane refuses, so its reports and
+  action completions fail, while the plane holds it as active.
 
 ## Replica bootstrap
 

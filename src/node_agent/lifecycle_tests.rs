@@ -10,7 +10,7 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tonic::transport::{Channel, Endpoint, Server, Uri};
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 
 use super::lifecycle::renew_interval;
 use super::{NodeAgent, NodeAgentConfig};
@@ -28,8 +28,8 @@ use crate::pb::{
 /// the scripted lease lengths in order, the last one from then on,
 /// answers a registration after `register_after`, a renewal after
 /// `answer_after` and a plan read after `plan_after`, is unavailable to
-/// the first `unavailable` registrations, refuses the renewal numbered
-/// `refused` as expired, and notes when each renewal arrived.
+/// the first `unavailable` registrations, fails the renewal numbered in
+/// `failed` with the code beside it, and notes when each renewal arrived.
 #[derive(Clone)]
 struct ScriptedPlane {
     ahead_ms: i64,
@@ -38,7 +38,7 @@ struct ScriptedPlane {
     answer_after: Duration,
     plan_after: Duration,
     unavailable: usize,
-    refused: Option<usize>,
+    failed: Option<(usize, Code)>,
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,
     renewed_at: Arc<Mutex<Vec<Instant>>>,
@@ -53,7 +53,7 @@ impl ScriptedPlane {
             answer_after: Duration::ZERO,
             plan_after: Duration::ZERO,
             unavailable: 0,
-            refused: None,
+            failed: None,
             grants: Arc::default(),
             registrations: Arc::default(),
             renewed_at: Arc::default(),
@@ -106,8 +106,8 @@ impl ClusterControl for ScriptedPlane {
             renewed_at.push(Instant::now());
             renewed_at.len() - 1
         };
-        if self.refused == Some(nth) {
-            return Err(Status::failed_precondition("lease expired"));
+        if let Some((_, code)) = self.failed.filter(|(failed, _)| *failed == nth) {
+            return Err(Status::new(code, "scripted"));
         }
         tokio::time::sleep(self.answer_after).await;
         Ok(Response::new(self.grant(request.into_inner().node_id)))
@@ -205,6 +205,10 @@ fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
     agent
 }
 
+fn remove_data_dir(agent: &NodeAgent) {
+    let _ = std::fs::remove_dir_all(&agent.inner.config.data_dir);
+}
+
 /// Wait for the loops, which must end without any more time passing:
 /// a loop that outlives its shutdown fails here, at an hour's virtual
 /// deadline if it never ends.
@@ -226,7 +230,7 @@ async fn run_loops(agent: &NodeAgent, run_for: Duration) {
     tokio::time::sleep(run_for).await;
     stop.send(true).unwrap();
     ended_now(loops).await;
-    let _ = std::fs::remove_dir_all(&agent.inner.config.data_dir);
+    remove_data_dir(&agent);
 }
 
 /// When the plane saw each renewal, as whole milliseconds after the
@@ -331,7 +335,7 @@ async fn a_slow_start_comes_out_of_the_first_wait() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_renewal_registers_again_and_waits_on_the_new_lease() {
     let plane = ScriptedPlane {
-        refused: Some(0),
+        failed: Some((0, Code::FailedPrecondition)),
         ..ScriptedPlane::new(0, &[15_000, 6_000])
     };
     let seen = renewal_times(&plane, "refused", Duration::from_secs(10)).await;
@@ -358,7 +362,21 @@ async fn a_node_stopped_during_a_slow_start_sends_no_renewal() {
         handle.await.unwrap();
     }
     assert!(plane.renewed_at.lock().unwrap().is_empty());
-    let _ = std::fs::remove_dir_all(&agent.inner.config.data_dir);
+    remove_data_dir(&agent);
+}
+
+/// The plane is unavailable to the second renewal. The node keeps its
+/// lease and the 6 s length the first renewal was granted, and tries
+/// again a third of that after the attempt that failed.
+#[tokio::test(start_paused = true)]
+async fn a_failed_renewal_is_tried_again_on_the_last_granted_length() {
+    let plane = ScriptedPlane {
+        failed: Some((1, Code::Unavailable)),
+        ..ScriptedPlane::new(0, &[15_000, 6_000])
+    };
+    let seen = renewal_times(&plane, "failed", Duration::from_secs(10)).await;
+    assert_eq!(seen, [5_000, 7_000, 9_000]);
+    assert_eq!(plane.registrations.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -370,7 +388,7 @@ async fn a_dropped_shutdown_sender_ends_the_loops() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     drop(stop);
     ended_now(loops).await;
-    let _ = std::fs::remove_dir_all(&agent.inner.config.data_dir);
+    remove_data_dir(&agent);
 }
 
 /// A lease with no length is not taken: a registration fails and no
@@ -382,6 +400,7 @@ async fn a_lease_that_states_no_length_is_not_taken() {
     let refusal = agent.register().await.unwrap_err();
     assert!(refusal.contains("states no length"), "{refusal}");
     assert!(agent.lease().is_none());
+    remove_data_dir(&agent);
 
     let lapsing = ScriptedPlane::new(0, &[15_000, 0]);
     let agent = agent_over(channel_to(ClusterControlServer::new(lapsing)), "lapsing");
@@ -390,6 +409,7 @@ async fn a_lease_that_states_no_length_is_not_taken() {
     assert!(refusal.contains("states no length"), "{refusal}");
     assert_eq!(agent.lease().unwrap().lease_ms, 15_000);
     assert_eq!(agent.stats().renewals.load(Ordering::Relaxed), 0);
+    remove_data_dir(&agent);
 }
 
 /// The real plane's statement of its policy length reaches an agent that
