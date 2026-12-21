@@ -178,29 +178,32 @@ fn connect_http_status(code: Code) -> u16 {
     }
 }
 
-/// Refuses what a page on another origin or a rebound DNS name could send,
-/// and the explorer's `target` routing.
+/// The BFF's guard: [`guard_page`], and no explorer `target` routing.
 pub(super) fn guard(ctx: &Ctx, request: &HttpRequest) -> Result<(), BffError> {
-    let denied = |m: String| Err(BffError::new(Code::PermissionDenied, m));
     if param(&request.query, "target").is_some() {
-        return denied("the BFF calls the coordinator only; `target` is not accepted".into());
+        let message = "the BFF calls the coordinator only; `target` is not accepted";
+        return Err(BffError::new(Code::PermissionDenied, message));
     }
+    guard_page(ctx, request)
+}
+
+/// Refuses what a page that is not this console's could send. On a
+/// loopback console `Host` must be a loopback name, which a rebound DNS
+/// name is not; that page is same-origin with the name it rebound, so the
+/// `Origin` check alone passes it. An `Origin` must be the authority in
+/// `Host`. Every route that forwards a call with the console's
+/// credentials runs this: the BFF and the raw explorer.
+pub(super) fn guard_page(ctx: &Ctx, request: &HttpRequest) -> Result<(), BffError> {
+    let denied = |m: String| Err(BffError::new(Code::PermissionDenied, m));
     let host = request.headers.host.as_deref().unwrap_or_default();
     if ctx.loopback && !is_loopback_host(host) {
         return denied(format!(
             "Host {host:?} is not a loopback name of this console"
         ));
     }
-    guard_origin(request)
-}
-
-/// A request with an `Origin` must come from a page this console served.
-pub(super) fn guard_origin(request: &HttpRequest) -> Result<(), BffError> {
-    let host = request.headers.host.as_deref().unwrap_or_default();
     match request.headers.origin.as_deref() {
         Some(origin) if origin.split_once("://").map(|(_, authority)| authority) != Some(host) => {
-            let message = format!("Origin {origin:?} is not this console's");
-            Err(BffError::new(Code::PermissionDenied, message))
+            denied(format!("Origin {origin:?} is not this console's"))
         }
         _ => Ok(()),
     }

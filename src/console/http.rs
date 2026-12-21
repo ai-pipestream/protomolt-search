@@ -162,19 +162,25 @@ pub(super) async fn write_reply(
 const RAW_OFF: &str = "the raw explorer is off: the browser surface is /bff/v1; an operator \
     on loopback enables /api, /explorer and /dashboard with --enable-raw-explorer";
 
-pub(super) async fn route(ctx: &Arc<Ctx>, request: &HttpRequest, segments: &[&str]) -> Reply {
+/// Why a raw explorer request is not served, when it is not: the explorer
+/// is off, or [`guard_page`] refuses the page that sent it. `None` for a
+/// request to serve, and for every route outside the explorer.
+pub(super) fn raw_refusal(ctx: &Ctx, request: &HttpRequest, segments: &[&str]) -> Option<Reply> {
     let raw = matches!(segments.first(), Some(&"api"))
         || asset_name(&request.path).is_some_and(is_raw_page);
-    if raw && !ctx.raw_explorer {
-        return Reply::error(404, "NOT_FOUND", RAW_OFF);
+    if !raw {
+        return None;
     }
-    if raw && request.headers.origin.is_some() && guard_origin(request).is_err() {
-        return Reply::error(
-            403,
-            "PERMISSION_DENIED",
-            "a cross-origin request to the raw explorer",
-        );
+    if !ctx.raw_explorer {
+        return Some(Reply::error(404, "NOT_FOUND", RAW_OFF));
     }
+    let refused = guard_page(ctx, request).err()?;
+    Some(Reply::error(403, "PERMISSION_DENIED", refused.message))
+}
+
+/// The reply to a request that is not a stream. A raw explorer request
+/// has passed [`raw_refusal`] by the time it gets here.
+pub(super) async fn route(ctx: &Arc<Ctx>, request: &HttpRequest, segments: &[&str]) -> Reply {
     match (request.method.as_str(), segments) {
         ("GET", []) | ("GET", [_]) if asset_name(&request.path).is_some() => {
             asset_reply(ctx.ui_dir.as_deref(), &request.path).unwrap_or_else(|| {

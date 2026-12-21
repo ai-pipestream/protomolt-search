@@ -34,6 +34,15 @@ message type.
 from the configured `--nodes` list, so a dashboard can read and set a
 node's runtime knobs. No other address is reachable from a browser.
 
+These routes forward calls with the facade's own credentials, so each
+one, the event streams and the operator pages included, answers 403
+`PERMISSION_DENIED` before anything is forwarded unless the `Host`
+header is a loopback name (`localhost`, `127.0.0.1`, `[::1]`, with or
+without a port) and an `Origin` header, when present, names that same
+authority. A page served under a DNS name rebound to the loopback
+address carries that name as its `Host`, and a page of another site
+carries its own `Origin`; neither is the operator's own browser tab.
+
 Server-streaming methods are exposed as server-sent events under
 `/api/stream/<Service>/<Method>`: one `data:` line per message, each a
 proto3 JSON object, then `event: end`; a status mid-stream arrives as
