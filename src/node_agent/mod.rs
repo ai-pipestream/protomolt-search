@@ -58,7 +58,8 @@ pub struct NodeAgentConfig {
     pub advertise_host: String,
     /// Where replica listeners bind: the interface, and the first port
     /// (0 lets the OS choose; a bound port is remembered per shard, and a
-    /// new shard takes the lowest port from the first that none holds).
+    /// new shard takes the lowest port from the first that none of this
+    /// agent's shards holds and that binds).
     pub replica_listen: SocketAddr,
     /// Requested lease; 0 takes the plane's policy.
     pub lease_ms: u64,
@@ -94,6 +95,8 @@ pub struct ServedShard {
     /// The server task of a placed shard (a configured shard's server
     /// belongs to the binary).
     server: Option<tokio::task::JoinHandle<()>>,
+    /// The UDP signal lane of a placed shard, on its listener's port.
+    signal_lane: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ServedShard {
@@ -111,11 +114,12 @@ impl ServedShard {
             hash_range,
             placed: None,
             server: None,
+            signal_lane: None,
         }
     }
 
-    /// A copy of the shard's handles without its server task, for work
-    /// done outside the shards lock.
+    /// A copy of the shard's handles without its tasks, for work done
+    /// outside the shards lock.
     fn snapshot(&self) -> ServedShard {
         ServedShard {
             shard_id: self.shard_id.clone(),
@@ -124,6 +128,7 @@ impl ServedShard {
             hash_range: self.hash_range,
             placed: self.placed.clone(),
             server: None,
+            signal_lane: None,
         }
     }
 }
@@ -243,12 +248,13 @@ impl NodeAgent {
         self.shards().keys().cloned().collect()
     }
 
-    /// Stop the listeners of placed shards (the configured shards'
-    /// servers belong to the binary).
+    /// Stop the listeners and signal lanes of placed shards (the
+    /// configured shards' servers belong to the binary).
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
-            if let Some(server) = shard.server.take() {
-                server.abort();
+            let tasks = [shard.server.take(), shard.signal_lane.take()];
+            for task in tasks.into_iter().flatten() {
+                task.abort();
             }
         }
     }

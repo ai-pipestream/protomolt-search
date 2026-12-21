@@ -254,8 +254,16 @@ impl NodeServiceImpl {
     /// into the matching stream state (see `apply_stream_datagram`). A
     /// failed bind only loses the fast lane: both signals still travel on
     /// every stream's authoritative gRPC leg.
+    ///
+    /// Returns the lane's task, which holds the socket until it is
+    /// aborted, or `None` when the lane stays closed. A caller that stops
+    /// serving this node before the process ends aborts the task, so the
+    /// port's next owner can bind the lane.
     #[cfg(feature = "net")]
-    pub fn spawn_floor_listener(&self, addr: std::net::SocketAddr) {
+    pub fn spawn_floor_listener(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let signals = Arc::clone(&self.stream_signals);
         let key = self.config.udp_hmac_key.clone();
         // Unsigned floors are accepted on loopback only: off loopback, a
@@ -266,9 +274,9 @@ impl NodeServiceImpl {
                 "stream-signal UDP lane on {addr} stays closed: no --udp-hmac-key, and unsigned \
                  datagrams are accepted on loopback only; signals ride the gRPC streams"
             );
-            return;
+            return None;
         }
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let socket = match tokio::net::UdpSocket::bind(addr).await {
                 Ok(socket) => socket,
                 Err(e) => {
@@ -285,7 +293,7 @@ impl NodeServiceImpl {
                     Err(_) => continue,
                 }
             }
-        });
+        }))
     }
 
     /// The shared scan queue, spawning the scheduler on first use (RPC
