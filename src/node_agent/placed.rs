@@ -61,7 +61,6 @@ impl NodeAgent {
             .map_err(|e| format!("listener addr: {e}"))?;
         placed.port = bound.port();
         placed.write(&dir)?;
-        let signal_lane = node.spawn_floor_listener(bound);
         let scheme = if self.inner.config.tls.is_some() {
             "https"
         } else {
@@ -70,6 +69,9 @@ impl NodeAgent {
         let host = &self.inner.config.advertise_host;
         let addr = format!("{scheme}://{host}:{}", bound.port());
         let server = self.spawn_server(node.clone(), listener)?;
+        // After the server, which can refuse: a lane without a shard
+        // would hold the port's UDP side for the life of the process.
+        let signal_lane = node.spawn_floor_listener(bound);
         eprintln!(
             "node {:?}: shard {:?} placed at {addr} ({})",
             self.inner.config.node_id,
@@ -145,9 +147,8 @@ impl NodeAgent {
         ))
     }
 
-    /// The ports of this agent's served shards. A dropped shard's port is
-    /// free again, so the count of placed shards says nothing about which
-    /// ports are taken.
+    /// The listener ports of this agent's served shards, placed and
+    /// configured. A dropped shard is not among them: its port is free.
     fn listener_ports(&self) -> BTreeSet<u16> {
         self.shards()
             .values()

@@ -256,9 +256,10 @@ impl NodeServiceImpl {
     /// every stream's authoritative gRPC leg.
     ///
     /// Returns the lane's task, which holds the socket until it is
-    /// aborted, or `None` when the lane stays closed. A caller that stops
-    /// serving this node before the process ends aborts the task, so the
-    /// port's next owner can bind the lane.
+    /// aborted, or `None` when the lane is not opened (unsigned, off
+    /// loopback). The task ends on its own when the bind fails. A caller
+    /// that stops serving this node before the process ends aborts the
+    /// task, so the port's next owner can bind the lane.
     #[cfg(feature = "net")]
     pub fn spawn_floor_listener(
         &self,

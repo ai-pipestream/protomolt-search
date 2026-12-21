@@ -91,7 +91,7 @@ async fn a_dropped_shards_port_is_taken_by_the_next_placement() {
     assert_eq!(place(&agent, "r0").await, Ok(base));
     assert_eq!(place(&agent, "r1").await, Ok(base + 1));
     assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
-    // One placed shard is left, on base + 1: its count is not a free port.
+    // One placed shard is left, on base + 1; base is the lowest free port.
     assert_eq!(place(&agent, "r2").await, Ok(base));
     assert_eq!(place(&agent, "r3").await, Ok(base + 2));
     assert_eq!(agent.drop_placed("r1").await, Ok(Some(dir.join("r1"))));

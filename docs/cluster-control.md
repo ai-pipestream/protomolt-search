@@ -182,8 +182,10 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   so the port of a dropped copy is used again, and a port held by another
   collection's shards on the node or by another process is passed over.
   A dropped copy gives up both sockets of its port, the gRPC listener and
-  the UDP signal lane. Every placed replica has a listener of its own,
-  TLS when the node's listeners have it.
+  the UDP signal lane. The choice looks at the TCP side only: on a port
+  whose UDP side something else holds, the copy serves without the
+  signal lane and says so in the log. Every placed replica has a
+  listener of its own, TLS when the node's listeners have it.
 - `--node-report-ms` (default 10000), `--node-reconcile-ms` (default
   2000), `--node-lease-ms` (0: the plane's policy), and
   `--replica-lag-bound` (default 0) are the loops' knobs; the
