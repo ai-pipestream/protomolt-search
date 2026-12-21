@@ -108,9 +108,10 @@ The shape is the live reshard's, in one process:
 6. **Closing flush.** The call then runs `Flush`, which writes the new
    generation's images, removes the marker, and retires the replaced segment
    directories. Any `Flush` completes a pending cutover the same way. A
-   flush that was already running when the cutover swapped the log (the
-   one `ReadWal` or a snapshot export begins with; a `Flush` call waits
-   for the cutover) answers `ABORTED` and is to be sent again. A plain
+   flush that had synced the log before the cutover swapped it (the one
+   `ReadWal` or a snapshot export begins with; a `Flush` call waits for
+   the cutover) answers `ABORTED`, as does any flush a snapshot install
+   swaps the log under, and the call is to be retried. A plain
    flush that meets a tail mid-row (documents ahead of vectors with some
    vectors present) refuses to seal; the closing flush instead leaves
    such a tail in place, documents ahead of their vectors included, for the

@@ -113,16 +113,19 @@ marker in force and refuses with `FAILED_PRECONDITION` when a delete
 logged before it began is still past that marker, which takes a row it
 could not seal: a part an earlier failed seal left frozen ahead of a tail
 caught mid-row. A compaction's closing flush, which leaves such a tail
-in place, refuses the same way only for a delete an earlier `Flush`
-acknowledged. `ReadWal` flushes first whenever the log runs past the
-marker in force, so on a quiet shard it hands out nothing a reopen would
-cut. A record a writer logs while that flush runs, or right after it
-when the record is too large for the write buffer and goes straight to
-the file, can still be handed out ahead of the flush that makes it
-durable. While the tail is caught mid-row (documents ahead of their
-vectors with some vectors present) the flush, and `ReadWal` with it,
-refuses naming the tail's counts; a tail of documents alone is sealed
-without vectors, as any flush seals it.
+in place, refuses the same way only for a delete an earlier flush
+acknowledged. A flush that synced one generation of the log and finds
+another at its end, because a compaction cutover or a snapshot install
+swapped it meanwhile, answers `ABORTED`. `ReadWal` flushes first
+whenever the log runs past the marker in force, so on a quiet shard it
+hands out nothing a reopen would cut. A record a writer logs while that
+flush runs, or after it once the record has reached the file (it is
+larger than the write buffer, or a seal wrote the buffer out), can
+still be handed out ahead of the flush that makes it durable. While the
+tail is caught mid-row (documents ahead of their vectors with some
+vectors present) the flush, and `ReadWal` with it, refuses naming the
+tail's counts; a tail of documents alone is sealed without vectors, as
+a `Flush` call seals it.
 
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open

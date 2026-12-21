@@ -224,6 +224,54 @@ async fn a_flush_completes_the_pending_cutover_once_its_tail_seals() {
     .unwrap();
 }
 
+type ParkedFlush = (
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Result<FlushResponse, Status>>,
+);
+
+/// A shard whose log ran well past what a rewrite of it will hold, and
+/// a flush of it parked between its log sync and its seal, with no lock
+/// held, as the flush `ReadWal` begins with can be when a cutover starts.
+fn park_a_flush(label: &str) -> (NodeConfig, NodeServiceImpl, ParkedFlush) {
+    let (config, node) = wal_shard(label);
+    flush_rows(&node, "row", 4);
+    append_rows(&node, "gone", 6);
+    (4..10).for_each(|row| delete_row(&node, row));
+    node.flush_index().unwrap();
+    let (synced, at_sync) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    segment_staging_hook::install_at(
+        Point::FlushSynced,
+        config.index_path.clone().unwrap(),
+        move |_| {
+            synced.send(()).unwrap();
+            released.recv().map_err(|gone| gone.to_string())
+        },
+    );
+    let flusher = {
+        let node = node.clone();
+        std::thread::spawn(move || node.flush_index())
+    };
+    at_sync
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the flush reaches its sync");
+    (config, node, (release, flusher))
+}
+
+/// Let the parked flush go and take the refusal it must end in.
+fn release_to_its_refusal((release, flusher): ParkedFlush) {
+    release.send(()).unwrap();
+    let refusal = flusher.join().unwrap().unwrap_err();
+    assert_eq!(refusal.code(), tonic::Code::Aborted, "{refusal:?}");
+    assert!(refusal.message().contains("new generation"), "{refusal:?}");
+}
+
+fn reports_nothing_past_its_watermark(node: &NodeServiceImpl) {
+    let guard = read_shard(&node.state);
+    let log = guard.wal.as_ref().expect("a WAL shard");
+    assert!(log.acknowledged_clock() <= log.high_watermark());
+}
+
 /// A flush that synced the log a compaction then replaced holds a
 /// watermark from that log, whose clocks ran further than the rewritten
 /// one's. Finding the rewritten log at its end, it refuses and reports
@@ -231,37 +279,40 @@ async fn a_flush_completes_the_pending_cutover_once_its_tail_seals() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flush_that_spans_the_cutover_refuses() {
     tokio::task::spawn_blocking(|| {
-        let (config, node) = wal_shard("cutover-spanned-flush");
-        flush_rows(&node, "row", 4);
-        append_rows(&node, "gone", 6);
-        (4..10).for_each(|row| delete_row(&node, row));
+        let (config, node, parked) = park_a_flush("cutover-spanned-flush");
+        node.compact_shard(&CompactShardRequest::default()).unwrap();
+        release_to_its_refusal(parked);
+        reports_nothing_past_its_watermark(&node);
         node.flush_index().unwrap();
-        let (synced, at_sync) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
+        assert_eq!(served_texts(&node).len(), 4);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
+/// Let go while the cutover still waits for its closing flush, the
+/// spanning flush refuses all the same: committing the cutover is left
+/// to a flush that began on the rewritten log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_that_spans_the_cutover_does_not_commit_it() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node, parked) = park_a_flush("cutover-spanned-pending");
         segment_staging_hook::install_at(
             Point::FlushSynced,
             config.index_path.clone().unwrap(),
-            move |_| {
-                synced.send(()).unwrap();
-                released.recv().map_err(|gone| gone.to_string())
+            move |node| {
+                release_to_its_refusal(parked);
+                let pending = read_shard(&node.state).pending_compaction.is_some();
+                assert!(pending, "the closing flush commits the cutover");
+                reports_nothing_past_its_watermark(node);
+                Ok(())
             },
         );
-        let flusher = {
-            let node = node.clone();
-            std::thread::spawn(move || node.flush_index())
-        };
-        at_sync.recv().unwrap();
         node.compact_shard(&CompactShardRequest::default()).unwrap();
-        release.send(()).unwrap();
-
-        let refusal = flusher.join().unwrap().unwrap_err();
-        assert_eq!(refusal.code(), tonic::Code::Aborted, "{refusal:?}");
-        {
-            let guard = read_shard(&node.state);
-            let log = guard.wal.as_ref().expect("a WAL shard");
-            assert!(log.acknowledged_clock() <= log.high_watermark());
-        }
-        node.flush_index().unwrap();
+        assert!(read_shard(&node.state).pending_compaction.is_none());
+        reports_nothing_past_its_watermark(&node);
         assert_eq!(served_texts(&node).len(), 4);
         drop(node);
         remove_shard(&config);

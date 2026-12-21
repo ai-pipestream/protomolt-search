@@ -154,7 +154,7 @@ fn refuse_a_swapped_log(guard: &ShardState, synced: Option<u64>) -> Result<(), S
     let live = guard.wal.as_ref().map(WalWriter::generation);
     if live.is_some() && live != synced {
         return Err(Status::aborted(
-            "the log moved to a new generation while this flush ran; flush again",
+            "the log moved to a new generation while this flush ran; retry",
         ));
     }
     Ok(())
