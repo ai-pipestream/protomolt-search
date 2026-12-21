@@ -141,7 +141,8 @@ not performance measurements. Raw evidence uses the local
    (`NodeLease.lease_ms`, never zero) beside its deadline
    (`expires_unix_ms`). The deadline is a reading of the plane's clock, so
    a node never compares it with its own; a node times its renewals from
-   the length, and refuses a lease that states none.
+   the length and does not take a lease that states none (see "Upgrade
+   order" below).
 3. `ReportShard` publishes ready replica facts and segment/tombstone counts.
 4. `DrainNode` stops new placements on the node and schedules copy-before-drop.
 5. An expired primary is replaced by the newest compatible ready replica.
@@ -201,13 +202,14 @@ of is reported with that record's role (a promotion or demotion
 happened there); a shard it has never seen reports itself primary if
 configured, replica if placed.
 
-The loops: registration retries every second until the plane answers;
-a renewal is sent a third of the granted lease length after the request
-that granted the lease was sent (the registration, then each renewal),
-whatever the two hosts' clocks read, so the time a node takes to start
-after it registers comes out of the first wait, and the length is read
-again from each lease the plane returns (a lease the plane no longer
-holds re-registers); every served shard is reported on the timer, after
+The loops: registration retries every second until the plane grants a
+lease; a renewal is sent a third of the granted lease length after the
+request that granted the lease was sent (the registration, then each
+renewal), whatever the two hosts' clocks read, so the time a node takes
+to start after it registers comes out of the first wait, and each
+renewal's answer sets the length the next wait uses (a lease the plane
+no longer holds re-registers; a renewal that fails keeps the last
+granted length); every served shard is reported on the timer, after
 every flush, and right after registration — rows (the larger of the
 vector and document tips), tombstones, bytes on disk, immutable
 segments, generation, scoring and analysis fingerprints, ready; the
@@ -215,6 +217,23 @@ worker reads the plan every reconcile interval and executes the actions
 whose `target_node_id` is this node, in plan order. A shard report names
 the listener serving that shard; the lease owner vouches for its
 listeners, and another node's registered address is refused.
+
+### Upgrade order
+
+Upgrade the control plane before its nodes, or together with them. A
+node needs the lease length the plane states, and a plane built before
+leases stated it sends none. Against such a plane:
+
+- A registration is granted by the plane and not taken by the node. The
+  node logs that the lease states no length, starts nothing (it opens no
+  placed shard, sends no report and runs no worker) and registers again
+  each second. Each of those registrations is a durable write on the
+  plane with a new lease token, and the plane holds the node as active,
+  so placement can choose it, for as long as it keeps registering.
+- A renewal is extended by the plane and logged by the node as a
+  failure. The node keeps the lease it holds, keeps serving, and goes on
+  renewing on the last length a lease stated. This arises only when an
+  older plane replaces a newer one under a running node.
 
 ## Replica bootstrap
 

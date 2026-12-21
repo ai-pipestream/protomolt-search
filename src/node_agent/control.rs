@@ -311,13 +311,15 @@ impl NodeAgent {
     }
 }
 
-/// A lease the node can keep: one that states its length. Renewals are
-/// timed from the length alone, so a lease without one is refused, not
-/// renewed on a guess.
+/// A lease the node takes: one that states its length. Renewals are
+/// timed from the length alone, so a lease without one is not stored
+/// and the call fails, in place of renewing on a guess. A control plane
+/// built before leases stated their length sends none.
 fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
     if lease.lease_ms == 0 {
         return Err(format!(
-            "the control plane granted node {:?} a lease that states no length",
+            "the control plane granted node {:?} a lease that states no length \
+             (a control plane older than this node sends none)",
             lease.node_id
         ));
     }

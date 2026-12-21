@@ -16831,8 +16831,8 @@ export type NodeLease = Message<"ai.protomolt.search.v1.NodeLease"> & {
 
   /**
    * The granted lease length: the requested one, or the authority policy
-   * when the request asked for zero. Never zero. A holder times its
-   * renewals from this, measured from when it sent the request the lease
+   * when the request asked for zero. Never zero. A holder times its next
+   * renewal from this, measured from when it sent the request this lease
    * answers.
    *
    * @generated from field: uint64 lease_ms = 5;

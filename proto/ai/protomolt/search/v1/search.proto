@@ -7397,8 +7397,8 @@ message NodeLease {
   uint64 expires_unix_ms = 3;
   uint64 control_revision = 4;
   // The granted lease length: the requested one, or the authority policy
-  // when the request asked for zero. Never zero. A holder times its
-  // renewals from this, measured from when it sent the request the lease
+  // when the request asked for zero. Never zero. A holder times its next
+  // renewal from this, measured from when it sent the request this lease
   // answers.
   uint64 lease_ms = 5;
 }
