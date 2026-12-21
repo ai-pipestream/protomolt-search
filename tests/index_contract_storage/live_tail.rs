@@ -70,7 +70,7 @@ async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() 
     let (source, source_wal_generation, source_server) = bound_source(config("source")).await;
 
     // The first child accepts the binding and leaves the index contract
-    // out of its reply; the tail never reaches the second.
+    // out of its reply; the tail stops there, before the second.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let old = format!("http://{}", listener.local_addr().unwrap());
     let omit_policy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -103,10 +103,16 @@ async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() 
              receiver"
         )
     );
+    // What each child took is what its own flush publishes: the first
+    // holds the binding it accepted, the second was never sent one.
     let paths = ["old", "late"].map(|name| config(name).index_path.unwrap());
+    for child in [&old, &late] {
+        let mut client = NodeServiceClient::connect(child.clone()).await.unwrap();
+        client.flush(pb::FlushRequest {}).await.unwrap();
+    }
     assert_eq!(
         paths.each_ref().map(|path| catalog_binding(path)),
-        [None, None]
+        [Some(binding()), None]
     );
 
     // The retry starts from the clock the failed tail left alone: the
