@@ -34,15 +34,6 @@ message type.
 from the configured `--nodes` list, so a dashboard can read and set a
 node's runtime knobs. No other address is reachable from a browser.
 
-These routes forward calls with the facade's own credentials, so each
-one, the event streams and the operator pages included, answers 403
-`PERMISSION_DENIED` before anything is forwarded unless the `Host`
-header is a loopback name (`localhost`, `127.0.0.1`, `[::1]`, with or
-without a port) and an `Origin` header, when present, names that same
-authority. A page served under a DNS name rebound to the loopback
-address carries that name as its `Host`, and a page of another site
-carries its own `Origin`; neither is the operator's own browser tab.
-
 Server-streaming methods are exposed as server-sent events under
 `/api/stream/<Service>/<Method>`: one `data:` line per message, each a
 proto3 JSON object, then `event: end`; a status mid-stream arrives as
@@ -72,6 +63,24 @@ window on the channel all calls share.
   from the owning nodes, routed by the cluster's slot ranges (at most
   1000 ids; ids no shard covers are listed under `unrouted`).
 - `GET /` and the static files under it: the UI.
+
+## The request check
+
+Every `/api` route, the event streams included, and the `/explorer`
+and `/dashboard` pages forward calls with the facade's own credentials
+or lead to them. Each request to one is checked before anything is
+forwarded and answers 403 `PERMISSION_DENIED` unless:
+
+- the `Host` header is a loopback name: `localhost`, an address in
+  `127.0.0.0/8`, or `[::1]`, with or without a port. A page served
+  under a DNS name rebound to this machine carries that name instead.
+- the `Origin` header, when the request has one, names the same
+  authority as `Host`. A page of another site carries its own.
+
+A request with a loopback `Host` and no `Origin` is served. A browser
+sends such a `GET` for an image or script tag on another site's page,
+so that page can start `/api/health`, `/api/config`, `/api/describe`
+and the `GET` form of an event stream; it cannot read what they answer.
 
 ## The UI
 

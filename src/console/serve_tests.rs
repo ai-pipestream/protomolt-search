@@ -209,9 +209,9 @@ async fn exchange(addr: SocketAddr, method: &str, path: &str, headers: &str) -> 
     (status.expect("a status line"), body)
 }
 
-/// The headers a page that is not this console's sends on port `port`:
-/// a rebound DNS name (same-origin to its page, so `Origin` is absent or
-/// agrees with `Host`), no `Host` at all, and another site's `Origin`.
+/// Header sets the guard refuses on port `port`: a rebound DNS name
+/// (same-origin to its page, so `Origin` is absent or agrees with
+/// `Host`), no `Host` at all, and another site's `Origin`.
 fn foreign_headers(port: u16) -> [String; 5] {
     [
         format!("Host: rebound.example:{port}\r\n"),

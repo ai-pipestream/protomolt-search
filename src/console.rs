@@ -24,9 +24,13 @@
 //! that is refused for a console started with `--allow-remote`.
 //!
 //! Both surfaces forward calls with the console's credentials, so both
-//! refuse a request that a page of another site could send: on a loopback
-//! console the `Host` must be a loopback name, which a rebound DNS name is
-//! not, and an `Origin` must be the console's own.
+//! run one check before anything is forwarded: on a loopback console the
+//! `Host` must be a loopback name, which a DNS name rebound to this
+//! machine is not, and an `Origin`, when the request carries one, must be
+//! the console's own. A request with a loopback `Host` and no `Origin`
+//! is served, and a browser sends one for another site's image or script
+//! tag: it reaches the explorer's `GET` routes (the convenience reads and
+//! the server streams), and its page cannot read the answer.
 //!
 //! The HTTP side is hand-rolled HTTP/1.1: persistent connections with
 //! pipelined requests answered in order, `Content-Length` and chunked
