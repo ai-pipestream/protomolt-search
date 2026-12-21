@@ -158,13 +158,13 @@ impl CollectionSet {
         Ok(Response::new(summary))
     }
 
-    /// Admit an authenticated request under its principal's quotas: `k`
-    /// against `max_k`, and one in-flight slot, held by the returned
-    /// permit for the request's life. An unset `k` keeps its meaning —
-    /// the target coordinator's default, `default_k` — and is refused
-    /// when that resolved value is above the cap; the request is never
+    /// Admit an authenticated request under its principal's quotas: every
+    /// candidate-depth field against `max_k`, and one in-flight slot, held by
+    /// the returned permit for the request's life. An unset `k` keeps its
+    /// meaning — the target coordinator's default, `default_k` — and is
+    /// refused when that resolved value is above the cap; the request is never
     /// rewritten to the cap.
-    pub(super) fn admit_under<T: RequestK>(
+    pub(super) fn admit_under<T: RequestDepths>(
         principal: Option<&Arc<Principal>>,
         request: &Request<T>,
         default_k: u32,
@@ -172,17 +172,13 @@ impl CollectionSet {
         let Some(principal) = principal else {
             return Ok(None);
         };
-        match request.get_ref().k() {
-            Some(0) => principal.admit_default_k(default_k)?,
-            Some(k) => principal.admit_k(k)?,
-            None => {}
-        }
+        request.get_ref().check_depths(principal, default_k)?;
         principal.admit_request().map(Some)
     }
 
     /// [`Self::authenticate`] then [`Self::admit_under`] for requests
     /// without a `k`.
-    pub(super) fn admit<T: RequestK>(
+    pub(super) fn admit<T: RequestDepths>(
         &self,
         request: &Request<T>,
     ) -> Result<(Option<Permit>, Option<Arc<Principal>>), Status> {

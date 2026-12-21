@@ -216,8 +216,10 @@ use topology::build_topology;
 pub use topology::stable_routing_hash;
 use topology::CoordinatorTopology;
 pub use topology::TopologyRoute;
+pub(crate) use variants::check_max_variant_arms;
 use variants::diff_against;
 use variants::variant_text;
+pub use variants::MAX_VARIANT_ARMS;
 
 /// Default distinct-value cap for `CARDINALITY` aggregations when unspecified.
 pub(crate) const DEFAULT_MAX_DISTINCT: u32 = 100_000;

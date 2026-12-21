@@ -29,7 +29,7 @@ macro_rules! search_service_over_collections {
                         Self::admit_under(principal.as_ref(), &request, target.max_k())
                             .map_err(|error| error_scope.status(error))?;
                     request.get_mut().collection = name.clone();
-                    let k = request.get_ref().k().unwrap_or(0);
+                    let k = request.get_ref().reported_k();
                     let who = principal.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                     if let Some(access) = &access { request.extensions_mut().insert(access.decision().clone()); }
                     let out = SearchService::$name(&target, request).await;
@@ -61,7 +61,7 @@ macro_rules! search_service_over_collections {
                 let permit = Self::admit_under(principal.as_ref(), &request, target.max_k())
                     .map_err(|error| error_scope.status(error))?;
                 request.get_mut().collection = name.clone();
-                let k = request.get_ref().k().unwrap_or(0);
+                let k = request.get_ref().reported_k();
                 let who = principal.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                 if let Some(access) = &access { request.extensions_mut().insert(access.decision().clone()); }
                 let response = SearchService::query_stream(&target, request).await;
