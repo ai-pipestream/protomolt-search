@@ -167,6 +167,20 @@ impl LiveDocs {
         out
     }
 
+    /// A copy in which `slots` are live again. The overlay itself never
+    /// brings a row back; this is the view a writer persists when a
+    /// tombstone must not reach disk yet.
+    pub(crate) fn without(&self, slots: impl IntoIterator<Item = usize>) -> LiveDocs {
+        let mut out = self.clone();
+        let words = Arc::make_mut(&mut out.deleted);
+        for slot in slots {
+            if let Some(word) = words.get_mut(slot / 64) {
+                *word &= !(1u64 << (slot % 64));
+            }
+        }
+        out
+    }
+
     /// Idempotently tombstone one local slot. Returns true only on the first
     /// transition from live to deleted.
     pub fn delete(&mut self, slot: usize) -> bool {

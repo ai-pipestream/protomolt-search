@@ -3,8 +3,9 @@ syntax = "proto3";
 // Per-shard write-ahead log (WAL) for Pipestream Search nodes.
 //
 // Mutations are applied in memory and then logged under the shard lock.
-// Flush syncs the log before persisting index images. Full logged history
-// supports offline replay and resharding without embedding again.
+// A seal and a Flush sync the log before the files they publish. Full
+// logged history supports offline replay and resharding without embedding
+// again.
 //
 // On-disk layout (no protobuf framing of its own):
 //
@@ -69,8 +70,18 @@ message SourceWalBlob {
   }
 }
 
-// The shard flushed its indexes to disk at this point.
-message FlushMarker {}
+// A durable point of the shard: once its catalog seals `sealed_rows` rows,
+// every record before this marker is in the shard's files. The node appends
+// and syncs one before a sealed tail publishes its segment, and at the end
+// of a flush that leaves no row unsealed. A node reopening after a crash
+// keeps the log through the last marker whose `sealed_rows` is the count
+// its catalog seals, and cuts every later record from every file.
+message FlushMarker {
+  // Rows the catalog seals at this point, counted from the shard's slot
+  // offset. Every row record before the marker is below this count and
+  // every row record after it is at or above it.
+  uint64 sealed_rows = 1;
+}
 
 // A snapshot install superseded the log: the node rotated to THIS segment
 // right after swapping in the image from `source_generation`. Records in

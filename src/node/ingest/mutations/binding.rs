@@ -315,6 +315,13 @@ impl NodeServiceImpl {
                 index_contract: incoming.index_contract.clone(),
             }),
         );
+        // The shard holds no row, so the binding is at once a point a
+        // reopen can keep: the catalog carries it from its next
+        // publication, which can come before the first row seals.
+        wal_append_or_degrade(
+            &mut guard.wal,
+            wal_record::Op::Flush(FlushMarker { sealed_rows: 0 }),
+        );
         guard.mapped_binding = Some(incoming);
         guard.advance_stats_epoch();
         Ok(())

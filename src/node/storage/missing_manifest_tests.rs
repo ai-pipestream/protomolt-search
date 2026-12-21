@@ -125,17 +125,35 @@ async fn an_overlay_past_an_older_manifest_refuses_before_the_log() {
     .unwrap();
 }
 
-/// A log cut back below the rows the shard serves, as an open that took a
-/// missing manifest for an empty catalog left it: a compaction from it
+/// Empty every record file of the shard's current generation, as an open
+/// that took a missing manifest for an empty catalog once left it.
+fn empty_the_log(config: &NodeConfig) {
+    let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
+    let (_, gen_dir) = crate::wal::latest_gen(&wal_dir).unwrap().unwrap();
+    let mut emptied = 0;
+    for entry in std::fs::read_dir(&gen_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "wal") {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(0)
+                .unwrap();
+            emptied += 1;
+        }
+    }
+    assert!(emptied > 1, "the shard logged rows and markers");
+}
+
+/// A log emptied under a node that serves six rows: a compaction from it
 /// would publish its image as the whole shard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compaction_from_a_log_short_of_the_shard_publishes_none() {
     tokio::task::spawn_blocking(|| {
         let (config, _) = flushed_shard("short-log");
-        let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
-        let (_, gen_dir) = crate::wal::latest_gen(&wal_dir).unwrap().unwrap();
-        assert!(crate::wal::truncate_records_at_or_above(&gen_dir, 0).unwrap() > 0);
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        empty_the_log(&config);
         let refusal = node
             .compact_shard(&crate::pb::CompactShardRequest::default())
             .unwrap_err();
@@ -148,9 +166,28 @@ async fn a_compaction_from_a_log_short_of_the_shard_publishes_none() {
         );
         assert_eq!(served_texts(&node).len(), 6);
         drop(node);
-        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        assert_eq!(served_texts(&node).len(), 6);
-        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
+/// A log with no durable point for the rows the catalog seals is not that
+/// catalog's log: the open refuses it and cuts nothing, where a cut by row
+/// id would have accepted any log at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_short_of_the_shard_refuses_the_open_uncut() {
+    tokio::task::spawn_blocking(|| {
+        let (config, _) = flushed_shard("short-log-open");
+        empty_the_log(&config);
+        let before = shard_files(shard_dir(&config));
+        let refusal = refusal_of(&config);
+        assert!(
+            refusal.contains("the catalog seals 6 rows but the log at")
+                && refusal.contains("holds no flush marker for them"),
+            "{refusal}"
+        );
+        assert_eq!(shard_files(shard_dir(&config)), before, "nothing is cut");
         remove_shard(&config);
     })
     .await

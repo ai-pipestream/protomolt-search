@@ -1,23 +1,24 @@
-//! Whole-generation reads in clock order, the incremental tail, and
-//! crash-recovery truncation.
+//! Whole-generation reads in clock order and the incremental tail.
 
-use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::frames::RecordReader;
 use super::layout::{markers_path, parse_bucket_name};
-use crate::pb::wal::{wal_record, WalRecord};
+use crate::pb::wal::WalRecord;
 
-/// Read one fsynced generation as a single logical stream. Per-file sequence
-/// validation still happens in [`RecordReader`]; the generation clock then
-/// proves that merging the marker and bucket files lost, duplicated, or
-/// reordered nothing.
-pub fn read_clocked_records(gen_dir: &Path, after_clock: u64) -> io::Result<Vec<WalRecord>> {
+/// The record files of a generation: its marker file, when one is there,
+/// and every bucket file. Only nothing at the marker file's path reads as
+/// no marker file; a path that cannot be examined is returned as the
+/// error, because a reader that skipped it would lose every marker and
+/// binding it holds.
+pub(super) fn generation_files(gen_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let markers = markers_path(gen_dir);
-    if markers.exists() {
-        paths.push(markers);
+    match std::fs::symlink_metadata(&markers) {
+        Ok(_) => paths.push(markers),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     for entry in std::fs::read_dir(gen_dir)? {
         let entry = entry?;
@@ -25,8 +26,16 @@ pub fn read_clocked_records(gen_dir: &Path, after_clock: u64) -> io::Result<Vec<
             paths.push(entry.path());
         }
     }
+    Ok(paths)
+}
+
+/// Read one fsynced generation as a single logical stream. Per-file sequence
+/// validation still happens in [`RecordReader`]; the generation clock then
+/// proves that merging the marker and bucket files lost, duplicated, or
+/// reordered nothing.
+pub fn read_clocked_records(gen_dir: &Path, after_clock: u64) -> io::Result<Vec<WalRecord>> {
     let mut records = Vec::new();
-    for path in paths {
+    for path in generation_files(gen_dir)? {
         let mut reader = RecordReader::open(&path)?;
         while let Some(record) = reader.next_record()? {
             records.push(record);
@@ -98,18 +107,7 @@ impl ClockedTail {
     }
 
     fn refresh_files(&mut self) -> io::Result<()> {
-        let mut paths = Vec::new();
-        let markers = markers_path(&self.gen_dir);
-        if markers.exists() {
-            paths.push(markers);
-        }
-        for entry in std::fs::read_dir(&self.gen_dir)? {
-            let entry = entry?;
-            if parse_bucket_name(&entry.file_name().to_string_lossy()).is_some() {
-                paths.push(entry.path());
-            }
-        }
-        for path in paths {
+        for path in generation_files(&self.gen_dir)? {
             if !self.files.iter().any(|held| held.path == path) {
                 self.files.push(TailPosition {
                     path,
@@ -179,57 +177,4 @@ impl ClockedTail {
         self.applied = upto;
         Ok(out)
     }
-}
-
-/// Truncate every bucket file in `gen_dir` at its first record whose id
-/// is `>= cutoff_id`; returns how many records were dropped.
-///
-/// This is the crash-recovery reconciliation: appends are buffered, so a
-/// crash between Flushes can leave the on-disk log AHEAD of the on-disk
-/// index (kernel-cached pages survive a process crash without any
-/// fsync). A reopening node would then re-assign ids the log already
-/// holds and poison it with duplicates. Cutting the log back to the
-/// applied tip restores the invariant that the log and the index agree
-/// at every durability point — the dropped records were never
-/// durable-acked (Flush is the durability point).
-///
-/// Ids are assigned monotonically per shard and appended in assignment
-/// order, so within each bucket file ids ascend and the cut is a prefix
-/// cut. Markers carry no id and are untouched. A torn tail is left for
-/// [`WalWriter::resume`](super::WalWriter::resume), which truncates it anyway.
-pub fn truncate_records_at_or_above(gen_dir: &Path, cutoff_id: u64) -> io::Result<u64> {
-    let mut dropped = 0u64;
-    for entry in std::fs::read_dir(gen_dir)? {
-        let entry = entry?;
-        if parse_bucket_name(&entry.file_name().to_string_lossy()).is_none() {
-            continue;
-        }
-        let path = entry.path();
-        let mut reader = RecordReader::open(&path)?;
-        let mut cut_at: Option<u64> = None;
-        loop {
-            let frame_start = reader.offset;
-            match reader.next_record()? {
-                Some(record) => {
-                    let id = match &record.op {
-                        Some(wal_record::Op::AddVectors(a)) => Some(a.first_id),
-                        Some(wal_record::Op::AddDocuments(a)) => Some(a.first_id),
-                        _ => None,
-                    };
-                    if cut_at.is_some() || id.is_some_and(|id| id >= cutoff_id) {
-                        cut_at.get_or_insert(frame_start);
-                        dropped += 1;
-                    }
-                }
-                None => break,
-            }
-        }
-        if let Some(offset) = cut_at {
-            OpenOptions::new()
-                .write(true)
-                .open(&path)?
-                .set_len(offset)?;
-        }
-    }
-    Ok(dropped)
 }

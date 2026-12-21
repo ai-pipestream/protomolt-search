@@ -25,7 +25,10 @@
 //! bytes]` format; `seq` is 1-based and gapless PER FILE. Durability:
 //! appends are buffered (no fsync per batch — the WAL is on the
 //! add/flush/snapshot path, never the search path); [`WalWriter::flush`]
-//! fsyncs every open file. A crash can leave a TORN TAIL frame in any
+//! fsyncs every open file. A flush marker names the rows the catalog
+//! seals at each durable point, and a reopening node cuts every file
+//! back to the last one for its catalog ([`cut_to_durable_point`]), by
+//! the generation clock. A crash can also leave a TORN TAIL frame in any
 //! file; readers ignore it with a warning, and [`scan_records`] reports
 //! the valid prefix so a reopening node truncates the tail before
 //! appending again. Corruption INSIDE a complete frame (CRC mismatch,
@@ -34,9 +37,11 @@
 
 mod append;
 mod crc;
+mod fence;
 mod frames;
 mod layout;
 mod manifest;
+mod recover;
 mod sources;
 mod tail;
 mod writer;
@@ -52,5 +57,6 @@ pub use layout::{
 pub use manifest::{
     check_manifest_tables, read_manifest, write_manifest, ColumnTable, WalManifest,
 };
-pub use tail::{read_clocked_records, truncate_records_at_or_above, ClockedTail};
+pub use recover::{cut_to_durable_point, Recovery};
+pub use tail::{read_clocked_records, ClockedTail};
 pub use writer::{open_or_create, WalWriter};

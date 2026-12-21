@@ -103,16 +103,35 @@ fn sealed_rows(guard: &ShardState) -> u64 {
 /// every physical row would claim unsealed tail rows the catalog and the
 /// truncated WAL cannot recreate after a crash, and reopen would then
 /// refuse the overlay forever. Tail tombstones stay in memory (and in
-/// the WAL) until their rows seal.
-fn persist_live_docs(guard: &mut ShardState, live_docs_path: &Path) -> Result<(), Status> {
+/// the WAL) until their rows seal, and so does a tombstone logged after
+/// the flush marker in force: a reopen would cut its record.
+fn persist_live_docs(
+    guard: &mut ShardState,
+    live_docs_path: &Path,
+    slot_offset: u64,
+) -> Result<(), Status> {
     let sealed = sealed_rows(guard);
+    let durable = super::seal_fence::durable_live_docs(guard, slot_offset);
     // `write` masks and bounds the bitmap to `sealed` words itself
     // without mutating the in-memory overlay, so no sliced copy.
-    let _ = guard
-        .live_docs
+    let _ = durable
+        .as_ref()
+        .unwrap_or(&guard.live_docs)
         .write(live_docs_path, sealed)
         .map_err(|e| Status::internal(format!("write {}: {e}", live_docs_path.display())))?;
     Ok(())
+}
+
+/// Whether every row the shard holds is sealed: nothing in the tail and
+/// no frozen part waiting on its publication, on either leg.
+fn tail_is_clear(guard: &ShardState) -> bool {
+    !matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
+        if shard.tail().next_doc_id() != 0 || shard.frozen().is_some())
+        && !guard
+            .index
+            .as_ref()
+            .and_then(VectorIndex::as_segmented)
+            .is_some_and(|provider| !provider.tail().is_empty() || provider.frozen().is_some())
 }
 
 impl NodeServiceImpl {
@@ -132,7 +151,7 @@ impl NodeServiceImpl {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
         };
-        self.sync_wal_before_images()?;
+        self.open_catalog_for_flush()?;
         // The seal writes its segment with the lock free (see `seal_tail`);
         // the sidecar writes below hold it.
         let sealed = self.seal_tail_with(mode)?;
@@ -149,7 +168,13 @@ impl NodeServiceImpl {
         adopt_sealed_exact_vectors(&mut guard)?;
         check_exact_sidecar_shape(&guard)?;
         write_empty_tail(&guard, &config_path)?;
-        persist_live_docs(&mut guard, &live_docs_sidecar_path(&config_path))?;
+        let (clear, rows) = (tail_is_clear(&guard), sealed_rows(&guard));
+        super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
+        persist_live_docs(
+            &mut guard,
+            &live_docs_sidecar_path(&config_path),
+            self.config.slot_offset,
+        )?;
         let written = sealed
             || guard.index.is_some()
             || guard.exact_vectors.is_some()
@@ -181,26 +206,19 @@ impl NodeServiceImpl {
         })
     }
 
-    /// Log before data: fsync the WAL BEFORE the index images are
-    /// written, so a crash between the two leaves the log a superset
-    /// of the on-disk indexes — never the reverse. An index image
-    /// whose records the log lost would silently drop those records
-    /// from every future replay (reshard, recovery).
-    fn sync_wal_before_images(&self) -> Result<(), Status> {
+    /// A shard built with `NodeServiceImpl::new` has no catalog until its
+    /// first document; a flush opens it so vectors seal into segments.
+    /// The log is synced where data reaches disk: by the seal, under the
+    /// lock that freezes the tail, and by the flush marker ahead of the
+    /// tombstone overlay.
+    fn open_catalog_for_flush(&self) -> Result<(), Status> {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
-        // A shard built with `NodeServiceImpl::new` has no catalog until its
-        // first document; a flush opens it so vectors seal into segments.
-        self.ensure_bm25_builder(&mut guard)?;
-        if let Some(wal) = guard.wal.as_mut() {
-            wal.flush()
-                .map_err(|e| Status::internal(format!("wal fsync {}: {e}", wal.dir().display())))?;
-        }
-        Ok(())
+        self.ensure_bm25_builder(&mut guard)
     }
 
-    /// Complete a pending compaction cutover, log the flush marker, and
-    /// record whether the files now hold everything the shard serves.
+    /// Complete a pending compaction cutover and record whether the files
+    /// now hold everything the shard serves.
     fn complete_flush(&self, guard: &mut ShardState) -> Result<(), Status> {
         // Finalize any pending compaction cutover now that its images are
         // durable. Retain ownership on error so publication and export
@@ -211,28 +229,12 @@ impl NodeServiceImpl {
                 .map_err(|e| Status::internal(format!("complete compaction cutover: {e}")))?;
             guard.pending_compaction = None;
         }
-        // Durability point reached: the log was fsynced above, then the
-        // indexes hit disk. The marker records that a flush happened;
-        // its own fsync failing degrades the log rather than un-flushing
-        // the indexes (they are already durable and consistent).
-        wal_append_or_degrade(&mut guard.wal, wal_record::Op::Flush(FlushMarker {}));
-        if let Some(wal) = guard.wal.as_mut() {
-            if let Err(e) = wal.flush() {
-                eprintln!("wal: post-flush marker fsync failed: {e}");
-            }
-        }
         if let Some(notify) = &self.flush_notify {
             notify.notify_one();
         }
         // Writes arriving while the frozen segment was being written may
         // occupy a new tail. They require another flush before snapshot copy.
-        guard.files_current = !matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
-            if shard.tail().next_doc_id() != 0 || shard.frozen().is_some())
-            && !guard
-                .index
-                .as_ref()
-                .and_then(VectorIndex::as_segmented)
-                .is_some_and(|provider| !provider.tail().is_empty() || provider.frozen().is_some());
+        guard.files_current = tail_is_clear(guard);
         Ok(())
     }
 }

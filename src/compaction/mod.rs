@@ -307,23 +307,27 @@ impl NodeServiceImpl {
 
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
-    //! A test seam in the from-segments compaction: called on the
-    //! compaction thread at a [`Point`] of the run, so a test can write
-    //! through the node exactly then (or fail the run there). Keyed by
-    //! point and index path; one-shot.
+    //! A test seam in a compaction: called on the compaction thread at a
+    //! [`Point`] of the run, so a test can write through the node exactly
+    //! then (or fail the run there). Keyed by point and index path;
+    //! one-shot.
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     /// Where in the run the hook fires.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) enum Point {
-        /// Once the outputs are staged, before the tail catch-up.
+        /// From segments: once the outputs are staged, before the tail
+        /// catch-up.
         Staged,
-        /// In the cutover, under the mutation gate, after the check for
+        /// From the log: once the tail has caught up, before the cutover
+        /// fences writers.
+        CaughtUp,
+        /// From segments: in the cutover, under the mutation gate, after the check for
         /// documents awaiting vectors and before the cutover's tail seal.
         CutoverSeal,
-        /// Once the cutover has swapped the serving state, before its
-        /// closing flush.
+        /// From segments: once the cutover has swapped the serving state,
+        /// before its closing flush.
         ClosingFlush,
     }
 

@@ -8,7 +8,7 @@ use crate::pb::{CompactShardRequest, Replacement};
 
 /// Sync the log without flushing the shard, as a compaction's tail pass
 /// does, then drop the node with its tail unsealed.
-fn crash_with_a_synced_log(node: NodeServiceImpl) {
+pub(super) fn crash_with_a_synced_log(node: NodeServiceImpl) {
     write_shard(&node.state)
         .wal
         .as_mut()
@@ -18,7 +18,7 @@ fn crash_with_a_synced_log(node: NodeServiceImpl) {
     drop(node);
 }
 
-fn delete_row(node: &NodeServiceImpl, id: u64) {
+pub(super) fn delete_row(node: &NodeServiceImpl, id: u64) {
     let mut guard = write_shard(&node.state);
     let deleted = node
         .delete_documents_locked(&mut guard, &[id], None)
@@ -33,7 +33,7 @@ fn generation_of(config: &NodeConfig) -> PathBuf {
 
 /// Every record of the shard's log in clock order, read both ways a
 /// consumer reads it: whole, and tailed through the writer's watermark.
-fn replayable_log(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<Op> {
+pub(super) fn replayable_log(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<Op> {
     let generation = generation_of(config);
     let whole = crate::wal::read_clocked_records(&generation, 0)
         .unwrap_or_else(|error| panic!("read the reopened log: {error}"));
@@ -51,7 +51,7 @@ fn replayable_log(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<Op> {
 }
 
 /// The reopened shard and a compaction from its log serve the same rows.
-fn compacts_to_what_it_serves(node: &NodeServiceImpl) {
+pub(super) fn compacts_to_what_it_serves(node: &NodeServiceImpl) {
     let mut served = served_texts(node);
     let compacted = node
         .compact_shard(&CompactShardRequest::default())
@@ -64,7 +64,27 @@ fn compacts_to_what_it_serves(node: &NodeServiceImpl) {
     assert_eq!(after, served);
 }
 
-fn tombstone_records(log: &[Op]) -> usize {
+/// A document whose vector has not arrived: it stays in the tail through
+/// a flush that defers it.
+pub(super) fn append_a_document_awaiting_its_vector(node: &NodeServiceImpl) {
+    let spec = body_spec();
+    let text = "documents first".to_string();
+    let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
+    let document = MaterializedDocument {
+        doc: AddDocumentsRequest {
+            text,
+            analysis: Some(spec),
+            ..Default::default()
+        },
+        analyzed,
+        vector: None,
+        stable_routing_key: None,
+    };
+    node.apply_document_locked(&mut write_shard(&node.state), document, &mut 0, &mut 0)
+        .unwrap();
+}
+
+pub(super) fn tombstone_records(log: &[Op]) -> usize {
     log.iter()
         .filter(|op| matches!(op, Op::DeleteDocument(_) | Op::Replacement(_)))
         .count()
@@ -109,23 +129,7 @@ async fn a_flush_over_an_unsealed_row_leaves_no_clock_gap() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = wal_shard("clock-flush-over-tail");
         flush_rows(&node, "row", 2);
-        // A document whose vector has not arrived stays in the tail, and
-        // the closing flush logs its marker after it.
-        let spec = body_spec();
-        let text = "documents first".to_string();
-        let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
-        let document = MaterializedDocument {
-            doc: AddDocumentsRequest {
-                text,
-                analysis: Some(spec),
-                ..Default::default()
-            },
-            analyzed,
-            vector: None,
-            stable_routing_key: None,
-        };
-        node.apply_document_locked(&mut write_shard(&node.state), document, &mut 0, &mut 0)
-            .unwrap();
+        append_a_document_awaiting_its_vector(&node);
         node.flush_closing_cutover().unwrap();
         drop(node);
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
@@ -194,6 +198,29 @@ async fn a_delete_of_an_unsealed_row_does_not_outlive_it() {
         // The ids the lost rows held are assigned again.
         flush_rows(&node, "again", 2);
         assert_eq!(served_texts(&node).len(), 6);
+        let log = replayable_log(&config, &node);
+        assert_eq!(tombstone_records(&log), 0);
+        compacts_to_what_it_serves(&node);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delete_flushed_over_an_unsealed_row_is_cut_with_it() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("clock-delete-over-tail");
+        flush_rows(&node, "row", 4);
+        append_a_document_awaiting_its_vector(&node);
+        delete_row(&node, 1);
+        // The flush cannot seal the row, so the delete logged after it is
+        // past the last point a reopen keeps and stays out of the overlay.
+        node.flush_closing_cutover().unwrap();
+        crash_with_a_synced_log(node);
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_eq!(served_texts(&node).len(), 4);
         let log = replayable_log(&config, &node);
         assert_eq!(tombstone_records(&log), 0);
         compacts_to_what_it_serves(&node);

@@ -76,16 +76,34 @@ Writes are applied to the in-memory indexes first and logged
 immediately after, under one lock — a failed apply must never reach the
 log, or its assigned ids would be reused and the duplicate would poison
 every replay. Durability is unaffected by the ordering: both sides are
-volatile until `Flush`, and `Flush` fsyncs the log BEFORE it writes the
-index images, so every durable index state has its log superset on disk.
-Per-file sequence numbers with CRC framing; a torn tail from a crash is
-truncated on resume without affecting other buckets.
+volatile until a seal or a `Flush`, and each fsyncs the log BEFORE it
+publishes a segment or writes the tombstone overlay, so every durable
+index state has its log superset on disk. Per-file sequence numbers with
+CRC framing; a torn tail from a crash is truncated on resume without
+affecting other buckets.
 
-Recovery reconciles the log against the applied state at open: buffered
+The fsync that makes a state durable follows a `FlushMarker` carrying
+`sealed_rows`, the rows the catalog seals once that state is published.
+A marker is appended before a sealed tail publishes its segment, at the
+end of a `Flush` that leaves no row unsealed, right after a `Bind`, and
+at the head of a generation that starts over sealed rows (a snapshot
+install, a compaction's rewritten log). Every row record before a marker
+is below its count and every row record after it is at or above it.
+
+Recovery reconciles the log against the catalog at open: buffered
 appends can outlive a process crash (kernel-cached pages need no fsync),
-leaving the on-disk log ahead of the on-disk indexes, so records at or
-above the applied tip are truncated — they were never durable-acked
-(`Flush` is the durability point). If an append fails at runtime, the
+leaving the on-disk log ahead of the on-disk indexes, in some files and
+not in others. The node finds the last marker whose `sealed_rows` is the
+count its catalog seals, with every clock up to the marker's own on
+disk, and cuts every record after it from every bucket file and from
+`markers.wal`. What stays is clocks `1..=marker`, so the next append
+continues without a gap. The cut records were never durable-acked: a
+delete or a replacement logged after the last marker is lost with the
+rows logged after it, and one logged before it is applied to the
+reopened shard again, because a seal does not rewrite the overlay file.
+A log that holds no marker for the catalog's rows, and did not start
+over exactly those rows, does not describe that catalog; the open
+refuses and cuts nothing. If an append fails at runtime, the
 shard degrades loudly to unlogged: the generation is renamed `.broken`
 and serving continues (an unlogged shard serves fine; it just can only
 be rebuilt, never resharded).
@@ -373,8 +391,9 @@ Built and tested:
 - Bucketed WAL with manifest, CRC framing, per-file sequence, a gapless
   generation-wide logical clock, torn-tail recovery, generation rotation, and
   server-streamed exact prefix reads.
-- Crash reconciliation (truncate at the applied tip on open),
-  log-before-images fsync ordering at Flush, apply-then-log under the
+- Crash reconciliation (cut by clock at the last flush marker for the
+  catalog's sealed rows on open), log-before-images fsync ordering at
+  seal and Flush, apply-then-log under the
   shard lock, degrade-to-unlogged on append failure, and the
   full-history guard (`preexisting_*` manifest fields, refused by the
   reshard tool).

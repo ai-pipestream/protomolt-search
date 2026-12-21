@@ -155,6 +155,7 @@ impl WalWriter {
             None => self.markers.append(clock, &op),
         };
         if result.is_ok() {
+            self.fence.record(clock, &op);
             self.next_clock = self.next_clock.saturating_add(1);
             self.dirty = true;
         }

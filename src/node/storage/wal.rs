@@ -146,16 +146,18 @@ pub(in crate::node) fn check_wal_tables(
     wal::check_manifest_tables(&held, &fresh).map_err(|e| format!("WAL at {}: {e}", dir.display()))
 }
 
-/// Open or create the shard's WAL at `<index_path>.wal/`, truncating buffered
-/// records at or above the persisted index tip (`slot_offset + max(vector_tip, doc_tip)`)
+/// Open or create the shard's WAL at `<index_path>.wal/`, cutting it back to the
+/// last durable point of the rows the catalog seals (`max(vector_tip, doc_tip)`)
 /// and recording `preexisting_*` counts when initialized over an existing shard.
-/// Concurrent cold-starts are idempotent via [`wal::open_or_create`]; panics on I/O failure.
+/// Concurrent cold-starts are idempotent via [`wal::open_or_create`]. A log
+/// that cannot be opened or does not describe the catalog is the returned
+/// error; a log of another collection or column table panics.
 pub(in crate::node) fn open_wal(
     index: Option<&VectorIndex>,
     config: &NodeConfig,
-) -> Option<WalWriter> {
+) -> Result<Option<WalWriter>, String> {
     if !config.wal {
-        return None;
+        return Ok(None);
     }
     let index_path = config
         .index_path
@@ -164,10 +166,9 @@ pub(in crate::node) fn open_wal(
     let vector_tip = index.map_or(0, |i| i.len() as u64);
     let doc_tip = catalog_row_tip(index_path);
     let dir = wal::wal_dir(index_path);
-    let cutoff = config.slot_offset + vector_tip.max(doc_tip);
     let fresh = wal_manifest(index, config, 0, (vector_tip, doc_tip));
-    let mut writer = wal::open_or_create(&dir, cutoff, fresh.clone())
-        .unwrap_or_else(|e| panic!("open WAL at {}: {e}", dir.display()));
+    let mut writer = wal::open_or_create(&dir, vector_tip.max(doc_tip), fresh.clone())
+        .map_err(|e| format!("open WAL at {}: {e}", dir.display()))?;
     // Adopt empty collection manifests; panic if the log belongs to another collection.
     let held = writer.manifest().collection.clone();
     if held.is_empty() && !config.collection.is_empty() {
@@ -216,7 +217,7 @@ pub(in crate::node) fn open_wal(
         }
     });
     eprintln!("wal: logging to {}", writer.dir().display());
-    Some(writer)
+    Ok(Some(writer))
 }
 
 /// Log `op`, or degrade the shard to unlogged if the append fails.

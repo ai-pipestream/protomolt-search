@@ -138,7 +138,7 @@ fn generation_clock_merges_bucket_and_marker_files() {
     let mut writer = WalWriter::create(&dir, manifest(4)).unwrap();
     writer.append(add_op(1)).unwrap();
     writer
-        .append(wal_record::Op::Flush(FlushMarker {}))
+        .append(wal_record::Op::Flush(FlushMarker::default()))
         .unwrap();
     writer.append(add_op(2)).unwrap();
     writer.flush().unwrap();
@@ -218,5 +218,6 @@ fn invalid_vector_bindings_leave_no_record() {
 
 mod clocked;
 mod frames;
+mod recover;
 mod sources;
 mod torture;
