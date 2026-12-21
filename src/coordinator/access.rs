@@ -24,6 +24,9 @@ impl CoordinatorServiceImpl {
         if view.is_none() && fields.is_none() {
             return Ok(scoped);
         }
+        // Corpus-wide lexicons and spellcheckers carry no visibility or field scope.
+        scoped.surface_lexicon = None;
+        scoped.spellchecker = None;
         crate::visibility::VisibilityScope::new(view)?;
         scoped.field_permissions = fields
             .map(|fields| {
