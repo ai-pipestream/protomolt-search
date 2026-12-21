@@ -19,8 +19,8 @@ use super::{catch_up_children_once, write_toml_atomic, LiveReshardState};
 /// the old generation, does not hold the source at its recorded range, or
 /// that the coordinator would not serve with the children in it (a child
 /// at another shard's endpoint, say) refuses before anything is frozen.
-/// The map is read again under the freeze, so the file the children
-/// enter is the one the frozen generation was serving.
+/// The map is read and checked again under the freeze, and that copy is
+/// the one the children enter.
 pub async fn atomic_live_cutover(
     coordinator: &str,
     state: &LiveReshardState,
