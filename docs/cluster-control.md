@@ -177,8 +177,10 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
 - `--replica-listen=ip:port` is the interface and first port placed
   replicas listen on (port 0, the default, lets the OS choose; the port a
   replica bound is remembered in `placed.toml` and reused after a
-  restart). Every placed replica has a listener of its own, TLS when the
-  node's listeners have it.
+  restart). With a fixed port, a new placement takes the lowest port from
+  it up that no shard served on the node holds, so the port of a dropped
+  copy is used again. Every placed replica has a listener of its own, TLS
+  when the node's listeners have it.
 - `--node-report-ms` (default 10000), `--node-reconcile-ms` (default
   2000), `--node-lease-ms` (0: the plane's policy), and
   `--replica-lag-bound` (default 0) are the loops' knobs; the

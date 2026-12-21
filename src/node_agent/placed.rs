@@ -1,6 +1,7 @@
 //! Serving shards the worker placed under `--data-dir`, each on a
 //! listener of its own.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -106,8 +107,9 @@ impl NodeAgent {
         )
     }
 
-    /// The shard's listener: the port it bound before, else the next one
-    /// above the configured base (or any, when the base port is 0).
+    /// The shard's listener: the port it bound before, else the lowest
+    /// port at or above the configured base that no shard served on this
+    /// node holds (or any, when the base port is 0).
     async fn bind_replica_listener(
         &self,
         placed: &PlacedShard,
@@ -118,12 +120,7 @@ impl NodeAgent {
         } else if base.port() == 0 {
             0
         } else {
-            let taken = self
-                .shards()
-                .values()
-                .filter(|shard| shard.placed.is_some())
-                .count() as u16;
-            base.port().saturating_add(taken)
+            self.free_replica_port(base.port())?
         };
         tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), port))
             .await
@@ -134,6 +131,20 @@ impl NodeAgent {
                     placed.shard_id
                 )
             })
+    }
+
+    /// The lowest port from `base` up that no served shard's listener
+    /// holds. A dropped shard's port is free again, so the count of placed
+    /// shards says nothing about which ports are taken.
+    fn free_replica_port(&self, base: u16) -> Result<u16, String> {
+        let held: BTreeSet<u16> = self
+            .shards()
+            .values()
+            .filter_map(|shard| listener_port(&shard.addr))
+            .collect();
+        (base..=u16::MAX)
+            .find(|port| !held.contains(port))
+            .ok_or_else(|| format!("every replica listener port from {base} up is in use"))
     }
 
     fn spawn_server(
@@ -163,18 +174,28 @@ impl NodeAgent {
         }))
     }
 
-    /// Stop serving a removed placed shard and delete its directory.
-    pub(super) fn remove_placed(
+    /// Stop serving a removed placed shard and delete its directory. The
+    /// listener is closed when this returns, so its port can be bound
+    /// again at once.
+    pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
         if let Some(server) = shard.server {
             server.abort();
+            // The aborted task owns the listener; it is closed once the
+            // task has ended.
+            let _ = server.await;
         }
         drop(shard.node);
         let dir = self.shard_dir(shard_id);
         std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
         Ok(dir)
     }
+}
+
+/// The port of a listener address (`http(s)://host:port`).
+pub(super) fn listener_port(addr: &str) -> Option<u16> {
+    addr.rsplit_once(':')?.1.parse().ok()
 }

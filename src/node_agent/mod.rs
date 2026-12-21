@@ -14,6 +14,8 @@ mod copy;
 mod host;
 mod lifecycle;
 mod placed;
+#[cfg(test)]
+mod placed_tests;
 mod split;
 mod state;
 mod worker;
@@ -55,7 +57,8 @@ pub struct NodeAgentConfig {
     /// The host part of every listener address this node advertises.
     pub advertise_host: String,
     /// Where replica listeners bind: the interface, and the first port
-    /// (0 lets the OS choose; a bound port is remembered per shard).
+    /// (0 lets the OS choose; a bound port is remembered per shard, and a
+    /// new shard takes the lowest port from the first that none holds).
     pub replica_listen: SocketAddr,
     /// Requested lease; 0 takes the plane's policy.
     pub lease_ms: u64,
