@@ -16816,9 +16816,9 @@ export type NodeLease = Message<"ai.protomolt.search.v1.NodeLease"> & {
   leaseToken: bigint;
 
   /**
-   * When the lease ends, on the authority's clock. The authority alone
-   * compares it with a clock; a holder's clock may differ from the
-   * authority's by any amount.
+   * When the lease ends, on the authority's clock. A holder's clock may
+   * differ from the authority's by any amount, so a holder never compares
+   * this with its own clock.
    *
    * @generated from field: uint64 expires_unix_ms = 3;
    */
@@ -16831,8 +16831,9 @@ export type NodeLease = Message<"ai.protomolt.search.v1.NodeLease"> & {
 
   /**
    * The granted lease length: the requested one, or the authority policy
-   * when the request asked for zero. A holder times its renewals from
-   * this, measured from when it sent the request the lease answers.
+   * when the request asked for zero. Never zero. A holder times its
+   * renewals from this, measured from when it sent the request the lease
+   * answers.
    *
    * @generated from field: uint64 lease_ms = 5;
    */
