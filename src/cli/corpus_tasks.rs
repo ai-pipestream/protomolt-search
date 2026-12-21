@@ -168,7 +168,7 @@ async fn reconcile_loop(
             }
             _ = interval.tick() => {
                 if let Err(error) = reconcile.reconcile_tick() {
-                    eprintln!("cluster reconciliation refused: {error}");
+                    eprintln!("cluster reconciliation failed: {error}");
                 }
             }
         }

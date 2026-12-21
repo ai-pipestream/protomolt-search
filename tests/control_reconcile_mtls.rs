@@ -12,9 +12,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use pipestream_search::pb::cluster_control_client::ClusterControlClient;
+use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
-    ClusterNodeState, ClusterPlan, GetClusterPlanRequest, ReconcileClusterRequest,
-    RegisterNodeRequest,
+    ClusterHealthRequest, ClusterNodeState, ClusterPlan, GetClusterPlanRequest, NodeCapacity,
+    ReconcileClusterRequest, RegisterNodeRequest, ReportShardRequest, ShardReplicaRole,
+    ShardReplicaState,
 };
 use pipestream_search::security::ClientTls;
 use pipestream_search::test_support::ForkGuarded;
@@ -22,8 +24,11 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::Code;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
-/// The shortest lease the control plane grants.
-const LEASE_MS: u64 = 1_000;
+/// The lease of the node that goes silent: twice the shortest the control
+/// plane grants, so a loaded host still gets both nodes joined inside it.
+const SILENT_LEASE_MS: u64 = 2_000;
+const PRIMARY: &str = "https://127.0.0.1:9";
+const REPLICA: &str = "https://127.0.0.1:10";
 
 fn cert(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -40,10 +45,11 @@ fn client_tls(identity: Option<(&str, &str)>) -> ClientTls {
     }
 }
 
-fn control_client(addr: &str, tls: &ClientTls) -> ClusterControlClient<Channel> {
+fn channel(addr: &str, tls: &ClientTls) -> Channel {
     let endpoint = Endpoint::from_shared(addr.to_string()).unwrap();
-    let endpoint = pipestream_search::security::apply_client_tls(endpoint, Some(tls)).unwrap();
-    ClusterControlClient::new(endpoint.connect_lazy())
+    pipestream_search::security::apply_client_tls(endpoint, Some(tls))
+        .unwrap()
+        .connect_lazy()
 }
 
 fn free_port() -> u16 {
@@ -135,7 +141,7 @@ async fn plan_when(
         let read = member.get_cluster_plan(GetClusterPlanRequest::default());
         let last = match read.await {
             Ok(plan) if done(plan.get_ref()) => return plan.into_inner(),
-            Ok(plan) => format!("{:?}", plan.into_inner().nodes),
+            Ok(plan) => format!("{:?}", plan.into_inner()),
             Err(status) => status.to_string(),
         };
         assert!(
@@ -145,6 +151,54 @@ async fn plan_when(
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Register `node_id` at `addr` and report its ready copy of the one
+/// shard; the plan that report produced. Nothing renews the lease
+/// afterwards.
+async fn join(
+    member: &mut ClusterControlClient<Channel>,
+    node_id: &str,
+    addr: &str,
+    role: ShardReplicaRole,
+    lease_ms: u64,
+) -> ClusterPlan {
+    let lease = member
+        .register_node(RegisterNodeRequest {
+            node_id: node_id.into(),
+            addr: addr.into(),
+            capacity: Some(NodeCapacity {
+                disk_bytes: 1_000,
+                failure_domain: format!("az-{node_id}"),
+                ..Default::default()
+            }),
+            lease_ms,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    member
+        .report_shard(ReportShardRequest {
+            node_id: node_id.into(),
+            lease_token: lease.lease_token,
+            replica: Some(ShardReplicaState {
+                shard_id: "s0".into(),
+                generation: 7,
+                hash_hi: u64::MAX,
+                rows: 10,
+                role: role as i32,
+                ready: true,
+                scoring_fingerprint: "score-v1".into(),
+                analysis_fingerprint: "analysis-v1".into(),
+                immutable_segments: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
 }
 
 /// `turbovec_requests_total{rpc="reconcile_cluster"}` on the metrics page.
@@ -165,45 +219,60 @@ fn reconcile_rpc_arrivals(metrics: u16) -> u64 {
         .unwrap()
 }
 
+/// Whether the timer has expired the primary, promoted the replica into
+/// the published route and moved the topology past `served`.
+fn promoted_past(served: u64) -> impl Fn(&ClusterPlan) -> bool {
+    move |plan| {
+        let state_of = |id: &str| plan.nodes.iter().find(|node| node.node_id == id).unwrap();
+        state_of("silent").state == ClusterNodeState::Expired as i32
+            && state_of("kept").state == ClusterNodeState::Active as i32
+            && plan.topology_generation > served
+            && plan.topology.len() == 1
+            && plan.topology[0].addr == REPLICA
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_reconcile_timer_expires_leases_on_a_coordinator_that_demands_client_certificates() {
+async fn the_reconcile_timer_works_on_a_coordinator_that_demands_client_certificates() {
     let dir = dir::tempdir("reconcile");
     let (listen, metrics) = (free_port(), free_port());
     let mut coordinator = Coordinator::spawn(&dir, listen, metrics);
     let addr = format!("https://127.0.0.1:{listen}");
-    let mut member = control_client(&addr, &client_tls(Some(("client.pem", "client.key.pem"))));
+    let member_channel = channel(&addr, &client_tls(Some(("client.pem", "client.key.pem"))));
+    let mut member = ClusterControlClient::new(member_channel.clone());
     plan_when(&mut coordinator, &mut member, "never served", |_| true).await;
 
-    // A node registers and is never heard from again. Nobody else calls
-    // the control plane, so only the timer can notice its lease run out.
-    member
-        .register_node(RegisterNodeRequest {
-            node_id: "silent".into(),
-            addr: "https://127.0.0.1:9".into(),
-            lease_ms: LEASE_MS,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    // The primary's node is heard from once; the replica's lease outlives
+    // the test. After these two joins the test only reads plans, so only
+    // the timer can notice the primary's lease run out.
+    let (primary, replica) = (ShardReplicaRole::Primary, ShardReplicaRole::Replica);
+    join(&mut member, "silent", PRIMARY, primary, SILENT_LEASE_MS).await;
+    let joined = join(&mut member, "kept", REPLICA, replica, 60_000).await;
+    assert_eq!(joined.topology[0].addr, PRIMARY, "{joined:?}");
+    assert_eq!(joined.topology[0].replica, REPLICA, "{joined:?}");
+    let served = joined.topology_generation;
+
     let plan = plan_when(
         &mut coordinator,
         &mut member,
-        "the reconcile timer never expired the silent node's lease",
-        |plan| {
-            plan.nodes
-                .iter()
-                .any(|node| node.state == ClusterNodeState::Expired as i32)
-        },
+        "the reconcile timer never promoted the replica of the silent primary",
+        promoted_past(served),
     )
     .await;
-    assert_eq!(plan.nodes.len(), 1);
-    assert_eq!(plan.nodes[0].node_id, "silent");
+    // The promotion is published: the live coordinator fans out under it.
+    let live = SearchServiceClient::new(member_channel)
+        .cluster_health(ClusterHealthRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(live.topology_generation, plan.topology_generation);
+    assert_eq!(live.targets[0].addr, REPLICA);
 
     // The timer is not a ReconcileCluster call.
     assert_eq!(reconcile_rpc_arrivals(metrics), 0);
 
     // From the network the same step still needs a client certificate.
-    let mut anonymous = control_client(&addr, &client_tls(None));
+    let mut anonymous = ClusterControlClient::new(channel(&addr, &client_tls(None)));
     let refused = anonymous
         .reconcile_cluster(ReconcileClusterRequest::default())
         .await

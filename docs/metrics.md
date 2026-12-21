@@ -99,6 +99,11 @@ Cluster control routes (`docs/cluster-control.md`):
     complete_placement_action  reconcile_cluster  get_cluster_plan
     rollback_cluster
 
+`reconcile_cluster` counts `ReconcileCluster` calls from the network only.
+The coordinator's own `--control-reconcile-ms` timer is not a request: its
+ticks are on no route, and a tick that fails is reported on stderr
+("cluster reconciliation failed").
+
 Operator routes (`docs/raft-hosting.md`, "Operator surface"):
 
     get_member_status  add_learner  promote_learners  remove_member
