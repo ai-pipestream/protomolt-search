@@ -374,6 +374,7 @@ async fn all_texts(addr: &str) -> Vec<String> {
     let fetched = node
         .get_documents(GetDocumentsRequest {
             doc_ids: browse.doc_ids,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -512,6 +513,7 @@ async fn texts_of(node: &mut NodeServiceClient<Channel>, ids: &[u64]) -> BTreeMa
     }
     node.get_documents(GetDocumentsRequest {
         doc_ids: ids.to_vec(),
+        ..Default::default()
     })
     .await
     .unwrap()

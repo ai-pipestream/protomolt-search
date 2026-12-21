@@ -617,6 +617,18 @@ service SearchService {
   // against the exhaustive technique for the same sample queries, and
   // return (or install) the policy AUTO routes through. Admin.
   rpc OptimizeDensePolicy(OptimizeDensePolicyRequest) returns (OptimizeDensePolicyResponse);
+
+  // Lists collections the caller may read, with primary shard and live
+  // document counts and without internal shard addresses.
+  rpc ListCollections(ListCollectionsRequest) returns (ListCollectionsResponse);
+
+  // Reports shard and live document counts for a collection without
+  // internal shard addresses, raw probe errors, or scoring fingerprints.
+  rpc HealthSummary(HealthSummaryRequest) returns (HealthSummaryResponse);
+
+  // Returns bounded stored-text snippets and authorized lineage for
+  // global document ids within the caller's search grants.
+  rpc PreviewDocuments(PreviewDocumentsRequest) returns (PreviewDocumentsResponse);
 }
 
 message TermSuggestRequest {
@@ -4124,6 +4136,9 @@ message FacetFieldCounts {
 message GetDocumentsRequest {
   // Global doc ids.
   repeated uint64 doc_ids = 1;
+  DocumentVisibility visibility = 2;
+  uint64 expected_stats_epoch = 3;
+  bytes expected_stats_incarnation = 4;
 }
 
 // One stored document.
@@ -4144,6 +4159,14 @@ message StoredDocument {
 message GetDocumentsResponse {
   // Found documents.
   repeated StoredDocument documents = 1;
+  uint64 stats_epoch = 2;
+  bytes stats_incarnation = 3;
+  bytes visibility_fingerprint = 4;
+  repeated bool visibility_columns_known = 5;
+  // First global slot owned by this shard.
+  uint64 slot_offset = 6;
+  // Physical slot span owned by this shard.
+  uint64 document_slots = 7;
 }
 
 // Candidate lineage read. An empty field list reads both keys. Explicit
@@ -8803,4 +8826,65 @@ message MatryoshkaScore {
 // by ascending id.
 message RescoreMatryoshkaResponse {
   repeated MatryoshkaScore scores = 1;
+}
+
+message ListCollectionsRequest {}
+
+message CollectionSummary {
+  // Empty for the coordinator's unnamed collection.
+  string name = 1;
+  uint32 shards = 2;
+  uint64 live_docs = 3;
+}
+
+message ListCollectionsResponse {
+  repeated CollectionSummary collections = 1;
+}
+
+message HealthSummaryRequest {
+  // Target collection; empty reports the unnamed or default collection.
+  string collection = 1;
+}
+
+message ShardSummary {
+  uint32 shard = 1;
+  bool replica = 2;
+  bool reachable = 3;
+  uint64 live_docs = 4;
+  uint64 deleted_docs = 5;
+  bool ingest_active = 6;
+}
+
+message HealthSummaryResponse {
+  repeated ShardSummary shards = 1;
+  uint64 topology_generation = 2;
+  bool provider_mismatch = 3;
+  repeated string collections = 4;
+  // Resolved collection whose shards are reported; empty when unnamed or unset.
+  string collection = 5;
+}
+
+message PreviewDocumentsRequest {
+  // At most 100 global document ids.
+  repeated uint64 doc_ids = 1;
+  // Snippet length in characters: 0 selects 600, at most 4000.
+  uint32 max_chars = 2;
+  // Target collection; empty selects the unnamed or default collection.
+  string collection = 3;
+}
+
+message DocumentPreview {
+  uint64 doc_id = 1;
+  uint32 shard = 2;
+  string snippet = 3;
+  // Whether the stored text was longer than the snippet.
+  bool truncated = 4;
+  // The parent document, for a chunk.
+  uint64 parent_id = 5;
+}
+
+message PreviewDocumentsResponse {
+  repeated DocumentPreview documents = 1;
+  // Requested ids no shard's slot range holds.
+  repeated uint64 unrouted = 2;
 }

@@ -45,16 +45,30 @@ impl RelayService {
         crate::metrics::timed(Route::GetDocuments, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let opened = self.open_children("GetDocuments", None, 0, &[])?;
-            // Each id goes to the child whose slot range holds it; a
-            // child asked for none is not asked.
+            let opened = self.open_children(
+                "GetDocuments",
+                req.visibility.as_ref(),
+                req.expected_stats_epoch,
+                &req.expected_stats_incarnation,
+            )?;
             let ranges = self
                 .ranges_of(&opened.frozen, &opened.children, timeout)
                 .await?;
+            let slot_offset = ranges.first().map_or(0, |&(offset, _)| offset);
+            let mut document_slots = 0u64;
+            for (shard, &(_, span)) in ranges.iter().enumerate() {
+                add_count(&mut document_slots, span, shard, "document slot")?;
+            }
             let requests = route_ids(&ranges, &req.doc_ids)?
                 .into_iter()
-                .map(|doc_ids| {
-                    (!doc_ids.is_empty()).then_some(crate::pb::GetDocumentsRequest { doc_ids })
+                .zip(&opened.claims)
+                .map(|(doc_ids, claim)| {
+                    Some(crate::pb::GetDocumentsRequest {
+                        doc_ids,
+                        visibility: req.visibility.clone(),
+                        expected_stats_epoch: claim.epoch,
+                        expected_stats_incarnation: claim.incarnation(),
+                    })
                 })
                 .collect();
             let shares = fan_out(
@@ -66,13 +80,23 @@ impl RelayService {
                 |mut link, request| async move { link.get_documents(request).await },
             )
             .await?;
-            let documents = shares
-                .into_iter()
-                .flat_map(|(_, share)| share.documents)
-                .collect();
+            let mut receipts = Vec::with_capacity(shares.len());
+            let mut documents = Vec::new();
+            for (_, share) in shares {
+                receipts.push(read_metadata(&share));
+                documents.extend(share.documents);
+            }
             let documents = in_caller_order(&req.doc_ids, documents, |d| d.doc_id);
-            self.still_current(&opened.pinned, "GetDocuments")?;
-            Ok(Response::new(crate::pb::GetDocumentsResponse { documents }))
+            let receipt = self.opened_receipt(&opened, req.visibility.as_ref(), &receipts)?;
+            Ok(Response::new(crate::pb::GetDocumentsResponse {
+                documents,
+                stats_epoch: receipt.stats_epoch,
+                stats_incarnation: receipt.stats_incarnation,
+                visibility_fingerprint: receipt.visibility_fingerprint,
+                visibility_columns_known: receipt.visibility_columns_known,
+                slot_offset,
+                document_slots,
+            }))
         })
         .await
     }

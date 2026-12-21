@@ -371,43 +371,41 @@ impl SharedSurfaceLexicon {
     }
 }
 
+type SurfaceUnion = BTreeMap<String, (u64, u32)>;
+
+fn record_surface(map: &mut SurfaceUnion, term: &str, count: u64, (df, shards): (u64, u32)) {
+    let slot = map.entry(term.to_string()).or_insert((0, 0));
+    slot.0 = slot.0.max(count.min(df).max(1));
+    slot.1 = slot.1.max(shards.max(1));
+}
+
 /// Resolve stemmed matches and lexicon prefixes into surface completions, preserving shard metadata.
 pub fn resolve_stemmed_suggestions(
     lexicon: &turbo_client::MappedSurfaceLexicon,
     normalized_prefix: &str,
-    shard_union: &BTreeMap<String, (u64, u32)>,
+    shard_union: &SurfaceUnion,
     limit: usize,
 ) -> Vec<Suggestion> {
-    let mut merged: BTreeMap<String, (u64, u32)> = BTreeMap::new();
-
+    let mut merged = SurfaceUnion::new();
     for comp in lexicon.suggest_prefix(normalized_prefix, limit.saturating_mul(4).max(32)) {
-        let shards = shard_union.get(comp.stem).map_or(1, |&(_, s)| s.max(1));
-        let df = shard_union
-            .get(comp.stem)
-            .map_or(comp.count, |&(d, _)| d.max(comp.count));
-        merged.insert(comp.surface.to_string(), (df, shards));
+        if let Some(&stats) = shard_union.get(comp.stem).filter(|&&(df, _)| df > 0) {
+            record_surface(&mut merged, comp.surface, comp.count, stats);
+        }
     }
-
-    for (stem, &(df, shards)) in shard_union {
-        let surfaces = lexicon.stem_surfaces(stem, 16);
+    for (stem, &stats) in shard_union.iter().filter(|(_, &(df, _))| df > 0) {
         let mut matched_surface = false;
-        for s in surfaces {
+        for s in lexicon.stem_surfaces(stem, 16) {
             if s.surface.starts_with(normalized_prefix) {
                 matched_surface = true;
-                merged
-                    .entry(s.surface.to_string())
-                    .and_modify(|e| {
-                        e.0 = e.0.max(s.count.min(df).max(1));
-                        e.1 = e.1.max(shards);
-                    })
-                    .or_insert((s.count.max(1), shards));
+                record_surface(&mut merged, s.surface, s.count, stats);
             }
         }
         if !matched_surface && stem.starts_with(normalized_prefix) {
-            merged.entry(stem.clone()).or_insert((df, shards));
+            merged
+                .entry(stem.clone())
+                .or_insert((stats.0, stats.1.max(1)));
         }
     }
-
     let mut ranked: Vec<(String, (u64, u32))> = merged.into_iter().collect();
     ranked.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
     ranked.truncate(limit);

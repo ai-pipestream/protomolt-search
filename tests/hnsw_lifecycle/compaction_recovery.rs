@@ -13,6 +13,7 @@ async fn dense_by_text(addr: &str, probes: &[Vec<f32>]) -> Vec<Vec<(String, u32)
         let documents = client
             .get_documents(GetDocumentsRequest {
                 doc_ids: hits.iter().map(|h| h.0).collect(),
+                ..Default::default()
             })
             .await
             .unwrap()

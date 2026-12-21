@@ -68,8 +68,10 @@ impl CoordinatorServiceImpl {
         let field = req.field.as_str();
         let normalized = crate::analyzer::normalize_prefix(&req.prefix, req.analysis.as_ref())?;
         let tasks = self.spawn_suggest_terms(field, &normalized, max_scan)?;
-        let (union, tombstoned) = self
+        let (mut union, tombstoned) = self
             .union_suggest_terms(tasks, field, &normalized, max_scan)
+            .await?;
+        self.resolve_lexicon_stems(field, &normalized, limit, &mut union)
             .await?;
         let (suggestions, dictionary_terms_with_prefix) =
             self.rank_suggestions(&normalized, union, limit);
@@ -198,6 +200,74 @@ impl CoordinatorServiceImpl {
             )
         }
     }
+
+    /// Populate `union` with live `(df, shards)` from `field` for surface-lexicon
+    /// stems that do not start with `normalized` and were outside the prefix scan.
+    async fn resolve_lexicon_stems(
+        &self,
+        field: &str,
+        normalized: &str,
+        limit: usize,
+        union: &mut DictionaryUnion,
+    ) -> Result<(), Status> {
+        let Some(lexicon) = self.surface_lexicon.as_deref() else {
+            return Ok(());
+        };
+        let extra_stems = extra_lexicon_stems(lexicon, normalized, limit, union);
+        if extra_stems.is_empty() {
+            return Ok(());
+        }
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let request = TermStatsRequest {
+            version_only: false,
+            visibility: self.document_visibility.clone(),
+            terms: Vec::new(),
+            fields: vec![crate::pb::FieldTerms {
+                field: field.to_string(),
+                terms: extra_stems.clone(),
+            }],
+        };
+        let replies = self
+            .ask_shards(
+                crate::pb::QueryStage::Lexical,
+                "suggest stem statistics",
+                0..self.node_addrs.len(),
+                |_, mut client| {
+                    let request = request.clone();
+                    async move { client.term_stats(request).await }
+                },
+            )
+            .await?;
+        let mut visibility_known = vec![false; scope.column_count()];
+        for (_, resp) in replies {
+            scope.validate_response(&resp)?;
+            for (known, present) in visibility_known
+                .iter_mut()
+                .zip(&resp.visibility_columns_known)
+            {
+                *known |= present;
+            }
+            let Some(stats) = resp.field_stats.first() else {
+                return Err(Status::internal(
+                    "shard returned no field stats for suggest",
+                ));
+            };
+            if stats.doc_frequencies.len() != extra_stems.len() {
+                return Err(Status::internal("shard suggest stem df length mismatch"));
+            }
+            if !stats.known {
+                continue;
+            }
+            for (stem, &df) in extra_stems.iter().zip(&stats.doc_frequencies) {
+                if df > 0 {
+                    let slot = union.entry(stem.clone()).or_insert((0, 0));
+                    slot.0 += u64::from(df);
+                    slot.1 += 1;
+                }
+            }
+        }
+        self.check_visibility_columns(&visibility_known)
+    }
 }
 
 type SuggestTask = tokio::task::JoinHandle<Result<crate::pb::SuggestTermsResponse, Status>>;
@@ -228,4 +298,20 @@ fn resolve_suggest_scan(raw: u64) -> Result<usize, Status> {
         n => n as usize,
     };
     Ok(max_scan)
+}
+
+fn extra_lexicon_stems(
+    lexicon: &crate::turbo_bridge::query_plan::SharedSurfaceLexicon,
+    normalized: &str,
+    limit: usize,
+    union: &DictionaryUnion,
+) -> Vec<String> {
+    let view = lexicon.view();
+    let mut stems = std::collections::BTreeSet::new();
+    for comp in view.suggest_prefix(normalized, limit.saturating_mul(4).max(32)) {
+        if !comp.stem.starts_with(normalized) && !union.contains_key(comp.stem) {
+            stems.insert(comp.stem.to_string());
+        }
+    }
+    stems.into_iter().collect()
 }

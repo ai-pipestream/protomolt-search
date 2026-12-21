@@ -106,7 +106,10 @@ async fn a_segmented_shard_compacts_into_num_partitions() {
         let segment = &keyed[keyed.len() / 2];
         let ids: Vec<u64> = (segment.base_label..segment.base_label + segment.rows).collect();
         let fetched = node
-            .get_documents(GetDocumentsRequest { doc_ids: ids })
+            .get_documents(GetDocumentsRequest {
+                doc_ids: ids,
+                ..Default::default()
+            })
             .await
             .unwrap()
             .into_inner();
@@ -289,7 +292,10 @@ async fn rows_without_the_partition_column_seal_apart() {
     // The unkeyed segment holds exactly the bare rows.
     let ids: Vec<u64> = (unkeyed[0].base_label..unkeyed[0].base_label + unkeyed[0].rows).collect();
     let fetched = node
-        .get_documents(GetDocumentsRequest { doc_ids: ids })
+        .get_documents(GetDocumentsRequest {
+            doc_ids: ids,
+            ..Default::default()
+        })
         .await
         .unwrap()
         .into_inner();

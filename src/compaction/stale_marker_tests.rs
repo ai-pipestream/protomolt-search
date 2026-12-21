@@ -17,6 +17,7 @@ fn sorted_texts(node: &NodeServiceImpl) -> Vec<String> {
         .block_on(
             node.get_documents(tonic::Request::new(crate::pb::GetDocumentsRequest {
                 doc_ids: (0..rows).collect(),
+                ..Default::default()
             })),
         )
         .unwrap()

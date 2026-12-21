@@ -476,6 +476,7 @@ async fn identities(addr: &str, ids: &[u64]) -> Vec<String> {
     let docs = client
         .get_documents(GetDocumentsRequest {
             doc_ids: ids.to_vec(),
+            ..Default::default()
         })
         .await
         .unwrap()

@@ -79,7 +79,11 @@ impl CoordinatorServiceImpl {
                 continue;
             }
             let mut client = self.node_client(&self.node_addrs[shard])?;
-            let mut request = Request::new(GetDocumentsRequest { doc_ids });
+            let mut request = Request::new(GetDocumentsRequest {
+                doc_ids,
+                visibility: self.document_visibility.clone(),
+                ..Default::default()
+            });
             if let Some(remaining) =
                 crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?
             {

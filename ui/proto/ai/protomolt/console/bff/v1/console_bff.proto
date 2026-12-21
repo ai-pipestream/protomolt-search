@@ -96,6 +96,8 @@ message PreviewDocumentsRequest {
   repeated uint64 doc_ids = 1;
   // Snippet length in characters: 0 selects 600, at most 4000.
   uint32 max_chars = 2;
+  // Target collection; empty selects the unnamed or default collection.
+  string collection = 3;
 }
 
 message DocumentPreview {

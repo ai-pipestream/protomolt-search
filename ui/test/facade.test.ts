@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test'
+import { create } from '@bufbuild/protobuf'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { createBff } from '../src/facade.ts'
 import { codeName, toBffError } from '../src/errors.ts'
+import {
+  DocumentPreviewSchema,
+  PreviewDocumentsResponseSchema,
+} from '../src/gen/ai/protomolt/console/bff/v1/console_bff_pb.ts'
 import { hit, response, routed } from './fixtures.ts'
 
 describe('unary BFF calls', () => {
@@ -51,6 +56,51 @@ describe('unary BFF calls', () => {
     const bff = createBff(routed({}))
     await expect(bff.call('IngestDocuments', {})).rejects.toMatchObject({ code: 'NOT_FOUND' })
     await expect(bff.call('QueryStream', {})).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+  })
+
+  test('PreviewDocuments forwards collection and decodes document previews', async () => {
+    let seen: { collection: string; ids: bigint[]; maxChars: number } | undefined
+    const bff = createBff(
+      routed({
+        previewDocuments(request) {
+          seen = {
+            collection: request.collection,
+            ids: [...request.docIds],
+            maxChars: request.maxChars,
+          }
+          return create(PreviewDocumentsResponseSchema, {
+            documents: [
+              create(DocumentPreviewSchema, {
+                docId: 0n,
+                shard: 1,
+                snippet: 'alpha snippet',
+                truncated: false,
+                parentId: 7n,
+              }),
+            ],
+            unrouted: [99n],
+          })
+        },
+      }),
+    )
+    const json = (await bff.call('PreviewDocuments', {
+      doc_ids: ['0', '99'],
+      max_chars: 120,
+      collection: 'alpha',
+    })) as Record<string, unknown>
+    expect(seen).toEqual({ collection: 'alpha', ids: [0n, 99n], maxChars: 120 })
+    expect(json).toEqual({
+      documents: [
+        {
+          docId: '0',
+          shard: 1,
+          snippet: 'alpha snippet',
+          truncated: false,
+          parentId: '7',
+        },
+      ],
+      unrouted: ['99'],
+    })
   })
 
   test('code names follow the console spelling', () => {

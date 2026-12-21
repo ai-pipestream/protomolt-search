@@ -80,6 +80,84 @@ impl CollectionSet {
         Ok((name, target, permit))
     }
 
+    /// Authorize a read-only summary for a principal holding either `Search`
+    /// or `Admin` on `collection`.
+    pub(super) fn authorize_summary(
+        &self,
+        principal: Option<&Arc<Principal>>,
+        collection: &str,
+    ) -> Result<Option<AccessPermit>, Status> {
+        match self.authorize(principal, collection, AccessAction::Search) {
+            Err(error) if error.code() == tonic::Code::PermissionDenied => {
+                self.authorize(principal, collection, AccessAction::Admin)
+            }
+            other => other,
+        }
+    }
+
+    pub(super) fn resolve_summary_authorized<'a>(
+        &'a self,
+        principal: Option<&Arc<Principal>>,
+        collection: &str,
+    ) -> Result<(String, &'a CoordinatorServiceImpl, Option<AccessPermit>), Status> {
+        let (name, target) = self.members.resolve(collection).map_err(|error| {
+            if principal.is_some() {
+                crate::error_disclosure::authorization_status(Status::permission_denied(
+                    "operation is not authorized for this collection",
+                ))
+            } else {
+                error
+            }
+        })?;
+        let permit = self.authorize_summary(principal, &name)?;
+        Ok((name, target, permit))
+    }
+
+    pub(super) fn authorized_collection_names(
+        &self,
+        principal: Option<&Arc<Principal>>,
+    ) -> Result<(Vec<String>, Vec<Option<AccessPermit>>), Status> {
+        let mut names = Vec::with_capacity(self.members.named.len());
+        let mut decisions = Vec::with_capacity(self.members.named.len());
+        for name in self.members.named.keys() {
+            match self.authorize_summary(principal, name) {
+                Ok(access) => {
+                    names.push(name.clone());
+                    decisions.push(access);
+                }
+                Err(error) if error.code() == tonic::Code::PermissionDenied => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((names, decisions))
+    }
+
+    pub(super) async fn member_health_summary(
+        &self,
+        principal: Option<&Arc<Principal>>,
+        requested: &str,
+        collections: Vec<String>,
+        decisions: &[Option<AccessPermit>],
+    ) -> Result<Response<HealthSummaryResponse>, Status> {
+        let (name, target, access) = self.resolve_summary_authorized(principal, requested)?;
+        let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
+        let mut summary = SearchService::health_summary(
+            target,
+            Request::new(HealthSummaryRequest { collection: name }),
+        )
+        .await
+        .map_err(|error| error_scope.status(error))?
+        .into_inner();
+        if let Some(access) = &access {
+            access.check()?;
+        }
+        for decision in decisions.iter().flatten() {
+            decision.check()?;
+        }
+        summary.collections = collections;
+        Ok(Response::new(summary))
+    }
+
     /// Admit an authenticated request under its principal's quotas: `k`
     /// against `max_k`, and one in-flight slot, held by the returned
     /// permit for the request's life. An unset `k` keeps its meaning —

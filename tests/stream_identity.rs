@@ -318,7 +318,10 @@ async fn identities_keep_the_scored_binding_after_row_reuse_without_holding_the_
     assert!(summary.certified());
     assert!(inbound.message().await.unwrap().is_none());
     let current = client
-        .get_documents(pipestream_search::pb::GetDocumentsRequest { doc_ids: vec![100] })
+        .get_documents(pipestream_search::pb::GetDocumentsRequest {
+            doc_ids: vec![100],
+            ..Default::default()
+        })
         .await
         .unwrap()
         .into_inner();

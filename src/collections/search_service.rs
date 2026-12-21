@@ -157,6 +157,92 @@ macro_rules! search_service_over_collections {
                 if let Some(access) = &access { access.check()?; }
                 response
             }
+
+            async fn list_collections(
+                &self,
+                request: Request<ListCollectionsRequest>,
+            ) -> Result<Response<ListCollectionsResponse>, Status> {
+                let (_permit, principal) = self.admit(&request)?;
+                if let Some(unnamed) = &self.members.unnamed {
+                    let access = self.authorize_summary(principal.as_ref(), "")?;
+                    let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
+                    let summary = unnamed
+                        .collection_summary()
+                        .await
+                        .map_err(|error| error_scope.status(error));
+                    if let Some(access) = &access {
+                        access.check()?;
+                    }
+                    return Ok(Response::new(ListCollectionsResponse {
+                        collections: vec![summary?],
+                    }));
+                }
+                let (names, decisions) = self.authorized_collection_names(principal.as_ref())?;
+                if principal.is_some() && names.is_empty() {
+                    return Err(Status::permission_denied("no authorized collections"));
+                }
+                let mut collections = Vec::with_capacity(names.len());
+                for (name, access) in names.into_iter().zip(&decisions) {
+                    let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
+                    let mut summary = self.members.named[&name]
+                        .collection_summary()
+                        .await
+                        .map_err(|error| error_scope.status(error))?;
+                    if let Some(access) = access {
+                        access.check()?;
+                    }
+                    summary.name = name;
+                    collections.push(summary);
+                }
+                for access in decisions.iter().flatten() {
+                    access.check()?;
+                }
+                Ok(Response::new(ListCollectionsResponse { collections }))
+            }
+
+            async fn health_summary(
+                &self,
+                request: Request<HealthSummaryRequest>,
+            ) -> Result<Response<HealthSummaryResponse>, Status> {
+                let (_permit, principal) = self.admit(&request)?;
+                let requested = request.get_ref().collection.clone();
+                if self.members.unnamed.is_some() {
+                    return self
+                        .member_health_summary(principal.as_ref(), &requested, Vec::new(), &[])
+                        .await;
+                }
+                let (collections, decisions) =
+                    self.authorized_collection_names(principal.as_ref())?;
+                if requested.is_empty() {
+                    if principal.is_some() && collections.is_empty() {
+                        return Err(Status::permission_denied("no authorized collections"));
+                    }
+                    let Some(default) = self
+                        .members
+                        .default
+                        .clone()
+                        .filter(|d| collections.contains(d))
+                    else {
+                        for access in decisions.iter().flatten() {
+                            access.check()?;
+                        }
+                        return Ok(Response::new(HealthSummaryResponse {
+                            collections,
+                            ..Default::default()
+                        }));
+                    };
+                    return self
+                        .member_health_summary(
+                            principal.as_ref(),
+                            &default,
+                            collections,
+                            &decisions,
+                        )
+                        .await;
+                }
+                self.member_health_summary(principal.as_ref(), &requested, collections, &decisions)
+                    .await
+            }
         }
     };
 }
@@ -179,4 +265,5 @@ search_service_over_collections! {
     plan_placement [Admin]: PlanPlacementRequest => PlanPlacementResponse,
     term_suggest [Search]: TermSuggestRequest => TermSuggestResponse,
     optimize_dense_policy [Admin]: OptimizeDensePolicyRequest => OptimizeDensePolicyResponse,
+    preview_documents [Search]: PreviewDocumentsRequest => PreviewDocumentsResponse,
 }

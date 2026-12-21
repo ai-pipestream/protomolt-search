@@ -27,6 +27,7 @@ pub(crate) async fn texts_of(
     }
     node.get_documents(GetDocumentsRequest {
         doc_ids: ids.to_vec(),
+        ..Default::default()
     })
     .await
     .unwrap()
