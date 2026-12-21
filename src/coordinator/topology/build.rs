@@ -56,9 +56,11 @@ pub fn shard_map_routes(map: &crate::config::ShardMap) -> Result<Vec<TopologyRou
         .collect()
 }
 
-/// Hold a shard map to every rule a coordinator holds a topology to
-/// before serving it: placement codes, unique endpoints, and hash ranges
-/// that tile the space. A map that passes can be published and reloaded.
+/// Hold a shard map to the topology rules that startup, a reload and a
+/// publication all apply: placement codes, unique endpoints, and hash
+/// ranges that tile the space (per leaf under a tree). Each of those
+/// paths has rules of its own on top, such as a generation that
+/// increases.
 pub fn check_shard_map(map: &crate::config::ShardMap) -> Result<(), String> {
     build_topology(
         map.generation,
