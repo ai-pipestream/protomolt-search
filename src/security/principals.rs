@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
+use tonic::codegen::http::HeaderMap;
 use tonic::metadata::MetadataMap;
 use tonic::Status;
 
@@ -199,7 +200,13 @@ impl Principals {
     /// The principal behind a request's `authorization: Bearer <token>`
     /// header, or `UNAUTHENTICATED` naming what was missing.
     pub fn authenticate(&self, metadata: &MetadataMap) -> Result<Arc<Principal>, Status> {
-        let header = metadata
+        self.authenticate_head(metadata.as_ref())
+    }
+
+    /// [`Self::authenticate`] over a request head, for a server that
+    /// answers before it reads the body.
+    pub fn authenticate_head(&self, headers: &HeaderMap) -> Result<Arc<Principal>, Status> {
+        let header = headers
             .get("authorization")
             .ok_or_else(|| Status::unauthenticated("missing authorization: Bearer <token>"))?;
         let value = header
