@@ -100,8 +100,9 @@ compiled tree's own caps (`filter::MAX_DEPTH`, `filter::MAX_LEAVES`)
 apply after these, as before. On the `Query` route several filter
 leaves under one AND are one expression, as they already are for the
 compiled tree's caps: each takes a bracket, one of its 64 levels, and
-they count together against the 1 MiB. A single filter leaf is compiled
-as written.
+they count together against the 1 MiB. The clause the one-pass query
+analyzer synthesizes, where it is configured, joins them the same way.
+A filter leaf with nothing joined to it is compiled as written.
 
 ## Three-valued semantics: the one deliberate deviation
 
