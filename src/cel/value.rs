@@ -38,7 +38,7 @@ impl VType {
 
 /// Depth cap for value expressions, same defensive posture as the
 /// filter tree caps.
-const VALUE_MAX_DEPTH: usize = 32;
+pub(super) const VALUE_MAX_DEPTH: usize = 32;
 
 pub(super) fn value_of(expr: pb::value_expr::Expr) -> pb::ValueExpr {
     pb::ValueExpr { expr: Some(expr) }

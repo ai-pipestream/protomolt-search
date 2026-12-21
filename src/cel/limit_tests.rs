@@ -1,7 +1,9 @@
 //! The two ceilings on CEL source text: how deep it nests and how long
 //! it is. Past either the front-end refuses; it never runs out of stack.
 
+use super::value::VALUE_MAX_DEPTH;
 use super::{compile_filter, compile_value, CelError, MAX_NESTING, MAX_SOURCE_BYTES};
+use crate::filter::MAX_DEPTH;
 
 /// What a spawned thread and a tokio worker get when nothing sets a
 /// stack size.
@@ -165,6 +167,20 @@ fn parentheses_at_the_ceiling_compile_to_the_bare_expression() {
     );
 }
 
+/// The ceiling is twice the compiled-tree caps so that the deepest tree
+/// each compiler accepts still parses when every level of it is written
+/// with a negation and a bracket. One level more is the compiler's
+/// refusal, not the parser's.
+#[test]
+fn the_deepest_compiled_trees_parse_under_the_ceiling() {
+    filter(&wrapped("!(", "a == 1", ")", MAX_DEPTH - 1)).unwrap();
+    let past = filter(&wrapped("!(", "a == 1", ")", MAX_DEPTH));
+    assert!(past.is_err() && !refuses_nesting(&past));
+    value(&wrapped("!(", "a > 1", ")", VALUE_MAX_DEPTH - 1)).unwrap();
+    let past = value(&wrapped("!(", "a > 1", ")", VALUE_MAX_DEPTH));
+    assert!(past.is_err() && !refuses_nesting(&past));
+}
+
 /// Width is not depth: a long membership list and a long disjunction
 /// sit on one level.
 #[test]
@@ -251,8 +267,21 @@ fn nesting_at_the_ceiling_fits_half_of_a_default_thread_stack() {
             let outcome = (nesting.compile)(&(nesting.build)(MAX_NESTING));
             assert!(!refuses_nesting(&outcome), "{}", nesting.name);
         }
-        // Brackets and negations together build the tallest compiled tree.
-        let mixed = wrapped("!(a == 1 || a == 2 && ", "a == 3", ")", MAX_NESTING / 2);
-        assert!(!refuses_nesting(&filter(&mixed)), "negated groups");
+        // The tallest tree the parser builds: a node for every
+        // precedence rule at each level, over a full run of operators.
+        let tallest = format!(
+            "{}a{}{}",
+            "a || a && a < a + a * double(".repeat(MAX_NESTING),
+            " + a".repeat(MAX_NESTING),
+            ") ? 1 : 2".repeat(MAX_NESTING)
+        );
+        assert!(!refuses_nesting(&value(&tallest)), "tallest value tree");
+        // The deepest recursion the predicate compiler sees: two
+        // connectives at each level.
+        let connectives = wrapped("a == 1 || a == 2 && (", "a == 3", ")", MAX_NESTING);
+        assert!(
+            !refuses_nesting(&filter(&connectives)),
+            "nested connectives"
+        );
     });
 }

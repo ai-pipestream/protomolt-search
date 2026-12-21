@@ -64,7 +64,9 @@ use value::{compile_value_ast, VType};
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
 /// Compile a request's CEL filter text: empty (or all-whitespace) is
-/// "no filter", anything else must compile and validate whole. The
+/// "no filter", anything else must compile and validate whole. Text
+/// longer than [`MAX_SOURCE_BYTES`], blank or not, and text that nests
+/// past [`MAX_NESTING`] are refused before they are followed. The
 /// returned tree has already passed [`crate::filter::validate_filter`]
 /// — depth and leaf caps, bound finiteness, geo region rules — so
 /// callers hold a tree every shard will accept.
@@ -122,7 +124,9 @@ fn bounded(text: &str) -> Result<&str, CelError> {
 /// Everything else refuses by name, exactly like the
 /// filter front-end. Typing is stock CEL's — int with int, double with
 /// double — checked here as far as literals pin it down and finished
-/// per shard where column kinds are known.
+/// per shard where column kinds are known. Text longer than
+/// [`MAX_SOURCE_BYTES`] or nesting past [`MAX_NESTING`] is refused as
+/// filter text is.
 pub fn compile_value(text: &str) -> Result<pb::ValueExpr, CelError> {
     let trimmed = bounded(text)?.trim();
     if trimmed.is_empty() {

@@ -9,13 +9,20 @@ use super::lex::Tok;
 use super::refuse;
 
 /// Deepest nesting the parser follows. A parenthesis, `!`, unary minus,
-/// list, argument list, map key or ternary else-branch opens a level,
-/// and so does each operator that takes what precedes it as an operand
-/// (chained arithmetic and comparisons, a method call on a result). The
-/// parser recurses once per level and the passes after it recurse over
-/// the tree it built, so this is what bounds their stack whatever the
-/// text. It is twice [`crate::filter::MAX_DEPTH`], the levels a compiled
-/// tree may hold: room for a bracket and a negation at each.
+/// list, argument list, map key or ternary else-branch opens a level;
+/// the parser recurses once per level, and this count is what stops it.
+/// The rules that loop instead of recursing (chained arithmetic and
+/// comparisons, a method call on a result) stack one node per operator
+/// on what precedes it, and stop at the same count.
+///
+/// Neither count is the height of the parsed tree. Each level can hold
+/// a node per precedence rule, seven in the value grammar, so a tree
+/// can stand several times this tall. The passes over it stay within
+/// the stack because their frames are small or they stop at their own
+/// caps, which the tests measure at this ceiling.
+///
+/// It is twice [`crate::filter::MAX_DEPTH`], the levels a compiled tree
+/// may hold: room for a bracket and a negation at each.
 pub const MAX_NESTING: usize = 64;
 
 pub(super) struct Parser {
@@ -59,10 +66,10 @@ impl Parser {
         parsed
     }
 
-    /// Refuses to put a level above an `operand` that already nests as
+    /// Refuses to stack a node on an `operand` that already nests as
     /// deep as the ceiling. The rules that loop take what they have
-    /// parsed so far as an operand without recursing, so their trees
-    /// are bounded here, where they grow.
+    /// parsed so far as their left operand without recursing, so
+    /// nothing else limits how tall a run of operators grows.
     pub(super) fn room_above(&self, operand: &Ast) -> Result<(), CelError> {
         if operand.nesting() >= MAX_NESTING {
             return Err(too_deep());

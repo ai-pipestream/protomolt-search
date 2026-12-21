@@ -87,13 +87,16 @@ strings per document.
 
 Two ceilings bound the text itself, each a refusal at INVALID_ARGUMENT:
 `cel::MAX_SOURCE_BYTES` (1 MiB) on its length, checked before lexing,
-and `cel::MAX_NESTING` (64 levels) on its depth. A parenthesis, `!`,
-unary minus, list, argument list or map key opens a level, and so does
-a method call on a result. The parser recurses once per level, so
-without the ceiling a few kilobytes of `(` exhaust the handler's stack,
-which aborts the process instead of failing the request. The compiled
-tree's own caps (`filter::MAX_DEPTH`, `filter::MAX_LEAVES`) apply after
-these, as before.
+and `cel::MAX_NESTING` (64 levels) on how deep it nests. A parenthesis,
+`!`, unary minus, list, argument list or map key opens a level; a run
+of method calls on one result is held to the same count. The parser
+recurses once per level, so without the ceiling a few kilobytes of `(`
+exhaust the handler's stack, which aborts the process instead of
+failing the request. 64 is twice `filter::MAX_DEPTH`: a negation and a
+bracket for every level a compiled tree may hold. Text that spends more
+than that is refused even when the tree it describes is shallow. The
+compiled tree's own caps (`filter::MAX_DEPTH`, `filter::MAX_LEAVES`)
+apply after these, as before.
 
 ## Three-valued semantics: the one deliberate deviation
 
@@ -227,9 +230,10 @@ also carries facet counts.
   CEL precedence pins, every refusal by name, RFC 3339 to
   epoch-micros at the epoch, leap day, offsets, fraction flooring.
 - `src/cel/limit_tests.rs`: the nesting ceiling at and one past its
-  edge for every construct that opens a level, the byte ceiling, and,
-  in child processes, hostile nesting refused on a default thread
-  stack and the deepest accepted nesting within half of one.
+  edge for every construct that opens a level, the deepest compiled
+  trees parsing under it, the byte ceiling, and, in child processes,
+  hostile nesting refused on a default thread stack and the deepest
+  accepted nesting within half of one.
 - `tests/query_api/filter_limits.rs`: text past either ceiling is
   INVALID_ARGUMENT on the lexical, vector, hybrid and query routes.
 - `tests/cel_filters.rs`: the distributed selection matrix over a
