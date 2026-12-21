@@ -348,19 +348,29 @@ fn dead_address() -> (std::net::SocketAddr, impl Sized) {
     for _ in 0..64 {
         match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
             Ok(stream) => fillers.push(stream),
-            Err(_) => return (addr, (listener, fillers)),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                return (addr, (listener, fillers));
+            }
+            Err(e) => panic!("a connect to the full listener failed without timing out: {e}"),
         }
     }
     panic!("this kernel completes connects to a listener whose queue is full");
 }
 
-/// Real sockets on the paused clock: the kernel never answers, so the
-/// only thing that can end a request is the connect limit, and the
-/// clock jumps straight to it.
+/// Real sockets on the paused clock: the kernel never answers, so a
+/// request ends at the first limit that covers it, and the clock jumps
+/// straight there. That is the connect limit at 10 seconds; without it
+/// the response limit would end the request at 30.
 #[cfg(target_os = "linux")]
 #[tokio::test(start_paused = true)]
 async fn a_host_that_never_completes_a_connect_costs_ten_seconds_a_request() {
     let (addr, _held) = dead_address();
+    let probe = tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(addr));
+    let probe = probe.await;
+    assert!(
+        probe.is_err(),
+        "the loopback listener is not dead: {probe:?}"
+    );
     let dir = staging("dead-host");
     let mut bases = vec![format!("http://{addr}/repo")];
     #[cfg(feature = "tls")]
@@ -369,7 +379,9 @@ async fn a_host_that_never_completes_a_connect_costs_ten_seconds_a_request() {
         let fetcher = Fetcher::for_url(&base).unwrap();
         let tmp_dir = dir.join("staged");
         let started = Instant::now();
-        let error = stage(&fetcher, &base, "", &tmp_dir).await.unwrap_err();
+        let staged = tokio::time::timeout(NEVER, stage(&fetcher, &base, "", &tmp_dir));
+        let error = staged.await.expect("no limit ends the manifest request");
+        let error = error.unwrap_err();
         assert_eq!(started.elapsed(), Duration::from_secs(10), "{base}");
         assert_eq!(error.code(), Code::Unavailable, "{}", error.message());
         let cause = "tcp connect error: deadline has elapsed";
@@ -378,8 +390,10 @@ async fn a_host_that_never_completes_a_connect_costs_ten_seconds_a_request() {
         let artifact = format!("{base}/vector.index");
         let destination = dir.join("vector.index");
         let started = Instant::now();
-        let error = fetch_artifact(&fetcher, &artifact, "", &destination, SIZE as u64)
-            .await
+        let fetch = fetch_artifact(&fetcher, &artifact, "", &destination, SIZE as u64);
+        let fetched = tokio::time::timeout(NEVER, fetch).await;
+        let error = fetched
+            .expect("no limit ends the artifact attempts")
             .unwrap_err();
         assert_eq!(
             started.elapsed(),
