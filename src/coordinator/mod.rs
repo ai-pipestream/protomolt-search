@@ -212,6 +212,7 @@ use topology::build_topology;
 pub use topology::stable_routing_hash;
 use topology::CoordinatorTopology;
 pub use topology::TopologyRoute;
+pub use topology::{check_shard_map, shard_map_routes};
 use variants::diff_against;
 use variants::variant_text;
 

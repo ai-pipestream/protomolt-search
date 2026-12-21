@@ -16,17 +16,19 @@ use super::{catch_up_children_once, write_toml_atomic, LiveReshardState};
 /// `shard_map_path` is the coordinator's live map: the children take the
 /// source's entry in it, and every other shard, the placement tree and
 /// the derived columns stay as they are. A map that is missing, is not at
-/// the old generation, or does not hold the source at its recorded range
-/// refuses before anything is frozen.
+/// the old generation, does not hold the source at its recorded range, or
+/// that the coordinator would not serve with the children in it (a child
+/// at another shard's endpoint, say) refuses before anything is frozen.
+/// The map is read again under the freeze, so the file the children
+/// enter is the one the frozen generation was serving.
 pub async fn atomic_live_cutover(
     coordinator: &str,
     state: &LiveReshardState,
     state_path: &Path,
     shard_map_path: &Path,
 ) -> Result<LiveReshardState, String> {
-    let live_map = crate::config::load_shard_map(shard_map_path)?;
     // Checked here so a map the children cannot enter never freezes writes.
-    children_map(&live_map, state)?;
+    children_map(&crate::config::load_shard_map(shard_map_path)?, state)?;
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(coordinator))
             .map_err(|error| format!("invalid coordinator address: {error}"))?;
@@ -47,6 +49,7 @@ pub async fn atomic_live_cutover(
     let result = async {
         let caught_up = catch_up_children_once(state).await?;
         caught_up.write(state_path)?;
+        let live_map = crate::config::load_shard_map(shard_map_path)?;
         let map = children_map(&live_map, &caught_up)?;
         write_toml_atomic(shard_map_path, &map, "shard map")?;
         durable_map_published = true;
@@ -95,7 +98,8 @@ pub fn source_range_in(map: &ShardMap, source: &str) -> Result<(u64, u64), Strin
 
 /// The live map at the new generation with the children in the source's
 /// place: they take its position and its placement code, and every other
-/// shard, the placement tree and the derived columns are kept.
+/// shard, the placement tree and the derived columns are kept. The result
+/// passes every check the coordinator makes before it serves a map.
 pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<ShardMap, String> {
     if live.generation != state.old_topology_generation {
         return Err(format!(
@@ -125,6 +129,9 @@ pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<
     let mut map = live.clone();
     map.generation = state.new_topology_generation;
     map.shards.splice(index..=index, children);
+    crate::coordinator::check_shard_map(&map).map_err(|error| {
+        format!("the shard map with the children in it is not one the coordinator serves: {error}")
+    })?;
     Ok(map)
 }
 

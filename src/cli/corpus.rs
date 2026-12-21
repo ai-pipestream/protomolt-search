@@ -3,11 +3,9 @@
 use std::path::Path;
 
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
-use pipestream_search::config::{
-    normalize_addr, ClusteredTurboVecConfig, CollectionConfig, Config, ShardMap,
-};
+use pipestream_search::config::{ClusteredTurboVecConfig, CollectionConfig, Config, ShardMap};
 use pipestream_search::control_plane::ClusterControlService;
-use pipestream_search::coordinator::{CoordinatorServiceImpl, TopologyRoute};
+use pipestream_search::coordinator::{shard_map_routes, CoordinatorServiceImpl};
 
 use super::corpus_tasks;
 use super::{Startup, TaskHandle};
@@ -72,30 +70,6 @@ impl<'a> CorpusSpec<'a> {
             clustered_turbovec: None,
         }
     }
-}
-
-pub(super) fn topology_routes(map: &ShardMap) -> Result<Vec<TopologyRoute>, String> {
-    map.shards
-        .iter()
-        .enumerate()
-        .map(|(shard, entry)| {
-            let hash_range = match (entry.hash_lo, entry.hash_hi) {
-                (Some(lo), Some(hi)) => Some((lo, hi)),
-                (None, None) => None,
-                _ => {
-                    return Err(format!(
-                        "shard map entry {shard} must provide both hash_lo and hash_hi or neither"
-                    ))
-                }
-            };
-            Ok(TopologyRoute {
-                addr: normalize_addr(entry.addr.clone()),
-                replica: entry.replica.clone().map(normalize_addr),
-                hash_range,
-                placement: entry.placement.map(|code| code as i64),
-            })
-        })
-        .collect()
 }
 
 /// The coordinator over the dataset's nodes with the process-wide fan-out,
@@ -252,7 +226,7 @@ fn with_shard_map(
     map: &ShardMap,
     mut coordinator: CoordinatorServiceImpl,
 ) -> Result<CoordinatorServiceImpl, Box<dyn std::error::Error>> {
-    let routes = topology_routes(map)?;
+    let routes = shard_map_routes(map)?;
     let ranges = routes.iter().map(|route| route.hash_range).collect();
     let placement = map
         .placement

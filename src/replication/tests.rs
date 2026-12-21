@@ -4,7 +4,7 @@ use super::cutover::children_map;
 use super::{LiveChild, LiveReshardState};
 use crate::config::{ShardMap, ShardMapShard};
 use crate::derived::DerivedColumnConfig;
-use crate::placement::{PlacementNodeConfig, PlacementTreeConfig};
+use crate::placement::{Placement, PlacementNodeConfig, PlacementTreeConfig};
 
 fn child(addr: &str, hash_lo: u64, hash_hi: u64) -> LiveChild {
     LiveChild {
@@ -122,25 +122,39 @@ fn shard(addr: &str, range: Option<(u64, u64)>, placement: Option<u64>) -> Shard
     }
 }
 
-/// A placed three-shard map at generation 7 whose middle shard is the
-/// source, written without a scheme.
-fn live_map() -> ShardMap {
-    let leaf = |name: &str| PlacementNodeConfig {
+/// The placement codes of [`tree`]'s two leaves.
+fn leaf_codes() -> (u64, u64) {
+    let placement = Placement::validate(&tree()).unwrap();
+    let code = |name: &str| placement.leaf_by_name(name).unwrap().code as u64;
+    (code("old"), code("rest"))
+}
+
+fn tree() -> PlacementTreeConfig {
+    let leaf = |name: &str, cel: Option<&str>| PlacementNodeConfig {
         name: name.to_string(),
+        cel: cel.map(str::to_string),
         ..Default::default()
     };
+    PlacementTreeConfig {
+        column: "placement".to_string(),
+        level_bits: 0,
+        nodes: vec![leaf("old", Some("year < 2000")), leaf("rest", None)],
+    }
+}
+
+/// A placed four-shard map at generation 7. The source, written without
+/// a scheme, is the middle of the three shards that tile the "old" leaf.
+fn live_map() -> ShardMap {
+    let (old, rest) = leaf_codes();
     ShardMap {
         generation: 7,
         shards: vec![
-            shard("http://low:1", Some((0, 99)), Some(1)),
-            shard("source:1", Some((100, 199)), Some(1)),
-            shard("http://other:1", Some((0, u64::MAX)), Some(2)),
+            shard("http://low:1", Some((0, 99)), Some(old)),
+            shard("source:1", Some((100, 199)), Some(old)),
+            shard("http://high:1", Some((200, u64::MAX)), Some(old)),
+            shard("http://other:1", Some((0, u64::MAX)), Some(rest)),
         ],
-        placement: Some(PlacementTreeConfig {
-            column: "court".to_string(),
-            level_bits: 4,
-            nodes: vec![leaf("federal"), leaf("state")],
-        }),
+        placement: Some(tree()),
         derived: vec![DerivedColumnConfig {
             name: "decade".to_string(),
             kind: "i64".to_string(),
@@ -153,6 +167,7 @@ fn live_map() -> ShardMap {
 #[test]
 fn the_children_take_the_sources_entry_and_the_rest_of_the_map_is_kept() {
     let live = live_map();
+    let (old, rest) = leaf_codes();
     let state = state((100, 199), &[(150, 199), (100, 149)]);
     let map = children_map(&live, &state).unwrap();
     assert_eq!(map.generation, 8);
@@ -174,20 +189,21 @@ fn the_children_take_the_sources_entry_and_the_rest_of_the_map_is_kept() {
     assert_eq!(
         entries,
         [
-            ("http://low:1", None, (0, 99), Some(1)),
+            ("http://low:1", None, (0, 99), Some(old)),
             (
                 "http://child-0:1",
                 Some("http://child-0:1-replica"),
                 (150, 199),
-                Some(1)
+                Some(old)
             ),
             (
                 "http://child-1:1",
                 Some("http://child-1:1-replica"),
                 (100, 149),
-                Some(1)
+                Some(old)
             ),
-            ("http://other:1", None, (0, u64::MAX), Some(2)),
+            ("http://high:1", None, (200, u64::MAX), Some(old)),
+            ("http://other:1", None, (0, u64::MAX), Some(rest)),
         ]
     );
     assert_eq!(
@@ -218,4 +234,34 @@ fn a_live_map_the_children_cannot_enter_refuses() {
             .expect_err("the map does not hold the source as recorded");
         assert!(error.contains(cause), "{error}");
     }
+}
+
+/// The children enter a map that other shards already serve from, so a
+/// child that names a sibling's endpoint is refused with the rest of what
+/// the coordinator would refuse, before the map is written anywhere.
+#[test]
+fn children_the_coordinator_would_not_serve_next_to_the_siblings_refuse() {
+    let reshard = || state((100, 199), &[(100, 149), (150, 199)]);
+    let mut at_a_sibling = reshard();
+    at_a_sibling.children[0].addr = "low:1".to_string();
+    let mut replica_at_a_sibling = reshard();
+    replica_at_a_sibling.children[1].replica = Some("http://other:1".to_string());
+    let mut twins = reshard();
+    twins.children[1].addr = twins.children[0].addr.clone();
+    for (state, cause) in [
+        (at_a_sibling, "duplicate topology endpoint \"http://low:1\""),
+        (
+            replica_at_a_sibling,
+            "duplicate topology endpoint \"http://other:1\"",
+        ),
+        (twins, "duplicate topology endpoint \"http://child-0:1\""),
+    ] {
+        let error =
+            children_map(&live_map(), &state).expect_err("the coordinator would refuse this map");
+        assert!(error.contains(cause), "{error}");
+    }
+    let mut untiled = live_map();
+    untiled.shards[2].hash_lo = Some(201);
+    let error = children_map(&untiled, &reshard()).expect_err("the live map has a gap");
+    assert!(error.contains("gap or overlap"), "{error}");
 }
