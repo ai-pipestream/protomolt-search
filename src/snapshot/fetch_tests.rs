@@ -87,6 +87,16 @@ fn assert_staged(destination: &Path, want: &[u8]) {
     assert!(staged == want, "the staged bytes are not the artifact's");
 }
 
+/// `error` is the refusal of a body longer than the manifest declares.
+fn assert_overrun(error: &Status) {
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(
+        error.message(),
+        "GET http://repository.test/repo/vector.index: the repository sent more than the 10000 \
+         bytes the manifest declares for this artifact"
+    );
+}
+
 fn gaps_ms(arrivals: &[Instant]) -> Vec<u64> {
     arrivals
         .windows(2)
@@ -101,12 +111,7 @@ async fn a_body_with_no_declared_length_is_cut_off_at_the_manifest_size() {
     let long = payload(SIZE + 5_000);
     let repository = Repository::new(vec![chunked_in_two("200 OK", "", &long, SIZE)]);
     let error = fetch(&repository, &destination).await.unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument);
-    assert_eq!(
-        error.message(),
-        "GET http://repository.test/repo/vector.index: the repository sent more than the 10000 \
-         bytes the manifest declares for this artifact"
-    );
+    assert_overrun(&error);
     assert_staged(&destination, &payload(SIZE));
     assert_eq!(repository.requests().len(), 1, "an overrun is not retried");
     let _ = std::fs::remove_dir_all(&dir);
@@ -120,7 +125,7 @@ async fn a_declared_length_past_the_manifest_size_is_refused_before_a_byte_is_st
     reply.extend_from_slice(&payload(SIZE + 1));
     let repository = Repository::new(vec![vec![Step::Send(reply)]]);
     let error = fetch(&repository, &destination).await.unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument, "{}", error.message());
+    assert_overrun(&error);
     assert!(!destination.exists(), "nothing is staged");
     assert_eq!(repository.requests().len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -136,7 +141,7 @@ async fn a_resumed_body_is_held_to_the_bytes_still_missing() {
     let resumed = chunked_in_two("206 Partial Content", &range, rest, SIZE - CUT);
     let repository = Repository::new(vec![vec![first_part()], resumed]);
     let error = fetch(&repository, &destination).await.unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument, "{}", error.message());
+    assert_overrun(&error);
     assert_staged(&destination, &payload(SIZE));
     let requests = repository.requests();
     assert_eq!(requests.len(), 2);
@@ -167,7 +172,7 @@ async fn a_resumed_declared_length_past_the_bytes_missing_is_refused_before_a_by
         ],
     ]);
     let error = fetch(&repository, &destination).await.unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument, "{}", error.message());
+    assert_overrun(&error);
     assert_staged(&destination, &payload(CUT));
     assert_eq!(repository.requests().len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
@@ -324,6 +329,64 @@ async fn a_quiet_manifest_request_fails_at_thirty_seconds_with_nothing_staged() 
         // Before the client goes away, so it is the request that closed it.
         assert_released(&repository).await;
         drop(fetcher);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A loopback address whose connects never complete, with what keeps it
+/// so: a listener that never accepts and the connections that fill its
+/// queue, after which the kernel drops every further SYN. The fillers
+/// are blocking connects on the machine's clock, which the paused Tokio
+/// clock does not touch.
+#[cfg(target_os = "linux")]
+fn dead_address() -> (std::net::SocketAddr, impl Sized) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(0).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut fillers = Vec::new();
+    for _ in 0..64 {
+        match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+            Ok(stream) => fillers.push(stream),
+            Err(_) => return (addr, (listener, fillers)),
+        }
+    }
+    panic!("this kernel completes connects to a listener whose queue is full");
+}
+
+/// Real sockets on the paused clock: the kernel never answers, so the
+/// only thing that can end a request is the connect limit, and the
+/// clock jumps straight to it.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn a_host_that_never_completes_a_connect_costs_ten_seconds_a_request() {
+    let (addr, _held) = dead_address();
+    let dir = staging("dead-host");
+    let mut bases = vec![format!("http://{addr}/repo")];
+    #[cfg(feature = "tls")]
+    bases.push(format!("https://{addr}/repo"));
+    for base in bases {
+        let fetcher = Fetcher::for_url(&base).unwrap();
+        let tmp_dir = dir.join("staged");
+        let started = Instant::now();
+        let error = stage(&fetcher, &base, "", &tmp_dir).await.unwrap_err();
+        assert_eq!(started.elapsed(), Duration::from_secs(10), "{base}");
+        assert_eq!(error.code(), Code::Unavailable, "{}", error.message());
+        let cause = "tcp connect error: deadline has elapsed";
+        assert!(error.message().contains(cause), "{}", error.message());
+        assert!(!tmp_dir.exists());
+        let artifact = format!("{base}/vector.index");
+        let destination = dir.join("vector.index");
+        let started = Instant::now();
+        let error = fetch_artifact(&fetcher, &artifact, "", &destination, SIZE as u64)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_millis(8 * 10_000 + 61_500)
+        );
+        assert!(error.message().contains(cause), "{}", error.message());
+        assert!(!destination.exists());
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

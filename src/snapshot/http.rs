@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use tonic::Status;
 
-/// How long the TCP connects of one request may take together. The
-/// connector splits it evenly across the host's addresses, so a dead
-/// address leaves time for the next one.
+/// How long the TCP connects of one request may take. The connector
+/// gives each address family this long and splits it evenly across
+/// that family's addresses, so a dead address leaves time for the next
+/// one.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one request may take to resolve its host, connect, finish
 /// its TLS handshake and deliver the response head.

@@ -159,8 +159,10 @@ The client bounds what a repository can make a node do:
 - **Time.** A request has 30 seconds to resolve its host, connect,
   finish its TLS handshake and deliver the response head. Inside
   that, the TCP connects get 10 seconds, split evenly across the
-  host's addresses, so one dead address leaves time for the next. A
-  body that delivers nothing for 30 seconds is abandoned. For an
+  host's addresses of one family (the other family starts 300 ms
+  later with 10 seconds of its own), so one dead address leaves time
+  for the next. A body that delivers nothing for 30 seconds is
+  abandoned. For an
   artifact each of these ends the attempt the way a broken connection
   does, so the next attempt resumes from the staged bytes. The
   manifest is requested once, under the same limits.
@@ -168,14 +170,16 @@ The client bounds what a repository can make a node do:
   and each later attempt waits twice as long as the one before, up to
   30 seconds: 0.5, 1, 2, 4, 8, 16, 30.
 
-A repository that never answers fails the install at the manifest,
-after 30 seconds. An artifact whose requests stop being answered fails
-it 301.5 seconds after its first attempt (eight 30-second timeouts and
-61.5 seconds of waits).
+A repository that accepts connections and never answers fails the
+install at the manifest after 30 seconds; a host whose one address
+never completes a connect, after 10. An artifact whose requests stop
+being answered fails it 301.5 seconds after its first attempt (eight
+30-second timeouts and 61.5 seconds of waits), or 141.5 seconds when
+its connects stop completing.
 
 The time limits are per request and per frame. A repository that
 delivers a few bytes inside every 30-second window is not cut off, and
-neither limit bounds the whole install.
+no limit bounds the whole install.
 
 Refusals name their cause: HTTP 401/403 as `UNAUTHENTICATED` ("bearer_token
 missing or wrong?"), 404 as `NOT_FOUND`, any other status as
@@ -183,8 +187,9 @@ missing or wrong?"), 404 as `NOT_FOUND`, any other status as
 `INVALID_ARGUMENT`, a TLS failure with the TLS error text and no
 status, a body longer than the manifest declares as `INVALID_ARGUMENT`
 with the declared size, an artifact that never completes with the
-attempt count and the last error (a timeout reads "no response within
-30 s" or "no body bytes for 30 s"). Nothing is installed on any
+attempt count and the last error (a timeout reads "tcp connect error:
+deadline has elapsed", "no response within 30 s" or "no body bytes for
+30 s"). Nothing is installed on any
 refusal, and the staging directory is removed.
 
 ## Costs
@@ -233,8 +238,12 @@ attempt and 301.5 seconds in all, a body that goes quiet is abandoned at
 arriving is left alone, the waits between attempts are 0.5 to 30
 seconds, a manifest request that is not answered or goes quiet fails at
 30 seconds without a second request, and every connection the fetch
-gave up on is closed while the client is still alive. The 10-second
-connect limit has no test: the scripted connector always connects.
+gave up on is closed while the client is still alive. One more test
+uses real sockets on the same paused clock, on Linux only: a loopback
+listener that never accepts and whose queue is full, so the kernel
+drops every connect. Over http and https the manifest fails at 10
+seconds and an artifact at 141.5. The split of the 10 seconds across
+several addresses is hyper-util's and has no test here.
 `src/snapshot/http.rs` unit-tests the request builder and the HTTPS
 connector; `src/snapshot_repository.rs` the manifest encoding, path
 validation, and verification.
