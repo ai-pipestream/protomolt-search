@@ -265,6 +265,13 @@ fn the_walk_measures_hand_written_sources_and_skips_the_rest() {
     assert_eq!(found, ["a.rs", "b/c.ts", "d.js", "e.mjs"]);
 
     let measured: Vec<_> = measured_files().into_iter().map(|(rel, _)| rel).collect();
+    for root in ROOTS {
+        let under = |rel: &&String| *rel == root || rel.starts_with(&format!("{root}/"));
+        assert!(
+            measured.iter().any(|rel| under(&rel)),
+            "nothing measured under {root}"
+        );
+    }
     let sample = [
         "build.rs",
         "sidecars/route-cost/src/main.rs",

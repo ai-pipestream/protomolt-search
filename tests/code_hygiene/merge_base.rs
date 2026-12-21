@@ -15,6 +15,7 @@
 //! test passes with a note, unless `CI` is set. A package unpacked inside
 //! some other git repository counts as a checkout of that repository.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -160,6 +161,12 @@ pub(crate) fn changed_rust_files(listing: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Writes `text` straight to stderr: the test harness captures `eprintln!`
+/// of a passing test, and a skip nobody sees passes for a check.
+pub(crate) fn note(text: &str) {
+    let _ = std::io::stderr().write_all(format!("{text}\n").as_bytes());
+}
+
 /// `git -C root`, without the four variables that point git at another
 /// repository. git sets them for the commands of `rebase -x` and for hooks in
 /// a linked worktree, and with them `-C` no longer chooses the repository.
@@ -204,8 +211,7 @@ fn rustdoc_blocks_stay_on_the_items_they_documented_at_the_merge_base() {
     let comparison = match compare_with_base(&root, given.as_deref(), required) {
         Ok(Some(comparison)) => comparison,
         Ok(None) => {
-            eprintln!("not a git checkout: rustdoc was not compared with a merge base");
-            return;
+            return note("not a git checkout: rustdoc was not compared with a merge base");
         }
         Err(why) => panic!("cannot compare rustdoc with the merge base: {why}"),
     };

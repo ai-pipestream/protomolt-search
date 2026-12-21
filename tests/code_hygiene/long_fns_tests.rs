@@ -93,18 +93,21 @@ fn a_base_function_vouches_for_one_copy_of_itself_and_only_by_its_name() {
 }
 
 #[test]
-fn a_listing_gives_both_sides_of_each_entry() {
-    let listing = "M\0src/a.rs\0A\0tests/new.rs\0D\0tests/gone.rs\0T\0src/t.rs\0U\0src/u.rs\0";
+fn a_listing_gives_both_sides_of_each_entry_and_refuses_the_rest() {
+    let listing = "M\0src/a.rs\0A\0tests/new.rs\0D\0tests/gone.rs\0T\0src/t.rs\0";
     let own = |path: &str| Some(path.to_string());
     assert_eq!(
         entries(listing),
-        [
+        Ok(vec![
             (own("src/a.rs"), own("src/a.rs")),
             (None, own("tests/new.rs")),
             (own("tests/gone.rs"), None),
             (own("src/t.rs"), own("src/t.rs")),
-        ]
+        ])
     );
+    assert!(entries("R100\0tests/a.rs\0tests/b.rs\0").is_err());
+    assert!(entries("U\0src/u.rs\0").is_err());
+    assert!(entries("M\0").is_err());
 }
 
 #[test]

@@ -49,6 +49,8 @@ mod moved_doc;
 mod moved_doc_sweep;
 #[path = "code_hygiene/moved_doc_tests.rs"]
 mod moved_doc_tests;
+#[path = "tree_hygiene/oversized.rs"]
+mod oversized;
 #[path = "code_hygiene/oversized_list.rs"]
 mod oversized_list;
 #[path = "code_hygiene/ratchet.rs"]

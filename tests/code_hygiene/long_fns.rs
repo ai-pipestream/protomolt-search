@@ -16,11 +16,10 @@
 //! The working tree is compared, as for the rustdoc rule; a file git does not
 //! track yet is not seen, so `git add` a new file before running the suite.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::analyzer::analyze_source;
-use crate::merge_base::{find_base, git, requested_base};
+use crate::merge_base::{find_base, git, note, requested_base};
 use crate::ratchet::DEFAULT_FN_LINES;
 use crate::scan::read_utf8;
 
@@ -41,25 +40,29 @@ pub(crate) struct Changes {
     pub(crate) head: Vec<Version>,
 }
 
-/// `(path at the base, path now)` of every entry of a
-/// `git diff --name-status -z --no-renames` listing. A side the entry lacks
-/// (the base of an added file, the head of a deleted one) is `None`.
-pub(crate) fn entries(listing: &str) -> Vec<(Option<String>, Option<String>)> {
-    let mut fields = listing.split('\0');
+/// One changed file: its path at the base and now, `None` for the side it
+/// lacks (the base of an added file, the head of a deleted one).
+pub(crate) type Entry = (Option<String>, Option<String>);
+
+/// The entries of a `git diff --name-status -z --no-renames` listing. Any
+/// status but `A`, `D`, `M` and `T`, a rename above all, is an error rather
+/// than a file skipped.
+pub(crate) fn entries(listing: &str) -> Result<Vec<Entry>, String> {
+    let mut fields = listing.split('\0').filter(|field| !field.is_empty());
     let mut out = Vec::new();
     while let Some(status) = fields.next() {
-        let Some(path) = fields.next() else {
-            break;
+        let path = fields.next().map(str::to_string);
+        let Some(path) = path else {
+            return Err(format!("git diff listed `{status}` with no path"));
         };
-        let path = Some(path.to_string());
-        match status.as_bytes().first() {
-            Some(b'A') => out.push((None, path)),
-            Some(b'D') => out.push((path, None)),
-            Some(b'M' | b'T') => out.push((path.clone(), path)),
-            _ => {}
+        match status {
+            "A" => out.push((None, Some(path))),
+            "D" => out.push((Some(path), None)),
+            "M" | "T" => out.push((Some(path.clone()), Some(path))),
+            _ => return Err(format!("git diff listed `{status}` for {path}")),
         }
     }
-    out
+    Ok(out)
 }
 
 /// The Rust files that differ between `base` and the working tree of `root`.
@@ -78,7 +81,7 @@ pub(crate) fn changes_since(root: &Path, base: &str) -> Result<Changes, String> 
         ],
     )?;
     let mut changes = Changes::default();
-    for (old, new) in entries(&listing) {
+    for (old, new) in entries(&listing)? {
         if let Some(old) = old {
             let src = git(root, &["show", &format!("{base}:./{old}")])?;
             changes.base.push(Version { path: old, src });
@@ -140,10 +143,7 @@ fn no_function_over_the_limit_is_added_or_changed_since_the_merge_base() {
     let base = match find_base(&root, given.as_deref(), required) {
         Ok(Some(base)) => base,
         Ok(None) => {
-            // Straight to the stream: the harness captures `eprintln!`.
-            let note = "not a git checkout: function length was not compared with a merge base\n";
-            let _ = std::io::stderr().write_all(note.as_bytes());
-            return;
+            return note("not a git checkout: function length was not compared with a merge base");
         }
         Err(why) => panic!("cannot compare function length with the merge base: {why}"),
     };

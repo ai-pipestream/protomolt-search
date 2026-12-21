@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::merge_base::{find_base, git, requested_base};
+use crate::merge_base::{find_base, git, note, requested_base};
+use crate::merge_base_tests::Repo;
+use crate::oversized::OVERSIZED;
 use crate::scan::read_utf8;
 
 /// The list, relative to the package root.
@@ -52,21 +54,51 @@ fn list_at(root: &Path, base: &str) -> Result<Option<String>, String> {
     git(root, &["show", &format!("{base}:./{LIST}")]).map(Some)
 }
 
+/// [`raised_entries`] of `now` against the list at `base`, or `None` when
+/// `base` has no list.
+pub(crate) fn raised_since(
+    root: &Path,
+    base: &str,
+    now: &[(String, usize)],
+) -> Result<Option<Vec<String>>, String> {
+    let Some(before) = list_at(root, base)? else {
+        return Ok(None);
+    };
+    let before = parse(&before).map_err(|why| format!("at {base}: {why}"))?;
+    Ok(Some(raised_entries(&before, now)))
+}
+
+fn compiled() -> Vec<(String, usize)> {
+    let own = |(path, lines): &(&str, usize)| (path.to_string(), *lines);
+    OVERSIZED.iter().map(own).collect()
+}
+
+#[test]
+fn the_list_reads_the_same_as_text_as_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(
+        parse(&read_utf8(&root.join(LIST))),
+        Ok(compiled()),
+        "write each entry of {LIST} as (\"path\", lines), on its own line: \
+         the merge-base rule reads the list's text at the base"
+    );
+}
+
 #[test]
 fn the_oversized_list_only_shrinks_since_the_merge_base() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let (given, required) = requested_base();
-    let Some(base) = find_base(&root, given.as_deref(), required)
-        .unwrap_or_else(|why| panic!("cannot compare {LIST} with the merge base: {why}"))
-    else {
-        return;
+    let found = find_base(&root, given.as_deref(), required);
+    let found = found.unwrap_or_else(|why| panic!("cannot compare {LIST} with a base: {why}"));
+    let Some(base) = found else {
+        return note(&format!(
+            "not a git checkout: {LIST} was not compared with a merge base"
+        ));
     };
-    let Some(before) = list_at(&root, &base).unwrap_or_else(|why| panic!("{why}")) else {
-        return;
+    let raised = raised_since(&root, &base, &compiled()).unwrap_or_else(|why| panic!("{why}"));
+    let Some(raised) = raised else {
+        return note(&format!("{base} has no {LIST}: nothing to compare it with"));
     };
-    let before = parse(&before).unwrap_or_else(|why| panic!("at {base}: {why}"));
-    let now = parse(&read_utf8(&root.join(LIST))).unwrap_or_else(|why| panic!("{why}"));
-    let raised = raised_entries(&before, &now);
     assert!(
         raised.is_empty(),
         "{LIST} may only lose or lower entries since {base}; split the files instead:\n  {}",
@@ -79,6 +111,10 @@ fn an_entry_may_be_lowered_or_dropped_but_not_raised_or_added() {
     let own = |path: &str, lines| (path.to_string(), lines);
     let base = [own("tests/a.rs", 700), own("tests/b.rs", 650)];
     assert!(raised_entries(&base, &[own("tests/a.rs", 690)]).is_empty());
+    assert!(
+        raised_entries(&base, &base).is_empty(),
+        "an entry kept as it was"
+    );
     assert_eq!(
         raised_entries(&base, &[own("tests/a.rs", 701), own("tests/c.rs", 610)]),
         [
@@ -90,4 +126,26 @@ fn an_entry_may_be_lowered_or_dropped_but_not_raised_or_added() {
     assert_eq!(parse(src), Ok(vec![own("tests/a.rs", 1450)]));
     assert!(parse("    (\"tests/a.rs\", many),\n").is_err());
     assert!(parse("    (\n        \"tests/a.rs\",\n        700,\n    ),\n").is_err());
+}
+
+#[test]
+fn a_branch_is_held_to_the_list_it_forked_from() {
+    let repo = Repo::new("oversized-list");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let own = |path: &str, lines| (path.to_string(), lines);
+    let raised = [own("tests/a.rs", 701)];
+    assert_eq!(
+        raised_since(&repo.dir, &base, &raised),
+        Ok(None),
+        "no list yet"
+    );
+    repo.write(LIST, "&[\n    (\"tests/a.rs\", 700),\n];\n");
+    let base = repo.commit("the list");
+    let found = raised_since(&repo.dir, &base, &raised);
+    assert_eq!(
+        found,
+        Ok(Some(vec!["tests/a.rs: raised from 700 to 701".to_string()]))
+    );
+    let kept = raised_since(&repo.dir, &base, &[own("tests/a.rs", 650)]);
+    assert_eq!(kept, Ok(Some(vec![])));
 }
