@@ -137,7 +137,10 @@ not performance measurements. Raw evidence uses the local
 
 1. `RegisterNode` returns a lease token only to that node.
 2. `RenewNodeLease` refreshes the deadline and capacity. Draining nodes keep
-   renewing until their shards have moved.
+   renewing until their shards have moved. Every lease states its length
+   (`NodeLease.lease_ms`) beside its deadline (`expires_unix_ms`). The
+   deadline is a reading of the plane's clock and only the plane compares
+   it with a clock; a node times its renewals from the length.
 3. `ReportShard` publishes ready replica facts and segment/tombstone counts.
 4. `DrainNode` stops new placements on the node and schedules copy-before-drop.
 5. An expired primary is replaced by the newest compatible ready replica.
@@ -198,8 +201,10 @@ happened there); a shard it has never seen reports itself primary if
 configured, replica if placed.
 
 The loops: registration retries every second until the plane answers;
-the lease renews every lease/3 (a lease the plane no longer holds
-re-registers); every served shard is reported on the timer, after
+a renewal is sent a third of the granted lease length after the one
+before it, whatever the two hosts' clocks read, and the length is read
+again from each lease the plane returns (a lease the plane no longer
+holds re-registers); every served shard is reported on the timer, after
 every flush, and right after registration — rows (the larger of the
 vector and document tips), tombstones, bytes on disk, immutable
 segments, generation, scoring and analysis fingerprints, ready; the

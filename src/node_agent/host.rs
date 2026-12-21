@@ -20,14 +20,6 @@ pub fn fingerprint_string(fingerprints: &[u64]) -> String {
         .join(",")
 }
 
-pub(super) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
-}
-
 /// The health of the node listening at `addr`.
 pub(super) async fn node_health(addr: &str) -> Result<HealthResponse, String> {
     let endpoint =

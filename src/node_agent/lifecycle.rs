@@ -6,14 +6,27 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::host::now_ms;
 use super::NodeAgent;
+
+/// The shortest wait between renewals: what a lease that states no
+/// length is renewed on, so the loop never spins.
+const MIN_RENEW_MS: u64 = 200;
+
+/// How long after one renewal is sent the next one is: a third of the
+/// granted lease, which leaves two more attempts before the plane's
+/// deadline. The length is the plane's own statement of it; the lease's
+/// expiry is a reading of the plane's clock and is never compared with
+/// this host's.
+pub(super) fn renew_interval(lease_ms: u64) -> Duration {
+    Duration::from_millis((lease_ms / 3).max(MIN_RENEW_MS))
+}
 
 impl NodeAgent {
     /// Start the membership loops: register (retrying until the plane
-    /// answers), renew every lease/3, report on the timer and after
-    /// every flush, and run the worker every reconcile interval. Each
-    /// loop ends when `shutdown` turns true.
+    /// answers), renew a third of the granted lease after each renewal,
+    /// report on the timer and after every flush, and run the worker
+    /// every reconcile interval. Each loop ends when `shutdown` turns
+    /// true.
     pub fn start(&self, shutdown: watch::Receiver<bool>) -> Vec<tokio::task::JoinHandle<()>> {
         let agent = self.clone();
         vec![tokio::spawn(async move { agent.run(shutdown).await })]
@@ -31,15 +44,9 @@ impl NodeAgent {
         if let Err(error) = self.report_all().await {
             eprintln!("node {node_id:?}: report: {error}");
         }
-        let lease_ms = self
-            .lease()
-            .map(|lease| lease.expires_unix_ms.saturating_sub(now_ms()))
-            .filter(|ms| *ms > 0)
-            .unwrap_or(15_000);
-        let renew_every = Duration::from_millis((lease_ms / 3).max(200));
         let report_every = Duration::from_millis(self.inner.config.report_ms.max(100));
         let reconcile_every = Duration::from_millis(self.inner.config.reconcile_ms.max(100));
-        let lease_loop = self.spawn_lease_loop(renew_every, shutdown.clone());
+        let lease_loop = self.spawn_lease_loop(shutdown.clone());
         let report_loop = self.spawn_report_loop(report_every, shutdown.clone());
         let worker_loop = self.spawn_worker_loop(reconcile_every, shutdown);
         let _ = tokio::join!(lease_loop, report_loop, worker_loop);
@@ -57,9 +64,7 @@ impl NodeAgent {
                 Ok(lease) => {
                     eprintln!(
                         "node {:?}: registered at {} (lease {} ms)",
-                        config.node_id,
-                        config.node_addr,
-                        lease.expires_unix_ms.saturating_sub(now_ms())
+                        config.node_id, config.node_addr, lease.lease_ms
                     );
                     return true;
                 }
@@ -74,20 +79,29 @@ impl NodeAgent {
         }
     }
 
-    fn spawn_lease_loop(
-        &self,
-        every: Duration,
-        shutdown: watch::Receiver<bool>,
-    ) -> tokio::task::JoinHandle<()> {
+    fn spawn_lease_loop(&self, shutdown: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
         let agent = self.clone();
-        tokio::spawn(every_tick(every, shutdown, None, move || {
-            let agent = agent.clone();
-            async move {
-                if let Err(error) = agent.renew().await {
-                    eprintln!("node {:?}: {error}", agent.inner.config.node_id);
-                }
+        tokio::spawn(async move { agent.renew_until(shutdown).await })
+    }
+
+    /// Renew until shutdown. Each wait is taken from the lease held at
+    /// that moment, so a plane that starts granting another length is
+    /// renewed on that length from the next round, and it runs from when
+    /// the previous renewal was sent, so a slow answer does not stretch
+    /// the gap.
+    async fn renew_until(self, mut shutdown: watch::Receiver<bool>) {
+        let mut sent = tokio::time::Instant::now();
+        loop {
+            let lease_ms = self.lease().map_or(0, |lease| lease.lease_ms);
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                _ = tokio::time::sleep_until(sent + renew_interval(lease_ms)) => {}
             }
-        }))
+            sent = tokio::time::Instant::now();
+            if let Err(error) = self.renew().await {
+                eprintln!("node {:?}: {error}", self.inner.config.node_id);
+            }
+        }
     }
 
     fn spawn_report_loop(
