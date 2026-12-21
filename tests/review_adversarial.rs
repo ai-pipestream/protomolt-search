@@ -309,8 +309,10 @@ fn get_documents_rpc_count() -> u64 {
         .sum()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documents_rpcs_and_honor_grpc_timeout(
+async fn setup_single_pass_rerank_fixture() -> (
+    CoordinatorServiceImpl,
+    Vec<f32>,
+    tokio::task::JoinHandle<()>,
 ) {
     const DIM: usize = 16;
     let node = Arc::new(NodeServiceImpl::new(
@@ -322,13 +324,9 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         },
     ));
     let (addr, handle) = spawn_tcp_node(Arc::clone(&node)).await;
-
     let mut link = NodeLink::local(node);
     let docs = [
-        (
-            "Unrelated preamble about ocean currents and maritime shipping.",
-            0u32,
-        ),
+        ("Unrelated preamble about ocean currents and maritime shipping.", 0u32),
         (
             "First sentence setup. Solid state lithium battery cells deliver superior energy density.",
             200u32,
@@ -370,14 +368,50 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         platt_intercept: -0.5,
     });
     rerank_spec.compose_parent_lineage_offsets = true;
-
     let coord = CoordinatorServiceImpl::new(vec![addr])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
         .with_rerank_spec(rerank_spec);
+    (coord, vecs[0..DIM].to_vec(), handle)
+}
 
+async fn assert_expired_rerank_deadlines(coord: &CoordinatorServiceImpl, dense: DenseQuery) {
+    let dense_sel = SelectionQuery {
+        node: Some(selection_query::Node::Search(SearchQuery {
+            id: "v".to_string(),
+            query: Some(search_query::Query::Dense(dense)),
+        })),
+    };
+    let lex_sel = SelectionQuery {
+        node: Some(selection_query::Node::Search(SearchQuery {
+            id: "l".to_string(),
+            query: Some(search_query::Query::Lexical(LexicalQuery {
+                text: "lithium battery".to_string(),
+                analysis: Some(body_spec()),
+                ..Default::default()
+            })),
+        })),
+    };
+    for selection in [dense_sel, lex_sel] {
+        let mut expired = Request::new(QueryRequest {
+            selection: Some(selection),
+            k: 2,
+            ..Default::default()
+        });
+        expired
+            .metadata_mut()
+            .insert("grpc-timeout", "1n".parse().unwrap());
+        let err = SearchService::query(coord, expired).await.unwrap_err();
+        assert_eq!(err.code(), Code::DeadlineExceeded);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documents_rpcs_and_honor_grpc_timeout(
+) {
+    let (coord, q_vec, handle) = setup_single_pass_rerank_fixture().await;
     let dense = DenseQuery {
         field: "vector".into(),
-        vector: vecs[0..DIM].to_vec(),
+        vector: q_vec.clone(),
         query_text: "lithium battery energy density".to_string(),
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -388,15 +422,13 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
             id: "v".to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                vector: vecs[0..DIM].to_vec(),
+                vector: q_vec.clone(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
         })),
     };
 
-    // 1. Pure DenseQuery over TCP: inline RerankCandidatePayload produces calibrated scores + snippets
-    //    with ZERO GetDocuments RPCs!
     let dense_resp = SearchService::query(
         &coord,
         Request::new(QueryRequest {
@@ -426,7 +458,6 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         "parent lineage offset must be composed onto inline rerank snippet"
     );
 
-    // 2. Hybrid Composite RRF over TCP: also zero GetDocuments RPCs!
     let hybrid_resp = SearchService::query(
         &coord,
         Request::new(QueryRequest {
@@ -454,6 +485,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                 })),
             }),
             k: 2,
+            highlight: Some(HighlightSpec::default()),
             ..Default::default()
         }),
     )
@@ -468,45 +500,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         "Stage-2 rerank over TCP must perform ZERO second-pass GetDocuments RPCs"
     );
 
-    // 3. Expired `grpc-timeout: 1n` metadata propagates to `finish_deadline_us` and aborts with DeadlineExceeded!
-    let mut expired_dense = Request::new(QueryRequest {
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Search(SearchQuery {
-                id: "v".to_string(),
-                query: Some(search_query::Query::Dense(dense.clone())),
-            })),
-        }),
-        k: 2,
-        ..Default::default()
-    });
-    expired_dense
-        .metadata_mut()
-        .insert("grpc-timeout", "1n".parse().unwrap());
-    let err_dense = SearchService::query(&coord, expired_dense)
-        .await
-        .unwrap_err();
-    assert_eq!(err_dense.code(), Code::DeadlineExceeded);
-
-    let mut expired_req = Request::new(QueryRequest {
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Search(SearchQuery {
-                id: "l".to_string(),
-                query: Some(search_query::Query::Lexical(LexicalQuery {
-                    text: "lithium battery".to_string(),
-                    analysis: Some(body_spec()),
-                    ..Default::default()
-                })),
-            })),
-        }),
-        k: 2,
-        ..Default::default()
-    });
-    expired_req
-        .metadata_mut()
-        .insert("grpc-timeout", "1n".parse().unwrap());
-    let err = SearchService::query(&coord, expired_req).await.unwrap_err();
-    assert_eq!(err.code(), Code::DeadlineExceeded);
-
+    assert_expired_rerank_deadlines(&coord, dense).await;
     handle.abort();
 }
 

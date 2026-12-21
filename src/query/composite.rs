@@ -98,7 +98,15 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
         explain_hits(&mut hits, &response, &legs, &fusion, legacy.as_ref())?;
     }
     let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
-    if turbo_rerank(&base, &legs.lexical.text, &sources, &mut hits).await? {
+    if turbo_rerank(
+        &base,
+        &legs.lexical.text,
+        &sources,
+        run.highlight.as_ref(),
+        &mut hits,
+    )
+    .await?
+    {
         route = "hybrid_search:turbo_rerank";
     }
     let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {

@@ -71,3 +71,63 @@ fn an_answer_that_does_not_score_each_candidate_once_is_refused() {
         assert!(error.message().contains(why), "{error}");
     }
 }
+
+#[test]
+fn wire_probability_normalizes_negative_zero_and_breaks_sub_ulp_ties_by_doc_id() {
+    assert_eq!(wire_probability(-0.0).to_bits(), 0.0_f32.to_bits());
+    let mut spec = RerankSpec::new(RerankBackend::DeterministicCalibrated {
+        platt_slope: 1.0,
+        platt_intercept: 0.0,
+    });
+    spec.highlight_top_k = 1;
+    let shortlist = vec![
+        RerankCandidate {
+            doc_id: 99,
+            prior_score: 0.9,
+            text: "Higher hidden f64 residue.".into(),
+            sentence_spans: vec![(0, 26)],
+            lineage_span_start: 0,
+        },
+        RerankCandidate {
+            doc_id: 12,
+            prior_score: 0.1,
+            text: "Lower doc_id winning the f32 tie.".into(),
+            sentence_spans: vec![(0, 33)],
+            lineage_span_start: 0,
+        },
+    ];
+    let base_prob = 0.75_f64;
+    let sub_ulp_higher = base_prob + 1e-12;
+    assert!(sub_ulp_higher > base_prob);
+    assert_eq!(
+        wire_probability(sub_ulp_higher),
+        wire_probability(base_prob)
+    );
+
+    let raw = vec![
+        RerankedHit {
+            input_index: 0,
+            doc_id: 99,
+            raw_logit: 9.0,
+            calibrated_probability: sub_ulp_higher,
+            snippets: Vec::new(),
+        },
+        RerankedHit {
+            input_index: 1,
+            doc_id: 12,
+            raw_logit: 1.0,
+            calibrated_probability: base_prob,
+            snippets: Vec::new(),
+        },
+    ];
+    let finished =
+        snippet::finish_reranked_hits(&spec, &shortlist, raw, vec![vec![(0, 26)], vec![(0, 33)]]);
+    assert_eq!(finished[0].doc_id, 12);
+    assert_eq!(finished[0].snippets.len(), 1);
+    assert_eq!(
+        finished[0].snippets[0].text,
+        "Lower doc_id winning the f32 tie."
+    );
+    assert_eq!(finished[1].doc_id, 99);
+    assert!(finished[1].snippets.is_empty());
+}
