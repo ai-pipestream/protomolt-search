@@ -221,7 +221,8 @@ impl CoordinatorDiagnostics {
 
     /// The server a coordinator listener mounts. It checks the bearer
     /// token on the request head and holds a request, which is a few
-    /// fields, to the query ceiling; `max_message_bytes` bounds responses.
+    /// fields, to [`crate::MAX_SEARCH_MESSAGE_BYTES`], whatever ceiling
+    /// queries are configured with; `max_message_bytes` bounds responses.
     pub fn into_server(
         self,
         max_message_bytes: usize,

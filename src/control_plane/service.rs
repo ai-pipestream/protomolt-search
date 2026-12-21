@@ -82,8 +82,9 @@ impl ClusterControlService {
         })
     }
 
-    /// A control request is a few fields and is held to the query
-    /// ceiling; `max_message_bytes` bounds the plans sent back.
+    /// A control request is a few fields and is held to
+    /// [`crate::MAX_SEARCH_MESSAGE_BYTES`], whatever ceiling queries are
+    /// configured with; `max_message_bytes` bounds the plans sent back.
     pub fn into_server(self, max_message_bytes: usize) -> ClusterControlServer<Self> {
         ClusterControlServer::new(self)
             .max_decoding_message_size(crate::MAX_SEARCH_MESSAGE_BYTES.min(max_message_bytes))

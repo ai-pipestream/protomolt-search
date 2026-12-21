@@ -253,12 +253,16 @@ request, and an admitted request is held to its call's ceiling.
 
 - **The token is checked on the request head.** With principals
   configured, `SearchService` and `DiagnosticsService` authenticate from
-  the headers (`collections::PublicSearchServer`, `security::BearerGate`).
-  A missing, malformed or unknown token is answered `UNAUTHENTICATED` and
-  the service reads none of the request body. What the HTTP/2 layer had
-  already received of it, bounded by the stream's 2 MiB flow-control
-  window, is dropped with the stream. The handler authenticates again;
-  that is where the principal, its capabilities and its quotas apply.
+  the headers (`collections::PublicSearchServer`, `security::BearerGate`),
+  and so does the `DocumentWriteService` a Raft member hosts on this
+  listener, which always has principals. A missing, malformed or unknown
+  token is answered `UNAUTHENTICATED` and the service reads none of the
+  request body. What the HTTP/2 layer had already received of it, bounded
+  by the stream's 2 MiB flow-control window, is dropped with the stream.
+  The handler authenticates again; that is where the principal, its
+  capabilities and its quotas apply. A call refused on its head never
+  reaches its handler, so the per-route request and error counters
+  (`docs/metrics.md`) do not count it.
 - **A query's request is held to `--max-search-message-mib`** (default 4).
   The calls whose request carries documents, a descriptor set or sample
   vectors keep `--max-message-mib` (default 256): `RoutedIngestMapped`,
@@ -283,8 +287,11 @@ request, and an admitted request is held to its call's ceiling.
 **Upgrading.** A query whose request is over 4 MiB was served before and
 is refused now; raise `--max-search-message-mib` for it. A library host
 that mounted `CollectionSet::into_server` or
-`CoordinatorDiagnostics::into_server` gets a wrapper around the generated
-server, without the generated server's own builder methods.
+`CoordinatorDiagnostics::into_server`, or a write service's
+`into_server`, gets a wrapper around the generated server, without the
+generated server's own builder methods. A diagnostics or document-write
+call with a bad token used to count as `unauthenticated` in
+`turbovec_request_errors_total`; refused on its head, it no longer does.
 
 ## Signed UDP datagrams
 
@@ -397,8 +404,10 @@ key, and one principal with its token file.
   `OptimizeDensePolicy` is `--max-message-mib`.
 - No certificate check ahead of the body: `ClusterControl` and the Raft
   operator service read a request, of up to 4 MiB, before they look for
-  the client certificate. The hosted `DocumentWriteService` reads one of
-  up to `--raft-managed-max-request-bytes` before its bearer check.
+  the client certificate.
+- No count of calls refused on their head, and no limit on streams
+  refused past the cap: a client that ignores the advertised cap is
+  refused stream by stream and is not disconnected for it.
 
 ## Tests
 
@@ -419,7 +428,8 @@ frames, HMAC vectors, principals, and buckets.
 
 `tests/public_request_limits.rs` drives the mounted servers with a request
 body that counts the bytes pulled from it: a bad token is refused by
-search and by diagnostics with none read, a query one byte over its
+search (the four payload calls included), by diagnostics and by the
+document write service with none read, a query one byte over its
 ceiling is refused from its first frame, the four payload calls are read
 whole above the query ceiling, and a diagnostics or cluster-control
 request is refused above 4 MiB. `tests/public_listener_flags.rs` starts

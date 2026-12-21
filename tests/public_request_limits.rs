@@ -1,8 +1,13 @@
-//! Request bounds of the public `SearchService` server: the bearer check
-//! is answered from the request head, before any of the body is read, and
-//! the decode ceiling follows the call.
+//! Request bounds of the servers a coordinator listener mounts. The
+//! bearer check is answered from the request head, before any of the body
+//! is read, and the decode ceiling follows the call. `SearchService` is
+//! here; the services mounted beside it are in `neighbours`.
 
 mod common;
+#[path = "common/dir.rs"]
+mod dir;
+#[path = "public_request_limits/neighbours.rs"]
+mod neighbours;
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -13,14 +18,12 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http_body::Frame;
 use http_body_util::BodyExt;
-use pipestream_search::collections::{ClusterControlSet, CollectionSet, PublicSearchServer};
-use pipestream_search::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
+use pipestream_search::collections::{CollectionSet, PublicSearchServer};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
     routed_ingest_mapped_request::Payload, AccessAction, Bm25SearchRequest, DescribeSchemaRequest,
-    OptimizeDensePolicyRequest, PlanIndexRequest, RegisterNodeRequest, RoutedIngestMappedRequest,
-    RoutedMappedDocument, SetRuntimeKnobRequest,
+    OptimizeDensePolicyRequest, PlanIndexRequest, RoutedIngestMappedRequest, RoutedMappedDocument,
 };
 use pipestream_search::security::{PrincipalConfig, Principals};
 use pipestream_search::{MAX_MESSAGE_BYTES, MAX_SEARCH_MESSAGE_BYTES};
@@ -30,8 +33,6 @@ use tonic::{Code, Status};
 
 const TOKEN: &str = "reader-token-0123456789abcdef";
 const SEARCH: &str = "/ai.protomolt.search.v1.SearchService/";
-const SET_KNOB: &str = "/ai.protomolt.search.v1.DiagnosticsService/SetRuntimeKnob";
-const REGISTER_NODE: &str = "/ai.protomolt.search.v1.ClusterControl/RegisterNode";
 /// The size of one HTTP/2 DATA frame as the body hands them out.
 const FRAME_BYTES: usize = 64 * 1024;
 
@@ -248,6 +249,31 @@ async fn a_bad_token_is_refused_before_any_of_its_body_is_read() {
     }
 }
 
+/// The calls that keep the large ceiling are the ones a caller without a
+/// token could make the most of, so each is refused from its head too.
+#[tokio::test]
+async fn a_bad_token_is_refused_unread_on_the_calls_that_carry_documents() {
+    let set = guarded_set();
+    let payload = PlanIndexRequest {
+        descriptor_set: vec![7u8; 8 << 20],
+        ..Default::default()
+    };
+    let calls = [
+        "RoutedIngestMapped",
+        "PlanIndex",
+        "DescribeSchema",
+        "OptimizeDensePolicy",
+    ];
+    for method in calls {
+        for authorization in [None, Some("Bearer nope-nope-nope-nope-nope")] {
+            let answer = call(&set, method, authorization, &payload).await;
+            let what = format!("{method} with {authorization:?}");
+            assert_eq!(answer.status.code(), Code::Unauthenticated, "{what}");
+            assert_eq!(answer.pulled, 0, "{what}: of {}", answer.sent);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_query_over_the_search_ceiling_is_refused_from_its_length_prefix() {
     let set = guarded_set();
@@ -326,60 +352,6 @@ async fn the_two_ceilings_are_set_apart() {
     assert_too_large(&answer, MIB, "a query over a lowered search ceiling");
     let answer = call_on(server, "PlanIndex", Some(&bearer()), &plan).await;
     assert_handled(&answer, "a payload under a lowered search ceiling");
-}
-
-/// The diagnostics service shares the listener and the tokens, so it
-/// answers a bad token from the head too, and its requests are small.
-#[tokio::test]
-async fn diagnostics_refuse_a_bad_token_unread_and_hold_requests_small() {
-    let server = || guarded_set().diagnostics().into_server(MAX_MESSAGE_BYTES);
-    let oversized = SetRuntimeKnobRequest {
-        name: "max_k".into(),
-        value: "9".repeat(8 << 20),
-    };
-    for authorization in [None, Some("Bearer nope-nope-nope-nope-nope")] {
-        let answer = call_at(server(), SET_KNOB, authorization, &oversized).await;
-        assert_eq!(answer.status.code(), Code::Unauthenticated);
-        assert_eq!(answer.pulled, 0, "{authorization:?}: of {}", answer.sent);
-    }
-    let answer = call_at(server(), SET_KNOB, Some(&bearer()), &oversized).await;
-    assert_too_large(&answer, MAX_SEARCH_MESSAGE_BYTES, "a valid token");
-    let small = SetRuntimeKnobRequest {
-        name: "max_k".into(),
-        value: "9".into(),
-    };
-    let answer = call_at(server(), SET_KNOB, Some(&bearer()), &small).await;
-    assert_handled(&answer, "a small request");
-    assert_eq!(answer.status.code(), Code::PermissionDenied);
-}
-
-/// Cluster control checks a certificate, not a token, and does so in its
-/// handlers. Its requests are a few fields, so the ceiling is what bounds
-/// a caller without one.
-#[tokio::test]
-async fn cluster_control_holds_a_request_to_the_small_ceiling() {
-    let control = ClusterControlService::new(DurableControlPlane::in_memory(ControlPolicy {
-        lease_ms: 60_000,
-        replication_factor: 1,
-        split_rows: 1_000_000,
-        merge_rows: 1_000,
-        compact_segments: 8,
-        compact_tombstone_ppm: 100_000,
-        history_limit: 8,
-    }));
-    let register = |node_id_bytes: usize| RegisterNodeRequest {
-        node_id: "n".repeat(node_id_bytes),
-        ..Default::default()
-    };
-    let over = register(MAX_SEARCH_MESSAGE_BYTES);
-    let member = control.clone().into_server(MAX_MESSAGE_BYTES);
-    let answer = call_at(member, REGISTER_NODE, None, &over).await;
-    assert_too_large(&answer, MAX_SEARCH_MESSAGE_BYTES, "one control plane");
-    let set = || ClusterControlSet::single(control.clone()).into_server(MAX_MESSAGE_BYTES);
-    let answer = call_at(set(), REGISTER_NODE, None, &over).await;
-    assert_too_large(&answer, MAX_SEARCH_MESSAGE_BYTES, "the control set");
-    let answer = call_at(set(), REGISTER_NODE, None, &register(1024)).await;
-    assert_handled(&answer, "a small request");
 }
 
 /// The same two refusals as a gRPC client sees them: a status, not a

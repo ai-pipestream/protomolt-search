@@ -72,7 +72,8 @@ principal-level `admin` flag and an `admin` grant for every served collection.
 See [the capability contract](../security.md) for
 revision checks, stream revocation, and the remaining document/field boundary.
 
-The search and diagnostics services check the token on the request head:
+The search, diagnostics and document-write services check the token on
+the request head:
 a call without a valid one is answered before the service reads its
 message. A query's request is refused above `--max-search-message-mib`
 (default 4), and one connection holds at most `--max-concurrent-streams`
