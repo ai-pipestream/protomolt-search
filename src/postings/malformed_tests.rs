@@ -148,7 +148,7 @@ fn saved_corpus(dir: &std::path::Path) -> (Vec<u8>, usize) {
     let saved = dir.join("corpus.bm25");
     malformed_corpus_store().save(&saved).unwrap();
     let reader = Bm25Reader::open(&saved).unwrap();
-    let payload_len = reader.integrity.as_ref().unwrap().payload_len as usize;
+    let payload_len = reader.integrity.payload_len as usize;
     (std::fs::read(&saved).unwrap(), payload_len)
 }
 
@@ -209,7 +209,7 @@ fn corrupted_payload_under_a_matching_envelope_errors_never_panics() {
     // A flipped parent id is still a well-formed lineage: the checksum
     // refuses it until the envelope is restamped, and only then.
     let reader = Bm25Reader::open(&dir.join("corpus.bm25")).unwrap();
-    let table = reader.integrity.as_ref().unwrap();
+    let table = &reader.integrity;
     let lineages = table.entries.iter().find(|e| e.name == "lineages");
     let parent_id_at = lineages.expect("a lineages section").off as usize + 1;
     drop(reader);
