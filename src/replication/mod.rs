@@ -12,10 +12,12 @@
 //! it is held. Keyed rows travel several to a stream under the per-row key
 //! value `replication_wire` defines, and document streams are marked as WAL
 //! replay so logged derived values are verified rather than derived
-//! again. The live reshard tail routes each keyed row to its child alone.
+//! again. The live reshard tail routes each keyed row to its child alone,
+//! and applies the source's mapped binding to every child.
 
 mod append;
 mod batch;
+mod binding;
 mod cutover;
 mod live;
 mod sync;

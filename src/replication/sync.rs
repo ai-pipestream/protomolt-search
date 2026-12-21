@@ -4,13 +4,14 @@ use prost::Message;
 use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::wal::{wal_record, LoggedBinding, WalRecord};
+use crate::pb::wal::{wal_record, WalRecord};
 use crate::pb::{
-    ApplyWalBindingRequest, CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest,
-    HealthRequest, HealthResponse, ReadWalRequest, ReadWalResponse,
+    CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest, HealthRequest, HealthResponse,
+    ReadWalRequest, ReadWalResponse,
 };
 
 use super::batch::Held;
+use super::binding::apply_logged_binding;
 use super::{client, ReplicaCursor};
 
 /// The primary's counts at the end of the exported prefix.
@@ -211,49 +212,11 @@ impl ReplicaWriter {
                 "source WAL contains snapshot marker from generation {}; install its base image before catch-up",
                 snapshot.source_generation
             )),
-            Some(wal_record::Op::Bind(binding)) => self.apply_binding(binding).await,
+            Some(wal_record::Op::Bind(binding)) => {
+                apply_logged_binding(&mut self.client, binding, "replica").await
+            }
             Some(wal_record::Op::Flush(_)) | None => Ok(()),
         }
-    }
-
-    async fn apply_binding(&mut self, binding: LoggedBinding) -> Result<(), String> {
-        let analysis_sha = binding.analysis_sha.clone();
-        let vector_binding = binding.vector_binding.clone();
-        let index_contract = binding.index_contract.clone();
-        let response = self
-            .client
-            .apply_wal_binding(ApplyWalBindingRequest {
-                collection: String::new(),
-                plan_fingerprint: binding.plan_fingerprint,
-                body_path: binding.body_path,
-                materialize_sha: binding.materialize_sha,
-                analysis_sha: binding.analysis_sha,
-                analysis_contract: binding.analysis_contract,
-                vector_binding: binding.vector_binding,
-                index_contract: binding.index_contract,
-            })
-            .await
-            .map_err(|error| format!("replicate mapped binding: {error}"))?
-            .into_inner();
-        if response.analysis_sha != analysis_sha {
-            return Err(
-                "replica did not acknowledge the mapped analysis contract; upgrade the receiver"
-                    .into(),
-            );
-        }
-        if response.vector_binding != vector_binding {
-            return Err(
-                "replica did not acknowledge the mapped vector binding; upgrade the receiver"
-                    .into(),
-            );
-        }
-        if response.index_contract != index_contract {
-            return Err(
-                "replica did not acknowledge the explicit index contract; upgrade the receiver"
-                    .into(),
-            );
-        }
-        Ok(())
     }
 
     /// Persist what was applied, then hold the replica's counts and
