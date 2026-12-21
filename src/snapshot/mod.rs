@@ -6,6 +6,8 @@
 mod fetch;
 mod http;
 mod peer;
+#[cfg(test)]
+mod scripted;
 
 pub use fetch::stage_from_url;
 pub use http::{artifact_url, build_get};
