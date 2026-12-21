@@ -1,5 +1,6 @@
 //! Request bounds of the public `SearchService` server: the bearer check
-//! is answered from the request head, before any of the body is read.
+//! is answered from the request head, before any of the body is read, and
+//! the decode ceiling follows the call.
 
 mod common;
 
@@ -11,10 +12,15 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http_body::Frame;
 use http_body_util::BodyExt;
-use pipestream_search::collections::CollectionSet;
+use pipestream_search::collections::{CollectionSet, PublicSearchServer};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::pb::{AccessAction, Bm25SearchRequest};
+use pipestream_search::pb::search_service_client::SearchServiceClient;
+use pipestream_search::pb::{
+    routed_ingest_mapped_request::Payload, AccessAction, Bm25SearchRequest, DescribeSchemaRequest,
+    OptimizeDensePolicyRequest, PlanIndexRequest, RoutedIngestMappedRequest, RoutedMappedDocument,
+};
 use pipestream_search::security::{PrincipalConfig, Principals};
+use pipestream_search::{MAX_MESSAGE_BYTES, MAX_SEARCH_MESSAGE_BYTES};
 use prost::Message;
 use tonic::codegen::{http, Service};
 use tonic::{Code, Status};
@@ -65,10 +71,21 @@ struct Answer {
     sent: usize,
 }
 
-/// One call on the server exactly as a listener mounts it, with
-/// `authorization` as the raw header value.
+/// One call on the set's default server, with `authorization` as the raw
+/// header value.
 async fn call(
     set: &CollectionSet,
+    method: &str,
+    authorization: Option<&str>,
+    message: &impl Message,
+) -> Answer {
+    let server = set.clone().into_server(MAX_MESSAGE_BYTES);
+    call_on(server, method, authorization, message).await
+}
+
+/// One call on `server` exactly as a listener mounts it.
+async fn call_on(
+    mut server: PublicSearchServer,
     method: &str,
     authorization: Option<&str>,
     message: &impl Message,
@@ -89,9 +106,6 @@ async fn call(
         request = request.header("authorization", value);
     }
     let request = request.body(tonic::body::Body::new(body)).unwrap();
-    let mut server = set
-        .clone()
-        .into_server(pipestream_search::MAX_MESSAGE_BYTES);
     let response = server.call(request).await.unwrap();
     let (head, body) = response.into_parts();
     let status = match Status::from_header_map(&head.headers) {
@@ -121,7 +135,11 @@ fn guarded_set() -> CollectionSet {
     .with_policy(common::access_policy(
         &["reader"],
         &[""],
-        &[AccessAction::Search],
+        &[
+            AccessAction::Search,
+            AccessAction::Ingest,
+            AccessAction::Admin,
+        ],
     ))
     .unwrap();
     CollectionSet::single(CoordinatorServiceImpl::new(Vec::new()))
@@ -134,6 +152,48 @@ fn search_of(text_bytes: usize) -> Bm25SearchRequest {
         k: 1,
         ..Default::default()
     }
+}
+
+/// A search whose encoding is exactly `encoded` bytes.
+fn search_encoding_to(encoded: usize) -> Bm25SearchRequest {
+    let mut request = search_of(encoded - 16);
+    let short = encoded - request.encoded_len();
+    request.text.push_str(&"a".repeat(short));
+    assert_eq!(request.encoded_len(), encoded);
+    request
+}
+
+fn bearer() -> String {
+    format!("Bearer {TOKEN}")
+}
+
+/// The refusal tonic gives a message whose length prefix is over the
+/// ceiling: answered from the first frame, the rest never asked for.
+fn assert_too_large(answer: &Answer, limit: usize, what: &str) {
+    assert_eq!(
+        answer.status.code(),
+        Code::OutOfRange,
+        "{what}: {:?}",
+        answer.status
+    );
+    let names = format!("the limit is: {limit} bytes");
+    assert!(
+        answer.status.message().contains(&names),
+        "{what}: {}",
+        answer.status.message()
+    );
+    assert_eq!(answer.pulled, FRAME_BYTES, "{what}: of {}", answer.sent);
+}
+
+/// The message was read whole and handed to its handler.
+fn assert_handled(answer: &Answer, what: &str) {
+    assert_ne!(
+        answer.status.code(),
+        Code::OutOfRange,
+        "{what}: {:?}",
+        answer.status
+    );
+    assert_eq!(answer.pulled, answer.sent, "{what}: {:?}", answer.status);
 }
 
 #[tokio::test]
@@ -164,4 +224,113 @@ async fn a_bad_token_is_refused_before_any_of_its_body_is_read() {
             answer.pulled, answer.sent
         );
     }
+}
+
+#[tokio::test]
+async fn a_query_over_the_search_ceiling_is_refused_from_its_length_prefix() {
+    let set = guarded_set();
+    let at = search_encoding_to(MAX_SEARCH_MESSAGE_BYTES);
+    let answer = call(&set, "Bm25Search", Some(&bearer()), &at).await;
+    assert_handled(&answer, "a query at the ceiling");
+    let over = search_encoding_to(MAX_SEARCH_MESSAGE_BYTES + 1);
+    let answer = call(&set, "Bm25Search", Some(&bearer()), &over).await;
+    assert_too_large(&answer, MAX_SEARCH_MESSAGE_BYTES, "one byte over");
+    // A call the service does not know is measured as a query.
+    let answer = call(&set, "NoSuchCall", Some(&bearer()), &over).await;
+    assert_eq!(answer.status.code(), Code::Unimplemented);
+    assert_eq!(answer.pulled, 0, "an unknown call's body is not read");
+}
+
+#[tokio::test]
+async fn calls_that_carry_documents_keep_the_large_ceiling() {
+    let set = guarded_set();
+    let payload = vec![7u8; MAX_SEARCH_MESSAGE_BYTES + 1];
+    let plan = PlanIndexRequest {
+        descriptor_set: payload.clone(),
+        ..Default::default()
+    };
+    let answer = call(&set, "PlanIndex", Some(&bearer()), &plan).await;
+    assert_handled(&answer, "PlanIndex");
+    let describe = DescribeSchemaRequest {
+        descriptor_set: payload.clone(),
+        ..Default::default()
+    };
+    let answer = call(&set, "DescribeSchema", Some(&bearer()), &describe).await;
+    assert_handled(&answer, "DescribeSchema");
+    let optimize = OptimizeDensePolicyRequest {
+        query_vectors: vec![0.5; payload.len() / 4 + 1],
+        ..Default::default()
+    };
+    let answer = call(&set, "OptimizeDensePolicy", Some(&bearer()), &optimize).await;
+    assert_handled(&answer, "OptimizeDensePolicy");
+    let document = RoutedIngestMappedRequest {
+        payload: Some(Payload::Document(RoutedMappedDocument {
+            stable_key: Vec::new(),
+            document: payload,
+        })),
+    };
+    let answer = call(&set, "RoutedIngestMapped", Some(&bearer()), &document).await;
+    assert_handled(&answer, "RoutedIngestMapped");
+    assert!(
+        answer.status.message().contains("RoutedMappedBind"),
+        "the ingest handler saw the document: {:?}",
+        answer.status
+    );
+}
+
+#[tokio::test]
+async fn the_two_ceilings_are_set_apart() {
+    const MIB: usize = 1024 * 1024;
+    let set = guarded_set();
+    // The large ceiling still bounds a call that carries documents.
+    let plan = PlanIndexRequest {
+        descriptor_set: vec![7u8; 8 * MIB],
+        ..Default::default()
+    };
+    let server = set.clone().into_server(8 * MIB);
+    let answer = call_on(server, "PlanIndex", Some(&bearer()), &plan).await;
+    assert_too_large(&answer, 8 * MIB, "a payload over the large ceiling");
+    // A large ceiling below the default search ceiling bounds queries too.
+    let server = set.clone().into_server(2 * MIB);
+    let query = search_encoding_to(2 * MIB + 1);
+    let answer = call_on(server, "Bm25Search", Some(&bearer()), &query).await;
+    assert_too_large(&answer, 2 * MIB, "a query over a small large ceiling");
+    // The search ceiling moves by itself.
+    let server = set
+        .clone()
+        .into_server(MAX_MESSAGE_BYTES)
+        .max_search_message_size(MIB);
+    let answer = call_on(server.clone(), "Bm25Search", Some(&bearer()), &query).await;
+    assert_too_large(&answer, MIB, "a query over a lowered search ceiling");
+    let answer = call_on(server, "PlanIndex", Some(&bearer()), &plan).await;
+    assert_handled(&answer, "a payload under a lowered search ceiling");
+}
+
+/// The same two refusals as a gRPC client sees them: a status, not a
+/// broken stream, although the server answered while the request was
+/// still being sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_still_sending_gets_the_refusal_as_a_status() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(guarded_set().into_server(MAX_MESSAGE_BYTES))
+            .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener)),
+    );
+    let mut client = SearchServiceClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let oversized = search_of(8 << 20);
+    for (token, code) in [
+        ("nope-nope-nope-nope-nope", Code::Unauthenticated),
+        (TOKEN, Code::OutOfRange),
+    ] {
+        let mut request = tonic::Request::new(oversized.clone());
+        let value = format!("Bearer {token}").parse().unwrap();
+        request.metadata_mut().insert("authorization", value);
+        let error = client.bm25_search(request).await.unwrap_err();
+        assert_eq!(error.code(), code, "{token}: {error:?}");
+    }
+    server.abort();
 }

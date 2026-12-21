@@ -323,7 +323,8 @@ impl CollectionSet {
         Ok(())
     }
 
-    /// The server a listener mounts for this set.
+    /// The server a listener mounts for this set. `max_message_bytes`
+    /// bounds every response and the requests that carry documents.
     pub fn into_server(self, max_message_bytes: usize) -> PublicSearchServer {
         PublicSearchServer::new(self, max_message_bytes)
     }
