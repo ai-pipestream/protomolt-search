@@ -4,14 +4,23 @@ use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::serve_node;
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{AddDocumentsRequest, ClusterPlan, PlacementAction, ShardReplicaState};
+use crate::pb::node_service_server::NodeService;
+use crate::pb::{
+    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, DeleteDocumentsRequest, HealthRequest,
+    PlacementAction, ShardReplicaState,
+};
+
+use tonic::Request;
 
 use super::super::{NodeAgent, NodeAgentConfig, ServedShard};
 
 const MEBI: u64 = 1 << 20;
+const DIM: usize = 8;
 
-/// A served in-memory shard at `slot_offset` holding `rows` documents.
-async fn shard(shard_id: &str, slot_offset: u64, rows: usize) -> ServedShard {
+type Client = NodeServiceClient<tonic::transport::Channel>;
+
+/// A served, empty in-memory shard at `slot_offset`, and a client to it.
+async fn empty_shard(shard_id: &str, slot_offset: u64) -> (ServedShard, Client) {
     let config = NodeConfig {
         slot_offset,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
@@ -19,6 +28,11 @@ async fn shard(shard_id: &str, slot_offset: u64, rows: usize) -> ServedShard {
     };
     let node = NodeServiceImpl::new(None, config);
     let (addr, _server) = serve_node(node.clone()).await;
+    let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    (ServedShard::configured(shard_id, node, addr, None), client)
+}
+
+async fn add_documents(client: &mut Client, rows: usize) {
     let documents: Vec<_> = (0..rows)
         .map(|row| AddDocumentsRequest {
             text: format!("document {row}"),
@@ -26,12 +40,26 @@ async fn shard(shard_id: &str, slot_offset: u64, rows: usize) -> ServedShard {
             ..Default::default()
         })
         .collect();
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client
         .add_documents(tokio_stream::iter(documents))
         .await
         .unwrap();
-    ServedShard::configured(shard_id, node, addr, None)
+}
+
+/// A served in-memory shard at `slot_offset` holding `rows` documents.
+async fn shard(shard_id: &str, slot_offset: u64, rows: usize) -> ServedShard {
+    let (shard, mut client) = empty_shard(shard_id, slot_offset).await;
+    add_documents(&mut client, rows).await;
+    shard
+}
+
+/// `(vectors, document slots, live documents)` as the shard reports them.
+async fn counts(shard: &ServedShard) -> (u64, u64, u64) {
+    let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    (health.num_vectors, health.document_slots, health.live_docs)
 }
 
 fn agent(shards: Vec<ServedShard>) -> NodeAgent {
@@ -108,4 +136,43 @@ async fn children_of_the_only_shard_start_on_the_next_span() {
         ..Default::default()
     };
     assert_eq!(child_slot_offsets(&agent, &plan).await, [MEBI, 2 * MEBI]);
+}
+
+/// A shard's ceiling is the top id it has handed out: by whichever of
+/// its two row counters is ahead, and with the rows it has deleted.
+#[tokio::test]
+async fn a_siblings_ceiling_counts_its_vectors_and_its_deleted_rows() {
+    let (vectors_only, mut client) = empty_shard("s1", MEBI - 3).await;
+    let vectors = AddVectorsRequest {
+        vectors: (0..5 * DIM).map(|i| (i % 7) as f32 + 1.0).collect(),
+        dim: DIM as u32,
+        ..Default::default()
+    };
+    client
+        .add_vectors(tokio_stream::iter([vectors]))
+        .await
+        .unwrap();
+    assert_eq!(counts(&vectors_only).await, (5, 0, 5));
+
+    let (tombstoned, mut client) = empty_shard("s1", MEBI - 3).await;
+    add_documents(&mut client, 5).await;
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![MEBI - 3, MEBI - 2],
+        ..Default::default()
+    };
+    client.delete_documents(delete).await.unwrap();
+    assert_eq!(counts(&tombstoned).await, (0, 5, 3));
+
+    // Either way the sibling's ids run up to MEBI + 1.
+    for sibling in [vectors_only, tombstoned] {
+        let agent = agent(vec![shard("s0", 0, 2).await, sibling]);
+        let plan = ClusterPlan {
+            replicas: vec![record("s0", 0, 2)],
+            ..Default::default()
+        };
+        assert_eq!(
+            child_slot_offsets(&agent, &plan).await,
+            [2 * MEBI, 3 * MEBI]
+        );
+    }
 }
