@@ -24,7 +24,7 @@ async fn a_lost_shards_floor_costs_a_second_pass_only_when_it_could_cost_a_top_r
     let score = |rank: usize| f32::from_bits(of_shard_0[rank].1);
     let over_second = score(1).next_up();
     assert!(score(1) > score(2), "shard 0's rows score apart");
-    assert!(score(0) > over_second, "one row of shard 0 tops its second");
+    assert!(score(0) > over_second, "shard 0's first row tops the floor");
     let before = asked();
     query(&coordinator, request(2)).await.unwrap();
     let one_pass = asked() - before;
