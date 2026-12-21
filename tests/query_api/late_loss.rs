@@ -22,17 +22,23 @@ async fn a_lost_shards_floor_costs_a_second_pass_only_when_it_could_cost_a_top_r
         .collect();
     assert_eq!(of_shard_0.len(), SHARD_DOCS);
     let score = |rank: usize| f32::from_bits(of_shard_0[rank].1);
+    let over_second = score(1).next_up();
     assert!(score(1) > score(2), "shard 0's rows score apart");
+    assert!(score(0) > over_second, "one row of shard 0 tops its second");
     let before = asked();
     query(&coordinator, request(2)).await.unwrap();
     let one_pass = asked() - before;
     assert!(one_pass > 0, "a dense query searches shard 0");
 
     // Shard 0 holds two rows above its third row's score, so nothing it
-    // pruned under a floor there could have been among the best two. Under
-    // a floor at its second row's score it holds only one row above.
+    // pruned under a floor there could have been among the best two. Above
+    // its second row's score it holds only one, and the second could have
+    // been pruned. That floor is not the second row's score itself: shard 0
+    // publishes that score as its own floor, a floor equal to the shared one
+    // raises nothing, and the pass would turn on which of the two reached
+    // the coordinator first.
     let refused = tonic::Code::Unavailable;
-    for (floor, passes) in [(score(2), 1), (score(1), 2)] {
+    for (floor, passes) in [(score(2), 1), (over_second, 2)] {
         let before = asked();
         fleet
             .faults
