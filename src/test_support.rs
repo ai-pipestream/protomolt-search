@@ -1,4 +1,5 @@
-//! Test-only process hygiene for the exclusive file locks.
+//! Test-only process hygiene: the exclusive file locks across a spawn, and
+//! the children a test runs.
 //!
 //! `flock` locks belong to an open file description. Between `fork` and
 //! `exec`, a child process keeps duplicates of every descriptor of the test
@@ -42,7 +43,9 @@
 //! document catalog's lock.
 //!
 //! `reexecuted_alone` spawns the lib test binary the same way, to run one
-//! test in a process of its own.
+//! test in a process of its own. `reexecuted` and `reexecution` are its two
+//! halves, for a test whose child is not meant to pass, and
+//! `without_core_files` starts a child that is meant to abort.
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{RwLock, RwLockReadGuard};
 

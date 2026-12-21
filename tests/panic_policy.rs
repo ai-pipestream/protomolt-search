@@ -99,7 +99,7 @@ impl Drop for Scratch {
 }
 
 /// Run a node until it listens, so its log exists under `collection`,
-/// then stop it with SIGTERM.
+/// then kill it: the log's manifest is on disk from the open.
 fn serve_once(index: &Path, collection: &str, log: PathBuf) {
     let mut node = Node::spawn(index, collection, log);
     if let Some(status) = node.exit_unless(|said| said.contains(LISTENING)) {
@@ -108,17 +108,6 @@ fn serve_once(index: &Path, collection: &str, log: PathBuf) {
             node.said()
         );
     }
-    let killed = std::process::Command::new("/bin/kill")
-        .args(["-TERM", &node.process.id().to_string()])
-        .status_guarded()
-        .unwrap();
-    assert!(killed.success());
-    let status = node.exit_unless(|_| false).expect("ended or timed out");
-    assert!(
-        status.success(),
-        "clean stop, got {status}: {}",
-        node.said()
-    );
 }
 
 #[test]

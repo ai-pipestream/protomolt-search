@@ -64,21 +64,31 @@ role and on every thread. Standard error gets Rust's panic report (the message,
 the source location, and a backtrace when `RUST_BACKTRACE=1`), then the line
 `a panic ends the serving process: aborting so the supervisor restarts it`, and
 the process aborts. It dies on `SIGABRT` (a shell shows status 134), without
-unwinding and without the shutdown flush.
+unwinding and without the shutdown flush. As process 1 of a container, which
+is how the image's entry point runs it unless the runtime adds an init
+(`docker run --init`), the kernel does not deliver a process its own abort
+signal; the C library then stops on a faulting instruction, and the container
+exits with status 139 and "Segmentation fault" instead.
 
 A panic means an invariant did not hold, or a storage step could neither finish
 nor be undone. The process does not serve past one. Unwinding would end one
 request and leave the rest of the process up: a state lock held at the panic
-stays poisoned, every later request that takes it fails the same way, and the
+stays poisoned, every later request that takes it panics on the poison, and the
 process keeps its listeners and its lease, so nothing would restart it.
+
+The policy has no exceptions, and that includes a panic some layer would have
+caught. The text analysis library contains a panic in one of its annotators and
+fails only the document or the query text that caused it; in a serving process
+the same panic ends the process before that layer sees it.
 
 Run every serving process under a supervisor that restarts it after an abnormal
 exit (`Restart=on-failure` under systemd, a restart policy on a container). The
 restart is a restart after a crash: each shard opens from what is durable.
 `Flush` is the durability point, so rows ingested since the last acknowledged
 `Flush` are not promised: the tail that was never sealed is lost, and only
-rows a tail seal had already published can outlast the abort. The open treats
-whatever the abort interrupted as it treats a crash at that point.
+rows already published, by a tail seal or by a `Flush` the abort cut short
+before its acknowledgement, can outlast it. The open treats whatever the abort
+interrupted as it treats a crash at that point.
 
 A supervisor also bounds restarts. systemd by default gives up on a unit that
 starts more than five times in ten seconds, which a panic at every start, or a
@@ -95,10 +105,12 @@ standard error. Until it is fixed, every such request ends the process it
 reaches, and the supervisor's restart count shows it.
 
 The policy is the serving process's own. The operator subcommands (`raft-*`,
-`configure-backend`) run one call and exit, and keep Rust's default. So does
-the `console` binary, where a panic ends the task it is on: it holds no shard
-and no lease. The embedded runtime installs nothing: its mobile bridge answers
-a panic as an internal error, and the host app decides what follows.
+`configure-backend`, `calibrate`) run one call and exit, and keep Rust's
+default. So does the `console` binary, which holds no shard and no lease: a
+panic there ends the task it is on, and one under a console lock leaves the
+routes that take that lock failing until the console restarts. The embedded
+runtime installs nothing: its mobile bridge answers a panic as an internal
+error, and the host app decides what follows.
 
 ## Replicas
 

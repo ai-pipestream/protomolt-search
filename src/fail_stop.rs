@@ -10,7 +10,8 @@
 //! Under the policy the panic is reported and the process aborts before
 //! any unwinding. No guard is dropped over half-written state, and the
 //! supervisor sees a dead process to restart, which opens every shard from
-//! what is durable.
+//! what is durable. A `catch_unwind` on the panic's way never runs either:
+//! a layer that would have contained the panic ends with the process.
 //!
 //! This is wiring for a binary's entry point. Nothing in the library
 //! installs it, so an embedding host keeps its own handling.
