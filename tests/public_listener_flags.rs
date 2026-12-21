@@ -1,10 +1,11 @@
-//! The public coordinator listener's stream cap, against the real binary:
+//! The coordinator listener's request bounds as flags of the real binary.
 //! `--max-concurrent-streams` is advertised in the HTTP/2 settings and a
-//! stream past it is refused while the others stay open.
+//! stream past it is refused while the others stay open, and
+//! `--max-search-message-mib` is the ceiling a query meets on the wire.
 //!
-//! The client here writes HTTP/2 frames by hand. A gRPC client library
-//! honours the advertised setting and queues the extra call itself, so it
-//! can never show the server refusing one.
+//! The stream cap's client writes HTTP/2 frames by hand. A gRPC client
+//! library honours the advertised setting and queues the extra call
+//! itself, so it can never show the server refusing one.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -38,15 +39,16 @@ impl Drop for Coordinator {
     }
 }
 
-/// An anonymous coordinator on a port the system picked, and that address.
-/// Its one node address is never dialled: nothing here runs a query.
-fn start_coordinator() -> (Coordinator, String) {
+/// An anonymous coordinator under `flag` on a port the system picked, and
+/// that address. Its one node address is never dialled: nothing here runs
+/// a query.
+fn start_coordinator(flag: &str) -> (Coordinator, String) {
     let mut child = Command::new(BIN)
         .args([
             "--role=coordinator",
             "--coord-listen=127.0.0.1:0",
             "--nodes=127.0.0.1:9",
-            &format!("--max-concurrent-streams={CAP}"),
+            flag,
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -143,10 +145,10 @@ impl Connection {
             }
         };
         self.send(SETTINGS, ACK, 0, &[]);
-        settings.payload.chunks_exact(6).find_map(|entry| {
-            let id = u16::from_be_bytes([entry[0], entry[1]]);
-            let value = u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]);
-            (id == SETTINGS_MAX_CONCURRENT_STREAMS).then_some(value)
+        let (entries, _) = settings.payload.as_chunks::<6>();
+        entries.iter().find_map(|[id_hi, id_lo, value @ ..]| {
+            let id = u16::from_be_bytes([*id_hi, *id_lo]);
+            (id == SETTINGS_MAX_CONCURRENT_STREAMS).then_some(u32::from_be_bytes(*value))
         })
     }
 
@@ -194,7 +196,7 @@ fn search_call_head() -> Vec<u8> {
 
 #[test]
 fn a_stream_past_the_cap_is_refused_and_a_finished_one_frees_its_place() {
-    let (_coordinator, addr) = start_coordinator();
+    let (_coordinator, addr) = start_coordinator(&format!("--max-concurrent-streams={CAP}"));
     let mut connection = Connection::open(&addr);
     assert_eq!(
         connection.server_stream_cap(),
@@ -223,4 +225,26 @@ fn a_stream_past_the_cap_is_refused_and_a_finished_one_frees_its_place() {
     connection.end_call(7);
     let admitted = connection.next_stream_frame();
     assert_eq!((admitted.stream, admitted.kind), (7, HEADERS));
+}
+
+#[tokio::test]
+async fn a_query_meets_the_configured_ceiling_on_the_wire() {
+    use pipestream_search::pb::search_service_client::SearchServiceClient;
+    use pipestream_search::pb::Bm25SearchRequest;
+
+    const MIB: usize = 1024 * 1024;
+    let (_coordinator, addr) = start_coordinator("--max-search-message-mib=1");
+    let mut client = SearchServiceClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    // Under the default ceiling, over the configured one.
+    let query = Bm25SearchRequest {
+        text: "a".repeat(MIB),
+        k: 1,
+        ..Default::default()
+    };
+    let error = client.bm25_search(query).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::OutOfRange, "{error:?}");
+    let names = format!("the limit is: {MIB} bytes");
+    assert!(error.message().contains(&names), "{}", error.message());
 }

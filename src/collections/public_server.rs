@@ -1,8 +1,8 @@
 //! The public `SearchService` as a listener mounts it. The bearer check
 //! runs on the request head, so a caller without a valid token is answered
-//! before any of its body is read, and the decode ceiling follows the
-//! call: a query is held to a small one, and only the calls that carry
-//! documents get the large one.
+//! before the service reads any of its body, and the decode ceiling
+//! follows the call: a query is held to a small one, and only the calls
+//! that carry documents get the large one.
 
 use std::convert::Infallible;
 use std::task::{Context, Poll};
@@ -39,10 +39,10 @@ impl PublicSearchServer {
     }
 
     /// The decode ceiling of the calls that carry a query. It starts at
-    /// [`crate::MAX_SEARCH_MESSAGE_BYTES`], or at the large ceiling when
-    /// that is smaller.
+    /// [`crate::MAX_SEARCH_MESSAGE_BYTES`] and never sits above the large
+    /// ceiling.
     pub fn max_search_message_size(mut self, bytes: usize) -> Self {
-        self.max_search_message_bytes = bytes;
+        self.max_search_message_bytes = bytes.min(self.max_message_bytes);
         self
     }
 
@@ -76,10 +76,9 @@ where
     fn call(&mut self, request: http::Request<B>) -> Self::Future {
         // The handlers authenticate again to learn the principal; this
         // check only decides whether the body is worth reading.
-        if let Some(principals) = &self.set.principals {
-            if let Err(status) = principals.authenticate_head(request.headers()) {
-                return Box::pin(std::future::ready(Ok(status.into_http())));
-            }
+        let principals = self.set.principals.as_deref();
+        if let Some(refusal) = crate::security::refuse_head(principals, request.headers()) {
+            return Box::pin(std::future::ready(Ok(refusal)));
         }
         SearchServiceServer::from_arc(Arc::clone(&self.set))
             .max_decoding_message_size(self.decode_ceiling(request.uri().path()))

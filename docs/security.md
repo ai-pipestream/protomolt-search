@@ -247,15 +247,18 @@ boundary and old-token migration.
 
 ## Request bounds on the public listener
 
-Three bounds apply before a `SearchService` handler runs, so a caller
-cannot make the coordinator hold a request it is going to refuse.
+Three bounds apply on the coordinator listener before a handler runs. A
+caller without a valid token cannot make a bearer service read its
+request, and an admitted request is held to its call's ceiling.
 
-- **The token is checked on the request head.** `CollectionSet::into_server`
-  returns `collections::PublicSearchServer`, which authenticates from the
-  headers when principals are configured. A missing, malformed or unknown
-  token is answered `UNAUTHENTICATED` with none of the request body read.
-  The handler authenticates again; that is where the principal, its
-  capabilities and its quotas apply.
+- **The token is checked on the request head.** With principals
+  configured, `SearchService` and `DiagnosticsService` authenticate from
+  the headers (`collections::PublicSearchServer`, `security::BearerGate`).
+  A missing, malformed or unknown token is answered `UNAUTHENTICATED` and
+  the service reads none of the request body. What the HTTP/2 layer had
+  already received of it, bounded by the stream's 2 MiB flow-control
+  window, is dropped with the stream. The handler authenticates again;
+  that is where the principal, its capabilities and its quotas apply.
 - **A query's request is held to `--max-search-message-mib`** (default 4).
   The calls whose request carries documents, a descriptor set or sample
   vectors keep `--max-message-mib` (default 256): `RoutedIngestMapped`,
@@ -265,14 +268,23 @@ cannot make the coordinator hold a request it is going to refuse.
   refused `OUT_OF_RANGE` naming the limit, from the prefix alone. Responses
   keep `--max-message-mib` on every call. Unset, the query ceiling is its
   default or `--max-message-mib`, whichever is smaller; set above
-  `--max-message-mib` it refuses startup.
+  `--max-message-mib` it refuses startup. A `DiagnosticsService` or
+  `ClusterControl` request is a few fields and is held to 4 MiB, or to
+  `--max-message-mib` when that is smaller, whatever the flag says.
 - **`--max-concurrent-streams`** (default 256) is the number of HTTP/2
   streams one connection to the coordinator listener may hold open at
   once. The listener advertises it, so a gRPC client queues the calls
   past it, and the listener refuses a stream opened past it anyway
   (`REFUSED_STREAM`). Zero refuses startup. Node and relay listeners take
   no cap: a coordinator multiplexes every query in flight to a node over
-  one connection.
+  one connection. The console does the same toward the coordinator, so
+  under a low cap its calls wait in its client.
+
+**Upgrading.** A query whose request is over 4 MiB was served before and
+is refused now; raise `--max-search-message-mib` for it. A library host
+that mounted `CollectionSet::into_server` or
+`CoordinatorDiagnostics::into_server` gets a wrapper around the generated
+server, without the generated server's own builder methods.
 
 ## Signed UDP datagrams
 
@@ -375,13 +387,18 @@ key, and one principal with its token file.
 - No bound on connections to the coordinator listener, or on request bytes
   in flight across them: each connection may hold its stream cap times the
   message ceiling.
-- No capability check ahead of the body: the collection a call names is in
-  its message. A caller with any valid token has a `PlanIndex`,
-  `DescribeSchema` or `OptimizeDensePolicy` request read up to
-  `--max-message-mib` before `PERMISSION_DENIED`.
-- The head-first token check and the query ceiling cover `SearchService`
-  only. `DiagnosticsService` and `ClusterControl` on the same listener
-  still read a request of up to `--max-message-mib` before their own checks.
+- No request or idle deadline on the coordinator listener: an admitted
+  caller can open a call, send part of its request and hold the stream.
+- No capability or quota check ahead of the body: the collection a call
+  names is in its message, and a principal's `concurrency` slot is taken
+  in the handler. A caller with any valid token has its request read up
+  to its call's ceiling before `PERMISSION_DENIED` or
+  `RESOURCE_EXHAUSTED`, which for `PlanIndex`, `DescribeSchema` and
+  `OptimizeDensePolicy` is `--max-message-mib`.
+- No certificate check ahead of the body: `ClusterControl` and the Raft
+  operator service read a request, of up to 4 MiB, before they look for
+  the client certificate. The hosted `DocumentWriteService` reads one of
+  up to `--raft-managed-max-request-bytes` before its bearer check.
 
 ## Tests
 
@@ -400,13 +417,15 @@ configuration refusals. `src/node.rs` unit-tests the signed floor lane
 untouched); `src/stream_signal.rs` and `src/security.rs` unit-test the
 frames, HMAC vectors, principals, and buckets.
 
-`tests/public_request_limits.rs` drives the mounted server with a request
-body that counts the bytes pulled from it: a bad token is refused with
-none read, a query one byte over its ceiling is refused from its first
-frame, and the four payload calls are read whole above the query ceiling.
-`tests/public_stream_cap.rs` starts the binary and speaks HTTP/2 frames
-to it: the advertised cap, the refusal of the stream past it, and the
-place a finished stream frees.
+`tests/public_request_limits.rs` drives the mounted servers with a request
+body that counts the bytes pulled from it: a bad token is refused by
+search and by diagnostics with none read, a query one byte over its
+ceiling is refused from its first frame, the four payload calls are read
+whole above the query ceiling, and a diagnostics or cluster-control
+request is refused above 4 MiB. `tests/public_listener_flags.rs` starts
+the binary: it speaks HTTP/2 frames to it for the advertised stream cap,
+the refusal of the stream past it and the place a finished stream frees,
+and it sends a query over a lowered `--max-search-message-mib`.
 
 `tests/authorization.rs` checks the public route capability table, workspace
 bindings, resolved defaults, hidden collection names, scoped health listing,

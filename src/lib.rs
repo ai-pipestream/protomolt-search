@@ -163,8 +163,8 @@ mod stream_signal;
 pub(crate) mod vector_read;
 
 /// Max gRPC message size (encoding and decoding) applied to every client
-/// and server this crate builds, but for the public query calls, whose
-/// requests are held to [`MAX_SEARCH_MESSAGE_BYTES`]. Sized by the analysis
+/// and server this crate builds, but for the requests a coordinator
+/// listener holds to [`MAX_SEARCH_MESSAGE_BYTES`]. Sized by the analysis
 /// path, not search:
 /// an Analyze response carries per-sentence embeddings plus every token
 /// span, roughly 10-15x the input text, and the corpus holds opinions of
@@ -173,9 +173,11 @@ pub(crate) mod vector_read;
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Max size of one request message on the public search calls that carry
-/// a query and no documents. A query is its text, bounded at 1 MiB by
-/// the analyzer, a filter, and vectors of a few KiB each; 4 MiB is also
-/// the ceiling a gRPC server applies when none is set.
+/// a query and no documents, and on the diagnostics and cluster-control
+/// calls a coordinator listener serves beside them, whose requests are a
+/// few fields. A query is its text, bounded at 1 MiB by the analyzer, a
+/// filter, and vectors of a few KiB each; 4 MiB is also the ceiling a
+/// gRPC server applies when none is set.
 pub const MAX_SEARCH_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// HTTP/2 streams one connection may hold open at once on the public
