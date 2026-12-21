@@ -3,6 +3,10 @@ use pipestream_search::postings::{
 };
 use prost::Message;
 
+#[path = "common/sealed_bm25.rs"]
+mod sealed_bm25;
+use sealed_bm25::sealed;
+
 #[test]
 fn explicit_binding_roundtrips_in_both_writers_and_refuses_corruption() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -59,7 +63,8 @@ fn explicit_binding_roundtrips_in_both_writers_and_refuses_corruption() {
             assert_eq!(mapped.binding(), Some(&binding));
             mapped.verify_integrity().unwrap();
             drop(mapped);
-            // Non-CRC encoding exercises structural validation independently of CRC.
+            // An envelope sealed over the doctored payload leaves the refusal to
+            // structural validation, not to a checksum.
             let mut raw = Vec::new();
             heap.write_v6_to(&mut raw).unwrap();
             let name = raw
@@ -68,6 +73,9 @@ fn explicit_binding_roundtrips_in_both_writers_and_refuses_corruption() {
                 .unwrap();
             let kind = name + 12;
             assert_eq!(raw[kind], if explicit { 12 } else { 6 });
+            std::fs::write(&path, sealed(&raw)).unwrap();
+            assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
+            assert_eq!(Bm25Store::load(&path).unwrap().binding(), Some(&binding));
             if explicit {
                 let mut cursor = kind + 1;
                 for _ in 0..3 {
@@ -79,18 +87,18 @@ fn explicit_binding_roundtrips_in_both_writers_and_refuses_corruption() {
                 for bad_byte in [b'G', b'A', 0xff] {
                     let mut bad = raw.clone();
                     bad[cursor + 2] = bad_byte;
-                    std::fs::write(&path, bad).unwrap();
+                    std::fs::write(&path, sealed(&bad)).unwrap();
                     assert!(Bm25Store::load(&path).is_err());
                     assert!(Bm25Reader::open(&path).is_err());
                 }
                 for cut in cursor..cursor + 66 {
-                    std::fs::write(&path, &raw[..cut]).unwrap();
+                    std::fs::write(&path, sealed(&raw[..cut])).unwrap();
                     assert!(Bm25Store::load(&path).is_err());
                     assert!(Bm25Reader::open(&path).is_err());
                 }
                 // An old-kind interpretation cannot silently eat the fourth string.
                 raw[kind] = 6;
-                std::fs::write(&path, &raw).unwrap();
+                std::fs::write(&path, sealed(&raw)).unwrap();
                 assert!(Bm25Reader::open(&path).is_err());
             }
         }

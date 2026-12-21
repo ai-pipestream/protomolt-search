@@ -219,5 +219,7 @@ mod distributed_filters;
 mod filter_and_ingest_refusals;
 #[path = "geo_columns/pruned_scoring.rs"]
 mod pruned_scoring;
+#[path = "common/sealed_bm25.rs"]
+mod sealed_bm25;
 #[path = "geo_columns/storage_and_corruption.rs"]
 mod storage_and_corruption;

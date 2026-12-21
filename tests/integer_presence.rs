@@ -2,6 +2,10 @@ mod common;
 
 use pipestream_search::postings::{AnalyzedDoc, Bm25Reader, Bm25Store, SpillBuilder};
 
+#[path = "common/sealed_bm25.rs"]
+mod sealed_bm25;
+use sealed_bm25::sealed;
+
 fn directory(name: &str) -> std::path::PathBuf {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("integer_presence_{name}_{}", std::process::id()));
@@ -282,8 +286,9 @@ fn malformed_presence_and_value_bytes_refuse_before_serving() {
             store.set_integer(0, row, if row == 0 { i64::MIN } else { 0 });
         }
     }
-    // Use the unwrapped payload so structural validation is tested independently
-    // of CRC rejection. One field table, one integer column, no trailing kinds.
+    // Doctor the payload and seal an envelope over it, so structural validation
+    // is tested independently of CRC rejection. One field table, one integer
+    // column, no trailing kinds.
     let mut bytes = Vec::new();
     store.write_v6_to(&mut bytes).unwrap();
     let field_name_len = u16::from_le_bytes(bytes[40..42].try_into().unwrap()) as usize;
@@ -296,6 +301,10 @@ fn malformed_presence_and_value_bytes_refuse_before_serving() {
     let values = u64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap()) as usize;
     let bitmap = values + 9 * 8;
     assert_eq!(bytes.len(), bitmap + 2);
+    let path = dir.join("bad.bm25");
+    std::fs::write(&path, sealed(&bytes)).unwrap();
+    Bm25Store::load(&path).expect("the untouched payload loads");
+    Bm25Reader::open(&path).expect("the untouched payload opens");
     let mut invalid = Vec::new();
     let mut padding = bytes.clone();
     padding[bitmap + 1] |= 0x80;
@@ -310,8 +319,7 @@ fn malformed_presence_and_value_bytes_refuse_before_serving() {
         invalid.push(("truncated", bytes[..cut].to_vec()));
     }
     for (label, bytes) in invalid {
-        let path = dir.join("bad.bm25");
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, sealed(&bytes)).unwrap();
         assert!(Bm25Store::load(&path).is_err(), "heap accepted {label}");
         assert!(Bm25Reader::open(&path).is_err(), "mapped accepted {label}");
     }

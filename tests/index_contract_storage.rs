@@ -6,6 +6,10 @@ use pipestream_search::{
 };
 use prost::Message;
 
+#[path = "common/sealed_bm25.rs"]
+mod sealed_bm25;
+use sealed_bm25::sealed;
+
 fn binding() -> StoredBinding {
     let definition = pb::IndexDefinition {
         projections: vec![
@@ -162,7 +166,7 @@ fn malformed_contracts_refuse_at_codec_image_and_catalog_boundaries() {
 }
 
 #[test]
-fn policy_entry_is_checked_without_the_outer_integrity_envelope() {
+fn policy_entry_is_checked_past_an_envelope_that_agrees_with_it() {
     let binding = binding();
     let mut store = Bm25Store::new();
     store.set_binding(Some(binding.clone()));
@@ -185,24 +189,25 @@ fn policy_entry_is_checked_without_the_outer_integrity_envelope() {
         .join(format!("index_contract_malformed_{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("image.bm25");
+    std::fs::write(&path, sealed(&raw)).unwrap();
+    assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
+    assert_eq!(Bm25Store::load(&path).unwrap().binding(), Some(&binding));
     for cut in cursor..cursor + 4 + len {
-        std::fs::write(&path, &raw[..cut]).unwrap();
+        std::fs::write(&path, sealed(&raw[..cut])).unwrap();
         assert!(Bm25Store::load(&path).is_err());
         assert!(Bm25Reader::open(&path).is_err());
     }
     let mut unsupported = raw.clone();
     unsupported[cursor + 5] = 2; // contract format_version
-    std::fs::write(&path, unsupported).unwrap();
+    std::fs::write(&path, sealed(&unsupported)).unwrap();
     assert!(Bm25Store::load(&path).is_err());
     assert!(Bm25Reader::open(&path).is_err());
     for old_kind in [6, 12, 13] {
         let mut bad = raw.clone();
         bad[kind] = old_kind;
-        std::fs::write(&path, bad).unwrap();
+        std::fs::write(&path, sealed(&bad)).unwrap();
         assert!(Bm25Reader::open(&path).is_err());
     }
-    std::fs::write(&path, raw).unwrap();
-    assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
     std::fs::remove_dir_all(root).unwrap();
 }
 
