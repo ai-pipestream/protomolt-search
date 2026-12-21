@@ -11,6 +11,8 @@ use crate::scan::read_utf8;
 
 /// The list, relative to the package root.
 pub(crate) const LIST: &str = "tests/tree_hygiene/oversized.rs";
+/// This rule's own file: a base that has it also has the list.
+const RULE: &str = "tests/code_hygiene/oversized_list.rs";
 
 /// The `("path", lines),` entries of the list's source.
 pub(crate) fn parse(src: &str) -> Result<Vec<(String, usize)>, String> {
@@ -55,14 +57,22 @@ fn list_at(root: &Path, base: &str) -> Result<Option<String>, String> {
 }
 
 /// [`raised_entries`] of `now` against the list at `base`, or `None` when
-/// `base` has no list.
+/// `base` predates the list. A base that holds this rule but no list at
+/// [`LIST`] is an error: the list was moved or deleted, and the rule would
+/// otherwise stop holding it.
 pub(crate) fn raised_since(
     root: &Path,
     base: &str,
     now: &[(String, usize)],
 ) -> Result<Option<Vec<String>>, String> {
     let Some(before) = list_at(root, base)? else {
-        return Ok(None);
+        let rule = git(root, &["ls-tree", "--name-only", base, "--", RULE])?;
+        if rule.trim().is_empty() {
+            return Ok(None);
+        }
+        return Err(format!(
+            "{base} has {RULE} but no {LIST}: keep the list at {LIST}"
+        ));
     };
     let before = parse(&before).map_err(|why| format!("at {base}: {why}"))?;
     Ok(Some(raised_entries(&before, now)))
@@ -76,11 +86,20 @@ fn compiled() -> Vec<(String, usize)> {
 #[test]
 fn the_list_reads_the_same_as_text_as_compiled() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    assert_eq!(
-        parse(&read_utf8(&root.join(LIST))),
-        Ok(compiled()),
-        "write each entry of {LIST} as (\"path\", lines), on its own line: \
-         the merge-base rule reads the list's text at the base"
+    let text = parse(&read_utf8(&root.join(LIST))).unwrap_or_else(|why| panic!("{why}"));
+    let compiled = compiled();
+    let only_in = |a: &[(String, usize)], b: &[(String, usize)]| -> Vec<String> {
+        let missing = a.iter().filter(|entry| !b.contains(entry));
+        missing
+            .map(|(path, lines)| format!("{path} {lines}"))
+            .collect()
+    };
+    let (in_text, in_code) = (only_in(&text, &compiled), only_in(&compiled, &text));
+    assert!(
+        in_text.is_empty() && in_code.is_empty(),
+        "write each entry of {LIST} as (\"path\", lines), on its own line: the \
+         merge-base rule reads the list's text at the base. Read only as text: \
+         {in_text:?}; only as code: {in_code:?}"
     );
 }
 
@@ -148,4 +167,22 @@ fn a_branch_is_held_to_the_list_it_forked_from() {
     );
     let kept = raised_since(&repo.dir, &base, &[own("tests/a.rs", 650)]);
     assert_eq!(kept, Ok(Some(vec![])));
+
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.write(LIST, "&[\n    (\"tests/a.rs\", 701),\n];\n");
+    repo.commit("raise the entry on the branch");
+    let found = raised_since(&repo.dir, &base, &raised);
+    assert_eq!(
+        found.map(|r| r.map(|r| r.len())),
+        Ok(Some(1)),
+        "read at the base"
+    );
+
+    repo.write(RULE, "// the rule\n");
+    repo.git(&["rm", "-q", LIST]);
+    let moved = repo.commit("move the list away");
+    assert!(
+        raised_since(&repo.dir, &moved, &raised).is_err(),
+        "a moved list"
+    );
 }

@@ -264,22 +264,20 @@ fn the_walk_measures_hand_written_sources_and_skips_the_rest() {
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(found, ["a.rs", "b/c.ts", "d.js", "e.mjs"]);
 
-    let measured: Vec<_> = measured_files().into_iter().map(|(rel, _)| rel).collect();
-    for root in ROOTS {
-        let under = |rel: &&String| *rel == root || rel.starts_with(&format!("{root}/"));
-        assert!(
-            measured.iter().any(|rel| under(&rel)),
-            "nothing measured under {root}"
-        );
-    }
+    // One file of every kind and root, named here rather than derived from
+    // `ROOTS`, so a root dropped from the walk is noticed.
     let sample = [
         "build.rs",
+        "src/lib.rs",
+        "src/bin/console-ui/common.js",
+        "crates/protomolt-analyzer/src/lib.rs",
+        "tests/console_ui.mjs",
+        "examples/ab.rs",
+        "benchmarks/ann/src/main.rs",
         "sidecars/route-cost/src/main.rs",
         "ui/src/sse.ts",
     ];
-    let sample = sample
-        .iter()
-        .chain(&["tests/console_ui.mjs", "src/bin/console-ui/common.js"]);
+    let measured: Vec<_> = measured_files().into_iter().map(|(rel, _)| rel).collect();
     for rel in sample {
         assert!(measured.iter().any(|m| m == rel), "{rel} is not measured");
     }
