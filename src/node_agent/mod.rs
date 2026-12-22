@@ -13,6 +13,8 @@ mod control;
 mod copy;
 mod host;
 mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
 mod placed;
 mod split;
 mod state;

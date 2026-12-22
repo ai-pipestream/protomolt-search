@@ -4,6 +4,44 @@ use crate::control_plane::state::now_ms;
 
 use super::*;
 
+/// A lease states the length the plane granted: the requested one, or
+/// the policy's when the request asked for none.
+#[test]
+fn a_lease_states_the_length_the_plane_granted() {
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        lease_ms: 20_000,
+        ..Default::default()
+    });
+    let asked = register(&plane, "a", "http://a", "az-a", 100);
+    assert_eq!((asked.lease_ms, asked.expires_unix_ms), (10_000, 10_100));
+    let renew = |lease_ms, now| {
+        let request = RenewNodeLeaseRequest {
+            node_id: asked.node_id.clone(),
+            lease_token: asked.lease_token,
+            lease_ms,
+            ..Default::default()
+        };
+        plane.renew(request, now).unwrap()
+    };
+    let by_policy = renew(0, 200);
+    assert_eq!(
+        (by_policy.lease_ms, by_policy.expires_unix_ms),
+        (20_000, 20_200)
+    );
+    let shorter = renew(5_000, 300);
+    assert_eq!((shorter.lease_ms, shorter.expires_unix_ms), (5_000, 5_300));
+    let unasked = RegisterNodeRequest {
+        node_id: "b".into(),
+        addr: "http://b".into(),
+        ..Default::default()
+    };
+    let by_policy = plane.register(unasked, 400).unwrap();
+    assert_eq!(
+        (by_policy.lease_ms, by_policy.expires_unix_ms),
+        (20_000, 20_400)
+    );
+}
+
 #[test]
 fn lease_expiry_promotes_ready_replica_and_preserves_history() {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
