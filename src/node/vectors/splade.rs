@@ -170,13 +170,9 @@ impl NodeServiceImpl {
         };
         let k = req.k as usize;
         let initial_floor = req.initial_floor.max(0.0);
-        let (raw_hits, final_floor, stats) = index.score_splade_with_floor(
-            &weights,
-            req.query_l1_slack,
-            initial_floor,
-            k,
-            &admitted,
-        );
+        let (raw_hits, final_floor, stats) = index
+            .score_splade_with_floor(&weights, req.query_l1_slack, initial_floor, k, &admitted)
+            .map_err(|e| Status::data_loss(e.to_string()))?;
         let offset = self.config.slot_offset;
         let hits: Vec<crate::pb::SpladeHit> = raw_hits
             .into_iter()

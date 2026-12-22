@@ -104,16 +104,17 @@ pub trait Bm25Index {
         query_l1_slack: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
+    ) -> std::io::Result<(
         Vec<(u32, f32)>,
         crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    )> {
         let (hits, _floor, stats) =
-            self.score_splade_with_floor(query_weights, query_l1_slack, 0.0, k, admitted);
-        (hits, stats)
+            self.score_splade_with_floor(query_weights, query_l1_slack, 0.0, k, admitted)?;
+        Ok((hits, stats))
     }
     /// Score top-`k` documents against quantized SPLADE Block-Max postings
     /// seeded with an initial dynamic pruning floor, returning `(hits, final_floor, stats)`.
+    /// A section that no longer reads is an error, never an empty answer.
     fn score_splade_with_floor(
         &self,
         _query_weights: &[(String, f32)],
@@ -121,12 +122,8 @@ pub trait Bm25Index {
         initial_floor: f32,
         _k: usize,
         _admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
-        (Vec::new(), initial_floor.max(0.0), Default::default())
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
+        Ok((Vec::new(), initial_floor.max(0.0), Default::default()))
     }
     /// Whether this field stores sentence spans per document.
     /// Sentence-mode snippets over a field
