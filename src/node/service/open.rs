@@ -287,7 +287,7 @@ impl NodeServiceImpl {
             bm25,
             live_docs,
         } = artifacts;
-        let service = Self::new(index, config)
+        let service = Self::with_log(index, config)?
             .with_bm25(bm25)
             .with_exact_vectors(exact_vectors)?
             .with_live_docs(live_docs)?

@@ -76,16 +76,70 @@ Writes are applied to the in-memory indexes first and logged
 immediately after, under one lock — a failed apply must never reach the
 log, or its assigned ids would be reused and the duplicate would poison
 every replay. Durability is unaffected by the ordering: both sides are
-volatile until `Flush`, and `Flush` fsyncs the log BEFORE it writes the
-index images, so every durable index state has its log superset on disk.
-Per-file sequence numbers with CRC framing; a torn tail from a crash is
-truncated on resume without affecting other buckets.
+volatile until a seal or a `Flush`, and each fsyncs the log BEFORE it
+publishes a segment or writes the tombstone overlay, so every durable
+index state has its log superset on disk. A compaction's catch-up, the
+first publication of a binding and a generation rotation fsync the log
+too; a seal does it with the shard lock released, but for a shard's
+first binding. Per-file sequence numbers with
+CRC framing; a torn tail from a crash is truncated on resume without
+affecting other buckets.
 
-Recovery reconciles the log against the applied state at open: buffered
+A durable state is marked in the log by a `FlushMarker` carrying
+`sealed_rows`, the rows the catalog seals once that state is published,
+counted from the shard's slot offset. A marker is appended before a
+sealed tail publishes its segment (the log is synced through it, with the
+shard lock released, before the segment is published), at the end of a
+`Flush` that leaves no row unsealed, after the snapshot marker of the
+generation an install starts, and after the rows a compaction rewrote
+into its new generation. The `Bind` of a shard that holds no row counts
+as a marker for zero rows. Every row record before a marker is a row
+below its count and every row record after it is a row at or above it
+(vectors for rows already sealed without them are refused before they
+are logged), so a delete logged after an unsealed row cannot be marked until that row
+seals; the writer therefore puts a marker ahead of the first row that
+follows any record no marker covers yet (a delete, a replacement, a
+snapshot marker), which the next sync makes a durable point for the
+records before it.
+
+Recovery reconciles the log against the catalog at open: buffered
 appends can outlive a process crash (kernel-cached pages need no fsync),
-leaving the on-disk log ahead of the on-disk indexes, so records at or
-above the applied tip are truncated — they were never durable-acked
-(`Flush` is the durability point). If an append fails at runtime, the
+leaving the on-disk log ahead of the on-disk indexes, in some files and
+not in others. The node finds the last marker whose `sealed_rows` is the
+count its catalog seals, with every clock up to the marker's own on
+disk, and cuts every record after it from every bucket file and from
+`markers.wal`. What stays is clocks `1..=marker`, so the next append
+continues without a gap. A delete or a replacement logged after the last
+marker is lost with the rows logged after it, and one logged before it
+is applied to the reopened shard again, because a seal does not rewrite
+the overlay file. `Flush` writes that file without the deletes past the
+marker in force and refuses with `FAILED_PRECONDITION` when a delete
+logged before it began is still past that marker, which takes a row it
+could not seal: a part an earlier failed seal left frozen ahead of a tail
+caught mid-row. A compaction's closing flush, which leaves such a tail
+in place, refuses the same way only for a delete an earlier flush
+acknowledged. A flush that synced one generation of the log and finds
+another at its end, because a compaction cutover or a snapshot install
+swapped it meanwhile, answers `ABORTED`, and the caller retries (the
+same from `ReadWal`, whose first step is that flush). `ReadWal` flushes first
+whenever the log runs past the marker in force, so on a quiet shard it
+hands out nothing a reopen would cut. A record a writer logs while that
+flush runs, or after it once the record has reached the file (it is
+larger than the write buffer, or a seal wrote the buffer out), can
+still be handed out ahead of the flush that makes it durable. While the
+tail is caught mid-row (documents ahead of their vectors with some
+vectors present) the flush, and `ReadWal` with it, refuses naming the
+tail's counts; a tail of documents alone is sealed without vectors, as
+a `Flush` call seals it.
+
+A log that holds no marker for the catalog's rows, and did not start
+over exactly those rows, does not describe that catalog; the open
+refuses and cuts nothing. That is what a log left behind looks like: the
+log of a shard reopened with logging switched back on after rows were
+written without it, an older generation found after the current one was
+retired as `.broken`, or the old generation after a snapshot install
+that crashed before it rotated the log. Move the stale log aside to
+start a new one over the rows the shard holds. If an append fails at runtime, the
 shard degrades loudly to unlogged: the generation is renamed `.broken`
 and serving continues (an unlogged shard serves fine; it just can only
 be rebuilt, never resharded).
@@ -338,7 +392,10 @@ ranges, or mismatched scoring fingerprints fail loudly.
 
    `--split=N` divides the whole hash space, so this baseline fits a source
    that covers `0..=u64::MAX` (the only shard of its map, or of its
-   placement leaf). For a source that covers a part of the hash space this
+   placement leaf). The live map must still state that range on the
+   source's entry (`hash_lo = 0`, `hash_hi = 18446744073709551615`): step 3
+   takes the range from the map, and a source entry without `hash_lo` and
+   `hash_hi` is refused there, even when it is the only shard. For a source that covers a part of the hash space this
    tool has no baseline: step 3 refuses children that do not tile the
    source's own range. Split such a shard with the node agent's
    `SPLIT_SHARD` ([cluster-control.md](cluster-control.md), "Shard split"),
@@ -391,8 +448,9 @@ Built and tested:
 - Bucketed WAL with manifest, CRC framing, per-file sequence, a gapless
   generation-wide logical clock, torn-tail recovery, generation rotation, and
   server-streamed exact prefix reads.
-- Crash reconciliation (truncate at the applied tip on open),
-  log-before-images fsync ordering at Flush, apply-then-log under the
+- Crash reconciliation (cut by clock at the last flush marker for the
+  catalog's sealed rows on open), log-before-images fsync ordering at
+  seal and Flush, apply-then-log under the
   shard lock, degrade-to-unlogged on append failure, and the
   full-history guard (`preexisting_*` manifest fields, refused by the
   reshard tool).

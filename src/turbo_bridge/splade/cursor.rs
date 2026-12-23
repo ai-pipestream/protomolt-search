@@ -18,12 +18,29 @@ pub(super) fn splade_invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
+/// How much of one term's blocks and postings a parse reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum TermWalk {
+    /// Every block header and every posting: the check at file open.
+    Full,
+    /// The block headers only, for the term's upper bounds: a term of a
+    /// query over a section that already passed [`TermWalk::Full`].
+    Blocks,
+    /// The term header only: a term the query does not name, over a
+    /// section that already passed [`TermWalk::Full`].
+    Header,
+}
+
+/// One term's header, at `*cur`. `Ok(None)` is a term read with
+/// [`TermWalk::Header`], whose bounds were not computed and which is
+/// stepped over.
 pub(super) fn parse_splade_term<'a>(
     bytes: &'a [u8],
     cur: &mut usize,
     prev_term: &mut Option<&'a [u8]>,
     base_scale: f32,
-) -> io::Result<SpladeTermMeta> {
+    walk: impl FnOnce(&[u8]) -> TermWalk,
+) -> io::Result<Option<SpladeTermMeta>> {
     if *cur + 2 > bytes.len() {
         return Err(splade_invalid("truncated SPLADE term length"));
     }
@@ -70,10 +87,20 @@ pub(super) fn parse_splade_term<'a>(
     if term_end > bytes.len() {
         return Err(splade_invalid("truncated SPLADE blocks or postings"));
     }
-    let (global_max_impact, global_max_scale) =
-        validate_term_blocks(bytes, blocks_off, postings_off, df, n_blocks, base_scale)?;
     *cur = term_end;
-    Ok(SpladeTermMeta {
+    let walk = walk(term_slice);
+    if walk == TermWalk::Header {
+        return Ok(None);
+    }
+    let blocks = TermBlocks {
+        blocks_off,
+        postings_off,
+        df,
+        n_blocks,
+    };
+    let (global_max_impact, global_max_scale) =
+        validate_term_blocks(bytes, &blocks, base_scale, walk == TermWalk::Full)?;
+    Ok(Some(SpladeTermMeta {
         term_off,
         term_len,
         df,
@@ -82,17 +109,32 @@ pub(super) fn parse_splade_term<'a>(
         postings_off,
         global_max_impact,
         global_max_scale,
-    })
+    }))
 }
 
-fn validate_term_blocks(
-    bytes: &[u8],
+#[derive(Clone, Copy)]
+struct TermBlocks {
     blocks_off: usize,
     postings_off: usize,
     df: u32,
     n_blocks: u32,
+}
+
+/// The term's largest block impact and block scale. With `postings`, also
+/// every posting against its block, as at file open; without, the block
+/// headers alone, for a section that already passed that check.
+fn validate_term_blocks(
+    bytes: &[u8],
+    term: &TermBlocks,
     base_scale: f32,
+    postings: bool,
 ) -> io::Result<(u16, f32)> {
+    let TermBlocks {
+        blocks_off,
+        postings_off,
+        df,
+        n_blocks,
+    } = *term;
     let mut global_max_impact = 0u16;
     let mut global_max_scale = base_scale;
     let mut prev_doc: Option<u32> = None;
@@ -110,6 +152,11 @@ fn validate_term_blocks(
         }
         if !bs.is_finite() || bs <= 0.0 {
             return Err(splade_invalid("invalid SPLADE block scale"));
+        }
+        global_max_impact = global_max_impact.max(bmax);
+        global_max_scale = global_max_scale.max(bs);
+        if !postings {
+            continue;
         }
         let block_start = b * SPLADE_BLOCK_SIZE;
         for j in 0..blen {
@@ -138,8 +185,6 @@ fn validate_term_blocks(
                 "SPLADE block max_doc disagrees with final posting",
             ));
         }
-        global_max_impact = global_max_impact.max(bmax);
-        global_max_scale = global_max_scale.max(bs);
     }
     Ok((global_max_impact, global_max_scale))
 }
