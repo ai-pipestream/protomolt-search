@@ -258,6 +258,7 @@ async fn cascade_hybrid_ignores_inert_rrf_k_above_principal_max_k() {
     let set50 = capped_set(&coord, 1000, 50);
     let make_h = |legs| HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "alpha".into(),
         vector: qvec.clone(),
         k: 4,
