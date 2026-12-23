@@ -3,7 +3,7 @@
 import { bff, progressive } from './bff.js';
 import { clear, el, enums, fmtMs, fmtNum } from './common.js';
 import { $, state } from './search-state.js';
-import { buildRequest, queryVector } from './search-request.js';
+import { buildRequest, queryVector, vectorTarget } from './search-request.js';
 import { hideError, page, render, run, showError } from './search-run.js';
 import { fetchTexts } from './search-results.js';
 import { hitNode, pageScale, renderRaw } from './search-hits.js';
@@ -213,7 +213,7 @@ export function stopStream() {
 export function variantPresets() {
   const hybrid = (label, mode, extra = {}) => ({
     id: `hybrid:${mode}`, label, needsVector: true,
-    build: (text, vector) => ({ hybrid: { text, vector, legs: { fusion_mode: enums.fusion[mode], ...extra } } }),
+    build: (text, vector) => ({ hybrid: { text, vector, ...vectorTarget(), legs: { fusion_mode: enums.fusion[mode], ...extra } } }),
   });
   return [
     { id: 'bm25', label: 'BM25 only', needsVector: false, build: (text) => ({ bm25: { text } }) },

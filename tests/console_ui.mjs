@@ -164,7 +164,15 @@ const presets = live.variantPresets();
 assert.deepEqual(presets.map((p) => p.id),
   ['bm25', 'hybrid:global_rank', 'hybrid:cascade', 'hybrid:score_blend', 'hybrid:decomposed', 'hybrid:two_level']);
 assert.deepEqual(presets[0].build('t'), { bm25: { text: 't' } });
-assert.deepEqual(presets[3].build('t', [1]), { hybrid: { text: 't', vector: [1], legs: { fusion_mode: 'FUSION_MODE_SCORE_BLEND' } } });
+// A hybrid arm names the vector field and the model its vector came from,
+// read from the form like every other vector query.
+const formValues = { 'vector-field': 'vector', 'vector-model': 'model-a' };
+const lookup = globalThis.document.getElementById;
+globalThis.document.getElementById = (id) => (id in formValues ? { value: formValues[id] } : null);
+assert.deepEqual(presets[3].build('t', [1]), {
+  hybrid: { text: 't', vector: [1], field: 'vector', embedding_model: 'model-a', legs: { fusion_mode: 'FUSION_MODE_SCORE_BLEND' } },
+});
+globalThis.document.getElementById = lookup;
 
 // The dashboard: snapshots keyed by name and sorted labels, merged
 // latency histograms, placement codes, and the placement tree file.

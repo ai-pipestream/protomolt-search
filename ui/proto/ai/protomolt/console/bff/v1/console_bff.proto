@@ -125,4 +125,8 @@ message PreviewEmbeddingResponse {
   uint32 dim = 1;
   repeated float vector = 2;
   float ms = 3;
+  // The model the embedding provider reports it runs (a remote endpoint's
+  // model_info.model_id, or the local bundle's model id). A dense query
+  // with this vector names it as its embedding_model.
+  string model = 4;
 }

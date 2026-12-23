@@ -94,6 +94,87 @@ pub async fn embed_texts_with_options(
 #[path = "embed_local.rs"]
 mod local;
 
+/// The model an embedding provider says it runs, and its output width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedderIdentity {
+    /// `model_info.model_id` from a remote `ModelMetadata`, or the local
+    /// bundle manifest's model id.
+    pub model: String,
+    /// The provider's full output width.
+    pub dims: u32,
+}
+
+/// Ask the provider at `addr` which model it runs: a remote endpoint's
+/// `ModelMetadata`, or the local bundle's manifest. A query vector it
+/// produces came from that model, so this is what a vector query names.
+/// A provider that reports no model id or no width is an error; nothing
+/// is assumed in its place.
+pub async fn embedder_identity(
+    addr: &str,
+    options: &RemoteCallOptions,
+) -> Result<EmbedderIdentity, Status> {
+    match require_provider(addr)? {
+        #[cfg(feature = "local-core")]
+        AnalysisBackend::Turbo => {
+            let engine = local::configured(&EmbedOptions {
+                call: options.clone(),
+                ..Default::default()
+            })
+            .await?;
+            reported(
+                addr,
+                EmbedderIdentity {
+                    model: engine.model_id(),
+                    dims: u32::try_from(engine.dim()).unwrap_or(0),
+                },
+            )
+        }
+        #[cfg(feature = "net")]
+        AnalysisBackend::Sidecar(_) => reported(addr, remote_identity(addr, options).await?),
+        #[cfg(not(feature = "net"))]
+        AnalysisBackend::Sidecar(_) => {
+            let _ = options;
+            Err(sidecar_needs_net(addr))
+        }
+        _ => Err(missing_bundle()),
+    }
+}
+
+/// A provider identity with both a model id and a width, or the error
+/// naming what it reported.
+#[cfg_attr(not(any(feature = "net", feature = "local-core")), allow(dead_code))]
+fn reported(addr: &str, identity: EmbedderIdentity) -> Result<EmbedderIdentity, Status> {
+    if identity.model.trim().is_empty() || identity.dims == 0 {
+        return Err(Status::failed_precondition(format!(
+            "the embedding provider at {addr} reports model {:?} at {} dimensions; \
+             a query vector's model cannot be named without both",
+            identity.model, identity.dims
+        )));
+    }
+    Ok(identity)
+}
+
+#[cfg(feature = "net")]
+async fn remote_identity(
+    addr: &str,
+    options: &RemoteCallOptions,
+) -> Result<EmbedderIdentity, Status> {
+    let (clean_addr, model_name, _) = parse_embed_endpoint(addr);
+    let remote = remote_client_for(&clean_addr, options)?;
+    let any_bundle = turbo_client::IndexGenerationHandshake {
+        analysis: None,
+        bundle: None,
+    };
+    let (spec, _) = remote
+        .verify_model_handshake(&model_name, "", &any_bundle)
+        .await
+        .map_err(|e| inspect_remote_client_err(&clean_addr, e))?;
+    Ok(EmbedderIdentity {
+        model: spec.model_id,
+        dims: spec.dim,
+    })
+}
+
 impl BatchEmbedder for RemoteBatchEmbedder {
     async fn embed_batch<'a>(
         &'a self,

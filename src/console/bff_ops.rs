@@ -193,12 +193,13 @@ async fn preview_embedding(ctx: &Ctx, text: &str) -> Result<Value, BffError> {
         return Err(BffError::new(Code::InvalidArgument, message));
     }
     let started = Instant::now();
-    let vector = embed_vector(ctx, text)
+    let (vector, model) = embed_vector_with_model(ctx, text)
         .await
         .map_err(|s| BffError::upstream(&s))?;
     Ok(json!({
         "dim": vector.len(),
         "vector": vector,
         "ms": started.elapsed().as_secs_f32() * 1e3,
+        "model": model,
     }))
 }

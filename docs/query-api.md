@@ -532,8 +532,11 @@ message DenseQuery {
   DenseQualityPolicy quality = 3;
   DenseExecutionMode execution_mode = 4;
   string field = 5;
+  // Required: the model the query vector came from (docs/vector-field-reads.md).
+  string embedding_model = 9;
   DensePrecisionRequest precision = 6;
   DenseFilterStrategy filter_strategy = 7;
+  string query_text = 8;
 }
 
 message FilterQuery {

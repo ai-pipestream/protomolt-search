@@ -296,6 +296,28 @@ pub(super) async fn embed_vector(ctx: &Ctx, text: &str) -> Result<Vec<f32>, Stat
     crate::analyzer::embed_text_with_options(addr, text, &ctx.embed).await
 }
 
+/// [`embed_vector`], with the model the provider reports it runs. The
+/// vector's width must be the width the provider reports, or neither is
+/// returned: a vector of another width did not come from that model.
+pub(super) async fn embed_vector_with_model(
+    ctx: &Ctx,
+    text: &str,
+) -> Result<(Vec<f32>, String), Status> {
+    let vector = embed_vector(ctx, text).await?;
+    let addr = ctx.analysis.as_deref().unwrap_or_default();
+    let identity = crate::analyzer::embedder_identity(addr, &ctx.embed).await?;
+    if vector.len() != identity.dims as usize {
+        return Err(Status::failed_precondition(format!(
+            "the embedding provider reports model {:?} at {} dimensions but returned a \
+             {}-wide vector",
+            identity.model,
+            identity.dims,
+            vector.len()
+        )));
+    }
+    Ok((vector, identity.model))
+}
+
 /// `POST /api/embed`: one query text's embedding.
 pub(super) async fn embed(ctx: &Ctx, body: &[u8]) -> Reply {
     let parsed: EmbedBody = match serde_json::from_slice(body) {
@@ -306,13 +328,14 @@ pub(super) async fn embed(ctx: &Ctx, body: &[u8]) -> Reply {
         return Reply::error(400, "INVALID_ARGUMENT", "text is required");
     }
     let started = Instant::now();
-    match embed_vector(ctx, &parsed.text).await {
-        Ok(vector) => Reply::json(
+    match embed_vector_with_model(ctx, &parsed.text).await {
+        Ok((vector, model)) => Reply::json(
             200,
             json!({
                 "dim": vector.len(),
                 "vector": vector,
                 "ms": started.elapsed().as_secs_f32() * 1e3,
+                "model": model,
             }),
         ),
         Err(status) => status_reply(&status),

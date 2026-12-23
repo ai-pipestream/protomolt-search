@@ -86,9 +86,11 @@ jobs:
           # libprotobuf-dev carries the well-known types the build script
           # compiles against (google/protobuf/timestamp.proto and the
           # descriptor); protobuf-compiler alone is only the binary.
+          # nodejs runs the console UI's own request builder in
+          # tests/console_ui_requests.rs.
           $SUDO apt-get install -y --no-install-recommends \
             protobuf-compiler libprotobuf-dev ripgrep curl ca-certificates git \
-            build-essential pkg-config cmake libssl-dev
+            build-essential pkg-config cmake libssl-dev nodejs
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --no-modify-path --default-toolchain none
@@ -100,7 +102,7 @@ jobs:
           rustup target add aarch64-linux-android x86_64-linux-android \
             aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/rustc-slot.sh" >> "$GITHUB_ENV"
-          rustc --version && cargo --version && protoc --version && rg --version | head -1
+          rustc --version && cargo --version && protoc --version && rg --version | head -1 && node --version
 
       - name: Cap the shared target dir
         run: |

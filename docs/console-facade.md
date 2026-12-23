@@ -182,7 +182,13 @@ view shows the request, the response, and a working `grpcurl` line (the
 token spelled as `$BEARER_TOKEN`); its request tab links to the API
 page with the request as the body (through `localStorage` when it is
 too long for a URL). Dense shapes need an embedding: the sidecar's when
-`--analysis` is given, a pasted vector otherwise.
+`--analysis` is given, a pasted vector otherwise. Every vector query names
+the model its vector came from in the Embedding model input: the console
+fills it with the model the embedder reports (`PreviewEmbedding` returns
+it), and a pasted vector needs it typed. It has no default, and a node
+refuses a vector from a model other than the one its field holds.
+`tests/console_ui_requests.rs` runs the page's own request builder under
+Node and sends what it builds to a real node, so CI needs `node`.
 
 **API** (`/explorer`) lists every exposed method with a filter. A
 method shows its request and response shapes from `GET /api/describe`,

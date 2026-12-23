@@ -42,7 +42,10 @@ use std::time::Duration;
 use tonic::Status;
 
 pub use batch::{analyze_batch, analyze_batch_streams};
-pub use embed::{embed_text, embed_text_with_options, embed_texts_with_options};
+pub use embed::{
+    embed_text, embed_text_with_options, embed_texts_with_options, embedder_identity,
+    EmbedderIdentity,
+};
 pub use native::{analyze_document_native, analyze_document_native_dual};
 #[cfg(feature = "net")]
 pub use pool::{
