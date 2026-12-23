@@ -196,3 +196,46 @@ fn clustered_identity(
         embedding,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ShardTotals;
+    use crate::pb::HealthResponse;
+
+    fn shard(slot_offset: u64, model: Option<&str>) -> HealthResponse {
+        HealthResponse {
+            slot_offset,
+            dim: 8,
+            num_vectors: 4,
+            exact_vector_rows: 4,
+            vector_embedding: model.map(|model| crate::pb::VectorEmbedding {
+                model: model.into(),
+                dims: 8,
+                similarity: crate::pb::VectorEmbeddingSimilarity::DotProduct as i32,
+                normalize: false,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_measurement_holds_every_shard_to_one_embedding() {
+        let mut totals = ShardTotals::default();
+        totals.add(&shard(0, Some("model-a"))).unwrap();
+        totals.add(&shard(4, Some("model-a"))).unwrap();
+        assert_eq!(totals.rows, 8);
+        for other in [Some("model-b"), None] {
+            let error = totals.add(&shard(8, other)).unwrap_err();
+            assert!(
+                error.contains("disagree on the embedding")
+                    && error.contains("\"model-a\"")
+                    && error.contains("slot_offset=8"),
+                "{error}"
+            );
+        }
+        let mut unstated = ShardTotals::default();
+        unstated.add(&shard(0, None)).unwrap();
+        let error = unstated.add(&shard(4, Some("model-a"))).unwrap_err();
+        assert!(error.contains("no embedding"), "{error}");
+    }
+}

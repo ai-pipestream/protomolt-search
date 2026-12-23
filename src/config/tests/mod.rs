@@ -30,7 +30,7 @@ fn args(pairs: &[&str]) -> Vec<String> {
 /// The embedding [`args`] states when a test gives none.
 const EMBEDDING: [&str; 4] = [
     "--vector-embedding-model=test-model",
-    "--vector-embedding-dims=8",
+    "--vector-embedding-dims=128",
     "--vector-embedding-similarity=dot_product",
     "--vector-embedding-normalize=false",
 ];

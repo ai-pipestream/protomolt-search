@@ -307,7 +307,13 @@ async fn start_node_inner(
     config: NodeConfig,
     phrases: Option<std::sync::Arc<crate::phrases::PhraseIndex>>,
 ) -> (String, JoinHandle<Result<(), TransportError>>) {
-    serve_node(NodeServiceImpl::new(index, config).with_phrase_index(phrases)).await
+    let node = NodeServiceImpl::new(index, config).with_phrase_index(phrases);
+    // The check the serving binary runs at startup: a declared embedding
+    // must be the width of the vectors the shard holds.
+    if let Err(status) = node.check_declared_vector_width() {
+        panic!("the node refuses to start: {}", status.message());
+    }
+    serve_node(node).await
 }
 
 /// Serve an already-built node service on 127.0.0.1:0. Returns its

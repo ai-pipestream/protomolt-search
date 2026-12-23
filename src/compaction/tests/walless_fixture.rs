@@ -11,6 +11,10 @@ pub(super) fn temp_shard_dir(label: &str) -> PathBuf {
     dir
 }
 
+/// The width of the fixture descriptor's vector field (`vector_dims = 16`),
+/// which every vector the fixture writes must have.
+pub(super) const BINDING_DIM: usize = 16;
+
 /// A fresh shard directory whose catalog carries the vector binding; returns
 /// the index path inside it.
 pub(super) fn bound_walless_catalog(label: &str) -> PathBuf {
@@ -20,6 +24,10 @@ pub(super) fn bound_walless_catalog(label: &str) -> PathBuf {
         "vector_binding.Named",
     )
     .unwrap();
+    assert_eq!(
+        plan.dim as usize, BINDING_DIM,
+        "the fixture descriptor's vector width"
+    );
     let binding = crate::postings::StoredBinding {
         plan_fingerprint: plan.fingerprint,
         body_path: "body".into(),
@@ -61,12 +69,14 @@ pub(super) fn open_walless(index_path: &Path) -> NodeServiceImpl {
 pub(super) fn walless_fixture(label: &str, rows: usize) -> (PathBuf, NodeServiceImpl) {
     let index_path = bound_walless_catalog(label);
     let node = open_walless(&index_path);
-    let sample = crate::harness::unit_vectors(rows.max(64), 64, 7);
+    // The vectors are the width the catalog's binding declares.
+    let dim = BINDING_DIM;
+    let sample = crate::harness::unit_vectors(rows.max(64), dim, 7);
     let config =
-        VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample[..64 * 64]).unwrap();
+        VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, dim, 4, &sample[..64 * dim]).unwrap();
     {
         let mut guard = crate::node::write_shard(&node.state);
-        let index = VectorIndex::from_backend_config(64, &config).unwrap();
+        let index = VectorIndex::from_backend_config(dim, &config).unwrap();
         guard.index = Some(NodeServiceImpl::adopt_layout(guard.bm25.as_ref(), index).unwrap());
     }
     let spec = body_spec();
@@ -88,7 +98,7 @@ pub(super) fn walless_fixture(label: &str, rows: usize) -> (PathBuf, NodeService
                     ..Default::default()
                 },
                 analyzed,
-                vector: Some(sample[i * 64..(i + 1) * 64].to_vec()),
+                vector: Some(sample[i * dim..(i + 1) * dim].to_vec()),
                 stable_routing_key: None,
             },
             &mut 0,

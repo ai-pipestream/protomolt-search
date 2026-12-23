@@ -293,6 +293,11 @@ impl NodeServiceImpl {
             .with_live_docs(live_docs)?
             .with_phrase_index(phrase_index);
         write_shard(&service.state).multi_res_vectors = multi_res_vectors;
+        // The embedding a stored binding or the node declares must be the
+        // width of the vectors this shard holds.
+        service
+            .check_declared_vector_width()
+            .map_err(|status| status.message().to_string())?;
         // Copies a finished cutover left go last, so a refused open leaves
         // them for the next one.
         if let Some(path) = &service.config.index_path {

@@ -57,7 +57,7 @@ async fn coordinator_shape(
     index.add(&corpus, dim).unwrap();
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding("test-embed", DIM),
+        pipestream_search::harness::stated_embedding("test-embed", dim),
     )
     .await;
     let coordinator = CoordinatorServiceImpl::new(vec![addr]).with_stream_search(stream);

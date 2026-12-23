@@ -466,7 +466,7 @@ fn every_shard_states_its_embedding_itself_or_through_the_process() {
         crate::pb::VectorEmbeddingSimilarity::Cosine as i32
     );
     let second = &cfg.shards[1].vector_embedding;
-    assert_eq!((second.model.as_str(), second.dims), ("test-model", 8));
+    assert_eq!((second.model.as_str(), second.dims), ("test-model", 128));
     let half = ["--vector-embedding-model=m", "--vector-embedding-dims=8"];
     let error = load("pipestream_search_embedding_half", body(""), &half).unwrap_err();
     assert!(error.contains("all of"), "{error}");

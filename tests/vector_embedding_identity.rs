@@ -4,6 +4,8 @@
 //! binds to the model the shards state.
 
 mod common;
+#[path = "common/scratch.rs"]
+mod scratch;
 
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
@@ -108,5 +110,59 @@ async fn a_shard_that_states_no_embedding_does_not_pass_for_the_others_model() {
     assert!(
         refused.message().contains("no embedding") && refused.message().contains("\"model-a\""),
         "{refused}"
+    );
+}
+
+/// A shard whose vectors are 16 wide, declared as an 8-dimension
+/// embedding: the serving binary's startup check and a reopen of the
+/// persisted shard both refuse it, naming both widths.
+#[tokio::test]
+async fn a_declared_width_other_than_the_vectors_held_refuses_to_start() {
+    use pipestream_search::node::NodeServiceImpl;
+    let corpus = unit_vectors(PER_SHARD, DIM, 0x392A_0101);
+    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
+    let filled = || {
+        let mut index = seeded_index(DIM, 4, &shift, &scale);
+        index.add(&corpus, DIM).unwrap();
+        index
+    };
+    let names_both = |message: &str| {
+        assert!(
+            message.contains("16 dimensions") && message.contains("its 8 dimensions"),
+            "{message}"
+        );
+    };
+    let prebuilt = NodeServiceImpl::new(Some(filled()), stated_embedding("model-a", 8));
+    names_both(
+        prebuilt
+            .check_declared_vector_field()
+            .unwrap_err()
+            .message(),
+    );
+
+    let dir = scratch::scratch_path(&format!("declared-width-{}", std::process::id()));
+    std::fs::create_dir_all(&*dir).unwrap();
+    let at = |dims: usize| NodeConfig {
+        index_path: Some(dir.join("shard.vector")),
+        wal: false,
+        ..stated_embedding("model-a", dims)
+    };
+    let exact =
+        pipestream_search::exact_vectors::ExactVectorStore::from_values(DIM, corpus.clone())
+            .unwrap();
+    let written = NodeServiceImpl::new(Some(filled()), at(DIM))
+        .with_exact_vectors(Some(exact))
+        .unwrap();
+    written.check_declared_vector_field().unwrap();
+    written.flush_index().unwrap();
+    drop(written);
+    match NodeServiceImpl::open(at(8), None) {
+        Ok(_) => panic!("a shard of 16-wide vectors opened as an 8-dimension embedding"),
+        Err(message) => names_both(&message),
+    }
+    let reopened = NodeServiceImpl::open(at(DIM), None).unwrap();
+    assert_eq!(
+        reopened.config().vector_embedding.as_ref().map(|e| e.dims),
+        Some(DIM as u32)
     );
 }
