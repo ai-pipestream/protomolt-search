@@ -43,6 +43,8 @@ mod long_fns_tests;
 mod merge_base;
 #[path = "code_hygiene/merge_base_tests.rs"]
 mod merge_base_tests;
+#[path = "tree_hygiene/model_field_raises.rs"]
+mod model_field_raises;
 #[path = "code_hygiene/moved_doc.rs"]
 mod moved_doc;
 #[path = "code_hygiene/moved_doc_sweep.rs"]
