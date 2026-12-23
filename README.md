@@ -107,8 +107,9 @@ autocomplete, synonyms, and "did you mean?" suggestions.
 produced by a machine-learning model, that captures what the text is
 about, so documents about the same idea land near each other even when
 they share no words. Protomolt Search stores these compactly (4 bits per
-number) and, by default, compares your query against every stored vector.
-That scan skips nothing, but it ranks by the compressed 4-bit scores, so
+number). An `EXHAUSTIVE` request at the default (`AUTO`) precision
+compares your query against every stored vector at 4 bits. That scan
+skips nothing, but it ranks by the compressed 4-bit scores, so
 its top results are close to the true nearest neighbours under the
 original vectors, not the same list: on the synthetic benchmark fixture
 in [deploy/opensearch-challenge](deploy/opensearch-challenge/README.md)
@@ -117,7 +118,7 @@ full-precision search was 0.544
 ([docs/dense-quality-profile.md](docs/dense-quality-profile.md)). For the
 true top matches, ask for full precision: `FP32` with `EXHAUSTIVE`
 rescores every original vector, and `BALANCED` `FP32` with a measured
-dense quality profile reranks a deeper quantized pool to the recall
+dense quality profile reranks a deeper candidate pool to the recall
 target you set (on that fixture at k = 10,000, twice the candidates
 reached at least 99% on every query). If you want
 approximation for speed, an optional graph index (HNSW) is there too, and
@@ -576,8 +577,8 @@ the file's `[[shards]]` entirely.
   `replica` serving the same data. On a primary error the coordinator
   fails over to it; with `hedge_delay_ms` set, a shard still running
   when the delay expires gets a second identical search on its replica
-  and the first success wins. Search is exact, so either copy returns
-  identical results. Hedging is stall insurance, not a latency
+  and the first success wins. Search is deterministic over the same shard
+  data, so either copy returns identical results. Hedging is stall insurance, not a latency
   optimization: set the delay ABOVE the healthy p99, or the timer fires
   on ordinary bottleneck shards and the duplicate scan compounds the
   saturation it was meant to escape. Measured both ways in Round 5 of
