@@ -1,6 +1,7 @@
 //! Topology validation, hot snapshots, cutover, and stable key routing.
 
 use super::*;
+use crate::coordinator::topology::BEFORE_PUBLISH;
 
 fn route(addr: &str, lo: u64, hi: u64) -> TopologyRoute {
     TopologyRoute {
@@ -196,6 +197,61 @@ async fn a_freeze_overtaken_by_a_newer_topology_is_refused_and_leaves_nothing_he
     coordinator
         .reload_topology(6, vec![route("newer", 0, u64::MAX)], None)
         .unwrap();
+}
+
+/// A freeze granted while a reload has its new map built and not live yet:
+/// the reload is refused, and the owner of the freeze still publishes the
+/// next generation.
+#[tokio::test]
+async fn a_reload_overtaken_by_a_granted_freeze_is_refused() {
+    let coordinator = CoordinatorServiceImpl::new(vec!["old".to_string()])
+        .with_topology_generation(4)
+        .with_hot_topology(vec![Some((0, u64::MAX))])
+        .unwrap();
+    let (grant, granted) = std::sync::mpsc::channel();
+    let freezing = coordinator.clone();
+    BEFORE_PUBLISH.set(Some(Box::new(move || {
+        let mut freeze = SearchService::freeze_topology_writes(
+            &freezing,
+            Request::new(FreezeTopologyWritesRequest {
+                collection: String::new(),
+                required_topology_generation: 4,
+            }),
+        );
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(answer) = std::future::Future::poll(freeze.as_mut(), &mut cx)
+        else {
+            panic!("no write holds the freeze up");
+        };
+        grant.send(answer.unwrap().into_inner()).unwrap();
+    })));
+
+    let refusal = coordinator
+        .reload_topology(5, vec![route("reloaded", 0, u64::MAX)], None)
+        .expect_err("the freeze was granted before the map went live");
+    assert!(refusal.contains("frozen writes"), "{refusal}");
+    assert_eq!(coordinator.current_topology_generation(), 4);
+
+    let published = crate::pb::PublishedTopologyShard {
+        addr: "published:50051".into(),
+        hash_hi: u64::MAX,
+        ..Default::default()
+    };
+    SearchService::publish_topology(
+        &coordinator,
+        Request::new(PublishTopologyRequest {
+            cutover_token: granted.recv().unwrap().cutover_token,
+            generation: 5,
+            shards: vec![published],
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("the owner of the freeze publishes the next generation");
+    assert_eq!(coordinator.current_topology_generation(), 5);
+    coordinator
+        .reload_topology(6, vec![route("reloaded", 0, u64::MAX)], None)
+        .expect("the published cutover is over");
 }
 
 #[test]
