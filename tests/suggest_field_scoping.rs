@@ -447,3 +447,89 @@ async fn visibility_scoped_dictionary_scans_filter_suggest_and_prefix_expansion(
     assert_eq!(bm25.prefix_expansions[0].terms, ["chronicl", "courthous"]);
     assert_eq!(bm25.hits.len(), 1);
 }
+
+/// A correction only the title field's own spellchecker knows: it appears
+/// for `field: "title"` while that checker is installed, and not when the
+/// corpus-wide default answers for title. The typo's first letter differs,
+/// so the dictionary edit scan (prefix length 1) cannot propose it.
+#[tokio::test]
+async fn a_fields_own_spellchecker_answers_instead_of_the_default() {
+    let nodes = build_cluster([
+        vec![doc(
+            "Customs tariff",
+            "Supreme court opinion",
+            "Brief",
+            "public",
+        )],
+        vec![doc("Harbor", "Supreme court review", "Memo", "public")],
+    ])
+    .await;
+    let default_spell = build_spellchecker(&["Supreme court opinion", "Supreme court review"]);
+    let title_spell = build_spellchecker(&["Customs tariff", "Customs tariff"]);
+    let miss = TermSuggestMode::Missing;
+    let own = base_coord(nodes.clone())
+        .with_spellchecker(Arc::clone(&default_spell))
+        .with_field_spellchecker("title", title_spell);
+    let title = term_suggest_on(&own, false, "title", "kustoms tariff", miss)
+        .await
+        .unwrap();
+    let cand = &title.terms[0].candidates[0];
+    assert_eq!((cand.term.as_str(), cand.df, cand.shards), ("custom", 1, 1));
+
+    let default_only = base_coord(nodes).with_spellchecker(default_spell);
+    let fallback = term_suggest_on(&default_only, false, "title", "kustoms tariff", miss)
+        .await
+        .unwrap();
+    assert!(
+        !has_cand(&fallback, 0, "custom"),
+        "{:?}",
+        fallback.terms[0].candidates
+    );
+}
+
+/// Missing mode corrects only terms the field lacks: a term the field
+/// holds keeps no contextual candidate, though the spellchecker proposes
+/// one and Always mode lists it.
+#[tokio::test]
+async fn missing_mode_leaves_a_term_the_field_holds_uncorrected() {
+    let nodes = build_cluster([
+        vec![doc("Ruling", "Supreme kort ruling", "Brief", "public")],
+        vec![doc("Harbor", "Supreme court review", "Memo", "public")],
+    ])
+    .await;
+    let spell = build_spellchecker(&[
+        "Supreme court opinion",
+        "Supreme court review",
+        "Supreme court appeal",
+    ]);
+    let coord = base_coord(nodes).with_field_spellchecker("body", spell);
+    let always = term_suggest_on(
+        &coord,
+        false,
+        "body",
+        "supreme kort",
+        TermSuggestMode::Always,
+    )
+    .await
+    .unwrap();
+    assert_eq!(always.terms[1].df, 1, "the field holds kort");
+    assert!(
+        has_cand(&always, 1, "court"),
+        "{:?}",
+        always.terms[1].candidates
+    );
+    let miss = term_suggest_on(
+        &coord,
+        false,
+        "body",
+        "supreme kort",
+        TermSuggestMode::Missing,
+    )
+    .await
+    .unwrap();
+    assert!(
+        miss.terms[1].candidates.is_empty(),
+        "{:?}",
+        miss.terms[1].candidates
+    );
+}
