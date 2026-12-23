@@ -74,12 +74,7 @@ fn bind_filter(
     coordinator: &CoordinatorServiceImpl,
     plan: &Plan<'_>,
 ) -> Result<(String, Option<BoundOnePassQuery>), Status> {
-    let mut filter = plan
-        .cel
-        .iter()
-        .map(|c| format!("({c})"))
-        .collect::<Vec<_>>()
-        .join(" && ");
+    let filter = all_of(&plan.cel, None);
     let Some((q_analyzer, q_cols)) = coordinator.one_pass_query() else {
         return Ok((filter, None));
     };
@@ -101,14 +96,29 @@ fn bind_filter(
         q_cols,
         (!filter.is_empty()).then_some(filter.as_str()),
     )?;
-    if !bound.synthesized_cel.is_empty() {
-        filter = if filter.is_empty() {
-            bound.synthesized_cel.clone()
-        } else {
-            format!("({filter}) && ({})", bound.synthesized_cel)
-        };
+    if bound.synthesized_cel.is_empty() {
+        return Ok((filter, Some(bound)));
     }
+    let filter = all_of(&plan.cel, Some(&bound.synthesized_cel));
     Ok((filter, Some(bound)))
+}
+
+/// One expression that holds when every filter leaf and the analyzer's
+/// synthesized clause, if there is one, does. A part with nothing to
+/// join passes through as written, so it meets the CEL front-end's
+/// ceilings exactly as its caller wrote it. Joined parts each take one
+/// bracket, which is one of their [`crate::cel::MAX_NESTING`] levels,
+/// and count together against [`crate::cel::MAX_SOURCE_BYTES`].
+fn all_of(leaves: &[&str], clause: Option<&str>) -> String {
+    let parts: Vec<&str> = leaves.iter().copied().chain(clause).collect();
+    match parts.as_slice() {
+        [part] => (*part).to_string(),
+        parts => parts
+            .iter()
+            .map(|part| format!("({part})"))
+            .collect::<Vec<_>>()
+            .join(" && "),
+    }
 }
 
 /// Validate `QueryRequest.highlight` across every shape that accepts it,
@@ -302,4 +312,33 @@ fn check_explain(req: &QueryRequest, shape: &Shape<'_>) -> Result<(), Status> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::all_of;
+    use crate::cel::{compile_filter, MAX_NESTING};
+
+    #[test]
+    fn a_lone_part_passes_through_and_joined_parts_take_one_bracket_each() {
+        assert_eq!(all_of(&[], None), "");
+        assert_eq!(all_of(&["a || b"], None), "a || b");
+        assert_eq!(all_of(&[], Some("s && t")), "s && t");
+        assert_eq!(all_of(&["a", "b"], None), "(a) && (b)");
+        assert_eq!(all_of(&["a || b"], Some("s && t")), "(a || b) && (s && t)");
+        assert_eq!(all_of(&["a", "b"], Some("s")), "(a) && (b) && (s)");
+    }
+
+    /// The one bracket is all a joined part pays: a leaf one level under
+    /// the nesting ceiling still compiles beside another and a clause.
+    #[test]
+    fn a_joined_part_one_level_under_the_ceiling_compiles() {
+        let under = MAX_NESTING - 1;
+        let leaf = format!("{}year >= 2{}", "(".repeat(under), ")".repeat(under));
+        let joined = all_of(&[&leaf, &leaf], Some("year < 9 && year != 4"));
+        compile_filter(&joined).unwrap();
+        let at = format!("({leaf})");
+        let refusal = compile_filter(&all_of(&[&at, &leaf], None)).unwrap_err();
+        assert!(refusal.message().contains("nests deeper than"));
+    }
 }

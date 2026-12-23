@@ -139,12 +139,11 @@ impl CoordinatorServiceImpl {
             Some(_) => self.clone(),
             None => self.request_snapshot().unwrap_or_else(|| self.clone()),
         };
-        let max_k = coordinator.knobs.max_k();
-        if k > max_k as usize {
-            return Err(Status::invalid_argument(format!(
-                "k={k} exceeds this coordinator's max_k={max_k}; lower k or raise --max-k"
-            )));
-        }
+        // A k past the wire range is over every max_k: check it at the
+        // saturated value so the refusal names the limit it crossed.
+        coordinator
+            .knobs
+            .check_depth(u32::try_from(k).unwrap_or(u32::MAX), "k")?;
         let wire_k = u32::try_from(k)
             .map_err(|_| Status::invalid_argument("SPLADE k exceeds the wire range"))?;
         let remaining = crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?;
@@ -372,5 +371,29 @@ mod tests {
             assert_eq!(died.message(), "SPLADE scoring on shard 1 panicked");
             assert_eq!(replies([Replies, Replies, Replies]).await.unwrap(), 3);
         }
+    }
+
+    /// A principal's quota refuses an oversized SPLADE k the way every
+    /// other depth does: RESOURCE_EXHAUSTED naming the principal.
+    #[tokio::test]
+    async fn a_principal_quota_refuses_splade_k_as_resource_exhausted() {
+        let capped = super::CoordinatorServiceImpl::new(vec!["http://127.0.0.1:1".into()])
+            .with_max_k(100)
+            .with_principal_max_k("capped".into(), 2);
+        let error = capped
+            .score_splade("missing", &[], 0.0, 3, "")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code(),
+            tonic::Code::ResourceExhausted,
+            "{}",
+            error.message()
+        );
+        assert!(
+            error.message().contains("\"capped\"") && error.message().contains("max_k=2"),
+            "{}",
+            error.message()
+        );
     }
 }

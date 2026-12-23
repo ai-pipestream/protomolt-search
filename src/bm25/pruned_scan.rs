@@ -270,7 +270,7 @@ impl<'a> Scan<'a> {
         self.retain_live();
     }
 
-    pub fn finish(self, prune: &mut PruneStats) -> Vec<HeapEntry> {
+    pub fn finish(self, floor: f64, prune: &mut PruneStats) -> Vec<HeapEntry> {
         prune.blocks_skipped = self.finished.0
             + self
                 .pairs
@@ -284,6 +284,9 @@ impl<'a> Scan<'a> {
                 .map(|pair| pair.cursor.l1_groups_skipped())
                 .sum::<u64>();
         let mut hits = self.heap.into_vec();
+        if floor > f64::NEG_INFINITY || floor.is_nan() {
+            hits.retain(|entry| entry.score >= floor);
+        }
         hits.sort();
         hits
     }

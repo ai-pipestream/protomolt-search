@@ -5,42 +5,21 @@ use prost::Message;
 use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, WalRecord};
+use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding, WalRecord};
 use crate::pb::{FlushRequest, HealthRequest, HealthResponse, ReadWalRequest, ReadWalResponse};
 
+use super::binding::apply_logged_binding;
 use super::{
     client, keyed_request, require_fresh_ingest_replay, vector_row, LiveChild, LiveReshardState,
 };
 
-/// The children must tile the whole hash space: no gap, no overlap, no
-/// inversion.
-fn validate_child_ranges(children: &[LiveChild]) -> Result<(), String> {
-    if children.is_empty() {
-        return Err("live reshard requires at least one child".to_string());
-    }
-    let mut ranges: Vec<(u64, u64)> = children
-        .iter()
-        .map(|child| (child.hash_lo, child.hash_hi))
-        .collect();
-    ranges.sort_by_key(|range| range.0);
-    let mut expected = 0u64;
-    for (index, (lo, hi)) in ranges.iter().copied().enumerate() {
-        if lo != expected || lo > hi {
-            return Err(format!(
-                "live child ranges have a gap, overlap, or inversion at {lo}..={hi}; expected {expected}"
-            ));
-        }
-        if index + 1 == ranges.len() {
-            if hi != u64::MAX {
-                return Err(format!("live child ranges end at {hi}, not {}", u64::MAX));
-            }
-        } else {
-            expected = hi
-                .checked_add(1)
-                .ok_or_else(|| "a child reaches the hash-space end too early".to_string())?;
-        }
-    }
-    Ok(())
+/// The source of a live reshard: where it serves, the hash range it
+/// covers in the old topology, and the cutoff its baseline was built at.
+pub struct LiveSource {
+    pub addr: String,
+    pub hash_lo: u64,
+    pub hash_hi: u64,
+    pub cutoff: crate::reshard::WalCutoff,
 }
 
 async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
@@ -53,17 +32,27 @@ async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
 
 /// Capture the installed child-image tips before any live tail is applied.
 pub async fn initialize_live_reshard(
-    source: String,
-    source_cutoff: crate::reshard::WalCutoff,
+    source: LiveSource,
     old_topology_generation: u64,
     new_topology_generation: u64,
-    mut children: Vec<LiveChild>,
+    children: Vec<LiveChild>,
 ) -> Result<LiveReshardState, String> {
     if new_topology_generation <= old_topology_generation {
         return Err("new topology generation must be strictly newer".to_string());
     }
-    validate_child_ranges(&children)?;
-    let source_health = health_of(&source, "source").await?;
+    let source_cutoff = source.cutoff;
+    let mut state = LiveReshardState {
+        source: source.addr,
+        source_hash_lo: source.hash_lo,
+        source_hash_hi: source.hash_hi,
+        source_wal_generation: source_cutoff.generation,
+        source_clock: source_cutoff.high_watermark,
+        old_topology_generation,
+        new_topology_generation,
+        children,
+    };
+    state.validate_child_ranges()?;
+    let source_health = health_of(&state.source, "source").await?;
     if source_health.wal_generation != source_cutoff.generation
         || source_health.wal_high_watermark < source_cutoff.high_watermark
     {
@@ -75,7 +64,7 @@ pub async fn initialize_live_reshard(
             source_health.wal_high_watermark
         ));
     }
-    for child in &mut children {
+    for child in &mut state.children {
         let health = health_of(&child.addr, "child").await?;
         if health.slot_offset != child.slot_offset {
             return Err(format!(
@@ -88,14 +77,7 @@ pub async fn initialize_live_reshard(
         child.applied_vectors = 0;
         child.applied_documents = 0;
     }
-    Ok(LiveReshardState {
-        source,
-        source_wal_generation: source_cutoff.generation,
-        source_clock: source_cutoff.high_watermark,
-        old_topology_generation,
-        new_topology_generation,
-        children,
-    })
+    Ok(state)
 }
 
 /// One child's connection and what the retry must skip: rows a previous
@@ -153,7 +135,7 @@ struct LiveTail {
 /// The state is retry-safe across the flush/cursor-write crash window by
 /// reconciling each child's actual append tips with the checkpointed tips.
 pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveReshardState, String> {
-    validate_child_ranges(&state.children)?;
+    state.validate_child_ranges()?;
     let mut source = client(&state.source)?;
     let source_health = source
         .health(HealthRequest {})
@@ -244,8 +226,19 @@ impl LiveTail {
                 "source rotated from snapshot generation {}; rebuild the child baseline",
                 snapshot.source_generation
             )),
-            Some(wal_record::Op::Bind(_)) | Some(wal_record::Op::Flush(_)) | None => Ok(()),
+            Some(wal_record::Op::Bind(binding)) => self.apply_binding(&binding).await,
+            Some(wal_record::Op::Flush(_)) | None => Ok(()),
         }
+    }
+
+    /// Every child becomes a primary of the source's collection, so each
+    /// one takes the source's mapped binding, rows routed to it or not.
+    async fn apply_binding(&mut self, binding: &LoggedBinding) -> Result<(), String> {
+        for (child, tail) in self.updated.children.iter().zip(&mut self.children) {
+            let receiver = format!("live child {}", child.addr);
+            apply_logged_binding(&mut tail.client, binding, &receiver).await?;
+        }
+        Ok(())
     }
 
     async fn apply_vectors(&mut self, add: LoggedAddVectors) -> Result<(), String> {

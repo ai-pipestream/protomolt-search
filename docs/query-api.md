@@ -726,7 +726,12 @@ depth-independent order (the exact top-k prefix property), so a deeper
 pool can only append groups after the ones already found: the
 coordinator starts at `selection_k` (default `k`), and while a full pool
 holds fewer groups than the page needs it doubles the depth up to
-`max_k`. A **fixed pool** — a composite strategy, the scorer, a boost, an
+`max_k`. A full pool at `max_k` that still holds too few groups refuses
+rather than serving a short page with an empty cursor, since groups past
+that depth may exist: `RESOURCE_EXHAUSTED` when the limit is the
+caller's principal quota, `INVALID_ARGUMENT` naming `--max-k` when it is
+the coordinator's. A resumed cursor whose page lies past the limit
+refuses the same way. A **fixed pool** — a composite strategy, the scorer, a boost, an
 FP32 rerank, a policy depth — is never deepened, because its order moves
 with the pool; a full pool short of the groups the page needs refuses
 with `FAILED_PRECONDITION` naming `selection_k`. A pool that came back

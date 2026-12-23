@@ -85,6 +85,13 @@ pub(super) fn process_embedding(
             given.join(", --")
         ));
     }
+    if file.vector_embedding.is_some() {
+        return Err(
+            "the vector embedding is stated twice: the file's vector_embedding table and the \
+             --vector-embedding-* flags; state it one way"
+                .to_string(),
+        );
+    }
     let at = "--vector-embedding-*";
     let model = o.text(FLAGS[0], None).unwrap_or_default();
     let dims = o.value::<u32>(FLAGS[1], None)?.unwrap_or_default();

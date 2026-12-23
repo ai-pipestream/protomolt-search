@@ -129,10 +129,20 @@ impl CoordinatorServiceImpl {
                 policy.max_candidates,
             )
             .map_err(Status::invalid_argument)?;
-        if resolution.selection_k > self.knobs.max_k() {
+        if let Some((principal, limit)) = self.knobs.principal_max_k() {
+            if resolution.selection_k > limit {
+                return Err(Status::resource_exhausted(format!(
+                    "principal {principal:?}: selection_k={} exceeds its max_k={limit}; \
+                     lower target_recall_ppm or max_candidates",
+                    resolution.selection_k
+                )));
+            }
+        }
+        let max_k = self.knobs.coordinator_max_k();
+        if resolution.selection_k > max_k {
             return Err(Status::failed_precondition(format!(
-                "quality profile resolves selection_k={} above coordinator max_k={}; raise --max-k or measure a bounded policy",
-                resolution.selection_k, self.knobs.max_k()
+                "quality profile resolves selection_k={} above coordinator max_k={max_k}; raise --max-k or measure a bounded policy",
+                resolution.selection_k
             )));
         }
         if resolution.dimensions as usize != query_dim {

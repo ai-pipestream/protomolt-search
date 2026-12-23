@@ -72,7 +72,11 @@ fn build_request(
         } else {
             RerankHighlightMode::None as i32
         },
-        highlight_top_k: spec.highlight_top_k as u32,
+        highlight_top_k: if want_highlights {
+            shortlist.len() as u32
+        } else {
+            0
+        },
         max_snippets_per_candidate: if want_highlights {
             spec.max_snippets_per_candidate as u32
         } else {

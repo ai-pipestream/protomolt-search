@@ -5,6 +5,19 @@ mod fused;
 use super::*;
 use crate::pb::QueryStage;
 
+/// Maximum `TermPrefix` constraints accepted on one lexical field per query.
+pub(crate) const MAX_QUERY_PREFIXES: usize = 32;
+
+fn check_query_prefixes(prefixes: &[crate::pb::TermPrefix]) -> Result<(), Status> {
+    if prefixes.len() > MAX_QUERY_PREFIXES {
+        return Err(Status::invalid_argument(format!(
+            "query takes at most {MAX_QUERY_PREFIXES} term prefixes per field, got {}",
+            prefixes.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Analyze query text for one field, returning an empty analysis when text is
 /// empty and prefix expansions are present, while preserving the analyzer's
 /// empty-query refusal when no prefixes are supplied.
@@ -14,6 +27,7 @@ pub(super) async fn analyze_query(
     spec: Option<&crate::pb::AnalysisSpec>,
     prefixes: &[crate::pb::TermPrefix],
 ) -> Result<crate::postings::AnalyzedField, Status> {
+    check_query_prefixes(prefixes)?;
     if text.is_empty() && !prefixes.is_empty() {
         return Ok(crate::postings::AnalyzedDoc::body(Vec::new(), 0).into_body());
     }
@@ -95,6 +109,7 @@ impl CoordinatorServiceImpl {
         prefixes: &[crate::pb::TermPrefix],
         terms: &mut Vec<String>,
     ) -> Result<Vec<crate::pb::PrefixExpansion>, Status> {
+        check_query_prefixes(prefixes)?;
         let mut out = Vec::with_capacity(prefixes.len());
         for prefix in prefixes {
             let cap = prefix_expansion_cap(prefix)?;

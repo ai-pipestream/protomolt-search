@@ -178,7 +178,8 @@ async fn a_bind_the_shards_vector_store_cannot_hold_is_refused() {
     }));
     let refused = send(&addr, wider, vec![doc(0).encode()]).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    let needle = "the shard's vector store has 8 dimensions, but the bound embedding of 16";
+    let needle = "the shard's vector store has 8 dimensions, but the embedding the shard \
+        holds is 16 dimensions";
     assert!(refused.message().contains(needle), "{refused}");
     // The refused bind was not recorded: the model's own dimension binds.
     send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
@@ -215,7 +216,7 @@ async fn vectors_written_outside_a_mapped_stream_are_held_to_the_embedding() {
     assert!(refused.message().contains("unit length"), "{refused}");
     let refused = add_vectors(&addr, vec![0.5; 4], 4).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
-    let needle = "batch dim 4 is not the 8 dimensions of the bound embedding";
+    let needle = "batch dim 4 is not the 8 dimensions of the embedding the shard holds";
     assert!(refused.message().contains(needle), "{refused}");
 }
 
@@ -230,7 +231,7 @@ async fn a_bound_shard_takes_no_vector_store_of_another_width() {
         pipestream_search::harness::embedded_backend_request(4, BIT_WIDTH, &[-1.0; 4], &[0.5; 4]);
     let refused = client.configure_vector_backend(narrow).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    let needle = "a vector store of 4 dimensions cannot hold the bound embedding";
+    let needle = "a vector store of 4 dimensions cannot hold the embedding the shard holds";
     assert!(refused.message().contains(needle), "{refused}");
     seed_calibration(&addr).await;
     send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
@@ -263,7 +264,7 @@ async fn a_matryoshka_shard_stores_the_bound_embedding_at_its_active_prefix() {
     );
     // Neither the model's width nor the stored prefix: refused by name.
     let refused = add_vectors(&addr, vec![0.5; 6], 6).await.unwrap_err();
-    let needle = "batch dim 6 is not the 16 dimensions of the bound embedding";
+    let needle = "batch dim 6 is not the 16 dimensions of the embedding the shard holds";
     assert!(refused.message().contains(needle), "{refused}");
 }
 

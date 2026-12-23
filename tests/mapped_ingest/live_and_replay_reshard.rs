@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn routed_mapped_range(start: usize, end: usize) -> Vec<IngestMappedRequest> {
+pub(crate) fn routed_mapped_range(start: usize, end: usize) -> Vec<IngestMappedRequest> {
     std::iter::once(IngestMappedRequest {
         payload: Some(ingest_mapped_request::Payload::Bind(bind())),
     })
@@ -17,9 +17,9 @@ fn routed_mapped_range(start: usize, end: usize) -> Vec<IngestMappedRequest> {
     .collect()
 }
 
-type NodeTask = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
+pub(crate) type NodeTask = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 
-async fn spawn_live_reshard_children(
+pub(crate) async fn spawn_live_reshard_children(
     children_images: &[ChildImage],
     analysis: &str,
 ) -> (Vec<LiveChild>, Vec<NodeTask>) {
@@ -56,32 +56,65 @@ async fn spawn_live_reshard_children(
     (children, handles)
 }
 
-fn split_mapped_baseline(
-    source_path: &std::path::Path,
-    out_dir: &std::path::Path,
-    analysis: &str,
-) -> StableReshardOutput {
-    let g = resolve_gen(&pipestream_search::wal::wal_dir(source_path)).unwrap();
+/// One hash-ranged entry of a coordinator shard map.
+pub(crate) fn map_shard(addr: &str, slot_offset: u64, range: (u64, u64)) -> ShardMapShard {
+    ShardMapShard {
+        addr: addr.to_string(),
+        replica: None,
+        slot_offset,
+        hash_lo: Some(range.0),
+        hash_hi: Some(range.1),
+        placement: None,
+    }
+}
+
+/// Write the coordinator's live shard map file.
+pub(crate) fn write_live_map(path: &std::path::Path, map: &ShardMap) {
+    std::fs::write(path, toml::to_string(map).unwrap()).unwrap();
+}
+
+/// The reshard analyzer over the mock analysis service.
+pub(crate) fn mock_analyzer(analysis: &str) -> Box<pipestream_search::reshard::Analyzer<'static>> {
     let rt = tokio::runtime::Handle::current();
     let addr = analysis.to_string();
-    let mut analyze = move |docs: &[(
-        &str,
-        Option<&pipestream_search::pb::AnalysisSpec>,
-        pipestream_search::analyzer::SessionLayers,
-    )]| {
+    Box::new(move |docs| {
         tokio::task::block_in_place(|| {
             rt.block_on(pipestream_search::analyzer::analyze_batch_streams(
                 &addr, docs, 1,
             ))
             .map_err(|e| e.to_string())
         })
-    };
+    })
+}
+
+pub(crate) fn split_mapped_baseline(
+    source_path: &std::path::Path,
+    out_dir: &std::path::Path,
+    analysis: &str,
+) -> StableReshardOutput {
+    let g = resolve_gen(&pipestream_search::wal::wal_dir(source_path)).unwrap();
+    let mut analyze = mock_analyzer(analysis);
     let fields = ["body".to_string(), "meta_author".to_string()];
     let req = SplitRequest::new(std::slice::from_ref(&g), 2, out_dir)
         .slot_base(10_000)
         .slot_stride(10_000)
         .bm25_fields(Some(&fields));
-    split_stable_logs_with(&req, &mut analyze).unwrap()
+    split_stable_logs_with(&req, analyze.as_mut()).unwrap()
+}
+
+/// Serve a coordinator on a fresh listener.
+pub(crate) async fn serve_coordinator(coordinator: CoordinatorServiceImpl) -> (String, NodeTask) {
+    let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", lis.local_addr().unwrap());
+    let srv =
+        CoordinatorServiceImpl::into_server(coordinator, pipestream_search::MAX_MESSAGE_BYTES);
+    let incoming = pipestream_search::harness::nodelay_incoming(lis);
+    let handle = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(srv)
+            .serve_with_incoming(incoming),
+    );
+    (addr, handle)
 }
 
 async fn verify_live_cutover_and_routed_bind(
@@ -96,20 +129,19 @@ async fn verify_live_cutover_and_routed_bind(
         .with_bm25(Some(analysis), Default::default())
         .with_hot_topology(vec![Some((0, u64::MAX))])
         .unwrap();
-    let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let coord_addr = format!("http://{}", lis.local_addr().unwrap());
-    let srv = CoordinatorServiceImpl::into_server(coord, pipestream_search::MAX_MESSAGE_BYTES);
-    let incoming = pipestream_search::harness::nodelay_incoming(lis);
-    let coord_handle = tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_service(srv)
-            .serve_with_incoming(incoming),
-    );
+    let (coord_addr, coord_handle) = serve_coordinator(coord).await;
     source_client
         .ingest_mapped(tokio_stream::iter(routed_mapped_range(5, 6)))
         .await
         .unwrap();
     let (state_path, map_path) = (root.join("live-state.toml"), root.join("shard-map.toml"));
+    let live_map = ShardMap {
+        generation: 1,
+        shards: vec![map_shard(source, 0, (0, u64::MAX))],
+        placement: None,
+        derived: Vec::new(),
+    };
+    write_live_map(&map_path, &live_map);
     let final_st = atomic_live_cutover(&coord_addr, state, &state_path, &map_path)
         .await
         .unwrap();
@@ -165,7 +197,13 @@ async fn live_reshard_catches_the_tail_and_cuts_over_without_stopping_queries() 
     assert_eq!(baseline.source_cutoffs.len(), 1);
     let (children, child_handles) =
         spawn_live_reshard_children(&baseline.images.children, &analysis).await;
-    let state = initialize_live_reshard(source.clone(), baseline.source_cutoffs[0], 1, 2, children)
+    let live_source = LiveSource {
+        addr: source.clone(),
+        hash_lo: 0,
+        hash_hi: u64::MAX,
+        cutoff: baseline.source_cutoffs[0],
+    };
+    let state = initialize_live_reshard(live_source, 1, 2, children)
         .await
         .unwrap();
     source_client

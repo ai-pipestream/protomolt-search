@@ -171,3 +171,109 @@ fn reorder_wraps_stage1_explain_preserves_lexical_snippets_and_bounds_stage2_sni
     assert_eq!(snip.cut, SnippetCut::TruncatedSentence as i32);
     assert_eq!(snip.sentence_index, Some(1));
 }
+
+#[test]
+fn apply_highlight_plan_bounds_leading_whitespace_unicode_and_blank_snippets() {
+    let plan = HighlightPlan::from_spec(&HighlightSpec {
+        max_snippets: 1,
+        max_chars: 28,
+        mode: HighlightMode::Sentence as i32,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let pad = " ".repeat(48);
+    let body = "The appellate court affirmed constitutional jurisdiction.";
+    let source = format!("{pad}{body}");
+    let mut indented = Snippet {
+        field: "body".into(),
+        text: source.clone(),
+        start: 200,
+        end: 200 + source.len() as u32,
+        highlights: vec![OffsetSpan {
+            start: 200,
+            end: 200 + source.len() as u32,
+        }],
+        cut: SnippetCut::Sentence as i32,
+        sentence_index: Some(0),
+    };
+    apply_highlight_plan(&mut indented, &plan);
+    assert_eq!(indented.text, "The appellate court affirmed");
+    assert!(indented.text.len() <= 28);
+    assert_eq!((indented.start, indented.end), (248, 276));
+    assert_eq!(&source[48..76], indented.text.as_str());
+    assert_eq!(
+        indented.highlights,
+        vec![OffsetSpan {
+            start: 248,
+            end: 276
+        }]
+    );
+    assert_eq!(indented.cut, SnippetCut::TruncatedSentence as i32);
+
+    let unicode_token = format!("   {}", "é".repeat(40));
+    let mut unbroken = Snippet {
+        field: "body".into(),
+        text: unicode_token.clone(),
+        start: 10,
+        end: 10 + unicode_token.len() as u32,
+        highlights: vec![OffsetSpan {
+            start: 10,
+            end: 10 + unicode_token.len() as u32,
+        }],
+        cut: SnippetCut::Window as i32,
+        sentence_index: None,
+    };
+    apply_highlight_plan(&mut unbroken, &plan);
+    assert!(unbroken.text.len() <= 28);
+    assert_eq!(unbroken.text, "é".repeat(14));
+    assert_eq!((unbroken.start, unbroken.end), (13, 41));
+
+    let blank_source = " \t\n ".repeat(300);
+    let mut blank = Snippet {
+        field: "body".into(),
+        text: blank_source,
+        start: 0,
+        end: 1200,
+        highlights: Vec::new(),
+        cut: SnippetCut::Sentence as i32,
+        sentence_index: Some(2),
+    };
+    apply_highlight_plan(&mut blank, &plan);
+    assert_eq!(blank.text.len(), 28);
+    assert_eq!((blank.start, blank.end), (0, 28));
+}
+
+#[cfg(feature = "net")]
+#[tokio::test]
+async fn mock_analysis_clears_highlights_past_highlight_top_k() {
+    use crate::harness::mock_analysis::MockAnalysis;
+    use tonic::Request;
+    use turbo_client::proto::result::{
+        analysis_service_server::AnalysisService, RerankAndHighlightRequest,
+        RerankCandidateInputProto, RerankHighlightMode,
+    };
+
+    let text = "Maritime appellate jurisdiction.";
+    let cand = |id: &str| RerankCandidateInputProto {
+        doc_id: id.into(),
+        text: text.into(),
+        ..Default::default()
+    };
+    let req = RerankAndHighlightRequest {
+        query: "maritime appellate".into(),
+        rerank_model: "mock".into(),
+        candidates: vec![cand("20"), cand("10")],
+        highlight_mode: RerankHighlightMode::Auto as i32,
+        highlight_top_k: 1,
+        max_snippets_per_candidate: 1,
+        ..Default::default()
+    };
+    let resp = AnalysisService::rerank_and_highlight(&MockAnalysis::default(), Request::new(req))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.results[0].doc_id, "20");
+    assert_eq!(resp.results[0].highlights.len(), 1);
+    assert!(resp.results[1].highlights.is_empty());
+}

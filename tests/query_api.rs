@@ -49,6 +49,8 @@ mod composites_and_validation;
 mod cursors_and_browse;
 #[path = "query_api/document_identities.rs"]
 mod document_identities;
+#[path = "query_api/filter_limits.rs"]
+mod filter_limits;
 #[path = "query_api/health_marks.rs"]
 mod health_marks;
 #[path = "query_api/late_loss.rs"]

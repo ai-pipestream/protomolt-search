@@ -105,20 +105,21 @@ pub struct CoordinatorKnobValues {
     pub signal_batch: u32,
 }
 
+#[derive(Clone)]
 pub(super) enum Live {
     Node {
-        share_floors: AtomicBool,
-        segment_pruning: AtomicBool,
-        floor_delta: AtomicU32,
-        floor_warmup_chunks: AtomicU32,
-        floor_min_interval_ms: AtomicU64,
+        share_floors: Arc<AtomicBool>,
+        segment_pruning: Arc<AtomicBool>,
+        floor_delta: Arc<AtomicU32>,
+        floor_warmup_chunks: Arc<AtomicU32>,
+        floor_min_interval_ms: Arc<AtomicU64>,
         startup: NodeKnobValues,
     },
     Coordinator {
-        max_k: AtomicU32,
-        hedge_delay_ms: AtomicU64,
-        shard_pruning: AtomicBool,
-        signal_batch: AtomicU32,
+        max_k: Arc<AtomicU32>,
+        hedge_delay_ms: Arc<AtomicU64>,
+        shard_pruning: Arc<AtomicBool>,
+        signal_batch: Arc<AtomicU32>,
         startup: CoordinatorKnobValues,
     },
 }
@@ -128,7 +129,8 @@ pub(super) enum Live {
 pub struct Knobs {
     pub(super) process: String,
     pub(super) live: Live,
-    pub(super) fixed: std::sync::RwLock<Vec<RuntimeKnob>>,
+    pub(super) fixed: Arc<std::sync::RwLock<Vec<RuntimeKnob>>>,
+    pub(super) principal_max_k: Option<(Arc<str>, u32)>,
 }
 
 impl std::fmt::Debug for Knobs {
@@ -166,19 +168,20 @@ impl Knobs {
         Knobs {
             process: process.into(),
             live: Live::Node {
-                share_floors: AtomicBool::new(values.share_floors),
-                segment_pruning: AtomicBool::new(values.segment_pruning),
-                floor_delta: AtomicU32::new(values.floor_delta.to_bits()),
-                floor_warmup_chunks: AtomicU32::new(values.floor_warmup_chunks),
-                floor_min_interval_ms: AtomicU64::new(values.floor_min_interval_ms),
+                share_floors: Arc::new(AtomicBool::new(values.share_floors)),
+                segment_pruning: Arc::new(AtomicBool::new(values.segment_pruning)),
+                floor_delta: Arc::new(AtomicU32::new(values.floor_delta.to_bits())),
+                floor_warmup_chunks: Arc::new(AtomicU32::new(values.floor_warmup_chunks)),
+                floor_min_interval_ms: Arc::new(AtomicU64::new(values.floor_min_interval_ms)),
                 startup: values,
             },
-            fixed: std::sync::RwLock::new(
+            fixed: Arc::new(std::sync::RwLock::new(
                 fixed
                     .into_iter()
                     .map(|f| fixed_entry(KnobScope::Node, f))
                     .collect(),
-            ),
+            )),
+            principal_max_k: None,
         }
     }
 
@@ -191,18 +194,19 @@ impl Knobs {
         Knobs {
             process: process.into(),
             live: Live::Coordinator {
-                max_k: AtomicU32::new(values.max_k),
-                hedge_delay_ms: AtomicU64::new(values.hedge_delay_ms),
-                shard_pruning: AtomicBool::new(values.shard_pruning),
-                signal_batch: AtomicU32::new(values.signal_batch),
+                max_k: Arc::new(AtomicU32::new(values.max_k)),
+                hedge_delay_ms: Arc::new(AtomicU64::new(values.hedge_delay_ms)),
+                shard_pruning: Arc::new(AtomicBool::new(values.shard_pruning)),
+                signal_batch: Arc::new(AtomicU32::new(values.signal_batch)),
                 startup: values,
             },
-            fixed: std::sync::RwLock::new(
+            fixed: Arc::new(std::sync::RwLock::new(
                 fixed
                     .into_iter()
                     .map(|f| fixed_entry(KnobScope::Coordinator, f))
                     .collect(),
-            ),
+            )),
+            principal_max_k: None,
         }
     }
 
@@ -279,9 +283,10 @@ impl Knobs {
     // -- coordinator reads ------------------------------------------------
 
     pub fn max_k(&self) -> u32 {
-        match &self.live {
-            Live::Coordinator { max_k, .. } => max_k.load(Ordering::Relaxed),
-            Live::Node { .. } => 0,
+        let coord = self.coordinator_max_k();
+        match &self.principal_max_k {
+            Some((_, limit)) if *limit > 0 => coord.min(*limit),
+            _ => coord,
         }
     }
 
@@ -302,5 +307,71 @@ impl Knobs {
             }
             Live::Node { .. } => None,
         }
+    }
+
+    /// Raw coordinator `--max-k` value without per-request principal clamping.
+    pub fn coordinator_max_k(&self) -> u32 {
+        match &self.live {
+            Live::Coordinator { max_k, .. } => max_k.load(Ordering::Relaxed),
+            Live::Node { .. } => 0,
+        }
+    }
+
+    /// Clone these knobs with an attached per-request principal `max_k` quota,
+    /// sharing the live atomics and startup settings list.
+    pub(crate) fn with_principal_max_k(&self, principal: Arc<str>, limit: u32) -> Arc<Self> {
+        Arc::new(Knobs {
+            process: self.process.clone(),
+            live: self.live.clone(),
+            fixed: Arc::clone(&self.fixed),
+            principal_max_k: (limit > 0).then_some((principal, limit)),
+        })
+    }
+
+    /// Attached per-request principal `(name, max_k)` quota when non-zero.
+    pub(crate) fn principal_max_k(&self) -> Option<(&str, u32)> {
+        self.principal_max_k
+            .as_ref()
+            .filter(|(_, limit)| *limit > 0)
+            .map(|(principal, limit)| (principal.as_ref(), *limit))
+    }
+
+    /// Check an explicit candidate depth against any attached principal quota
+    /// (`RESOURCE_EXHAUSTED`) and the coordinator's `max_k` (`INVALID_ARGUMENT`).
+    pub(crate) fn check_depth(&self, requested: u32, label: &str) -> Result<u32, Status> {
+        if let Some((principal, limit)) = self.principal_max_k() {
+            if requested > limit {
+                return Err(Status::resource_exhausted(format!(
+                    "principal {principal:?}: {label}={requested} exceeds its max_k={limit}; \
+                     lower {label}"
+                )));
+            }
+        }
+        let max_k = self.coordinator_max_k();
+        if requested > max_k {
+            return Err(Status::invalid_argument(format!(
+                "{label}={requested} exceeds this coordinator's max_k={max_k}; \
+                 lower {label} or raise --max-k"
+            )));
+        }
+        Ok(requested)
+    }
+
+    /// Resolve a requested `k` (`0` selects `coordinator_max_k`) against any
+    /// attached principal quota and the coordinator's `max_k`.
+    pub(crate) fn resolve_k(&self, requested: u32) -> Result<u32, Status> {
+        if requested == 0 {
+            let default_k = self.coordinator_max_k();
+            if let Some((principal, limit)) = self.principal_max_k() {
+                if default_k > limit {
+                    return Err(Status::resource_exhausted(format!(
+                        "principal {principal:?}: k is unset, which means the coordinator default \
+                         k={default_k}, above its max_k={limit}; send an explicit k"
+                    )));
+                }
+            }
+            return Ok(default_k);
+        }
+        self.check_depth(requested, "k")
     }
 }

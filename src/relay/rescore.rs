@@ -137,9 +137,13 @@ impl RelayService {
             // The root sends every candidate to every shard and each
             // shard answers for the ids it owns; only a child that owns
             // some is asked for them.
-            let mut requested = req.candidate_ids.clone();
-            let mut seen = HashSet::with_capacity(requested.len());
-            requested.retain(|id| seen.insert(*id));
+            let mut requested = req.candidate_ids;
+            if requested.is_sorted() {
+                requested.dedup();
+            } else {
+                let mut seen = HashSet::with_capacity(requested.len());
+                requested.retain(|id| seen.insert(*id));
+            }
             let claim = (
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation[..],
@@ -151,7 +155,9 @@ impl RelayService {
             let requests = by_child
                 .into_iter()
                 .zip(&opened.claims)
-                .map(|(candidate_ids, claim)| {
+                .map(|(mut candidate_ids, claim)| {
+                    candidate_ids.sort_unstable();
+                    candidate_ids.dedup();
                     Some(crate::pb::ExactVectorRescoreRequest {
                         vector: req.vector.clone(),
                         candidate_ids,

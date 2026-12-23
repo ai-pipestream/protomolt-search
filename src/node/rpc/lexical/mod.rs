@@ -11,13 +11,18 @@ impl NodeServiceImpl {
         request: Request<crate::pb::ExpandTermPrefixRequest>,
     ) -> Result<Response<crate::pb::ExpandTermPrefixResponse>, Status> {
         crate::metrics::timed(Route::ExpandTermPrefix, request, |request| async move {
+            let service = self.clone();
             let req = request.into_inner();
-            let result = self.scan_dictionary(
-                &req.field,
-                &req.prefix,
-                req.cap as usize,
-                req.visibility.as_ref(),
-            )?;
+            let result = tokio::task::spawn_blocking(move || {
+                service.scan_dictionary(
+                    &req.field,
+                    &req.prefix,
+                    req.cap as usize,
+                    req.visibility.as_ref(),
+                )
+            })
+            .await
+            .map_err(|e| Status::internal(format!("expand term prefix task failed: {e}")))??;
             Ok(Response::new(crate::pb::ExpandTermPrefixResponse {
                 terms: result.entries.into_iter().map(|entry| entry.term).collect(),
                 count: result.count,
@@ -42,8 +47,13 @@ impl NodeServiceImpl {
                     "max_scan must be positive: it bounds the dictionary scan",
                 ));
             }
-            self.scan_dictionary(&req.field, &req.prefix, cap, req.visibility.as_ref())
-                .map(Response::new)
+            let service = self.clone();
+            tokio::task::spawn_blocking(move || {
+                service.scan_dictionary(&req.field, &req.prefix, cap, req.visibility.as_ref())
+            })
+            .await
+            .map_err(|e| Status::internal(format!("suggest terms task failed: {e}")))?
+            .map(Response::new)
         })
         .await
     }

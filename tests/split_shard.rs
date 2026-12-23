@@ -17,6 +17,7 @@ use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::node_agent::{NodeAgent, NodeAgentConfig, ServedShard};
 use pipestream_search::pb::cluster_control_client::ClusterControlClient;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
+use pipestream_search::pb::node_service_server::NodeService;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, Bm25SearchRequest, ClusterPlan, FacetValue,
@@ -29,6 +30,9 @@ use tonic::Request;
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
+
+#[path = "split_shard/sub_range.rs"]
+mod sub_range;
 
 const DOCS: usize = 40;
 const COURTS: [&str; 4] = ["scotus", "ca9", "ca5", "nysd"];

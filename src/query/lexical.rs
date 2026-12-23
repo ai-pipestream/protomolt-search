@@ -3,7 +3,7 @@
 use tonic::Status;
 
 use super::pool::{answer_pool, Answer, Routed};
-use super::rerank::{turbo_rerank, RerankSources};
+use super::rerank::{runs_stage2_rerank, turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
 use super::run::Run;
 use crate::pb::{Bm25SearchRequest, Bm25SearchResponse, LexicalQuery, QueryHit};
@@ -31,14 +31,18 @@ pub(super) async fn execute_lexical(
         synonym_expansions.extend(bound.synonym_expansions.iter().cloned());
     }
     let mut hits = lexical_hits(&run, id, &response)?;
-    let reranked = turbo_rerank(
-        &base,
-        &query.text,
-        &RerankSources::disabled(),
-        None,
-        &mut hits,
-    )
-    .await?;
+    let reranked = if runs_stage2_rerank(base.coordinator, &base.plan.shape) {
+        turbo_rerank(
+            &base,
+            &query.text,
+            &RerankSources::disabled(),
+            None,
+            &mut hits,
+        )
+        .await?
+    } else {
+        false
+    };
     let route = if reranked {
         "bm25_search:turbo_rerank"
     } else {

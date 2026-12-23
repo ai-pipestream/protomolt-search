@@ -424,7 +424,7 @@ async fn collapse_with_stage2_reranker_stitches_cursor_pages_bitwise_inside_sele
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deepening_collapse_cursor_starts_at_rank_plus_k_and_clamps_to_max_k() {
+async fn deepening_collapse_cursor_starts_at_rank_plus_k_and_refuses_past_max_k() {
     let fleet = start_fleet().await;
     let expected: &[&[u32]] = &[&[1], &[2, 4], &[3, 6], &[4, 8], &[5, 10], &[6, 12]];
     for (label, sel) in fleet.leaves() {
@@ -445,8 +445,23 @@ async fn deepening_collapse_cursor_starts_at_rank_plus_k_and_clamps_to_max_k() {
         let capped = fleet.coord.clone().with_max_k(3);
         let p1 = q_ok(&capped, req(2, 0, sel.clone(), "")).await;
         fleet.assert_depths(&[2, 3], label);
-        let p2 = q_ok(&capped, req(2, 0, sel, &p1.next_cursor)).await;
+        // The resumed page needs groups 3 and 4; the pool clamps to
+        // max_k=3, holds fewer, and groups past it exist (the oracle has
+        // five), so the page refuses instead of ending empty.
+        let p2 = SearchService::query(&capped, Request::new(req(2, 0, sel, &p1.next_cursor)))
+            .await
+            .unwrap_err();
         fleet.assert_depths(&[3], label);
-        assert!(p2.hits.is_empty() && p2.next_cursor.is_empty(), "{label}");
+        assert_eq!(
+            p2.code(),
+            Code::InvalidArgument,
+            "{label}: {}",
+            p2.message()
+        );
+        assert!(
+            p2.message().contains("max_k=3") && p2.message().contains("--max-k"),
+            "{label}: {}",
+            p2.message()
+        );
     }
 }

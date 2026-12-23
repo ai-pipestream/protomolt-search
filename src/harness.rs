@@ -245,7 +245,9 @@ pub fn write_shards(
         shard.index.write(&path).map_err(std::io::Error::other)?;
         println!(
             "[[shards]]\nlisten = \"0.0.0.0:{}\"\nindex = \"{}\"\nslot_offset = {}\n\
-             vector_field = \"TODO\"  # the name vector reads must give\n",
+             vector_field = \"TODO\"  # the name vector reads must give\n\
+             # vector_embedding = {{ model = \"...\", dims = N, similarity = \"...\", normalize = \
+             ... }}  # TODO: the embedding the field holds; required, no default\n",
             base_port + i as u16,
             path.display(),
             shard.slot_offset

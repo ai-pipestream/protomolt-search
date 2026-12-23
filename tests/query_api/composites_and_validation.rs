@@ -43,6 +43,39 @@ async fn filters_ride_the_and_wrapper_and_conjoin() {
     }
 }
 
+/// A filter leaf that is only whitespace is no predicate. Served, it
+/// would turn a filter-only selection into a walk of the whole corpus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn blank_filter_leaves_are_refused_in_every_selection_shape() {
+    let (coordinator, _qvec, _handles) = start_fleet().await;
+    let blank = || cel_filter("blank", " \n ");
+    let and = |clauses| composite(SelectionOperator::And, clauses, None);
+    let selections = [
+        ("browse", blank()),
+        ("lexical", and(vec![lexical_leaf("lex", "zebra"), blank()])),
+        ("joined", and(vec![cel_filter("f", "year >= 2"), blank()])),
+        (
+            "boolean",
+            boolean(vec![blank()], Vec::new(), Vec::new(), 0, None),
+        ),
+    ];
+    for (shape, selection) in selections {
+        let request = QueryRequest {
+            k: 4,
+            selection: Some(selection),
+            ..Default::default()
+        };
+        let err = query(&coordinator, request).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument, "{shape}");
+        assert!(
+            err.message()
+                .contains("\"blank\" has an empty CEL predicate"),
+            "{shape}: {}",
+            err.message()
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn composites_execute_their_fusion_modes() {
     let (coordinator, qvec, _handles) = start_fleet().await;

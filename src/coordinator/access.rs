@@ -30,9 +30,11 @@ impl CoordinatorServiceImpl {
         if view.is_none() && fields.is_none() {
             return Ok(scoped);
         }
-        // Corpus-wide lexicons and spellcheckers carry no visibility or field scope.
+        // Prebuilt lexicons and spellcheckers carry no document visibility scope.
         scoped.surface_lexicon = None;
+        scoped.field_surface_lexicons = None;
         scoped.spellchecker = None;
+        scoped.field_spellcheckers = None;
         crate::visibility::VisibilityScope::new(view)?;
         scoped.field_permissions = fields
             .map(|fields| {
@@ -55,6 +57,8 @@ impl CoordinatorServiceImpl {
                 | "term_suggest"
                 | "aggregate"
                 | "preview_documents"
+                | "list_collections"
+                | "health_summary"
         ) {
             return Err(Status::permission_denied(
                 "this route does not yet enforce document or field grants",
@@ -276,6 +280,28 @@ impl CoordinatorServiceImpl {
 
     pub fn max_k(&self) -> u32 {
         self.knobs.max_k()
+    }
+
+    /// Raw coordinator `--max-k` without per-request principal clamping.
+    pub(crate) fn coordinator_max_k(&self) -> u32 {
+        self.knobs.coordinator_max_k()
+    }
+
+    /// Return a request-scoped coordinator clone enforcing `principal`'s `max_k`
+    /// quota while sharing the coordinator's live knob atomics.
+    pub(crate) fn with_principal_max_k(&self, principal: Arc<str>, limit: u32) -> Self {
+        if limit == 0 {
+            return self.clone();
+        }
+        let mut scoped = self.clone();
+        scoped.knobs = self.knobs.with_principal_max_k(principal, limit);
+        scoped
+    }
+
+    /// Check `requested` against any attached principal `max_k` quota and the
+    /// coordinator's `max_k`.
+    pub(crate) fn check_depth(&self, requested: u32, label: &str) -> Result<u32, Status> {
+        self.knobs.check_depth(requested, label)
     }
 
     /// The term-stats cache, exposed for tests (`fetch_count` is how a

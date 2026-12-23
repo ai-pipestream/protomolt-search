@@ -390,6 +390,17 @@ ranges, or mismatched scoring fingerprints fail loudly.
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
 
+   `--split=N` divides the whole hash space, so this baseline fits a source
+   that covers `0..=u64::MAX` (the only shard of its map, or of its
+   placement leaf). The live map must still state that range on the
+   source's entry (`hash_lo = 0`, `hash_hi = 18446744073709551615`): step 3
+   takes the range from the map, and a source entry without `hash_lo` and
+   `hash_hi` is refused there, even when it is the only shard. For a source that covers a part of the hash space this
+   tool has no baseline: step 3 refuses children that do not tile the
+   source's own range. Split such a shard with the node agent's
+   `SPLIT_SHARD` ([cluster-control.md](cluster-control.md), "Shard split"),
+   which builds its baseline over the source's range.
+
 2. Start the child images on disjoint ports. Copy the emitted shard map to a
    staging path and replace each `addr = "TODO"`; do not place this staging
    map at the coordinator's live `--shard-map` path.
@@ -399,15 +410,25 @@ ranges, or mismatched scoring fingerprints fail loudly.
    ```bash
    cargo run --release --example live_reshard -- init \
      --source=http://old:50051 --cutoff=/data/next/live-cutoff.toml \
-     --old-generation=7 --children-map=/data/next/staging-map.toml \
+     --shard-map=/etc/protomolt-search/shard-map.toml \
+     --children-map=/data/next/staging-map.toml \
      --state=/data/next/live.toml
    cargo run --release --example live_reshard -- catch-up \
      --state=/data/next/live.toml
    ```
 
+   `--shard-map` is the coordinator's live map, read only: `init` takes the
+   old generation and the source's hash range from it, and the children must
+   tile that range.
+
 4. Cut over. This freezes only generation-7 routed writes, applies and verifies
-   the final prefix, atomically writes the live map, publishes generation 8,
-   and releases writes:
+   the final prefix, atomically rewrites the live map with the children in the
+   source's entry (every other shard, the placement tree and the derived
+   columns stay as they are), publishes generation 8, and releases writes. A
+   live map that is missing, is not at generation 7, does not hold the
+   source at the range `init` recorded, or that the coordinator would not
+   serve with the children in it (a child at another shard's address, for
+   one) refuses before anything is frozen:
 
    ```bash
    cargo run --release --example live_reshard -- cutover \
