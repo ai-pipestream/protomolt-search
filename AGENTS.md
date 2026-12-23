@@ -42,7 +42,8 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
 
 - `tests/tree_hygiene.rs`: every hand-written `.rs`, `.ts`, `.js` and `.mjs` file
   under `src`, `crates`, `tests`, `examples`, `benchmarks`, `sidecars` and `ui`
-  stays <=600 lines; over 500 is printed as a warning, so split before 600.
+  aims for <=450 lines and stays <=600; over 450 is printed as a warning, so
+  split well before 600.
   Files already over 600 are listed in `tests/tree_hygiene/oversized.rs` at their
   size: they may shrink (lower the entry, delete it at <=600) but never grow.
   Never add or raise an entry; `code_hygiene` checks the list against the merge base.

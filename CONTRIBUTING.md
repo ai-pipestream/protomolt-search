@@ -122,8 +122,8 @@ The hygiene suites enforce the code ceilings:
 
 - hand-written `.rs`, `.ts`, `.js` and `.mjs` files under `src/`,
   `crates/`, `tests/`, `examples/`, `benchmarks/`, `sidecars/` and `ui/`
-  stay at or under 600 lines, and one over 500 is printed as a warning
-  (`tree_hygiene`). The test, example and benchmark files that were longer
+  aim for 450 lines or fewer and stay at or under 600; one over 450 is
+  printed as a warning (`tree_hygiene`). The test, example and benchmark files that were longer
   when the ceiling was set are listed in `tests/tree_hygiene/oversized.rs`
   at their size: a listed file may shrink, never grow, and the list may
   lose or lower entries, never gain or raise one;

@@ -1,8 +1,9 @@
 //! Source-tree hygiene: a line ceiling for every hand-written source file.
 //!
 //! Every `.rs`, `.ts`, `.js` and `.mjs` file under [`ROOTS`] stays at or under
-//! [`CEILING`] lines. A file over [`WARN_AT`] passes and is printed as a
-//! warning on every run. Generated files ([`GENERATED`]) are not measured.
+//! [`CEILING`] lines. The target is [`WARN_AT`] lines or fewer, with 600 to
+//! 800 rare: a file over the target passes and is printed as a warning on
+//! every run. Generated files ([`GENERATED`]) are not measured.
 //!
 //! The files that were already past the ceiling when it was set are listed in
 //! `tree_hygiene/oversized.rs`, each with its size that day as its own
@@ -23,8 +24,8 @@ use oversized::OVERSIZED;
 
 /// The most lines a file may have.
 const CEILING: usize = 600;
-/// A file over this many lines is reported as a warning.
-const WARN_AT: usize = 500;
+/// The size to aim for; a file over it is reported as a warning.
+const WARN_AT: usize = 450;
 
 /// The directories (and single files) walked, relative to the package root.
 const ROOTS: &[&str] = &[
