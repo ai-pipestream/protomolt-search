@@ -298,16 +298,13 @@ async fn document_visibility_grant_never_leaks_hidden_lexicon_or_spellchecker_te
 #[tokio::test]
 async fn field_permissions_grant_never_leaks_secret_field_lexicon_or_spellchecker_terms() {
     let owner = scoped_cluster().await;
-    let owner_spell = call_term_suggest(
-        &owner,
-        false,
-        "public",
-        "classified criptogram",
-        TermSuggestMode::Missing,
-    )
-    .await
-    .unwrap();
-    assert!(candidate_terms(&owner_spell).contains(&"cryptogram"));
+    let query = "classified criptogram";
+    for (field, expected) in [("secret", true), ("public", false)] {
+        let spell = call_term_suggest(&owner, false, field, query, TermSuggestMode::Missing)
+            .await
+            .unwrap();
+        assert_eq!(candidate_terms(&spell).contains(&"cryptogram"), expected);
+    }
 
     for restrict_docs in [false, true] {
         let reader = collection_reader(
@@ -322,15 +319,10 @@ async fn field_permissions_grant_never_leaks_secret_field_lexicon_or_spellchecke
                 .code(),
             Code::PermissionDenied
         );
-        let secret_err = call_term_suggest(
-            &reader,
-            true,
-            "secret",
-            "classified criptogram",
-            TermSuggestMode::Missing,
-        )
-        .await
-        .unwrap_err();
+        let secret_err =
+            call_term_suggest(&reader, true, "secret", query, TermSuggestMode::Missing)
+                .await
+                .unwrap_err();
         assert_eq!(secret_err.code(), Code::PermissionDenied);
 
         for prefix in ["class", "Classified", "confid", "Confidentia"] {
@@ -338,7 +330,7 @@ async fn field_permissions_grant_never_leaks_secret_field_lexicon_or_spellchecke
         }
 
         for mode in [TermSuggestMode::Missing, TermSuggestMode::Always] {
-            let spell = call_term_suggest(&reader, true, "public", "classified criptogram", mode)
+            let spell = call_term_suggest(&reader, true, "public", query, mode)
                 .await
                 .unwrap();
             let cands = candidate_terms(&spell);
