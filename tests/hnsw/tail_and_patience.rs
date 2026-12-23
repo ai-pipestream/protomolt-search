@@ -2,6 +2,49 @@
 
 use super::*;
 
+/// Start a graph shard at `start` holding `per_shard` documents and their
+/// vectors from `corpus`, left unflushed.
+async fn start_unsealed_shard(
+    start: usize,
+    per_shard: usize,
+    corpus: &[f32],
+) -> (
+    String,
+    tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+) {
+    let (addr, handle) = start_node(
+        graph_index(),
+        NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
+            slot_offset: start as u64,
+            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let (tx, rx) = mpsc::channel(per_shard);
+    for i in 0..per_shard {
+        tx.send(AddDocumentsRequest {
+            text: format!("unsealed doc {}", start + i),
+            analysis: Some(body_spec()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+    drop(tx);
+    client.add_documents(ReceiverStream::new(rx)).await.unwrap();
+    client
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
+            DIM as u32,
+        )]))
+        .await
+        .unwrap();
+    (addr, handle)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unsealed_tail_enumerates_until_flushed() {
     let per_shard = 400usize;
@@ -12,37 +55,7 @@ async fn unsealed_tail_enumerates_until_flushed() {
     let mut handles = Vec::new();
     for shard in 0..SHARDS {
         let start = shard * per_shard;
-        let (addr, handle) = start_node(
-            graph_index(),
-            NodeConfig {
-                vector_embedding: pipestream_search::harness::test_embedding(DIM),
-                slot_offset: start as u64,
-                analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        let (tx, rx) = mpsc::channel(per_shard);
-        for i in 0..per_shard {
-            tx.send(AddDocumentsRequest {
-                text: format!("unsealed doc {}", start + i),
-                analysis: Some(body_spec()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        }
-        drop(tx);
-        client.add_documents(ReceiverStream::new(rx)).await.unwrap();
-        client
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
-                dim: DIM as u32,
-            }]))
-            .await
-            .unwrap();
+        let (addr, handle) = start_unsealed_shard(start, per_shard, &corpus).await;
         addrs.push(addr);
         handles.push(handle);
     }

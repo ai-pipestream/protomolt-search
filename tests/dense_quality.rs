@@ -96,11 +96,10 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         ))
         .await
         .unwrap();
-        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: fixture.corpus[start * DIM..(start + rows) * DIM].to_vec(),
-            dim: DIM as u32,
-        }]))
+        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            fixture.corpus[start * DIM..(start + rows) * DIM].to_vec(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
         node.flush(FlushRequest {}).await.unwrap();

@@ -90,11 +90,9 @@ impl Node {
         vectors[DIM] = -value;
         assert_eq!(
             client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                    vectors,
-                    dim: DIM as u32,
-                    materialized_rows: Vec::new(),
-                }]))
+                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                    vectors, DIM as u32
+                )]))
                 .await
                 .unwrap()
                 .into_inner()

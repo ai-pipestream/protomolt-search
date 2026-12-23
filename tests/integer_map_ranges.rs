@@ -261,6 +261,81 @@ async fn verify(addresses: Vec<String>, fused_supported: bool) {
         }
     }
 }
+/// Write row `row`: its row number, its signed and unsigned map entries and
+/// its vector, flushing after the second row of each five so the shard seals
+/// mid-range.
+async fn write_row(
+    client: &mut pipestream_search::pb::node_service_client::NodeServiceClient<
+        tonic::transport::Channel,
+    >,
+    row: usize,
+) {
+    let keys = if row % 5 < 2 {
+        vec!["", KEY]
+    } else {
+        vec!["", "a", KEY]
+    };
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            integers: vec![pb::IntegerValue {
+                field: "row".into(),
+                value: row as i64,
+            }],
+            map_integers: keys
+                .iter()
+                .flat_map(|key| {
+                    I[row].map(|value| pb::MapIntegerEntry {
+                        field: "signed".into(),
+                        key: (*key).into(),
+                        value,
+                    })
+                })
+                .collect(),
+            map_unsigned_integers: keys
+                .iter()
+                .flat_map(|key| {
+                    U[row].map(|value| pb::MapUnsignedIntegerEntry {
+                        field: "unsigned".into(),
+                        key: (*key).into(),
+                        value,
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 712 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+    if row % 5 == 1 {
+        client.flush(pb::FlushRequest {}).await.unwrap();
+    }
+}
+
+/// The shard holding rows `rows`: persisted with a log, sealing every second
+/// document, with the row column and both map columns declared.
+fn range_config(dir: &std::path::Path, rows: &std::ops::Range<usize>) -> NodeConfig {
+    NodeConfig {
+        index_path: Some(dir.join(format!("{}.tv", rows.start))),
+        wal: true,
+        wal_buckets: 2,
+        slot_offset: rows.start as u64,
+        seal_tail_docs: 2,
+        integer_fields: vec!["row".into()],
+        map_integer_fields: vec!["signed".into()],
+        map_unsigned_integer_fields: vec!["unsigned".into()],
+        analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        ..Default::default()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn integer_map_ranges_compose_through_relays_and_compaction() {
     use pipestream_search::{harness::start_relay, pb::node_service_client::NodeServiceClient};
@@ -272,18 +347,7 @@ async fn integer_map_ranges_compose_through_relays_and_compaction() {
     let mut addresses = vec![];
     let mut handles = vec![];
     for rows in [0..5, 5..10, 10..10] {
-        let config = NodeConfig {
-            index_path: Some(dir.join(format!("{}.tv", rows.start))),
-            wal: true,
-            wal_buckets: 2,
-            slot_offset: rows.start as u64,
-            seal_tail_docs: 2,
-            integer_fields: vec!["row".into()],
-            map_integer_fields: vec!["signed".into()],
-            map_unsigned_integer_fields: vec!["unsigned".into()],
-            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
-            ..Default::default()
-        };
+        let config = range_config(&dir, &rows);
         let (addr, handle) = common::start_empty_node(config.clone()).await;
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         client
@@ -293,54 +357,7 @@ async fn integer_map_ranges_compose_through_relays_and_compaction() {
             .await
             .unwrap();
         for row in rows.clone() {
-            let keys = if row % 5 < 2 {
-                vec!["", KEY]
-            } else {
-                vec!["", "a", KEY]
-            };
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    integers: vec![pb::IntegerValue {
-                        field: "row".into(),
-                        value: row as i64,
-                    }],
-                    map_integers: keys
-                        .iter()
-                        .flat_map(|key| {
-                            I[row].map(|value| pb::MapIntegerEntry {
-                                field: "signed".into(),
-                                key: (*key).into(),
-                                value,
-                            })
-                        })
-                        .collect(),
-                    map_unsigned_integers: keys
-                        .iter()
-                        .flat_map(|key| {
-                            U[row].map(|value| pb::MapUnsignedIntegerEntry {
-                                field: "unsigned".into(),
-                                key: (*key).into(),
-                                value,
-                            })
-                        })
-                        .collect(),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 712 + row as u64),
-                }]))
-                .await
-                .unwrap();
-            if row % 5 == 1 {
-                client.flush(pb::FlushRequest {}).await.unwrap();
-            }
+            write_row(&mut client, row).await;
         }
         configs.push(config);
         addresses.push(addr);

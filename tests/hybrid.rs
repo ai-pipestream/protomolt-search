@@ -97,13 +97,9 @@ async fn add_vectors(addr: &str, vectors: Vec<f32>) {
     let (tx, rx) = mpsc::channel(4);
     // dim is sent explicitly: harmless when the shard already knows it
     // (validated then), required for a from-scratch shard.
-    tx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors,
-        dim: DIM as u32,
-    })
-    .await
-    .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
+        .await
+        .unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
 }

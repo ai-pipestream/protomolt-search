@@ -338,6 +338,37 @@ async fn verify(addresses: Vec<String>, mono: String) {
         let _ = h.await;
     }
 }
+/// Write row `row`: its text, its row number, its counter when it has one,
+/// and its vector.
+async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, row: usize) {
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: vec!["word"; 1 + row % 3].join(" "),
+            analysis: Some(body_spec()),
+            integers: vec![pb::IntegerValue {
+                field: "row".into(),
+                value: row as i64,
+            }],
+            unsigned_integers: value(row)
+                .map(|v| pb::UnsignedIntegerValue {
+                    field: "counter".into(),
+                    value: v,
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 412 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unsigned_scores_explanations_and_signals_survive_relays_and_compaction() {
     let (shift, scale) = common::fit_calibration(8, 4, &common::unit_vectors(64, 8, 92171));
@@ -377,33 +408,7 @@ async fn unsigned_scores_explanations_and_signals_survive_relays_and_compaction(
             shard as usize * 8..shard as usize * 8 + 8
         };
         for row in rows {
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: vec!["word"; 1 + row % 3].join(" "),
-                    analysis: Some(body_spec()),
-                    integers: vec![pb::IntegerValue {
-                        field: "row".into(),
-                        value: row as i64,
-                    }],
-                    unsigned_integers: value(row)
-                        .map(|v| pb::UnsignedIntegerValue {
-                            field: "counter".into(),
-                            value: v,
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 412 + row as u64),
-                }]))
-                .await
-                .unwrap();
+            write_row(&mut client, row).await;
         }
         client.flush(pb::FlushRequest {}).await.unwrap();
         configs.push(config);

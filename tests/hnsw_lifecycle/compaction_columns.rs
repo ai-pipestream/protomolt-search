@@ -1,43 +1,28 @@
 //! Multi-segment HNSW compaction with concurrent readers and fresh facet/numeric rows.
 
 use super::*;
+use pipestream_search::pb::{
+    filter_query, CompositeSearchStrategy, FacetValue, FilterQuery, IntegerValue, NumericValue,
+    SelectionOperator,
+};
+use std::sync::atomic::{AtomicBool, Ordering as Atomic};
+use std::sync::Arc;
 
-/// Multi-segment HNSW compaction merges linked segments via donor transplant +
-/// Join-set merge under concurrent readers, and rebuilds lazy
-/// `FacetRows` and `NumberRows` structures fresh against post-remap local doc
-/// IDs so filtered queries never return stale pre-remap rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
-    use pipestream_search::hnsw::HnswIndex;
-    use pipestream_search::pb::{
-        filter_query, CompositeSearchStrategy, FacetValue, FilterQuery, IntegerValue, NumericValue,
-        SelectionOperator,
-    };
-    use std::sync::atomic::{AtomicBool, Ordering as Atomic};
-    use std::sync::Arc;
+#[derive(Clone)]
+struct TypedRow {
+    text: String,
+    court: &'static str,
+    year: i64,
+    pages: f64,
+    vector: Vec<f32>,
+}
 
-    #[derive(Clone)]
-    struct TypedRow {
-        text: String,
-        court: &'static str,
-        year: i64,
-        pages: f64,
-        vector: Vec<f32>,
-    }
+type RowPred = fn(&TypedRow) -> bool;
 
-    let dir = tempdir("merge-columns");
-    let path = dir.join("shard.hnsw");
-    let node_cfg = || NodeConfig {
-        vector_embedding: pipestream_search::harness::test_embedding(DIM),
-        wal_buckets: 1,
-        facet_fields: vec!["court".into()],
-        integer_fields: vec!["year".into()],
-        numeric_fields: vec!["pages".into()],
-        ..config(&path, true, true)
-    };
-    let (addr, handle) = start_empty_node(node_cfg()).await;
-    configure(&addr).await;
-
+/// Write four sealed segments of 320 rows each (at least MIN_GRAPH_ROWS)
+/// and an unsealed tail of 60, each row with a court, year, page count and
+/// vector. Returns the rows by id.
+async fn write_four_segments_and_a_tail(addr: &str) -> BTreeMap<u64, TypedRow> {
     let courts = ["scotus", "ca9", "ca2"];
     let mut live: BTreeMap<u64, TypedRow> = BTreeMap::new();
     // 4 sealed segments of 320 rows each (>= MIN_GRAPH_ROWS) plus 60 unsealed tail rows.
@@ -80,18 +65,16 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
                 vector: v,
             });
         }
-        let mut cli = client(&addr).await;
+        let mut cli = client(addr).await;
         let d_res = cli
             .add_documents(tokio_stream::iter(docs))
             .await
             .unwrap()
             .into_inner();
         let v_res = cli
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vecs,
-                dim: DIM as u32,
-            }]))
+            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                vecs, DIM as u32,
+            )]))
             .await
             .unwrap()
             .into_inner();
@@ -100,9 +83,192 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
             live.insert(d_res.first_id + off as u64, r);
         }
         if seg_idx < 4 {
-            flush(&addr).await;
+            flush(addr).await;
         }
     }
+    live
+}
+
+/// The dense leaf for `q_vec` AND the CEL filter `cel_expr`, top `K`.
+fn filtered_query(q_vec: &[f32], cel_expr: &str) -> QueryRequest {
+    QueryRequest {
+        k: K as u32,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
+                operator: SelectionOperator::And as i32,
+                clauses: vec![
+                    speed_dense_leaf(q_vec),
+                    SelectionQuery {
+                        node: Some(selection_query::Node::Filter(FilterQuery {
+                            id: "flt".into(),
+                            predicate: Some(filter_query::Predicate::Cel(cel_expr.into())),
+                        })),
+                    },
+                ],
+                scoring: None,
+            })),
+        }),
+        ..Default::default()
+    }
+}
+
+/// For each predicate and probe, the filtered query returns only live rows
+/// that pass the predicate, each with its exact score, at a recall of all
+/// but two of the exact filtered top `K`.
+async fn verify_filtered(
+    stage: &'static str,
+    addr: &str,
+    live: &BTreeMap<u64, TypedRow>,
+    probes: &[Vec<f32>],
+    predicates: &[(&str, RowPred)],
+) {
+    let coord = coordinator(addr);
+    let mut cli = client(addr).await;
+    for (p_idx, &(cel_expr, pred)) in predicates.iter().enumerate() {
+        for (q_idx, q_vec) in probes.iter().enumerate() {
+            let resp = coord
+                .query(Request::new(filtered_query(q_vec, cel_expr)))
+                .await
+                .unwrap()
+                .into_inner();
+            let docs = cli
+                .get_documents(GetDocumentsRequest {
+                    doc_ids: resp.hits.iter().map(|h| h.doc_id).collect(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner()
+                .documents;
+            let text_by_id: BTreeMap<u64, String> =
+                docs.into_iter().map(|d| (d.doc_id, d.text)).collect();
+            let by_text: BTreeMap<&str, &TypedRow> =
+                live.values().map(|r| (r.text.as_str(), r)).collect();
+
+            let mut exact: Vec<(&str, f32)> = live
+                .values()
+                .filter(|r| pred(r))
+                .map(|r| (r.text.as_str(), dot(&r.vector, q_vec)))
+                .collect();
+            exact.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+            exact.truncate(K);
+
+            assert_eq!(
+                resp.hits.len(),
+                exact.len(),
+                "{stage} pred={p_idx} q={q_idx}"
+            );
+            let mut got_texts = Vec::with_capacity(resp.hits.len());
+            for hit in &resp.hits {
+                let txt = text_by_id
+                    .get(&hit.doc_id)
+                    .unwrap_or_else(|| panic!("{stage}: missing doc {}", hit.doc_id));
+                let row = by_text
+                    .get(txt.as_str())
+                    .unwrap_or_else(|| panic!("{stage}: returned deleted row {txt}"));
+                assert!(pred(row), "{stage}: row {txt} failed predicate {cel_expr}");
+                assert_eq!(
+                    hit.score.to_bits(),
+                    dot(&row.vector, q_vec).to_bits(),
+                    "{stage}: exact score mismatch on {txt}"
+                );
+                got_texts.push(txt.as_str());
+            }
+            let recall_hits = exact.iter().filter(|(t, _)| got_texts.contains(t)).count();
+            assert!(
+                recall_hits >= exact.len().saturating_sub(2),
+                "{stage} pred={p_idx} q={q_idx}: recall {recall_hits}/{}",
+                exact.len()
+            );
+        }
+    }
+}
+
+/// A reader that queries `probe` (unary and streamed) until `stop` is set,
+/// tolerating only the refusal a cutover causes. Returns its iterations.
+fn spawn_reader(
+    addr: String,
+    probe: Vec<f32>,
+    stop: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<usize> {
+    tokio::spawn(async move {
+        let coord = coordinator(&addr);
+        let mut iterations = 0usize;
+        while !stop.load(Atomic::Relaxed) {
+            let q_res = coord
+                .query(Request::new(QueryRequest {
+                    k: K as u32,
+                    selection: Some(speed_dense_leaf(&probe)),
+                    ..Default::default()
+                }))
+                .await;
+            match q_res {
+                Ok(resp) => assert_eq!(resp.into_inner().hits.len(), K),
+                // Two-phase Query rightly rejects cross-cutover slot reuse when
+                // `stats_epoch` advances between scan and document fetch.
+                Err(st)
+                    if st.code() == Code::FailedPrecondition
+                        && st.message().contains("query data changed during execution") =>
+                {
+                    continue;
+                }
+                Err(st) => panic!("unexpected concurrent Query error during compaction: {st:?}"),
+            }
+            let s_hits = streamed(&coord, "concurrent-compact", &probe, K).await;
+            assert_eq!(s_hits.len(), K);
+            iterations += 1;
+            tokio::task::yield_now().await;
+        }
+        iterations
+    })
+}
+
+/// Compact the shard while a reader queries `probe`: the reader runs at
+/// least once, and the compaction reports 1340 rows before, `live_rows`
+/// after and `doomed` tombstones reclaimed.
+async fn compact_under_a_reader(addr: &str, probe: &[f32], live_rows: usize, doomed: usize) {
+    // Concurrent background reader during CompactShard cutover.
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader_task = spawn_reader(addr.to_string(), probe.to_vec(), Arc::clone(&stop));
+
+    let mut req = Request::new(CompactShardRequest::default());
+    req.set_timeout(Duration::from_secs(600));
+    let compacted = client(addr)
+        .await
+        .compact_shard(req)
+        .await
+        .unwrap()
+        .into_inner();
+    stop.store(true, Atomic::Relaxed);
+    let concurrent_reads = reader_task.await.unwrap();
+    assert!(concurrent_reads > 0);
+    assert_eq!(compacted.rows_before, 1340);
+    assert_eq!(compacted.rows_after as usize, live_rows);
+    assert_eq!(compacted.tombstones_reclaimed as usize, doomed);
+}
+
+/// Multi-segment HNSW compaction merges linked segments via donor transplant +
+/// Join-set merge under concurrent readers, and rebuilds lazy
+/// `FacetRows` and `NumberRows` structures fresh against post-remap local doc
+/// IDs so filtered queries never return stale pre-remap rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
+    use pipestream_search::hnsw::HnswIndex;
+
+    let dir = tempdir("merge-columns");
+    let path = dir.join("shard.hnsw");
+    let node_cfg = || NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        wal_buckets: 1,
+        facet_fields: vec!["court".into()],
+        integer_fields: vec!["year".into()],
+        numeric_fields: vec!["pages".into()],
+        ..config(&path, true, true)
+    };
+    let (addr, handle) = start_empty_node(node_cfg()).await;
+    configure(&addr).await;
+
+    let mut live = write_four_segments_and_a_tail(&addr).await;
 
     // Delete ~25% of rows across all segments + tail so every post-compaction ID shifts.
     let doomed: Vec<u64> = (0..1340u64).filter(|id| id % 4 == 1).collect();
@@ -121,27 +287,6 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
     }
 
     let c = coordinator(&addr);
-    let filtered_query = |q_vec: &[f32], cel_expr: &str| QueryRequest {
-        k: K as u32,
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-                operator: SelectionOperator::And as i32,
-                clauses: vec![
-                    speed_dense_leaf(q_vec),
-                    SelectionQuery {
-                        node: Some(selection_query::Node::Filter(FilterQuery {
-                            id: "flt".into(),
-                            predicate: Some(filter_query::Predicate::Cel(cel_expr.into())),
-                        })),
-                    },
-                ],
-                scoring: None,
-            })),
-        }),
-        ..Default::default()
-    };
-
-    type RowPred = fn(&TypedRow) -> bool;
     let predicates: &[(&str, RowPred)] = &[
         ("court == 'ca9'", |r| r.court == "ca9"),
         (
@@ -155,131 +300,14 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
 
     let probes = queries(6, 0x99C0_AA00);
     // Warm lazy FacetRows and NumberRows caches before compaction and verify pre-compaction recall.
-    let verify_filtered = |stage: &'static str| {
-        let addr_cl = addr.clone();
-        let live_ref = &live;
-        let probes_ref = &probes;
-        async move {
-            let coord = coordinator(&addr_cl);
-            let mut cli = client(&addr_cl).await;
-            for (p_idx, &(cel_expr, pred)) in predicates.iter().enumerate() {
-                for (q_idx, q_vec) in probes_ref.iter().enumerate() {
-                    let resp = coord
-                        .query(Request::new(filtered_query(q_vec, cel_expr)))
-                        .await
-                        .unwrap()
-                        .into_inner();
-                    let docs = cli
-                        .get_documents(GetDocumentsRequest {
-                            doc_ids: resp.hits.iter().map(|h| h.doc_id).collect(),
-                            ..Default::default()
-                        })
-                        .await
-                        .unwrap()
-                        .into_inner()
-                        .documents;
-                    let text_by_id: BTreeMap<u64, String> =
-                        docs.into_iter().map(|d| (d.doc_id, d.text)).collect();
-                    let by_text: BTreeMap<&str, &TypedRow> =
-                        live_ref.values().map(|r| (r.text.as_str(), r)).collect();
+    verify_filtered("pre-compact", &addr, &live, &probes, predicates).await;
 
-                    let mut exact: Vec<(&str, f32)> = live_ref
-                        .values()
-                        .filter(|r| pred(r))
-                        .map(|r| (r.text.as_str(), dot(&r.vector, q_vec)))
-                        .collect();
-                    exact.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
-                    exact.truncate(K);
-
-                    assert_eq!(
-                        resp.hits.len(),
-                        exact.len(),
-                        "{stage} pred={p_idx} q={q_idx}"
-                    );
-                    let mut got_texts = Vec::with_capacity(resp.hits.len());
-                    for hit in &resp.hits {
-                        let txt = text_by_id
-                            .get(&hit.doc_id)
-                            .unwrap_or_else(|| panic!("{stage}: missing doc {}", hit.doc_id));
-                        let row = by_text
-                            .get(txt.as_str())
-                            .unwrap_or_else(|| panic!("{stage}: returned deleted row {txt}"));
-                        assert!(pred(row), "{stage}: row {txt} failed predicate {cel_expr}");
-                        assert_eq!(
-                            hit.score.to_bits(),
-                            dot(&row.vector, q_vec).to_bits(),
-                            "{stage}: exact score mismatch on {txt}"
-                        );
-                        got_texts.push(txt.as_str());
-                    }
-                    let recall_hits = exact.iter().filter(|(t, _)| got_texts.contains(t)).count();
-                    assert!(
-                        recall_hits >= exact.len().saturating_sub(2),
-                        "{stage} pred={p_idx} q={q_idx}: recall {recall_hits}/{}",
-                        exact.len()
-                    );
-                }
-            }
-        }
-    };
-
-    verify_filtered("pre-compact").await;
-
-    // Concurrent background reader during CompactShard cutover.
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_reader = Arc::clone(&stop);
-    let reader_addr = addr.clone();
-    let reader_probe = probes[0].clone();
-    let reader_task = tokio::spawn(async move {
-        let coord = coordinator(&reader_addr);
-        let mut iterations = 0usize;
-        while !stop_reader.load(Atomic::Relaxed) {
-            let q_res = coord
-                .query(Request::new(QueryRequest {
-                    k: K as u32,
-                    selection: Some(speed_dense_leaf(&reader_probe)),
-                    ..Default::default()
-                }))
-                .await;
-            match q_res {
-                Ok(resp) => assert_eq!(resp.into_inner().hits.len(), K),
-                // Two-phase Query rightly rejects cross-cutover slot reuse when
-                // `stats_epoch` advances between scan and document fetch.
-                Err(st)
-                    if st.code() == Code::FailedPrecondition
-                        && st.message().contains("query data changed during execution") =>
-                {
-                    continue;
-                }
-                Err(st) => panic!("unexpected concurrent Query error during compaction: {st:?}"),
-            }
-            let s_hits = streamed(&coord, "concurrent-compact", &reader_probe, K).await;
-            assert_eq!(s_hits.len(), K);
-            iterations += 1;
-            tokio::task::yield_now().await;
-        }
-        iterations
-    });
-
-    let mut req = Request::new(CompactShardRequest::default());
-    req.set_timeout(Duration::from_secs(600));
-    let compacted = client(&addr)
-        .await
-        .compact_shard(req)
-        .await
-        .unwrap()
-        .into_inner();
-    stop.store(true, Atomic::Relaxed);
-    let concurrent_reads = reader_task.await.unwrap();
-    assert!(concurrent_reads > 0);
-    assert_eq!(compacted.rows_before, 1340);
-    assert_eq!(compacted.rows_after as usize, live.len());
-    assert_eq!(compacted.tombstones_reclaimed as usize, doomed.len());
+    compact_under_a_reader(&addr, &probes[0], live.len(), doomed.len()).await;
 
     // Post-compaction filtered queries must build FacetRows and NumberRows fresh
     // on the merged segment and return the exact live filtered rows.
     let _ = &c;
-    verify_filtered("post-compact").await;
+    verify_filtered("post-compact", &addr, &live, &probes, predicates).await;
 
     handle.abort();
     let root = segments_root(&path);

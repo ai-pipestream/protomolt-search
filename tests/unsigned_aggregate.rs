@@ -252,6 +252,46 @@ async fn verify(addresses: Vec<String>) {
     check_response(result.aggregate.as_ref().unwrap(), &VALUES);
 }
 
+/// Write row `row`: its facets, its counter when it has one, and its vector.
+async fn write_row(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    row: usize,
+    value: &Option<u64>,
+) {
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            facets: vec![
+                pb::FacetValue {
+                    field: "row".into(),
+                    value: row.to_string(),
+                },
+                pb::FacetValue {
+                    field: "group".into(),
+                    value: if row.is_multiple_of(2) { "even" } else { "odd" }.into(),
+                },
+            ],
+            unsigned_integers: value
+                .map(|v| pb::UnsignedIntegerValue {
+                    field: "counter".into(),
+                    value: v,
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 816 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unsigned_folds_and_percentiles_survive_reopen_compaction_and_query_pools() {
     let (shift, scale) = common::fit_calibration(8, 4, &common::unit_vectors(64, 8, 21572));
@@ -286,39 +326,7 @@ async fn unsigned_folds_and_percentiles_survive_reopen_compaction_and_query_pool
             .await
             .unwrap();
         for (row, value) in VALUES.iter().enumerate().filter(|(i, _)| i / 6 == shard) {
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    facets: vec![
-                        pb::FacetValue {
-                            field: "row".into(),
-                            value: row.to_string(),
-                        },
-                        pb::FacetValue {
-                            field: "group".into(),
-                            value: if row % 2 == 0 { "even" } else { "odd" }.into(),
-                        },
-                    ],
-                    unsigned_integers: value
-                        .map(|v| pb::UnsignedIntegerValue {
-                            field: "counter".into(),
-                            value: v,
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 816 + row as u64),
-                }]))
-                .await
-                .unwrap();
+            write_row(&mut client, row, value).await;
         }
         client.flush(pb::FlushRequest {}).await.unwrap();
         configs.push(config);

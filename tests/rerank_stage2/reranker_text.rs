@@ -88,11 +88,10 @@ impl Fixture {
             link.add_documents(tokio_stream::iter(documents.collect::<Vec<_>>()))
                 .await
                 .unwrap_or_else(|e| panic!("shard {shard} documents: {e}"));
-            link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vectors[span.start * DIM..span.end * DIM].to_vec(),
-                dim: DIM as u32,
-            }]))
+            link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                vectors[span.start * DIM..span.end * DIM].to_vec(),
+                DIM as u32,
+            )]))
             .await
             .unwrap_or_else(|e| panic!("shard {shard} vectors: {e}"));
             nodes.push(node);

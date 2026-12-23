@@ -265,11 +265,7 @@ async fn build_shard_node(shard: usize, corpus: &[f32], cal: (&[f32], &[f32])) -
     });
     link.add_documents(tokio_stream::iter(docs)).await.unwrap();
     let vectors = corpus[shard * TIERS * DIM..(shard + 1) * TIERS * DIM].to_vec();
-    let vecs = pb::AddVectorsRequest {
-        vectors,
-        dim: DIM as u32,
-        ..Default::default()
-    };
+    let vecs = pb::AddVectorsRequest::vectors_only(vectors, DIM as u32);
     link.add_vectors(tokio_stream::iter([vecs])).await.unwrap();
     (*node).clone()
 }

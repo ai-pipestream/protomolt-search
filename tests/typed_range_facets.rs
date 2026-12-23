@@ -208,6 +208,90 @@ async fn verify(addresses: Vec<String>) {
         let _ = h.await;
     }
 }
+/// Write row `row` of shard `shard`: its keep facet, its value in the column
+/// type that shard declares, and its vector.
+async fn write_row(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    shard: usize,
+    row: usize,
+    value: &Option<i128>,
+) {
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            facets: vec![pb::FacetValue {
+                field: "keep".into(),
+                value: if row.is_multiple_of(2) { "yes" } else { "no" }.into(),
+            }],
+            integers: value
+                .filter(|_| shard == 0)
+                .map(|v| pb::IntegerValue {
+                    field: "value".into(),
+                    value: (v / 2) as i64,
+                })
+                .into_iter()
+                .collect(),
+            unsigned_integers: value
+                .filter(|_| shard == 1)
+                .map(|v| pb::UnsignedIntegerValue {
+                    field: "value".into(),
+                    value: (v / 2) as u64,
+                })
+                .into_iter()
+                .collect(),
+            numerics: value
+                .filter(|_| shard == 2)
+                .map(|v| pb::NumericValue {
+                    field: "value".into(),
+                    value: v as f64 / 2.0,
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 615 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+}
+
+/// Shard `shard`: persisted with a log, sealing every second document, and
+/// declaring `value` as signed (shard 0), unsigned (shard 1) or numeric
+/// (shard 2).
+fn shard_config(temp: &std::path::Path, shard: usize) -> NodeConfig {
+    NodeConfig {
+        index_path: Some(temp.join(format!("{shard}.tv"))),
+        wal: true,
+        wal_buckets: 2,
+        seal_tail_docs: 2,
+        slot_offset: shard as u64 * 6,
+        analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        facet_fields: vec!["keep".into()],
+        integer_fields: if shard == 0 {
+            vec!["value".into()]
+        } else {
+            vec![]
+        },
+        unsigned_integer_fields: if shard == 1 {
+            vec!["value".into()]
+        } else {
+            vec![]
+        },
+        numeric_fields: if shard == 2 {
+            vec!["value".into()]
+        } else {
+            vec![]
+        },
+        ..Default::default()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn typed_ranges_match_numeric_oracle_through_nested_relays_and_storage_lifecycle() {
     let (shift, scale) = common::fit_calibration(8, 4, &common::unit_vectors(64, 8, 53881));
@@ -218,31 +302,7 @@ async fn typed_ranges_match_numeric_oracle_through_nested_relays_and_storage_lif
     let mut servers = Vec::new();
     let mut addresses = Vec::new();
     for (shard, rows) in ROWS.iter().enumerate() {
-        let config = NodeConfig {
-            index_path: Some(temp.join(format!("{shard}.tv"))),
-            wal: true,
-            wal_buckets: 2,
-            seal_tail_docs: 2,
-            slot_offset: shard as u64 * 6,
-            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
-            facet_fields: vec!["keep".into()],
-            integer_fields: if shard == 0 {
-                vec!["value".into()]
-            } else {
-                vec![]
-            },
-            unsigned_integer_fields: if shard == 1 {
-                vec!["value".into()]
-            } else {
-                vec![]
-            },
-            numeric_fields: if shard == 2 {
-                vec!["value".into()]
-            } else {
-                vec![]
-            },
-            ..Default::default()
-        };
+        let config = shard_config(&temp, shard);
         let (addr, server) = common::start_empty_node(config.clone()).await;
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         client
@@ -267,50 +327,7 @@ async fn typed_ranges_match_numeric_oracle_through_nested_relays_and_storage_lif
             Code::InvalidArgument
         );
         for (row, value) in rows.iter().enumerate() {
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    facets: vec![pb::FacetValue {
-                        field: "keep".into(),
-                        value: if row % 2 == 0 { "yes" } else { "no" }.into(),
-                    }],
-                    integers: value
-                        .filter(|_| shard == 0)
-                        .map(|v| pb::IntegerValue {
-                            field: "value".into(),
-                            value: (v / 2) as i64,
-                        })
-                        .into_iter()
-                        .collect(),
-                    unsigned_integers: value
-                        .filter(|_| shard == 1)
-                        .map(|v| pb::UnsignedIntegerValue {
-                            field: "value".into(),
-                            value: (v / 2) as u64,
-                        })
-                        .into_iter()
-                        .collect(),
-                    numerics: value
-                        .filter(|_| shard == 2)
-                        .map(|v| pb::NumericValue {
-                            field: "value".into(),
-                            value: v as f64 / 2.0,
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 615 + row as u64),
-                }]))
-                .await
-                .unwrap();
+            write_row(&mut client, shard, row, value).await;
         }
         client.flush(pb::FlushRequest {}).await.unwrap();
         configs.push(config);

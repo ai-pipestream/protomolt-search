@@ -360,11 +360,10 @@ async fn setup_single_pass_rerank_fixture() -> (
     )))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: vecs.clone(),
-        dim: DIM as u32,
-    }]))
+    link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        vecs.clone(),
+        DIM as u32,
+    )]))
     .await
     .unwrap();
 
@@ -567,11 +566,10 @@ async fn matryoshka_active_tier_indexes_compact_prefix_and_rescores_higher_tier_
     ))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: raw_vectors,
-        dim: 16,
-    }]))
+    link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        raw_vectors,
+        16,
+    )]))
     .await
     .unwrap();
 

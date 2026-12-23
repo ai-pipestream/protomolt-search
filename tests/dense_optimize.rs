@@ -45,11 +45,7 @@ pub(crate) async fn send_vectors(addr: &str, vectors: Vec<f32>, dim: usize, flus
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batches: Vec<AddVectorsRequest> = vectors
         .chunks(10_000 * dim)
-        .map(|chunk| AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: chunk.to_vec(),
-            dim: dim as u32,
-        })
+        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), dim as u32))
         .collect();
     client
         .add_vectors(tokio_stream::iter(batches))

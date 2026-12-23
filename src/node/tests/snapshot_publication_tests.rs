@@ -46,14 +46,7 @@ fn configuring_and_appending_vectors_require_a_new_snapshot_flush() {
             service.flush_index().unwrap();
             let epoch = read_shard(&service.state).stats_epoch;
             service
-                .apply_batch(
-                    AddVectorsRequest {
-                        materialized_rows: Vec::new(),
-                        dim: 8,
-                        vectors: vec![0.25; 8],
-                    },
-                    None,
-                )
+                .apply_batch(AddVectorsRequest::vectors_only(vec![0.25; 8], 8), None)
                 .unwrap();
             assert_ne!(read_shard(&service.state).stats_epoch, epoch);
             assert!(service

@@ -91,13 +91,9 @@ async fn populate_hnsw_shard(addr: &str, base_doc: usize, corpus: &[f32]) {
     drop(tx);
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
     let (vtx, vrx) = mpsc::channel(2);
-    vtx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus.to_vec(),
-        dim: DIM as u32,
-    })
-    .await
-    .unwrap();
+    vtx.send(AddVectorsRequest::vectors_only(corpus.to_vec(), DIM as u32))
+        .await
+        .unwrap();
     drop(vtx);
     client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
@@ -412,11 +408,10 @@ async fn tombstone_replacement_and_append_fail_auto_closed_to_exhaustive() {
 
     let after_append = bind().await;
     let (vtx, vrx) = mpsc::channel(1);
-    vtx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: unit_vectors(1, DIM, 0x4A5E_4099),
-        dim: DIM as u32,
-    })
+    vtx.send(AddVectorsRequest::vectors_only(
+        unit_vectors(1, DIM, 0x4A5E_4099),
+        DIM as u32,
+    ))
     .await
     .unwrap();
     drop(vtx);
