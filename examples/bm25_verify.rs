@@ -6,9 +6,8 @@
 //! Usage: `bm25_verify <file.bm25>...`
 //!
 //! Prints one line per file. Exit status: 0 when every file verified,
-//! 1 when any file failed to open or any CRC mismatched, 2 when no
-//! file failed but at least one predates v8 and so has nothing to
-//! verify — "unverifiable" must never look like "verified".
+//! 1 when any file failed to open or any CRC mismatched. A file without
+//! the v8 integrity envelope does not open, so it fails.
 
 use pipestream_search::postings::Bm25Reader;
 use std::path::Path;
@@ -20,7 +19,6 @@ fn main() {
         std::process::exit(1);
     }
     let mut any_fail = false;
-    let mut any_unverifiable = false;
     for arg in &args {
         let path = Path::new(arg);
         let started = std::time::Instant::now();
@@ -36,10 +34,6 @@ fn main() {
                         started.elapsed().as_secs_f64()
                     );
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                    println!("NONE  {arg}: {e}");
-                    any_unverifiable = true;
-                }
                 Err(e) => {
                     println!("FAIL  {arg}: {e}");
                     any_fail = true;
@@ -47,11 +41,5 @@ fn main() {
             },
         }
     }
-    std::process::exit(if any_fail {
-        1
-    } else if any_unverifiable {
-        2
-    } else {
-        0
-    });
+    std::process::exit(i32::from(any_fail));
 }

@@ -3,7 +3,9 @@ use super::*;
 fn tiny_field() -> SpladeFieldIndex {
     let mut field = SpladeFieldIndex::default();
     for (doc, impact) in [(2, 8), (5, 8), (7, 4)] {
-        field.insert_doc(doc, 1.0_f32.to_bits(), &[("a".into(), impact)]);
+        field
+            .insert_doc(doc, 1.0_f32.to_bits(), &[("a".into(), impact)])
+            .unwrap();
     }
     field
 }
@@ -87,7 +89,7 @@ fn query_scoped_mutable_tail_encoding_matches_full_section_reader() {
         if doc % 5 == 0 {
             impacts.push(("beta".into(), (doc % 40 + 2) as u16));
         }
-        field.insert_doc(doc, scale.to_bits(), &impacts);
+        field.insert_doc(doc, scale.to_bits(), &impacts).unwrap();
     }
 
     let mut full_bytes = Vec::new();

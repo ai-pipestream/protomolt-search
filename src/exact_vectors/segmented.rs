@@ -1,14 +1,13 @@
 //! Immutable FP32 files aligned to the segment catalog's physical row space.
 use super::*;
 use crate::segments::OpenedSegmentSet;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Debug)]
-struct Part {
-    base: usize,
-    end: usize,
-    store: Option<Arc<ExactVectorStore>>,
+pub(super) struct Part {
+    pub(super) base: usize,
+    pub(super) end: usize,
+    pub(super) store: Option<Arc<ExactVectorStore>>,
 }
 
 #[derive(Debug)]
@@ -16,7 +15,18 @@ pub(super) struct SegmentedExact {
     pub dim: usize,
     pub rows: usize,
     pub append_target: PathBuf,
-    parts: Vec<Part>,
+    pub(super) distinct_maps: bool,
+    pub(super) dense: bool,
+    pub(super) parts: Vec<Part>,
+}
+
+fn has_distinct_maps(parts: &[Part]) -> bool {
+    let mut ptrs: Vec<usize> = parts
+        .iter()
+        .filter_map(|part| part.store.as_deref().and_then(ExactVectorStore::mapped_ptr))
+        .collect();
+    ptrs.sort_unstable();
+    ptrs.windows(2).all(|pair| pair[0] != pair[1])
 }
 
 impl ExactVectorStore {
@@ -76,35 +86,38 @@ impl ExactVectorStore {
                 store,
             });
         }
+        let distinct_maps = has_distinct_maps(&parts);
+        let dense = parts.iter().all(|part| part.store.is_some());
         Ok(Self {
             storage: Storage::Segmented(SegmentedExact {
                 dim,
                 rows: next,
-                parts,
                 append_target: set.root().join("exact-tail"),
+                distinct_maps,
+                dense,
+                parts,
             }),
         })
     }
 }
 
 impl SegmentedExact {
-    fn part(&self, slot: usize) -> Option<&Part> {
+    pub(super) fn part_index(&self, slot: usize) -> Option<usize> {
         let i = self.parts.partition_point(|part| part.end <= slot);
-        self.parts.get(i).filter(|part| part.base <= slot)
+        self.parts
+            .get(i)
+            .is_some_and(|part| part.base <= slot)
+            .then_some(i)
     }
+
+    fn part(&self, slot: usize) -> Option<&Part> {
+        self.part_index(slot).map(|i| &self.parts[i])
+    }
+
     pub fn contains_row(&self, slot: usize) -> bool {
         self.part(slot).is_some_and(|part| part.store.is_some())
     }
-    pub fn score_one(&self, query: &[f32], slot: usize, dim: usize) -> io::Result<f32> {
-        let part = self
-            .part(slot)
-            .ok_or_else(|| invalid("exact row is out of bounds"))?;
-        let store = part
-            .store
-            .as_ref()
-            .ok_or_else(|| invalid("exact row has no vector"))?;
-        store.score_one(query, slot - part.base, dim)
-    }
+
     pub fn row_values(&self, from: usize, to: usize) -> io::Result<Vec<f32>> {
         let mut out = Vec::new();
         let mut cursor = from;
@@ -122,6 +135,7 @@ impl SegmentedExact {
         }
         Ok(out)
     }
+
     pub fn write_payload(
         &self,
         out: &mut impl Write,
@@ -138,28 +152,18 @@ impl SegmentedExact {
         }
         Ok(())
     }
+
     pub fn verify_payload(&self) -> io::Result<()> {
         for store in self.parts.iter().filter_map(|part| part.store.as_ref()) {
             store.verify_payload()?;
         }
         Ok(())
     }
+
     pub fn release_pages(&self) -> io::Result<()> {
         for store in self.parts.iter().filter_map(|part| part.store.as_ref()) {
             store.release_pages()?;
         }
         Ok(())
-    }
-    pub fn mapped_pages(
-        &self,
-        slot: usize,
-        row_bytes: usize,
-        pages: &mut BTreeSet<(usize, usize)>,
-    ) {
-        if let Some(part) = self.part(slot) {
-            if let Some(store) = &part.store {
-                store.mapped_pages(slot - part.base, row_bytes, pages);
-            }
-        }
     }
 }

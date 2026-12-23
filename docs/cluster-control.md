@@ -137,7 +137,12 @@ not performance measurements. Raw evidence uses the local
 
 1. `RegisterNode` returns a lease token only to that node.
 2. `RenewNodeLease` refreshes the deadline and capacity. Draining nodes keep
-   renewing until their shards have moved.
+   renewing until their shards have moved. Every lease states its length
+   (`NodeLease.lease_ms`, never zero) beside its deadline
+   (`expires_unix_ms`). The deadline is a reading of the plane's clock, so
+   a node never compares it with its own; a node times its renewals from
+   the length and does not take a lease that states none (see "Upgrade
+   order" below).
 3. `ReportShard` publishes ready replica facts and segment/tombstone counts.
 4. `DrainNode` stops new placements on the node and schedules copy-before-drop.
 5. An expired primary is replaced by the newest compatible ready replica.
@@ -177,8 +182,15 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
 - `--replica-listen=ip:port` is the interface and first port placed
   replicas listen on (port 0, the default, lets the OS choose; the port a
   replica bound is remembered in `placed.toml` and reused after a
-  restart). Every placed replica has a listener of its own, TLS when the
-  node's listeners have it.
+  restart). With a fixed port, a new placement takes the lowest port from
+  it up that no shard of its collection on the node holds and that binds,
+  so the port of a dropped copy is used again, and a port held by another
+  collection's shards on the node or by another process is passed over.
+  A dropped copy gives up both sockets of its port, the gRPC listener and
+  the UDP signal lane. The choice looks at the TCP side only: on a port
+  whose UDP side something else holds, the copy serves without the
+  signal lane and says so in the log. Every placed replica has a
+  listener of its own, TLS when the node's listeners have it.
 - `--node-report-ms` (default 10000), `--node-reconcile-ms` (default
   2000), `--node-lease-ms` (0: the plane's policy), and
   `--replica-lag-bound` (default 0) are the loops' knobs; the
@@ -197,9 +209,14 @@ of is reported with that record's role (a promotion or demotion
 happened there); a shard it has never seen reports itself primary if
 configured, replica if placed.
 
-The loops: registration retries every second until the plane answers;
-the lease renews every lease/3 (a lease the plane no longer holds
-re-registers); every served shard is reported on the timer, after
+The loops: registration retries every second until the plane grants a
+lease; a renewal is sent a third of the granted lease length after the
+request that granted the lease was sent (the registration, then each
+renewal), whatever the two hosts' clocks read, so the time a node takes
+to start after it registers comes out of the first wait, and each
+renewal's answer sets the length the next wait uses (a lease the plane
+no longer holds re-registers; a renewal that fails keeps the last
+granted length); every served shard is reported on the timer, after
 every flush, and right after registration — rows (the larger of the
 vector and document tips), tombstones, bytes on disk, immutable
 segments, generation, scoring and analysis fingerprints, ready; the
@@ -207,6 +224,28 @@ worker reads the plan every reconcile interval and executes the actions
 whose `target_node_id` is this node, in plan order. A shard report names
 the listener serving that shard; the lease owner vouches for its
 listeners, and another node's registered address is refused.
+
+### Upgrade order
+
+Upgrade the control plane before its nodes, or together with them. A
+node needs the lease length the plane states, and a plane built before
+leases stated it sends none. Against such a plane:
+
+- A registration is granted by the plane and not taken by the node. The
+  node logs that the lease states no length, starts nothing (it opens no
+  placed shard, sends no report and runs no worker) and registers again
+  each second. Each of those registrations is a durable write on the
+  plane with a new lease token, and the plane holds the node as active,
+  so placement can choose it, for as long as it keeps registering.
+- A renewal is extended by the plane and logged by the node as a
+  failure. The node keeps the lease it holds, keeps serving, and goes on
+  renewing on the last length a lease stated. This arises only when an
+  older plane replaces a newer one under a running node. If that plane
+  no longer holds the node's lease (the swap outlasted it, or the lease
+  lapsed later), each renewal is refused and the registration that
+  follows is granted and not taken: the node keeps a token the plane
+  refuses, so its reports and action completions fail, while the plane
+  holds it as active.
 
 ## Replica bootstrap
 
@@ -271,6 +310,10 @@ the same split:
    range halved at its midpoint, and fresh slot ranges above every
    range the plan and this node know (spaced by the source's row count
    rounded up to a mebi), so a child's ids never reuse another shard's.
+   Each shard served here counts by its own current health (its slot
+   offset plus the larger of its vector and document slots, deleted
+   rows included), since the plan's record of it is as old as its last
+   report.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own

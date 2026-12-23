@@ -214,6 +214,7 @@ fn assert_served(handle: &tokio::runtime::Handle, node: &NodeServiceImpl, expect
             node,
             tonic::Request::new(crate::pb::GetDocumentsRequest {
                 doc_ids: (0..expected.len() as u64).collect(),
+                ..Default::default()
             }),
         ))
         .unwrap()

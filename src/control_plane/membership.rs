@@ -91,6 +91,7 @@ impl DurableControlPlane {
             lease_token: token,
             expires_unix_ms: expires,
             control_revision: state.revision,
+            lease_ms: duration,
         })
     }
 
@@ -118,6 +119,7 @@ impl DurableControlPlane {
             lease_token: node.lease_token,
             expires_unix_ms: node.expires_unix_ms,
             control_revision: revision,
+            lease_ms: duration,
         };
         state.revision = revision;
         if let Err(error) = self.persist_locked(&state) {

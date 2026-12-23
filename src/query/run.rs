@@ -42,6 +42,7 @@ pub(super) struct Run<'a> {
     pub(super) filter: String,
     pub(super) one_pass: Option<BoundOnePassQuery>,
     pub(super) dense: DensePlan,
+    pub(super) highlight: Option<crate::highlight::Plan>,
     pub(super) scorer: Option<crate::ltr::Scorer>,
     pub(super) boosts: BoostPlan<'a>,
     /// The projections fetched post-selection by id; empty when the

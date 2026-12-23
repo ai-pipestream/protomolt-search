@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Maximum number of variant arms (`MAX_VARIANT_ARMS`) compared in one [`VariantSearchRequest`].
+pub const MAX_VARIANT_ARMS: usize = 16;
+
+/// Check that a variant comparison does not exceed [`MAX_VARIANT_ARMS`] arms.
+pub(crate) fn check_max_variant_arms(count: usize) -> Result<(), Status> {
+    if count > MAX_VARIANT_ARMS {
+        return Err(Status::invalid_argument(format!(
+            "variant search accepts at most {MAX_VARIANT_ARMS} variants (MAX_VARIANT_ARMS), got {count}"
+        )));
+    }
+    Ok(())
+}
+
 /// Diff one arm against the reference arm.
 ///
 /// Split out from the handler so the measure wiring is testable without a

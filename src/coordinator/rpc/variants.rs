@@ -104,6 +104,7 @@ impl CoordinatorServiceImpl {
                 req.variants.len()
             )));
         }
+        check_max_variant_arms(req.variants.len())?;
         // 0 = unset selects max_k, like every other client-facing k.
         let k = self.resolve_k(req.k)?;
         check_variant_labels(&req.variants)?;

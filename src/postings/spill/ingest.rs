@@ -130,7 +130,7 @@ impl SpillBuilder {
             field
                 .splade
                 .get_or_insert_with(crate::turbo_bridge::splade::SpladeFieldIndex::default)
-                .insert_doc(doc_id, analyzed.splade_scale_bits, &analyzed.splade);
+                .insert_doc(doc_id, analyzed.splade_scale_bits, &analyzed.splade)?;
         }
         let positions = if field.positions {
             Some(analyzed.positions.unwrap_or_else(|| {

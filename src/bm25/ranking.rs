@@ -13,8 +13,15 @@ pub(super) fn compare(a: (u32, f64), b: (u32, f64)) -> Ordering {
 }
 
 pub(super) fn sort_truncate<T>(docs: &mut Vec<(u32, f64, T)>, k: usize) {
+    if k == 0 {
+        docs.clear();
+        return;
+    }
+    if docs.len() > k {
+        docs.select_nth_unstable_by(k - 1, |a, b| compare((a.0, a.1), (b.0, b.1)));
+        docs.truncate(k);
+    }
     docs.sort_by(|a, b| compare((a.0, a.1), (b.0, b.1)));
-    docs.truncate(k);
 }
 
 #[derive(Debug, Clone)]

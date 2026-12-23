@@ -80,13 +80,91 @@ impl CollectionSet {
         Ok((name, target, permit))
     }
 
-    /// Admit an authenticated request under its principal's quotas: `k`
-    /// against `max_k`, and one in-flight slot, held by the returned
-    /// permit for the request's life. An unset `k` keeps its meaning —
-    /// the target coordinator's default, `default_k` — and is refused
-    /// when that resolved value is above the cap; the request is never
+    /// Authorize a read-only summary for a principal holding either `Search`
+    /// or `Admin` on `collection`.
+    pub(super) fn authorize_summary(
+        &self,
+        principal: Option<&Arc<Principal>>,
+        collection: &str,
+    ) -> Result<Option<AccessPermit>, Status> {
+        match self.authorize(principal, collection, AccessAction::Search) {
+            Err(error) if error.code() == tonic::Code::PermissionDenied => {
+                self.authorize(principal, collection, AccessAction::Admin)
+            }
+            other => other,
+        }
+    }
+
+    pub(super) fn resolve_summary_authorized<'a>(
+        &'a self,
+        principal: Option<&Arc<Principal>>,
+        collection: &str,
+    ) -> Result<(String, &'a CoordinatorServiceImpl, Option<AccessPermit>), Status> {
+        let (name, target) = self.members.resolve(collection).map_err(|error| {
+            if principal.is_some() {
+                crate::error_disclosure::authorization_status(Status::permission_denied(
+                    "operation is not authorized for this collection",
+                ))
+            } else {
+                error
+            }
+        })?;
+        let permit = self.authorize_summary(principal, &name)?;
+        Ok((name, target, permit))
+    }
+
+    pub(super) fn authorized_collection_names(
+        &self,
+        principal: Option<&Arc<Principal>>,
+    ) -> Result<(Vec<String>, Vec<Option<AccessPermit>>), Status> {
+        let mut names = Vec::with_capacity(self.members.named.len());
+        let mut decisions = Vec::with_capacity(self.members.named.len());
+        for name in self.members.named.keys() {
+            match self.authorize_summary(principal, name) {
+                Ok(access) => {
+                    names.push(name.clone());
+                    decisions.push(access);
+                }
+                Err(error) if error.code() == tonic::Code::PermissionDenied => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((names, decisions))
+    }
+
+    pub(super) async fn member_health_summary(
+        &self,
+        principal: Option<&Arc<Principal>>,
+        requested: &str,
+        collections: Vec<String>,
+        decisions: &[Option<AccessPermit>],
+    ) -> Result<Response<HealthSummaryResponse>, Status> {
+        let (name, target, access) = self.resolve_summary_authorized(principal, requested)?;
+        let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
+        let mut summary = SearchService::health_summary(
+            target,
+            Request::new(HealthSummaryRequest { collection: name }),
+        )
+        .await
+        .map_err(|error| error_scope.status(error))?
+        .into_inner();
+        if let Some(access) = &access {
+            access.check()?;
+        }
+        for decision in decisions.iter().flatten() {
+            decision.check()?;
+        }
+        summary.collections = collections;
+        Ok(Response::new(summary))
+    }
+
+    /// Admit an authenticated request under its principal's quotas: every
+    /// candidate-depth field against `max_k`, and one in-flight slot, held by
+    /// the returned permit for the request's life. An unset `k` keeps its
+    /// meaning — the target coordinator's default, `default_k` — and is
+    /// refused when that resolved value is above the cap; the request is never
     /// rewritten to the cap.
-    pub(super) fn admit_under<T: RequestK>(
+    pub(super) fn admit_under<T: RequestDepths>(
         principal: Option<&Arc<Principal>>,
         request: &Request<T>,
         default_k: u32,
@@ -94,17 +172,13 @@ impl CollectionSet {
         let Some(principal) = principal else {
             return Ok(None);
         };
-        match request.get_ref().k() {
-            Some(0) => principal.admit_default_k(default_k)?,
-            Some(k) => principal.admit_k(k)?,
-            None => {}
-        }
+        request.get_ref().check_depths(principal, default_k)?;
         principal.admit_request().map(Some)
     }
 
     /// [`Self::authenticate`] then [`Self::admit_under`] for requests
     /// without a `k`.
-    pub(super) fn admit<T: RequestK>(
+    pub(super) fn admit<T: RequestDepths>(
         &self,
         request: &Request<T>,
     ) -> Result<(Option<Permit>, Option<Arc<Principal>>), Status> {
@@ -245,9 +319,9 @@ impl CollectionSet {
         Ok(())
     }
 
-    pub fn into_server(self, max_message_bytes: usize) -> SearchServiceServer<Self> {
-        SearchServiceServer::new(self)
-            .max_decoding_message_size(max_message_bytes)
-            .max_encoding_message_size(max_message_bytes)
+    /// The server a listener mounts for this set. `max_message_bytes`
+    /// bounds every response and the requests that carry documents.
+    pub fn into_server(self, max_message_bytes: usize) -> PublicSearchServer {
+        PublicSearchServer::new(self, max_message_bytes)
     }
 }

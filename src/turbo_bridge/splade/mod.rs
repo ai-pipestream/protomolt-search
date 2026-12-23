@@ -51,6 +51,9 @@ pub struct SpladeTraversalStats {
     pub postings_scored: u64,
 }
 
+/// Quantized `(scale, sorted_term_impacts, l1_rounding_bound)` output tuple.
+pub type QuantizedSpladeImpacts = (f32, Vec<(String, u16)>, f32);
+
 /// Deterministically quantizes positive float SPLADE weights `(term, weight)`
 /// into top-`max_terms` integer impacts (`bits = 8` -> `[1..=255]`, `bits = 16`
 /// -> `[1..=65535]`), returning `(scale, quantized_terms, l1_rounding_bound)`.
@@ -58,18 +61,26 @@ pub struct SpladeTraversalStats {
 /// The L1 rounding upper bound `sum_i |w_i - q_i * scale|` is exact for the
 /// emitted vector and bounds the worst-case inner-product underestimation when
 /// paired with unit-bounded or L_inf-bounded query weights.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidData`] if any term exceeds `u16::MAX` UTF-8 bytes.
 pub fn quantize_splade_impacts(
     weights: &[(String, f32)],
     max_terms: usize,
     bits: u8,
-) -> (f32, Vec<(String, u16)>, f32) {
-    let mut positive: Vec<(String, f32)> = weights
-        .iter()
-        .filter(|(t, w)| !t.is_empty() && w.is_finite() && *w > 0.0)
-        .cloned()
-        .collect();
+) -> io::Result<QuantizedSpladeImpacts> {
+    let mut positive: Vec<(String, f32)> = Vec::new();
+    for (t, w) in weights {
+        if t.len() > usize::from(u16::MAX) {
+            return Err(cursor::splade_invalid("SPLADE term exceeds u16::MAX bytes"));
+        }
+        if !t.is_empty() && w.is_finite() && *w > 0.0 {
+            positive.push((t.clone(), *w));
+        }
+    }
     if positive.is_empty() || max_terms == 0 {
-        return (0.0, Vec::new(), 0.0);
+        return Ok((0.0, Vec::new(), 0.0));
     }
     positive.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     if positive.len() > max_terms {
@@ -80,7 +91,7 @@ pub fn quantize_splade_impacts(
     let q_max = if bits <= 8 { 255u16 } else { u16::MAX };
     let scale = max_val / levels;
     if scale <= 0.0 || !scale.is_finite() {
-        return (0.0, Vec::new(), 0.0);
+        return Ok((0.0, Vec::new(), 0.0));
     }
 
     let mut by_term: BTreeMap<String, (u16, f32)> = BTreeMap::new();
@@ -103,7 +114,7 @@ pub fn quantize_splade_impacts(
         l1_err += (w - recon).abs();
         out.push((term, q));
     }
-    (scale, out, l1_err)
+    Ok((scale, out, l1_err))
 }
 
 #[cfg(test)]

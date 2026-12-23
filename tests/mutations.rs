@@ -117,6 +117,7 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
         let fetched = node
             .get_documents(GetDocumentsRequest {
                 doc_ids: (0..ROWS as u64).collect(),
+                ..Default::default()
             })
             .await
             .unwrap()
@@ -287,7 +288,10 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
         .into_inner();
     assert_eq!(browse.doc_ids, vec![1, 2, 3]);
     assert!(node
-        .get_documents(GetDocumentsRequest { doc_ids: vec![0] })
+        .get_documents(GetDocumentsRequest {
+            doc_ids: vec![0],
+            ..Default::default()
+        })
         .await
         .unwrap()
         .into_inner()

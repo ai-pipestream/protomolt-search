@@ -44,11 +44,13 @@ use crate::pb::{
     BroadcastVectorBackendResponse, ClusterHealthRequest, ClusterHealthResponse, ClusterPlan,
     CollectionHealth, CompletePlacementActionRequest, DescribeSchemaRequest,
     DescribeSchemaResponse, DrainNodeRequest, FreezeTopologyWritesRequest,
-    FreezeTopologyWritesResponse, GetClusterPlanRequest, HybridSearchRequest, HybridSearchResponse,
-    NodeLease, OptimizeDensePolicyRequest, OptimizeDensePolicyResponse, PhraseSearchRequest,
-    PlanBalanceRequest, PlanBalanceResponse, PlanIndexRequest, PlanIndexResponse,
-    PlanPlacementRequest, PlanPlacementResponse, PublishTopologyRequest, PublishTopologyResponse,
-    QueryRequest, QueryResponse, QueryStreamRequest, ReconcileClusterRequest, RegisterNodeRequest,
+    FreezeTopologyWritesResponse, GetClusterPlanRequest, HealthSummaryRequest,
+    HealthSummaryResponse, HybridSearchRequest, HybridSearchResponse, ListCollectionsRequest,
+    ListCollectionsResponse, NodeLease, OptimizeDensePolicyRequest, OptimizeDensePolicyResponse,
+    PhraseSearchRequest, PlanBalanceRequest, PlanBalanceResponse, PlanIndexRequest,
+    PlanIndexResponse, PlanPlacementRequest, PlanPlacementResponse, PreviewDocumentsRequest,
+    PreviewDocumentsResponse, PublishTopologyRequest, PublishTopologyResponse, QueryRequest,
+    QueryResponse, QueryStreamRequest, ReconcileClusterRequest, RegisterNodeRequest,
     RenewNodeLeaseRequest, ReportShardRequest, RollbackClusterRequest, RoutedIngestMappedRequest,
     RoutedIngestMappedResponse, SearchRequest, SearchResponse, SuggestRequest, SuggestResponse,
     TermSuggestRequest, TermSuggestResponse, VariantSearchRequest, VariantSearchResponse,
@@ -163,6 +165,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 }
 
 mod control;
+mod public_server;
 mod recent;
 mod search_service;
 mod search_set;
@@ -170,5 +173,6 @@ mod search_set;
 mod tests;
 
 pub use self::control::ClusterControlSet;
+pub use self::public_server::PublicSearchServer;
 use self::recent::*;
 pub use self::search_set::CollectionSet;

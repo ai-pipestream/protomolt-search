@@ -147,7 +147,9 @@ impl Bm25Store {
         )
     }
 
-    /// Write the v6 (`TVBM2506`) or v7 (`TVBM2507`) payload to `w`.
+    /// Write the v6 (`TVBM2506`) or v7 (`TVBM2507`) payload to `w`. A
+    /// payload is not a file: no reader opens it until [`Self::save`] has
+    /// sealed it in the v8 envelope.
     ///
     /// Column-less stores emit v6; stores with declared columns, inline
     /// metadata, protobuf sources, or per-field positional/sentence/SPLADE

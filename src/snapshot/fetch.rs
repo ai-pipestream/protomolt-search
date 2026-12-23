@@ -2,23 +2,39 @@
 //! artifact it names, resuming interrupted bodies.
 
 use std::path::Path;
+use std::time::Duration;
 
+use hyper::body::Body;
 use tonic::Status;
 
-use super::http::{artifact_url, build_get, content_range_start, Fetcher};
+use super::http::{artifact_url, build_get, content_range_start, next_frame, Fetcher};
 use super::peer::stage_manifest;
 use crate::snapshot_repository::{self as repo, RepositoryManifest};
 
 /// GET attempts per artifact before the install refuses: an interrupted
 /// body resumes with a `Range` request from the bytes already staged.
 const HTTP_ATTEMPTS: u32 = 8;
+/// The wait before the second attempt at an artifact. Each later wait
+/// is twice the one before it, up to `RETRY_DELAY_CEILING`.
+const RETRY_DELAY_FIRST: Duration = Duration::from_millis(500);
+/// The longest wait between two attempts.
+const RETRY_DELAY_CEILING: Duration = Duration::from_secs(30);
 /// The largest manifest the client accepts.
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 
+/// The wait before attempt number `attempt` (2 or later) at an artifact.
+fn retry_delay(attempt: u32) -> Duration {
+    let doublings = attempt.saturating_sub(2).min(16);
+    RETRY_DELAY_FIRST
+        .saturating_mul(1 << doublings)
+        .min(RETRY_DELAY_CEILING)
+}
+
 /// GET `url` into `destination`, resuming from the bytes already there
-/// with a `Range` request when the transfer breaks. Sizes and digests are
-/// verified by the install; this only moves bytes and names HTTP
-/// refusals.
+/// with a `Range` request when the transfer breaks or stalls, after a
+/// growing wait. Never stages more than `expected_bytes`. Sizes and
+/// digests are verified by the install; this only moves bytes and names
+/// HTTP refusals.
 async fn fetch_artifact(
     fetcher: &Fetcher,
     url: &str,
@@ -44,38 +60,86 @@ async fn fetch_artifact(
             }
             return Ok(());
         }
-        let resume = (have > 0).then_some(have);
-        let request = build_get(url, resume, bearer).map_err(Status::invalid_argument)?;
-        let response = match fetcher.request(request).await {
-            Ok(response) => response,
-            Err(e) => {
-                last_error = format!("GET {url}: {e}");
-                continue;
-            }
+        if attempt > 1 {
+            tokio::time::sleep(retry_delay(attempt)).await;
+        }
+        let transfer = Attempt {
+            fetcher,
+            url,
+            bearer,
+            destination,
+            expected_bytes,
+            have,
         };
-        let (open_mode_append, skip) = resume_plan(url, &response, resume)?;
-        let mut file = if open_mode_append {
-            tokio::fs::OpenOptions::new()
-                .append(true)
-                .open(destination)
-                .await
-                .map_err(&io_err)?
-        } else {
-            tokio::fs::File::create(destination)
-                .await
-                .map_err(&io_err)?
-        };
-        let broke = write_body(response.into_body(), &mut file, skip, &io_err).await?;
-        file.sync_all().await.map_err(&io_err)?;
-        match broke {
+        match transfer.run().await? {
             None => return Ok(()),
-            Some(e) => last_error = format!("GET {url} body (attempt {attempt}): {e}"),
+            Some(e) => last_error = format!("attempt {attempt}: {e}"),
         }
     }
     Err(Status::unavailable(format!(
         "artifact {} did not complete after {HTTP_ATTEMPTS} attempts: {last_error}",
         destination.display()
     )))
+}
+
+/// One GET of the bytes an artifact still lacks.
+struct Attempt<'a> {
+    fetcher: &'a Fetcher,
+    url: &'a str,
+    bearer: &'a str,
+    destination: &'a Path,
+    /// The artifact's size by its manifest entry.
+    expected_bytes: u64,
+    /// The bytes already staged.
+    have: u64,
+}
+
+impl Attempt<'_> {
+    /// `None` when the server ended the body, the error when the
+    /// transfer broke or stalled and a later attempt can resume it. A
+    /// refusal that no retry changes is the `Err`.
+    async fn run(&self) -> Result<Option<String>, Status> {
+        let url = self.url;
+        let io_err = stage_error(self.destination);
+        let resume = (self.have > 0).then_some(self.have);
+        let request = build_get(url, resume, self.bearer).map_err(Status::invalid_argument)?;
+        let response = match self.fetcher.request(request).await {
+            Ok(response) => response,
+            Err(e) => return Ok(Some(format!("GET {url}: {e}"))),
+        };
+        let (append, skip) = resume_plan(url, &response, resume)?;
+        let kept = if append { self.have } else { 0 };
+        let room = self.expected_bytes.saturating_sub(kept);
+        if response.body().size_hint().lower() > skip.saturating_add(room) {
+            return Err(self.overrun());
+        }
+        let mut file = if append {
+            tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(self.destination)
+                .await
+                .map_err(&io_err)?
+        } else {
+            tokio::fs::File::create(self.destination)
+                .await
+                .map_err(&io_err)?
+        };
+        let end = write_body(response.into_body(), &mut file, skip, room, &io_err).await?;
+        file.sync_all().await.map_err(&io_err)?;
+        match end {
+            BodyEnd::Complete => Ok(None),
+            BodyEnd::Broke(e) => Ok(Some(format!("GET {url} body: {e}"))),
+            BodyEnd::Overran => Err(self.overrun()),
+        }
+    }
+
+    fn overrun(&self) -> Status {
+        Status::invalid_argument(format!(
+            "GET {}: the repository sent more than the {} bytes the manifest declares for this \
+             artifact",
+            self.url, self.expected_bytes
+        ))
+    }
 }
 
 fn stage_error(destination: &Path) -> impl Fn(std::io::Error) -> Status + '_ {
@@ -121,22 +185,33 @@ fn resume_plan(
     })
 }
 
+/// How a response body ended, short of a disk error.
+enum BodyEnd {
+    /// The server ended it.
+    Complete,
+    /// The transport failed or went quiet. The bytes written before
+    /// that stay staged for the next attempt.
+    Broke(String),
+    /// It carried more bytes than the artifact has room for. None of
+    /// the frame that crossed the line is written.
+    Overran,
+}
+
 /// Write a response body to `file` after dropping its first `skip`
-/// bytes. Returns the transport error when the body broke part-way; the
-/// bytes written before it stay staged for the next attempt.
+/// bytes, up to `room` bytes.
 async fn write_body(
     mut body: hyper::body::Incoming,
     file: &mut tokio::fs::File,
     skip: u64,
+    room: u64,
     io_err: &impl Fn(std::io::Error) -> Status,
-) -> Result<Option<hyper::Error>, Status> {
-    use http_body_util::BodyExt;
+) -> Result<BodyEnd, Status> {
     use tokio::io::AsyncWriteExt;
-    let mut to_skip = skip;
-    while let Some(frame) = body.frame().await {
+    let (mut to_skip, mut room) = (skip, room);
+    while let Some(frame) = next_frame(&mut body).await {
         let frame = match frame {
             Ok(frame) => frame,
-            Err(e) => return Ok(Some(e)),
+            Err(e) => return Ok(BodyEnd::Broke(e)),
         };
         if let Some(data) = frame.data_ref() {
             let mut data: &[u8] = data;
@@ -145,24 +220,24 @@ async fn write_body(
                 data = &data[drop..];
                 to_skip -= drop as u64;
             }
+            if data.len() as u64 > room {
+                return Ok(BodyEnd::Overran);
+            }
             file.write_all(data).await.map_err(io_err)?;
+            room -= data.len() as u64;
         }
     }
-    Ok(None)
+    Ok(BodyEnd::Complete)
 }
 
-/// Fetch a repository over HTTP(S) into the staging directory: the
-/// manifest, then every artifact it names. Returns the manifest and the
-/// SHA-256 of the manifest bytes as served.
-pub async fn stage_from_url(
-    url: &str,
+/// GET the manifest at `manifest_url` whole, refusing one past
+/// `MAX_MANIFEST_BYTES`.
+async fn fetch_manifest(
+    fetcher: &Fetcher,
+    manifest_url: &str,
     bearer: &str,
-    tmp_dir: &Path,
-) -> Result<(RepositoryManifest, String), Status> {
-    use http_body_util::BodyExt;
-    let fetcher = Fetcher::for_url(url)?;
-    let manifest_url = artifact_url(url, repo::MANIFEST_FILE);
-    let request = build_get(&manifest_url, None, bearer).map_err(Status::invalid_argument)?;
+) -> Result<Vec<u8>, Status> {
+    let request = build_get(manifest_url, None, bearer).map_err(Status::invalid_argument)?;
     let response = fetcher
         .request(request)
         .await
@@ -181,7 +256,7 @@ pub async fn stage_from_url(
     }
     let mut body = response.into_body();
     let mut bytes = Vec::new();
-    while let Some(frame) = body.frame().await {
+    while let Some(frame) = next_frame(&mut body).await {
         let frame =
             frame.map_err(|e| Status::unavailable(format!("GET {manifest_url} body: {e}")))?;
         if let Some(data) = frame.data_ref() {
@@ -193,13 +268,36 @@ pub async fn stage_from_url(
             bytes.extend_from_slice(data);
         }
     }
+    Ok(bytes)
+}
+
+/// Fetch a repository over HTTP(S) into the staging directory: the
+/// manifest, then every artifact it names. Returns the manifest and the
+/// SHA-256 of the manifest bytes as served.
+pub async fn stage_from_url(
+    url: &str,
+    bearer: &str,
+    tmp_dir: &Path,
+) -> Result<(RepositoryManifest, String), Status> {
+    stage(&Fetcher::for_url(url)?, url, bearer, tmp_dir).await
+}
+
+/// `stage_from_url` over a given client.
+async fn stage(
+    fetcher: &Fetcher,
+    url: &str,
+    bearer: &str,
+    tmp_dir: &Path,
+) -> Result<(RepositoryManifest, String), Status> {
+    let manifest_url = artifact_url(url, repo::MANIFEST_FILE);
+    let bytes = fetch_manifest(fetcher, &manifest_url, bearer).await?;
     let manifest = RepositoryManifest::parse(&bytes)
         .map_err(|e| Status::invalid_argument(format!("GET {manifest_url}: {e}")))?;
     let sha = turbo_sha256::sha256(&bytes).to_hex();
     stage_manifest(tmp_dir, &bytes).await?;
     for artifact in &manifest.artifacts {
         fetch_artifact(
-            &fetcher,
+            fetcher,
             &artifact_url(url, &artifact.file),
             bearer,
             &tmp_dir.join(&artifact.file),
@@ -209,3 +307,7 @@ pub async fn stage_from_url(
     }
     Ok((manifest, sha))
 }
+
+#[cfg(test)]
+#[path = "fetch_tests.rs"]
+mod tests;

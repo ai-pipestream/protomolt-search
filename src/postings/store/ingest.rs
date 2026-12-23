@@ -77,11 +77,10 @@ impl FieldStore {
             None
         };
         if !analyzed.splade.is_empty() {
-            self.splade.get_or_insert_with(Default::default).insert_doc(
-                doc_id,
-                analyzed.splade_scale_bits,
-                &analyzed.splade,
-            );
+            self.splade
+                .get_or_insert_with(Default::default)
+                .insert_doc(doc_id, analyzed.splade_scale_bits, &analyzed.splade)
+                .expect("valid SPLADE document impacts");
         }
         for (ti, (term, tf, offsets)) in analyzed.terms.into_iter().enumerate() {
             let positions = clone_parallel_ordinals(&positions, ti, offsets.len(), "positions");

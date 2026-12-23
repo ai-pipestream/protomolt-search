@@ -127,7 +127,7 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
 
     // No row scores above this floor, so relay A's rows cannot stand on
     // their own: the root asks relay A again without relay B. The floor
-    // goes out once relay A's first leaf is being asked.
+    // goes out once relay A's first leaf has been asked.
     let before = asked();
     faults.floor_then_refuse(f32::MAX, refused, &first_leaf, before + 1);
     let partial = search(&root, &query, true).await.unwrap();

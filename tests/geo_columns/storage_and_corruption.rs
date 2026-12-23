@@ -1,5 +1,6 @@
 //! Geo-point dual-writer round-trips, corruption refusal, and partial-kind tiling.
 
+use super::common::sealed_bm25::sealed;
 use super::*;
 
 /// The v7 round-trip for geo columns: the kinded table entry, the
@@ -167,13 +168,14 @@ fn corrupt_geo_sections_refuse_at_open() {
         );
     }
     store.set_geo(0, 0, 10.0, 20.0);
-    // The geo validators are pinned on a raw v7 payload (a pre-v8
-    // build): under v8 the integrity CRC refuses stomped bytes BEFORE
-    // any semantic walk runs, which is its own pin below.
+    // The geo validators are pinned on a payload doctored under an
+    // envelope sealed to match: in a saved file the integrity CRC
+    // refuses stomped bytes BEFORE any semantic walk runs, which is its
+    // own pin below.
     let mut good = Vec::new();
     store.write_v6_to(&mut good).unwrap();
     let path = dir.join("good.bm25");
-    std::fs::write(&path, &good).unwrap();
+    std::fs::write(&path, sealed(&good)).unwrap();
     Bm25Reader::open(&path).expect("the untouched file opens");
 
     // The vals section is the last thing in the file: doc 0's pair is
@@ -182,7 +184,7 @@ fn corrupt_geo_sections_refuse_at_open() {
     let mut half_nan = good.clone();
     half_nan[vals_off + 8..vals_off + 16].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
     let p = dir.join("half_nan.bm25");
-    std::fs::write(&p, &half_nan).unwrap();
+    std::fs::write(&p, sealed(&half_nan)).unwrap();
     let err = Bm25Reader::open(&p)
         .err()
         .expect("half-NaN pairs must refuse");
@@ -195,7 +197,7 @@ fn corrupt_geo_sections_refuse_at_open() {
     let mut stale_box = good.clone();
     stale_box[vals_off..vals_off + 8].copy_from_slice(&11.0f64.to_bits().to_le_bytes());
     let p = dir.join("stale_box.bm25");
-    std::fs::write(&p, &stale_box).unwrap();
+    std::fs::write(&p, sealed(&stale_box)).unwrap();
     let err = Bm25Reader::open(&p)
         .err()
         .expect("stale box metadata must refuse");
@@ -209,10 +211,10 @@ fn corrupt_geo_sections_refuse_at_open() {
     let mut off_globe = good.clone();
     off_globe[vals_off..vals_off + 8].copy_from_slice(&91.0f64.to_bits().to_le_bytes());
     let p = dir.join("off_globe.bm25");
-    std::fs::write(&p, &off_globe).unwrap();
+    std::fs::write(&p, sealed(&off_globe)).unwrap();
     assert!(Bm25Reader::open(&p).is_err());
 
-    // On a v8 SAVE of the same store, the identical stomp is refused
+    // On a SAVE of the same store, the identical stomp is refused
     // one layer earlier: the eager integrity check names the column
     // section before any geo semantics run.
     let v8_path = dir.join("v8.bm25");

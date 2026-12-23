@@ -272,7 +272,10 @@ async fn a_plain_seal_records_column_summaries() {
         // The range is the segment's own rows, not the shard's.
         let ids: Vec<u64> = (segment.base_label..segment.base_label + segment.rows).collect();
         let fetched = node
-            .get_documents(GetDocumentsRequest { doc_ids: ids })
+            .get_documents(GetDocumentsRequest {
+                doc_ids: ids,
+                ..Default::default()
+            })
             .await
             .unwrap()
             .into_inner();

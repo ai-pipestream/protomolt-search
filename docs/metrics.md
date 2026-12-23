@@ -99,6 +99,11 @@ Cluster control routes (`docs/cluster-control.md`):
     complete_placement_action  reconcile_cluster  get_cluster_plan
     rollback_cluster
 
+`reconcile_cluster` counts `ReconcileCluster` calls from the network only.
+The coordinator's own `--control-reconcile-ms` timer is not a request: its
+ticks are on no route, and a tick that fails is reported on stderr
+("cluster reconciliation failed").
+
 Operator routes (`docs/raft-hosting.md`, "Operator surface"):
 
     get_member_status  add_learner  promote_learners  remove_member
@@ -165,7 +170,9 @@ therefore sums two phases; select the phase you mean.
     turbovec_request_errors_total{rpc="...",code="..."}
 
 Requests that ended in a gRPC error, by the canonical status code that
-left the handler (for a stream, the terminal `Err` it ended with):
+left the handler (for a stream, the terminal `Err` it ended with). A
+call the coordinator listener refuses on its request head for a missing
+or unknown bearer token never reaches a handler and is not counted here:
 
     invalid_argument  failed_precondition  not_found  resource_exhausted
     unavailable  deadline_exceeded  unauthenticated  permission_denied

@@ -1,15 +1,13 @@
-//! The BFF methods the console answers itself, from the coordinator's
-//! health, the nodes' stored text, and the analysis endpoint. Each returns
-//! proto3 JSON of its response message.
+//! The BFF methods the console shapes itself from the coordinator's
+//! `SearchService` and the analysis endpoint. Each returns proto3 JSON of
+//! its response message.
 
 use prost_reflect::{DynamicMessage, Value as Field};
 
+use crate::coordinator::{MAX_PREVIEW_IDS, PREVIEW_CHARS};
+
 use super::*;
 
-/// Ids one PreviewDocuments call may name.
-const MAX_PREVIEW_IDS: usize = 100;
-/// Snippet characters when the request names none, and at most.
-const PREVIEW_CHARS: (usize, usize) = (600, 4000);
 /// The longest text PreviewEmbedding embeds.
 const MAX_EMBED_TEXT_BYTES: usize = 8192;
 
@@ -72,64 +70,59 @@ fn console_config(ctx: &Ctx) -> Result<Value, BffError> {
     }))
 }
 
-async fn cluster_health(ctx: &Ctx, collection: &str) -> Result<ClusterHealthResponse, BffError> {
-    let unavailable = |_| BffError::upstream(&Status::unavailable(""));
-    let mut client = ctx.search_client(&ctx.coordinator).map_err(unavailable)?;
-    let request = ClusterHealthRequest {
-        collection: collection.to_string(),
-    };
-    match client.cluster_health(request).await {
-        Ok(r) => Ok(r.into_inner()),
-        Err(status) => Err(BffError::upstream(&status)),
-    }
-}
-
 /// Per-target counts with no address, probe error, or fingerprint.
 async fn health_summary(ctx: &Ctx, collection: &str) -> Result<Value, BffError> {
-    let health = cluster_health(ctx, collection).await?;
-    let shards: Vec<Value> = health
-        .targets
-        .iter()
-        .map(|t| {
-            let h = t.health.as_ref();
+    let unavailable = |_| BffError::upstream(&Status::unavailable(""));
+    let mut client = ctx.search_client(&ctx.coordinator).map_err(unavailable)?;
+    let request = HealthSummaryRequest {
+        collection: collection.to_string(),
+    };
+    let summary = client
+        .health_summary(request)
+        .await
+        .map_err(|status| BffError::upstream(&status))?
+        .into_inner();
+    let shards: Vec<Value> = summary
+        .shards
+        .into_iter()
+        .map(|s| {
             json!({
-                "shard": t.shard,
-                "replica": t.is_replica,
-                "reachable": t.reachable,
-                "liveDocs": h.map_or(0, |h| h.live_docs).to_string(),
-                "deletedDocs": h.map_or(0, |h| h.deleted_docs).to_string(),
-                "ingestActive": h.is_some_and(|h| h.ingest_active),
+                "shard": s.shard,
+                "replica": s.replica,
+                "reachable": s.reachable,
+                "liveDocs": s.live_docs.to_string(),
+                "deletedDocs": s.deleted_docs.to_string(),
+                "ingestActive": s.ingest_active,
             })
         })
         .collect();
     Ok(json!({
         "shards": shards,
-        "topologyGeneration": health.topology_generation.to_string(),
-        "providerMismatch": !health.provider_mismatch.is_empty(),
-        "collections": health.collections.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        "topologyGeneration": summary.topology_generation.to_string(),
+        "providerMismatch": summary.provider_mismatch,
+        "collections": summary.collections,
     }))
 }
 
-fn collection_summary(name: &str, health: &ClusterHealthResponse) -> Value {
-    let primaries = health.targets.iter().filter(|t| !t.is_replica);
-    let live: u64 = primaries
-        .clone()
-        .filter_map(|t| t.health.as_ref().map(|h| h.live_docs))
-        .sum();
-    json!({ "name": name, "shards": primaries.count(), "liveDocs": live.to_string() })
-}
-
 async fn list_collections(ctx: &Ctx) -> Result<Value, BffError> {
-    let health = cluster_health(ctx, "").await?;
-    let collections: Vec<Value> = if health.collections.is_empty() {
-        vec![collection_summary("", &health)]
-    } else {
-        health
-            .collections
-            .iter()
-            .map(|c| collection_summary(&c.name, &c.health.clone().unwrap_or_default()))
-            .collect()
-    };
+    let unavailable = |_| BffError::upstream(&Status::unavailable(""));
+    let mut client = ctx.search_client(&ctx.coordinator).map_err(unavailable)?;
+    let response = client
+        .list_collections(ListCollectionsRequest {})
+        .await
+        .map_err(|status| BffError::upstream(&status))?
+        .into_inner();
+    let collections: Vec<Value> = response
+        .collections
+        .into_iter()
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "shards": c.shards,
+                "liveDocs": c.live_docs.to_string(),
+            })
+        })
+        .collect();
     Ok(json!({ "collections": collections }))
 }
 
@@ -151,49 +144,46 @@ fn describe_method(name: &str) -> Result<Value, BffError> {
     Ok(json!({ "schemaJson": schema.to_string() }))
 }
 
-/// The first `max` characters of `text`, and whether anything was cut.
-pub(super) fn snippet(text: &str, max: usize) -> (&str, bool) {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => (&text[..end], true),
-        None => (text, false),
-    }
-}
-
-async fn preview_documents(ctx: &Arc<Ctx>, input: &DynamicMessage) -> Result<Value, BffError> {
-    let ids = u64_list(input, "doc_ids");
-    if ids.len() > MAX_PREVIEW_IDS {
+async fn preview_documents(ctx: &Ctx, input: &DynamicMessage) -> Result<Value, BffError> {
+    let doc_ids = u64_list(input, "doc_ids");
+    if doc_ids.len() > MAX_PREVIEW_IDS {
         let message = format!(
             "at most {MAX_PREVIEW_IDS} doc_ids per call, got {}",
-            ids.len()
+            doc_ids.len()
         );
         return Err(BffError::new(Code::InvalidArgument, message));
     }
-    let max = match u32_field(input, "max_chars") as usize {
-        0 => PREVIEW_CHARS.0,
-        n if n <= PREVIEW_CHARS.1 => n,
-        n => {
-            let message = format!("max_chars is at most {}, got {n}", PREVIEW_CHARS.1);
-            return Err(BffError::new(Code::InvalidArgument, message));
-        }
-    };
-    let (per_shard, unrouted) = read_documents(ctx, ids)
+    let max_chars = u32_field(input, "max_chars");
+    if max_chars as usize > PREVIEW_CHARS.1 {
+        let message = format!("max_chars is at most {}, got {max_chars}", PREVIEW_CHARS.1);
+        return Err(BffError::new(Code::InvalidArgument, message));
+    }
+    let collection = string_field(input, "collection");
+    let unavailable = |_| BffError::upstream(&Status::unavailable(""));
+    let mut client = ctx.search_client(&ctx.coordinator).map_err(unavailable)?;
+    let response = client
+        .preview_documents(PreviewDocumentsRequest {
+            doc_ids,
+            max_chars,
+            collection,
+        })
         .await
-        .map_err(|s| BffError::upstream(&s))?;
-    let documents: Vec<Value> = per_shard
+        .map_err(|status| BffError::upstream(&status))?
+        .into_inner();
+    let documents: Vec<Value> = response
+        .documents
         .into_iter()
-        .flat_map(|(shard, docs)| docs.into_iter().map(move |doc| (shard, doc)))
-        .map(|(shard, doc)| {
-            let (text, truncated) = snippet(&doc.text, max);
+        .map(|d| {
             json!({
-                "docId": doc.doc_id.to_string(),
-                "shard": shard,
-                "snippet": text,
-                "truncated": truncated,
-                "parentId": doc.lineage.map_or(0, |l| l.parent_id).to_string(),
+                "docId": d.doc_id.to_string(),
+                "shard": d.shard,
+                "snippet": d.snippet,
+                "truncated": d.truncated,
+                "parentId": d.parent_id.to_string(),
             })
         })
         .collect();
-    let unrouted: Vec<String> = unrouted.iter().map(u64::to_string).collect();
+    let unrouted: Vec<String> = response.unrouted.iter().map(u64::to_string).collect();
     Ok(json!({ "documents": documents, "unrouted": unrouted }))
 }
 

@@ -56,7 +56,7 @@ pub(super) async fn execute_dense(
     };
     if let Some(text) = stage2_text(&base, query) {
         let sources = rerank_sources(base.coordinator.rerank_spec(), &hits, &response);
-        if turbo_rerank(&base, text, &sources, &mut hits).await? {
+        if turbo_rerank(&base, text, &sources, run.highlight.as_ref(), &mut hits).await? {
             route = "search:turbo_rerank";
         }
     }
