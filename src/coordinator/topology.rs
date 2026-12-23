@@ -3,6 +3,7 @@
 mod build;
 
 pub(super) use self::build::build_topology;
+pub use self::build::{check_shard_map, shard_map_routes};
 
 use super::*;
 

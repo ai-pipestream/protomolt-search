@@ -358,6 +358,9 @@ name, the plan shows two ready primaries tiling the range and
 conserving the rows, the coordinator answers with the same scores from
 the published children, and a restart keeps the source retired and
 re-serves the children.
+`tests/split_shard/sub_range.rs` pins the split of one shard of two: the
+children tile the source's own range, the sibling's record and rows are
+untouched, and the coordinator serves three shards with the same scores.
 
 Costs: the copy under the source's read lock is the export's copy time
 (`ExportSnapshotResponse.copy_millis`; 7-11 ms for the 195 KB test

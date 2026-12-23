@@ -79,10 +79,10 @@ fn timestamp_file() -> FileDescriptorProto {
     }
 }
 
-use pipestream_search::config::load_shard_map;
+use pipestream_search::config::{load_shard_map, ShardMap, ShardMapShard};
 use pipestream_search::replication::{
     atomic_live_cutover, catch_up_children_once, initialize_live_reshard, LiveChild,
-    LiveReshardState,
+    LiveReshardState, LiveSource,
 };
 use pipestream_search::reshard::{
     resolve_gen, split_stable_logs_with, ChildImage, SplitRequest, StableReshardOutput,
@@ -99,6 +99,8 @@ mod columns_restart_and_timestamps;
 mod embedding_binding;
 #[path = "mapped_ingest/live_and_replay_reshard.rs"]
 mod live_and_replay_reshard;
+#[path = "mapped_ingest/live_reshard_sub_range.rs"]
+mod live_reshard_sub_range;
 #[path = "mapped_ingest/planes_and_refusals.rs"]
 mod planes_and_refusals;
 #[path = "mapped_ingest/replication_and_routing.rs"]

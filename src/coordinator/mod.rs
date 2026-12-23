@@ -216,6 +216,7 @@ use topology::build_topology;
 pub use topology::stable_routing_hash;
 use topology::CoordinatorTopology;
 pub use topology::TopologyRoute;
+pub use topology::{check_shard_map, shard_map_routes};
 pub(crate) use variants::check_max_variant_arms;
 use variants::diff_against;
 use variants::variant_text;
