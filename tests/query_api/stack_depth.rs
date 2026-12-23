@@ -11,15 +11,23 @@ const DEFAULT_THREAD_STACK: usize = 2 * 1024 * 1024;
 
 #[test]
 fn queries_through_a_hot_topology_fit_the_default_thread_stack() {
+    on_the_default_thread_stack(queries);
+}
+
+/// Drives `work` to completion on a thread with the default stack.
+pub(crate) fn on_the_default_thread_stack<F>(work: fn() -> F)
+where
+    F: std::future::Future<Output = ()> + 'static,
+{
     let worker = std::thread::Builder::new()
         .name("query-on-the-default-thread-stack".into())
         .stack_size(DEFAULT_THREAD_STACK)
-        .spawn(|| {
+        .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(queries())
+                .block_on(work())
         })
         .unwrap();
     if let Err(panic) = worker.join() {

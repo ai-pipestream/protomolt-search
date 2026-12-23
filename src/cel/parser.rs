@@ -8,15 +8,76 @@ use super::ast::{Ast, RelOp};
 use super::lex::Tok;
 use super::refuse;
 
+/// Deepest nesting the parser follows. A parenthesis, `!`, unary minus,
+/// list, argument list, map key or ternary else-branch opens a level;
+/// the parser recurses once per level, and this count is what stops it.
+/// The rules that loop instead of recursing (chained arithmetic and
+/// comparisons, a method call on a result) stack one node per operator
+/// on what precedes it, and stop once the tree under the next node is
+/// already that many nodes high.
+///
+/// Neither count is the height of the parsed tree. Each level can hold
+/// a node per precedence rule, seven in the value grammar, so a tree
+/// can stand several times this tall. The passes over it stay within
+/// the stack because their frames are small or they stop at their own
+/// caps, which the tests measure at this ceiling.
+///
+/// It is twice [`crate::filter::MAX_DEPTH`], the levels a compiled tree
+/// may hold: room for a bracket and a negation at each.
+pub const MAX_NESTING: usize = 64;
+
 pub(super) struct Parser {
-    pub(super) toks: Vec<Tok>,
+    toks: Vec<Tok>,
     pub(super) pos: usize,
     /// Value mode (`compile_value`): arithmetic is grammar, not a
     /// refusal, and parenthesized subterms re-enter the VALUE grammar.
-    pub(super) value_mode: bool,
+    value_mode: bool,
+    /// Levels open around the token being read.
+    depth: usize,
+}
+
+fn too_deep() -> CelError {
+    refuse(format!(
+        "the expression nests deeper than {MAX_NESTING} levels"
+    ))
 }
 
 impl Parser {
+    pub(super) fn new(toks: Vec<Tok>, value_mode: bool) -> Self {
+        Self {
+            toks,
+            pos: 0,
+            value_mode,
+            depth: 0,
+        }
+    }
+
+    /// Runs `parse` one level down. Every rule that can reach itself
+    /// again does so through here, which is what stops the recursion.
+    pub(super) fn nested(
+        &mut self,
+        parse: fn(&mut Self) -> Result<Ast, CelError>,
+    ) -> Result<Ast, CelError> {
+        if self.depth == MAX_NESTING {
+            return Err(too_deep());
+        }
+        self.depth += 1;
+        let parsed = parse(self);
+        self.depth -= 1;
+        parsed
+    }
+
+    /// Refuses to stack a node on an `operand` that already nests as
+    /// deep as the ceiling. The rules that loop take what they have
+    /// parsed so far as their left operand without recursing, so
+    /// nothing else limits how tall a run of operators grows.
+    pub(super) fn room_above(&self, operand: &Ast) -> Result<(), CelError> {
+        if operand.nesting() >= MAX_NESTING {
+            return Err(too_deep());
+        }
+        Ok(())
+    }
+
     pub(super) fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.pos)
     }
@@ -152,12 +213,12 @@ impl Parser {
 
     fn unary(&mut self) -> Result<Ast, CelError> {
         if self.eat(&Tok::Bang) {
-            return Ok(Ast::Not(Box::new(self.unary()?)));
+            return Ok(Ast::Not(Box::new(self.nested(Self::unary)?)));
         }
         if self.eat(&Tok::Minus) {
             // Unary minus folds into a numeric literal and nothing
             // else — negating a column is arithmetic.
-            return match self.unary()? {
+            return match self.nested(Self::unary)? {
                 Ast::Int(v) => Ok(Ast::Int(-v)),
                 Ast::Uint(_) => Err(refuse("unary minus is not defined for uint literals")),
                 Ast::Float(v) => Ok(Ast::Float(-v)),
@@ -184,18 +245,10 @@ impl Parser {
                 };
                 // CEL method-call syntax (`col.matches(...)`): parse it
                 // so the refusal can name the METHOD, not the syntax.
-                if self.peek() == Some(&Tok::LParen) {
-                    self.pos += 1;
+                if self.eat(&Tok::LParen) {
+                    self.room_above(&e)?;
                     let mut args = vec![e];
-                    if self.peek() != Some(&Tok::RParen) {
-                        loop {
-                            args.push(self.expr_any()?);
-                            if !self.eat(&Tok::Comma) {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(Tok::RParen, "`)`")?;
+                    self.arguments(&mut args)?;
                     e = Ast::Call(field, args);
                     continue;
                 }
@@ -209,7 +262,7 @@ impl Parser {
                     }
                 }
             } else if self.eat(&Tok::LBracket) {
-                let key = self.expr_any()?;
+                let key = self.nested(Self::expr_any)?;
                 self.expect(Tok::RBracket, "`]`")?;
                 match (&e, key) {
                     (Ast::Ident(col), Ast::Str(k)) => e = Ast::MapAccess(col.clone(), k),
@@ -231,10 +284,23 @@ impl Parser {
         }
     }
 
+    /// The arguments of a call whose `(` is consumed, through its `)`.
+    fn arguments(&mut self, args: &mut Vec<Ast>) -> Result<(), CelError> {
+        if self.peek() != Some(&Tok::RParen) {
+            loop {
+                args.push(self.nested(Self::expr_any)?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::RParen, "`)`")
+    }
+
     fn primary(&mut self) -> Result<Ast, CelError> {
         match self.next() {
             Some(Tok::LParen) => {
-                let e = self.expr_any()?;
+                let e = self.nested(Self::expr_any)?;
                 self.expect(Tok::RParen, "`)`")?;
                 Ok(e)
             }
@@ -242,7 +308,7 @@ impl Parser {
                 let mut items = Vec::new();
                 if self.peek() != Some(&Tok::RBracket) {
                     loop {
-                        items.push(self.unary()?);
+                        items.push(self.nested(Self::unary)?);
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
@@ -254,15 +320,7 @@ impl Parser {
             Some(Tok::Ident(name)) => {
                 if self.eat(&Tok::LParen) {
                     let mut args = Vec::new();
-                    if self.peek() != Some(&Tok::RParen) {
-                        loop {
-                            args.push(self.expr_any()?);
-                            if !self.eat(&Tok::Comma) {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(Tok::RParen, "`)`")?;
+                    self.arguments(&mut args)?;
                     Ok(Ast::Call(name, args))
                 } else {
                     Ok(Ast::Ident(name))

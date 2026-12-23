@@ -20,7 +20,7 @@ impl Parser {
         // CEL: Expr = ConditionalOr ["?" ConditionalOr ":" Expr].
         let then = self.value_or()?;
         self.expect(Tok::Colon, "`:` after the ternary's then-branch")?;
-        let otherwise = self.value_expr()?;
+        let otherwise = self.nested(Self::value_expr)?;
         Ok(Ast::Ternary(
             Box::new(cond),
             Box::new(then),
@@ -75,6 +75,7 @@ impl Parser {
                 _ => return Ok(e),
             };
             self.pos += 1;
+            self.room_above(&e)?;
             e = Ast::Rel(Box::new(e), op, Box::new(self.additive()?));
         }
     }
@@ -88,6 +89,7 @@ impl Parser {
                 _ => return Ok(e),
             };
             self.pos += 1;
+            self.room_above(&e)?;
             e = Ast::Arith(Box::new(e), op, Box::new(self.multiplicative()?));
         }
     }
@@ -102,18 +104,19 @@ impl Parser {
                 _ => return Ok(e),
             };
             self.pos += 1;
+            self.room_above(&e)?;
             e = Ast::Arith(Box::new(e), op, Box::new(self.value_unary()?));
         }
     }
 
     fn value_unary(&mut self) -> Result<Ast, CelError> {
         if self.eat(&Tok::Bang) {
-            return Ok(Ast::Not(Box::new(self.value_unary()?)));
+            return Ok(Ast::Not(Box::new(self.nested(Self::value_unary)?)));
         }
         if self.eat(&Tok::Minus) {
             // Literals fold; anything else keeps an explicit negate
             // node, because stock CEL negates (and -0.0 is not 0-x).
-            return match self.value_unary()? {
+            return match self.nested(Self::value_unary)? {
                 Ast::Int(v) => Ok(Ast::Int(-v)),
                 Ast::Uint(_) => Err(refuse("unary minus is not defined for uint literals")),
                 Ast::Float(v) => Ok(Ast::Float(-v)),

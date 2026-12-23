@@ -28,6 +28,31 @@ pub(super) enum Ast {
     Ternary(Box<Ast>, Box<Ast>, Box<Ast>),
 }
 
+impl Ast {
+    /// Levels of nodes above this tree's deepest leaf: none for a leaf,
+    /// one for each node on the way up to this one.
+    pub(super) fn nesting(&self) -> usize {
+        let below = match self {
+            Ast::Ident(_)
+            | Ast::MapAccess(..)
+            | Ast::Int(_)
+            | Ast::Uint(_)
+            | Ast::Float(_)
+            | Ast::Str(_) => return 0,
+            Ast::Or(children)
+            | Ast::And(children)
+            | Ast::List(children)
+            | Ast::Call(_, children) => children.iter().map(Ast::nesting).max().unwrap_or(0),
+            Ast::Not(inner) | Ast::Neg(inner) => inner.nesting(),
+            Ast::Rel(l, _, r) | Ast::Arith(l, _, r) => l.nesting().max(r.nesting()),
+            Ast::Ternary(cond, then, otherwise) => {
+                cond.nesting().max(then.nesting()).max(otherwise.nesting())
+            }
+        };
+        below + 1
+    }
+}
+
 /// Arithmetic operators, value mode only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VOp {
