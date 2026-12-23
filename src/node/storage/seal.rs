@@ -2,6 +2,8 @@
 
 use crate::node::*;
 
+#[path = "seal_fence.rs"]
+mod seal_fence;
 #[path = "seal_flush.rs"]
 mod seal_flush;
 #[path = "seal_write.rs"]
@@ -77,6 +79,34 @@ fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bo
     matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && has_provider && vectors == 0
 }
 
+/// The rows a freeze of a tail with `docs` documents and `vectors` vectors
+/// covers. `None` for an empty tail, and for one whose documents and
+/// vectors disagree when `mode` defers it; any other mode refuses that
+/// tail by name.
+fn rows_to_freeze(
+    mode: TailSeal,
+    has_provider: bool,
+    docs: usize,
+    vectors: usize,
+) -> Result<Option<usize>, Status> {
+    if docs == 0 && vectors == 0 {
+        return Ok(None);
+    }
+    let awaits_vectors = tail_awaits_vectors(mode, has_provider, vectors);
+    if docs != 0 && (vectors != 0 || awaits_vectors) && docs != vectors {
+        if mode == TailSeal::Deferred {
+            return Ok(None);
+        }
+        return Err(Status::failed_precondition(format!(
+            "the tail has {docs} documents and {vectors} vectors; a segment's \
+             artifacts cover the same rows, so send AddVectors for each \
+             AddDocuments batch before flushing, or ingest through the mapped \
+             path, which keeps them aligned"
+        )));
+    }
+    Ok(Some(docs.max(vectors)))
+}
+
 impl NodeServiceImpl {
     /// A new, empty vector index in the shard's layout: the tail image of
     /// a segmented provider over the catalog's sealed images when the
@@ -99,9 +129,9 @@ impl NodeServiceImpl {
     }
 
     /// Seal a segmented shard's heap tail into a new catalog segment: freeze
-    /// the tail under the write lock, write/hash/fsync segment artifacts and
-    /// publish the manifest unlocked, then republish the new snapshot under the
-    /// write lock without altering WAL history.
+    /// the tail under the write lock and log its flush marker, then sync the
+    /// log, write/hash/fsync segment artifacts and publish the manifest
+    /// unlocked, and republish the new snapshot under the write lock.
     pub(crate) fn seal_tail(&self) -> Result<bool, Status> {
         self.seal_tail_with(TailSeal::Any)
     }
@@ -117,9 +147,10 @@ impl NodeServiceImpl {
 
     pub(in crate::node) fn seal_tail_with(&self, mode: TailSeal) -> Result<bool, Status> {
         let _one_at_a_time = self.seal_lock.lock().expect("seal lock poisoned");
-        let Some(plan) = self.freeze_tail(mode)? else {
+        let Some((plan, log)) = self.freeze_tail(mode)? else {
             return Ok(false);
         };
+        let synced = seal_fence::finish_log_sync(log)?;
         let outcome = self.write_segment(&plan);
         let _ = std::fs::remove_dir_all(&plan.stage);
         let published = outcome?;
@@ -136,6 +167,10 @@ impl NodeServiceImpl {
             provider
                 .republish(published)
                 .map_err(|e| Status::internal(format!("republish vectors: {e}")))?;
+        }
+        if let (Some(wal), Some(synced)) = (guard.wal.as_mut(), synced) {
+            wal.note_synced(synced);
+            wal.flush_marker_in_force((plan.base + plan.rows) as u64);
         }
         guard.advance_stats_epoch();
         drop(guard);
@@ -199,26 +234,24 @@ impl NodeServiceImpl {
 
     /// Step one of a seal, under the write lock: freeze the tail (or
     /// pick up the frozen part a failed seal left) and gather what the
-    /// writer needs. `None` when there is nothing to seal, or when `mode`
-    /// defers a tail whose documents and vectors disagree (see
-    /// [`TailSeal`]).
-    pub(in crate::node) fn freeze_tail(&self, mode: TailSeal) -> Result<Option<SealPlan>, Status> {
+    /// writer needs, with the log sync it finishes before it publishes.
+    /// `None` when there is nothing to seal, or when `mode` defers a tail
+    /// whose documents and vectors disagree (see [`TailSeal`]).
+    pub(in crate::node) fn freeze_tail(
+        &self,
+        mode: TailSeal,
+    ) -> Result<Option<(SealPlan, Option<wal::LogSync>)>, Status> {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         self.check_no_stranded_marker(&guard)?;
-        if let Some(binding) = guard.mapped_binding.clone() {
-            if let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_mut() {
-                shard
-                    .publish_binding(&binding)
-                    .map_err(Status::failed_precondition)?;
-            }
-        }
+        seal_fence::publish_binding(&mut guard)?;
         let ShardState {
             bm25,
             index,
             live_docs,
             multi_res_vectors,
             mapped_binding,
+            wal,
             ..
         } = &mut *guard;
         let Some(Bm25Shard::Segmented(shard)) = bm25.as_mut() else {
@@ -231,30 +264,19 @@ impl NodeServiceImpl {
                 let base = shard.tail_base() as usize;
                 let docs = shard.tail().next_doc_id() as usize;
                 let vectors = provider.as_deref().map_or(0, |p| p.tail().len());
-                if docs == 0 && vectors == 0 {
+                let Some(rows) = rows_to_freeze(mode, provider.is_some(), docs, vectors)? else {
                     return Ok(None);
-                }
-                let awaits_vectors = tail_awaits_vectors(mode, provider.is_some(), vectors);
-                if docs != 0 && (vectors != 0 || awaits_vectors) && docs != vectors {
-                    if mode == TailSeal::Deferred {
-                        return Ok(None);
-                    }
-                    return Err(Status::failed_precondition(format!(
-                        "the tail has {docs} documents and {vectors} vectors; a segment's \
-                         artifacts cover the same rows, so send AddVectors for each \
-                         AddDocuments batch before flushing, or ingest through the mapped \
-                         path, which keeps them aligned"
-                    )));
-                }
+                };
                 let fresh = heap_store(&self.config).map_err(Status::failed_precondition)?;
                 shard.tail_mut().set_binding(mapped_binding.clone());
-                let rows = docs.max(vectors);
                 let store = shard
                     .freeze_tail(fresh, rows as u32)
                     .map_err(Status::internal)?;
+                seal_fence::log_flush_marker(wal, (base + rows) as u64);
                 (base, rows, store)
             }
         };
+        let log = seal_fence::begin_log_sync(wal)?;
         let image = freeze_vector_image(provider, rows)?;
         let backend_kind = image
             .as_ref()
@@ -263,14 +285,20 @@ impl NodeServiceImpl {
         // Assign `epoch + 1` as a monotonic segment ID so post-compaction seals
         // cannot collide with unretired pre-compaction segment directories.
         let generation = shard.snapshot().epoch() + 1;
-        Ok(Some(SealPlan {
+        let plan = SealPlan {
             retained: multi_res_vectors
                 .range(base as u32, rows as u32)
                 .map_err(|error| Status::internal(error.to_string()))?,
             base,
             rows,
             documents,
-            live: live_docs.slice(base, rows),
+            live: seal_fence::frozen_live_docs(
+                live_docs,
+                wal.as_ref(),
+                self.config.slot_offset,
+                base,
+                rows,
+            )?,
             image,
             backend_kind,
             catalog: shard.catalog().clone(),
@@ -280,7 +308,8 @@ impl NodeServiceImpl {
             parents_colocated: shard
                 .frozen_parents_colocated()
                 .expect("the seal froze the tail above"),
-        }))
+        };
+        Ok(Some((plan, log)))
     }
 
     /// Whether the tail reached `--seal-tail-docs` (documents or

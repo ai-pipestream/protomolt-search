@@ -180,6 +180,11 @@ impl Writer {
     pub(super) fn flush(&mut self) -> io::Result<()> {
         self.file.sync_all()
     }
+
+    /// A handle whose fsync makes the bytes written so far durable.
+    pub(super) fn handle(&self) -> io::Result<File> {
+        self.file.try_clone()
+    }
 }
 
 pub(super) struct Reader {

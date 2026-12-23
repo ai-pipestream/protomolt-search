@@ -1,9 +1,9 @@
 //! The rows a shard's catalog has sealed, read before its log opens.
 //!
-//! The log is cut back to this tip at open, so a tip read as 0 over a
-//! shard that published rows destroys every sealed record. A catalog
-//! with no manifest has sealed nothing only when nothing else on disk
-//! proves it did.
+//! The log is cut back at open to its last durable point for this count,
+//! so a count read as 0 over a shard that published rows destroys every
+//! sealed record. A catalog with no manifest has sealed nothing only when
+//! nothing else on disk proves it did.
 
 use std::path::Path;
 
@@ -11,10 +11,11 @@ use super::paths::{live_docs_sidecar_path, probe_path_exists, segments_root};
 use crate::live_docs::LiveDocs;
 use crate::segments::SegmentCatalog;
 
-/// The rows the shard's catalog has sealed: the applied tip of its log,
-/// read straight from the manifest so WAL reconciliation does not depend
-/// on attachment order. A manifest that cannot be read is refused, and so
-/// is a missing one beside a live-doc overlay that covers sealed rows.
+/// The rows the shard's catalog has sealed: the count its log's last
+/// durable point names, read straight from the manifest so WAL
+/// reconciliation does not depend on attachment order. A manifest that
+/// cannot be read is refused, and so is a missing one beside a live-doc
+/// overlay that covers sealed rows.
 pub(in crate::node) fn sealed_row_tip(index_path: &Path) -> Result<u64, String> {
     let root = segments_root(index_path);
     match SegmentCatalog::read_manifest(&root)? {

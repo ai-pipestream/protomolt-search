@@ -234,6 +234,17 @@ async fn raw_services_and_mutations_are_refused_by_default() {
     let raw = serve(raw.with_raw_explorer().unwrap()).await;
     let (status, body) = post(raw, "/api/rpc/SearchService/Query", &query()).await;
     assert_eq!(status, 200, "{body}");
+    // A rebound name reaches neither a unary nor a streamed raw call.
+    let stream = (
+        "/api/stream/SearchService/QueryStream",
+        json!({ "query": query() }),
+    );
+    for (path, body) in [("/api/rpc/SearchService/Query", query()), stream] {
+        let body = body.to_string();
+        let h = head(raw, path, "application/json", body.len(), "");
+        let h = h.replace(&format!("Host: {raw}"), "Host: rebound.example");
+        assert_eq!(send(raw, &h, body.as_bytes()).await.0, 403, "{path}");
+    }
 }
 
 #[tokio::test]

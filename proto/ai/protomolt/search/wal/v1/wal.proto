@@ -3,8 +3,9 @@ syntax = "proto3";
 // Per-shard write-ahead log (WAL) for Pipestream Search nodes.
 //
 // Mutations are applied in memory and then logged under the shard lock.
-// Flush syncs the log before persisting index images. Full logged history
-// supports offline replay and resharding without embedding again.
+// A seal and a Flush sync the log before the files they publish. Full
+// logged history supports offline replay and resharding without embedding
+// again.
 //
 // On-disk layout (no protobuf framing of its own):
 //
@@ -69,8 +70,24 @@ message SourceWalBlob {
   }
 }
 
-// The shard flushed its indexes to disk at this point.
-message FlushMarker {}
+// A durable point of the shard: once it is synced and the catalog seals
+// `sealed_rows` rows, the shard reopens with every record up to this marker
+// and none after it. The rows before it are in the catalog's segments; the
+// deletes and replacements before it are applied again at the open. The
+// node appends one before a sealed tail publishes its segment, at the end
+// of a flush that leaves no row unsealed, after a snapshot marker, and
+// after the rows a compaction rewrote; the writer appends one ahead of the
+// first row that follows a delete. A node reopening after a crash keeps the
+// log through the last marker whose `sealed_rows` is the count its catalog
+// seals, and cuts every later record from every file. The bind of a shard
+// with no row is such a point for zero rows.
+message FlushMarker {
+  // Rows the catalog seals at this point, counted from the shard's slot
+  // offset (record ids are global: slot offset plus row). Every row record
+  // before the marker is a row below this count and every row record after
+  // it is a row at or above it.
+  uint64 sealed_rows = 1;
+}
 
 // A snapshot install superseded the log: the node rotated to THIS segment
 // right after swapping in the image from `source_generation`. Records in

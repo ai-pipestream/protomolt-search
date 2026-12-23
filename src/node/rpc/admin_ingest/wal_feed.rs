@@ -132,7 +132,7 @@ impl NodeServiceImpl {
                 .expect("shard state lock poisoned")
                 .wal
                 .as_ref()
-                .is_some_and(WalWriter::is_dirty);
+                .is_some_and(|wal| wal.is_dirty() || wal.durable_clock() < wal.high_watermark());
             if needs_flush {
                 let service = self.clone();
                 tokio::task::spawn_blocking(move || service.flush_index())

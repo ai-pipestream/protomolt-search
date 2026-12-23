@@ -34,11 +34,26 @@ impl NodeServiceImpl {
             return Ok(());
         }
         let source_generation = guard.wal.as_ref().map_or(0, WalWriter::generation);
+        // What a reopen counts as sealed: the catalog's rows, or the
+        // vector image's when it holds more.
+        let sealed_rows = match guard.bm25.as_ref() {
+            Some(Bm25Shard::Segmented(shard)) => u64::from(shard.tail_base()).max(counts.0),
+            _ => counts.0,
+        };
         // The installed image is state this fresh log does NOT
         // contain: record it as preexisting so the reshard tool
-        // refuses a log-only replay that would drop the image.
-        let mut manifest =
-            wal_manifest(guard.index.as_ref(), config, source_generation + 1, counts);
+        // refuses a log-only replay that would drop the image. The
+        // document count is the row tip, as at a first open over a
+        // populated shard: a crash before the marker below is synced
+        // reopens a log that started over exactly the rows the catalog
+        // seals.
+        let preexisting = (counts.0, sealed_rows);
+        let mut manifest = wal_manifest(
+            guard.index.as_ref(),
+            config,
+            source_generation + 1,
+            preexisting,
+        );
         let previous = guard.wal.as_ref().expect("checked above").manifest();
         manifest.bucket_bits = previous.bucket_bits;
         manifest.bucket_count = previous.bucket_count;
@@ -50,7 +65,12 @@ impl NodeServiceImpl {
             source_generation,
         }))
         .map_err(wal_err)?;
+        // The installed image seals its rows already: the new log's first
+        // durable point follows the snapshot marker.
+        wal.append(wal_record::Op::Flush(FlushMarker { sealed_rows }))
+            .map_err(wal_err)?;
         wal.flush().map_err(wal_err)?;
+        wal.flush_marker_in_force(sealed_rows);
         Ok(())
     }
 

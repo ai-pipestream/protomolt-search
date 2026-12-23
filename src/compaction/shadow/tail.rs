@@ -37,7 +37,17 @@ impl NodeServiceImpl {
             .collect();
         let mut analyzed = self.analyze_records(&docs, analyze)?.into_iter();
         for record in records {
+            let retires = matches!(
+                record.op,
+                Some(wal_record::Op::DeleteDocument(_) | wal_record::Op::Replacement(_))
+            );
+            let source = record.clock;
             self.apply_to_shadow(shadow, record, &mut analyzed)?;
+            if let (true, Some(wal)) = (retires, shadow.state.wal.as_ref()) {
+                shadow
+                    .tailed_retirements
+                    .push((source, wal.high_watermark()));
+            }
         }
         if analyzed.next().is_some() {
             return Err(Status::internal(
