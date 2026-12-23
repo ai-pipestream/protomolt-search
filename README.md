@@ -745,10 +745,11 @@ query so scoring is uniform.
 stores per-term doc/occurrence/skip runs with two-level impact blocks
 (Lucene-style block-max), and scoring skips postings that provably
 cannot reach the running floor, with bit-identical results. The timings
-for each stage (for example a mixed-shape query falling from 184 to 3.8 ms
-on a 1M-document court-shaped corpus) are in
-[docs/block-max.md](docs/block-max.md), "Staging"; that doc names its
-setups but links no run records, so treat them as run notes. (An earlier
+for each stage are in [docs/block-max.md](docs/block-max.md), "Staging",
+and each comes from its own setup. Stage 1 cut the high-df `court` query
+on a 1M-document court-shaped corpus at k=10 from 162 to 40 ms. Stage 2
+cut a mixed-shape query from 184 to 3.8 ms; the corpus for that run was
+not recorded. The doc links no run records, so treat both as run notes. (An earlier
 version of this line quoted a ~70x speed-up on high-df terms; no record
 for it exists in the repository, so it is removed.) `Bm25SearchRequest.min_score` seeds the
 whole fleet with a floor the client already holds (e.g. a previous

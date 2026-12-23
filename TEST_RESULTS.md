@@ -15,16 +15,21 @@ complete CourtListener opinion corpus. 2026-07-29/30.
 >   one hit in ten is close to free. It also sets a near-maximal floor at once,
 >   which probably raises the floor-sharing reductions below; that second
 >   effect has not been measured.
-> - 20 recall probes, and 40 latency queries per configuration (64 per
->   cell in the concurrency grid): too few for
->   stable tails.
+> - Small query counts: 20 recall probes and 40 latency queries per
+>   configuration in the first round, 64 queries per cell in its
+>   concurrency grid, 200 probes per cell in Round 5's hedging grid,
+>   8 queries per client in Round 6 and 15 queries in Round 7's falloff
+>   sweep. Most of these are too few for stable tails.
 > - The engine was the July 2026 one, before sealed segments, mmap vector
 >   images and HNSW. Today's engine has not been re-measured this way.
 > - The raw run records (`sweep-*.jsonl`, the example outputs) are not in
 >   this repository, so the tables cannot be checked against them here.
+>   The exception is Round 7: its falloff and regret data are under
+>   `docs/benchmarks/` (`tei-falloff*.csv`, `tei-regret-500.csv`).
 >
-> Treat every number on this page as a run note from one machine, not a
-> benchmark. A held-out-query measurement on the current engine is
+> Treat every number on this page as a run note from the project's own
+> machines (one host for the first round, up to five in Rounds 3 to 5),
+> not a benchmark. A held-out-query measurement on the current engine is
 > tracked in issue #483; `benchmarks/ann` already uses held-out queries.
 
 ## Setup

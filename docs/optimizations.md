@@ -9,8 +9,9 @@ The corpus measurements below are the July 2026 battery in
 [TEST_RESULTS.md](../TEST_RESULTS.md) and share its limits: probes taken
 from the indexed corpus (each probe's own row is the FP32 top-1 and is
 almost always found by the 4-bit cluster too, which raises recall and
-probably the pruning gains), 20 to 64 queries per
-configuration, and an engine from before sealed segments, mmap and HNSW.
+probably the pruning gains), small query counts (20 recall probes, 40
+latency queries per configuration, 64 per cell in the concurrency grid and
+200 per cell in the hedging grid), and an engine from before sealed segments, mmap and HNSW.
 Read that page's opening note before quoting any of them.
 
 ## Measured results
