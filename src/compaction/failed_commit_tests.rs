@@ -67,7 +67,7 @@ pub(super) fn read_wal_from(node: &NodeServiceImpl, generation: u64) -> Result<(
 /// A cutover left pending with a delete that only the live-docs sidecar
 /// holds, after a Flush whose commit failed too sealed one more row;
 /// returns the texts flushed before the run.
-fn pending_after_more_seals(fixture: &Fixture) -> Vec<String> {
+pub(super) fn pending_after_more_seals(fixture: &Fixture) -> Vec<String> {
     fixture.append(0);
     fixture.append(1);
     fixture.node.flush_index().unwrap();
@@ -98,7 +98,7 @@ fn pending_after_more_seals(fixture: &Fixture) -> Vec<String> {
 }
 
 /// Stop the fixture's node, as a restart does, and return its config.
-fn stop(fixture: &mut Fixture) -> NodeConfig {
+pub(super) fn stop(fixture: &mut Fixture) -> NodeConfig {
     drop(std::mem::replace(
         &mut fixture.node,
         NodeServiceImpl::new(None, NodeConfig::default()),
@@ -108,7 +108,7 @@ fn stop(fixture: &mut Fixture) -> NodeConfig {
 
 /// The reopened shard serves `flushed`, holds nothing a rollback left, and
 /// keeps flushing.
-fn assert_rolled_back(fixture: &mut Fixture, config: NodeConfig, flushed: &[String]) {
+pub(super) fn assert_rolled_back(fixture: &mut Fixture, config: NodeConfig, flushed: &[String]) {
     fixture.node = NodeServiceImpl::open(config, None).unwrap();
     let index_path = fixture.config.index_path.clone().unwrap();
     assert_eq!(sorted_texts(&fixture.node), flushed);

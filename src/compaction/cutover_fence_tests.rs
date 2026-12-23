@@ -320,3 +320,6 @@ mod failed_commit;
 mod pending_snapshot;
 #[path = "stale_marker_tests.rs"]
 mod stale_marker;
+#[cfg(unix)]
+#[path = "unreadable_entry_tests.rs"]
+mod unreadable_entry;
