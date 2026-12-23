@@ -66,7 +66,10 @@ cargo build --release
 # "coordinator"). It invents a small demo corpus and runs one search.
 ./target/release/pipestream-search --role=both \
     --demo-vectors=20000 --dim=128 --bit-width=4 --allow-plaintext \
-    --vector-field=embedding --nodes=127.0.0.1:50051 --demo-query
+    --vector-field=embedding \
+    --vector-embedding-model=demo-random --vector-embedding-dims=128 \
+    --vector-embedding-similarity=dot_product --vector-embedding-normalize=false \
+    --nodes=127.0.0.1:50051 --demo-query
 ```
 
 ### 2. Real documents, real cluster (Docker)
@@ -445,12 +448,18 @@ cargo build --release
 # on a 20% sample and seeded), one self-issued search at the end.
 ./target/release/pipestream-search --role=both \
     --demo-vectors=20000 --dim=128 --bit-width=4 --allow-plaintext \
-    --vector-field=embedding --nodes=127.0.0.1:50051 --demo-query
+    --vector-field=embedding \
+    --vector-embedding-model=demo-random --vector-embedding-dims=128 \
+    --vector-embedding-similarity=dot_product --vector-embedding-normalize=false \
+    --nodes=127.0.0.1:50051 --demo-query
 
 # A real shard node over a persisted embedded-TurboVec image.
 ./target/release/pipestream-search --role=node \
     --vector-backend=embedded-turbovec --index=/data/shard-0.tv \
-    --vector-field=embedding --slot-offset=0 --node-listen=0.0.0.0:50051
+    --vector-field=embedding \
+    --vector-embedding-model=MODEL --vector-embedding-dims=DIMS \
+    --vector-embedding-similarity=dot_product --vector-embedding-normalize=true \
+    --slot-offset=0 --node-listen=0.0.0.0:50051
 
 # A coordinator over three nodes.
 ./target/release/pipestream-search --role=coordinator \
@@ -774,6 +783,8 @@ turbo-kserve --listen=127.0.0.1:59101 &
 # 2. a pipestream-search node+coordinator pointed at it
 pipestream-search --role=both --index=/tmp/tv-live/shard-0.tv \
     --vector-field=embedding \
+    --vector-embedding-model=MODEL --vector-embedding-dims=DIMS \
+    --vector-embedding-similarity=dot_product --vector-embedding-normalize=true \
     --node-listen=127.0.0.1:50051 --coord-listen=127.0.0.1:50050 \
     --nodes=127.0.0.1:50051 --analysis-addr=127.0.0.1:59101 &
 
@@ -1279,6 +1290,7 @@ runs shard 1. Static membership — both configs list the same node set.
    listen = "0.0.0.0:50051"
    index = "/data/turbovec/shard-1.tv"
    vector_field = "embedding"
+   vector_embedding = { model = "MODEL", dims = DIMS, similarity = "dot_product", normalize = true }
    slot_offset = 50000          # = vectors in shard 0 (contiguous offsets)
    ```
 
@@ -1295,6 +1307,7 @@ runs shard 1. Static membership — both configs list the same node set.
    listen = "0.0.0.0:50051"
    index = "/data/turbovec/shard-0.tv"
    vector_field = "embedding"
+   vector_embedding = { model = "MODEL", dims = DIMS, similarity = "dot_product", normalize = true }
    slot_offset = 0
    ```
 
@@ -1321,10 +1334,16 @@ runs shard 1. Static membership — both configs list the same node set.
    ```bash
    # per shard, on the machine owning it (setsid to survive ssh):
    setsid nohup pipestream-search --role=node --index=/tmp/wiki-shards/shard-N.tv \
-       --vector-field=embedding --slot-offset=OFFSET --node-listen=0.0.0.0:PORT \
+       --vector-field=embedding \
+       --vector-embedding-model=MODEL --vector-embedding-dims=DIMS \
+       --vector-embedding-similarity=dot_product --vector-embedding-normalize=true \
+       --slot-offset=OFFSET --node-listen=0.0.0.0:PORT \
        --floor-sharing=true  > node-sharing.log 2>&1 &
    setsid nohup pipestream-search --role=node --index=/tmp/wiki-shards/shard-N.tv \
-       --vector-field=embedding --slot-offset=OFFSET --node-listen=0.0.0.0:PORT2 \
+       --vector-field=embedding \
+       --vector-embedding-model=MODEL --vector-embedding-dims=DIMS \
+       --vector-embedding-similarity=dot_product --vector-embedding-normalize=true \
+       --slot-offset=OFFSET --node-listen=0.0.0.0:PORT2 \
        --floor-sharing=false > node-nosharing.log 2>&1 &
 
    # then, anywhere with corpus access for probe vectors:

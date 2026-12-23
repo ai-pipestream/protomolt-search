@@ -115,12 +115,25 @@ impl NodeServiceImpl {
         }
     }
 
-    /// The width the bound embedding is stored at, when the shard is bound.
+    /// The width the bound (or, unbound, the stated) embedding is stored at.
     fn bound_store_width(
         &self,
         guard: &ShardState,
     ) -> Result<Option<(crate::pb::MappedVectorBinding, usize)>, Status> {
-        Ok(guard.stored_vector_binding()?.map(|bound| {
+        // An unbound shard holds its vectors to the embedding the node
+        // states, as a binding would.
+        let stated = || {
+            guard
+                .vector_embedding
+                .as_ref()
+                .map(|embedding| crate::pb::MappedVectorBinding {
+                    field: guard.vector_field.clone(),
+                    declared_dimensions: embedding.dims,
+                    embedding: Some(embedding.clone()),
+                    ..Default::default()
+                })
+        };
+        Ok(guard.stored_vector_binding()?.or_else(stated).map(|bound| {
             let stored = self.stored_dimension(bound.declared_dimensions);
             (bound, stored)
         }))
@@ -298,7 +311,7 @@ impl NodeServiceImpl {
         let vector =
             crate::mapped_vector::decode(&incoming.vector_binding, &incoming.plan_fingerprint)?;
         if let Some(vector) = &vector {
-            guard.check_bound_vector_field(&vector.field)?;
+            guard.check_bound_vector(vector)?;
         }
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));

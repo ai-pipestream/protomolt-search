@@ -64,6 +64,7 @@ pub fn merge_vector_backend(
             .fold(0u64, |acc, r| acc.wrapping_add(r.stats_epoch)),
         stats_incarnation: state_hash.finish().0.to_vec(),
         leaf_shards: summed_leaf_shards(children, reports)?,
+        vector_embedding: uniform_embedding(children, reports)?,
     })
 }
 
@@ -109,6 +110,41 @@ fn uniform_child_host(
                 .is_some_and(|ch| crate::dense_policy::normalize_host(ch) == norm)
         })
         .then_some(norm)
+}
+
+/// The one embedding the children hold. A child that holds no vectors and
+/// states no embedding (a reshard child before its bind) adds no vector, so
+/// it does not count; any other pair that differs is refused by name.
+fn uniform_embedding(
+    children: &[String],
+    reports: &[crate::pb::GetVectorBackendResponse],
+) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+    let name = |shard: usize| children.get(shard).map_or("", String::as_str);
+    let named = |e: Option<&crate::pb::VectorEmbedding>| {
+        e.map_or("no embedding".to_string(), crate::mapped_vector::describe)
+    };
+    let mut held: Option<(usize, Option<&crate::pb::VectorEmbedding>)> = None;
+    for (shard, report) in reports.iter().enumerate() {
+        let seen = report.vector_embedding.as_ref();
+        if seen.is_none() && report.num_vectors == 0 {
+            continue;
+        }
+        match held {
+            Some((_, first)) if first == seen => {}
+            Some((at, first)) => {
+                return Err(Status::failed_precondition(format!(
+                    "relay: child {shard} ({}) holds {}, but child {at} ({}) holds {}; a relay \
+                     presents one embedding",
+                    name(shard),
+                    named(seen),
+                    name(at),
+                    named(first)
+                )))
+            }
+            None => held = Some((shard, seen)),
+        }
+    }
+    Ok(held.and_then(|(_, embedding)| embedding.cloned()))
 }
 
 fn unconfigured_child_error(shard: usize, child_name: &str) -> Status {

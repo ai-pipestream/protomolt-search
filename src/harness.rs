@@ -51,6 +51,21 @@ pub fn unit_vectors(n: usize, dim: usize, seed: u64) -> Vec<f32> {
     out
 }
 
+/// A node configuration whose vector field states `model` at `dims`
+/// dimensions (dot product, not normalized): what a measured dense
+/// profile or execution policy naming `model` needs from each shard.
+pub fn stated_embedding(model: &str, dims: usize) -> crate::node::NodeConfig {
+    crate::node::NodeConfig {
+        vector_embedding: Some(crate::pb::VectorEmbedding {
+            model: model.to_string(),
+            dims: dims as u32,
+            similarity: crate::pb::VectorEmbeddingSimilarity::DotProduct as i32,
+            normalize: false,
+        }),
+        ..crate::node::NodeConfig::default()
+    }
+}
+
 /// Fit a TQ+ calibration on a representative sample: calibrate a
 /// throwaway index with it (upstream's explicit `calibrate`, whose fit
 /// is deterministic in the sample) and read out the committed pair.

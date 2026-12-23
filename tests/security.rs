@@ -637,9 +637,9 @@ fn assert_incomplete_tls_refusals(dir: &std::path::Path, cert: &str, key: &str, 
         assert!(error.contains(needle), "{error}");
     };
     let s_loop =
-        "[[shards]]\nlisten = \"127.0.0.1:0\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n";
+        "[[shards]]\nlisten = \"127.0.0.1:0\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n[shards.vector_embedding]\nmodel = \"m\"\ndims = 8\nsimilarity = \"dot_product\"\nnormalize = false\n";
     let s_ext =
-        "[[shards]]\nlisten = \"0.0.0.0:59300\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n";
+        "[[shards]]\nlisten = \"0.0.0.0:59300\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n[shards.vector_embedding]\nmodel = \"m\"\ndims = 8\nsimilarity = \"dot_product\"\nnormalize = false\n";
     let half = format!("role = \"node\"\ntls_cert = \"{cert}\"\n{s_loop}");
     check_err("half.toml", half, "both --tls-cert and --tls-key");
     let noca = format!("role = \"node\"\ntls_cert = \"{cert}\"\ntls_key = \"{key}\"\n{s_ext}");
@@ -655,14 +655,14 @@ fn configuration_refuses_plaintext_off_loopback_and_incomplete_material() {
     let dir = tempdir("config");
     let certs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/certs");
     let node_ext =
-        "role = \"node\"\n[[shards]]\nlisten = \"0.0.0.0:59300\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n";
+        "role = \"node\"\n[[shards]]\nlisten = \"0.0.0.0:59300\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n[shards.vector_embedding]\nmodel = \"m\"\ndims = 8\nsimilarity = \"dot_product\"\nnormalize = false\n";
     let error = run_cfg(&dir, "plain.toml", node_ext).unwrap_err();
     assert!(error.contains("--allow-plaintext"), "{error}");
     let allowed = format!("allow_plaintext = true\n{node_ext}");
     let cfg = run_cfg(&dir, "allowed.toml", &allowed).unwrap();
     assert!(cfg.allow_plaintext && cfg.tls.is_none());
     let loop_body =
-        "role = \"node\"\n[[shards]]\nlisten = \"127.0.0.1:0\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n";
+        "role = \"node\"\n[[shards]]\nlisten = \"127.0.0.1:0\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n[shards.vector_embedding]\nmodel = \"m\"\ndims = 8\nsimilarity = \"dot_product\"\nnormalize = false\n";
     let loopback = run_cfg(&dir, "loop.toml", loop_body).unwrap();
     assert!(!loopback.allow_plaintext);
 
@@ -681,7 +681,7 @@ fn configuration_refuses_plaintext_off_loopback_and_incomplete_material() {
          tls_client_ca = \"{ca}\"\ntls_ca = \"{ca}\"\ntls_client_cert = \"{cc}\"\n\
          tls_client_key = \"{ck}\"\ntls_domain = \"localhost\"\n\
          bearer_tokens = \"{}\"\nudp_hmac_key = \"{}\"\n\
-         [[shards]]\nlisten = \"0.0.0.0:59300\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n",
+         [[shards]]\nlisten = \"0.0.0.0:59300\"\nindex = \"/tmp/x.tv\"\nvector_field = \"v\"\n[shards.vector_embedding]\nmodel = \"m\"\ndims = 8\nsimilarity = \"dot_product\"\nnormalize = false\n",
         tokens.display(),
         udp.display(),
     );

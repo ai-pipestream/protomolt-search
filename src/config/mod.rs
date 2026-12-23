@@ -30,6 +30,7 @@
 mod args;
 mod columns;
 mod dataset;
+mod embedding;
 mod file;
 mod membership;
 mod option;
@@ -94,6 +95,10 @@ pub struct Config {
     /// without their own declare, and what a clustered TurboVec collection
     /// is read as.
     pub vector_field: Option<String>,
+    /// The process-wide vector embedding (--vector-embedding-*): what shards
+    /// without their own state, and what a node agent opens assigned shards
+    /// with.
+    pub vector_embedding: Option<crate::pb::VectorEmbedding>,
     /// Shards this process owns and serves (roles node/both).
     pub shards: Vec<ShardConfig>,
     /// Scan chunk size in SIMD blocks.

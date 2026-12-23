@@ -25,6 +25,8 @@ cargo build --release
 ./target/release/pipestream-search --role=node \
     --index=/data/shard-0.tv --node-listen=0.0.0.0:50051 --slot-offset=0 \
     --vector-field=embedding \
+    --vector-embedding-model=MODEL --vector-embedding-dims=DIMS \
+    --vector-embedding-similarity=dot_product --vector-embedding-normalize=true \
     --analysis-addr=native --bm25-fields=body --facet-fields=court
 
 # a coordinator over three nodes

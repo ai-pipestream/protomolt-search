@@ -72,7 +72,7 @@ async fn serve_product_filter_shard(
         slot_offset: start as u64,
         analysis_addr: Some(analysis.to_string()),
         facet_fields: vec!["court".to_string()],
-        ..Default::default()
+        ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
     })
     .await;
     let mut client = NodeServiceClient::connect(address.clone()).await.unwrap();

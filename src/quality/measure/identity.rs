@@ -12,6 +12,7 @@ struct ShardTotals {
     dimensions: Option<u32>,
     rows: u64,
     exact_rows: u64,
+    embedding: Option<Option<crate::pb::VectorEmbedding>>,
 }
 
 /// Read the live identity through `ClusterHealth` and refuse anything a
@@ -60,8 +61,9 @@ pub async fn live_identity<R: ProfileRoute>(
     if totals.rows == 0 {
         return Err("the coordinator reports no populated primary shard".into());
     }
+    let embedding = totals.embedding.clone().flatten();
     if health.clustered_vector.is_some() {
-        return clustered_identity(&health, totals.exact_rows);
+        return clustered_identity(&health, totals.exact_rows, embedding);
     }
     Ok(LiveIdentity {
         provider_backend: totals.provider.unwrap_or_default(),
@@ -69,6 +71,7 @@ pub async fn live_identity<R: ProfileRoute>(
         dimensions: totals.dimensions.unwrap_or_default(),
         rows: totals.rows,
         topology_generation: health.topology_generation,
+        embedding,
     })
 }
 
@@ -121,6 +124,21 @@ impl ShardTotals {
                 _ => {}
             }
         }
+        match &self.embedding {
+            Some(held) if *held != shard.vector_embedding => {
+                let named = |e: Option<&crate::pb::VectorEmbedding>| {
+                    e.map_or("no embedding".to_string(), crate::mapped_vector::describe)
+                };
+                return Err(format!(
+                    "shards disagree on the embedding: {} vs {} at slot_offset={}",
+                    named(held.as_ref()),
+                    named(shard.vector_embedding.as_ref()),
+                    shard.slot_offset
+                ));
+            }
+            None => self.embedding = Some(shard.vector_embedding.clone()),
+            _ => {}
+        }
         match self.dimensions {
             Some(dim) if dim != shard.dim => {
                 return Err(format!(
@@ -148,6 +166,7 @@ impl ShardTotals {
 fn clustered_identity(
     health: &ClusterHealthResponse,
     exact_rows: u64,
+    embedding: Option<crate::pb::VectorEmbedding>,
 ) -> Result<LiveIdentity, String> {
     let clustered = health.clustered_vector.as_ref().expect("checked by caller");
     if !clustered.reachable || !clustered.servable {
@@ -174,5 +193,6 @@ fn clustered_identity(
         dimensions: clustered.dimensions,
         rows: clustered.rows,
         topology_generation: clustered.topology_generation,
+        embedding,
     })
 }

@@ -55,7 +55,11 @@ async fn coordinator_shape(
     let (shift, scale) = fit_calibration(dim, bits, &corpus[..sample_rows * dim]);
     let mut index = seeded_index(dim, bits, &shift, &scale);
     index.add(&corpus, dim).unwrap();
-    let (addr, _handle) = start_node(index, NodeConfig::default()).await;
+    let (addr, _handle) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding("test-embed", DIM),
+    )
+    .await;
     let coordinator = CoordinatorServiceImpl::new(vec![addr]).with_stream_search(stream);
     (coordinator, unit_vectors(1, dim, 0x57A6_0002))
 }
@@ -245,7 +249,11 @@ async fn auto_qualifies_staged_quantized_and_fp32_points_deterministically() {
     let corpus = unit_vectors(128, DIM, 0x57A6_1001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let index = fake_ann::fake_staged_index(seeded_index(DIM, 4, &shift, &scale));
-    let (addr, _handle) = start_node(index, NodeConfig::default()).await;
+    let (addr, _handle) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding("test-embed", DIM),
+    )
+    .await;
     ingest_vectors(&addr, &corpus).await;
 
     let base = CoordinatorServiceImpl::new(vec![addr]).with_topology_generation(5);
@@ -296,7 +304,11 @@ async fn auto_serves_staged_policy_over_real_embedded_turbovec_40k() {
     let corpus = unit_vectors(40_000, DIM, 0x57A6_2001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus[..1024 * DIM]);
     let index = seeded_index(DIM, 4, &shift, &scale);
-    let (addr, _handle) = start_node(index, NodeConfig::default()).await;
+    let (addr, _handle) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding("test-embed", DIM),
+    )
+    .await;
     ingest_vectors(&addr, &corpus).await;
 
     let base = CoordinatorServiceImpl::new(vec![addr]).with_topology_generation(9);
@@ -347,7 +359,7 @@ async fn start_parented_staged_node(
     let index = fake_ann::fake_staged_index(seeded_index(DIM, 4, &shift, &scale));
     let cfg = NodeConfig {
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-        ..Default::default()
+        ..pipestream_search::harness::stated_embedding("test-embed", DIM)
     };
     let (addr, handle) = start_node(index, cfg).await;
     let mut node_client = NodeServiceClient::connect(addr.clone()).await.unwrap();

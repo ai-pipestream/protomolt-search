@@ -98,6 +98,7 @@ fn every_shard_names_its_vector_field_itself_or_through_the_process() {
         let path = temp_file(stem, &text);
         let mut all = vec![config_flag(&path)];
         all.extend(flags.iter().map(|flag| flag.to_string()));
+        all.extend(super::EMBEDDING.map(String::from));
         let result = parse(&all);
         let _ = std::fs::remove_file(path);
         result
@@ -425,4 +426,56 @@ fn the_safety_timeouts_and_partial_answers_are_read_from_the_file_and_yield_to_f
             .unwrap_or_else(|| panic!("{refused} was accepted"));
         assert!(error.to_string().contains(names), "{refused}: {error}");
     }
+}
+
+#[test]
+fn every_shard_states_its_embedding_itself_or_through_the_process() {
+    let body = |own: &str| {
+        format!(
+            "role = \"node\"\nallow_plaintext = true\nvector_field = \"v\"\n\
+             [[shards]]\nindex = \"/data/a.tv\"\n{own}\n[[shards]]\nindex = \"/data/b.tv\"\n"
+        )
+    };
+    let load = |stem: &str, text: String, flags: &[&str]| {
+        let path = temp_file(stem, &text);
+        let mut all = vec![config_flag(&path)];
+        all.extend(flags.iter().map(|flag| flag.to_string()));
+        let result = parse(&all);
+        let _ = std::fs::remove_file(path);
+        result
+    };
+    let own = "[shards.vector_embedding]\nmodel = \"own\"\ndims = 4\nsimilarity = \"cosine\"\nnormalize = true\n";
+    let error = load("pipestream_search_embedding_partial", body(own), &[]).unwrap_err();
+    assert!(
+        error.contains("shards[1]") && error.contains("there is no default"),
+        "{error}"
+    );
+    let cfg = load(
+        "pipestream_search_embedding_flags",
+        body(own),
+        &super::EMBEDDING,
+    )
+    .unwrap();
+    let first = &cfg.shards[0].vector_embedding;
+    assert_eq!(
+        (first.model.as_str(), first.dims, first.normalize),
+        ("own", 4, true)
+    );
+    assert_eq!(
+        first.similarity,
+        crate::pb::VectorEmbeddingSimilarity::Cosine as i32
+    );
+    let second = &cfg.shards[1].vector_embedding;
+    assert_eq!((second.model.as_str(), second.dims), ("test-model", 8));
+    let half = ["--vector-embedding-model=m", "--vector-embedding-dims=8"];
+    let error = load("pipestream_search_embedding_half", body(""), &half).unwrap_err();
+    assert!(error.contains("all of"), "{error}");
+    let mut misspelled = super::EMBEDDING.to_vec();
+    misspelled[2] = "--vector-embedding-similarity=dot";
+    let error = load("pipestream_search_embedding_dot", body(""), &misspelled).unwrap_err();
+    assert!(error.contains("\"dot\" is not one of"), "{error}");
+    let mut yes = super::EMBEDDING.to_vec();
+    yes[3] = "--vector-embedding-normalize=yes";
+    let error = load("pipestream_search_embedding_yes", body(""), &yes).unwrap_err();
+    assert!(error.contains("true or false"), "{error}");
 }

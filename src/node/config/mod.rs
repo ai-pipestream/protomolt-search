@@ -41,6 +41,12 @@ pub struct NodeConfig {
     /// mapped binding that names a vector field replaces it. `Default`
     /// declares `vector`; a served process sets it from its configuration.
     pub vector_field: String,
+    /// The embedding the vector field holds, as the operator states it
+    /// (`--vector-embedding-*`; the serving binary requires it). A mapped
+    /// bind must state the same one. `None` only in a library-embedded
+    /// node that states none: its vectors are then held to no model, and a
+    /// dense quality profile or execution policy over it is refused.
+    pub vector_embedding: Option<crate::pb::VectorEmbedding>,
     /// Added to every local slot to produce the global vector id reported
     /// in [`SearchShardDone`]. Shards must have disjoint ranges.
     pub slot_offset: u64,
@@ -202,6 +208,7 @@ impl Default for NodeConfig {
             max_k: crate::coordinator::DEFAULT_MAX_K,
             vector_backend: EMBEDDED_TURBOVEC.to_string(),
             vector_field: "vector".to_string(),
+            vector_embedding: None,
             slot_offset: 0,
             chunk_blocks: DEFAULT_CHUNK_BLOCKS,
             share_floors: true,

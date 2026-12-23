@@ -54,7 +54,7 @@ impl ShardState {
         }
         let binding = self.stored_vector_binding()?;
         if let Some(held) = &binding {
-            self.check_bound_vector_field(&held.field)?;
+            self.check_bound_vector(held)?;
         }
         if self.vector_field != field {
             return Err(Status::failed_precondition(format!(
@@ -77,12 +77,42 @@ impl ShardState {
         )))
     }
 
-    /// Check the binding this shard already holds against the node's setting.
+    /// A mapped binding and the node's settings must name the same field
+    /// and state the same embedding.
+    pub(crate) fn check_bound_vector(
+        &self,
+        bound: &crate::pb::MappedVectorBinding,
+    ) -> Result<(), Status> {
+        self.check_bound_vector_field(&bound.field)?;
+        let (Some(node), Some(held)) = (&self.vector_embedding, &bound.embedding) else {
+            return Ok(());
+        };
+        if node == held {
+            return Ok(());
+        }
+        Err(Status::failed_precondition(format!(
+            "the mapped binding holds embedding {}, but this node states {} \
+             (--vector-embedding-*); start the node with the binding's embedding",
+            crate::mapped_vector::describe(held),
+            crate::mapped_vector::describe(node)
+        )))
+    }
+
+    /// Check the binding this shard already holds against the node's settings.
     pub(crate) fn check_declared_vector_field(&self) -> Result<(), Status> {
         match self.stored_vector_binding()? {
-            Some(held) => self.check_bound_vector_field(&held.field),
+            Some(held) => self.check_bound_vector(&held),
             None => Ok(()),
         }
+    }
+
+    /// The embedding the shard's vector field holds: the binding's when the
+    /// shard is bound, else the one the node states.
+    pub(crate) fn stated_embedding(&self) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+        Ok(match self.stored_vector_binding()? {
+            Some(bound) => bound.embedding,
+            None => self.vector_embedding.clone(),
+        })
     }
 
     pub(crate) fn stored_vector_binding(

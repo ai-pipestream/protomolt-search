@@ -122,6 +122,9 @@ pub(crate) struct ShardState {
     pub(crate) mapped_binding: Option<crate::postings::StoredBinding>,
     /// The vector field this shard declares when no mapped binding names one.
     pub(crate) vector_field: String,
+    /// The embedding the node states for that field (`NodeConfig`); a mapped
+    /// binding must carry the same one.
+    pub(crate) vector_embedding: Option<crate::pb::VectorEmbedding>,
     /// Monotonic BM25 mutation counter enforced via `TermStats` claims; starts
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,

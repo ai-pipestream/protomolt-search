@@ -390,6 +390,11 @@ stage_up() {
 #   sysctl -w net.ipv4.ip_local_reserved_ports=59290-59310
 start_node() {
   local i=$1 port=$((PORT_BASE + i)) attempt
+  # The embedding the corpus vectors came from (#392). No default: the
+  # script cannot know which model produced the embeddings file.
+  : "${EMBED_MODEL:?set EMBED_MODEL to the model that produced the corpus embeddings}"
+  : "${EMBED_SIMILARITY:?set EMBED_SIMILARITY (dot_product, max_inner_product or cosine)}"
+  : "${EMBED_NORMALIZE:?set EMBED_NORMALIZE (true or false)}"
   # glibc arenas: a node's ingest allocates a tail from whichever thread
   # serves the stream and frees it at the seal; with one arena per
   # thread the freed memory is not reused across threads and the
@@ -401,6 +406,10 @@ start_node() {
       --node-listen="$LISTEN_HOST:$port" \
       --index="$OUT/shard-$i.tv" \
       --vector-field=vector \
+      --vector-embedding-model="$EMBED_MODEL" \
+      --vector-embedding-dims="$DIM" \
+      --vector-embedding-similarity="$EMBED_SIMILARITY" \
+      --vector-embedding-normalize="$EMBED_NORMALIZE" \
       --slot-offset="${OFFSETS[i]}" \
       --chunk-blocks="$CHUNK_BLOCKS" \
       --dim="$DIM" --bit-width=4 \

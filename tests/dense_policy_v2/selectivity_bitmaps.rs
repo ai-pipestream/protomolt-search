@@ -146,7 +146,7 @@ async fn spawn_selective_node(
             slot_offset: (shard * span) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             facet_fields: vec!["tenant".into(), "court".into()],
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test-embed", DIM)
         },
     )
     .await;
@@ -299,7 +299,7 @@ fn local_selective_node(
                 slot_offset: (shard * span) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 facet_fields: vec!["tenant".into(), "court".into()],
-                ..Default::default()
+                ..pipestream_search::harness::stated_embedding("test-embed", DIM)
             },
         )
         .with_bm25(Some(Bm25Shard::Building(store)))

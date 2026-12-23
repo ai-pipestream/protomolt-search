@@ -6,14 +6,17 @@ mod option;
 mod raft;
 mod roles;
 
-/// The arguments of one test plus `--allow-plaintext` and a vector field
-/// name: these tests bind the non-loopback defaults and are about other
-/// options, plaintext off loopback needs the explicit flag, and every shard
-/// needs a vector field name.
+/// The arguments of one test plus `--allow-plaintext`, a vector field name
+/// and a vector embedding: these tests bind the non-loopback defaults and
+/// are about other options, plaintext off loopback needs the explicit flag,
+/// and every shard needs a vector field name and the embedding it holds.
 fn args(pairs: &[&str]) -> Vec<String> {
     let mut v = args_raw(pairs);
     if !pairs.iter().any(|p| p.starts_with("--vector-field")) {
         v.push("--vector-field=vector".to_string());
+    }
+    if !pairs.iter().any(|p| p.starts_with("--vector-embedding")) {
+        v.extend(EMBEDDING.map(String::from));
     }
     if !pairs
         .iter()
@@ -23,6 +26,14 @@ fn args(pairs: &[&str]) -> Vec<String> {
     }
     v
 }
+
+/// The embedding [`args`] states when a test gives none.
+const EMBEDDING: [&str; 4] = [
+    "--vector-embedding-model=test-model",
+    "--vector-embedding-dims=8",
+    "--vector-embedding-similarity=dot_product",
+    "--vector-embedding-normalize=false",
+];
 
 fn args_raw(pairs: &[&str]) -> Vec<String> {
     pairs.iter().map(|s| s.to_string()).collect()

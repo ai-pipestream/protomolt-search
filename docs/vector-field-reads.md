@@ -27,6 +27,37 @@ collection reads it as the process-wide `vector_field` and refuses any other
 name. `NodeConfig::default()`, which in-process and embedded construction start
 from, declares `vector`; an empty name is refused.
 
+## The embedding a vector field holds
+
+A field name says where vectors are, not what they are. Each shard also
+states the embedding its vector field holds (#392): the model, the
+dimension, the similarity it was trained for, and whether its vectors are
+unit length, with `--vector-embedding-model`, `--vector-embedding-dims`,
+`--vector-embedding-similarity` (`dot_product`, `max_inner_product` or
+`cosine`) and `--vector-embedding-normalize` (`true` or `false`), or a
+`vector_embedding` table, top level or per `[[shards]]` entry. The serving
+binary has no default for any of the four and refuses a shard that states
+none, or only some.
+
+- An unbound shard holds its vectors to the stated embedding as a binding
+  would: a batch of another width is refused, and so is a vector that is not
+  unit length when the embedding is normalized.
+- A mapped bind must carry the same embedding the node states; a different
+  one is refused with both named, and a node does not start over a stored
+  binding that holds another.
+- `GetVectorBackend` and `Health` report the embedding (`vector_embedding`):
+  the binding's when the shard is bound, else the stated one.
+- A relay, a dense query, a dense quality profile, a dense execution policy
+  and a profile measurement hold every shard to one embedding. Shards that
+  state different ones, or one that states none beside one that states
+  one, are refused with both named; a profile or policy whose
+  `embedding_model` is not the shards' model is refused, and so is one over
+  shards that state nothing.
+
+A node embedded as a library (`NodeConfig::vector_embedding = None`) may
+state nothing; its vectors are then held to no model, and no profile or
+policy binds to it.
+
 ## Selection and read consistency
 
 All three operations carry the mandatory document view. Candidate scoring

@@ -266,3 +266,84 @@ async fn a_matryoshka_shard_stores_the_bound_embedding_at_its_active_prefix() {
     let needle = "batch dim 6 is not the 16 dimensions of the bound embedding";
     assert!(refused.message().contains(needle), "{refused}");
 }
+
+/// A node that states `embedding` for its vector field.
+fn stating(analysis: String, embedding: VectorEmbedding) -> NodeConfig {
+    NodeConfig {
+        vector_embedding: Some(embedding),
+        ..case_node_config(analysis)
+    }
+}
+
+#[tokio::test]
+async fn a_bind_whose_embedding_differs_from_the_one_the_node_states_is_refused() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let other = VectorEmbedding::dot_product("other-model", DIM as u32);
+    let (addr, _node) = start_empty_node(stating(analysis, other)).await;
+    seed_calibration(&addr).await;
+    let refused = send(&addr, bind(), vec![doc(0).encode()])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    for needle in ["\"case-model\"", "\"other-model\"", "--vector-embedding"] {
+        assert!(refused.message().contains(needle), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn an_unbound_node_holds_its_vectors_to_the_embedding_it_states_and_reports_it() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let stated = VectorEmbedding {
+        normalize: true,
+        ..case_embedding()
+    };
+    let (addr, _node) = start_empty_node(stating(analysis, stated.clone())).await;
+    seed_calibration(&addr).await;
+    let wide = add_vectors(&addr, unit_vectors(1, 2 * DIM, 3), 2 * DIM as u32).await;
+    let refused = wide.unwrap_err();
+    assert!(
+        refused.message().contains("is not the 8 dimensions"),
+        "{refused}"
+    );
+    let long: Vec<f32> = unit_vectors(1, DIM, 3).iter().map(|v| v * 2.0).collect();
+    let refused = add_vectors(&addr, long, DIM as u32).await.unwrap_err();
+    assert!(refused.message().contains("unit length"), "{refused}");
+    add_vectors(&addr, unit_vectors(1, DIM, 3), DIM as u32)
+        .await
+        .unwrap();
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let backend = client
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(backend.vector_embedding, Some(stated.clone()));
+    let health = client
+        .health(pipestream_search::pb::HealthRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(health.vector_embedding, Some(stated));
+}
+
+#[tokio::test]
+async fn a_node_that_states_nothing_reports_the_bound_embedding() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let (addr, _node) = start_empty_node(case_node_config(analysis)).await;
+    seed_calibration(&addr).await;
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let report = |client: &mut NodeServiceClient<_>| {
+        let mut client = client.clone();
+        async move {
+            client
+                .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .vector_embedding
+        }
+    };
+    assert_eq!(report(&mut client).await, None);
+    send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
+    assert_eq!(report(&mut client).await, Some(case_embedding()));
+}
