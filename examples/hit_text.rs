@@ -49,7 +49,10 @@ async fn texts(
             .min(nodes.len() - 1);
         let mut client = NodeServiceClient::connect(nodes[shard].clone()).await?;
         let docs = client
-            .get_documents(GetDocumentsRequest { doc_ids: vec![id] })
+            .get_documents(GetDocumentsRequest {
+                doc_ids: vec![id],
+                ..Default::default()
+            })
             .await?
             .into_inner()
             .documents;

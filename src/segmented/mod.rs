@@ -77,6 +77,8 @@ mod map_columns;
 mod publication;
 mod shard;
 mod tables;
+#[cfg(test)]
+mod tests;
 mod union_field;
 
 pub use body::MaskedShard;

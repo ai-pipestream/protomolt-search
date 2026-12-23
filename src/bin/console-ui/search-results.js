@@ -132,7 +132,9 @@ export async function fetchTexts(ids) {
   const missing = ids.filter((id) => id != null && !state.texts.has(String(id)));
   if (!missing.length) return;
   try {
-    const r = await bff.call('PreviewDocuments', { doc_ids: missing, max_chars: 4000 });
+    const req = { doc_ids: missing, max_chars: 4000 };
+    if (state.request?.collection) req.collection = state.request.collection;
+    const r = await bff.call('PreviewDocuments', req);
     for (const d of r.documents || []) state.texts.set(String(d.docId), { doc_id: d.docId, text: d.snippet, truncated: d.truncated });
   } catch (e) {
     // Text is a convenience; the hit list still renders.

@@ -235,11 +235,7 @@ pub fn top_k_exhaustive<'a>(
         params,
     };
     let (controls, _, _) = request.into().split();
-    if controls.include_offsets {
-        exhaustive::oracle(&query, &controls)
-    } else {
-        exhaustive::flat(&query, &controls)
-    }
+    exhaustive::flat(&query, &controls)
 }
 
 /// The fused exhaustive scorer and oracle: weighted per-field sum, each

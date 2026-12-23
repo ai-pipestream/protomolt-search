@@ -28,7 +28,7 @@ pub(super) async fn prepare<'a>(
         ..
     } = base;
     let mut prof: Option<crate::pb::QueryProfile> = req.profile.then(Default::default);
-    check_dense_highlight(req, &plan.shape)?;
+    let highlight = prepare_highlight(coordinator, req, &plan.shape)?;
     let (filter, one_pass) = bind_filter(coordinator, plan)?;
     if let Some(p) = prof.as_mut() {
         // The route reports the shards its own fan-out skipped; the
@@ -57,6 +57,7 @@ pub(super) async fn prepare<'a>(
         filter,
         one_pass,
         dense,
+        highlight,
         scorer,
         boosts,
         projections,
@@ -120,21 +121,53 @@ fn all_of(leaves: &[&str], clause: Option<&str>) -> String {
     }
 }
 
-/// A dense selection's snippets are cut by the Stage-2 text reranker,
-/// which reads the request's own `DenseQuery.query_text`; without it
-/// the request would come back with no snippets and no reason.
-fn check_dense_highlight(req: &QueryRequest, shape: &Shape<'_>) -> Result<(), Status> {
+/// Validate `QueryRequest.highlight` across every shape that accepts it,
+/// refusing unscored or textless routes and mismatched Stage-2 fields
+/// before any shard is queried.
+fn prepare_highlight(
+    coordinator: &CoordinatorServiceImpl,
+    req: &QueryRequest,
+    shape: &Shape<'_>,
+) -> Result<Option<crate::highlight::Plan>, Status> {
+    let Some(spec) = req.highlight.as_ref() else {
+        return Ok(None);
+    };
     match shape {
-        Shape::Dense { query, .. }
-            if req.highlight.is_some() && query.query_text.trim().is_empty() =>
-        {
-            Err(refuse(
+        Shape::Browse => {
+            return Err(refuse(
+                "highlight requires a scored selection: a browse computes no relevance and \
+                 cuts no snippets",
+            ));
+        }
+        Shape::Dense { query, .. } if query.query_text.trim().is_empty() => {
+            return Err(refuse(
                 "highlight on a dense selection is cut by the Stage-2 text reranker, \
                  which reads DenseQuery.query_text; this request carries only the vector",
-            ))
+            ));
         }
-        _ => Ok(()),
+        Shape::Composite { lexical, .. } if lexical.text.trim().is_empty() => {
+            return Err(refuse(
+                "highlight on a composite selection is cut by the Stage-2 text reranker, \
+                 which reads the lexical query text",
+            ));
+        }
+        Shape::Lexical { .. } | Shape::Dense { .. } | Shape::Composite { .. } => {}
     }
+    let plan = crate::highlight::Plan::from_spec(spec)?;
+    if matches!(shape, Shape::Dense { .. } | Shape::Composite { .. }) {
+        let rerank_field = coordinator
+            .rerank_spec()
+            .map_or("body", |r| r.field.as_str());
+        for field in &plan.fields {
+            if field != rerank_field {
+                return Err(refuse(format!(
+                    "HighlightSpec.fields: Stage-2 reranking highlights field {rerank_field:?}, \
+                     not {field:?}"
+                )));
+            }
+        }
+    }
+    Ok(Some(plan))
 }
 
 /// The request's composite scorer, when it names one. An empty scorer

@@ -48,8 +48,8 @@ pub(super) struct PoolUse {
 ///
 /// On a single-leaf shape without a scorer or boost no phase uses
 /// extra selection depth; on a composite it is the leg/gate depth
-/// (and the paging pool), with a scorer it is the pool the scorer
-/// reorders, and with a boost it is the pool the boost rescores
+/// (and the paging pool), with a scorer or Stage-2 reranker it is the
+/// pool reordered, and with a boost it is the pool the boost rescores
 /// (the honest form of the rescore window). An aggregation reads the
 /// pool too: it is the set the fold runs over, so the depth is fixed
 /// and paging moves inside it.
@@ -67,15 +67,18 @@ pub(super) fn plan_depths(
         || base.coordinator.rerank_spec().is_some()
         || req.collapse.is_some()
         || uses.aggregate;
-    // A collapse over a single leaf deepens its pool itself, so the
-    // leaf's own depth rules (paging by fetching deeper, a policy depth)
-    // do not apply; every other collapse is a fixed pool.
+    // A collapse over a single leaf without a fixed-pool consumer deepens
+    // its pool itself (starting at cursor.rank + k on resumed pages), so
+    // the leaf's own depth rules do not apply; every other collapse is a
+    // fixed pool.
     let collapse_may_deepen = req.collapse.is_some()
         && matches!(shape, Shape::Lexical { .. } | Shape::Dense { .. })
         && !uses.scorer
         && req.boosts.is_empty()
         && !dense.fp32_pool
-        && dense.policy_depth.is_none();
+        && dense.policy_depth.is_none()
+        && base.coordinator.rerank_spec().is_none()
+        && !uses.aggregate;
     if !pooled && dense.policy_depth.is_none() && selection_k != req.k {
         // AUTO names selection_k to ask a policy for the point measured at
         // that depth. When the policy qualified none, the exhaustive answer
@@ -89,6 +92,12 @@ pub(super) fn plan_depths(
         selection_k = req.k;
     }
     let cursor = Cursor::from_request(req)?;
+    if let (true, Some(c)) = (collapse_may_deepen, cursor.as_ref()) {
+        let min_depth = u64::from(c.rank)
+            .saturating_add(u64::from(req.k))
+            .min(u64::from(base.coordinator.max_k())) as u32;
+        selection_k = selection_k.max(min_depth);
+    }
     let pool = pooled.then_some(selection_k);
     let fetch_k = fetch_depth(base, cursor.as_ref(), pool, dense.policy_depth)?;
     if let (Some(outcome), Some(plan)) = (dense.execution.as_mut(), dense.plan.as_ref()) {

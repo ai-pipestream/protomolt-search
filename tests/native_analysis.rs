@@ -44,6 +44,7 @@ async fn document_fetch_retains_identity_and_does_not_alias_large_physical_ids()
     let found = client
         .get_documents(GetDocumentsRequest {
             doc_ids: vec![offset + (1u64 << 32), offset, u64::MAX],
+            ..Default::default()
         })
         .await
         .unwrap()

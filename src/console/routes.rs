@@ -1,21 +1,16 @@
-//! The explorer's convenience routes, and the reads the BFF shares with
-//! them: health, stored documents by slot range, and the analysis
+//! The explorer's convenience routes, and the embedding call the BFF shares
+//! with them: health, stored documents by slot range, and the analysis
 //! endpoint's embedding.
 
 use super::*;
 
-pub(super) async fn health(ctx: &Ctx) -> Result<Value, String> {
-    let mut client = ctx.search_client(&ctx.coordinator)?;
-    let response = client
-        .cluster_health(ClusterHealthRequest {
-            collection: String::new(),
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .into_inner();
+fn target_ranges_and_json(
+    ctx: &Ctx,
+    targets: &[ShardHealth],
+    fallback_collection: Option<&str>,
+) -> (Vec<ShardRange>, Vec<Value>) {
     let mut ranges = Vec::new();
-    let targets: Vec<Value> = response
-        .targets
+    let rows = targets
         .iter()
         .map(|t| {
             if let (false, true, Some(h)) = (t.is_replica, t.reachable, t.health.as_ref()) {
@@ -26,6 +21,11 @@ pub(super) async fn health(ctx: &Ctx) -> Result<Value, String> {
                     rows: h.document_slots.max(h.num_vectors),
                 });
             }
+            let col = t
+                .health
+                .as_ref()
+                .map(|h| h.collection.clone())
+                .or_else(|| fallback_collection.map(str::to_string));
             json!({
                 "shard": t.shard,
                 "addr": t.addr,
@@ -42,11 +42,44 @@ pub(super) async fn health(ctx: &Ctx) -> Result<Value, String> {
                 "vector_backend": t.health.as_ref().map(|h| h.vector_backend.clone()),
                 "scoring_fingerprint": t.health.as_ref().map(|h| h.scoring_fingerprint.clone()),
                 "exact_vectors_available": t.health.as_ref().map(|h| h.exact_vectors_available),
-                "collection": t.health.as_ref().map(|h| h.collection.clone()),
+                "collection": col,
             })
         })
         .collect();
-    *ctx.health.lock().expect("health cache poisoned") = Some((Instant::now(), ranges));
+    (ranges, rows)
+}
+
+pub(super) async fn health(ctx: &Ctx, collection: &str) -> Result<Value, Status> {
+    let mut client = ctx
+        .search_client(&ctx.coordinator)
+        .map_err(Status::unavailable)?;
+    let response = client
+        .cluster_health(ClusterHealthRequest {
+            collection: collection.to_string(),
+        })
+        .await?
+        .into_inner();
+    let now = Instant::now();
+    let mut targets = Vec::new();
+    if response.targets.is_empty() && !response.collections.is_empty() {
+        let mut cache = ctx.health.lock().expect("health cache poisoned");
+        for entry in &response.collections {
+            let inner = entry
+                .health
+                .as_ref()
+                .map_or(&[][..], |h| h.targets.as_slice());
+            let (ranges, rows) = target_ranges_and_json(ctx, inner, Some(entry.name.as_str()));
+            cache.insert(entry.name.clone(), (now, ranges));
+            targets.extend(rows);
+        }
+    } else {
+        let (ranges, rows) = target_ranges_and_json(ctx, &response.targets, None);
+        ctx.health
+            .lock()
+            .expect("health cache poisoned")
+            .insert(collection.to_string(), (now, ranges));
+        targets = rows;
+    }
     Ok(json!({
         "targets": targets,
         "topology_generation": response.topology_generation,
@@ -55,18 +88,39 @@ pub(super) async fn health(ctx: &Ctx) -> Result<Value, String> {
     }))
 }
 
-pub(super) async fn shard_ranges(ctx: &Ctx) -> Result<Vec<ShardRange>, String> {
-    if let Some((at, ranges)) = ctx.health.lock().expect("health cache poisoned").as_ref() {
+async fn resolve_explorer_collection(ctx: &Ctx, collection: &str) -> Result<String, Status> {
+    if !collection.is_empty() {
+        return Ok(collection.to_string());
+    }
+    let mut client = ctx
+        .search_client(&ctx.coordinator)
+        .map_err(Status::unavailable)?;
+    let summary = client
+        .health_summary(HealthSummaryRequest::default())
+        .await?
+        .into_inner();
+    if summary.collections.is_empty() || !summary.collection.is_empty() {
+        return Ok(summary.collection);
+    }
+    Err(Status::invalid_argument(format!(
+        "no collection named: coordinator serves {:?} with no default; name `collection`",
+        summary.collections
+    )))
+}
+
+async fn shard_ranges(ctx: &Ctx, collection: &str) -> Result<Vec<ShardRange>, Status> {
+    let key = resolve_explorer_collection(ctx, collection).await?;
+    if let Some((at, ranges)) = ctx.health.lock().expect("health cache poisoned").get(&key) {
         if at.elapsed() < HEALTH_TTL {
             return Ok(ranges.clone());
         }
     }
-    health(ctx).await?;
+    health(ctx, &key).await?;
     Ok(ctx
         .health
         .lock()
         .expect("health cache poisoned")
-        .as_ref()
+        .get(&key)
         .map(|(_, r)| r.clone())
         .unwrap_or_default())
 }
@@ -75,6 +129,8 @@ pub(super) async fn shard_ranges(ctx: &Ctx) -> Result<Vec<ShardRange>, String> {
 pub(super) struct DocumentsBody {
     #[serde(default)]
     pub(super) doc_ids: Vec<Value>,
+    #[serde(default)]
+    pub(super) collection: String,
 }
 
 /// The request's ids as unsigned integers, numbers or decimal strings.
@@ -136,7 +192,13 @@ async fn shard_documents(
     doc_ids: Vec<u64>,
 ) -> Result<Vec<StoredDocument>, Status> {
     let mut client = ctx.node_client(addr).map_err(Status::unavailable)?;
-    match client.get_documents(GetDocumentsRequest { doc_ids }).await {
+    match client
+        .get_documents(GetDocumentsRequest {
+            doc_ids,
+            ..Default::default()
+        })
+        .await
+    {
         Ok(r) => Ok(r.into_inner().documents),
         Err(status) => Err(Status::new(
             status.code(),
@@ -152,11 +214,12 @@ pub(super) type ShardDocuments = (Vec<(u32, Vec<StoredDocument>)>, Vec<u64>);
 /// to the shard whose slot range holds it. The shards are read
 /// concurrently; the first shard to fail answers for the call and the
 /// other reads are cancelled.
-pub(super) async fn read_documents(
+async fn read_documents(
     ctx: &Arc<Ctx>,
+    collection: &str,
     ids: Vec<u64>,
 ) -> Result<ShardDocuments, Status> {
-    let ranges = shard_ranges(ctx).await.map_err(Status::unavailable)?;
+    let ranges = shard_ranges(ctx, collection).await?;
     let (by_shard, unrouted) = route_doc_ids(&ranges, ids);
     let mut reads = tokio::task::JoinSet::new();
     for (shard, (addr, doc_ids)) in by_shard {
@@ -185,7 +248,7 @@ pub(super) async fn documents(ctx: &Arc<Ctx>, body: &[u8]) -> Reply {
         Ok(ids) => ids,
         Err(reply) => return reply,
     };
-    let (per_shard, unrouted) = match read_documents(ctx, ids).await {
+    let (per_shard, unrouted) = match read_documents(ctx, &parsed.collection, ids).await {
         Ok(read) => read,
         Err(status) => return status_reply(&status),
     };

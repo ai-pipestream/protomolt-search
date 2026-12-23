@@ -171,6 +171,7 @@ async fn compaction_merges_segments_and_rebuilds_facet_and_number_rows_fresh() {
                     let docs = cli
                         .get_documents(GetDocumentsRequest {
                             doc_ids: resp.hits.iter().map(|h| h.doc_id).collect(),
+                            ..Default::default()
                         })
                         .await
                         .unwrap()

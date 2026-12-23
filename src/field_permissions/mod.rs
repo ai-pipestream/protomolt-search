@@ -108,6 +108,9 @@ impl FieldScope {
         self.require_use(field)?;
         self.require_disclose(field)
     }
+    pub(crate) fn preview_documents(&self) -> Result<(), Status> {
+        self.require_disclose("body")
+    }
     pub(crate) fn suggest(&self, req: &SuggestRequest) -> Result<(), Status> {
         let SuggestRequest {
             field,

@@ -1,8 +1,7 @@
 //! The deterministic calibrated lexical-semantic overlap backend.
 
-use super::snippet::build_wire_snippet;
+use super::snippet::finish_reranked_hits;
 use super::{RerankCandidate, RerankSpec, RerankedHit};
-use crate::pb::Snippet;
 
 fn platt_sigmoid(logit: f64, slope: f64, intercept: f64) -> f64 {
     let z = (slope * logit + intercept).clamp(-60.0, 60.0);
@@ -29,40 +28,33 @@ pub(super) fn rerank(
         .map(|t| t.to_lowercase())
         .collect();
 
-    let mut prelim: Vec<PrelimRerank> = shortlist
-        .iter()
-        .enumerate()
-        .map(|(idx, cand)| score_candidate(idx, cand, &query_tokens, platt_slope, platt_intercept))
-        .collect();
-
-    prelim.sort_by(|a, b| {
-        b.prob
-            .total_cmp(&a.prob)
-            .then_with(|| b.raw_logit.total_cmp(&a.raw_logit))
-            .then_with(|| {
-                shortlist[a.input_index]
-                    .doc_id
-                    .cmp(&shortlist[b.input_index].doc_id)
-            })
-    });
-
-    let mut out = Vec::with_capacity(prelim.len());
-    for (rank, entry) in prelim.into_iter().enumerate() {
-        let cand = &shortlist[entry.input_index];
-        let snippets = if rank < spec.highlight_top_k {
-            top_sentence_snippets(spec, cand, entry.scored_sentences)
+    let mut out = Vec::with_capacity(shortlist.len());
+    let mut spans_by_input = Vec::with_capacity(shortlist.len());
+    let want_spans = spec.highlight_top_k > 0 && spec.max_snippets_per_candidate > 0;
+    for (idx, cand) in shortlist.iter().enumerate() {
+        let mut entry = score_candidate(idx, cand, &query_tokens, platt_slope, platt_intercept);
+        let spans = if want_spans {
+            entry
+                .scored_sentences
+                .sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+            entry
+                .scored_sentences
+                .into_iter()
+                .map(|(s, e, _)| (s, e))
+                .collect()
         } else {
             Vec::new()
         };
+        spans_by_input.push(spans);
         out.push(RerankedHit {
             input_index: entry.input_index,
             doc_id: cand.doc_id,
             raw_logit: entry.raw_logit,
             calibrated_probability: entry.prob,
-            snippets,
+            snippets: Vec::new(),
         });
     }
-    out
+    finish_reranked_hits(spec, shortlist, out, spans_by_input)
 }
 
 /// One candidate's raw logit and calibrated probability from its best
@@ -106,41 +98,6 @@ fn score_candidate(
         prob,
         scored_sentences,
     }
-}
-
-/// Snippets of the candidate's best-scoring sentences, at most
-/// `max_snippets_per_candidate`.
-fn top_sentence_snippets(
-    spec: &RerankSpec,
-    cand: &RerankCandidate,
-    mut scored_sentences: Vec<(u32, u32, f64)>,
-) -> Vec<Snippet> {
-    let mut snippets = Vec::new();
-    if spec.max_snippets_per_candidate == 0 || cand.text.is_empty() {
-        return snippets;
-    }
-    scored_sentences.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    let lineage_shift = if spec.compose_parent_lineage_offsets {
-        cand.lineage_span_start
-    } else {
-        0
-    };
-    for (s, e, _) in scored_sentences
-        .into_iter()
-        .take(spec.max_snippets_per_candidate)
-    {
-        if let Some(snip) = build_wire_snippet(
-            &spec.field,
-            &cand.text,
-            &cand.sentence_spans,
-            s,
-            e,
-            lineage_shift,
-        ) {
-            snippets.push(snip);
-        }
-    }
-    snippets
 }
 
 fn sentence_semantic_overlap(query_tokens: &[String], sentence: &str) -> f64 {

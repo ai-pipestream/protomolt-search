@@ -86,6 +86,10 @@ pub use dense_execution::dense_policy_drifts;
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
+#[cfg(all(test, feature = "net"))]
+pub(crate) use rpc::preview_snippet;
+#[cfg(feature = "net")]
+pub(crate) use rpc::{MAX_PREVIEW_IDS, PREVIEW_CHARS};
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;
@@ -212,8 +216,10 @@ use topology::build_topology;
 pub use topology::stable_routing_hash;
 use topology::CoordinatorTopology;
 pub use topology::TopologyRoute;
+pub(crate) use variants::check_max_variant_arms;
 use variants::diff_against;
 use variants::variant_text;
+pub use variants::MAX_VARIANT_ARMS;
 
 /// Default distinct-value cap for `CARDINALITY` aggregations when unspecified.
 pub(crate) const DEFAULT_MAX_DISTINCT: u32 = 100_000;

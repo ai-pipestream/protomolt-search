@@ -2,14 +2,61 @@
 
 use crate::pb::{OffsetSpan, Snippet, SnippetCut};
 
-#[cfg(any(feature = "net", feature = "local-core"))]
+/// Narrow a calibrated probability to its `f32` wire score, normalizing `-0.0` to `+0.0`.
+pub(crate) fn wire_probability(prob: f64) -> f32 {
+    (prob as f32) + 0.0
+}
+
 pub(super) fn sort_reranked_hits(hits: &mut [super::RerankedHit]) {
     hits.sort_by(|a, b| {
-        b.calibrated_probability
-            .total_cmp(&a.calibrated_probability)
-            .then_with(|| b.raw_logit.total_cmp(&a.raw_logit))
+        wire_probability(b.calibrated_probability)
+            .total_cmp(&wire_probability(a.calibrated_probability))
             .then_with(|| a.doc_id.cmp(&b.doc_id))
     });
+}
+
+/// Order reranked candidates by `(wire_probability desc, doc_id asc)` first,
+/// then materialize snippets only for the post-sort `highlight_top_k` prefix.
+pub(super) fn finish_reranked_hits(
+    spec: &super::RerankSpec,
+    shortlist: &[super::RerankCandidate],
+    mut out: Vec<super::RerankedHit>,
+    mut spans_by_input: Vec<Vec<(u32, u32)>>,
+) -> Vec<super::RerankedHit> {
+    sort_reranked_hits(&mut out);
+    for (rank, hit) in out.iter_mut().enumerate() {
+        hit.snippets.clear();
+        if rank >= spec.highlight_top_k || spec.max_snippets_per_candidate == 0 {
+            continue;
+        }
+        let (Some(cand), Some(spans)) = (
+            shortlist.get(hit.input_index),
+            spans_by_input.get_mut(hit.input_index).map(std::mem::take),
+        ) else {
+            continue;
+        };
+        let shift = if spec.compose_parent_lineage_offsets {
+            cand.lineage_span_start
+        } else {
+            0
+        };
+        for (start, end) in spans {
+            if hit.snippets.len() >= spec.max_snippets_per_candidate {
+                break;
+            }
+            if let Some(snip) = build_wire_snippet(
+                &spec.field,
+                &cand.text,
+                &cand.sentence_spans,
+                start,
+                end,
+                shift,
+            ) {
+                hit.snippets.push(snip);
+            }
+        }
+    }
+    out
 }
 
 fn snap_char_bounds(text: &str, start: u32, end: u32) -> Option<(usize, usize)> {

@@ -126,7 +126,13 @@ fn check_highlight(
             ..
         }))
     );
-    if req.highlight.is_some() && !single_lexical && coordinator.rerank_spec().is_none() {
+    let is_boolean = matches!(
+        selection.node.as_ref(),
+        Some(selection_query::Node::Boolean(_))
+    );
+    if req.highlight.is_some()
+        && (is_boolean || (!single_lexical && coordinator.rerank_spec().is_none()))
+    {
         return Err(refuse(
             "highlight is served for the single lexical selection only: no other shape \
              carries the occurrence spans snippets are cut around",
