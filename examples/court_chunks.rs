@@ -82,7 +82,7 @@ fn chunk_vector(
             court::pool_block_vectors(&weighted, embedder.dim())
         }
         ChunkSource::SoloPiece => {
-            let piece_text = court::slice_chars(text, plan.span.start, plan.span.end);
+            let piece_text = court::slice_text(text, plan.span.start, plan.span.end);
             embed_or_unit(embedder, &piece_text)
         }
     }
@@ -104,16 +104,16 @@ fn analyze_opinion(
         .sentences
         .iter()
         .map(|s| court::Span {
-            start: s.spans.code_point.0,
-            end: s.spans.code_point.1,
+            start: s.spans.utf8.0,
+            end: s.spans.utf8.1,
         })
         .collect();
     let tokens: Vec<court::Span> = field
         .arcs
         .iter()
         .map(|t| court::Span {
-            start: t.spans.code_point.0,
-            end: t.spans.code_point.1,
+            start: t.spans.utf8.0,
+            end: t.spans.utf8.1,
         })
         .collect();
     let mut block_vectors: Vec<(court::Span, Vec<f32>)> = Vec::with_capacity(sentences.len());

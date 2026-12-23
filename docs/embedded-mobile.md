@@ -326,8 +326,10 @@ every open, which also gives an app the fingerprint to show.
 **Snippets.** `QueryRequest.highlight` is served for a single lexical selection.
 On any other shape, a dense query included, the whole request is refused, so the
 field is left off rather than ignored. `profile` and the response's `executed` work
-on every shape. Snippet and highlight offsets are UTF-16 code units of the original
-stored text.
+on every shape. Snippet and highlight offsets are UTF-8 byte offsets of the original
+stored text. Swift can slice the string's `utf8` view with them directly; Kotlin
+and Java strings index UTF-16 units, so convert there first (the console's
+`utf16Units` in `src/bin/console-ui/search-hits.js` shows one way).
 
 **Type-ahead.** `LexicalQuery.prefixes` expands a prefix in a dictionary of stems,
 so a finished word sent only as a prefix (`sentencing`) misses its own stem

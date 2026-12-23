@@ -133,11 +133,10 @@ whitespace-delimited run and may then exceed `max_chars`. A window
 start at a stored sentence's start, or an end at its end, counts as an
 edge.
 
-Offsets are resolved through one walk of the stored text per hit
-(character boundaries to UTF-16 units). An occurrence that outruns the
-text or splits a surrogate pair is a contract break and refuses as
-`INTERNAL` naming the span; it cannot come from an analyzer that reports
-code-point-aligned spans over the same text.
+Offsets are UTF-8 byte offsets into the stored text. An occurrence that
+outruns the text or falls off a character boundary is a contract break
+and refuses as `INTERNAL` naming the span; it cannot come from an
+analyzer that reports character-aligned spans over the same text.
 
 ### Refusals
 
@@ -170,12 +169,12 @@ snippets; asking for that field refuses by name.
 
 ### Offsets, normalization, and lineage
 
-Every offset in a snippet is the original text's, in UTF-16 units. A
+Every offset in a snippet is the original text's, in UTF-8 bytes. A
 term whose surface form the char filters shorten (`Rodríguez​`
 folds to `rodriguez`) still highlights its original characters. A
 chunk's `DocLineage.span_start` composes with a snippet's offsets when
-the pipeline's chunk spans are UTF-16 units of the parent (Java string
-indices, as the CourtListener chunker emits): `span_start + start` is
+the pipeline's chunk spans are UTF-8 byte offsets of the parent, the
+unit `DocLineage` documents: `span_start + start` is
 the snippet's position in the parent document. `tests/highlighting.rs`
 pins both.
 
@@ -200,7 +199,7 @@ pins both.
 
 `tests/highlighting.rs`: the wire happy path (bounds, merging, order,
 ranking, `max_snippets`), truncation and window cuts on token edges,
-UTF-16 offsets with non-BMP characters, the offsets-before-normalization
+UTF-8 offsets with multi-byte and non-BMP characters, the offsets-before-normalization
 and lineage composition pin, the refusal table, multi-field, distributed
 == monolithic bitwise (hits and snippets), the `Query` adapter and its
 refusal, the no-analysis meter and the layer-less sidecar refusal,

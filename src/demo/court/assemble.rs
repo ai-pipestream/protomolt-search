@@ -11,7 +11,7 @@ use super::{tokens_in, Span};
 /// the contiguity invariant below cannot be broken by oversize input).
 ///
 /// CONTIGUITY INVARIANT: the returned spans are contiguous and gap-free —
-/// `spans[0].start == 0`, `spans.last().end == text.chars().count()`, and
+/// `spans[0].start == 0`, `spans.last().end == text.len()`, and
 /// `spans[i+1].start == spans[i].end` — so concatenating the chunk texts
 /// in ordinal order reproduces the original text byte-for-byte.
 pub fn assemble_chunks(
@@ -20,7 +20,7 @@ pub fn assemble_chunks(
     tokens: &[Span],
     target_tokens: usize,
 ) -> Vec<Span> {
-    let text_len = text.chars().count() as u32;
+    let text_len = text.len() as u32;
     if text_len == 0 {
         return Vec::new();
     }
@@ -90,7 +90,7 @@ pub fn is_contiguous(text: &str, spans: &[Span]) -> bool {
     if spans.is_empty() {
         return text.is_empty();
     }
-    let text_len = text.chars().count() as u32;
+    let text_len = text.len() as u32;
     spans[0].start == 0
         && spans.last().unwrap().end == text_len
         && spans.windows(2).all(|w| w[0].end == w[1].start)

@@ -22,8 +22,8 @@ Two providers serve it:
   surface: static embeddings, sentence detection, quality and geography layers,
   model NER, and model- or dictionary-backed tokenizers and stemmers.
 
-Offsets are stored as UTF-16 code units of the original text, one unit for the
-entire index. A provider that answers in another unit when UTF-16 was requested
+Offsets are stored as UTF-8 byte offsets of the original text, one unit for the
+entire index. A provider that answers in another unit when UTF-8 was requested
 is rejected, so one generation cannot mix coordinate systems.
 
 Changing an analyzer changes persisted term identity. Treat it as an index
@@ -119,13 +119,13 @@ it already had. No analyzer runs on the query path.
 
 - `fields`: only the body has stored text; any other name is rejected.
 - `max_snippets`: 3 by default, at most 64.
-- `max_chars`: 300 by default, at least 16 and at most 4096, in UTF-16 units.
+- `max_chars`: 300 by default, at least 16 and at most 4096, in UTF-8 bytes.
 - `mode`: `HIGHLIGHT_MODE_SENTENCE` (what the unset value resolves to) or
   `HIGHLIGHT_MODE_WINDOW`.
 
 Sentence mode needs sentence spans stored at ingest (`--sentence-fields=body`);
 a field without them is rejected by name, and window mode cuts at whitespace
-instead. Each `Snippet` has the field, the text, `start`/`end` in UTF-16 units
+instead. Each `Snippet` has the field, the text, `start`/`end` in UTF-8 bytes
 of the original text, merged ascending `highlights` inside it, a `cut` kind, and
 for a sentence cut the sentence's ordinal in the stored table. A window edge
 falls on whitespace or on the text's edge, and not inside a token.
