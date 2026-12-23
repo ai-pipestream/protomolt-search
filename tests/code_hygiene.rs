@@ -20,6 +20,9 @@
 //!    item it documented at the merge base with `main`, by an item put between
 //!    them. `code_hygiene/merge_base.rs` names the base and what happens
 //!    without one. A file new on the branch has no base and is left to 5.
+//! 7. No function over 80 lines, test or not, in any Rust file of the
+//!    package added or changed since that merge base (`code_hygiene/long_fns.rs`),
+//!    and no entry added to or raised in `tests/tree_hygiene/oversized.rs`.
 //!
 //! Modules above the default ceilings on the stabilization baseline are listed
 //! in `code_hygiene/ratchet.rs` keyed by top-level module path (`src/foo.rs`
@@ -32,6 +35,10 @@ mod analyzer;
 mod attrs;
 #[path = "code_hygiene/lexer.rs"]
 mod lexer;
+#[path = "code_hygiene/long_fns.rs"]
+mod long_fns;
+#[path = "code_hygiene/long_fns_tests.rs"]
+mod long_fns_tests;
 #[path = "code_hygiene/merge_base.rs"]
 mod merge_base;
 #[path = "code_hygiene/merge_base_tests.rs"]
@@ -42,6 +49,10 @@ mod moved_doc;
 mod moved_doc_sweep;
 #[path = "code_hygiene/moved_doc_tests.rs"]
 mod moved_doc_tests;
+#[path = "tree_hygiene/oversized.rs"]
+mod oversized;
+#[path = "code_hygiene/oversized_list.rs"]
+mod oversized_list;
 #[path = "code_hygiene/ratchet.rs"]
 mod ratchet;
 #[path = "code_hygiene/rustdoc.rs"]
