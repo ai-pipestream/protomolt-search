@@ -15,6 +15,8 @@ use super::{listeners, membership, node_role, transport, turbo, Startup, TaskHan
 
 /// Serve the configured roles until SIGINT or SIGTERM, then flush.
 pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
+    // Before anything is opened or spawned: no panic of this process unwinds.
+    pipestream_search::fail_stop::install();
     pipestream_search::security::install_client_tls(cfg.client_tls.clone());
     pipestream_search::security::install_client_bearer_token(cfg.turbo_bearer_token.clone());
     let turbo_handshake = turbo::startup_handshake(&cfg);

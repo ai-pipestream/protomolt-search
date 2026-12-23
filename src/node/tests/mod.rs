@@ -4,6 +4,8 @@ use super::*;
 
 mod filter_domain_tests;
 mod floor_lane_tests;
+#[cfg(all(unix, feature = "net"))]
+mod panic_under_lock_tests;
 mod scan_window_tests;
 mod snapshot_publication_tests;
 mod stats_lifetime_tests;

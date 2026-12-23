@@ -90,7 +90,7 @@ fn bind_filter(
     };
     let q_plan = q_analyzer
         .analyze(q_text)
-        .map_err(|e| Status::invalid_argument(format!("one-pass query analysis: {e}")))?;
+        .map_err(|e| crate::analyzer::analysis_error_status("one-pass query analysis", &e))?;
     let bound = crate::turbo_bridge::query_plan::bind_one_pass_query(
         &q_plan,
         q_cols,

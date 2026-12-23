@@ -63,6 +63,76 @@ flag in upper case with underscores (`--shard-map-reload-ms` reads
 underscores. Settings resolve CLI flag, environment variable, config file,
 built-in default.
 
+## When a process panics
+
+A panic in a serving `pipestream-search` process ends the process, in every
+role and on every thread, with the one exception below. Standard error gets Rust's panic report (the message,
+the source location, and a backtrace when `RUST_BACKTRACE=1`), then the line
+`a panic ends the serving process: aborting so the supervisor restarts it`, and
+the process aborts. It dies on `SIGABRT` (a shell shows status 134, systemd
+`status=6/ABRT`), without unwinding and without the shutdown flush. As process
+1 of a container, which is how the image's entry point runs it unless the
+runtime adds an init (`docker run --init`), the kernel does not deliver a
+process its own abort signal; the C library then stops on a faulting
+instruction, and the container exits with status 139 (`SIGSEGV`) instead.
+
+A panic means an invariant did not hold, or a storage step could neither finish
+nor be undone. The process does not serve past one. Unwinding would end one
+request and leave the rest of the process up: a state lock held for writing at
+the panic stays poisoned, every later request that takes it panics on the
+poison, and the process keeps its listeners and its lease, so nothing would
+restart it.
+
+The policy has one exception: a panic that the text analysis library contains.
+The library catches a panic in one of its analysis steps (an annotator, a
+filter, a projection, a step of its scheduler) and tells the process so on the
+thread that panicked, which is the thread the step ran on, its own workers
+included. That panic is reported on standard error as usual, followed by
+`the analysis library contains this panic: the one document or query fails, the
+process keeps serving`, and the process goes on. No engine lock is held while
+the library analyzes text, so nothing is left poisoned.
+
+Usually the ingest of that document fails, or the query returns an error. In
+three cases the library recovers and the request succeeds anyway: a panic while
+it works out a result's provenance, a panic in a batch whose rerun of the one
+document succeeds, and a panic in a spliced run whose rerun of the whole
+document succeeds. The notice still appears for those.
+
+Every other panic still aborts: one in the engine's own code around the
+library, and one on a thread that an annotator starts for itself, which the
+library does not watch.
+
+Run every serving process under a supervisor that restarts it after an abnormal
+exit (`Restart=on-failure` under systemd, a restart policy on a container). The
+restart is a restart after a crash: each shard opens from what is durable.
+`Flush` is the durability point, so rows ingested since the last acknowledged
+`Flush` are not promised: the tail that was never sealed is lost, and only
+rows already published, by a tail seal or by a `Flush` the abort cut short
+before its acknowledgement, can outlast it. The open treats whatever the abort
+interrupted as it treats a crash at that point.
+
+A supervisor also bounds restarts. systemd by default gives up on a unit that
+starts more than five times in ten seconds, which a panic at every start, or a
+client that retries a request that panics, can reach. Set `RestartSec` and the
+start limit (`StartLimitBurst`, `StartLimitIntervalSec`) for how a crash loop
+should look on your hosts.
+
+An abort writes a core file where the host keeps them, and a serving process
+can be large. Set the core limit on purpose (`LimitCORE=0` under systemd,
+`ulimit -c 0` in a shell) unless you want the file.
+
+A request that reaches a panic is a bug: report it with the panic report from
+standard error. Until it is fixed, every such request ends the process it
+reaches, and the supervisor's restart count shows it.
+
+The policy is the serving process's own. The operator subcommands (`raft-*`,
+`configure-backend`, `calibrate`) run one call and exit, and keep Rust's
+default. The `console` binary installs the policy too: it holds no shard and
+no lease, but a panic under its channel or health-cache lock would leave the
+routes that take that lock failing while it still listens. The embedded
+runtime installs nothing: its mobile bridge answers a panic as an internal
+error, and the host app decides what follows.
+
 ## Replicas
 
 A shard-map entry may name a `replica` serving the same data. On a primary error

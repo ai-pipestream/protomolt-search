@@ -11,12 +11,13 @@ use tonic::{Request, Response, Status, Streaming};
 
 use turbo_client::proto::result::analysis_service_server::AnalysisService;
 use turbo_client::proto::result::{
-    analyze_progressive_event, analyze_stream_request, analyze_stream_response, AnalyzeDocument,
-    AnalyzePipelineRequest, AnalyzeProgressiveEvent, AnalyzeQueryRequest, AnalyzeQueryResponse,
-    AnalyzeStreamRequest, AnalyzeStreamResponse, CapabilitiesRequest, CapabilitiesResponse,
-    ChunkLevelsResult, DocumentGraphRequest, DocumentGraphResponse, DocumentWindowRequest,
-    DocumentWindowResponse, ExtractionResult, FormatDocumentRequest, FormatDocumentResponse,
-    InspectDocumentGraphRequest, ListOutputFormatsRequest, ListOutputFormatsResponse,
+    analyze_progressive_event, analyze_stream_request, analyze_stream_response,
+    AnalysisStepFailure, AnalyzeDocument, AnalyzeFailure, AnalyzePipelineRequest,
+    AnalyzeProgressiveEvent, AnalyzeQueryRequest, AnalyzeQueryResponse, AnalyzeStreamRequest,
+    AnalyzeStreamResponse, CapabilitiesRequest, CapabilitiesResponse, ChunkLevelsResult,
+    DocumentGraphRequest, DocumentGraphResponse, DocumentWindowRequest, DocumentWindowResponse,
+    ExtractionResult, FormatDocumentRequest, FormatDocumentResponse, InspectDocumentGraphRequest,
+    LayerError, LayerErrorKind, ListOutputFormatsRequest, ListOutputFormatsResponse,
     LoadBundleRequest, LoadBundleResponse, MultiResVectorsResult, ProcessingReceipt,
     ProfileCapabilities, ProjectChunksRequest, ProjectChunksResponse, ProjectSearchDocumentRequest,
     RecordsResult, ReloadConfigRequest, ReloadConfigResponse, RerankAndHighlightRequest,
@@ -194,6 +195,7 @@ impl AnalysisService for MockAnalysis {
         let req = request.into_inner();
         let session = WireSessionOptions::from_binding(req.binding.as_ref())?;
         let mock_resp = analyze_text(&req.text, &session, self.layers(), &self.calls)?;
+        let mock_text = req.text.clone();
         let complete = AnalyzeProgressiveEvent {
             sequence: 1,
             event: Some(analyze_progressive_event::Event::Complete(
@@ -210,10 +212,14 @@ impl AnalysisService for MockAnalysis {
                 ProcessingReceipt::default(),
             )),
         };
-        Ok(Response::new(Box::pin(tokio_stream::iter([
-            Ok(complete),
-            Ok(receipt),
-        ]))))
+        let failed = self
+            .step_failure
+            .filter(|_| mock_text.contains(super::FAILING_TEXT))
+            .map(step_failed);
+        let events = failed.into_iter().chain([complete, receipt]).map(Ok);
+        Ok(Response::new(Box::pin(tokio_stream::iter(
+            events.collect::<Vec<_>>(),
+        ))))
     }
 
     async fn analyze_stream(
@@ -418,5 +424,27 @@ impl AnalysisService for MockAnalysis {
         Err(Status::unimplemented(
             "MockAnalysis does not serve ReloadConfig",
         ))
+    }
+}
+
+/// The event a failed step of `kind` sends, as the sidecar sends it: the
+/// step, a message naming the kind only, and the sanitized error.
+fn step_failed(kind: LayerErrorKind) -> AnalyzeProgressiveEvent {
+    AnalyzeProgressiveEvent {
+        sequence: 0,
+        event: Some(analyze_progressive_event::Event::StepFailed(
+            AnalysisStepFailure {
+                step_id: "test:fragile".into(),
+                failure: Some(AnalyzeFailure {
+                    message: format!("step 'test:fragile' failed: {}", kind.as_str_name()),
+                    ..Default::default()
+                }),
+                error: Some(LayerError {
+                    kind: kind as i32,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
     }
 }
