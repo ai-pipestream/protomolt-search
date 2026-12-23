@@ -40,6 +40,35 @@ fn contiguous_order(children: &[String], reports: &[HealthResponse]) -> Result<V
     Ok(order)
 }
 
+/// The one embedding the children hold, an empty child that states none
+/// aside (see `vector::uniform_embedding`).
+fn health_embedding(
+    reports: &[HealthResponse],
+) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+    let named = |e: Option<&crate::pb::VectorEmbedding>| {
+        e.map_or("no embedding".to_string(), crate::mapped_vector::describe)
+    };
+    let mut held: Option<(usize, Option<&crate::pb::VectorEmbedding>)> = None;
+    for (shard, report) in reports.iter().enumerate() {
+        let seen = report.vector_embedding.as_ref();
+        if seen.is_none() && report.num_vectors == 0 {
+            continue;
+        }
+        match held {
+            Some((_, first)) if first == seen => {}
+            Some((at, first)) => {
+                return Err(Status::failed_precondition(format!(
+                    "relay: child {shard} holds {} while child {at} holds {}",
+                    named(seen),
+                    named(first)
+                )))
+            }
+            None => held = Some((shard, seen)),
+        }
+    }
+    Ok(held.and_then(|(_, embedding)| embedding.cloned()))
+}
+
 /// Merge the children's health into the one shard the parent sees.
 /// Refuses by name when the children's slot ranges are not contiguous
 /// (a gap or an overlap would make the parent's derived range a lie),
@@ -65,6 +94,7 @@ pub fn merge_health(
         vector_backend: first.vector_backend.clone(),
         scoring_fingerprint: first.scoring_fingerprint.clone(),
         quality_contract: first.quality_contract.clone(),
+        vector_embedding: health_embedding(reports)?,
         exact_vectors_available: true,
         exact_vectors_mmap: true,
         ..Default::default()

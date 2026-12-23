@@ -108,25 +108,38 @@ impl NodeServiceImpl {
         match guard.vector_store_dims().find(|&dim| dim != stored) {
             None => Ok(()),
             Some(dim) => Err(Status::failed_precondition(format!(
-                "the shard's vector store has {dim} dimensions, but the bound embedding of \
-                 {} dimensions is stored at {stored}",
+                "the shard's vector store has {dim} dimensions, but the embedding the shard \
+                 holds is {} dimensions stored at {stored}",
                 vector.declared_dimensions
             ))),
         }
     }
 
-    /// The width the bound embedding is stored at, when the shard is bound.
+    /// The width the bound (or, unbound, the stated) embedding is stored at.
     fn bound_store_width(
         &self,
         guard: &ShardState,
     ) -> Result<Option<(crate::pb::MappedVectorBinding, usize)>, Status> {
-        Ok(guard.stored_vector_binding()?.map(|bound| {
+        // An unbound shard holds its vectors to the embedding the node
+        // states, as a binding would.
+        let stated = || {
+            guard
+                .vector_embedding
+                .as_ref()
+                .map(|embedding| crate::pb::MappedVectorBinding {
+                    field: guard.vector_field.clone(),
+                    declared_dimensions: embedding.dims,
+                    embedding: Some(embedding.clone()),
+                    ..Default::default()
+                })
+        };
+        Ok(guard.stored_vector_binding()?.or_else(stated).map(|bound| {
             let stored = self.stored_dimension(bound.declared_dimensions);
             (bound, stored)
         }))
     }
 
-    /// Refuse a vector store of `dim` dimensions on a shard whose bound
+    /// Refuse a vector store of `dim` dimensions on a shard whose
     /// embedding is stored at another width.
     pub(in crate::node) fn check_bound_store_width(
         &self,
@@ -135,18 +148,19 @@ impl NodeServiceImpl {
     ) -> Result<(), Status> {
         match self.bound_store_width(guard)? {
             Some((bound, stored)) if stored != dim => Err(Status::failed_precondition(format!(
-                "a vector store of {dim} dimensions cannot hold the bound embedding: its {} \
-                 dimensions are stored at {stored}",
+                "a vector store of {dim} dimensions cannot hold the embedding the shard \
+                 holds: its {} dimensions are stored at {stored}",
                 bound.declared_dimensions
             ))),
             _ => Ok(()),
         }
     }
 
-    /// Hold vectors written outside a mapped stream to the bound embedding.
-    /// A batch is either the embedding's own width, checked like a mapped
-    /// vector, or the narrower width this node stores it at: the node's own
-    /// replicated Matryoshka prefixes, which carry no length to check.
+    /// Hold vectors written outside a mapped stream to the embedding the
+    /// shard holds. A batch is either the embedding's own width, checked
+    /// like a mapped vector, or the narrower width this node stores it at:
+    /// the node's own replicated Matryoshka prefixes, which carry no length
+    /// to check.
     pub(in crate::node) fn check_unmapped_vectors(
         &self,
         guard: &ShardState,
@@ -162,7 +176,7 @@ impl NodeServiceImpl {
         };
         if dim != full && dim != stored {
             return Err(Status::invalid_argument(format!(
-                "batch dim {dim} is not the {full} dimensions of the bound embedding"
+                "batch dim {dim} is not the {full} dimensions of the embedding the shard holds"
             )));
         }
         if dim == full {
@@ -298,7 +312,7 @@ impl NodeServiceImpl {
         let vector =
             crate::mapped_vector::decode(&incoming.vector_binding, &incoming.plan_fingerprint)?;
         if let Some(vector) = &vector {
-            guard.check_bound_vector_field(&vector.field)?;
+            guard.check_bound_vector(vector)?;
         }
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));

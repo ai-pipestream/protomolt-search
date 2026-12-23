@@ -101,6 +101,8 @@ pub struct LiveIdentity {
     pub dimensions: u32,
     pub rows: u64,
     pub topology_generation: u64,
+    /// The embedding every primary shard states.
+    pub embedding: Option<crate::pb::VectorEmbedding>,
 }
 
 /// Where the exhaustive FP32 top-`k` comes from.

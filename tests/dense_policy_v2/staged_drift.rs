@@ -94,7 +94,7 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
         let index = seeded_index(DIM, 4, &shift, &scale);
         let cfg = NodeConfig {
             slot_offset: (shard * PER_SHARD) as u64,
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test-embed", DIM)
         };
         let (addr, handle) = start_node(index, cfg).await;
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();

@@ -39,11 +39,13 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         .text("vector-backend", file.vector_backend.as_deref())
         .unwrap_or_else(|| crate::vector::EMBEDDED_TURBOVEC.to_string());
     let vector_field = o.text("vector-field", file.vector_field.as_deref());
+    let vector_embedding = super::embedding::process_embedding(o, &file)?;
     let shape = VectorShape {
         dim,
         bit_width,
         backend: &backend,
         field: vector_field.as_deref(),
+        embedding: vector_embedding.as_ref(),
     };
     let shard_set = parse_shards(o, &file, shape)?;
     let scan = resolve_scan(o, &file)?;
@@ -62,7 +64,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
     let collections = Vec::new();
     let default_collection = file.default_collection.clone();
     let mut config = assemble! {
-        own => [clustered_turbovec, bit_width, vector_field, membership, raft, collections, default_collection];
+        own => [clustered_turbovec, bit_width, vector_field, vector_embedding, membership, raft, collections, default_collection];
         topology => [role, coord_listen, metrics_listen, node_addrs, replica_addrs, shard_map,
             shard_map_path, shard_map_reload_ms];
         control => [replica_sync_ms, replica_state_path, control_state_path, control_reconcile_ms,

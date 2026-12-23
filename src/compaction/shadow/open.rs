@@ -247,6 +247,7 @@ impl NodeServiceImpl {
                 parents: None,
                 mapped_binding,
                 vector_field: self.config.vector_field.clone(),
+                vector_embedding: self.config.vector_embedding.clone(),
                 stats_epoch: 0,
                 files_current: false,
                 stats_incarnation: Default::default(),

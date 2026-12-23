@@ -77,7 +77,7 @@ fn node_rows_with_private_terms(
                 vector_field: "semantic".into(),
                 slot_offset: offset,
                 facet_fields: vec!["audience".into()],
-                ..Default::default()
+                ..crate::harness::stated_embedding("test-model", 16)
             },
         )
         .with_bm25(Some(crate::node::Bm25Shard::Building(store)))

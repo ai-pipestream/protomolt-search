@@ -73,7 +73,15 @@ impl Rig {
         rig.set("CALLS", &rig.path("calls"));
         rig.set("OUT", &rig.path("out"));
         // A 12-byte header plus one dim-1 record: a one-chunk corpus.
-        for (key, value) in [("EMB_BYTES", "28"), ("DIM", "1"), ("BLOCK", "1")] {
+        // The embedding every node states; the script has no default.
+        for (key, value) in [
+            ("EMB_BYTES", "28"),
+            ("DIM", "1"),
+            ("BLOCK", "1"),
+            ("EMBED_MODEL", "rig-model"),
+            ("EMBED_SIMILARITY", "dot_product"),
+            ("EMBED_NORMALIZE", "false"),
+        ] {
             rig.set(key, value);
         }
         rig.set("EMB", &rig.path("no-embeddings.bin"));

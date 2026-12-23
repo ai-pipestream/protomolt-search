@@ -75,6 +75,7 @@ collection = "opinions"
 listen = "0.0.0.0:59300"
 index = "/data/opinions/shard0.tv"
 vector_field = "embedding"
+vector_embedding = { model = "MODEL", dims = DIMS, similarity = "dot_product", normalize = true }
 ```
 
 Per collection: `nodes` or `shard_map` (only one), `analysis_addr`,

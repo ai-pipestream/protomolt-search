@@ -51,6 +51,21 @@ pub fn unit_vectors(n: usize, dim: usize, seed: u64) -> Vec<f32> {
     out
 }
 
+/// A node configuration whose vector field states `model` at `dims`
+/// dimensions (dot product, not normalized): what a measured dense
+/// profile or execution policy naming `model` needs from each shard.
+pub fn stated_embedding(model: &str, dims: usize) -> crate::node::NodeConfig {
+    crate::node::NodeConfig {
+        vector_embedding: Some(crate::pb::VectorEmbedding {
+            model: model.to_string(),
+            dims: dims as u32,
+            similarity: crate::pb::VectorEmbeddingSimilarity::DotProduct as i32,
+            normalize: false,
+        }),
+        ..crate::node::NodeConfig::default()
+    }
+}
+
 /// Fit a TQ+ calibration on a representative sample: calibrate a
 /// throwaway index with it (upstream's explicit `calibrate`, whose fit
 /// is deterministic in the sample) and read out the committed pair.
@@ -214,7 +229,9 @@ pub fn write_shards(
         shard.index.write(&path).map_err(std::io::Error::other)?;
         println!(
             "[[shards]]\nlisten = \"0.0.0.0:{}\"\nindex = \"{}\"\nslot_offset = {}\n\
-             vector_field = \"TODO\"  # the name vector reads must give\n",
+             vector_field = \"TODO\"  # the name vector reads must give\n\
+             # vector_embedding = {{ model = \"...\", dims = N, similarity = \"...\", normalize = \
+             ... }}  # TODO: the embedding the field holds; required, no default\n",
             base_port + i as u16,
             path.display(),
             shard.slot_offset
@@ -292,7 +309,13 @@ async fn start_node_inner(
     config: NodeConfig,
     phrases: Option<std::sync::Arc<crate::phrases::PhraseIndex>>,
 ) -> (String, JoinHandle<Result<(), TransportError>>) {
-    serve_node(NodeServiceImpl::new(index, config).with_phrase_index(phrases)).await
+    let node = NodeServiceImpl::new(index, config).with_phrase_index(phrases);
+    // The check the serving binary runs at startup: a declared embedding
+    // must be the width of the vectors the shard holds.
+    if let Err(status) = node.check_declared_vector_width() {
+        panic!("the node refuses to start: {}", status.message());
+    }
+    serve_node(node).await
 }
 
 /// Serve an already-built node service on 127.0.0.1:0. Returns its

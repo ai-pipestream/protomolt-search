@@ -133,6 +133,10 @@ start_protomolt() {
     --role=both \
     --index="$WORK/protomolt/shard.tv" \
     --vector-field=vector \
+    --vector-embedding-model=opensearch-challenge-synthetic \
+    --vector-embedding-dims="$DIMENSIONS" \
+    --vector-embedding-similarity=dot_product \
+    --vector-embedding-normalize=false \
     --dim="$DIMENSIONS" --bit-width=4 \
     --node-listen="127.0.0.1:$NODE_PORT" \
     --coord-listen="127.0.0.1:$COORD_PORT" \

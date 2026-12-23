@@ -158,7 +158,7 @@ async fn start_staged_composite_fleet() -> ShardFleet {
         let cfg = NodeConfig {
             slot_offset: (shard * PER_SHARD) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test-embed", DIM)
         };
         let (addr, handle) = start_node(index, cfg).await;
         let slice = &corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM];

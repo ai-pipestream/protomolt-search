@@ -95,11 +95,50 @@ pub fn bind(
     })
 }
 
+/// `model "m" at 384 dimensions, DOT_PRODUCT, normalized`: an embedding as
+/// an error message names it.
+pub fn describe(embedding: &VectorEmbedding) -> String {
+    let similarity = Similarity::try_from(embedding.similarity)
+        .map_or("an unknown similarity", |s| s.as_str_name());
+    format!(
+        "model {:?} at {} dimensions, {similarity}, {}",
+        embedding.model,
+        embedding.dims,
+        if embedding.normalize {
+            "normalized"
+        } else {
+            "not normalized"
+        }
+    )
+}
+
+/// What `what` (a profile, a policy, a measurement) states as its model,
+/// against the embedding the live vector field holds. A field that states
+/// no embedding fails too: the model cannot be checked, and is not assumed.
+pub fn require_model(
+    what: &str,
+    stated: &str,
+    live: Option<&VectorEmbedding>,
+) -> Result<(), String> {
+    match live {
+        Some(embedding) if embedding.model == stated => Ok(()),
+        Some(embedding) => Err(format!(
+            "{what} names embedding model {stated:?}, but the vector field holds {}",
+            describe(embedding)
+        )),
+        None => Err(format!(
+            "{what} names embedding model {stated:?}, but the vector field states no \
+             embedding; start each shard with --vector-embedding-model, -dims, -similarity \
+             and -normalize"
+        )),
+    }
+}
+
 /// Longest model id a binding carries: it is copied into every read receipt.
 pub const MAX_MODEL_ID_BYTES: usize = 256;
 
 /// The embedding a durable binding may carry.
-fn check_embedding(embedding: &VectorEmbedding) -> Result<(), String> {
+pub(crate) fn check_embedding(embedding: &VectorEmbedding) -> Result<(), String> {
     let model = &embedding.model;
     if model.is_empty()
         || model.len() > MAX_MODEL_ID_BYTES

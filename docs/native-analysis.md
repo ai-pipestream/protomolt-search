@@ -60,6 +60,8 @@ cargo run --release -- \
   --role=both \
   --index=/data/search/shard-0.tv \
   --vector-field=embedding \
+  --vector-embedding-model=MODEL --vector-embedding-dims=DIMS \
+  --vector-embedding-similarity=dot_product --vector-embedding-normalize=true \
   --node-listen=127.0.0.1:50051 \
   --coord-listen=127.0.0.1:50050 \
   --nodes=127.0.0.1:50051 \
