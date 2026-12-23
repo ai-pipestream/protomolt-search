@@ -114,6 +114,7 @@ async fn build_cluster(col: &str, mixed: bool) -> (Vec<Arc<NodeServiceImpl>>, Ve
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             integer_fields: vec!["year".into()],
             facet_fields: vec!["audience".into()],
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         };
         let node = Arc::new(NodeServiceImpl::new(None, cfg));
@@ -138,7 +139,7 @@ async fn build_cluster(col: &str, mixed: bool) -> (Vec<Arc<NodeServiceImpl>>, Ve
 async fn quota_coord() -> (CoordinatorServiceImpl, Vec<f32>) {
     let (nodes, qvec) = build_cluster("", false).await;
     let c = CoordinatorServiceImpl::with_local_nodes(nodes)
-        .with_vector_field("vector")
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default())
         .with_cursor_signing_key(KEY);
     (c, qvec)
@@ -207,6 +208,7 @@ async fn principal_max_k_enforced_on_hybrid_default_rrf_and_resumed_leaf_cursors
     let set50 = capped_set(&coord, 1000, 50);
     let make_h = |legs| HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "alpha".into(),
         vector: qvec.clone(),
         k: 4,
@@ -272,8 +274,12 @@ async fn assert_resumed_leaf_refused(set: &CollectionSet, sel: SelectionQuery) {
 async fn build_quality_profile(coord: &CoordinatorServiceImpl, rows: u64) -> DenseQualityProfile {
     let id = coord.live_dense_identity().await.unwrap();
     let head = format!(
-        "format_version = 2\nprofile_id = \"q\"\nembedding_model = \"m\"\ncorpus_generation = {}\ncorpus_rows = {rows}\ndimensions = {}\nprovider_backend = {:?}\nscoring_fingerprint = {:?}\nmeasured_queries = 4\ndefault_target_recall_ppm = 990000\n",
-        id.corpus_generation, id.dimensions, id.provider_backend, id.scoring_fingerprint
+        "format_version = 2\nprofile_id = \"q\"\nembedding_model = \"{}\"\ncorpus_generation = {}\ncorpus_rows = {rows}\ndimensions = {}\nprovider_backend = {:?}\nscoring_fingerprint = {:?}\nmeasured_queries = 4\ndefault_target_recall_ppm = 990000\n",
+        pipestream_search::harness::TEST_MODEL,
+        id.corpus_generation,
+        id.dimensions,
+        id.provider_backend,
+        id.scoring_fingerprint
     );
     let body = "[[measurements]]\nk=2\ncandidates=4\nqueries=4\nmean_recall_ppm=900000\nmin_recall_ppm=900000\np50_total_ms=1.0\np50_selection_ms=0.5\np50_rerank_ms=0.5\n[[measurements]]\nk=2\ncandidates=8\nqueries=4\nmean_recall_ppm=990000\nmin_recall_ppm=990000\np50_total_ms=1.0\np50_selection_ms=0.5\np50_rerank_ms=0.5\n[[points]]\nk=2\ntarget_recall_ppm=900000\ncandidates=4\n[[points]]\nk=2\ntarget_recall_ppm=990000\ncandidates=8\n";
     DenseQualityProfile::parse(&format!("{head}{body}")).unwrap()

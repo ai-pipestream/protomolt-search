@@ -85,6 +85,7 @@ async fn build_cluster(extra_textless: usize) -> Cluster {
             sentence_fields: vec!["body".into()],
             integer_fields: vec!["year".into()],
             facet_fields: vec!["audience".into()],
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         };
         let node = Arc::new(NodeServiceImpl::new(None, cfg));
@@ -106,7 +107,7 @@ async fn build_cluster(extra_textless: usize) -> Cluster {
         nodes.push(node);
     }
     let coord = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
-        .with_vector_field("vector")
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default());
     Cluster {
         coord,
@@ -141,6 +142,7 @@ fn lexical_sel(text: &str) -> SelectionQuery {
 fn dense_sel(qvec: &[f32], query_text: &str) -> SelectionQuery {
     let q = Sq::Dense(DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: qvec.to_vec(),
         execution_mode: DenseExecutionMode::Exhaustive as i32,
         query_text: query_text.into(),
