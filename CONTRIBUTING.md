@@ -118,6 +118,21 @@ node tests/console_ui.mjs
 git diff --exit-code src/bin/console-ui/bff.js
 ```
 
+What CI runs on Forgejo:
+
+- `rust-ci` (`.forgejo/workflows/ci.yml`), on every pull request and push
+  to main: the root package's library, binary and integration tests with
+  the default features, doc tests, examples compile, and the Android and
+  iOS compile gates.
+- `feature-suites` (`.forgejo/workflows/feature-suites.yml`), after each
+  push to main, nightly and on request: the library tests with
+  `raft,tls,fault-injection`, the nine `control_*` Raft and crash-fault
+  suites one test at a time, the tests of the workspace crates under
+  `crates/`, and the `local-core` parity gate (`turbo_native_parity_gate`).
+  A pull request that touches the control plane should run these locally
+  first, since its own CI run does not.
+- `dependency-gate`, on its own schedule and on lockfile changes.
+
 The hygiene suites enforce the code ceilings:
 
 - hand-written `.rs`, `.ts` and `.js` files stay at or under 450 lines;
