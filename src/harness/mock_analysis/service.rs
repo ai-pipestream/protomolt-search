@@ -176,6 +176,8 @@ impl AnalysisService for MockAnalysis {
             runtime_warnings: Vec::new(),
             runtime_warnings_dropped: 0,
             methods: Vec::new(),
+            devices: Vec::new(),
+            backends: Vec::new(),
         }))
     }
 
