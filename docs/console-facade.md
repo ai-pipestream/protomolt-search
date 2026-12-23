@@ -188,7 +188,13 @@ fills it with the model the embedder reports (`PreviewEmbedding` returns
 it), and a pasted vector needs it typed: a change to the pasted vector
 clears it, and the URL state omits it. It has no default, and a node
 refuses a vector from a model other than the one its field holds.
-`tests/console_ui_requests.rs` runs the page's own request builder under
+At start-up, with `--analysis`, the console asks the embedder which model
+it runs and at what width, and asks the coordinator's `ClusterHealth` for
+the embedding every shard (primaries and replicas) holds. A shard that
+holds another model or width, or states no embedding, stops the console
+with both named; so does a cluster where no shard answers, since nothing
+was compared. `tests/console_embedder_check.rs` covers it against a KServe
+provider. `tests/console_ui_requests.rs` runs the page's own request builder under
 Node and sends what it builds to a real node, so CI needs `node`.
 
 **API** (`/explorer`) lists every exposed method with a filter. A

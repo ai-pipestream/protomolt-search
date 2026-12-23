@@ -26,6 +26,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = pipestream_search::console::ui_dir_arg(&args) {
         console = console.with_ui_dir(&dir)?;
     }
+    // An embedder whose model or width is not the cluster's would have
+    // every dense query refused: refuse to start instead, naming both.
+    if let Some(embedder) = console.check_embedder().await? {
+        eprintln!(
+            "embedder model {:?} ({} dimensions) matches every answering shard",
+            embedder.model, embedder.dims
+        );
+    }
     eprintln!("{}", console.describe());
     console.serve().await?;
     Ok(())

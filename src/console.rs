@@ -362,6 +362,7 @@ mod bff_tests;
 mod codec;
 mod config;
 mod conn;
+mod embedder_check;
 mod http;
 #[cfg(test)]
 mod http_tests;
