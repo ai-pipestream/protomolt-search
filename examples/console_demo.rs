@@ -827,6 +827,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await?
     .with_raw_explorer()?;
+    console.check_embedder().await?;
     eprintln!(
         "demo cluster: {SHARDS} shards, {} documents, {DIM}-dim hashed embedding",
         docs.len()
