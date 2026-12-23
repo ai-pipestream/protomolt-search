@@ -125,7 +125,7 @@ field is `FAILED_PRECONDITION`.
 
 ## Product semantics over the stream
 
-Exact vector `Search`, filtered vector `Search`, public dense selections, and
+Vector `Search`, filtered vector `Search`, public dense selections, and
 candidate-scoped dense boost rescoring use the clustered backend. Parent
 collapse resolves lineage in batches from the owning product shards and keeps
 the parent heap in the product coordinator. Global-rank RRF, score blend,
