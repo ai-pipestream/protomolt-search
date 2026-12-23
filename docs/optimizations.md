@@ -7,8 +7,9 @@ pipeline stage. Numbers cited were measured on the CourtListener corpus:
 
 The corpus measurements below are the July 2026 battery in
 [TEST_RESULTS.md](../TEST_RESULTS.md) and share its limits: probes taken
-from the indexed corpus (each probe's own row is a free top-1 hit, which
-raises recall and probably the pruning gains), 20 to 64 queries per
+from the indexed corpus (each probe's own row is the FP32 top-1 and is
+almost always found by the 4-bit cluster too, which raises recall and
+probably the pruning gains), 20 to 64 queries per
 configuration, and an engine from before sealed segments, mmap and HNSW.
 Read that page's opening note before quoting any of them.
 
@@ -22,10 +23,12 @@ Read that page's opening note before quoting any of them.
 
 ![Hedged replicas by failure mode](benchmarks/hedging_by_failure_mode.svg)
 
-The charts were drawn from `sweep-8x-cb8192.jsonl`, `sweep-ladder.jsonl`
-(cluster_sweep) and the `layout_equivalence` and `fp32_recall` example
-outputs, with `benchmarks/make_charts.py`. Those raw records are not in this
-repository, so the charts cannot be regenerated from it.
+The numbers behind the charts are written inline in
+`benchmarks/make_charts.py`, which regenerates all five. They were copied
+from `sweep-8x-cb8192.jsonl`, `sweep-ladder.jsonl` (cluster_sweep) and the
+`layout_equivalence` and `fp32_recall` example outputs; those raw records
+are not in this repository, so the inline numbers cannot be checked
+against them here.
 
 ## Indexing
 
