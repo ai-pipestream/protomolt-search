@@ -67,9 +67,16 @@ impl ColumnSets for Columns {
         }
     }
 
-    fn facet_rows(&self, _fi: usize, accept: &dyn Fn(u32) -> bool, out: &mut Bits) {
+    fn facet_ords(&self, _fi: usize, ords: &[u32], out: &mut Bits) {
         for (slot, ord) in self.facet.iter().enumerate() {
-            if ord.is_some_and(accept) {
+            if ord.is_some_and(|o| ords.binary_search(&o).is_ok()) {
+                out.set(slot);
+            }
+        }
+    }
+    fn facet_ord_range(&self, _fi: usize, lo: u32, hi: u32, out: &mut Bits) {
+        for (slot, ord) in self.facet.iter().enumerate() {
+            if ord.is_some_and(|o| lo <= o && o < hi) {
                 out.set(slot);
             }
         }
