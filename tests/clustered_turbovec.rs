@@ -1,6 +1,8 @@
 //! Exact conformance for the product's distributed TurboVec transports.
 
 mod common;
+#[path = "clustered_turbovec/model_refusals.rs"]
+mod model_refusals;
 
 use pipestream_search::clustered_turbovec::{ClusteredLabelFilter, ClusteredTurboVecBackend};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
@@ -678,84 +680,15 @@ candidates = {ROWS}
     }
 
     // No shard sees a clustered read, so the product coordinator checks the
-    // query vector's model against the collection's embedding itself: a
-    // different model is refused naming both, a missing one as invalid, on
-    // Search, every hybrid fusion (Decomposed seeds through the vector
-    // rescore) and the dense boost alike, in process and external.
+    // query vector's model against the collection's embedding itself.
     for (transport, coordinator) in [("in-process", &product), ("external", &product_external)] {
-        for (model, code) in [
-            ("some-other-model", tonic::Code::FailedPrecondition),
-            ("", tonic::Code::InvalidArgument),
-        ] {
-            let refused = |what: &str, status: tonic::Status| {
-                assert_eq!(
-                    status.code(),
-                    code,
-                    "{transport} {what} {model:?}: {status}"
-                );
-                if code == tonic::Code::FailedPrecondition {
-                    assert!(
-                        status.message().contains("some-other-model")
-                            && status
-                                .message()
-                                .contains(pipestream_search::harness::TEST_MODEL)
-                            && status.message().contains("clustered collection"),
-                        "{transport} {what}: {status}"
-                    );
-                } else {
-                    assert!(
-                        status.message().contains("embedding_model"),
-                        "{transport} {what}: {status}"
-                    );
-                }
-            };
-            let mut search = routed_req("clustered-wrong-model");
-            search.embedding_model = model.into();
-            refused(
-                "Search",
-                SearchService::search(coordinator, Request::new(search))
-                    .await
-                    .unwrap_err(),
-            );
-            for mode in [
-                FusionMode::GlobalRank,
-                FusionMode::TwoLevel,
-                FusionMode::Cascade,
-                FusionMode::ScoreBlend,
-                FusionMode::Decomposed,
-            ] {
-                let hybrid = HybridSearchRequest {
-                    field: "vector".into(),
-                    embedding_model: model.into(),
-                    request_id: format!("clustered-wrong-model-{mode:?}"),
-                    text: "opinion".to_string(),
-                    vector: public_query.clone(),
-                    k: 9,
-                    legs: Some(HybridLegOptions {
-                        fusion_mode: mode as i32,
-                        leg_k: K as u32,
-                        vector_weight: Some(1.0),
-                        bm25_weight: Some(1.0),
-                        rrf_k: K as f32,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                };
-                refused(
-                    &format!("HybridSearch {mode:?}"),
-                    SearchService::hybrid_search(coordinator, Request::new(hybrid))
-                        .await
-                        .unwrap_err(),
-                );
-            }
-            refused(
-                "dense boost",
-                coordinator
-                    .dense_signal(&public_query, &[0, 1], "vector", model)
-                    .await
-                    .unwrap_err(),
-            );
-        }
+        model_refusals::refuses_other_models(
+            transport,
+            coordinator,
+            routed_req("clustered-wrong-model"),
+            &public_query,
+        )
+        .await;
     }
 
     let invalid = SearchRequest {
