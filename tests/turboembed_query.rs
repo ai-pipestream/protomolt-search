@@ -647,7 +647,8 @@ async fn quantized_u8_and_u16_splade_128_doc_block_max_matches_exhaustive_oracle
         let reader = Bm25Reader::open(&store_path).unwrap();
         let (mmap_hits, stats) = reader
             .field(0)
-            .score_splade(&query_weights, 0.001, 10, &|_| true);
+            .score_splade(&query_weights, 0.001, 10, &|_| true)
+            .unwrap();
         assert!(
             stats.total_blocks >= 8 && stats.blocks_skipped > 0,
             "bits={bits}: expected 128-doc Block-Max to skip low-impact blocks, got {stats:?}"
@@ -677,7 +678,8 @@ async fn quantized_u8_and_u16_splade_128_doc_block_max_matches_exhaustive_oracle
         let spill_reader = Bm25Reader::open(&spill_path).unwrap();
         let (spill_hits, _) = spill_reader
             .field(0)
-            .score_splade(&query_weights, 0.0, 10, &|_| true);
+            .score_splade(&query_weights, 0.0, 10, &|_| true)
+            .unwrap();
         assert_eq!(
             spill_hits
                 .iter()
@@ -702,7 +704,8 @@ async fn quantized_u8_and_u16_splade_128_doc_block_max_matches_exhaustive_oracle
         }
         let (seg_hits, _) = seg
             .field(0)
-            .score_splade(&query_weights, 0.0, 10, &|_| true);
+            .score_splade(&query_weights, 0.0, 10, &|_| true)
+            .unwrap();
         assert_eq!(
             seg_hits
                 .iter()
@@ -752,7 +755,8 @@ async fn quantized_u8_and_u16_splade_128_doc_block_max_matches_exhaustive_oracle
             .field(0)
             .score_splade(&query_weights, 0.001, 10, &|d| {
                 (d as usize).is_multiple_of(2)
-            });
+            })
+            .unwrap();
         assert_eq!(
             even_hits
                 .iter()

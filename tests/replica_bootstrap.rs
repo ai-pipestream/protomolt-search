@@ -39,6 +39,42 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Request;
 
+/// Renews a node's lease every 500 ms until stopped, the way a live
+/// node's worker does. The lease stays short so the test can watch it
+/// expire, while the bootstrap before that, which takes seconds on a
+/// loaded host, cannot outlast it by accident.
+struct Heartbeat {
+    stop: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Heartbeat {
+    fn start(agent: &NodeAgent) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let task = {
+            let (agent, stop) = (agent.clone(), Arc::clone(&stop));
+            tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if !stop.load(Ordering::Relaxed) {
+                        agent
+                            .renew()
+                            .await
+                            .expect("lease renews while the node lives");
+                    }
+                }
+            })
+        };
+        Self { stop, task }
+    }
+
+    /// Stop renewing; the lease then expires on its own schedule.
+    async fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.task.await.expect("heartbeat task");
+    }
+}
+
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
@@ -333,6 +369,7 @@ async fn a_replica_bootstraps_from_the_primary_and_takes_over() {
     );
     agent_a.register().await.unwrap();
     assert_eq!(agent_a.report_all().await.unwrap(), 1);
+    let a_heartbeat = Heartbeat::start(&agent_a);
     let agent_b = NodeAgent::new(
         agent_config(
             "b",
@@ -490,6 +527,7 @@ async fn a_replica_bootstraps_from_the_primary_and_takes_over() {
 
     // The same hits and scores from B once A is gone.
     let want = signature(&coordinator).await;
+    a_heartbeat.stop().await;
     handle_a.abort();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(NodeServiceClient::connect(addr_a.clone()).await.is_err());

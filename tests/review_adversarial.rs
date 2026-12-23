@@ -65,7 +65,7 @@ fn block_skip_must_include_unaligned_query_terms() {
         }
         idx.insert_doc(129, sb, &[("a".into(), 100)]).unwrap();
         let query = vec![("a".into(), 1.0), ("b".into(), 1.0)];
-        let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129);
+        let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129).unwrap();
         assert_eq!(
             hits.first().map(|h| h.0),
             Some(2),
@@ -79,7 +79,9 @@ fn differing_document_scales_must_not_saturate_and_reverse_ranking() {
     let (mut idx, x) = (SpladeFieldIndex::default(), [("x".into(), 65535)]);
     idx.insert_doc(0, 0.00001_f32.to_bits(), &x).unwrap();
     idx.insert_doc(1, 0.00002_f32.to_bits(), &x).unwrap();
-    let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true);
+    let (hits, _) = idx
+        .score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true)
+        .unwrap();
     assert_eq!(
         hits[0].0, 1,
         "doc 1 has twice doc 0's calibrated impact; {hits:?}"
@@ -152,7 +154,9 @@ fn single_term_ties_and_admission_use_lower_live_doc_id() {
     for (d, x) in (0..300).map(|d| (d, [("x".into(), 10)])) {
         idx.insert_doc(d, 1.0_f32.to_bits(), &x).unwrap();
     }
-    let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2);
+    let (hits, _) = idx
+        .score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2)
+        .unwrap();
     assert_eq!(hits, vec![(2, 10.0), (3, 10.0), (4, 10.0)]);
 }
 

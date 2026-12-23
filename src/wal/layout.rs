@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 /// The on-disk format version (manifest `format_version`). Every
 /// generation is written at this version, whether or not it carries
 /// retained multi-resolution vector tiers; any other version is refused.
-pub const FORMAT_VERSION: u32 = 9;
+/// Version 10 is the first whose flush markers name the rows they seal,
+/// which a reopen needs to find where the log's durable records end.
+pub const FORMAT_VERSION: u32 = 10;
 
 /// The WAL directory of a shard: `<index path>.wal/`.
 pub fn wal_dir(index_path: &Path) -> PathBuf {

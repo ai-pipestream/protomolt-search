@@ -48,6 +48,9 @@ The raw explorer (`/api/*`, `/explorer`, `/dashboard`) transcodes every
 public RPC, including admin and diagnostics calls. It is off by default.
 `--enable-raw-explorer` turns it on, and the console refuses to start
 when that flag is combined with `--allow-remote`.
+Every raw explorer request, `/api/stream/...` included, passes the same
+`Host` and `Origin` check as a BFF call before any call is forwarded,
+and answers 403 when the check fails.
 
 ## Working on the UI
 

@@ -78,11 +78,7 @@ impl Bm25Index for SegmentedShard {
         initial_floor: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
         self.field(0).score_splade_with_floor(
             query_weights,
             query_l1_slack,
@@ -203,11 +199,7 @@ impl Bm25Index for MaskedShard<'_> {
         initial_floor: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
         self.body().score_splade_with_floor(
             query_weights,
             query_l1_slack,
