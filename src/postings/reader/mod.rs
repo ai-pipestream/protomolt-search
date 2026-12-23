@@ -20,9 +20,7 @@ use super::columns::{
     FacetSlice, GeoSlice, IntegerMapSlice, IntegerSlice, MapFacetSlice, MapNumericSlice,
     NumericSlice, StoredBinding, StoredDerived, UnsignedSlice,
 };
-use super::format::{
-    integrity_eager, parse_integrity, IntegrityTable, MAGIC_V6, MAGIC_V7, MAGIC_V8,
-};
+use super::format::{check_magic, integrity_eager, parse_integrity, IntegrityTable};
 #[cfg(doc)]
 use super::Bm25Index;
 
@@ -54,9 +52,9 @@ pub(in crate::postings) struct FieldSlice {
     sentences_off: Option<u64>,
 }
 
-/// A memory-mapped, disk-resident view of a `.bm25` file (v6, v7, or v8).
-/// Postings and document texts are read from the map on demand; the only
-/// heap state is the per-document length table and column metadata.
+/// A memory-mapped, disk-resident view of a v8 `.bm25` file. Postings and
+/// document texts are read from the map on demand; the only heap state is
+/// the per-document length table and column metadata.
 pub struct Bm25Reader {
     pub(in crate::postings) map: memmap2::Mmap,
     /// Per-field state, field-id order; never empty. Field 0 is the
@@ -97,9 +95,10 @@ pub struct Bm25Reader {
     /// The derived-column declaration read from the kind-17 entry.
     derived: Option<StoredDerived>,
     source_section: Option<(u64, u64, crate::source_archive::SourceArchiveReader)>,
-    /// and the eagerly-read sections; [`Self::verify_integrity`]
-    /// checks everything.
-    pub(in crate::postings) integrity: Option<IntegrityTable>,
+    /// The file's integrity table. Open verified the table itself and
+    /// the eagerly-read sections; [`Self::verify_integrity`] checks
+    /// everything.
+    pub(in crate::postings) integrity: IntegrityTable,
     /// The facet columns inverted, each built the first time a filter
     /// names it (`crate::facet_rows`). The file never changes, so neither
     /// do they.
@@ -199,8 +198,7 @@ impl Bm25Reader {
         self.n_slots() as u32
     }
 
-    /// The names of the v8 integrity sections, in file order (empty
-    /// for a pre-v8 file, which has no table).
+    /// The names of the v8 integrity sections, in file order.
     pub fn integrity_section_names(&self) -> Vec<String> {
         self.integrity_sections()
             .into_iter()
@@ -210,27 +208,18 @@ impl Bm25Reader {
 
     /// The v8 integrity sections as `(name, byte length)`, in file
     /// order — the per-section cost accounting a payload's price is
-    /// measured from (empty for a pre-v8 file).
+    /// measured from.
     pub fn integrity_sections(&self) -> Vec<(String, u64)> {
-        self.integrity
-            .as_ref()
-            .map(|t| t.entries.iter().map(|e| (e.name.clone(), e.len)).collect())
-            .unwrap_or_default()
+        let entries = self.integrity.entries.iter();
+        entries.map(|e| (e.name.clone(), e.len)).collect()
     }
 
     /// Verify EVERY recorded section CRC against the mapped bytes —
     /// including the big lazily-paged blobs open skips — and return
     /// `(sections, bytes)` verified. Reads the whole file. A mismatch
-    /// is an error naming the section; a pre-v8 file is an error
-    /// saying there is nothing to verify, so "unverifiable" can never
-    /// be mistaken for "verified".
+    /// is an error naming the section.
     pub fn verify_integrity(&self) -> io::Result<(usize, u64)> {
-        let Some(table) = &self.integrity else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "no integrity table: this file predates v8, rebuild to get checksums",
-            ));
-        };
+        let table = &self.integrity;
         let mut bytes = 0u64;
         for e in &table.entries {
             let got = crate::wal::crc32(&self.map[e.off as usize..(e.off + e.len) as usize]);
@@ -246,11 +235,6 @@ impl Bm25Reader {
             bytes += e.len;
         }
         Ok((table.entries.len(), bytes))
-    }
-
-    /// Whether this file carries a v8 integrity table at all.
-    pub fn has_integrity(&self) -> bool {
-        self.integrity.is_some()
     }
 
     /// The shared slot count (every field's doc-length table has it).
@@ -303,27 +287,18 @@ impl Bm25Reader {
         String::from_utf8_lossy(self.directory_entry(field, i).0).into_owned()
     }
 
-    /// Open a `.bm25` file (v6, v7, or v8) read-only after full structural
-    /// validation (see `validate_structure_v6` — malformed or unsupported
-    /// files return `InvalidData`, never panic). Touches only the header,
+    /// Open a v8 `.bm25` file read-only: the integrity envelope, the
+    /// checksum of every section but `texts` and each field's `postings`
+    /// (those wait for [`Self::verify_integrity`]), then full structural
+    /// validation of the payload (see `validate_structure_v6`). Any other
+    /// file — a bare payload, another build's format, malformed bytes —
+    /// returns `InvalidData`, never a panic. Touches only the header,
     /// doc-length tables, directories, and skip runs; postings and stored
     /// texts remain unpaged until queries read them.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg.to_string());
         let file = std::fs::File::open(path)?;
         let map = unsafe { memmap2::MmapOptions::new().map(&file)? };
-        let Some(magic) = map.get(..8) else {
-            return Err(invalid("unsupported or invalid .bm25 magic"));
-        };
-        match magic {
-            m if m == MAGIC_V8 => Self::open_v8(map),
-            m if m == MAGIC_V7 => Self::open_v6v7(map, true),
-            m if m == MAGIC_V6 => Self::open_v6v7(map, false),
-            _ => Err(invalid("unsupported or invalid .bm25 magic")),
-        }
-    }
-
-    fn open_v8(map: memmap2::Mmap) -> io::Result<Self> {
+        check_magic(&map)?;
         let table = parse_integrity(&map)?;
         for e in table.entries.iter().filter(|e| integrity_eager(&e.name)) {
             let got = crate::wal::crc32(&map[e.off as usize..(e.off + e.len) as usize]);
@@ -337,11 +312,7 @@ impl Bm25Reader {
                 ));
             }
         }
-        let base_v7 = table.base_v7;
-        let payload_len = table.payload_len as usize;
-        let mut reader = Self::open_v6v7_bounded(map, base_v7, payload_len)?;
-        reader.integrity = Some(table);
-        Ok(reader)
+        Self::open_payload(map, table)
     }
 
     /// Whether field `f` carries a kind-7 positions section.
