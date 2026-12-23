@@ -6,6 +6,10 @@
 //!
 //! Outputs (both resumable): `chunks.ndjson` (lineage) and `embeddings.bin`
 //! (keyed by `(opinion_id, ordinal)`).
+//!
+//! A chunk of several blocks gets the pool of its block vectors
+//! (`court::pool_block_vectors`), not an embedding of the chunk text, so the
+//! two differ; `--verify-pooling=N` reports by how much.
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
