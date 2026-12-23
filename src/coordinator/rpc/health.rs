@@ -115,6 +115,27 @@ impl CoordinatorServiceImpl {
                 ))
                 .await;
             }
+            if self.scoped_vector_scan() {
+                let live_docs = self.scoped_visible_live_docs().await?;
+                let shards = (!self.node_addrs.is_empty())
+                    .then_some(crate::pb::ShardSummary {
+                        shard: 0,
+                        replica: false,
+                        reachable: true,
+                        live_docs,
+                        deleted_docs: 0,
+                        ingest_active: false,
+                    })
+                    .into_iter()
+                    .collect();
+                return Ok(Response::new(crate::pb::HealthSummaryResponse {
+                    shards,
+                    topology_generation: self.topology_generation,
+                    provider_mismatch: false,
+                    collections: Vec::new(),
+                    collection: self.collection.clone(),
+                }));
+            }
             let mut targets = self.probe_cluster_targets().await?;
             self.grade_targets(&mut targets);
             let provider_mismatch = !provider_mismatch_of(&targets).is_empty();
@@ -164,6 +185,14 @@ impl CoordinatorServiceImpl {
         if let Some(snapshot) = self.request_snapshot() {
             return Box::pin(snapshot.collection_summary()).await;
         }
+        if self.scoped_vector_scan() {
+            let live_docs = self.scoped_visible_live_docs().await?;
+            return Ok(crate::pb::CollectionSummary {
+                name: self.collection.clone(),
+                shards: u32::from(!self.node_addrs.is_empty()),
+                live_docs,
+            });
+        }
         let mut targets = self.probe_cluster_targets().await?;
         self.grade_targets(&mut targets);
         let primaries: Vec<&ShardHealth> = targets.iter().filter(|t| !t.is_replica).collect();
@@ -176,6 +205,50 @@ impl CoordinatorServiceImpl {
             shards: primaries.len() as u32,
             live_docs,
         })
+    }
+
+    /// Visible live-document count across all primary shards under the attached
+    /// document visibility grant, verifying each shard's visibility echo,
+    /// incarnation claim, and column presence before summing.
+    async fn scoped_visible_live_docs(&self) -> Result<u64, Status> {
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let mut visibility_known = vec![false; scope.column_count()];
+        let mut tasks = tokio::task::JoinSet::new();
+        for addr in &self.node_addrs {
+            let mut client = self.node_client(addr)?;
+            let request = TermStatsRequest {
+                version_only: false,
+                visibility: self.document_visibility.clone(),
+                terms: Vec::new(),
+                fields: Vec::new(),
+            };
+            tasks.spawn(async move {
+                match tokio::time::timeout(Duration::from_secs(2), client.term_stats(request)).await
+                {
+                    Ok(reply) => reply.map(Response::into_inner),
+                    Err(_) => Err(Status::deadline_exceeded("summary stats probe timed out")),
+                }
+            });
+        }
+        let mut live_docs = 0u64;
+        while let Some(joined) = tasks.join_next().await {
+            let resp = joined
+                .map_err(|err| Status::internal(format!("summary stats task failed: {err}")))??;
+            scope.validate_response(&resp)?;
+            crate::visibility::validate_stats_mode(false, &resp)?;
+            StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?;
+            for (known, present) in visibility_known
+                .iter_mut()
+                .zip(&resp.visibility_columns_known)
+            {
+                *known |= present;
+            }
+            live_docs = live_docs.saturating_add(resp.doc_count);
+        }
+        if !self.node_addrs.is_empty() {
+            self.check_visibility_columns(&visibility_known)?;
+        }
+        Ok(live_docs)
     }
 
     /// Tell the record of query issues which primaries answered this probe,

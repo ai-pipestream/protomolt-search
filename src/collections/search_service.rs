@@ -26,8 +26,9 @@ macro_rules! search_service_over_collections {
                     let target = target.for_access(access.as_ref().map(|p| p.decision()), stringify!($name))
                         .map_err(|error| error_scope.status(error))?;
                     let _permit =
-                        Self::admit_under(principal.as_ref(), &request, target.max_k())
+                        Self::admit_under(principal.as_ref(), &request, target.coordinator_max_k())
                             .map_err(|error| error_scope.status(error))?;
+                    let target = Self::scope_principal(target, principal.as_ref());
                     request.get_mut().collection = name.clone();
                     let k = request.get_ref().reported_k();
                     let who = principal.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -58,8 +59,9 @@ macro_rules! search_service_over_collections {
                 let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
                 let target = target.for_access(access.as_ref().map(|p| p.decision()), "query_stream")
                     .map_err(|error| error_scope.status(error))?;
-                let permit = Self::admit_under(principal.as_ref(), &request, target.max_k())
+                let permit = Self::admit_under(principal.as_ref(), &request, target.coordinator_max_k())
                     .map_err(|error| error_scope.status(error))?;
+                let target = Self::scope_principal(target, principal.as_ref());
                 request.get_mut().collection = name.clone();
                 let k = request.get_ref().reported_k();
                 let who = principal.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -165,16 +167,15 @@ macro_rules! search_service_over_collections {
                 let (_permit, principal) = self.admit(&request)?;
                 if let Some(unnamed) = &self.members.unnamed {
                     let access = self.authorize_summary(principal.as_ref(), "")?;
-                    let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
-                    let summary = unnamed
-                        .collection_summary()
-                        .await
-                        .map_err(|error| error_scope.status(error));
-                    if let Some(access) = &access {
-                        access.check()?;
-                    }
+                    let summary = Self::scoped_collection_summary(
+                        unnamed,
+                        principal.as_ref(),
+                        access.as_ref(),
+                        &[],
+                    )
+                    .await?;
                     return Ok(Response::new(ListCollectionsResponse {
-                        collections: vec![summary?],
+                        collections: vec![summary],
                     }));
                 }
                 let (names, decisions) = self.authorized_collection_names(principal.as_ref())?;
@@ -183,19 +184,19 @@ macro_rules! search_service_over_collections {
                 }
                 let mut collections = Vec::with_capacity(names.len());
                 for (name, access) in names.into_iter().zip(&decisions) {
-                    let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
-                    let mut summary = self.members.named[&name]
-                        .collection_summary()
-                        .await
-                        .map_err(|error| error_scope.status(error))?;
-                    if let Some(access) = access {
-                        access.check()?;
-                    }
+                    let mut summary = Self::scoped_collection_summary(
+                        &self.members.named[&name],
+                        principal.as_ref(),
+                        access.as_ref(),
+                        &decisions,
+                    )
+                    .await?;
                     summary.name = name;
                     collections.push(summary);
                 }
                 for access in decisions.iter().flatten() {
-                    access.check()?;
+                    let error_scope = ErrorScope::new(Some(access.decision()));
+                    access.check().map_err(|error| error_scope.status(error))?;
                 }
                 Ok(Response::new(ListCollectionsResponse { collections }))
             }

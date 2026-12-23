@@ -49,17 +49,7 @@ pub(super) fn validate<'a>(
             "column sort over recursive boolean relevance is not served; page its exact score order",
         ));
     }
-    let k = if req.k == 0 {
-        coordinator.max_k()
-    } else {
-        req.k
-    };
-    if k > coordinator.max_k() {
-        return Err(refuse(format!(
-            "k ({k}) exceeds coordinator max_k ({})",
-            coordinator.max_k()
-        )));
-    }
+    let k = resolve_boolean_k(coordinator, req.k)?;
     let cursor = Cursor::from_request(req)?;
     let selection = req
         .selection
@@ -216,12 +206,13 @@ fn shard_depth(
                  Boolean selection pages its score order and selection_k must stay zero",
             ));
         }
-        return cursor_rank
+        let depth = cursor_rank
             .checked_add(k)
-            .ok_or_else(|| refuse("the cursor's rank plus k overflows the candidate depth"));
+            .ok_or_else(|| refuse("the cursor's rank plus k overflows the candidate depth"))?;
+        return coordinator.check_depth(depth, "cursor depth");
     }
     let pool = if req.selection_k == 0 {
-        coordinator.max_k()
+        coordinator.resolve_k(0)?
     } else {
         req.selection_k
     };
@@ -231,12 +222,7 @@ fn shard_depth(
              reorders"
         )));
     }
-    if pool > coordinator.max_k() {
-        return Err(refuse(format!(
-            "selection_k ({pool}) exceeds coordinator max_k ({})",
-            coordinator.max_k()
-        )));
-    }
+    check_boolean_pool(coordinator, pool)?;
     if cursor_rank.saturating_add(k) > pool {
         return Err(refuse(format!(
             "the cursor at rank {cursor_rank} plus k ({k}) walks past the selection pool \
@@ -244,6 +230,44 @@ fn shard_depth(
         )));
     }
     Ok(pool)
+}
+
+fn resolve_boolean_k(coordinator: &CoordinatorServiceImpl, requested: u32) -> Result<u32, Status> {
+    if requested == 0 {
+        return coordinator.resolve_k(0);
+    }
+    let coord_max_k = coordinator.coordinator_max_k();
+    if requested <= coord_max_k {
+        return coordinator.check_depth(requested, "k");
+    }
+    coordinator.check_depth(requested, "k").map_err(|err| {
+        if err.code() == tonic::Code::InvalidArgument {
+            refuse(format!(
+                "k ({requested}) exceeds coordinator max_k ({coord_max_k})"
+            ))
+        } else {
+            err
+        }
+    })
+}
+
+fn check_boolean_pool(coordinator: &CoordinatorServiceImpl, pool: u32) -> Result<(), Status> {
+    let coord_max_k = coordinator.coordinator_max_k();
+    if pool <= coord_max_k {
+        return coordinator.check_depth(pool, "selection_k").map(|_| ());
+    }
+    coordinator
+        .check_depth(pool, "selection_k")
+        .map(|_| ())
+        .map_err(|err| {
+            if err.code() == tonic::Code::InvalidArgument {
+                refuse(format!(
+                    "selection_k ({pool}) exceeds coordinator max_k ({coord_max_k})"
+                ))
+            } else {
+                err
+            }
+        })
 }
 
 /// The root's aggregation over the boolean match set, as the shards

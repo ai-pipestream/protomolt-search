@@ -178,22 +178,8 @@ impl CoordinatorServiceImpl {
     /// an omitted field 0, so 0 selects `max_k` (the documented sentinel
     /// idiom here, like `rbo_p`); anything above the cap is refused with
     /// both numbers named rather than silently clamped.
-    pub(super) fn resolve_k(&self, requested: u32) -> Result<u32, Status> {
-        Self::resolve_k_against(requested, self.knobs.max_k())
-    }
-
-    /// Resolve a requested `k` against a snapshotted `max_k` cap.
-    pub(super) fn resolve_k_against(requested: u32, max_k: u32) -> Result<u32, Status> {
-        if requested == 0 {
-            return Ok(max_k);
-        }
-        if requested > max_k {
-            return Err(Status::invalid_argument(format!(
-                "k={requested} exceeds this coordinator's max_k={max_k}; \
-                 lower k or raise --max-k"
-            )));
-        }
-        Ok(requested)
+    pub(crate) fn resolve_k(&self, requested: u32) -> Result<u32, Status> {
+        self.knobs.resolve_k(requested)
     }
 
     /// Configure the BM25 path: lexical analyzer for query analysis and
