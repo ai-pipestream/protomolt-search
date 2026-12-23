@@ -479,3 +479,17 @@ fn every_shard_states_its_embedding_itself_or_through_the_process() {
     let error = load("pipestream_search_embedding_yes", body(""), &yes).unwrap_err();
     assert!(error.contains("true or false"), "{error}");
 }
+
+#[test]
+fn the_embedding_stated_twice_by_table_and_flags_is_refused() {
+    let text = "role = \"node\"\nallow_plaintext = true\nvector_field = \"v\"\n\
+                [vector_embedding]\nmodel = \"m\"\ndims = 8\nsimilarity = \"dot_product\"\n\
+                normalize = false\n[[shards]]\nindex = \"/data/a.tv\"\n";
+    let path = temp_file("pipestream_search_embedding_twice", text);
+    let mut all = vec![config_flag(&path)];
+    all.extend(super::EMBEDDING.map(String::from));
+    let result = parse(&all);
+    let _ = std::fs::remove_file(path);
+    let error = result.unwrap_err();
+    assert!(error.contains("stated twice"), "{error}");
+}
