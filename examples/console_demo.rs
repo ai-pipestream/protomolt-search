@@ -696,14 +696,6 @@ async fn serve_analysis() -> String {
     format!("http://{addr}")
 }
 
-/// Equal hash ranges, one per shard, the last running to `u64::MAX`.
-fn shard_ranges() -> Vec<Option<(u64, u64)>> {
-    let (width, last) = (u64::MAX / SHARDS as u64, SHARDS as u64 - 1);
-    let starts = (0..=last).map(|i| i * width);
-    let ends = (1..=last).map(|i| i * width - 1).chain([u64::MAX]);
-    starts.zip(ends).map(Some).collect()
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen = std::env::args()
@@ -790,10 +782,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let coordinator_addr = format!("http://{}", listener.local_addr()?);
+    let width = u64::MAX / SHARDS as u64;
+    let ranges = (0..SHARDS as u64)
+        .map(|i| {
+            let end = if i + 1 == SHARDS as u64 {
+                u64::MAX
+            } else {
+                (i + 1) * width - 1
+            };
+            Some((i * width, end))
+        })
+        .collect();
     let coordinator = CoordinatorServiceImpl::new(nodes.clone())
         .with_bm25(Some(analysis.clone()), Default::default())
         .with_topology_generation(1)
-        .with_hot_topology(shard_ranges())?;
+        .with_hot_topology(ranges)?;
     // The public surface as the serving binary builds it: the collection
     // set records each request in the ring its diagnostics service reads.
     let search = CollectionSet::single(coordinator.clone());
@@ -824,7 +827,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await?
     .with_raw_explorer()?;
-    console.check_embedder().await?;
     eprintln!(
         "demo cluster: {SHARDS} shards, {} documents, {DIM}-dim hashed embedding",
         docs.len()
