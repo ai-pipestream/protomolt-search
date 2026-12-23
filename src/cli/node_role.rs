@@ -36,6 +36,7 @@ fn shard_node_config(
         seal_tail_docs: cfg.seal_tail_docs,
         vector_backend: shard.vector_backend.clone(),
         vector_field: shard.vector_field.clone(),
+        vector_embedding: Some(shard.vector_embedding.clone()),
         slot_offset: shard.slot_offset,
         chunk_blocks: cfg.chunk_blocks,
         share_floors: cfg.share_floors,

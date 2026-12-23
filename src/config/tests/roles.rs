@@ -307,3 +307,20 @@ fn membership_flags_need_each_other() {
     let error = parse(&with(&COORDINATOR, &registered)).unwrap_err();
     assert!(error.contains("node or both role"), "{error}");
 }
+
+#[test]
+fn demo_vectors_are_the_width_of_the_declared_embedding() {
+    let node = ["--role=node", "--demo-vectors=10"];
+    assert_eq!(
+        parse(&with(&node, &["--dim=128"])).unwrap().shards[0]
+            .vector_embedding
+            .dims,
+        128
+    );
+    let error = parse(&with(&node, &["--dim=64"])).unwrap_err();
+    assert!(
+        error.contains("64 dimensions (--dim)")
+            && error.contains("is 128 (--vector-embedding-dims)"),
+        "{error}"
+    );
+}

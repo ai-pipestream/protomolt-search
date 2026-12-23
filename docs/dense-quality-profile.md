@@ -27,6 +27,12 @@ Those are facts about that fixture. A different embedding model, corpus, or
 
 `--dense-quality-profile=<path>` (or `dense_quality_profile` in the config
 file, per collection or cluster-wide) installs one profile on a coordinator.
+`embedding_model` must be the model every shard states for its vector
+field (`--vector-embedding-model`, see
+[vector-field-reads.md](vector-field-reads.md)); the coordinator refuses
+the profile against shards that state another model or none, and the
+measurement refuses to start over them.
+
 Strict TOML: unknown keys are refused; the fingerprint is the SHA-256 of the
 file bytes and is what `DenseQualityPolicy.required_profile_fingerprint`
 pins. `DenseQualityProfile::save` writes the document `load` reads, so a

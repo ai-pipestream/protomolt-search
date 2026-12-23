@@ -40,6 +40,7 @@ impl DenseProviderFacts {
             deleted_docs: self.deleted_docs,
             dimensions: self.dimensions,
             corpus_fingerprint: self.corpus_fingerprint.clone(),
+            embedding: self.embedding.clone(),
         }
     }
 }
@@ -109,7 +110,12 @@ impl CoordinatorServiceImpl {
                 // An empty collection over empty sidecars still scans to an
                 // empty, certified answer.
                 let fp32_sidecar = sidecar_rows.is_some_and(|rows| rows > 0 || identity.rows == 0);
-                DenseProviderFacts::clustered(identity, fp32_sidecar)
+                // A policy binds to the model, which the product shards state.
+                let embedding = match self.dense_execution_policy.current() {
+                    Some(_) => self.product_embedding().await?,
+                    None => None,
+                };
+                DenseProviderFacts::clustered(identity, fp32_sidecar, embedding)
             }
             None => self.shard_dense_facts().await?,
         };
@@ -208,7 +214,7 @@ impl CoordinatorServiceImpl {
             return Ok(0);
         }
         let facts = match self.clustered_quality_identity().await? {
-            Some(identity) => DenseProviderFacts::clustered(identity, false),
+            Some(identity) => DenseProviderFacts::clustered(identity, false, None),
             None => self.shard_dense_facts().await?,
         };
         let caps = facts.caps(streaming);
@@ -219,7 +225,9 @@ impl CoordinatorServiceImpl {
     /// Read the live corpus and provider identity a policy binds to.
     pub async fn live_dense_identity(&self) -> Result<crate::dense_policy::LiveIdentity, Status> {
         let facts = match self.clustered_quality_identity().await? {
-            Some(identity) => DenseProviderFacts::clustered(identity, false),
+            Some(identity) => {
+                DenseProviderFacts::clustered(identity, false, self.product_embedding().await?)
+            }
             None => self.shard_dense_facts().await?,
         };
         Ok(facts.live_identity())

@@ -226,6 +226,13 @@ some other way is yours to stop. One probe may take `EMBED_TIMEOUT_S`
 (default 120) to answer, and a started sidecar has the same budget in
 total to load its bundles and pass one.
 
+Every node states the embedding its vectors hold (#392), and the script
+has no default for it: set `EMBED_MODEL` (the model that produced the
+corpus embeddings), `EMBED_SIMILARITY` (`dot_product`, `max_inner_product`
+or `cosine`) and `EMBED_NORMALIZE` (`true` or `false`); the dimension is
+`DIM`. A node stage stops at once when one is unset. A dense quality
+profile or execution policy then has to name the same `EMBED_MODEL`.
+
 `SIDECAR_ADDR=turbo` (or `native`) runs analysis in each process, with no
 sidecar. With `TURBO_EMBED_BUNDLE` set, `turbo` embeds in-process and must
 pass the same probe. Without a bundle no query can be embedded, and the

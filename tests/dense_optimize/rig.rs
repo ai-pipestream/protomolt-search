@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use pipestream_search::dense_policy::local_host_profile;
 use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::hnsw::HNSW;
-use pipestream_search::node::{NodeConfig, NodeServiceImpl};
+use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::node_service_server::{NodeService, NodeServiceServer};
 use pipestream_search::pb::{DenseHostProfile, GetVectorBackendRequest, GetVectorBackendResponse};
 use pipestream_search::vector::VectorIndex;
@@ -212,7 +212,10 @@ pub(crate) async fn start_shard_with(
     dim: usize,
     flush: bool,
 ) -> ControlledShard {
-    let node = NodeServiceImpl::new(Some(index), NodeConfig::default());
+    let node = NodeServiceImpl::new(
+        Some(index),
+        pipestream_search::harness::stated_embedding("test", dim),
+    );
     let host_override = Arc::new(Mutex::new(None));
     let withdrawn = Arc::new(Mutex::new(None));
     let fail_search = Arc::new(AtomicBool::new(false));

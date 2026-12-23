@@ -34,7 +34,11 @@ async fn walless_compaction_catches_up_writes_and_deletes_made_after_the_build()
                     ..Default::default()
                 },
                 analyzed,
-                vector: Some(crate::harness::unit_vectors(1, 64, 99)),
+                vector: Some(crate::harness::unit_vectors(
+                    1,
+                    super::walless_fixture::BINDING_DIM,
+                    99,
+                )),
                 stable_routing_key: None,
             },
             &mut 0,
@@ -164,8 +168,8 @@ async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
     assert_eq!(served_texts(&node).len(), 121);
 
     let vector = crate::pb::AddVectorsRequest {
-        vectors: crate::harness::unit_vectors(1, 64, 99),
-        dim: 64,
+        vectors: crate::harness::unit_vectors(1, super::walless_fixture::BINDING_DIM, 99),
+        dim: super::walless_fixture::BINDING_DIM as u32,
         materialized_rows: Vec::new(),
     };
     node.apply_batch_locked(&mut crate::node::write_shard(&node.state), vector, None)

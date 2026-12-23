@@ -4,7 +4,6 @@
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
 use pipestream_search::harness::{fake_ann, fit_calibration, seeded_index, start_node};
-use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     DenseExecutionMode as Mode, DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest,
@@ -47,7 +46,11 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
     let corpus = unit_vectors(256, TV_DIM, 0x57A6_2001);
     let (shift, scale) = fit_calibration(TV_DIM, 4, &corpus);
     let index = fake_ann::fake_staged_index(seeded_index(TV_DIM, 4, &shift, &scale));
-    let (addr, handle) = start_node(index, NodeConfig::default()).await;
+    let (addr, handle) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding("test", TV_DIM),
+    )
+    .await;
     send_vectors(&addr, corpus, TV_DIM, false).await;
 
     let dir = std::env::temp_dir().join(format!("dense-opt-fake-staged-{}", std::process::id()));
@@ -122,7 +125,11 @@ async fn ann_without_exhaustive_baseline_refuses_optimize_cleanly() {
     let corpus = unit_vectors(256, ANN_DIM, 0x57A6_3001);
     let (shift, scale) = fit_calibration(ANN_DIM, 4, &corpus);
     let index = fake_ann::fake_ann_index(seeded_index(ANN_DIM, 4, &shift, &scale));
-    let (addr, handle) = start_node(index, NodeConfig::default()).await;
+    let (addr, handle) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding("test", ANN_DIM),
+    )
+    .await;
     send_vectors(&addr, corpus, ANN_DIM, false).await;
 
     let coordinator = CoordinatorServiceImpl::new(vec![addr]);

@@ -68,7 +68,7 @@ async fn graph_fleet() -> (Vec<String>, Vec<NodeTask>) {
         let index = VectorIndex::create(HNSW, DIM, 8).unwrap();
         let config = NodeConfig {
             slot_offset: (shard * PER_SHARD) as u64,
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test", DIM)
         };
         let (addr, handle) = start_node(index, config).await;
         let rows = corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM].to_vec();
@@ -274,7 +274,7 @@ async fn topology_scale_out_fails_auto_closed_on_corpus_fingerprint_while_host_s
         VectorIndex::create(HNSW, DIM, 8).unwrap(),
         NodeConfig {
             slot_offset: (2 * PER_SHARD) as u64,
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test", DIM)
         },
     )
     .await;

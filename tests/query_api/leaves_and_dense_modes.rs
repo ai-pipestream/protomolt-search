@@ -174,7 +174,7 @@ async fn fp32_mode_reranks_a_persisted_mmap_candidate_pool() {
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (addr, handle) = start_empty_node(NodeConfig {
         index_path: Some(index_path.clone()),
-        ..Default::default()
+        ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
     })
     .await;
     let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();

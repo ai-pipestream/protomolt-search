@@ -112,7 +112,7 @@ async fn start_hnsw_fleet(shards: usize, per_shard: usize, seed: u64, persist: b
         let mut cfg = NodeConfig {
             slot_offset: (shard * per_shard) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test-embed", DIM)
         };
         if persist {
             let dir = TempDir::new("shard");

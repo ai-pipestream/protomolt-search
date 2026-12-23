@@ -68,6 +68,10 @@ services:
     build: ../..
     command: ["--role=node", "--node-listen=0.0.0.0:50051", "--index=/shard/shard.tv",
               "--vector-field=vector",
+              "--vector-embedding-model=${MODEL_NAME:-potion-retrieval-32M}",
+              "--vector-embedding-dims=${EMBED_DIMS:?set EMBED_DIMS}",
+              "--vector-embedding-similarity=${EMBED_SIMILARITY:?set EMBED_SIMILARITY}",
+              "--vector-embedding-normalize=${EMBED_NORMALIZE:?set EMBED_NORMALIZE}",
               "--slot-offset=0", "--analysis-addr=http://analysis:50051"]
     volumes:
       - shard1:/shard
@@ -78,6 +82,10 @@ services:
     build: ../..
     command: ["--role=node", "--node-listen=0.0.0.0:50051", "--index=/shard/shard.tv",
               "--vector-field=vector",
+              "--vector-embedding-model=${MODEL_NAME:-potion-retrieval-32M}",
+              "--vector-embedding-dims=${EMBED_DIMS:?set EMBED_DIMS}",
+              "--vector-embedding-similarity=${EMBED_SIMILARITY:?set EMBED_SIMILARITY}",
+              "--vector-embedding-normalize=${EMBED_NORMALIZE:?set EMBED_NORMALIZE}",
               "--slot-offset=25000000", "--analysis-addr=http://analysis:50051"]
     volumes:
       - shard2:/shard
@@ -88,6 +96,10 @@ services:
     build: ../..
     command: ["--role=node", "--node-listen=0.0.0.0:50051", "--index=/shard/shard.tv",
               "--vector-field=vector",
+              "--vector-embedding-model=${MODEL_NAME:-potion-retrieval-32M}",
+              "--vector-embedding-dims=${EMBED_DIMS:?set EMBED_DIMS}",
+              "--vector-embedding-similarity=${EMBED_SIMILARITY:?set EMBED_SIMILARITY}",
+              "--vector-embedding-normalize=${EMBED_NORMALIZE:?set EMBED_NORMALIZE}",
               "--slot-offset=50000000", "--analysis-addr=http://analysis:50051"]
     volumes:
       - shard3:/shard
@@ -98,6 +110,10 @@ services:
     build: ../..
     command: ["--role=node", "--node-listen=0.0.0.0:50051", "--index=/shard/shard.tv",
               "--vector-field=vector",
+              "--vector-embedding-model=${MODEL_NAME:-potion-retrieval-32M}",
+              "--vector-embedding-dims=${EMBED_DIMS:?set EMBED_DIMS}",
+              "--vector-embedding-similarity=${EMBED_SIMILARITY:?set EMBED_SIMILARITY}",
+              "--vector-embedding-normalize=${EMBED_NORMALIZE:?set EMBED_NORMALIZE}",
               "--slot-offset=75000000", "--analysis-addr=http://analysis:50051"]
     volumes:
       - shard4:/shard

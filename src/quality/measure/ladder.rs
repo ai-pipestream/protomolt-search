@@ -102,6 +102,11 @@ fn check_against_identity(
     shape: &Ladder,
     identity: &LiveIdentity,
 ) -> Result<(), String> {
+    crate::mapped_vector::require_model(
+        &format!("profile {:?}", spec.profile_id),
+        &spec.embedding_model,
+        identity.embedding.as_ref(),
+    )?;
     if identity.dimensions != spec.dimensions {
         return Err(format!(
             "queries have dimensions={} but the live provider serves {}",

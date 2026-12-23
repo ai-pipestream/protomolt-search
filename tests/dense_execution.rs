@@ -81,7 +81,7 @@ async fn start_fixture(shards: usize, fake: bool) -> Fixture {
                 slot_offset: (shard * per_shard) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 facet_fields: vec!["court".to_string()],
-                ..Default::default()
+                ..pipestream_search::harness::stated_embedding("e", DIM)
             },
         )
         .await;

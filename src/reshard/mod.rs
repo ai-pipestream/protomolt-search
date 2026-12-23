@@ -319,7 +319,9 @@ pub fn shards_toml(out: &ReshardOutput) -> String {
     for child in &out.children {
         s.push_str(&format!(
             "[[shards]]\nlisten = \"0.0.0.0:50051\"  # TODO: one listener per child\nindex = \
-             \"{}\"\nslot_offset = {}\nvector_field = \"TODO\"  # the source shard's name\n",
+             \"{}\"\nslot_offset = {}\nvector_field = \"TODO\"  # the source shard's name\n\
+             # vector_embedding = {{ model = \"...\", dims = N, similarity = \"...\", normalize = \
+             ... }}  # TODO: the source shard's embedding; required, no default\n",
             child.vector_path.display(),
             child.slot_offset
         ));

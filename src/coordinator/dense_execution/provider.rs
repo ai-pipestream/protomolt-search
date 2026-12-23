@@ -24,6 +24,9 @@ pub(super) struct DenseProviderFacts {
     pub(super) corpus_fingerprint: String,
     /// Each shard's host, in node order (empty for an unprofiled shard).
     pub(super) hosts: Vec<crate::pb::DenseHostProfile>,
+    /// The embedding every shard holds; `None` when they state none, or on
+    /// a clustered route that did not read it.
+    pub(super) embedding: Option<crate::pb::VectorEmbedding>,
 }
 
 impl DenseProviderFacts {
@@ -34,6 +37,7 @@ impl DenseProviderFacts {
     pub(super) fn clustered(
         identity: crate::clustered_turbovec::ClusteredQualityIdentity,
         fp32_sidecar: bool,
+        embedding: Option<crate::pb::VectorEmbedding>,
     ) -> Self {
         let mut corpus_hash = turbo_sha256::Sha256::new();
         corpus_hash.update(b"dense-corpus-clustered-v1");
@@ -59,6 +63,7 @@ impl DenseProviderFacts {
             generation: identity.topology_generation,
             corpus_fingerprint: corpus_hash.finish().to_hex(),
             hosts: Vec::new(),
+            embedding,
         }
     }
 
@@ -98,6 +103,7 @@ struct ShardFactsFold {
     deleted_docs: u64,
     corpus_hash: turbo_sha256::Sha256,
     hosts: Vec<crate::pb::DenseHostProfile>,
+    embedding: Option<Option<crate::pb::VectorEmbedding>>,
 }
 
 impl ShardFactsFold {
@@ -121,6 +127,7 @@ impl ShardFactsFold {
             deleted_docs: 0,
             corpus_hash,
             hosts: Vec::new(),
+            embedding: None,
         }
     }
 
@@ -147,7 +154,7 @@ impl ShardFactsFold {
         self.corpus_hash
             .update(&(backend.stats_incarnation.len() as u64).to_le_bytes());
         self.corpus_hash.update(&backend.stats_incarnation);
-        Ok(())
+        hold_embedding(&mut self.embedding, backend, shard)
     }
 
     fn absorb(
@@ -220,6 +227,7 @@ impl ShardFactsFold {
             generation,
             corpus_fingerprint: self.corpus_hash.finish().to_hex(),
             hosts: self.hosts,
+            embedding: self.embedding.flatten(),
         }
     }
 }

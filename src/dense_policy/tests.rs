@@ -301,6 +301,12 @@ fn identity_mismatches_name_the_field() {
         deleted_docs: 0,
         dimensions: 16,
         corpus_fingerprint: "corpus-fp-v1".into(),
+        embedding: Some(crate::pb::VectorEmbedding {
+            model: "test".into(),
+            dims: 16,
+            similarity: crate::pb::VectorEmbeddingSimilarity::DotProduct as i32,
+            normalize: true,
+        }),
     };
     policy.verify_identity(&live).unwrap();
     for (mutate, field) in [
@@ -323,6 +329,18 @@ fn identity_mismatches_name_the_field() {
         (
             Box::new(|l: &mut LiveIdentity| l.scoring_fingerprint = "x".into()),
             "scoring_fingerprint",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| {
+                if let Some(e) = l.embedding.as_mut() {
+                    e.model = "other".into();
+                }
+            }),
+            "names embedding model \"test\", but the vector field holds model \"other\"",
+        ),
+        (
+            Box::new(|l: &mut LiveIdentity| l.embedding = None),
+            "the vector field states no embedding",
         ),
     ] {
         let mut changed = live.clone();
