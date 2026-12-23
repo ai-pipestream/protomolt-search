@@ -119,7 +119,9 @@ async fn embed_ingest_hybrid_loop() {
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &sample);
 
     let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::in_memory(0),
+        EmbeddedShardConfig::in_memory(0).with_vector_embedding(
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        ),
     ))
     .await
     .unwrap();
@@ -180,6 +182,7 @@ async fn embed_ingest_hybrid_loop() {
     let semantic = runtime
         .hybrid_search(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "home loan".into(),
             vector: embedder.embed("home loan").unwrap(),
             k: 2,
@@ -207,6 +210,7 @@ async fn embed_ingest_hybrid_loop() {
     let fused = runtime
         .hybrid_search(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "smoothie recipe".into(),
             vector: embedder.embed("smoothie recipe").unwrap(),
             k: 2,

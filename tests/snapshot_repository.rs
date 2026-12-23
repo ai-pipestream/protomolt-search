@@ -55,6 +55,7 @@ fn config(index_path: PathBuf) -> NodeConfig {
         facet_fields: vec!["court".to_string()],
         wal: true,
         slot_offset: SLOT,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     }
 }
@@ -212,6 +213,7 @@ async fn signature(addr: &str) -> Vec<String> {
             &c,
             Request::new(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 k: 10,
                 vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()
@@ -513,6 +515,7 @@ async fn install_from_directory_equals_the_source_and_refuses_tampering() {
     );
     let (other, other_handle) = start_empty_node(NodeConfig {
         slot_offset: SLOT + 1,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(dir.join("other.tv"))
     })
     .await;

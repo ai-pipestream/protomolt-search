@@ -186,6 +186,7 @@ async fn run_locality_order(
     let dir = tempdir(&tag);
     let path = dir.join("shard.hnsw");
     let node_cfg = || NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         wal_buckets: 1,
         facet_fields: vec!["court".into()],
         integer_fields: vec!["year".into()],

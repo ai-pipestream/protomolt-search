@@ -48,7 +48,10 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
     let index = fake_ann::fake_staged_index(seeded_index(TV_DIM, 4, &shift, &scale));
     let (addr, handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding("test", TV_DIM),
+        pipestream_search::harness::stated_embedding(
+            pipestream_search::harness::TEST_MODEL,
+            TV_DIM,
+        ),
     )
     .await;
     send_vectors(&addr, corpus, TV_DIM, false).await;
@@ -61,7 +64,7 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
     let req = OptimizeDensePolicyRequest {
         field: "vector".into(),
         policy_id: "fake-staged-opt".into(),
-        embedding_model: "test".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         target_recall_ppm: 500_000,
         k: vec![10],
         query_vectors: unit_vectors(SAMPLE, TV_DIM, 0x57A6_2002),
@@ -127,7 +130,10 @@ async fn ann_without_exhaustive_baseline_refuses_optimize_cleanly() {
     let index = fake_ann::fake_ann_index(seeded_index(ANN_DIM, 4, &shift, &scale));
     let (addr, handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding("test", ANN_DIM),
+        pipestream_search::harness::stated_embedding(
+            pipestream_search::harness::TEST_MODEL,
+            ANN_DIM,
+        ),
     )
     .await;
     send_vectors(&addr, corpus, ANN_DIM, false).await;
@@ -138,7 +144,7 @@ async fn ann_without_exhaustive_baseline_refuses_optimize_cleanly() {
     let req = OptimizeDensePolicyRequest {
         field: "vector".into(),
         policy_id: "fake-ann-opt".into(),
-        embedding_model: "test".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         target_recall_ppm: 500_000,
         k: vec![10],
         query_vectors: unit_vectors(SAMPLE, ANN_DIM, 0x57A6_3002),

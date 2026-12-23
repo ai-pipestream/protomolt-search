@@ -12,6 +12,7 @@ fn scan_job(
 ) -> ScanJob {
     ScanJob {
         vector_field: field.into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         read_context: Some(context),
         ready_tx,
         vector: vec![0.25; 16],
@@ -53,8 +54,11 @@ fn one_coalesced_pass_keeps_each_jobs_authority_and_rejects_only_the_bad_job() {
     let mut index =
         crate::vector::VectorIndex::create(crate::vector::EMBEDDED_TURBOVEC, 16, 4).unwrap();
     index.add(&[0.25; 48], 16).unwrap(); // final row has no document metadata
-    let node = NodeServiceImpl::new(Some(index), Default::default())
-        .with_bm25(Some(Bm25Shard::Building(store)));
+    let node = NodeServiceImpl::new(
+        Some(index),
+        crate::harness::stated_embedding(crate::harness::TEST_MODEL, 16),
+    )
+    .with_bm25(Some(Bm25Shard::Building(store)));
     let mut jobs = Vec::new();
     let mut outputs = Vec::new();
     for (field, predicate, expected) in [

@@ -99,7 +99,7 @@ async fn auto_ann_qualifies_the_document_view_instead_of_the_unfiltered_point() 
     let reader = owner
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     let restricted = reader
         .resolve_dense_execution(auto(), 16, key)
@@ -205,6 +205,7 @@ async fn assert_each_served_query_counts_its_drift_once(stale: &CoordinatorServi
                 id: "dense".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "semantic".into(),
+                    embedding_model: crate::harness::TEST_MODEL.into(),
                     vector: vec![0.25; 16],
                     execution_mode: DenseExecutionMode::Auto as i32,
                     ..Default::default()
@@ -229,12 +230,12 @@ async fn assert_each_served_query_counts_its_drift_once(stale: &CoordinatorServi
 #[tokio::test]
 async fn dense_policy_selectivity_uses_authorized_vector_membership() {
     let nodes = vec![node_rows(0, false, 4, 2)];
-    let owner =
-        CoordinatorServiceImpl::with_local_nodes(nodes.clone()).with_vector_field("semantic");
+    let owner = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
+        .with_vector_field("semantic", crate::harness::TEST_MODEL);
     let reader = owner
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     assert_eq!(
         reader.dense_filter_selectivity(None, 2).await.unwrap(),
@@ -292,7 +293,7 @@ async fn assert_granted_selectivity_and_staleness(
     let reader = owner
         .for_access(Some(&decision), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     assert_eq!(
         reader
@@ -303,7 +304,7 @@ async fn assert_granted_selectivity_and_staleness(
     );
     assert_eq!(
         owner
-            .for_vector_field("missing")
+            .for_vector_field("missing", crate::harness::TEST_MODEL)
             .unwrap()
             .dense_filter_selectivity(Some(private), 2)
             .await

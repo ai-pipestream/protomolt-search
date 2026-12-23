@@ -245,6 +245,7 @@ async fn chunked_ingest_denormalizes_and_collapses() {
     let hits = coordinator
         .search(Request::new(SearchRequest {
             field: "embedding".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 5,
             vector: unit_vectors(16, DIM, 99)[..DIM].to_vec(),
             collapse_parents: true,

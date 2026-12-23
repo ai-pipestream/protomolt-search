@@ -52,13 +52,21 @@ async fn fleet(configs: Vec<NodeConfig>) -> (CoordinatorServiceImpl, Vec<Node>) 
     (CoordinatorServiceImpl::new(addrs), handles)
 }
 
+/// A dense query whose vector came from `model-a`, the model these
+/// fleets' first shard declares.
 async fn dense_query(coordinator: &CoordinatorServiceImpl) -> Result<usize, tonic::Status> {
-    let selection = common::dense_selection(
+    let mut selection = common::dense_selection(
         "vec",
         unit_vectors(1, DIM, 0x392A_0002),
         Mode::Exhaustive as i32,
         Precision::Quantized as i32,
     );
+    if let Some(pipestream_search::pb::selection_query::Node::Search(search)) = &mut selection.node
+    {
+        if let Some(pipestream_search::pb::search_query::Query::Dense(dense)) = &mut search.query {
+            dense.embedding_model = "model-a".into();
+        }
+    }
     let request = QueryRequest {
         k: 5,
         selection: Some(selection),

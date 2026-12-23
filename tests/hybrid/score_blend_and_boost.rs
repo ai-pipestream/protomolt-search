@@ -169,6 +169,7 @@ async fn boost_rescore_reorders_the_window() {
     let request = |boost: Option<BoostRescore>, legs: Option<HybridLegOptions>, debug: bool| {
         tonic::Request::new(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             text: "zebra".to_string(),
             vector: query.clone(),

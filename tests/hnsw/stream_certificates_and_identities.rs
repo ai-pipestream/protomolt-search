@@ -36,6 +36,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         let node = NodeServiceImpl::new(
             Some(graph_index()),
             NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: (shard * PER_SHARD) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 ..Default::default()
@@ -91,7 +92,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         )
         .with_topology_generation(GENERATION)
         .with_stream_search(true)
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     // 1. Both shards walk until they converge, and the identity exchange
     //    resolves the planted hit.
@@ -136,6 +137,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     let tv_node = NodeServiceImpl::new(
         Some(tv_index),
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             chunk_blocks: 1,
             ..Default::default()
         },
@@ -148,6 +150,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
     ftx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "exhaustive-ignores-finish".into(),
             vector: query_vector.clone(),
             ..Default::default()

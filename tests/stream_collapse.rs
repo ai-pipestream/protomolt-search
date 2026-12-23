@@ -50,6 +50,7 @@ async fn start_shard(
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 ) {
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         analysis_addr: Some(analysis.to_string()),
         ..Default::default()
@@ -161,8 +162,9 @@ async fn start_fixture() -> Fixture {
     Fixture {
         stream: CoordinatorServiceImpl::new(addrs.clone())
             .with_stream_search(true)
-            .with_vector_field("vector"),
-        bidi: CoordinatorServiceImpl::new(addrs).with_vector_field("vector"),
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+        bidi: CoordinatorServiceImpl::new(addrs)
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         corpus,
         handles,
         mock,
@@ -186,6 +188,7 @@ async fn document_search(
     coordinator
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k,
             vector: query.to_vec(),
@@ -214,6 +217,7 @@ async fn document_mode_matches_bidi_collapse_and_retrieves_chunk_groups() {
         .bidi
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k,
             vector: query.clone(),
@@ -357,6 +361,7 @@ async fn plain_streaming_search_is_untouched() {
         .stream
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k: 5,
             vector: query.clone(),
@@ -380,6 +385,7 @@ async fn lineage_free_shards_self_parent() {
     let corpus = unit_vectors(8, DIM, 0x5E1F_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 0,
         ..Default::default()
     })
@@ -404,7 +410,7 @@ async fn lineage_free_shards_self_parent() {
 
     let coordinator = CoordinatorServiceImpl::new(vec![addr])
         .with_stream_search(true)
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let streamed = document_search(&coordinator, &corpus[..DIM], 3).await;
     assert_eq!(streamed.hits.len(), 3);
     const SELF_PARENT_TAG: u64 = 1 << 63;

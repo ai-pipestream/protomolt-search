@@ -106,6 +106,7 @@ async fn start_fleet(
                 slot_offset: (shard * per) as u64,
                 analysis_addr: Some(analysis.to_string()),
                 share_floors,
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 ..Default::default()
             },
             backend: Some(pipestream_search::harness::embedded_backend_request(
@@ -180,7 +181,7 @@ async fn cascade_includes_whole_boundary_tie_group_and_is_deterministic() {
     let (addrs, handles) = start_fleet(&analysis, &corpus, 3, &shift, &scale, true).await;
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_bm25(Some(analysis), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let first = coordinator
         .fanout_cascade_context(
@@ -188,6 +189,7 @@ async fn cascade_includes_whole_boundary_tie_group_and_is_deterministic() {
                 "c1",
                 &pipestream_search::pb::HybridSearchRequest {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     text: "zebra".into(),
                     vector: corpus.query.to_vec(),
                     ..Default::default()
@@ -207,6 +209,7 @@ async fn cascade_includes_whole_boundary_tie_group_and_is_deterministic() {
                 "c2",
                 &pipestream_search::pb::HybridSearchRequest {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     text: "zebra".into(),
                     vector: corpus.query.to_vec(),
                     ..Default::default()
@@ -254,10 +257,10 @@ async fn distributed_cascade_matches_monolithic_exactly() {
 
     let distributed = CoordinatorServiceImpl::new(addrs)
         .with_bm25(Some(analysis.clone()), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let monolithic = CoordinatorServiceImpl::new(mono_addrs)
         .with_bm25(Some(analysis), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     for k in [2u32, 4, 12] {
         let got = distributed
@@ -266,6 +269,7 @@ async fn distributed_cascade_matches_monolithic_exactly() {
                     "d",
                     &pipestream_search::pb::HybridSearchRequest {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         text: "zebra".into(),
                         vector: corpus.query.to_vec(),
                         ..Default::default()
@@ -285,6 +289,7 @@ async fn distributed_cascade_matches_monolithic_exactly() {
                     "m",
                     &pipestream_search::pb::HybridSearchRequest {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         text: "zebra".into(),
                         vector: corpus.query.to_vec(),
                         ..Default::default()
@@ -322,7 +327,8 @@ async fn floor_shared_candidates_equal_full_scan_candidates() {
     let mut per_mode = Vec::new();
     for share in [true, false] {
         let (addrs, handles) = start_fleet(&analysis, &corpus, 3, &shift, &scale, share).await;
-        let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+        let coordinator = CoordinatorServiceImpl::new(addrs)
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
         let result = coordinator
             .fanout_search("e", &corpus.query, 2, true, &Default::default())
             .await

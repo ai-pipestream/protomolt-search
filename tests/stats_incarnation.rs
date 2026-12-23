@@ -306,6 +306,7 @@ async fn every_lexical_scoring_route_rejects_another_lifetime() {
     let legs = client
         .shard_legs(ShardLegsRequest {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             terms: bm25.terms.clone(),
             k: 10,
             global_doc_count: stats.doc_count,
@@ -320,6 +321,7 @@ async fn every_lexical_scoring_route_rejects_another_lifetime() {
     let hybrid = client
         .hybrid_shard(HybridShardRequest {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             terms: bm25.terms.clone(),
             k: 10,
             global_doc_count: stats.doc_count,

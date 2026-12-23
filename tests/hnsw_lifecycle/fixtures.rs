@@ -8,6 +8,7 @@ pub(crate) const K: usize = 10;
 
 pub(crate) fn config(index_path: &Path, mmap: bool, wal: bool) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.to_path_buf()),
         vector_backend: HNSW.to_string(),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
@@ -106,7 +107,7 @@ pub(crate) fn coordinator(addr: &str) -> CoordinatorServiceImpl {
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_vector_field("vector")
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
 }
 
 pub(crate) fn speed_dense_leaf(vector: &[f32]) -> SelectionQuery {
@@ -115,6 +116,7 @@ pub(crate) fn speed_dense_leaf(vector: &[f32]) -> SelectionQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: DenseExecutionMode::Balanced as i32,
                 filter_strategy: DenseFilterStrategy::Speed as i32,

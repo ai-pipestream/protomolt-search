@@ -6,21 +6,24 @@ use super::*;
 async fn one_and_two_relay_levels_equal_the_flat_fanout_bitwise() {
     let leaves = leaves().await;
     let l = &leaves.addrs;
-    let flat = CoordinatorServiceImpl::new(l.clone()).with_vector_field("vector");
+    let flat = CoordinatorServiceImpl::new(l.clone())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     // One level, in order: A over leaves 0 and 1, B over 2 and 3.
     let a = relay_over(&[&l[0], &l[1]]).await;
     let b = relay_over(&[&l[2], &l[3]]).await;
-    let one_level =
-        CoordinatorServiceImpl::new(vec![a.clone(), b.clone()]).with_vector_field("vector");
+    let one_level = CoordinatorServiceImpl::new(vec![a.clone(), b.clone()])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     // One level, permuted and regrouped: children out of slot order,
     // groups that cross the halves, relays out of order at the root.
     let p = relay_over(&[&l[3], &l[1]]).await;
     let q = relay_over(&[&l[2], &l[0]]).await;
-    let permuted = CoordinatorServiceImpl::new(vec![q, p]).with_vector_field("vector");
+    let permuted = CoordinatorServiceImpl::new(vec![q, p])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     // Two levels: a relay over the two relays, alone under the root.
     let top = relay_over(&[&a, &b]).await;
-    let two_level = CoordinatorServiceImpl::new(vec![top]).with_vector_field("vector");
+    let two_level = CoordinatorServiceImpl::new(vec![top])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let mut queries: Vec<(String, Vec<f32>)> = (0..6u64)
         .map(|qi| (format!("q{qi}"), unit_vectors(1, DIM, 0x57AE_2E1A + qi)))
@@ -134,6 +137,7 @@ async fn term_stats_through_a_relay_equal_the_flat_sum_and_the_token_translates(
         let (addr, _handle) = start_empty_node(NodeConfig {
             analysis_addr: Some(analysis.clone()),
             slot_offset: (i * 100) as u64,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         })
         .await;

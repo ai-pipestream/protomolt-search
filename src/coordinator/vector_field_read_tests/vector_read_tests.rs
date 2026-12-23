@@ -10,10 +10,18 @@ async fn vector_candidate_reads_enforce_actual_fields_views_and_versions() {
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap();
     let vector = vec![0.25; 16];
-    let members = reader.vector_membership("semantic").await.unwrap();
+    let members = reader
+        .vector_membership("semantic", crate::harness::TEST_MODEL)
+        .await
+        .unwrap();
     assert_eq!(members.ids, [0, 100].into_iter().collect());
     let scores = reader
-        .dense_signal(&vector, &[0, 1, 100, 101], "semantic")
+        .dense_signal(
+            &vector,
+            &[0, 1, 100, 101],
+            "semantic",
+            crate::harness::TEST_MODEL,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -24,23 +32,23 @@ async fn vector_candidate_reads_enforce_actual_fields_views_and_versions() {
         members.ids
     );
     let reference = owner
-        .dense_signal(&vector, &[0, 100], "semantic")
+        .dense_signal(&vector, &[0, 100], "semantic", crate::harness::TEST_MODEL)
         .await
         .unwrap();
     assert_eq!(scores, reference);
     let exact = reader
-        .exact_vector_scores(&vector, &[0, 100], "semantic")
+        .exact_vector_scores(&vector, &[0, 100], "semantic", crate::harness::TEST_MODEL)
         .await
         .unwrap();
     assert_eq!(exact.scores.len(), 2);
     assert_eq!(exact.logical_bytes, 128);
     assert!(reader
-        .dense_signal(&vector, &[], "semantic")
+        .dense_signal(&vector, &[], "semantic", crate::harness::TEST_MODEL)
         .await
         .unwrap()
         .is_empty());
     assert!(reader
-        .exact_vector_scores(&vector, &[], "semantic")
+        .exact_vector_scores(&vector, &[], "semantic", crate::harness::TEST_MODEL)
         .await
         .unwrap()
         .scores
@@ -60,7 +68,7 @@ async fn assert_ungranted_fields_denied(owner: &CoordinatorServiceImpl) {
         let denied = owner.for_access(Some(&decision), "bm25_search").unwrap();
         assert_eq!(
             denied
-                .vector_membership("semantic")
+                .vector_membership("semantic", crate::harness::TEST_MODEL)
                 .await
                 .unwrap_err()
                 .code(),
@@ -68,7 +76,7 @@ async fn assert_ungranted_fields_denied(owner: &CoordinatorServiceImpl) {
         );
         assert_eq!(
             denied
-                .dense_signal(&[], &[], "semantic")
+                .dense_signal(&[], &[], "semantic", crate::harness::TEST_MODEL)
                 .await
                 .unwrap_err()
                 .code(),
@@ -76,7 +84,7 @@ async fn assert_ungranted_fields_denied(owner: &CoordinatorServiceImpl) {
         );
         assert_eq!(
             denied
-                .exact_vector_scores(&[], &[], "semantic")
+                .exact_vector_scores(&[], &[], "semantic", crate::harness::TEST_MODEL)
                 .await
                 .err()
                 .unwrap()
@@ -98,7 +106,7 @@ async fn assert_alias_and_unnamed_fields_refused(
         .unwrap();
     assert_eq!(
         alias
-            .dense_signal(vector, &[], "signal")
+            .dense_signal(vector, &[], "signal", crate::harness::TEST_MODEL)
             .await
             .unwrap_err()
             .code(),
@@ -106,7 +114,7 @@ async fn assert_alias_and_unnamed_fields_refused(
     );
     assert_eq!(
         reader
-            .dense_signal(vector, &[], "")
+            .dense_signal(vector, &[], "", crate::harness::TEST_MODEL)
             .await
             .unwrap_err()
             .code(),
@@ -130,7 +138,7 @@ async fn assert_pinned_vector_reads_go_stale(
         .unwrap();
     assert_eq!(
         pinned
-            .dense_signal(vector, &[], "semantic")
+            .dense_signal(vector, &[], "semantic", crate::harness::TEST_MODEL)
             .await
             .unwrap_err()
             .code(),
@@ -138,7 +146,7 @@ async fn assert_pinned_vector_reads_go_stale(
     );
     assert_eq!(
         pinned
-            .exact_vector_scores(vector, &[], "semantic")
+            .exact_vector_scores(vector, &[], "semantic", crate::harness::TEST_MODEL)
             .await
             .err()
             .unwrap()
@@ -168,7 +176,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     let vector = vec![0.25; 16];
     assert_eq!(
         owner
-            .vector_membership("semantic")
+            .vector_membership("semantic", crate::harness::TEST_MODEL)
             .await
             .unwrap_err()
             .code(),
@@ -176,7 +184,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     );
     assert_eq!(
         owner
-            .dense_signal(&vector, &[], "semantic")
+            .dense_signal(&vector, &[], "semantic", crate::harness::TEST_MODEL)
             .await
             .unwrap_err()
             .code(),
@@ -184,7 +192,7 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
     );
     assert_eq!(
         owner
-            .exact_vector_scores(&vector, &[], "semantic")
+            .exact_vector_scores(&vector, &[], "semantic", crate::harness::TEST_MODEL)
             .await
             .err()
             .unwrap()
@@ -221,11 +229,11 @@ async fn empty_vector_reads_refuse_mixed_generations_and_missing_binding_receipt
         crate::node::NodeServiceImpl::new(None, Default::default()),
     )]);
     assert!(unbound
-        .dense_signal(&vector, &[], "semantic")
+        .dense_signal(&vector, &[], "semantic", crate::harness::TEST_MODEL)
         .await
         .is_err());
     assert!(unbound
-        .exact_vector_scores(&vector, &[], "semantic")
+        .exact_vector_scores(&vector, &[], "semantic", crate::harness::TEST_MODEL)
         .await
         .is_err());
 }

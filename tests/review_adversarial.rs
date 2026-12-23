@@ -322,6 +322,7 @@ async fn setup_single_pass_rerank_fixture() -> (
     let node = Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
             sentence_fields: vec!["body".to_string()],
             ..Default::default()
@@ -415,6 +416,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
     let (coord, q_vec, handle) = setup_single_pass_rerank_fixture().await;
     let dense = DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: q_vec.clone(),
         query_text: "lithium battery energy density".to_string(),
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
@@ -426,6 +428,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
             id: "v".to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: q_vec.clone(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()

@@ -25,6 +25,7 @@ pub(super) fn dense() -> SelectionQuery {
         "dense",
         search_query::Query::Dense(DenseQuery {
             field: "vector".into(),
+            embedding_model: crate::harness::TEST_MODEL.into(),
             vector: vec![0.25; DIM],
             execution_mode: crate::pb::DenseExecutionMode::Balanced as i32,
             ..Default::default()

@@ -65,6 +65,7 @@ impl Fixture {
             let node = Arc::new(NodeServiceImpl::new(
                 None,
                 NodeConfig {
+                    vector_embedding: pipestream_search::harness::test_embedding(DIM),
                     slot_offset: span.start as u64,
                     analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
                     sentence_fields: vec!["body".into()],
@@ -155,6 +156,7 @@ impl Fixture {
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         vector: self.vectors[row * DIM..(row + 1) * DIM].to_vec(),
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,

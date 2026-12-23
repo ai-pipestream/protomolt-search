@@ -137,7 +137,9 @@ pub async fn bm25_stages(
 
 /// `coord` reading the `vector` field every helper here names.
 fn named(coord: &CoordinatorServiceImpl) -> CoordinatorServiceImpl {
-    coord.clone().with_vector_field("vector")
+    coord
+        .clone()
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
 }
 
 pub async fn hybrid_filtered(
@@ -151,6 +153,7 @@ pub async fn hybrid_filtered(
 ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: text.into(),
         vector: vector.to_vec(),
         ..Default::default()
@@ -180,6 +183,7 @@ pub async fn hybrid_debug(
 ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: text.into(),
         vector: vector.to_vec(),
         debug: true,
@@ -201,6 +205,7 @@ pub async fn cascade(
 ) -> Result<(Vec<CascadeHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: text.into(),
         vector: vector.to_vec(),
         ..Default::default()
@@ -219,6 +224,7 @@ pub async fn cascade_debug(
 ) -> Result<(Vec<CascadeHit>, Option<HybridDebug>), Status> {
     let req = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: text.into(),
         vector: vector.to_vec(),
         debug: true,

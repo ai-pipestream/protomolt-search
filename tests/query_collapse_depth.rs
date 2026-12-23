@@ -214,7 +214,7 @@ async fn start_fleet() -> Fleet {
         depths.push(log);
     }
     let coord = CoordinatorServiceImpl::new(addrs)
-        .with_vector_field("vector")
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default());
     Fleet {
         coord,
@@ -226,6 +226,7 @@ async fn start_fleet() -> Fleet {
 
 async fn build_shard_node(shard: usize, corpus: &[f32], cal: (&[f32], &[f32])) -> NodeServiceImpl {
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: (shard * TIERS) as u64,
         analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
         sentence_fields: vec!["body".into()],
@@ -295,6 +296,7 @@ fn lexical_leaf() -> pb::SelectionQuery {
 fn dense_leaf(vector: &[f32], query_text: &str) -> pb::SelectionQuery {
     let q = pb::DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: vector.to_vec(),
         execution_mode: pb::DenseExecutionMode::Exhaustive as i32,
         query_text: query_text.into(),

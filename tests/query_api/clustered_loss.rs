@@ -55,6 +55,7 @@ async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_leg
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
         let request = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "zebra".into(),
             vector: vector.clone(),
             k: 8,
@@ -137,6 +138,7 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     for (route, legs) in [("cascade", None), ("global rank", Some(global_rank))] {
         let request = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "zebra".into(),
             vector: fleet.qvec.clone(),
             k: 8,
@@ -191,6 +193,7 @@ async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() 
         let search = coordinator
             .search(Request::new(SearchRequest {
                 field: field.into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: fleet.qvec.clone(),
                 k: 4,
                 ..Default::default()
@@ -203,6 +206,7 @@ async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() 
             let hybrid = coordinator
                 .hybrid_search(Request::new(HybridSearchRequest {
                     field: field.into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     text: "zebra".into(),
                     vector: fleet.qvec.clone(),
                     k: 4,

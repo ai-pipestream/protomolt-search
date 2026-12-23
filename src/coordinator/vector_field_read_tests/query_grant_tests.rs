@@ -31,6 +31,7 @@ async fn public_field_granted_dense_queries_require_the_indexed_name() {
                         id: "dense".into(),
                         query: Some(search_query::Query::Dense(DenseQuery {
                             field: field.into(),
+                            embedding_model: crate::harness::TEST_MODEL.into(),
                             vector: vec![0.25; 16],
                             execution_mode: mode as i32,
                             precision: precision as i32,
@@ -94,6 +95,7 @@ fn selection_shape_requests() -> Vec<QueryRequest> {
                     id: "dense".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "semantic".into(),
+                        embedding_model: crate::harness::TEST_MODEL.into(),
                         vector: vec![0.25; 16],
                         execution_mode: mode as i32,
                         precision: precision as i32,

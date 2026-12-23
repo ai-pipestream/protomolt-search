@@ -79,7 +79,7 @@ async fn withdraw_while_parked(
     let req = OptimizeDensePolicyRequest {
         field: "vector".into(),
         policy_id: "fp32-pass".into(),
-        embedding_model: "test".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         target_recall_ppm: 500_000,
         k: ks,
         query_vectors: unit_vectors(SAMPLE, TV_DIM, 0x57A6_4002),

@@ -72,7 +72,7 @@ async fn serve_product_filter_shard(
         slot_offset: start as u64,
         analysis_addr: Some(analysis.to_string()),
         facet_fields: vec!["court".to_string()],
-        ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
+        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
     })
     .await;
     let mut client = NodeServiceClient::connect(address.clone()).await.unwrap();
@@ -378,6 +378,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     let expected_public = ranking(&embedded, &public_query, K, Some(&even_mask))[0].clone();
     let routed_req = |request_id: &str| SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         request_id: request_id.to_string(),
         k: K as u32,
         vector: public_query.clone(),
@@ -433,6 +434,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
                 id: "dense".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: public_query.clone(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                     precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
@@ -469,7 +471,7 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
         format!(
             r#"format_version = 1
 profile_id = "clustered-held-out"
-embedding_model = "test-unit-vectors"
+embedding_model = "test-model"
 corpus_generation = {}
 corpus_rows = {ROWS}
 dimensions = {DIM}
@@ -501,6 +503,7 @@ candidates = {ROWS}
                     id: "dense".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         vector: public_query.clone(),
                         quality: Some(DenseQualityPolicy {
                             target_recall_ppm: 1_000_000,
@@ -527,6 +530,7 @@ candidates = {ROWS}
     let _ = std::fs::remove_file(profile_path);
     let tie_request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         request_id: "clustered-public-ties".to_string(),
         k: K as u32,
         vector: vec![0.0; DIM],
@@ -550,6 +554,7 @@ candidates = {ROWS}
         &product,
         Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: K as u32,
             vector: public_query.clone(),
             filter: r#"court == "nowhere""#.to_string(),
@@ -564,6 +569,7 @@ candidates = {ROWS}
         &product_external,
         Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: K as u32,
             vector: public_query.clone(),
             filter: r#"kourt == "scotus""#.to_string(),
@@ -592,6 +598,7 @@ candidates = {ROWS}
 
     let collapse_request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         request_id: "clustered-collapse".to_string(),
         k: 9,
         vector: public_query.clone(),
@@ -624,6 +631,7 @@ candidates = {ROWS}
     ] {
         let request = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: format!("clustered-hybrid-{mode:?}"),
             text: "opinion".to_string(),
             vector: public_query.clone(),
@@ -659,6 +667,7 @@ candidates = {ROWS}
 
     let invalid = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 1,
         vector: vec![f32::NAN; DIM],
         ..Default::default()
@@ -690,6 +699,7 @@ candidates = {ROWS}
         CoordinatorServiceImpl::new(product_nodes).with_clustered_turbovec(dead_external, "vector");
     let request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 1,
         vector: public_query,
         ..Default::default()

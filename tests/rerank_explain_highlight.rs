@@ -39,6 +39,7 @@ async fn build_cluster() -> (CoordinatorServiceImpl, Vec<f32>) {
     for shard in 0..2usize {
         let base = shard * 3;
         let cfg = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: base as u64,
             analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
             sentence_fields: vec!["body".into()],
@@ -71,7 +72,7 @@ async fn build_cluster() -> (CoordinatorServiceImpl, Vec<f32>) {
         nodes.push(node);
     }
     let coord = CoordinatorServiceImpl::with_local_nodes(nodes)
-        .with_vector_field("vector")
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default());
     (coord, vectors[..DIM].to_vec())
 }
@@ -114,6 +115,7 @@ fn dense_sel(q_vec: &[f32], fp32: bool) -> SelectionQuery {
     };
     let q = DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: q_vec.to_vec(),
         execution_mode: m as i32,
         precision: p as i32,
@@ -250,6 +252,7 @@ fn sample_boosts(q_vec: &[f32]) -> [BoostQuery; 2] {
     };
     let vq = DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: q_vec.to_vec(),
         ..Default::default()
     };

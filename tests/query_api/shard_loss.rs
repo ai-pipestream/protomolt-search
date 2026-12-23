@@ -27,7 +27,7 @@ async fn fleets() -> Fleets {
     let over = |addrs: Vec<String>| {
         CoordinatorServiceImpl::new(addrs)
             .with_bm25(Some(nodes.analysis.clone()), Default::default())
-            .with_vector_field("vector")
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
     };
     let mut with_dead = nodes.addrs.clone();
     with_dead.push(DEAD.into());
@@ -287,7 +287,7 @@ async fn a_fleet_none_of_whose_shards_answers_fails_whatever_the_request_accepts
     let fleets = fleets().await;
     let nobody = CoordinatorServiceImpl::new(vec![DEAD.into(), DEAD.into()])
         .with_allow_partial_results(true)
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let request = asking(dense_leaf("vec", &fleets.qvec), Some(true));
     let error = query(&nobody, request.clone())
         .await
@@ -320,7 +320,7 @@ async fn shards_that_score_in_different_spaces_fail_whatever_the_request_accepts
     addrs.push(odd_addr);
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_allow_partial_results(true)
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let request = asking(dense_leaf("vec", &nodes.qvec), Some(true));
     let error = query(&coordinator, request.clone())
@@ -360,7 +360,11 @@ async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() 
             let members = match rpc {
                 "ResolveFilterBitmap" => coordinator.filter_membership(&everything).await,
                 "ResolveLexicalBitmap" => coordinator.lexical_membership("zebra", None).await,
-                _ => coordinator.vector_membership("vector").await,
+                _ => {
+                    coordinator
+                        .vector_membership("vector", pipestream_search::harness::TEST_MODEL)
+                        .await
+                }
             };
             members.map(|_| ())
         };
@@ -396,6 +400,7 @@ async fn a_variant_comparison_needs_every_shard_whatever_its_arms_accept() {
     };
     let hybrid = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "zebra".into(),
         vector: fleet.qvec.clone(),
         k: 8,

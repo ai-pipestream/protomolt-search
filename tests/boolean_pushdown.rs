@@ -42,6 +42,7 @@ const BLOCK: usize = 250;
 
 fn config(index_path: PathBuf, slot_offset: u64) -> pipestream_search::node::NodeConfig {
     pipestream_search::node::NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL as u32,
@@ -297,6 +298,7 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     // Shard 0: every row is a document, the first SHARD_ROWS - VECTORLESS
     // of them with a vector.
     let (addr, handle) = start_empty_node(pipestream_search::node::NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         seal_tail_docs: 0,
         ..config(dir.join("shard-0.tv"), 0)
     })

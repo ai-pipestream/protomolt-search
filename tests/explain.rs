@@ -73,6 +73,7 @@ async fn start_fleet() -> (CoordinatorServiceImpl, Vec<f32>, Vec<ShardGuard>) {
             .collect();
         let (addr, handle) = start_shard(ShardSpec {
             config: NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: (shard * SHARD_DOCS) as u64,
                 analysis_addr: Some(analysis.clone()),
                 integer_fields: vec!["year".into()],
@@ -553,6 +554,7 @@ async fn the_scorer_and_a_window_boost_wrap_the_selection_tree() {
             id: "boost".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: qvec.clone(),
                 ..Default::default()
             })),

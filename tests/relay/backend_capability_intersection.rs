@@ -13,6 +13,7 @@ fn dense_mode_query(qvec: &[f32], mode: DenseExecutionMode) -> tonic::Request<Qu
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: qvec.to_vec(),
                     execution_mode: mode as i32,
                     ..Default::default()
@@ -36,11 +37,16 @@ async fn relay_intersects_staged_capability_across_40k_and_2k_children() {
     let mut small_index = seeded_index(DIM, BIT_WIDTH, &shift, &scale);
     small_index.add(&corpus[BIG_ROWS * DIM..], DIM).unwrap();
 
-    let (big_addr, h0) = start_node(big_index, NodeConfig::default()).await;
+    let (big_addr, h0) = start_node(
+        big_index,
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    )
+    .await;
     let (small_addr, h1) = start_node(
         small_index,
         NodeConfig {
             slot_offset: BIG_ROWS as u64,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         },
     )

@@ -80,6 +80,7 @@ async fn compaction_rebuilds_the_graph_and_an_interrupted_publication_rolls_back
     let dir = tempdir("compact");
     let path = dir.join("shard.hnsw");
     let compact_cfg = || NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         wal_buckets: 2,
         ..config(&path, true, true)
     };

@@ -35,6 +35,7 @@ impl Fixture {
         index_path: Option<std::path::PathBuf>,
     ) -> Self {
         let (addr, task) = start_empty_node(NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             analysis_addr: Some("native".into()),
             bm25_fields: vec!["body".into(), "caption".into()],
             integer_fields: vec!["ordinal".into()],
@@ -209,6 +210,7 @@ async fn every_internal_lexical_route_checks_the_indexed_analysis() {
                 client
                     .hybrid_shard(HybridShardRequest {
                         vector_field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         k: DOCS,
                         vector: fixture.vector.clone(),
                         terms: vec!["word".into()],
@@ -226,6 +228,7 @@ async fn every_internal_lexical_route_checks_the_indexed_analysis() {
                 client
                     .shard_legs(ShardLegsRequest {
                         vector_field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         k: DOCS,
                         vector: fixture.vector.clone(),
                         terms: vec!["word".into()],
@@ -442,6 +445,7 @@ async fn public_queries_carry_identity_through_scoring_sorting_boosts_and_member
                 let response = coord
                     .hybrid_search(Request::new(HybridSearchRequest {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         text: "word".into(),
                         k: DOCS,
                         vector: fixture.vector.clone(),
@@ -537,6 +541,7 @@ async fn absent_optional_field_keeps_its_query_contract_after_restart() {
             task.abort();
             let _ = task.await;
             let (addr, task) = pipestream_search::harness::start_opened_node(NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 analysis_addr: Some("native".into()),
                 bm25_fields: vec!["body".into(), "caption".into()],
                 integer_fields: vec!["ordinal".into()],

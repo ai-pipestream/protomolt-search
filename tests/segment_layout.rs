@@ -459,6 +459,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
     let corpus = pipestream_search::harness::unit_vectors(docs.len(), DIM, 0x3A9E_0001);
     let (shift, scale) = pipestream_search::harness::fit_calibration(DIM, 4, &corpus);
     let build = |mmap: bool| NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         vector_mmap: mmap,
         ..config(Some(path.clone()))
     };
@@ -495,6 +496,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
     for q in 0..docs.len() {
         let request = SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 5,
             vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
             ..Default::default()

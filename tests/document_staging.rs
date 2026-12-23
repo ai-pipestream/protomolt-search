@@ -707,6 +707,7 @@ async fn assert_active_rows(
     let dense = node
         .exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
             field: "embedding".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: vec![0.25; 8],
             candidate_ids: (0..8).collect(),
             expected_stats_epoch: activation.stats_epoch,
@@ -918,6 +919,7 @@ async fn embedded_owner_publishes_and_recovers_through_the_real_search_path() {
         .unwrap();
     let query = SearchRequest {
         field: "embedding".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 2,
         vector: vec![0.25; 8],
         ..Default::default()

@@ -21,6 +21,7 @@ pub(super) async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults)
     index.prepare().unwrap();
     let config = NodeConfig {
         slot_offset: (leaf * LEAF_ROWS) as u64,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     };
     let faults = Faults::default();
@@ -36,6 +37,7 @@ pub(super) async fn search(
 ) -> Result<SearchResponse, tonic::Status> {
     let request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: vector.to_vec(),
         k: K,
         allow_partial_results: Some(allow_partial_results),
@@ -73,7 +75,7 @@ async fn a_child_a_relay_went_on_without_reaches_the_root_as_a_named_issue() {
         let over = |addrs: &Vec<String>| {
             CoordinatorServiceImpl::new(addrs.clone())
                 .with_stream_search(streamed)
-                .with_vector_field("vector")
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
         };
         faults.refuse(search_rpc, tonic::Code::Unavailable);
         let want = search(&over(&flat), &query, true).await.unwrap();
@@ -117,7 +119,10 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
     let b = relay_over(&[&l[2], &child]).await;
     let top = relay_over(&[&a, &b]).await;
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
-    let over = |addrs: Vec<String>| CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+    let over = |addrs: Vec<String>| {
+        CoordinatorServiceImpl::new(addrs)
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+    };
     let asked = || first_leaf.calls("SearchShard");
     let relay_a_alone = search(&over(vec![a.clone()]), &query, true).await.unwrap();
     let one_pass = asked();
@@ -180,14 +185,14 @@ async fn a_replica_that_answers_under_a_floor_of_its_failed_primary_is_asked_aga
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
     let asked = || first_leaf.calls("SearchShard");
     // What the fleet answers when relay B's replica is the only copy.
-    let through_the_replica =
-        CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()]).with_vector_field("vector");
+    let through_the_replica = CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let whole = search(&through_the_replica, &query, true).await.unwrap();
     assert_eq!(whole.status, QueryStatus::Success as i32);
     let one_pass = asked();
     let root = CoordinatorServiceImpl::new(vec![a, b.clone()])
         .with_replicas(vec![None, Some(b_replica.clone())])
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let refused = tonic::Code::Unavailable;
     let reasons = |answer: &SearchResponse| -> Vec<i32> {
         answer.issues.iter().map(|issue| issue.reason).collect()
@@ -243,8 +248,8 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     let b_replica = relay_over(&[&l[2], &other_copy]).await;
     let query = unit_vectors(1, DIM, 0x0C0D_E003);
     let asked = || first_leaf.calls("SearchShard");
-    let through_the_replica =
-        CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()]).with_vector_field("vector");
+    let through_the_replica = CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let whole = search(&through_the_replica, &query, true).await.unwrap();
     assert_eq!(whole.status, QueryStatus::Success as i32);
     let one_pass = asked();
@@ -256,7 +261,7 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
             hedge_delay: Some(std::time::Duration::from_millis(500)),
             ..Default::default()
         })
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     // The primary relay sends its child's floor up and then says nothing
     // more, so the replica relay wins the hedge. No row reaches that floor,
@@ -330,10 +335,11 @@ async fn a_relay_that_went_on_without_a_child_is_not_well_in_the_fleets_health()
     for (search_rpc, streamed) in [("SearchShard", false), ("StreamSearch", true)] {
         let root = CoordinatorServiceImpl::new(vec![a.clone(), b.clone()])
             .with_stream_search(streamed)
-            .with_vector_field("vector");
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
         faults.refuse(search_rpc, tonic::Code::Unavailable);
         let asked = SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: query.clone(),
             k: K,
             allow_partial_results: Some(true),
@@ -375,7 +381,7 @@ async fn a_relay_child_whose_call_breaks_in_transit_is_a_child_that_is_away() {
         for (label, relays, relay_shard) in &trees {
             let root = CoordinatorServiceImpl::new(relays.clone())
                 .with_stream_search(streamed)
-                .with_vector_field("vector");
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
             // The child sends no status. The relay over it makes one of
             // the reset, and every relay above reads the one it is sent.
             faults.break_in_transit(search_rpc);
@@ -412,12 +418,12 @@ async fn a_child_whose_stream_breaks_after_its_whole_answer_stays_in_the_answer(
         ..Default::default()
     };
     let b = CoordinatorServiceImpl::new(vec![still_scanning.clone(), child.clone()])
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let (b, _relay, _task) = start_relay_over(b.with_limits(limits)).await;
     let streamed = |addrs: Vec<String>| {
         CoordinatorServiceImpl::new(addrs)
             .with_stream_search(true)
-            .with_vector_field("vector")
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
     };
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
     let three = vec![l[0].clone(), l[1].clone(), child.clone()];

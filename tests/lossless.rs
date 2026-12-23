@@ -29,8 +29,8 @@ async fn assert_lossless(share_floors: bool) {
     // Small chunks (8 blocks = 256 vectors) give the floor flow many
     // chances to engage mid-scan: ~26 chunks per shard.
     let cluster = Cluster::start(N, 8, share_floors).await;
-    let coordinator =
-        CoordinatorServiceImpl::new(cluster.node_addrs.clone()).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(cluster.node_addrs.clone())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     for qi in 0..QUERIES {
         let query = unit_vectors(1, DIM, 0x9E4A_0000 + qi as u64);
@@ -90,8 +90,8 @@ async fn distributed_matches_monolithic_at_k_1000() {
     // 3 shards x 8192 vectors (whole calibration blocks); 8 blocks/chunk
     // → ~32 chunks per shard.
     let cluster = Cluster::start(N, 8, true).await;
-    let coordinator =
-        CoordinatorServiceImpl::new(cluster.node_addrs.clone()).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(cluster.node_addrs.clone())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     for qi in 0..2u64 {
         let query = unit_vectors(1, DIM, 0xB16B_0000 + qi);
@@ -142,6 +142,7 @@ async fn search_service_over_loopback_matches_monolithic() {
         let response = client
             .search(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 request_id: format!("grpc-{qi}"),
                 k: K,
                 vector: query.clone(),

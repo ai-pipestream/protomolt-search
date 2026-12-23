@@ -77,6 +77,7 @@ async fn leaves() -> Leaves {
             index,
             NodeConfig {
                 slot_offset: (leaf * LEAF_ROWS) as u64,
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 ..Default::default()
             },
         )

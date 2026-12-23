@@ -516,7 +516,10 @@ async fn shard_legs_bm25_params_reach_scoring() {
         async move {
             client
                 .shard_legs(ShardLegsRequest {
-                    vector_field: "vector".into(),
+                    // Lexical only: no vector, so no vector field or model,
+                    // as the coordinator sends a BM25-only leg request.
+                    vector_field: String::new(),
+                    embedding_model: String::new(),
                     expected_stats_epoch: 0,
                     expected_stats_incarnation: Vec::new(),
                     request_id: String::new(),

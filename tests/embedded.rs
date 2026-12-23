@@ -69,6 +69,7 @@ fn lexical_query(text: &str) -> QueryRequest {
 fn dense_query(vector: Vec<f32>) -> QueryRequest {
     let d = DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector,
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -80,7 +81,9 @@ fn local_shards() -> Vec<EmbeddedShardConfig> {
     [0, 100]
         .into_iter()
         .map(|slot_offset| {
-            let mut shard = EmbeddedShardConfig::in_memory(slot_offset);
+            let mut shard = EmbeddedShardConfig::in_memory(slot_offset).with_vector_embedding(
+                pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+            );
             shard.node.integer_fields = vec!["year".into()];
             shard
         })
@@ -339,6 +342,7 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
             slot_offset,
             analysis_addr: Some("native".into()),
             integer_fields: vec!["year".into()],
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         })
         .await;

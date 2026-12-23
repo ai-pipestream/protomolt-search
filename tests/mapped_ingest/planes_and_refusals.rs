@@ -122,6 +122,7 @@ async fn mapped_ingest_lands_on_every_plane() {
     let top = coordinator
         .search(Request::new(SearchRequest {
             field: "embedding".into(),
+            embedding_model: "case-model".into(),
             k: 1,
             vector: embedding_of(2),
             ..Default::default()
@@ -372,6 +373,7 @@ async fn a_bind_whose_vector_field_differs_from_the_node_setting_is_refused() {
     let (analysis, mock) = start_mock_analysis().await;
     let (address, node) = start_empty_node(NodeConfig {
         vector_field: "vector".into(),
+        vector_embedding: Some(case_embedding()),
         ..case_node_config(analysis)
     })
     .await;
@@ -380,12 +382,14 @@ async fn a_bind_whose_vector_field_differs_from_the_node_setting_is_refused() {
     for needle in ["\"embedding\"", "\"vector\"", "--vector-field"] {
         assert!(refused.message().contains(needle), "{refused}");
     }
-    // The refused bind left the shard unbound, declaring its own setting.
+    // The refused bind left the shard unbound, declaring its own field
+    // and embedding.
     let mut client = NodeServiceClient::connect(address).await.unwrap();
     for (field, bound) in [("vector", true), ("embedding", false)] {
         let membership = client
             .resolve_vector_bitmap(pipestream_search::pb::VectorBitmapRequest {
                 field: field.into(),
+                embedding_model: "case-model".into(),
                 visibility: None,
             })
             .await;

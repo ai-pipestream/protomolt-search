@@ -90,6 +90,7 @@ async fn build_two_shard_fixture() -> (CoordinatorServiceImpl, Vec<f32>) {
         let node = Arc::new(NodeServiceImpl::new(
             None,
             NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: (shard * per_shard) as u64,
                 analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
                 sentence_fields: vec!["body".into()],
@@ -147,6 +148,7 @@ fn dense_query(q_vec: &[f32], fp32_rerank: bool, reranked: bool) -> QueryRequest
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: q_vec.to_vec(),
                     execution_mode: if fp32_rerank {
                         DenseExecutionMode::Balanced as i32
@@ -203,6 +205,7 @@ fn composite_query(q_vec: &[f32], highlight: bool) -> QueryRequest {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
                                 field: "vector".into(),
+                                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                                 vector: q_vec.to_vec(),
                                 execution_mode:
                                     pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,

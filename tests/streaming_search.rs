@@ -54,6 +54,7 @@ async fn multi_chunk_cluster() -> (Vec<String>, VectorIndex) {
             index,
             NodeConfig {
                 slot_offset: (shard * SHARD_ROWS) as u64,
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 ..Default::default()
             },
         )
@@ -75,7 +76,8 @@ fn bits(hits: &[pipestream_search::pb::ScoredHit]) -> Vec<(u64, u32)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streaming_matches_monolithic_and_fanout_exactly() {
     let (addrs, monolithic) = multi_chunk_cluster().await;
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     for qi in 0..6u64 {
         let query = unit_vectors(1, DIM, 0x57AE_0000 + qi);
@@ -134,8 +136,8 @@ async fn streaming_matches_monolithic_and_fanout_exactly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streaming_matches_on_seeded_default_cluster() {
     let cluster = Cluster::start(24_576, 8, true).await;
-    let coordinator =
-        CoordinatorServiceImpl::new(cluster.node_addrs.clone()).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(cluster.node_addrs.clone())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     for qi in 0..3u64 {
         let query = unit_vectors(1, DIM, 0x5EED_57AE + qi);
@@ -178,7 +180,8 @@ async fn streaming_matches_on_seeded_default_cluster() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn initial_floor_is_deterministic_and_lossless() {
     let (addrs, _monolithic) = multi_chunk_cluster().await;
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let query = unit_vectors(1, DIM, 0xF100_0001);
 
     let unfloored = coordinator
@@ -248,7 +251,11 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
     let mut index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
     index.add(&corpus, DIM).unwrap();
     index.prepare().unwrap();
-    let (addr, _handle) = start_node(index, NodeConfig::default()).await;
+    let (addr, _handle) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    )
+    .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let query = unit_vectors(1, DIM, 0xCA11_0001);
 
@@ -256,6 +263,7 @@ async fn grpc_stop_ends_in_a_consistent_summary() {
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "grpc-cancel".to_string(),
             vector: query,
             initial_floor: None,

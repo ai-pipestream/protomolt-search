@@ -32,6 +32,7 @@ async fn drive_scan(addr: &str, query: &[f32], inject_floor: Option<f32>) -> Sca
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "loopback".to_string(),
             k: K,
             vector: query.to_vec(),
@@ -103,6 +104,7 @@ async fn mid_scan_floor_update_is_lossless() {
             slot_offset: 0,
             chunk_blocks: 2,
             share_floors: true,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         },
     )
@@ -162,6 +164,7 @@ async fn overhigh_floor_yields_fewer_hits() {
             slot_offset: 0,
             chunk_blocks: 2,
             share_floors: true,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         },
     )
@@ -195,6 +198,7 @@ async fn concurrent_coalesced_scans_match_solo() {
         build(),
         NodeConfig {
             coalesce: false,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         },
     )
@@ -207,6 +211,7 @@ async fn concurrent_coalesced_scans_match_solo() {
             coalesce: true,
             scan_parallel: 1,
             chunk_blocks: 2,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         },
     )

@@ -19,7 +19,10 @@ fn walk_node() -> Arc<NodeServiceImpl> {
         .add(&crate::harness::unit_vectors(ROWS, DIM, 0x249), DIM)
         .unwrap();
     index.prepare().unwrap();
-    Arc::new(NodeServiceImpl::new(Some(index), Default::default()))
+    Arc::new(NodeServiceImpl::new(
+        Some(index),
+        crate::harness::stated_embedding(crate::harness::TEST_MODEL, DIM),
+    ))
 }
 
 fn frame(payload: stream_search_request::Payload) -> StreamSearchRequest {
@@ -83,6 +86,7 @@ async fn gated_walk(
     tx.send(frame(stream_search_request::Payload::Start(
         crate::pb::StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: crate::harness::TEST_MODEL.into(),
             request_id: format!("walk-{token}"),
             vector: crate::harness::unit_vectors(1, DIM, 0x24A),
             candidate_depth: Some(64),

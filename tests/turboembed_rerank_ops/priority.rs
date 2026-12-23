@@ -28,6 +28,7 @@ async fn node(
     let node = Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: (shard * 10_000) as u64,
             analysis_addr: Some(addr.to_string()),
             sentence_fields: vec!["body".into()],
@@ -67,6 +68,7 @@ fn bulk_node(shard: usize, addr: &str) -> Arc<NodeServiceImpl> {
     Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: (shard * 10_000) as u64,
             analysis_addr: Some(addr.to_string()),
             ..Default::default()
@@ -126,6 +128,7 @@ async fn reranked_query(coordinator: &CoordinatorServiceImpl, vector: &[f32]) ->
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         vector: vector.to_vec(),
                         execution_mode: DenseExecutionMode::Exhaustive as i32,
                         query_text: "appellate jurisdiction".into(),

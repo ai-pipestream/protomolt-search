@@ -38,6 +38,7 @@ fn shard_config(index_path: PathBuf) -> NodeConfig {
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         wal: true,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     }
 }
@@ -161,6 +162,7 @@ async fn scan_a_few_times(coordinator: &CoordinatorServiceImpl, corpus: &[f32]) 
             coordinator,
             Request::new(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 request_id: format!("scan-{i}"),
                 k: 5,
                 vector,

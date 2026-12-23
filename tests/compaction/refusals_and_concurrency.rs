@@ -12,6 +12,7 @@ async fn refusals_name_the_cause_and_a_dry_run_writes_nothing() {
     // An in-memory shard has no log.
     let (memory, memory_handle) = start_empty_node(NodeConfig {
         wal: false,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(None, &analysis)
     })
     .await;
@@ -26,6 +27,7 @@ async fn refusals_name_the_cause_and_a_dry_run_writes_nothing() {
     // A persisted shard without a WAL.
     let (unlogged, unlogged_handle) = start_empty_node(NodeConfig {
         wal: false,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(Some(dir.join("unlogged.vector")), &analysis)
     })
     .await;

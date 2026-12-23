@@ -113,6 +113,7 @@ pub(crate) fn fleet_shard_spec(shard: usize, identities: bool, analysis: &str) -
     let start = shard * SHARD_DOCS;
     ShardSpec {
         config: NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: start as u64,
             analysis_addr: Some(analysis.to_string()),
             integer_fields: vec!["year".into()],
@@ -246,6 +247,7 @@ pub(crate) fn fp32_dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                 precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,

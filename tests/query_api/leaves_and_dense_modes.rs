@@ -71,6 +71,7 @@ async fn single_leaves_execute_their_ordinary_routes() {
     let direct = coordinator
         .search(Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 5,
             vector: qvec.clone(),
             ..Default::default()
@@ -107,6 +108,7 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: qvec.clone(),
                     execution_mode: mode as i32,
                     ..Default::default()
@@ -174,7 +176,7 @@ async fn fp32_mode_reranks_a_persisted_mmap_candidate_pool() {
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (addr, handle) = start_empty_node(NodeConfig {
         index_path: Some(index_path.clone()),
-        ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
+        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
     })
     .await;
     let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -204,7 +206,7 @@ async fn fp32_mode_reranks_a_persisted_mmap_candidate_pool() {
         format!(
             r#"format_version = 1
 profile_id = "held-out-64"
-embedding_model = "test-unit-vectors"
+embedding_model = "test-model"
 corpus_generation = 0
 corpus_rows = {ROWS}
 dimensions = {DIM}
@@ -261,6 +263,7 @@ candidates = {ROWS}
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: query_vector.clone(),
                     quality: Some(DenseQualityPolicy {
                         target_recall_ppm: 1_000_000,

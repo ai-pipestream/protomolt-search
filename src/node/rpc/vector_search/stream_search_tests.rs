@@ -77,14 +77,18 @@ fn shard() -> NodeServiceImpl {
     index.add(&rows, DIM).unwrap();
     index.prepare().unwrap();
     let exact = ExactVectorStore::from_values(DIM, rows).unwrap();
-    NodeServiceImpl::new(Some(index), Default::default())
-        .with_exact_vectors(Some(exact))
-        .unwrap()
+    NodeServiceImpl::new(
+        Some(index),
+        crate::harness::stated_embedding(crate::harness::TEST_MODEL, DIM),
+    )
+    .with_exact_vectors(Some(exact))
+    .unwrap()
 }
 
 fn start(scan: Scan) -> Frame {
     frame(Inbound::Start(StartStreamSearch {
         vector_field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         request_id: "held".into(),
         vector: vec![0.25; DIM],
         exact_fp32_scan: matches!(scan, Scan::ExactFp32),

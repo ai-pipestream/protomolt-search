@@ -62,6 +62,7 @@ impl Drop for DirGuard {
 
 pub(crate) fn hnsw_segmented_config(path: PathBuf, slot_offset: u64) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         index_path: Some(path),
         vector_backend: HNSW.to_string(),

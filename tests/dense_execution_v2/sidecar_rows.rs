@@ -16,6 +16,7 @@ async fn with_sidecar(
 ) {
     let (shift, scale) = fit_calibration(DIM, 4, calibration);
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".into()],
         ..Default::default()

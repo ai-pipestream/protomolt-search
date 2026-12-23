@@ -72,6 +72,7 @@ fn shard(offset: u64, years: &[i64], columns: &[&str]) -> NodeServiceImpl {
     let config = NodeConfig {
         slot_offset: offset,
         integer_fields: columns.iter().map(|&column| column.into()).collect(),
+        vector_embedding: crate::harness::test_embedding(DIM),
         ..Default::default()
     };
     NodeServiceImpl::new(Some(index), config).with_bm25(Some(Bm25Shard::Building(store)))
@@ -107,7 +108,7 @@ fn placed(coordinator: CoordinatorServiceImpl, pruning: bool) -> CoordinatorServ
             Default::default(),
         )
         .with_stream_search(true)
-        .with_vector_field("vector")
+        .with_vector_field("vector", crate::harness::TEST_MODEL)
         .with_topology_generation(1)
         .with_shard_pruning(pruning)
         .with_hot_topology_placed(vec![Some((0, u64::MAX)); 2], Some((tree, codes.to_vec())))
@@ -196,6 +197,7 @@ async fn a_streamed_search_keeps_the_skip_set_it_read() {
             case.flip(&coordinator, &id);
             let request = SearchRequest {
                 field: "vector".into(),
+                embedding_model: crate::harness::TEST_MODEL.into(),
                 request_id: id.clone(),
                 k: K,
                 vector: vec![0.25; DIM],
@@ -301,6 +303,7 @@ fn hybrid_legs(mode: FusionMode) -> HybridLegs {
 fn hybrid_request() -> HybridSearchRequest {
     HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         text: "word".into(),
         vector: vec![0.25; DIM],
         analysis: Some(crate::analyzer::body_spec()),
@@ -376,6 +379,7 @@ async fn relay_scan(
     let mut client = NodeServiceClient::connect(relay.to_string()).await.unwrap();
     let start = StartStreamSearch {
         vector_field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         request_id: request_id.into(),
         vector: vec![0.25; DIM],
         candidate_depth: Some(K),

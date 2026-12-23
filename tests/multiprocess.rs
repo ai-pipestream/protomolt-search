@@ -143,6 +143,7 @@ async fn coordinator_topk(coord: &str, query: &[f32], k: u32) -> Vec<(u64, u32)>
     let response = client
         .search(SearchRequest {
             field: "vector".into(),
+            embedding_model: "multiprocess-unit-vectors".into(),
             request_id: String::new(),
             k,
             vector: query.to_vec(),

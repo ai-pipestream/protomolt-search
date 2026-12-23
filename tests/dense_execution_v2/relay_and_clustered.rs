@@ -114,6 +114,7 @@ async fn assert_mixed_relay_refuses(relay_addr: &str, qvec: &[f32], streaming: b
     let raw_err = coord
         .search(Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 5,
             vector: qvec.to_vec(),
             enumerate_all: true,
@@ -133,6 +134,7 @@ async fn relay_with_non_counting_child_never_launders_part_counts_or_certifies()
     counting_hnsw.add(&vectors[..64 * DIM], DIM).unwrap();
     counting_hnsw.prepare().unwrap();
     let counting_cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 0,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         ..Default::default()
@@ -146,6 +148,7 @@ async fn relay_with_non_counting_child_never_launders_part_counts_or_certifies()
     let silent_node = NodeServiceImpl::new(
         Some(VectorIndex::from_provider(NonCountingHnsw(silent_hnsw))),
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: 64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             ..Default::default()
@@ -302,6 +305,7 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
     let backend = ClusteredTurboVecBackend::in_process(CoordinatorService::new(table));
 
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 0,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".into()],

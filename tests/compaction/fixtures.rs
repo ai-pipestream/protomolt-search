@@ -17,6 +17,7 @@ pub(crate) fn config(index_path: Option<PathBuf>, analysis: &str) -> NodeConfig 
         facet_fields: vec!["grp".into()],
         integer_fields: vec!["num".into(), "other".into()],
         numeric_fields: vec!["score".into()],
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     }
 }
