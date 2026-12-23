@@ -1,5 +1,6 @@
 //! What the Stage-2 reranker, the Matryoshka tier rescore and the SPLADE
-//! fan-out are handed, observed at the wire of the service they call.
+//! fan-out are handed, observed at the wire of the service they call, and
+//! which field a SPLADE query may score.
 #![cfg(feature = "net")]
 
 mod common;
@@ -13,6 +14,8 @@ mod reranker_text;
 mod scratch;
 #[path = "rerank_stage2/splade_fanout.rs"]
 mod splade_fanout;
+#[path = "rerank_stage2/splade_fields.rs"]
+mod splade_fields;
 #[path = "rerank_stage2/tap.rs"]
 mod tap;
 

@@ -131,6 +131,12 @@ impl CoordinatorServiceImpl {
         filter_cel: &str,
         finish_deadline_us: u64,
     ) -> Result<Vec<(u64, f32)>, Status> {
+        if field.is_empty() {
+            return Err(Status::invalid_argument(
+                "a SPLADE query requires a field: the indexed field whose SPLADE section is \
+                 scored",
+            ));
+        }
         // A caller that holds pinned read versions also holds the shard
         // list they were read from; only an unpinned call takes the map's.
         let coordinator = match self.query_read_versions {
@@ -185,7 +191,10 @@ impl CoordinatorServiceImpl {
         let mut known = Self::filter_known(&filters, mask.as_ref());
         let (tasks, asked) = self.spawn_splade_shards(&query, &filters, mask.as_ref(), &claims)?;
         let mut merged: Vec<(u64, f32)> = Vec::new();
+        let (mut field_known, mut splade_known) = (false, false);
         for (shard, reply) in Self::replies_in_shard_order("SPLADE scoring", tasks, &asked).await? {
+            field_known |= reply.field_known;
+            splade_known |= reply.splade_known;
             if StatsClaim::required(reply.stats_epoch, &reply.stats_incarnation)? != claims[shard] {
                 return Err(Status::failed_precondition(
                     "query data changed during SPLADE scoring; restart the query",
@@ -195,6 +204,7 @@ impl CoordinatorServiceImpl {
             merged.extend(reply.hits.into_iter().map(|hit| (hit.doc_id, hit.score)));
         }
         known.refuse_unknown(&filters)?;
+        refuse_unscorable_field(query.field, field_known, splade_known, asked.len())?;
         merged.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         merged.truncate(query.k);
         Ok(merged)
@@ -321,6 +331,35 @@ async fn within_deadline<T>(
         return Err(expired());
     }
     result
+}
+
+/// A field no asked shard indexes, or one no asked shard keeps a SPLADE
+/// section for, has nothing to score: zero hits would read as "no
+/// document matched". A field some shards lack is scored where it exists,
+/// as a BM25 field is. When placement pruning skipped every shard, none was
+/// asked and the filter alone empties the answer.
+fn refuse_unscorable_field(
+    field: &str,
+    field_known: bool,
+    splade_known: bool,
+    asked: usize,
+) -> Result<(), Status> {
+    if asked == 0 {
+        return Ok(());
+    }
+    if !field_known {
+        return Err(Status::invalid_argument(format!(
+            "no shard indexes field {field:?}: a SPLADE query on it would report no hits. \
+             Check the spelling, or the nodes' --bm25-fields."
+        )));
+    }
+    if !splade_known {
+        return Err(Status::invalid_argument(format!(
+            "field {field:?} has no SPLADE section on any shard: a SPLADE query on it would \
+             report no hits. Index SPLADE weights for it, or query it lexically."
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

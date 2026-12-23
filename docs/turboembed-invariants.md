@@ -41,6 +41,14 @@ heap reservation by the matching query terms' posting counts, using saturating
 arithmetic even for `usize::MAX`; admission and lower-document-id ties retain
 their existing behavior.
 
+A SPLADE request names its field; an empty field is refused by the
+coordinator and by `NodeService.ScoreSplade`, and does not mean `body`. Each
+shard reports `field_known` (it indexes the field) and `splade_known` (the
+field has a SPLADE section there). The coordinator refuses, naming the field,
+when no asked shard reports `field_known`, or none reports `splade_known`,
+because zero hits would read as no document matching. A field some shards
+lack is scored on the shards that have it, as a BM25 field is.
+
 ## Phrase queries
 
 A query lattice is expanded into complete alternative term sequences, capped

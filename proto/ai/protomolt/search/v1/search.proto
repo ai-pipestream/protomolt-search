@@ -8778,7 +8778,8 @@ message SpladeTermWeight {
 
 // Shard-side quantized u8/u16 SPLADE 128-doc Block-Max scoring request.
 message ScoreSpladeRequest {
-  // Indexed BM25/SPLADE field name ("body" when empty).
+  // REQUIRED: the indexed field whose SPLADE section is scored. An empty
+  // field is refused; it does not default to "body".
   string field = 1;
   repeated SpladeTermWeight query_weights = 2;
   float query_l1_slack = 3;
@@ -8812,6 +8813,10 @@ message ScoreSpladeResponse {
   bytes stats_incarnation = 9;
   bytes visibility_fingerprint = 10;
   repeated bool visibility_columns_known = 11;
+  // The shard indexes the field (field_known) and the field has a SPLADE
+  // section here. A coordinator refuses a query that no shard answers with
+  // field_known, or none with splade_known, instead of reporting no hits.
+  bool splade_known = 12;
 }
 
 // A shortlist to score in one retained Matryoshka tier.
