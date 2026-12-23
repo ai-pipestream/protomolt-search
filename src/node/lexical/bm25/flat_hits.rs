@@ -88,6 +88,7 @@ impl FlatRun<'_> {
         candidate: Option<bm25::CandidateHook>,
     ) -> Result<Vec<Bm25Hit>, Status> {
         let req = self.req;
+        let highlight = highlight_plan(view.store, req.highlight.as_ref())?;
         let chain = view.store.resolve_chain(&self.stages);
         let columns = ShardNumericRead(view.store);
         let filter = view.filter.map(|f| (f, &columns as &dyn NumericRead));
@@ -104,7 +105,7 @@ impl FlatRun<'_> {
             slot_offset: self.node.config.slot_offset,
             store: view.store,
             chain,
-            highlight: highlight_plan(view.store, req.highlight.as_ref())?,
+            highlight,
             projections: view.projections,
             query: [bm25::FieldQuery {
                 index: view.index,

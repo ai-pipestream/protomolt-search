@@ -56,19 +56,15 @@ fn run(
         }
         scan.advance(doc, false);
     }
-    Some(scan.finish(prune))
+    Some(scan.finish(controls.floor, prune))
 }
 
 /// Decode offsets for the matched `(field, term)` pairs in query order.
-fn matched(fields: &[FieldQuery<'_>], entry: &HeapEntry) -> Vec<super::FusedTermOffset> {
-    if entry.matched.is_empty() {
-        return Vec::new();
-    }
-    let pairs: Vec<_> = fields
-        .iter()
-        .enumerate()
-        .flat_map(|(field, query)| (0..query.terms.len()).map(move |term| (field, term)))
-        .collect();
+fn matched(
+    fields: &[FieldQuery<'_>],
+    pairs: &[(usize, usize)],
+    entry: &HeapEntry,
+) -> Vec<super::FusedTermOffset> {
     entry
         .matched
         .iter()
@@ -116,14 +112,29 @@ pub(super) fn flat(query: &Flat<'_>, request: TopK<'_>) -> Vec<ScoredDoc> {
         return docs;
     };
     entries
-        .iter()
-        .map(|entry| ScoredDoc {
-            doc_id: entry.doc_id,
-            score: entry.score,
-            term_offsets: matched(&fields, entry)
-                .into_iter()
-                .map(|(_, term, offsets)| (term, offsets))
-                .collect(),
+        .into_iter()
+        .map(|entry| {
+            let term_offsets = if controls.include_offsets {
+                entry
+                    .matched
+                    .iter()
+                    .map(|&term| {
+                        (
+                            term,
+                            query
+                                .store
+                                .posting_offsets(&query.terms[term], entry.doc_id),
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ScoredDoc {
+                doc_id: entry.doc_id,
+                score: entry.score,
+                term_offsets,
+            }
         })
         .collect()
 }
@@ -138,12 +149,25 @@ pub(super) fn fused(fields: &[FieldQuery<'_>], request: TopK<'_>) -> Vec<FusedDo
         hooks.emit_all(docs.iter().map(|doc| (doc.doc_id, doc.score)));
         return docs;
     };
+    let pairs: Vec<(usize, usize)> = if controls.include_offsets && !entries.is_empty() {
+        fields
+            .iter()
+            .enumerate()
+            .flat_map(|(field, query)| (0..query.terms.len()).map(move |term| (field, term)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     entries
-        .iter()
+        .into_iter()
         .map(|entry| FusedDoc {
             doc_id: entry.doc_id,
             score: entry.score,
-            term_offsets: matched(fields, entry),
+            term_offsets: if controls.include_offsets {
+                matched(fields, &pairs, &entry)
+            } else {
+                Vec::new()
+            },
         })
         .collect()
 }
