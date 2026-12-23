@@ -85,7 +85,7 @@ impl NodeAgent {
         // 4. Complete with the children as primaries.
         self.complete_split(&split, outputs).await?;
         // 5. Retire the source.
-        self.retire_split_source(&mut split)
+        self.retire_split_source(&mut split).await
     }
 
     /// The source: this node's primary copy at the planned generation,
@@ -338,7 +338,7 @@ impl NodeAgent {
     /// Mark the children ready and retire the source: it is no longer
     /// reported or served; a configured source keeps its files and a
     /// marker, a placed one is removed like a dropped copy.
-    fn retire_split_source(&self, split: &mut Split<'_>) -> Result<(), String> {
+    async fn retire_split_source(&self, split: &mut Split<'_>) -> Result<(), String> {
         let action = split.action;
         for child in &split.state.children {
             self.update_placed(&child.shard_id, |placed| {
@@ -349,7 +349,7 @@ impl NodeAgent {
         let retired = self.shards().remove(&action.shard_id);
         match retired {
             Some(shard) if shard.placed.is_some() => {
-                self.remove_placed(shard, &action.shard_id)?;
+                self.remove_placed(shard, &action.shard_id).await?;
             }
             Some(_) => {
                 let marker = retired_marker(&self.inner.config.data_dir, &action.shard_id);
