@@ -5,6 +5,13 @@ pipeline stage. Numbers cited were measured on the CourtListener corpus:
 9,740,254 opinions chunked into 86,633,399 passages (dim-256 vectors,
 8 shards of 10,829,174 chunks each) on one 121 GB build machine.
 
+The corpus measurements below are the July 2026 battery in
+[TEST_RESULTS.md](../TEST_RESULTS.md) and share its limits: probes taken
+from the indexed corpus (each probe's own row is a free top-1 hit, which
+raises recall and probably the pruning gains), 20 to 40 queries per
+configuration, and an engine from before sealed segments, mmap and HNSW.
+Read that page's opening note before quoting any of them.
+
 ## Measured results
 
 ![Exact search latency vs shard count](benchmarks/scaling_ladder.svg)
@@ -15,9 +22,10 @@ pipeline stage. Numbers cited were measured on the CourtListener corpus:
 
 ![Hedged replicas by failure mode](benchmarks/hedging_by_failure_mode.svg)
 
-Raw records: `sweep-8x-cb8192.jsonl`, `sweep-ladder.jsonl` (cluster_sweep),
-plus the `layout_equivalence` and `fp32_recall` example outputs. Charts
-regenerate from `benchmarks/make_charts.py`.
+The charts were drawn from `sweep-8x-cb8192.jsonl`, `sweep-ladder.jsonl`
+(cluster_sweep) and the `layout_equivalence` and `fp32_recall` example
+outputs, with `benchmarks/make_charts.py`. Those raw records are not in this
+repository, so the charts cannot be regenerated from it.
 
 ## Indexing
 

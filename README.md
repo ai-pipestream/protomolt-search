@@ -743,8 +743,10 @@ query so scoring is uniform.
 **Block-max pruning** (see `docs/block-max.md`): the v5 `.bm25` format
 stores per-term doc/occurrence/skip runs with two-level impact blocks
 (Lucene-style block-max), and scoring skips postings that provably
-cannot reach the running floor — bit-identical results, measured up to
-~70x on high-df terms at k=10. `Bm25SearchRequest.min_score` seeds the
+cannot reach the running floor, with bit-identical results. (An earlier
+version of this line quoted a ~70x speed-up on high-df terms; no run
+record for it is in the repository, so the number is withdrawn until one
+is.) `Bm25SearchRequest.min_score` seeds the
 whole fleet with a floor the client already holds (e.g. a previous
 query's `kth_best`, re-issued after appends); `min_score` and `kth_best`
 are additive, optional, and 0 means unseeded. `--block-max=false`
@@ -853,8 +855,11 @@ paragraph-ish blocks with exact original-text offsets.
    normalization matches the model's own `Normalize` stage (turbovec
    scores true dot products, so vectors must be unit-length).
    Outputs `chunks.ndjson` + `embeddings-static.bin`, both resumable.
-   Measured ~860 opinions/s (~9,000 chunks+vectors/s) — about 27x the
-   TEI embedding stage's ~326 chunks/s end-to-end.
+   On the build machine it ran at about 860 opinions/s (about 9,000
+   chunks and vectors per second). That is a run note: no run record is
+   in the repository, and the TEI path it was once compared with runs a
+   different, larger model (bge-m3), so the two speeds say nothing about
+   equal-quality embedding.
 2. **Ingest** (`court_ingest`): unchanged mechanics — joins chunks and
    embeddings on `(opinion_id, ordinal)`, contiguous blocks to N shards,
    provider fit + BroadcastVectorBackend, AddDocuments with `DocLineage`
@@ -888,8 +893,8 @@ stage skips work already present (`--limit` everywhere for slices).
 `examples/wiki_shakedown.rs` ingests a full corpus end-to-end: the
 bge-m3 embeddings + Simple English Wikipedia sentence pairs from the
 earlier Lucene/OpenSearch distributed testing
-(`/work/opensearch-grpc-knn/distributed_test_data/wikipedia/`, not
-copied into this repo). Format: per part, a `.bin` of big-endian
+(a local copy of the data from that earlier testing; it is not published
+with this repository, so this run cannot be repeated from public sources). Format: per part, a `.bin` of big-endian
 `i32 count | i32 dim | count × dim f32` (61077 x 1024 per part, 4
 parts) plus a one-sentence-per-line text file. The text files have no
 trailing newline, so `wc -l` says 61076; the final newline-less segment
@@ -1455,6 +1460,10 @@ segment images are mmap-backed by default and populate a bounded blocked-layout
 cache as searches touch them; writable tails remain heap-owned. See [Mapped vector images](docs/mmap-vectors.md).
 
 ## TODO
+
+The dated entries below are a work log. The timings and counts in them are
+run notes from the project's own machines unless an entry links a record
+under `docs/benchmarks/`; they are not reproducible benchmarks.
 
 - **2026-11-20 — Dense execution policy v2, staged bit-plane selection, and
   `OptimizeDensePolicy`.** `DenseExecutionPolicy` loads version-3 binary
@@ -2941,8 +2950,10 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   bearer principals; measured over TLS at k=10: vector 287 ms p50 (an
   exhaustive scan of every row), BM25 265 ms, hybrid 842 ms, and the dense
   quality profile exact at 5x expansion for k=10 through k=10,000 with the
-  selection flat near 300 ms through 10,000 candidates. Numbers, traps, and
-  the run history: `sea-of-slop-search-parity/design-notes/fleet-4-machine-plan-2026-09.md`.
+  selection flat near 300 ms through 10,000 candidates. These are run notes
+  from the project's private four-machine fleet: the run records are kept in
+  a notes repository that is not public, so the numbers cannot be checked
+  from this repository.
 - **Landed 2026-09-04: the tools dial a TLS fleet.** The verifier, the
   ingest driver, the console, and the measurement tools take `--tls-ca`,
   `--tls-client-cert`, `--tls-client-key`, `--tls-domain`, and

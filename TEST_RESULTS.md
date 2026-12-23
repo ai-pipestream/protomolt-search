@@ -4,6 +4,26 @@ First full-scale measurement round of pipestream-search: correctness,
 latency scaling, collaborative pruning, and quantization recall over the
 complete CourtListener opinion corpus. 2026-07-29/30.
 
+> **Read this first: the limits of these numbers.**
+> - The recall and pruning probes are vectors taken from the indexed
+>   corpus itself (`examples/fp32_recall.rs` takes every 4,000,037th
+>   record of the ingested embeddings file; `examples/cluster_sweep.rs`
+>   reads its probes from the same file). Each probe's own row is in the
+>   index, so it is a guaranteed top-1 hit, which raises recall (at k=10,
+>   one hit in ten is free). It also sets a near-maximal floor at once,
+>   which probably raises the floor-sharing reductions below; that second
+>   effect has not been measured.
+> - 20 recall probes and 40 latency queries per configuration: too few for
+>   stable tails.
+> - The engine was the July 2026 one, before sealed segments, mmap vector
+>   images and HNSW. Today's engine has not been re-measured this way.
+> - The raw run records (`sweep-*.jsonl`, the example outputs) are not in
+>   this repository, so the tables cannot be checked against them here.
+>
+> Treat every number on this page as a run note from one machine, not a
+> benchmark. A held-out-query measurement on the current engine is
+> tracked in issue #483; `benchmarks/ann` already uses held-out queries.
+
 ## Setup
 
 **Machine** (single host; every cluster layout ran on it):
