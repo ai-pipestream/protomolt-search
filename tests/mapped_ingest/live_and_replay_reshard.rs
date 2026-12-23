@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn routed_mapped_range(start: usize, end: usize) -> Vec<IngestMappedRequest> {
+pub(crate) fn routed_mapped_range(start: usize, end: usize) -> Vec<IngestMappedRequest> {
     std::iter::once(IngestMappedRequest {
         payload: Some(ingest_mapped_request::Payload::Bind(bind())),
     })
@@ -87,7 +87,7 @@ pub(crate) fn mock_analyzer(analysis: &str) -> Box<pipestream_search::reshard::A
     })
 }
 
-fn split_mapped_baseline(
+pub(crate) fn split_mapped_baseline(
     source_path: &std::path::Path,
     out_dir: &std::path::Path,
     analysis: &str,
