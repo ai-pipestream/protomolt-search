@@ -86,7 +86,6 @@ const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[
     ("tests/query_analysis_identity.rs", "new_at", 88),
     ("tests/query_analysis_identity.rs", "public_queries_carry_identity_through_scoring_sorting_boosts_and_membership", 122),
     ("tests/query_api/composites_and_validation.rs", "composites_execute_their_fusion_modes", 88),
-    ("tests/query_api/leaves_and_dense_modes.rs", "fp32_mode_reranks_a_persisted_mmap_candidate_pool", 196),
     ("tests/relay/fetches_and_bitmaps.rs", "bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap", 146),
     ("tests/relay/map_moves_and_route_health.rs", "a_map_move_refuses_the_decisions_pinned_under_the_older_map", 169),
     ("tests/relay/unary_cascade_and_boolean.rs", "unary_vector_search_through_relays_equals_the_flat_fanout", 96),
