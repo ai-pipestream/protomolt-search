@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Maximum `group_by` bucket cap accepted on one `AggregateRequest`.
+pub(crate) const MAX_AGGREGATE_GROUPS: u32 = 100_000;
+/// Maximum `CARDINALITY` distinct-value cap accepted on one `Aggregation`.
+pub(crate) const MAX_CARDINALITY_DISTINCT: u32 = 1_000_000;
+/// Maximum bucket cap accepted on one `HistogramSpec`.
+pub(crate) const MAX_HISTOGRAM_BUCKETS: u32 = 65_536;
+
 /// Compile the public projection list once at the coordinator, enforcing
 /// non-empty, request-unique names.
 pub(crate) fn compile_projections(
@@ -105,6 +112,12 @@ fn check_spec_counts(req: &crate::pb::AggregateRequest) -> Result<(), Status> {
             histograms.len()
         )));
     }
+    if req.max_groups > MAX_AGGREGATE_GROUPS {
+        return Err(Status::invalid_argument(format!(
+            "aggregate max_groups {} exceeds the maximum {MAX_AGGREGATE_GROUPS}",
+            req.max_groups
+        )));
+    }
     Ok(())
 }
 
@@ -132,6 +145,12 @@ fn compile_aggregation<'a>(
             "aggregation {:?}: max_distinct applies to CARDINALITY, not {}",
             a.name,
             crate::node::agg_op_name(op)
+        )));
+    }
+    if a.max_distinct > MAX_CARDINALITY_DISTINCT {
+        return Err(Status::invalid_argument(format!(
+            "aggregation {:?}: max_distinct {} exceeds the maximum {MAX_CARDINALITY_DISTINCT}",
+            a.name, a.max_distinct
         )));
     }
     let expr = crate::cel::compile_value(&a.expression).map_err(|e| {
@@ -162,6 +181,12 @@ fn compile_histogram<'a>(
         return Err(Status::invalid_argument(format!(
             "aggregation: duplicate aggregation name {:?}",
             h.name
+        )));
+    }
+    if h.max_buckets > MAX_HISTOGRAM_BUCKETS {
+        return Err(Status::invalid_argument(format!(
+            "histogram {:?}: max_buckets {} exceeds the maximum {MAX_HISTOGRAM_BUCKETS}",
+            h.name, h.max_buckets
         )));
     }
     let calendar = histogram_calendar(h)?;
