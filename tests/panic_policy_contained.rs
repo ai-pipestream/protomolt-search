@@ -246,3 +246,131 @@ fn a_panic_on_a_thread_an_annotator_starts_still_aborts() {
         "{stderr}"
     );
 }
+
+/// A gazetteer that panics when the query analyzer looks up the place
+/// name "Boomtown" and knows no other place. The one-pass query analyzer
+/// runs it inside its gazetteer annotator, so the panic is a real
+/// annotator panic, reached through a search.
+struct FragileGazetteer;
+
+impl turbo_geo::Gazetteer for FragileGazetteer {
+    fn lookup(&self, name: &str) -> Vec<turbo_geo::Entry<'_>> {
+        assert!(!name.contains("Boomtown"), "gazetteer bug on {name:?}");
+        Vec::new()
+    }
+    fn by_id(&self, _: &str, _: &str) -> Option<turbo_geo::Entry<'_>> {
+        None
+    }
+    fn by_region(&self, _: turbo_geo::RegionCode) -> Option<turbo_geo::Entry<'_>> {
+        None
+    }
+    fn sources(&self) -> Vec<&str> {
+        Vec::new()
+    }
+    fn fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+/// One turbo-analyzed shard of two documents behind a coordinator whose
+/// one-pass query analyzer holds [`FragileGazetteer`].
+async fn fragile_cluster() -> pipestream_search::coordinator::CoordinatorServiceImpl {
+    use pipestream_search::analyzer::{body_spec, TURBO_ANALYSIS_BACKEND};
+    use pipestream_search::coordinator::CoordinatorServiceImpl;
+    use pipestream_search::link::NodeLink;
+    use pipestream_search::node::{NodeConfig, NodeServiceImpl};
+    use pipestream_search::pb::AddDocumentsRequest;
+    use std::sync::Arc;
+
+    let config = NodeConfig {
+        analysis_addr: Some(TURBO_ANALYSIS_BACKEND.into()),
+        ..Default::default()
+    };
+    let node = Arc::new(NodeServiceImpl::new(None, config));
+    let docs =
+        ["lithium batteries shipped", "copper wire shipped"].map(|text| AddDocumentsRequest {
+            text: text.into(),
+            analysis: Some(body_spec()),
+            ..Default::default()
+        });
+    NodeLink::local(Arc::clone(&node))
+        .add_documents(tokio_stream::iter(docs))
+        .await
+        .unwrap();
+    let analyzer = turbo_client::OnePassQueryBuilder::new()
+        .with_gazetteer(Arc::new(FragileGazetteer))
+        .build()
+        .unwrap();
+    CoordinatorServiceImpl::with_local_nodes(vec![node])
+        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default())
+        .with_one_pass_query(analyzer, Default::default())
+}
+
+/// A lexical search for `text`.
+async fn lexical(
+    coordinator: &pipestream_search::coordinator::CoordinatorServiceImpl,
+    text: &str,
+) -> Result<pipestream_search::pb::QueryResponse, tonic::Status> {
+    use pipestream_search::pb::search_service_server::SearchService as _;
+    use pipestream_search::pb::{search_query, selection_query, LexicalQuery, QueryRequest};
+    use pipestream_search::pb::{SearchQuery, SelectionQuery};
+    let query = search_query::Query::Lexical(LexicalQuery {
+        text: text.into(),
+        analysis: Some(pipestream_search::analyzer::body_spec()),
+        ..Default::default()
+    });
+    let request = QueryRequest {
+        k: 10,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Search(SearchQuery {
+                id: "lex".into(),
+                query: Some(query),
+            })),
+        }),
+        ..Default::default()
+    };
+    coordinator
+        .query(tonic::Request::new(request))
+        .await
+        .map(tonic::Response::into_inner)
+}
+
+#[test]
+fn contained_query_annotator_panic() {
+    if !in_child("contained_query_annotator_panic") {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let coordinator = fragile_cluster().await;
+        let failed = lexical(&coordinator, "lithium shipped to Boomtown")
+            .await
+            .unwrap_err();
+        assert_eq!(failed.code(), tonic::Code::Internal, "{failed:?}");
+        assert!(failed.message().contains("panicked"), "{failed:?}");
+        let served = lexical(&coordinator, "lithium shipped").await.unwrap();
+        assert_eq!(served.hits.len(), 2, "{served:?}");
+        assert_eq!(served.hits[0].doc_id, 0, "{served:?}");
+    });
+    eprintln!("the next search was served after the contained query panic");
+}
+
+#[test]
+fn a_query_annotator_panic_fails_that_search_as_internal_and_the_next_is_served() {
+    let (status, stderr) = child("contained_query_annotator_panic");
+    assert!(
+        status.success(),
+        "the process went down: {status}: {stderr}"
+    );
+    assert!(stderr.contains("gazetteer bug on \"Boomtown\""), "{stderr}");
+    assert!(stderr.contains(CONTAINED_NOTICE), "{stderr}");
+    assert!(!stderr.contains(ABORT_NOTICE), "{stderr}");
+    assert!(
+        stderr.contains("the next search was served after the contained query panic"),
+        "{stderr}"
+    );
+}

@@ -107,6 +107,9 @@ pub struct MockAnalysis {
     /// Count of `AnalyzeStream` sessions opened.
     pub stream_opens: Arc<AtomicUsize>,
     unary_delay: Option<(Duration, AnalysisDelayProbe)>,
+    /// A `LayerErrorKind` the unary call reports as a failed step, before
+    /// its `Complete`, for a document whose text contains [`FAILING_TEXT`].
+    step_failure: Option<turbo_client::proto::result::LayerErrorKind>,
     /// Optional semaphore holding `AnalyzeStream` open after its last result.
     pub stream_end_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Optional accelerator slot every streamed document and every rerank
@@ -125,6 +128,7 @@ impl Default for MockAnalysis {
             unary_calls: Arc::new(AtomicUsize::new(0)),
             stream_opens: Arc::new(AtomicUsize::new(0)),
             unary_delay: None,
+            step_failure: None,
             stream_end_gate: None,
             lanes: None,
         }
@@ -198,6 +202,23 @@ pub async fn start_mock_analysis_delayed(
     })
     .await;
     (address, handle, probe)
+}
+
+/// The text that makes [`start_mock_analysis_failing_step`]'s mock report
+/// a failed step.
+pub const FAILING_TEXT: &str = "boom";
+
+/// A normal mock whose unary `AnalyzeDocumentProgressive` call, for a
+/// document containing [`FAILING_TEXT`], reports a failed step of `kind`
+/// and still sends the `Complete` graph, as the real sidecar does.
+pub async fn start_mock_analysis_failing_step(
+    kind: turbo_client::proto::result::LayerErrorKind,
+) -> (String, JoinHandle<Result<(), TransportError>>) {
+    start_mock(MockAnalysis {
+        step_failure: Some(kind),
+        ..Default::default()
+    })
+    .await
 }
 
 /// [`start_mock_analysis`] modeling an analysis server with NO NER/geo

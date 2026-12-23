@@ -44,6 +44,20 @@ pub(crate) fn remote_client_err_to_status(
     inspect_remote_client_err(&client.config().endpoint, err)
 }
 
+/// The status for an analysis library error, by what caused it. Only an
+/// input over an annotator's size limit, or source text too long for its
+/// offsets, is the caller's: INVALID_ARGUMENT. Every other kind, an
+/// annotator's failure or a panic the library contained among them, is a
+/// defect on the server side: INTERNAL, so the caller neither gets the
+/// blame nor stops retrying elsewhere.
+pub(crate) fn analysis_error_status(context: &str, err: &turbo_analysis::Error) -> Status {
+    use turbo_analysis::Error as E;
+    match err {
+        E::OverLimit { .. } | E::Source(_) => Status::invalid_argument(format!("{context}: {err}")),
+        _ => Status::internal(format!("{context}: {err}")),
+    }
+}
+
 #[cfg(not(feature = "net"))]
 pub(super) fn sidecar_needs_net(addr: &str) -> Status {
     Status::failed_precondition(format!(

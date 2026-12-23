@@ -64,6 +64,7 @@ pub use spec::{
 };
 pub use spec_convert::turbo_field_config;
 pub(crate) use spec_convert::validate_native_spec;
+pub(crate) use status::analysis_error_status;
 #[cfg(feature = "net")]
 pub(crate) use status::{inspect_remote_status, remote_client_err_to_status};
 pub use stream::{AnalyzeStream, AnalyzeSubmit};

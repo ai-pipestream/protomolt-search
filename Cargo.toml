@@ -162,6 +162,11 @@ tonic-prost-build = "0.14"
 
 [dev-dependencies]
 turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7335c7a4540b85af62e15de89a5f3418dda7c70f", default-features = false }
+# tests/panic_policy_contained.rs gives the one-pass query analyzer a
+# gazetteer that panics on one name, the only seam where a test's own code
+# runs inside a real query annotator. Already in the tree through
+# turbo-client; TEST-ONLY.
+turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7335c7a4540b85af62e15de89a5f3418dda7c70f" }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.

@@ -8,8 +8,8 @@ use tonic::transport::Channel;
 use tonic::Status;
 use turbo_client::proto::result::analysis_service_client::AnalysisServiceClient;
 use turbo_client::proto::result::{
-    analyze_progressive_event, AnalyzePipelineRequest, DocumentGraphResponse, OffsetMode,
-    PiiOutputOptions, ProjectSearchDocumentRequest,
+    analyze_progressive_event, AnalysisStepFailure, AnalyzePipelineRequest, DocumentGraphResponse,
+    LayerErrorKind, OffsetMode, PiiOutputOptions, ProjectSearchDocumentRequest,
 };
 
 use super::pool::remote_client_for;
@@ -95,8 +95,14 @@ pub(super) async fn analyze_document_remote(
         .await
         .map_err(|s| inspect_remote_status(addr, s))?
     {
-        if let Some(analyze_progressive_event::Event::Complete(done)) = ev.event {
-            graph_resp = Some(done);
+        match ev.event {
+            Some(analyze_progressive_event::Event::Complete(done)) => graph_resp = Some(done),
+            Some(analyze_progressive_event::Event::StepFailed(failed)) => {
+                if let Some(status) = step_failure_status(addr, &failed) {
+                    return Err(status);
+                }
+            }
+            _ => {}
         }
     }
     let done = graph_resp.ok_or_else(|| {
@@ -114,6 +120,33 @@ pub(super) async fn analyze_document_remote(
         vocab: None,
     };
     decode_graph_response(link, session, done).await
+}
+
+/// The status a failed progressive step gives the request, or `None` for
+/// a step that declined the document or was skipped after another step's
+/// failure (that failure is reported on its own). A failed step leaves the
+/// document without a layer the analysis needs, so the request fails
+/// rather than being answered from part of the analysis. Only an input
+/// over a limit or source bytes the sidecar refused is the caller's:
+/// INVALID_ARGUMENT. Any other failure, an annotator panic the sidecar
+/// contained among them, is INTERNAL.
+fn step_failure_status(addr: &str, failed: &AnalysisStepFailure) -> Option<Status> {
+    let kind = failed
+        .error
+        .as_ref()
+        .and_then(|e| LayerErrorKind::try_from(e.kind).ok())
+        .unwrap_or(LayerErrorKind::Unspecified);
+    let message = failed.failure.as_ref().map_or("", |f| f.message.as_str());
+    let text = format!(
+        "analysis sidecar {addr}: step {:?} failed ({}): {message}",
+        failed.step_id,
+        kind.as_str_name()
+    );
+    match kind {
+        LayerErrorKind::Declined | LayerErrorKind::Upstream => None,
+        LayerErrorKind::Limit | LayerErrorKind::Source => Some(Status::invalid_argument(text)),
+        _ => Some(Status::internal(text)),
+    }
 }
 
 /// Turns one document graph response into an [`AnalyzedDoc`]: a mock graph

@@ -40,6 +40,12 @@ impl Node {
             .arg(format!("--index={}", index.display()))
             .arg(format!("--collection={collection}"))
             .arg("--vector-field=vector")
+            .args([
+                "--vector-embedding-model=panic-policy-unit-vectors",
+                "--vector-embedding-dims=8",
+                "--vector-embedding-similarity=dot_product",
+                "--vector-embedding-normalize=false",
+            ])
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap())
             .spawn_guarded()
