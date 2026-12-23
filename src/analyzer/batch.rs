@@ -90,7 +90,9 @@ async fn open_stream(
     }
 }
 
-async fn join_all<F: std::future::Future>(futures: &mut [std::pin::Pin<Box<F>>]) -> Vec<F::Output> {
+pub(crate) async fn join_all<F: std::future::Future>(
+    futures: &mut [std::pin::Pin<Box<F>>],
+) -> Vec<F::Output> {
     let mut done: Vec<Option<F::Output>> = (0..futures.len()).map(|_| None).collect();
     let mut remaining = futures.len();
     std::future::poll_fn(|cx| {
