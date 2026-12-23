@@ -66,7 +66,7 @@ built-in default.
 ## When a process panics
 
 A panic in a serving `pipestream-search` process ends the process, in every
-role and on every thread. Standard error gets Rust's panic report (the message,
+role and on every thread, with the one exception below. Standard error gets Rust's panic report (the message,
 the source location, and a backtrace when `RUST_BACKTRACE=1`), then the line
 `a panic ends the serving process: aborting so the supervisor restarts it`, and
 the process aborts. It dies on `SIGABRT` (a shell shows status 134, systemd
@@ -83,10 +83,24 @@ the panic stays poisoned, every later request that takes it panics on the
 poison, and the process keeps its listeners and its lease, so nothing would
 restart it.
 
-The policy has no exceptions, and that includes a panic some layer would have
-caught. The text analysis library contains a panic in one of its analysis
-steps and fails only the document or the query text that caused it; in a
-serving process the same panic ends the process before that layer sees it.
+The policy has one exception: a panic that the text analysis library contains.
+The library catches a panic in one of its analysis steps (an annotator, a
+filter, a projection, a step of its scheduler) and tells the process so on the
+thread that panicked, which is the thread the step ran on, its own workers
+included. That panic is reported on standard error as usual, followed by
+`the analysis library contains this panic: the one document or query fails, the
+process keeps serving`, and the process goes on. No engine lock is held while
+the library analyzes text, so nothing is left poisoned.
+
+Usually the ingest of that document fails, or the query returns an error. In
+three cases the library recovers and the request succeeds anyway: a panic while
+it works out a result's provenance, a panic in a batch whose rerun of the one
+document succeeds, and a panic in a spliced run whose rerun of the whole
+document succeeds. The notice still appears for those.
+
+Every other panic still aborts: one in the engine's own code around the
+library, and one on a thread that an annotator starts for itself, which the
+library does not watch.
 
 Run every serving process under a supervisor that restarts it after an abnormal
 exit (`Restart=on-failure` under systemd, a restart policy on a container). The

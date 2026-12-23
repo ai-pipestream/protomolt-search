@@ -13,6 +13,18 @@
 //! what is durable. A `catch_unwind` on the panic's way never runs either:
 //! a layer that would have contained the panic ends with the process.
 //!
+//! One kind of panic is left to unwind: a panic inside the text analysis
+//! library (`turbo-analysis`) at a point where the library catches it and
+//! turns it into the error of the one document or query that caused it.
+//! The library says so through `turbo_analysis::panic_is_contained`, asked
+//! on the thread that panicked: its own workers count, a thread an
+//! annotator starts for itself does not, and a panic there aborts. No
+//! engine lock is held across those calls, so nothing is left poisoned and
+//! the process keeps serving. Contained is not the same as failed: in a few
+//! documented cases (provenance, a batch or spliced rerun that succeeds)
+//! the library recovers and the request succeeds. The panic is still
+//! reported on standard error, followed by [`CONTAINED`].
+//!
 //! This is wiring for a binary's entry point. Nothing in the library
 //! installs it, so an embedding host keeps its own handling.
 
@@ -22,12 +34,22 @@ use std::io::Write as _;
 pub(crate) const NOTICE: &str =
     "a panic ends the serving process: aborting so the supervisor restarts it";
 
+/// What the process says, after the panic report, when the analysis
+/// library contains the panic and the process goes on serving.
+pub(crate) const CONTAINED: &str =
+    "the analysis library contains this panic: the one document or query fails, the process keeps serving";
+
 /// End this process on its first panic, on whichever thread: the hook in
 /// place reports the panic, then the process aborts without unwinding.
+/// A panic the analysis library contains is reported and left to it.
 pub fn install() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         report(panic);
+        if turbo_analysis::panic_is_contained() {
+            let _ = writeln!(std::io::stderr(), "{CONTAINED}");
+            return;
+        }
         // A notice that cannot be written does not stop the abort.
         let _ = writeln!(std::io::stderr(), "{NOTICE}");
         std::process::abort();
