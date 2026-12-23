@@ -13,6 +13,9 @@ use pipestream_search::turbo_bridge::splade::{
 mod scratch;
 use scratch::scratch_path;
 
+#[path = "splade_invariants/cost.rs"]
+mod cost;
+
 fn direct_field(scale_bits: u32, postings: BTreeMap<String, Vec<(u32, u16)>>) -> SpladeFieldIndex {
     let mut field = SpladeFieldIndex::default();
     field.scale_bits = scale_bits;
@@ -468,6 +471,11 @@ fn a_section_whose_headers_no_longer_read_is_an_error_not_an_empty_answer() {
 
 /// A saved `.bm25` with a SPLADE body field: four docs over terms `a`, `b`.
 fn saved_splade_store(path: &std::path::Path) {
+    saved_splade_store_from(path, 10);
+}
+
+/// [`saved_splade_store`] with term `a`'s impacts starting at `a_base`.
+fn saved_splade_store_from(path: &std::path::Path, a_base: u16) {
     let scale_bits = 1.0_f32.to_bits();
     let mut store = Bm25Store::new();
     for doc in 0..4_u16 {
@@ -478,7 +486,7 @@ fn saved_splade_store(path: &std::path::Path) {
                 fields: vec![AnalyzedField {
                     terms: vec![("doc".into(), 1, Vec::new())],
                     length: 1,
-                    splade: vec![("a".into(), 10 + doc), ("b".into(), 20 + doc)],
+                    splade: vec![("a".into(), a_base + doc), ("b".into(), 20 + doc)],
                     splade_scale_bits: scale_bits,
                     ..Default::default()
                 }],
