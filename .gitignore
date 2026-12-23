@@ -24,3 +24,7 @@ deploy/court-e2e/.env
 # Android device-test configuration caches and reports
 mobile/android/device-tests/.gradle/
 mobile/android/device-tests/build/
+
+# Captured command output. Published benchmark results keep theirs.
+*.log
+!/benchmarks/ann/results/**/*.log

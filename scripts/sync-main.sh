@@ -91,11 +91,11 @@ url_of() { # side -> its git URL
   case $1 in forgejo) printf '%s' "$SYNC_FORGEJO_URL" ;; github) printf '%s' "$SYNC_GITHUB_URL" ;; esac
 }
 
-# What to check when a side denies a fast-forward.
+# What to check when a side denies a fast-forward, and the secret to fix.
 denied_hint() { # side
   case $1 in
-    forgejo) printf 'Forgejo refuses pushes to a protected branch made with a workflow token; FORGEJO_TOKEN must be a user token that can push %s.' "$branch" ;;
-    github) printf 'GITHUB_FORWARD_TOKEN needs contents write, and workflows write for commits that change .github/workflows.' ;;
+    forgejo) printf 'Forgejo refuses pushes to a protected branch made with a workflow token; FORGEJO_TOKEN must be a user token that can push %s. The sync-main workflow takes it from the organisation secret LOCAL_GIT_SYNC_TOKEN, and uses its own token when that secret is missing.' "$branch" ;;
+    github) printf 'GITHUB_FORWARD_TOKEN needs contents write, and workflows write for commits that change .github/workflows. The sync-main workflow takes it from the organisation secret GH_FORWARD_TOKEN.' ;;
   esac
 }
 
