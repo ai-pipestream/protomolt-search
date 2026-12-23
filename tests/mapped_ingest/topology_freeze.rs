@@ -125,6 +125,8 @@ async fn a_freeze_dropped_behind_a_routed_ingest_leaves_no_cutover_pending() {
     assert!(refusal.contains("frozen writes"), "{refusal}");
     let second = freeze(&coordinator, 11).await.unwrap_err();
     assert_eq!(second.code(), Code::AlreadyExists, "{second}");
+    let refusal = reload(12).expect_err("a refused freeze leaves the granted one in place");
+    assert!(refusal.contains("frozen writes"), "{refusal}");
     publish(&coordinator, &addr, granted.cutover_token, 12).await;
     assert_eq!(coordinator.current_topology_generation(), 12);
     reload(13).expect("a published cutover is over");
