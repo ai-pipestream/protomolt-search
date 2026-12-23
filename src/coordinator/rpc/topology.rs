@@ -26,19 +26,13 @@ impl CoordinatorServiceImpl {
                     self.current_topology_generation()
                 )));
             }
-            if self
-                .cutover_pending
-                .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
-                .is_err()
-            {
+            let Some(pending) = PendingCutover::claim(&self.cutover_pending) else {
                 return Err(Status::already_exists(
                     "another topology cutover is already pending",
                 ));
-            }
-            let guard = self.write_gate.clone().write_owned().await;
+            };
+            let writes = self.write_gate.clone().write_owned().await;
             if requested != self.current_topology_generation() {
-                self.cutover_pending.store(false, AtomicOrdering::Release);
-                drop(guard);
                 return Err(Status::failed_precondition(
                     "topology changed while the write barrier was being acquired",
                 ));
@@ -47,7 +41,11 @@ impl CoordinatorServiceImpl {
             *self
                 .cutover_guard
                 .lock()
-                .expect("cutover guard mutex poisoned") = Some((token, guard));
+                .expect("cutover guard mutex poisoned") = Some(CutoverLease {
+                token,
+                _writes: writes,
+                _pending: pending,
+            });
             Ok(Response::new(FreezeTopologyWritesResponse {
                 topology_generation: requested,
                 cutover_token: token,
@@ -82,18 +80,17 @@ impl CoordinatorServiceImpl {
                 .cutover_guard
                 .lock()
                 .expect("cutover guard mutex poisoned");
-            let Some((token, _)) = held.as_ref() else {
+            let Some(lease) = held.as_ref() else {
                 return Err(Status::failed_precondition(
                     "no topology cutover write freeze is active",
                 ));
             };
-            if *token != req.cutover_token {
+            if lease.token != req.cutover_token {
                 return Err(Status::permission_denied("cutover token does not match"));
             }
             self.publish_topology_inner(req.generation, routes, tree.as_ref())
                 .map_err(Status::invalid_argument)?;
             held.take();
-            self.cutover_pending.store(false, AtomicOrdering::Release);
             Ok(Response::new(PublishTopologyResponse {
                 topology_generation: req.generation,
             }))
@@ -112,16 +109,15 @@ impl CoordinatorServiceImpl {
                 .cutover_guard
                 .lock()
                 .expect("cutover guard mutex poisoned");
-            let Some((expected, _)) = held.as_ref() else {
+            let Some(lease) = held.as_ref() else {
                 return Err(Status::failed_precondition(
                     "no topology cutover write freeze is active",
                 ));
             };
-            if *expected != token {
+            if lease.token != token {
                 return Err(Status::permission_denied("cutover token does not match"));
             }
             held.take();
-            self.cutover_pending.store(false, AtomicOrdering::Release);
             Ok(Response::new(AbortTopologyCutoverResponse {
                 topology_generation: self.current_topology_generation(),
             }))

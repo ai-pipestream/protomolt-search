@@ -18,6 +18,8 @@ mod split;
 
 use rig::{Rig, Side};
 
+const SYNC_WORKFLOW: &str = include_str!("../.forgejo/workflows/sync-main.yml");
+
 #[test]
 fn equal_mains_move_nothing_and_call_no_api() {
     let rig = Rig::new("equal");
@@ -84,11 +86,19 @@ fn a_denied_push_that_left_main_in_place_fails_at_once() {
             "{}",
             run.transcript()
         );
-        let hint = match behind {
-            Side::Forgejo => "FORGEJO_TOKEN must be a user token",
-            Side::Github => "GITHUB_FORWARD_TOKEN needs contents write",
+        let (hint, secret) = match behind {
+            Side::Forgejo => ("FORGEJO_TOKEN must be a user token", "LOCAL_GIT_SYNC_TOKEN"),
+            Side::Github => (
+                "GITHUB_FORWARD_TOKEN needs contents write",
+                "GH_FORWARD_TOKEN",
+            ),
         };
         assert!(run.stderr.contains(hint), "{}", run.transcript());
+        // The hint names the secret an operator sets, not only the variable
+        // the workflow passes it in.
+        let named = format!("organisation secret {secret}");
+        assert!(run.stderr.contains(&named), "{}", run.transcript());
+        assert!(SYNC_WORKFLOW.contains(&format!("secrets.{secret} ")));
         assert!(!run.stdout.contains("attempt 2"), "{}", run.transcript());
         assert_eq!(rig.api_calls(), Vec::<String>::new());
     }

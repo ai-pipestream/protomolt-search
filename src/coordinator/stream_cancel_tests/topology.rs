@@ -162,6 +162,42 @@ async fn cutover_barrier_publishes_a_new_shard_count_atomically() {
     assert_eq!(aborted.topology_generation, 5);
 }
 
+/// A reload that passed the cutover check just before a freeze claimed the
+/// cutover publishes while that freeze waits: the freeze is refused, and
+/// neither the write gate nor the claim outlives it.
+#[tokio::test]
+async fn a_freeze_overtaken_by_a_newer_topology_is_refused_and_leaves_nothing_held() {
+    let coordinator = CoordinatorServiceImpl::new(vec!["old".to_string()])
+        .with_topology_generation(4)
+        .with_hot_topology(vec![Some((0, u64::MAX))])
+        .unwrap();
+    let write = coordinator.write_gate.clone().read_owned().await;
+    let mut freeze = SearchService::freeze_topology_writes(
+        &coordinator,
+        Request::new(FreezeTopologyWritesRequest {
+            collection: String::new(),
+            required_topology_generation: 4,
+        }),
+    );
+    let waiting = std::future::poll_fn(|cx| {
+        let polled = std::future::Future::poll(freeze.as_mut(), cx);
+        std::task::Poll::Ready(polled.is_pending())
+    });
+    assert!(waiting.await, "the freeze waits for the open write");
+    coordinator
+        .publish_topology_inner(5, vec![route("new", 0, u64::MAX)], None)
+        .unwrap();
+    drop(write);
+
+    let refusal = freeze.await.unwrap_err();
+    assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
+    assert!(refusal.message().contains("topology changed"), "{refusal}");
+    assert!(coordinator.write_gate.try_read().is_ok());
+    coordinator
+        .reload_topology(6, vec![route("newer", 0, u64::MAX)], None)
+        .unwrap();
+}
+
 #[test]
 fn stable_product_keys_route_deterministically() {
     let split = u64::MAX / 2;

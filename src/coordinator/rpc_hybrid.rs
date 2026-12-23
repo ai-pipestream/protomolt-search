@@ -221,8 +221,7 @@ fn hybrid_rpc_legs(
     if !matches!(
         options.fusion_mode(),
         FusionMode::Cascade | FusionMode::Unspecified
-    ) || (options.leg_k == 0 && options.rrf_k > 0.0)
-    {
+    ) {
         knobs.check_depth(leg_k, "leg_k")?;
     }
     let legs = HybridLegs {

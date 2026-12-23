@@ -48,8 +48,7 @@ fn check_hybrid_auxiliary_depths(
         } else if !matches!(
             legs.fusion_mode(),
             crate::pb::FusionMode::Cascade | crate::pb::FusionMode::Unspecified
-        ) || (legs.rrf_k.is_finite() && legs.rrf_k > 0.0)
-        {
+        ) {
             let rrf = if legs.rrf_k == 0.0 {
                 crate::fusion::DEFAULT_RRF_K
             } else if legs.rrf_k.is_finite() && legs.rrf_k > 0.0 {
