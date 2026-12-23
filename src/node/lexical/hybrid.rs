@@ -292,6 +292,7 @@ impl NodeServiceImpl {
             vector_read: VectorRead::leg(
                 k > 0 && !req.vector.is_empty(),
                 &req.vector_field,
+                &req.embedding_model,
                 req.read_context.as_ref(),
             ),
             include_rerank_candidate: req.include_rerank_candidate,

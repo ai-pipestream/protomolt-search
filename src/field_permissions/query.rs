@@ -204,6 +204,7 @@ impl FieldScope {
                 filter_strategy: _,
                 field,
                 query_text: _,
+                embedding_model: _,
             })) => {
                 self.vector(field)?;
                 if explain {

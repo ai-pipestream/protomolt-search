@@ -49,7 +49,7 @@ impl CoordinatorServiceImpl {
             }
             let grpc_budget = crate::relay::grpc_timeout(request.metadata());
             let req = request.into_inner();
-            access::require_vector_field(&req.field)?;
+            access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let (mut response, _) = scoped.search_with_evidence(req, false).await?;
@@ -70,7 +70,7 @@ impl CoordinatorServiceImpl {
         exact_fp32_scan: bool,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         if !req.field.is_empty() {
-            let scoped = self.for_vector_field(&req.field)?;
+            let scoped = self.for_vector_field(&req.field, &req.embedding_model)?;
             req.field.clear();
             return Box::pin(scoped.search_with_evidence(req, exact_fp32_scan)).await;
         }

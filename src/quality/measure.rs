@@ -143,10 +143,11 @@ pub struct MeasureSpec<'a> {
 }
 
 impl<'a> MeasureSpec<'a> {
-    fn probe(&self, vector: &'a [f32], index: usize) -> report::Probe<'a> {
+    fn probe<'s>(&'s self, vector: &'s [f32], index: usize) -> report::Probe<'s> {
         report::Probe {
             vector,
             field: self.field,
+            embedding_model: &self.embedding_model,
             index,
         }
     }

@@ -61,6 +61,7 @@ impl CoordinatorServiceImpl {
             field_permissions: None,
             query_read_versions: None,
             vector_read_field: None,
+            vector_read_model: None,
             #[cfg(feature = "net")]
             clustered_vectors: None,
             clustered_vector_field: String::new(),

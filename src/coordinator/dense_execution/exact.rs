@@ -80,11 +80,12 @@ impl CoordinatorServiceImpl {
         vector: &[f32],
         ids: &[u64],
         field: &str,
+        model: &str,
     ) -> Result<super::super::ExactRerankScores, Status> {
-        self.for_vector_field(field)?;
+        self.for_vector_field(field, model)?;
         if self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.exact_vector_scores(vector, ids, field)).await;
+            let result = Box::pin(pinned.exact_vector_scores(vector, ids, field, model)).await;
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
@@ -100,7 +101,7 @@ impl CoordinatorServiceImpl {
         requested.sort_unstable();
         requested.dedup();
         let logical_bytes = self.rerank_logical_bytes(requested.len(), vector.len())?;
-        let tasks = self.spawn_exact_rescore(vector, &requested, field)?;
+        let tasks = self.spawn_exact_rescore(vector, &requested, field, model)?;
         let mut fold = RescoreFold {
             scores: HashMap::with_capacity(requested.len()),
             observed_bytes: 0,
@@ -143,6 +144,7 @@ impl CoordinatorServiceImpl {
         vector: &[f32],
         requested: &[u64],
         field: &str,
+        model: &str,
     ) -> Result<Vec<RescoreTask>, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, addr) in self.node_addrs.iter().enumerate() {
@@ -152,6 +154,7 @@ impl CoordinatorServiceImpl {
             let claim = self.query_read_versions.as_ref().expect("pinned reads")[shard];
             let request = ExactVectorRescoreRequest {
                 field: field.into(),
+                embedding_model: model.into(),
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),

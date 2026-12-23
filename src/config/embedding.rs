@@ -31,7 +31,7 @@ const FLAGS: [&str; 4] = [
 ];
 
 /// `dot_product`, `max_inner_product` or `cosine`, spelled exactly.
-fn similarity(text: &str, at: &str) -> Result<Similarity, String> {
+pub(crate) fn similarity(text: &str, at: &str) -> Result<Similarity, String> {
     match text {
         "dot_product" => Ok(Similarity::DotProduct),
         "max_inner_product" => Ok(Similarity::MaxInnerProduct),

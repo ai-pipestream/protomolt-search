@@ -351,6 +351,8 @@ pub struct CoordinatorServiceImpl {
     /// them at the read boundary as well.
     query_read_versions: Option<Arc<Vec<StatsClaim>>>,
     vector_read_field: Option<String>,
+    /// The embedding model the query vector of that read came from.
+    vector_read_model: Option<String>,
     /// Optional distributed vector collection. The product coordinator calls
     /// it once as one provider; it never learns or re-fans its shard topology.
     #[cfg(feature = "net")]

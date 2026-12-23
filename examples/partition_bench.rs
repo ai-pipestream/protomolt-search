@@ -233,6 +233,7 @@ fn dense(vector: Vec<f32>) -> SelectionQuery {
     let execution_mode = pipestream_search::pb::DenseExecutionMode::Exhaustive as i32;
     let q = DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector,
         execution_mode,
         ..Default::default()

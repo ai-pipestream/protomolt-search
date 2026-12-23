@@ -34,6 +34,7 @@ async fn one_query(addr: &str, vector: Vec<f32>, k: u32) -> usize {
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k,
             vector,

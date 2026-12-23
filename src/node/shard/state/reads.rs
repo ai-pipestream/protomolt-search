@@ -4,10 +4,12 @@
 use super::*;
 
 /// What one request reads from a shard's vectors: the field it names, absent
-/// only when the request runs no vector leg, and its admitted read context.
+/// only when the request runs no vector leg, the embedding model its query
+/// vector came from, and its admitted read context.
 #[derive(Clone, Copy)]
 pub(in crate::node) struct VectorRead<'a> {
     pub(in crate::node) field: Option<&'a str>,
+    pub(in crate::node) model: &'a str,
     pub(in crate::node) context: Option<&'a crate::pb::VectorReadContext>,
 }
 
@@ -15,9 +17,19 @@ impl<'a> VectorRead<'a> {
     /// A scan: the vector leg always runs.
     pub(in crate::node) fn scan(
         field: &'a str,
+        model: &'a str,
         context: Option<&'a crate::pb::VectorReadContext>,
     ) -> Self {
-        Self::leg(true, field, context)
+        Self::leg(true, field, model, context)
+    }
+
+    /// The scan a stream search's Start asks for.
+    pub(in crate::node) fn of_stream(start: &'a crate::pb::StartStreamSearch) -> Self {
+        Self::scan(
+            &start.vector_field,
+            &start.embedding_model,
+            start.read_context.as_ref(),
+        )
     }
 
     /// The vector leg of a hybrid shard request.
@@ -25,6 +37,7 @@ impl<'a> VectorRead<'a> {
         Self::leg(
             req.k > 0 && !req.vector.is_empty(),
             &req.vector_field,
+            &req.embedding_model,
             req.read_context.as_ref(),
         )
     }
@@ -34,10 +47,12 @@ impl<'a> VectorRead<'a> {
     pub(in crate::node) fn leg(
         runs: bool,
         field: &'a str,
+        model: &'a str,
         context: Option<&'a crate::pb::VectorReadContext>,
     ) -> Self {
         Self {
             field: (runs || !field.is_empty()).then_some(field),
+            model,
             context,
         }
     }
@@ -45,12 +60,20 @@ impl<'a> VectorRead<'a> {
 
 impl ShardState {
     /// Resolve from the durable generation, never from a caller's field grant.
+    /// The read names the field and the embedding model its query vector
+    /// came from; both must be this shard's.
     pub(in crate::node) fn vector_binding(
         &self,
         field: &str,
+        model: &str,
     ) -> Result<Option<crate::pb::MappedVectorBinding>, Status> {
         if field.is_empty() {
             return Err(Status::invalid_argument("a vector read requires a field"));
+        }
+        if model.is_empty() {
+            return Err(Status::invalid_argument(
+                "a vector read requires an embedding_model",
+            ));
         }
         let binding = self.stored_vector_binding()?;
         if let Some(held) = &binding {
@@ -61,7 +84,22 @@ impl ShardState {
                 "vector field {field:?} is not the one this shard declares"
             )));
         }
-        Ok(binding)
+        let held = binding
+            .as_ref()
+            .and_then(|bound| bound.embedding.as_ref())
+            .or(self.vector_embedding.as_ref());
+        match held {
+            Some(held) if held.model == model => Ok(binding),
+            Some(held) => Err(Status::failed_precondition(format!(
+                "the query vector came from embedding model {model:?}, but vector field \
+                 {field:?} holds {}",
+                crate::mapped_vector::describe(held)
+            ))),
+            None => Err(Status::failed_precondition(format!(
+                "vector field {field:?} declares no embedding, so the query vector's model \
+                 {model:?} cannot be confirmed; start the node with --vector-embedding-*"
+            ))),
+        }
     }
 
     /// A mapped binding and the node's own setting must name the same vector
@@ -165,7 +203,7 @@ impl ShardState {
         read: VectorRead<'_>,
     ) -> Result<Option<crate::pb::VectorReadReceipt>, Status> {
         let vector_binding = match read.field {
-            Some(field) => self.vector_binding(field)?,
+            Some(field) => self.vector_binding(field, read.model)?,
             None => self.stored_vector_binding()?,
         };
         let Some(context) = read.context else {

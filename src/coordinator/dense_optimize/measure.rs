@@ -111,7 +111,13 @@ impl Run {
 /// in memory to `k`; explicit `BALANCED`/`FAST` single-leaf queries forbid
 /// `selection_k != k`, so `k = depth` reproduces the exact shard work and wire
 /// payload while `run` retains the top `spec.k` IDs.
-fn build_query_request(vector: &[f32], field: &str, spec: &CellSpec) -> QueryRequest {
+fn build_query_request(
+    vector: &[f32],
+    coordinator: &CoordinatorServiceImpl,
+    spec: &CellSpec,
+) -> Result<QueryRequest, Status> {
+    let field = coordinator.vector_field()?;
+    let embedding_model = coordinator.embedding_model()?;
     let (k, selection_k) = if spec.mode == Mode::Exhaustive {
         (spec.k, 0)
     } else if spec.pooled_fp32 {
@@ -119,7 +125,7 @@ fn build_query_request(vector: &[f32], field: &str, spec: &CellSpec) -> QueryReq
     } else {
         (spec.depth, 0)
     };
-    QueryRequest {
+    Ok(QueryRequest {
         k,
         selection_k,
         // A measurement needs every shard: losing one fails the query.
@@ -129,6 +135,7 @@ fn build_query_request(vector: &[f32], field: &str, spec: &CellSpec) -> QueryReq
                 id: "opt".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: field.to_string(),
+                    embedding_model: embedding_model.to_string(),
                     vector: vector.to_vec(),
                     execution_mode: spec.mode as i32,
                     precision: spec.precision_req as i32,
@@ -138,7 +145,7 @@ fn build_query_request(vector: &[f32], field: &str, spec: &CellSpec) -> QueryReq
             })),
         }),
         ..Default::default()
-    }
+    })
 }
 
 fn verify_cell_receipt(
@@ -234,7 +241,7 @@ pub(super) async fn warmup(
         output_precision,
         pooled_fp32: false,
     };
-    let request = build_query_request(vector, coordinator.vector_field()?, &spec);
+    let request = build_query_request(vector, coordinator, &spec)?;
     let rpc = SearchService::query(coordinator, Request::new(request));
     let Ok(result) = tokio::time::timeout_at(deadline, rpc).await else {
         return Ok(false);
@@ -260,7 +267,7 @@ pub(super) async fn run(
             return Ok(None);
         }
         coordinator.abort_if_hedged()?;
-        let request = build_query_request(vector, coordinator.vector_field()?, spec);
+        let request = build_query_request(vector, coordinator, spec)?;
         let started = std::time::Instant::now();
         let rpc = SearchService::query(coordinator, Request::new(request));
         let Ok(result) = tokio::time::timeout_at(deadline, rpc).await else {

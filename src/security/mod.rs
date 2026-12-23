@@ -37,5 +37,5 @@ pub use tls::{
     process_client_tls, process_secure_url, secure_url, ClientTls, ServerTls,
 };
 #[cfg(feature = "net")]
-pub use tool_client::{Bearer, PublicChannel, ToolClient};
+pub use tool_client::{embedding_flags, embedding_model_flag, Bearer, PublicChannel, ToolClient};
 pub use udp::{constant_time_eq, hmac_sha256, UdpKey};

@@ -14,7 +14,7 @@ pub(super) fn check_leaf_bindings(
                 guard.check_query_analysis("body", leaf.analysis_fingerprint)?
             }
             Some(crate::pb::boolean_plan_leaf::Leaf::Dense(leaf)) => {
-                guard.vector_binding(&leaf.field)?;
+                guard.vector_binding(&leaf.field, &leaf.embedding_model)?;
             }
             _ => {}
         }

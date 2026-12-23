@@ -62,7 +62,7 @@ impl<'a> StreamOpen<'a> {
 
     fn start(
         &self,
-        vector_field: &str,
+        target: ReadTarget<'_>,
         read_context: Option<crate::pb::VectorReadContext>,
         floor_token: u64,
         filter: Option<crate::pb::FilterExpr>,
@@ -72,7 +72,8 @@ impl<'a> StreamOpen<'a> {
         let filters = self.filters;
         StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
-                vector_field: vector_field.to_string(),
+                vector_field: target.field.to_string(),
+                embedding_model: target.model.to_string(),
                 read_context,
                 request_id: self.request_id.to_string(),
                 vector: self.vector.to_vec(),
@@ -103,7 +104,22 @@ impl<'a> StreamOpen<'a> {
     }
 }
 
+/// The vector field every shard's Start names, and the model the query
+/// vector came from.
+#[derive(Clone, Copy)]
+struct ReadTarget<'a> {
+    field: &'a str,
+    model: &'a str,
+}
+
 impl CoordinatorServiceImpl {
+    fn read_target(&self) -> Result<ReadTarget<'_>, Status> {
+        Ok(ReadTarget {
+            field: self.vector_field()?,
+            model: self.embedding_model()?,
+        })
+    }
+
     /// Open one `StreamSearch` per shard `mask` keeps: Start flows through
     /// a held sender that later carries floor raises or an authoritative
     /// Stop, and each stream gets a UDP token so both signals reach the
@@ -150,7 +166,7 @@ impl CoordinatorServiceImpl {
             req_tx
                 .try_send(
                     query.start(
-                        self.vector_field()?,
+                        self.read_target()?,
                         admission
                             .as_ref()
                             .map(|barrier| barrier.context(shard))

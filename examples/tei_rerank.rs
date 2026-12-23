@@ -274,6 +274,8 @@ fn span_query(text: &str) -> Option<String> {
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Every vector read names the query vectors' model; fail before any work.
+    pipestream_search::security::embedding_model_flag()?;
     let coordinator = arg("coordinator", "http://127.0.0.1:59291");
     let nodes: Vec<String> = arg(
         "nodes",
@@ -391,6 +393,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let hits = client
                         .search(SearchRequest {
                             field: "vector".into(),
+                            embedding_model: pipestream_search::security::embedding_model_flag()
+                                .expect("main checks --embedding-model before any query"),
                             request_id: String::new(),
                             k: pool_k as u32,
                             vector,

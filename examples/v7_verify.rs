@@ -199,6 +199,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plain = client
         .search(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             request_id: String::new(),
             k,
             vector: vector.clone(),
@@ -218,6 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let doc_mode = client
         .search(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             request_id: String::new(),
             k,
             vector: vector.clone(),
@@ -460,6 +462,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let decomposed = client
         .hybrid_search(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             request_id: String::new(),
             text: query.clone(),
             vector: vector.clone(),
@@ -521,6 +524,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let again = client
         .hybrid_search(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             request_id: String::new(),
             text: query.clone(),
             vector: vector.clone(),
@@ -553,6 +557,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plain_again = client
         .search(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             request_id: String::new(),
             k,
             vector,

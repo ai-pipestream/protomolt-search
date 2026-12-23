@@ -721,6 +721,7 @@ fn fp32_request(query: &[f32], k: usize, depth: usize, sequence: usize) -> Query
                 id: "dense".to_string(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: query.to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                     precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,

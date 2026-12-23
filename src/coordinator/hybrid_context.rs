@@ -273,6 +273,11 @@ impl<'a> HybridRound<'a> {
             } else {
                 read.field.to_string()
             },
+            embedding_model: if vector.is_empty() {
+                String::new()
+            } else {
+                read.model.to_string()
+            },
             read_context: read.context,
             analysis_fingerprint: self.analysis_fingerprint,
             request_id: if clustered || two_level {
@@ -306,10 +311,11 @@ impl<'a> HybridRound<'a> {
     }
 }
 
-/// The vector field one shard's legs read and the admitted context they
-/// read it under.
+/// The vector field one shard's legs read, the embedding model of the query
+/// vector, and the admitted context they read it under.
 pub(super) struct ShardVectorRead<'a> {
     pub(super) field: &'a str,
+    pub(super) model: &'a str,
     pub(super) context: Option<crate::pb::VectorReadContext>,
 }
 
@@ -319,6 +325,7 @@ pub(super) fn local_fusion_request(
 ) -> HybridShardRequest {
     HybridShardRequest {
         vector_field: request.vector_field,
+        embedding_model: request.embedding_model,
         read_context: request.read_context,
         analysis_fingerprint: request.analysis_fingerprint,
         request_id: request.request_id,

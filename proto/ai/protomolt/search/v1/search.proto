@@ -1111,6 +1111,10 @@ message VectorBitmapRequest {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string field = 2;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 3;
 }
 
 message MembershipBitmapResponse {
@@ -1567,6 +1571,10 @@ message StartShardSearch {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string vector_field = 23;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 24;
   // The enumerate threshold of a filtered search on a provider with filter
   // regimes (docs/hnsw.md, "Filters"): a segment whose mask allows at most
   // this many rows is scored row by row, exactly, and a larger one is
@@ -1836,6 +1844,10 @@ message StartStreamSearch {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string vector_field = 26;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 27;
   // How many candidates the planner asked the shard to consider for this
   // query: the request's k. A configured-ANN provider (hnsw) walks its
   // graph to this depth and refuses the scan without it, since the beam is
@@ -2423,6 +2435,10 @@ message SearchRequest {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string field = 8;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 25;
   // The enumerate threshold the shards answer the filter under, as
   // `StartShardSearch.enumerate_max_rows`. Absent = each provider's own.
   optional uint32 enumerate_max_rows = 9;
@@ -4913,6 +4929,10 @@ message HybridShardRequest {
   // Required when the vector leg runs: the exact name of the vector field,
   // which a shard refuses unless it is the one it declares.
   string vector_field = 29;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 30;
   // When true, each returned `HybridLegHit` carries inline `rerank_candidate` (#105).
   bool include_rerank_candidate = 19;
   // Dense vector-leg execution controls forwarded to the shard.
@@ -5072,6 +5092,10 @@ message HybridSearchRequest {
   bool include_shard_stats = 28;
   // Required, as `SearchRequest.field`.
   string field = 29;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 30;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5216,6 +5240,10 @@ message ShardLegsRequest {
   // Required when the vector leg runs: the exact name of the vector field,
   // which a shard refuses unless it is the one it declares.
   string vector_field = 26;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 27;
   // When true, each returned `RawLegHit` carries inline `rerank_candidate` (#105).
   bool include_rerank_candidate = 16;
   // Dense vector-leg execution controls forwarded to the shard.
@@ -5424,6 +5452,10 @@ message VectorRescoreRequest {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string field = 3;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 7;
   // Authority predicate supplied by a trusted planner, not a credential.
   DocumentVisibility visibility = 4;
   // Both fields name the admitted physical version; zero/empty means no claim.
@@ -5457,6 +5489,10 @@ message ExactVectorRescoreRequest {
   // Same field-name, authority-view and physical-version contract as
   // VectorRescoreRequest. These checks precede reading any FP32 row payload.
   string field = 4;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 8;
   DocumentVisibility visibility = 5;
   uint64 expected_stats_epoch = 6;
   bytes expected_stats_incarnation = 7;
@@ -6034,6 +6070,10 @@ message DenseQuery {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string field = 5;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 9;
   // Requested score precision; AUTO is the provider's native precision.
   DensePrecisionRequest precision = 6;
   // Filter routing for BALANCED/FAST. Must stay DEFAULT for EXHAUSTIVE and
@@ -8672,6 +8712,10 @@ message BooleanPlanDense {
   // name other than its declared one: its mapped binding's on a bound shard,
   // its --vector-field setting otherwise.
   string field = 3;
+  // The embedding model the query vector came from. Required whenever the
+  // field is read; each shard refuses a model other than the one its field
+  // holds, and a shard that declares no embedding refuses every model.
+  string embedding_model = 4;
   repeated float vector = 1;
   bool exact_fp32 = 2;
 }

@@ -190,7 +190,7 @@ impl NodeServiceImpl {
         let req = request.into_inner();
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let guard = read_shard(&self.state);
-        let vector_binding = guard.vector_binding(&req.field)?;
+        let vector_binding = guard.vector_binding(&req.field, &req.embedding_model)?;
         let view_filter = req
             .visibility
             .as_ref()

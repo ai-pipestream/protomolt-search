@@ -51,19 +51,35 @@ pub fn unit_vectors(n: usize, dim: usize, seed: u64) -> Vec<f32> {
     out
 }
 
+/// The embedding model the harness's synthetic vectors stand for. Test
+/// nodes declare it (`stated_embedding(TEST_MODEL, dims)`) and test reads
+/// name it; it is a name, and no model with it exists.
+pub const TEST_MODEL: &str = "test-model";
+
 /// A node configuration whose vector field states `model` at `dims`
 /// dimensions (dot product, not normalized): what a measured dense
 /// profile or execution policy naming `model` needs from each shard.
 pub fn stated_embedding(model: &str, dims: usize) -> crate::node::NodeConfig {
     crate::node::NodeConfig {
-        vector_embedding: Some(crate::pb::VectorEmbedding {
-            model: model.to_string(),
-            dims: dims as u32,
-            similarity: crate::pb::VectorEmbeddingSimilarity::DotProduct as i32,
-            normalize: false,
-        }),
+        vector_embedding: Some(embedding(model, dims)),
         ..crate::node::NodeConfig::default()
     }
+}
+
+/// `model` at `dims` dimensions, dot product, not normalized.
+pub fn embedding(model: &str, dims: usize) -> crate::pb::VectorEmbedding {
+    crate::pb::VectorEmbedding {
+        model: model.to_string(),
+        dims: dims as u32,
+        similarity: crate::pb::VectorEmbeddingSimilarity::DotProduct as i32,
+        normalize: false,
+    }
+}
+
+/// The embedding a test node declares for synthetic vectors of `dims`
+/// dimensions: [`TEST_MODEL`], as a `NodeConfig::vector_embedding`.
+pub fn test_embedding(dims: usize) -> Option<crate::pb::VectorEmbedding> {
+    Some(embedding(TEST_MODEL, dims))
 }
 
 /// Fit a TQ+ calibration on a representative sample: calibrate a

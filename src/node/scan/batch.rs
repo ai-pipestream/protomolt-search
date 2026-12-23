@@ -67,6 +67,7 @@ impl BatchContext<'_> {
             job.filter.as_ref(),
             VectorRead {
                 field: Some(&job.vector_field),
+                model: &job.embedding_model,
                 context: job.read_context.as_ref(),
             },
             self.segment_pruning,

@@ -101,7 +101,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 async fn run_mode(node_addrs: &[String], queries: &[Vec<f32>], k: u32, sharing: bool) -> SweepRow {
-    let coordinator = CoordinatorServiceImpl::new(node_addrs.to_vec()).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(node_addrs.to_vec())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let mut walls = Vec::with_capacity(queries.len());
     let mut candidates = 0u64;
     let mut first_query_hits = Vec::new();

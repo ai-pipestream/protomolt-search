@@ -56,6 +56,7 @@ impl Raised {
 #[derive(Clone)]
 pub(super) struct ShardQueryCtx {
     pub(super) vector_field: Arc<str>,
+    pub(super) embedding_model: Arc<str>,
     pub(super) admission: Option<Arc<crate::vector_read::VectorReadBarrier>>,
     pub(super) request_id: Arc<str>,
     pub(super) vector: Arc<Vec<f32>>,
@@ -104,6 +105,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
     Ok(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: ctx.vector_field.to_string(),
+            embedding_model: ctx.embedding_model.to_string(),
             read_context: ctx
                 .admission
                 .as_ref()

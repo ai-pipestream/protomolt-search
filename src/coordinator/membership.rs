@@ -192,9 +192,13 @@ impl CoordinatorServiceImpl {
     /// Resolve every live provider-backed vector row. This is the membership
     /// rule of a dense Boolean clause; native scores are fetched only for the
     /// candidates that survive the Boolean set plan.
-    pub async fn vector_membership(&self, field: &str) -> Result<MembershipSet, Status> {
+    pub async fn vector_membership(
+        &self,
+        field: &str,
+        model: &str,
+    ) -> Result<MembershipSet, Status> {
         Ok(self
-            .vector_membership_bitmaps(field)
+            .vector_membership_bitmaps(field, model)
             .await?
             .into_membership_set())
     }
@@ -202,8 +206,9 @@ impl CoordinatorServiceImpl {
     pub(in crate::coordinator) async fn vector_membership_bitmaps(
         &self,
         field: &str,
+        model: &str,
     ) -> Result<CompactMembershipBitmaps, Status> {
-        self.for_vector_field(field)?;
+        self.for_vector_field(field, model)?;
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
@@ -212,6 +217,7 @@ impl CoordinatorServiceImpl {
             let request = crate::pb::VectorBitmapRequest {
                 visibility: self.document_visibility.clone(),
                 field: field.to_string(),
+                embedding_model: model.to_string(),
             };
             let asked = self.shard_call(shard, self.fanout_deadline());
             tasks.push(tokio::spawn(async move {

@@ -296,6 +296,7 @@ impl CoordinatorServiceImpl {
         open_hooks::record_opened(ask.request_id, (0..n_nodes).map(asked).collect());
         let ctx = ShardQueryCtx {
             vector_field: Arc::from(self.vector_field()?),
+            embedding_model: Arc::from(self.embedding_model()?),
             admission: self.vector_read_barrier()?,
             request_id: Arc::from(ask.request_id),
             vector: Arc::new(ask.vector.to_vec()),

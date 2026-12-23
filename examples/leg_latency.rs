@@ -106,6 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let r = client
                 .search(SearchRequest {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::security::embedding_model_flag()?,
                     request_id: String::new(),
                     k,
                     vector: vector.clone(),
@@ -163,6 +164,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let r = client
                 .hybrid_search(HybridSearchRequest {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::security::embedding_model_flag()?,
                     request_id: String::new(),
                     text: q.clone(),
                     vector: vector.clone(),

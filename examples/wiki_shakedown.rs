@@ -200,9 +200,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut node_addrs = Vec::new();
     let mut node_handles = Vec::new();
     let mut offset = 0u64;
+    let embedding = pipestream_search::security::embedding_flags(dim)?;
     for (shard, _) in counts.iter().enumerate() {
         let index_path = PathBuf::from(&out_dir).join(format!("shard-{shard}.tv"));
         let (addr, handle) = harness::start_empty_node(NodeConfig {
+            vector_embedding: Some(embedding.clone()),
             slot_offset: offset,
             index_path: Some(index_path),
             analysis_addr: Some(analysis_addr.clone()),
@@ -215,7 +217,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let coordinator = CoordinatorServiceImpl::new(node_addrs.clone())
         .with_bm25(Some(analysis_addr), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field(
+            "vector",
+            &pipestream_search::security::embedding_model_flag()?,
+        );
 
     // --- 5. Broadcast provider-owned construction state ------------------
     let backend = harness::embedded_backend_request(dim, 4, &shift, &scale);
@@ -280,6 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("\n=== query (doc {global_probe_id}): {text:?}");
         let req = pipestream_search::pb::HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             text: text.into(),
             vector: vector.to_vec(),
             analysis: Some(spec.clone()),

@@ -612,7 +612,10 @@ async fn run_sweep() -> Result<(), String> {
     wait_nodes_ready(&nodes).await?;
     let coordinator = CoordinatorServiceImpl::new(nodes.clone())
         .with_stream_search(true)
-        .with_vector_field("vector");
+        .with_vector_field(
+            "vector",
+            &pipestream_search::security::embedding_model_flag()?,
+        );
 
     #[derive(Clone)]
     struct CellSpec {

@@ -127,7 +127,7 @@ fn run_vector_rescore(
             .and_then(|view| view.filter.as_ref()),
     );
     let mut response = VectorRescoreResponse {
-        vector_binding: guard.vector_binding(&req.field)?,
+        vector_binding: guard.vector_binding(&req.field, &req.embedding_model)?,
         stats_epoch: guard.stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),
@@ -186,7 +186,7 @@ fn run_exact_vector_rescore(
             .and_then(|view| view.filter.as_ref()),
     );
     let response = ExactVectorRescoreResponse {
-        vector_binding: guard.vector_binding(&req.field)?,
+        vector_binding: guard.vector_binding(&req.field, &req.embedding_model)?,
         stats_epoch: guard.stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),

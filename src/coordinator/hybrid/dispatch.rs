@@ -89,6 +89,7 @@ impl CoordinatorServiceImpl {
                 shard,
                 ShardVectorRead {
                     field: self.vector_field()?,
+                    model: self.embedding_model()?,
                     context: admission
                         .as_ref()
                         .map(|barrier| barrier.context(shard))
@@ -131,6 +132,7 @@ impl CoordinatorServiceImpl {
                 shard,
                 ShardVectorRead {
                     field: self.vector_field()?,
+                    model: self.embedding_model()?,
                     context: admission
                         .as_ref()
                         .map(|barrier| barrier.context(shard))

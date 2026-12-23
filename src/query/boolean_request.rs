@@ -190,6 +190,7 @@ fn parse_boolean_boosts(
                 super::boosts::native_boost_scoring(dense)?;
                 BoostKind::Dense {
                     field: &dense.field,
+                    model: &dense.embedding_model,
                     vector: &dense.vector,
                 }
             }
