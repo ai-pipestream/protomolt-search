@@ -31,18 +31,80 @@ pub(super) enum Source {
 
 impl UnionDict {
     pub(super) fn build(parts: &[&[String]]) -> Self {
-        let mut values: Vec<String> = parts.iter().flat_map(|d| d.iter().cloned()).collect();
-        values.sort_unstable();
-        values.dedup();
-        let index: HashMap<String, u32> = values
+        let mut non_empty = parts
             .iter()
             .enumerate()
-            .map(|(i, v)| (v.clone(), i as u32))
-            .collect();
-        let remaps = parts
-            .iter()
-            .map(|d| d.iter().map(|v| index[v]).collect())
-            .collect();
+            .filter(|(_, part)| !part.is_empty());
+        let Some((only_idx, only_part)) = non_empty.next() else {
+            return UnionDict {
+                remaps: vec![Vec::new(); parts.len()],
+                ..UnionDict::default()
+            };
+        };
+        if non_empty.next().is_none() && is_strictly_sorted(only_part) {
+            return Self::build_single_sorted(parts.len(), only_idx, only_part);
+        }
+        Self::merge_parts(parts)
+    }
+
+    fn build_single_sorted(part_count: usize, only_idx: usize, part: &[String]) -> Self {
+        let n = part.len();
+        let values = part.to_vec();
+        let mut index = HashMap::with_capacity(n);
+        for (i, v) in values.iter().enumerate() {
+            index.insert(v.clone(), i as u32);
+        }
+        let mut remaps = vec![Vec::new(); part_count];
+        remaps[only_idx] = (0..n as u32).collect();
+        UnionDict {
+            sorted_len: n,
+            values,
+            index,
+            remaps,
+            frozen_remap: Vec::new(),
+            tail_remap: Vec::new(),
+        }
+    }
+
+    fn merge_parts<'a>(parts: &[&'a [String]]) -> Self {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        let orders: Vec<Option<Vec<usize>>> =
+            parts.iter().map(|part| sorted_part_order(part)).collect();
+        let at = |part_idx: usize, pos: usize| -> (usize, &'a str) {
+            let elem_idx = orders[part_idx].as_ref().map_or(pos, |o| o[pos]);
+            (elem_idx, parts[part_idx][elem_idx].as_str())
+        };
+        let mut heap: BinaryHeap<(Reverse<&'a str>, usize, usize, usize)> =
+            BinaryHeap::with_capacity(parts.len());
+        for (part_idx, part) in parts.iter().enumerate() {
+            if !part.is_empty() {
+                let (elem_idx, val) = at(part_idx, 0);
+                heap.push((Reverse(val), part_idx, 0, elem_idx));
+            }
+        }
+
+        let cap = parts.iter().map(|p| p.len()).max().unwrap_or(0);
+        let mut values = Vec::with_capacity(cap);
+        let mut index = HashMap::with_capacity(cap);
+        let mut remaps: Vec<Vec<u32>> = parts.iter().map(|p| vec![0; p.len()]).collect();
+
+        while let Some(&(Reverse(val), _, _, _)) = heap.peek() {
+            let ord = values.len() as u32;
+            while heap.peek().is_some_and(|&(Reverse(v), _, _, _)| v == val) {
+                let (_, p_idx, p_pos, e_idx) = heap.pop().unwrap();
+                remaps[p_idx][e_idx] = ord;
+                if p_pos + 1 < parts[p_idx].len() {
+                    let (next_elem, next_val) = at(p_idx, p_pos + 1);
+                    heap.push((Reverse(next_val), p_idx, p_pos + 1, next_elem));
+                }
+            }
+            let owned = val.to_owned();
+            index.insert(owned.clone(), ord);
+            values.push(owned);
+        }
+
         UnionDict {
             sorted_len: values.len(),
             values,
@@ -93,33 +155,81 @@ impl UnionDict {
     }
 }
 
+fn is_strictly_sorted(part: &[String]) -> bool {
+    part.windows(2).all(|w| w[0] < w[1])
+}
+
+/// Permutation ordering `part` in non-decreasing byte order when `part` is not
+/// already strictly sorted (for legacy first-seen files or unsorted fixtures).
+fn sorted_part_order(part: &[String]) -> Option<Vec<usize>> {
+    if is_strictly_sorted(part) {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..part.len()).collect();
+    order.sort_unstable_by(|&a, &b| part[a].cmp(&part[b]));
+    Some(order)
+}
+
 /// Per part: the reverse key maps a routed read needs, cached so a
 /// per-document lookup is an index, not a search.
 #[derive(Debug, Default)]
 pub(super) struct KeyReverse {
     /// Per part (sealed parts, then the frozen part at `parts`, then the
     /// tail at `parts + 1`): global key ordinal → local key ordinal,
-    /// `u32::MAX` when absent.
+    /// `u32::MAX` when absent. Sealed tables hold `dict.sorted_len` slots;
+    /// any ordinal at or past a table's length is absent in that part.
     pub(super) per_part: Vec<Vec<u32>>,
+    /// Count of `dict.tail_remap` entries already applied to the tail slot.
+    pub(super) tail_synced: usize,
 }
 
 impl KeyReverse {
-    pub(super) fn build(dict: &UnionDict, frozen_keys: usize, tail_keys: usize) -> Self {
-        let n = dict.values.len();
-        let reverse_of = |remap: &[u32], keys: usize| {
+    /// Build sealed reverse tables of length `dict.sorted_len`, plus empty
+    /// slots for the frozen part and the mutable tail.
+    pub(super) fn build_sealed(dict: &UnionDict) -> Self {
+        debug_assert_eq!(dict.values.len(), dict.sorted_len);
+        let n = dict.sorted_len;
+        let mut per_part = Vec::with_capacity(dict.remaps.len() + 2);
+        for remap in &dict.remaps {
             let mut reverse = vec![u32::MAX; n];
-            for (local, &global) in remap.iter().enumerate().take(keys) {
+            for (local, &global) in remap.iter().enumerate() {
                 reverse[global as usize] = local as u32;
             }
-            reverse
-        };
-        let mut per_part: Vec<Vec<u32>> = dict
-            .remaps
-            .iter()
-            .map(|remap| reverse_of(remap, remap.len()))
-            .collect();
-        per_part.push(reverse_of(&dict.frozen_remap, frozen_keys));
-        per_part.push(reverse_of(&dict.tail_remap, tail_keys));
-        KeyReverse { per_part }
+            per_part.push(reverse);
+        }
+        per_part.push(Vec::new());
+        per_part.push(Vec::new());
+        KeyReverse {
+            per_part,
+            tail_synced: 0,
+        }
+    }
+
+    /// Apply any newly appended `dict.tail_remap` entries to the tail reverse
+    /// vector without touching sealed or frozen reverse tables.
+    pub(super) fn sync_tail(&mut self, dict: &UnionDict) {
+        let target = dict.tail_remap.len();
+        debug_assert!(target >= self.tail_synced);
+        if target == self.tail_synced {
+            return;
+        }
+        let tail_rev = self
+            .per_part
+            .last_mut()
+            .expect("KeyReverse always holds a tail slot");
+        if dict.values.len() > tail_rev.len() {
+            tail_rev.resize(dict.values.len(), u32::MAX);
+        }
+        for local in self.tail_synced..target {
+            tail_rev[dict.tail_remap[local] as usize] = local as u32;
+        }
+        self.tail_synced = target;
+    }
+
+    /// Move the tail reverse table into the frozen slot at `parts` in `O(1)`.
+    pub(super) fn freeze_tail(&mut self, parts: usize) {
+        debug_assert_eq!(self.per_part.len(), parts + 2);
+        self.per_part[parts] = std::mem::take(&mut self.per_part[parts + 1]);
+        self.tail_synced = 0;
     }
 }
