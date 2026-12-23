@@ -163,52 +163,137 @@ async fn dense_execution_modes_are_explicit_and_fail_closed() {
     assert!(unknown.message().contains("execution_mode"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fp32_mode_reranks_a_persisted_mmap_candidate_pool() {
-    const ROWS: usize = 64;
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("protomolt_query_exact_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let index_path = dir.join("shard.vector");
-    let corpus = unit_vectors(ROWS, DIM, 0xE7AC_7001);
-    let query_vector = unit_vectors(1, DIM, 0xE7AC_7002);
-    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
-    let (addr, handle) = start_empty_node(NodeConfig {
-        index_path: Some(index_path.clone()),
-        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
-    })
-    .await;
-    let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    node.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-        DIM, 4, &shift, &scale,
-    ))
-    .await
-    .unwrap();
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus.clone(),
-        dim: DIM as u32,
-    }]))
-    .await
-    .unwrap();
-    node.flush(FlushRequest {}).await.unwrap();
-    let health = node.health(HealthRequest {}).await.unwrap().into_inner();
-    assert!(health.exact_vectors_available);
-    assert!(health.exact_vectors_mmap);
-    assert_eq!(health.exact_vector_rows, ROWS as u64);
-    let root = pipestream_search::node::segments_root(&index_path);
-    let set = pipestream_search::segments::OpenedSegmentSet::open(root).unwrap();
-    assert!(set.exact_vectors(0).is_some(), "sealed FP32 rows kept");
-    let profile_path = dir.join("dense-quality.toml");
-    std::fs::write(
-        &profile_path,
-        format!(
-            r#"format_version = 1
+const FP32_ROWS: usize = 64;
+
+/// One sealed shard with FP32 rows kept in its mmap image, a held-out
+/// quality profile measured for it, and a coordinator that serves it.
+struct Fp32Shard {
+    dir: std::path::PathBuf,
+    addr: String,
+    handle: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+    node: NodeServiceClient<tonic::transport::Channel>,
+    corpus: Vec<f32>,
+    query_vector: Vec<f32>,
+    profile_path: std::path::PathBuf,
+    coordinator: CoordinatorServiceImpl,
+}
+
+impl Fp32Shard {
+    async fn start(name: &str) -> Self {
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("protomolt_query_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let index_path = dir.join("shard.vector");
+        let corpus = unit_vectors(FP32_ROWS, DIM, 0xE7AC_7001);
+        let query_vector = unit_vectors(1, DIM, 0xE7AC_7002);
+        let (shift, scale) = fit_calibration(DIM, 4, &corpus);
+        let (addr, handle) = start_empty_node(NodeConfig {
+            index_path: Some(index_path.clone()),
+            ..pipestream_search::harness::stated_embedding(
+                pipestream_search::harness::TEST_MODEL,
+                DIM,
+            )
+        })
+        .await;
+        let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        node.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            DIM, 4, &shift, &scale,
+        ))
+        .await
+        .unwrap();
+        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
+            materialized_rows: Vec::new(),
+            vectors: corpus.clone(),
+            dim: DIM as u32,
+        }]))
+        .await
+        .unwrap();
+        node.flush(FlushRequest {}).await.unwrap();
+        let health = node.health(HealthRequest {}).await.unwrap().into_inner();
+        assert!(health.exact_vectors_available);
+        assert!(health.exact_vectors_mmap);
+        assert_eq!(health.exact_vector_rows, FP32_ROWS as u64);
+        let root = pipestream_search::node::segments_root(&index_path);
+        let set = pipestream_search::segments::OpenedSegmentSet::open(root).unwrap();
+        assert!(set.exact_vectors(0).is_some(), "sealed FP32 rows kept");
+        let profile_path = dir.join("dense-quality.toml");
+        std::fs::write(&profile_path, fp32_profile(&health)).unwrap();
+        let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
+            .with_topology_generation(0)
+            .with_dense_quality_profile(
+                pipestream_search::quality::DenseQualityProfile::load(&profile_path).unwrap(),
+            );
+        Self {
+            dir,
+            addr,
+            handle,
+            node,
+            corpus,
+            query_vector,
+            profile_path,
+            coordinator,
+        }
+    }
+
+    /// A public FP32 pool over every row, with the physical profile.
+    fn pool_request(&self) -> QueryRequest {
+        QueryRequest {
+            request_id: "fp32-public".into(),
+            k: 10,
+            selection_k: FP32_ROWS as u32,
+            selection: Some(fp32_dense_leaf("vec", &self.query_vector)),
+            profile: true,
+            ..Default::default()
+        }
+    }
+
+    /// An FP32 read under a measured quality policy at full recall.
+    fn measured_request(&self) -> QueryRequest {
+        let dense = DenseQuery {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            vector: self.query_vector.clone(),
+            quality: Some(DenseQualityPolicy {
+                target_recall_ppm: 1_000_000,
+                max_candidates: FP32_ROWS as u32,
+                required_profile_fingerprint: String::new(),
+            }),
+            execution_mode: DenseExecutionMode::Balanced as i32,
+            precision: DensePrecisionRequest::Fp32 as i32,
+            ..Default::default()
+        };
+        QueryRequest {
+            request_id: "fp32-measured".into(),
+            k: 10,
+            selection: Some(SelectionQuery {
+                node: Some(selection_query::Node::Search(SearchQuery {
+                    id: "vec".into(),
+                    query: Some(search_query::Query::Dense(dense)),
+                })),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn expected_bits(&self) -> Vec<(u64, u32)> {
+        expected_fp32_bits(&self.corpus, &self.query_vector, 10)
+    }
+
+    fn stop(self) {
+        self.handle.abort();
+        let _ = std::fs::remove_dir_all(self.dir);
+    }
+}
+
+/// A profile that claims full recall at k = 10 from a pool of every row.
+fn fp32_profile(health: &pipestream_search::pb::HealthResponse) -> String {
+    format!(
+        r#"format_version = 1
 profile_id = "held-out-64"
 embedding_model = "test-model"
 corpus_generation = 0
-corpus_rows = {ROWS}
+corpus_rows = {FP32_ROWS}
 dimensions = {DIM}
 provider_backend = "{}"
 scoring_fingerprint = "{}"
@@ -216,115 +301,94 @@ measured_queries = 32
 [[points]]
 k = 10
 target_recall_ppm = 1000000
-candidates = {ROWS}
+candidates = {FP32_ROWS}
 "#,
-            health.vector_backend, health.scoring_fingerprint
-        ),
+        health.vector_backend, health.scoring_fingerprint
     )
-    .unwrap();
-    let quality_profile =
-        pipestream_search::quality::DenseQualityProfile::load(&profile_path).unwrap();
-    let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
-        .with_topology_generation(0)
-        .with_dense_quality_profile(quality_profile);
-    let request = QueryRequest {
-        request_id: "fp32-public".into(),
-        k: 10,
-        selection_k: ROWS as u32,
-        selection: Some(fp32_dense_leaf("vec", &query_vector)),
-        profile: true,
-        ..Default::default()
-    };
-    let response = query(&coordinator, request.clone()).await.unwrap();
+}
+
+fn hit_bits(response: &QueryResponse) -> Vec<(u64, u32)> {
+    response
+        .hits
+        .iter()
+        .map(|hit| (hit.doc_id, hit.score.to_bits()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fp32_mode_reranks_a_persisted_mmap_candidate_pool() {
+    let shard = Fp32Shard::start("fp32_pool").await;
+    let response = query(&shard.coordinator, shard.pool_request())
+        .await
+        .unwrap();
     assert_eq!(response.executed, "search:fp32_pool");
     let physical = response.profile.as_ref().unwrap();
     assert!(physical.rerank_ms >= 0.0);
-    assert_eq!(physical.rerank_rows, ROWS as u64);
-    assert_eq!(physical.rerank_logical_bytes, (ROWS * DIM * 4) as u64);
+    assert_eq!(physical.rerank_rows, FP32_ROWS as u64);
+    assert_eq!(physical.rerank_logical_bytes, (FP32_ROWS * DIM * 4) as u64);
     assert!(physical.rerank_pages > 0);
     assert!(physical.rerank_tasks > 0);
+    for hit in &response.hits {
+        assert_eq!(hit.signals[0].score.to_bits(), hit.score.to_bits());
+    }
+    assert_eq!(hit_bits(&response), shard.expected_bits());
+    shard.stop();
+}
 
-    let expected_bits = expected_fp32_bits(&corpus, &query_vector, 10);
-    let actual: Vec<(u64, u32)> = response
-        .hits
-        .iter()
-        .map(|hit| {
-            assert_eq!(hit.signals[0].score.to_bits(), hit.score.to_bits());
-            (hit.doc_id, hit.score.to_bits())
-        })
-        .collect();
-    assert_eq!(actual, expected_bits);
-
-    let measured_request = QueryRequest {
-        request_id: "fp32-measured".into(),
-        k: 10,
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Search(SearchQuery {
-                id: "vec".into(),
-                query: Some(search_query::Query::Dense(DenseQuery {
-                    field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-                    vector: query_vector.clone(),
-                    quality: Some(DenseQualityPolicy {
-                        target_recall_ppm: 1_000_000,
-                        max_candidates: ROWS as u32,
-                        required_profile_fingerprint: String::new(),
-                    }),
-                    execution_mode: DenseExecutionMode::Balanced as i32,
-                    precision: DensePrecisionRequest::Fp32 as i32,
-                    ..Default::default()
-                })),
-            })),
-        }),
-        ..Default::default()
-    };
-    let measured = query(&coordinator, measured_request.clone()).await.unwrap();
-    assert_eq!(
-        measured
-            .hits
-            .iter()
-            .map(|hit| (hit.doc_id, hit.score.to_bits()))
-            .collect::<Vec<_>>(),
-        expected_bits
-    );
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_measured_fp32_policy_reports_its_profile_and_refuses_stale_ones() {
+    let shard = Fp32Shard::start("fp32_measured").await;
+    let measured = query(&shard.coordinator, shard.measured_request())
+        .await
+        .unwrap();
+    assert_eq!(hit_bits(&measured), shard.expected_bits());
     let outcome = measured.dense_quality.expect("measured policy outcome");
     assert_eq!(outcome.target_recall_ppm, 1_000_000);
-    assert_eq!(outcome.selection_k, ROWS as u32);
+    assert_eq!(outcome.selection_k, FP32_ROWS as u32);
     assert_eq!(outcome.profile_id, "held-out-64");
-    assert_eq!(outcome.corpus_rows, ROWS as u64);
+    assert_eq!(outcome.corpus_rows, FP32_ROWS as u64);
 
-    let mut conflicting = measured_request.clone();
-    conflicting.selection_k = ROWS as u32;
-    let err = query(&coordinator, conflicting).await.unwrap_err();
+    let mut conflicting = shard.measured_request();
+    conflicting.selection_k = FP32_ROWS as u32;
+    let err = query(&shard.coordinator, conflicting).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
     assert!(err.message().contains("selection_k"));
 
-    let stale_path = dir.join("dense-quality-stale.toml");
-    let stale = std::fs::read_to_string(&profile_path)
+    let stale_path = shard.dir.join("dense-quality-stale.toml");
+    let stale = std::fs::read_to_string(&shard.profile_path)
         .unwrap()
         .replace("corpus_rows = 64", "corpus_rows = 65");
     std::fs::write(&stale_path, stale).unwrap();
-    let stale_coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
+    let stale_coordinator = CoordinatorServiceImpl::new(vec![shard.addr.clone()])
         .with_topology_generation(0)
         .with_dense_quality_profile(
             pipestream_search::quality::DenseQualityProfile::load(&stale_path).unwrap(),
         );
-    let err = query(&stale_coordinator, measured_request.clone())
+    let err = query(&stale_coordinator, shard.measured_request())
         .await
         .unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert!(err.message().contains("row"), "{}", err.message());
+    shard.stop();
+}
 
-    let byte_limited =
-        CoordinatorServiceImpl::new(vec![addr]).with_max_rerank_bytes((ROWS * DIM * 4 - 1) as u64);
-    let err = query(&byte_limited, request.clone()).await.unwrap_err();
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_fp32_pool_honours_the_rerank_byte_limit_and_streams_the_same_answer() {
+    let shard = Fp32Shard::start("fp32_stream").await;
+    let byte_limited = CoordinatorServiceImpl::new(vec![shard.addr.clone()])
+        .with_max_rerank_bytes((FP32_ROWS * DIM * 4 - 1) as u64);
+    let err = query(&byte_limited, shard.pool_request())
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), tonic::Code::ResourceExhausted);
     assert!(err.message().contains("bytes"), "{}", err.message());
 
-    let mut stream_request = request;
+    let mut stream_request = shard.pool_request();
     stream_request.profile = false;
-    let stream_expected = query(&coordinator, stream_request.clone()).await.unwrap();
-    let events = streamed_query(&coordinator, Some(stream_request)).await;
+    let stream_expected = query(&shard.coordinator, stream_request.clone())
+        .await
+        .unwrap();
+    let events = streamed_query(&shard.coordinator, Some(stream_request)).await;
     let (revisions, completion) = stream_parts(&events);
     assert_eq!(
         completion.status,
@@ -342,23 +406,30 @@ candidates = {ROWS}
         QueryStreamPhase::try_from(revisions.last().unwrap().phase).unwrap(),
         QueryStreamPhase::Final
     );
+    shard.stop();
+}
 
-    node.delete_documents(DeleteDocumentsRequest {
-        expected_wal_generation: None,
-        doc_ids: vec![63],
-    })
-    .await
-    .unwrap();
-    let err = query(&coordinator, measured_request).await.unwrap_err();
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_after_measurement_asks_to_compact_and_remeasure() {
+    let mut shard = Fp32Shard::start("fp32_delete").await;
+    shard
+        .node
+        .delete_documents(DeleteDocumentsRequest {
+            expected_wal_generation: None,
+            doc_ids: vec![63],
+        })
+        .await
+        .unwrap();
+    let err = query(&shard.coordinator, shard.measured_request())
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert!(
         err.message().contains("compact and remeasure"),
         "{}",
         err.message()
     );
-
-    handle.abort();
-    let _ = std::fs::remove_dir_all(dir);
+    shard.stop();
 }
 
 fn expected_fp32_bits(corpus: &[f32], query_vector: &[f32], k: usize) -> Vec<(u64, u32)> {
