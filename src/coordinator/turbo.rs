@@ -203,7 +203,7 @@ impl CoordinatorServiceImpl {
             merged.extend(reply.hits.into_iter().map(|hit| (hit.doc_id, hit.score)));
         }
         known.refuse_unknown(&filters)?;
-        refuse_unscorable_field(query.field, field_known, splade_known, asked.len())?;
+        refuse_unscorable_field(query.field, field_known, splade_known)?;
         merged.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         merged.truncate(query.k);
         Ok(merged)
@@ -335,17 +335,13 @@ async fn within_deadline<T>(
 /// A field no asked shard indexes, or one no asked shard keeps a SPLADE
 /// section for, has nothing to score: zero hits would read as "no
 /// document matched". A field some shards lack is scored where it exists,
-/// as a BM25 field is. When placement pruning skipped every shard, none was
-/// asked and the filter alone empties the answer.
+/// as a BM25 field is. Placement pruning never skips every shard (the mask
+/// keeps shard 0 when it would), so at least one shard answers.
 fn refuse_unscorable_field(
     field: &str,
     field_known: bool,
     splade_known: bool,
-    asked: usize,
 ) -> Result<(), Status> {
-    if asked == 0 {
-        return Ok(());
-    }
     if !field_known {
         return Err(Status::invalid_argument(format!(
             "no shard indexes field {field:?}: a SPLADE query on it would report no hits. \

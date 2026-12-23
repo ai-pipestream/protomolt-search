@@ -182,3 +182,48 @@ async fn the_node_helper_refuses_a_field_it_cannot_score() {
         .unwrap_err();
     assert!(error.message().contains("no SPLADE section"), "{error}");
 }
+
+/// A coordinator over one relay that fronts the shards: the relay merges
+/// its children's flags, so its answer must carry `splade_known` up. A
+/// relay that dropped it would have every SPLADE query through it refused.
+async fn score_through_relay(
+    shards: &[Shard],
+    field: &str,
+) -> Result<Vec<(u64, f32)>, tonic::Status> {
+    let children = shards.iter().map(|s| s.addr.clone()).collect();
+    let (relay, _service, _handle) = pipestream_search::harness::start_relay(children).await;
+    CoordinatorServiceImpl::new(vec![relay])
+        .score_splade(field, &[("a".into(), 1.0)], 0.0, 10, "")
+        .await
+}
+
+#[tokio::test]
+async fn a_relay_carries_the_splade_flag_so_its_queries_are_served() {
+    let shards = [
+        shard(0, &["body"], true).await,
+        shard(1, &["body"], false).await,
+    ];
+    let direct = score(&shards, "body").await.unwrap();
+    let relayed = score_through_relay(&shards, "body").await.unwrap();
+    assert_eq!(relayed, direct);
+    assert_eq!(
+        relayed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [2, 1, 0]
+    );
+}
+
+#[tokio::test]
+async fn a_relay_over_shards_that_cannot_score_the_field_is_refused() {
+    let shards = [
+        shard(0, &["body"], false).await,
+        shard(1, &["body"], false).await,
+    ];
+    let error = score_through_relay(&shards, "body").await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument, "{error}");
+    assert!(error.message().contains("no SPLADE section"), "{error}");
+    let error = score_through_relay(&shards, "bdoy").await.unwrap_err();
+    assert!(
+        error.message().contains("no shard indexes field \"bdoy\""),
+        "{error}"
+    );
+}
