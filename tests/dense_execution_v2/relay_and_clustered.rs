@@ -320,7 +320,11 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_clustered_turbovec(backend.clone(), "vector");
+        .with_clustered_turbovec(
+            backend.clone(),
+            "vector",
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        );
 
     assert_clustered_uncertified_routes(&coord, &qvec).await;
 
@@ -349,8 +353,11 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
 
     sidecar_rows::assert_sidecar_behind_refuses(&backend, &corpus[..(rows / 2) * DIM], &qvec).await;
     sidecar_rows::assert_sidecar_ahead_serves_balanced_only(&backend, &corpus, &qvec).await;
-    let sidecarless =
-        CoordinatorServiceImpl::new(Vec::new()).with_clustered_turbovec(backend, "vector");
+    let sidecarless = CoordinatorServiceImpl::new(Vec::new()).with_clustered_turbovec(
+        backend,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     let no_sidecar = sidecarless
         .query(Request::new(QueryRequest {
             k: 5,

@@ -37,9 +37,18 @@ fn config(path: &Path) -> NodeConfig {
         index_path: Some(path.to_path_buf()),
         wal: true,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         matryoshka_prefix_dims: vec![8, 16],
         matryoshka_active_dim: Some(8),
         ..Default::default()
+    }
+}
+
+fn tier(tier_dim: u32) -> pipestream_search::node::MatryoshkaRead<'static> {
+    pipestream_search::node::MatryoshkaRead {
+        field: "vector",
+        model: pipestream_search::harness::TEST_MODEL,
+        tier_dim,
     }
 }
 
@@ -122,7 +131,7 @@ async fn tier_bits_and_tombstones_survive_flush_and_reopen() {
     .await
     .unwrap();
     let scores = node
-        .rescore_matryoshka_tier(16, &raw(0), &[0, 1, 2])
+        .rescore_matryoshka_tier(tier(16), &raw(0), &[0, 1, 2])
         .unwrap();
     assert_eq!(scores.len(), 2);
     link.flush(FlushRequest {}).await.unwrap();
@@ -135,7 +144,7 @@ async fn tier_bits_and_tombstones_survive_flush_and_reopen() {
     assert_eq!(
         scores,
         reopened
-            .rescore_matryoshka_tier(16, &raw(0), &[0, 1, 2])
+            .rescore_matryoshka_tier(tier(16), &raw(0), &[0, 1, 2])
             .unwrap()
     );
 }
@@ -233,7 +242,7 @@ async fn prefix_only_configuration_reopens_the_full_active_dimension() {
     equal_bits(&before, &reopened.multi_res_row(0).unwrap());
     assert_eq!(
         reopened
-            .rescore_matryoshka_tier(8, &raw(0), &[0])
+            .rescore_matryoshka_tier(tier(8), &raw(0), &[0])
             .unwrap()
             .len(),
         1

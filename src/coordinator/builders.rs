@@ -65,6 +65,7 @@ impl CoordinatorServiceImpl {
             #[cfg(feature = "net")]
             clustered_vectors: None,
             clustered_vector_field: String::new(),
+            clustered_embedding: None,
             dense_quality_profile: None,
             synonyms: None,
             dense_execution_policy: Default::default(),
@@ -249,13 +250,20 @@ impl CoordinatorServiceImpl {
     /// as `vector_field`. The backend itself owns its only global heap and
     /// shard completion.
     #[cfg(feature = "net")]
+    ///
+    /// `embedding` is the embedding the collection's vectors came from. No
+    /// shard of this coordinator sees a clustered read, so the coordinator
+    /// itself refuses a read whose `embedding_model` is missing or differs,
+    /// as a node does for its own vectors.
     pub fn with_clustered_turbovec(
         mut self,
         backend: ClusteredTurboVecBackend,
         vector_field: &str,
+        embedding: crate::pb::VectorEmbedding,
     ) -> Self {
         self.clustered_vectors = Some(backend);
         self.clustered_vector_field = vector_field.to_string();
+        self.clustered_embedding = Some(embedding);
         self
     }
 

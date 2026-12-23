@@ -383,6 +383,8 @@ impl RelayService {
                 .into_iter()
                 .map(|doc_ids| {
                     (!doc_ids.is_empty()).then(|| crate::pb::RescoreMatryoshkaRequest {
+                        vector_field: req.vector_field.clone(),
+                        embedding_model: req.embedding_model.clone(),
                         tier_dim: req.tier_dim,
                         query: req.query.clone(),
                         doc_ids,

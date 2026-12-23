@@ -65,7 +65,8 @@ produced it. Every vector read therefore names that model as well as the
 field: `embedding_model` on `SearchRequest`, `HybridSearchRequest`,
 `DenseQuery`, a boolean plan's dense leaf (`BooleanPlanDense`),
 `VectorBitmapRequest` (membership), `VectorRescoreRequest` and
-`ExactVectorRescoreRequest` (candidate scoring), `StartShardSearch`,
+`ExactVectorRescoreRequest` (candidate scoring), `RescoreMatryoshkaRequest`
+(Matryoshka tier rescoring), `StartShardSearch`,
 `HybridShardRequest`, `ShardLegsRequest` (when its vector leg runs) and a
 stream's `StartStreamSearch`. A read without one is refused with
 `INVALID_ARGUMENT`. The node compares it, under the same read guard as the
@@ -74,6 +75,14 @@ else the node's stated embedding. A different model is refused with
 `FAILED_PRECONDITION` naming both, and so is any vector read on a node that
 states no embedding, since its vectors' model cannot be confirmed. A
 BM25-only leg request names no field and no model.
+
+A clustered TurboVec collection answers reads that no product shard sees,
+so the coordinator checks them itself: `with_clustered_turbovec(backend,
+field, embedding)` takes the embedding the collection's vectors came from
+(the serving binary takes it from `--vector-embedding-*` and refuses to
+start a clustered collection without one), and a clustered Search, hybrid
+leg, dense boost or rescore whose model is missing or differs is refused
+with the node's errors.
 
 The coordinator sets the model on the reads it sends itself (fan-out
 search, rerank fetches, the dense optimizer's sweep) from its configured

@@ -211,3 +211,101 @@ async fn a_shard_refuses_a_direct_read_naming_another_model() {
         assert_eq!(outcome.code(), code, "{model:?}: {outcome}");
     }
 }
+
+/// A Matryoshka node holding two 16-wide rows whose active tier is 8,
+/// declaring `embedding` (or none).
+async fn matryoshka_node(
+    embedding: Option<pipestream_search::pb::VectorEmbedding>,
+) -> std::sync::Arc<pipestream_search::node::NodeServiceImpl> {
+    use pipestream_search::node::NodeServiceImpl;
+    let node = std::sync::Arc::new(NodeServiceImpl::new(
+        None,
+        NodeConfig {
+            vector_embedding: embedding,
+            matryoshka_prefix_dims: vec![8, 16],
+            matryoshka_active_dim: Some(8),
+            ..Default::default()
+        },
+    ));
+    let (shift, scale) = fit_calibration(8, 4, &unit_vectors(8, 8, 99));
+    let mut link = pipestream_search::link::NodeLink::local(std::sync::Arc::clone(&node));
+    link.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+        8, 4, &shift, &scale,
+    ))
+    .await
+    .unwrap();
+    link.add_vectors(tokio_stream::iter([AddVectorsRequest {
+        materialized_rows: Vec::new(),
+        vectors: unit_vectors(2, 16, 0x392B_0003),
+        dim: 16,
+    }]))
+    .await
+    .unwrap();
+    node
+}
+
+/// A Matryoshka rescore scores retained full-width vectors against the
+/// query vector, so it names the field and model like any vector read:
+/// served on the matching model, refused on another (both named) and on
+/// none, and refused by a node that declares no embedding. Over the wire
+/// and through the coordinator's shortlist path alike.
+#[tokio::test]
+async fn a_matryoshka_rescore_names_its_model() {
+    use pipestream_search::pb::RescoreMatryoshkaRequest;
+    let node = matryoshka_node(pipestream_search::harness::test_embedding(16)).await;
+    let (addr, _server) = pipestream_search::harness::serve_node((*node).clone()).await;
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let ask = |model: &str| RescoreMatryoshkaRequest {
+        tier_dim: 16,
+        query: unit_vectors(1, 16, 0x392B_0004),
+        doc_ids: vec![0, 1],
+        vector_field: "vector".into(),
+        embedding_model: model.into(),
+    };
+    let served = client
+        .rescore_matryoshka(ask(pipestream_search::harness::TEST_MODEL))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(served.scores.len(), 2);
+    let other = client.rescore_matryoshka(ask("model-b")).await.unwrap_err();
+    assert_eq!(other.code(), Code::FailedPrecondition, "{other}");
+    for needle in [pipestream_search::harness::TEST_MODEL, "model-b"] {
+        assert!(other.message().contains(needle), "{other}");
+    }
+    let none = client.rescore_matryoshka(ask("")).await.unwrap_err();
+    assert_eq!(none.code(), Code::InvalidArgument, "{none}");
+    assert!(none.message().contains("embedding_model"), "{none}");
+
+    let shortlist = [(0, 1.0), (1, 0.5)];
+    let coordinator =
+        CoordinatorServiceImpl::new(vec![addr]).with_vector_field("vector", "model-b");
+    let refused = coordinator
+        .rescore_matryoshka_shortlist(&shortlist, &unit_vectors(1, 16, 0x392B_0004), 16, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+    assert!(refused.message().contains("model-b"), "{refused}");
+
+    let silent = matryoshka_node(None).await;
+    let unconfirmed = silent
+        .rescore_matryoshka_tier(
+            pipestream_search::node::MatryoshkaRead {
+                field: "vector",
+                model: pipestream_search::harness::TEST_MODEL,
+                tier_dim: 16,
+            },
+            &unit_vectors(1, 16, 0x392B_0004),
+            &[0, 1],
+        )
+        .unwrap_err();
+    assert_eq!(
+        unconfirmed.code(),
+        Code::FailedPrecondition,
+        "{unconfirmed}"
+    );
+    assert!(
+        unconfirmed.message().contains("declares no embedding"),
+        "{unconfirmed}"
+    );
+}

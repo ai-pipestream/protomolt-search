@@ -359,6 +359,9 @@ pub struct CoordinatorServiceImpl {
     clustered_vectors: Option<ClusteredTurboVecBackend>,
     /// The name the clustered collection's vectors are read as.
     clustered_vector_field: String,
+    /// The embedding the clustered collection's vectors came from. No
+    /// shard sees a clustered read, so the coordinator checks the model.
+    clustered_embedding: Option<crate::pb::VectorEmbedding>,
     /// Optional measured candidate-depth contract for FP32 reranking.
     dense_quality_profile: Option<Arc<crate::quality::DenseQualityProfile>>,
     /// Synonym table applied to lexical queries unless disabled per request.

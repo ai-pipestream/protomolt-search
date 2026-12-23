@@ -28,7 +28,15 @@ impl NodeServiceImpl {
             let service = self.clone();
             let req = request.into_inner();
             let scored = tokio::task::spawn_blocking(move || {
-                service.rescore_matryoshka_tier(req.tier_dim, &req.query, &req.doc_ids)
+                service.rescore_matryoshka_tier(
+                    crate::node::MatryoshkaRead {
+                        field: &req.vector_field,
+                        model: &req.embedding_model,
+                        tier_dim: req.tier_dim,
+                    },
+                    &req.query,
+                    &req.doc_ids,
+                )
             })
             .await
             .map_err(|e| Status::internal(format!("Matryoshka rescore task failed: {e}")))??;
@@ -45,12 +53,15 @@ impl NodeServiceImpl {
 
     /// Rescores `candidate_global_ids` on this shard against retained Matryoshka
     /// `tier_dim` (prefix or full) vectors using normalized dot-product similarity.
+    /// The read names the vector field and the query vector's embedding model,
+    /// both checked as any vector read is, before a row is scored.
     pub fn rescore_matryoshka_tier(
         &self,
-        tier_dim: u32,
+        read: crate::node::MatryoshkaRead<'_>,
         query_full_or_tier: &[f32],
         candidate_global_ids: &[u64],
     ) -> Result<Vec<(u64, f32)>, Status> {
+        let tier_dim = read.tier_dim;
         if tier_dim == 0 || query_full_or_tier.len() < tier_dim as usize {
             return Err(Status::invalid_argument(format!(
                 "query vector len {} is shorter than matryoshka tier_dim {tier_dim}",
@@ -67,6 +78,7 @@ impl NodeServiceImpl {
             Status::invalid_argument(format!("cannot slice query vector to tier_dim {tier_dim}"))
         })?;
         let guard = read_shard(&self.state);
+        guard.vector_binding(read.field, read.model)?;
         let rows = &guard.multi_res_vectors;
         let offset = self.config.slot_offset;
         let mut out = Vec::with_capacity(candidate_global_ids.len());
@@ -183,4 +195,13 @@ impl NodeServiceImpl {
         self.check_unmapped_vectors(&guard, &batch)?;
         self.apply_batch_locked(&mut guard, batch, stable_routing_key)
     }
+}
+
+/// What a Matryoshka rescore reads: the vector field, the embedding model
+/// the query vector came from, and the tier (prefix) dimension to score in.
+#[derive(Clone, Copy, Debug)]
+pub struct MatryoshkaRead<'a> {
+    pub field: &'a str,
+    pub model: &'a str,
+    pub tier_dim: u32,
 }

@@ -64,6 +64,8 @@ impl CoordinatorServiceImpl {
         }
         let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
         let request = crate::pb::RescoreMatryoshkaRequest {
+            vector_field: coordinator.vector_field()?.to_string(),
+            embedding_model: coordinator.embedding_model()?.to_string(),
             tier_dim: target_dim,
             query: query.to_vec(),
             doc_ids: candidates.iter().map(|&(id, _)| id).collect(),

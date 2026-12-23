@@ -27,8 +27,11 @@ async fn with_sidecar(
         append_rows(&addr, rows, start_id, "ca9").await;
         start_id += rows.len() / DIM;
     }
-    let coord =
-        CoordinatorServiceImpl::new(vec![addr]).with_clustered_turbovec(backend.clone(), "vector");
+    let coord = CoordinatorServiceImpl::new(vec![addr]).with_clustered_turbovec(
+        backend.clone(),
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     (coord, handle)
 }
 

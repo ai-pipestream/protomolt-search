@@ -114,15 +114,37 @@ impl CoordinatorServiceImpl {
     }
 
     /// A clustered collection answers for exactly the field it was
-    /// configured as; no shard checks the name on that route.
+    /// configured as, and for query vectors from the model its vectors came
+    /// from; no shard checks either on that route, so the coordinator does,
+    /// with the node's errors.
     pub(super) fn check_clustered_field(&self) -> Result<(), Status> {
-        if self.has_clustered_vectors() && self.vector_field()? != self.clustered_vector_field {
+        if !self.has_clustered_vectors() {
+            return Ok(());
+        }
+        let field = self.vector_field()?;
+        if field != self.clustered_vector_field {
             return Err(Status::failed_precondition(format!(
-                "vector field {:?} is not the one the clustered collection declares",
-                self.vector_field()?
+                "vector field {field:?} is not the one the clustered collection declares"
             )));
         }
-        Ok(())
+        let model = self.embedding_model()?;
+        if model.is_empty() {
+            return Err(Status::invalid_argument(
+                "a vector read requires an embedding_model",
+            ));
+        }
+        match &self.clustered_embedding {
+            Some(held) if held.model == model => Ok(()),
+            Some(held) => Err(Status::failed_precondition(format!(
+                "the query vector came from embedding model {model:?}, but the clustered \
+                 collection's vector field {field:?} holds model {:?}",
+                held.model
+            ))),
+            None => Err(Status::failed_precondition(format!(
+                "the clustered collection declares no embedding, so the query vector's \
+                 model {model:?} cannot be confirmed"
+            ))),
+        }
     }
 
     pub(crate) fn scoped_vector_scan(&self) -> bool {

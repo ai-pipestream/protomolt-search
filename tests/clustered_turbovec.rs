@@ -369,11 +369,19 @@ async fn embedded_in_process_and_external_transports_are_bit_exact() {
     let product = CoordinatorServiceImpl::new(product_nodes.clone())
         .with_max_k(ROWS as u32)
         .with_bm25(Some(analysis.clone()), Default::default())
-        .with_clustered_turbovec(in_process.clone(), "vector");
+        .with_clustered_turbovec(
+            in_process.clone(),
+            "vector",
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        );
     let product_external = CoordinatorServiceImpl::new(product_nodes.clone())
         .with_max_k(ROWS as u32)
         .with_bm25(Some(analysis), Default::default())
-        .with_clustered_turbovec(external, "vector");
+        .with_clustered_turbovec(
+            external,
+            "vector",
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        );
     let public_query = harness::unit_vectors(1, DIM, 0xC105_7E03);
     let expected_public = ranking(&embedded, &public_query, K, Some(&even_mask))[0].clone();
     let routed_req = |request_id: &str| SearchRequest {
@@ -490,7 +498,11 @@ candidates = {ROWS}
     .unwrap();
     let quality_product = CoordinatorServiceImpl::new(product_nodes.clone())
         .with_max_k(ROWS as u32)
-        .with_clustered_turbovec(in_process.clone(), "vector")
+        .with_clustered_turbovec(
+            in_process.clone(),
+            "vector",
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        )
         .with_dense_quality_profile(
             pipestream_search::quality::DenseQualityProfile::load(&profile_path).unwrap(),
         );
@@ -665,6 +677,87 @@ candidates = {ROWS}
         assert_eq!(external_response, embedded_response, "mode {mode:?}");
     }
 
+    // No shard sees a clustered read, so the product coordinator checks the
+    // query vector's model against the collection's embedding itself: a
+    // different model is refused naming both, a missing one as invalid, on
+    // Search, every hybrid fusion (Decomposed seeds through the vector
+    // rescore) and the dense boost alike, in process and external.
+    for (transport, coordinator) in [("in-process", &product), ("external", &product_external)] {
+        for (model, code) in [
+            ("some-other-model", tonic::Code::FailedPrecondition),
+            ("", tonic::Code::InvalidArgument),
+        ] {
+            let refused = |what: &str, status: tonic::Status| {
+                assert_eq!(
+                    status.code(),
+                    code,
+                    "{transport} {what} {model:?}: {status}"
+                );
+                if code == tonic::Code::FailedPrecondition {
+                    assert!(
+                        status.message().contains("some-other-model")
+                            && status
+                                .message()
+                                .contains(pipestream_search::harness::TEST_MODEL)
+                            && status.message().contains("clustered collection"),
+                        "{transport} {what}: {status}"
+                    );
+                } else {
+                    assert!(
+                        status.message().contains("embedding_model"),
+                        "{transport} {what}: {status}"
+                    );
+                }
+            };
+            let mut search = routed_req("clustered-wrong-model");
+            search.embedding_model = model.into();
+            refused(
+                "Search",
+                SearchService::search(coordinator, Request::new(search))
+                    .await
+                    .unwrap_err(),
+            );
+            for mode in [
+                FusionMode::GlobalRank,
+                FusionMode::TwoLevel,
+                FusionMode::Cascade,
+                FusionMode::ScoreBlend,
+                FusionMode::Decomposed,
+            ] {
+                let hybrid = HybridSearchRequest {
+                    field: "vector".into(),
+                    embedding_model: model.into(),
+                    request_id: format!("clustered-wrong-model-{mode:?}"),
+                    text: "opinion".to_string(),
+                    vector: public_query.clone(),
+                    k: 9,
+                    legs: Some(HybridLegOptions {
+                        fusion_mode: mode as i32,
+                        leg_k: K as u32,
+                        vector_weight: Some(1.0),
+                        bm25_weight: Some(1.0),
+                        rrf_k: K as f32,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                refused(
+                    &format!("HybridSearch {mode:?}"),
+                    SearchService::hybrid_search(coordinator, Request::new(hybrid))
+                        .await
+                        .unwrap_err(),
+                );
+            }
+            refused(
+                "dense boost",
+                coordinator
+                    .dense_signal(&public_query, &[0, 1], "vector", model)
+                    .await
+                    .unwrap_err(),
+            );
+        }
+    }
+
     let invalid = SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -693,10 +786,16 @@ candidates = {ROWS}
         pipestream_search::MAX_MESSAGE_BYTES,
     )
     .unwrap();
-    let failed_local = CoordinatorServiceImpl::new(product_nodes.clone())
-        .with_clustered_turbovec(dead_in_process, "vector");
-    let failed_external =
-        CoordinatorServiceImpl::new(product_nodes).with_clustered_turbovec(dead_external, "vector");
+    let failed_local = CoordinatorServiceImpl::new(product_nodes.clone()).with_clustered_turbovec(
+        dead_in_process,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
+    let failed_external = CoordinatorServiceImpl::new(product_nodes).with_clustered_turbovec(
+        dead_external,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     let request = SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),

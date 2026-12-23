@@ -8877,6 +8877,13 @@ message RescoreMatryoshkaRequest {
   repeated float query = 2;
   // Global document ids to score.
   repeated uint64 doc_ids = 3;
+  // The vector field the retained tiers belong to; the shard refuses a
+  // field other than the one it declares (docs/vector-field-reads.md).
+  string vector_field = 4;
+  // The embedding model the query vector came from; the shard refuses a
+  // model other than the one its vector field holds, and every model when
+  // it declares no embedding (#392).
+  string embedding_model = 5;
 }
 
 // One document's score in the requested tier.
