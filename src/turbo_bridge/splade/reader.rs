@@ -1,5 +1,7 @@
 //! Zero-copy reader over an encoded SPLADE section.
 
+use std::collections::BTreeSet;
+
 use super::cursor::*;
 use super::*;
 
@@ -12,8 +14,64 @@ pub struct SpladeSectionReader<'a> {
 }
 
 impl<'a> SpladeSectionReader<'a> {
-    /// Validates and opens a `TVSPLD02` SPLADE byte slice without copying posting runs.
+    /// Validates and opens a `TVSPLD02` SPLADE byte slice without copying
+    /// posting runs: every block and every posting is checked, so the
+    /// cost is the whole section. A `.bm25` file pays it once, at open.
     pub fn open(bytes: &'a [u8]) -> io::Result<Self> {
+        Self::parse(bytes, |_| TermWalk::Full)
+    }
+
+    /// Score a section that already passed [`Self::open`], as a `.bm25`
+    /// file's sections do when the file opens. Only the term headers and
+    /// the block headers of the query's own terms are read before the
+    /// traversal, so a query costs what its terms' blocks cost, not the
+    /// whole section.
+    ///
+    /// Postings are not rechecked here, the queried terms' included:
+    /// their order and their impact and scale bounds rest on the walk at
+    /// open and, for a v8 file, on its section CRCs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidData`] when a header no longer
+    /// reads: the bytes are not the section that passed `open`.
+    pub fn score_validated_with_floor<F>(
+        bytes: &'a [u8],
+        query_weights: &[(String, f32)],
+        query_l1_slack: f32,
+        initial_floor: f32,
+        k: usize,
+        admitted: F,
+    ) -> io::Result<SpladeScored>
+    where
+        F: Fn(u32) -> bool,
+    {
+        let named: BTreeSet<&[u8]> = query_weights
+            .iter()
+            .filter(|(_, w)| w.is_finite() && *w > 0.0)
+            .map(|(t, _)| t.as_bytes())
+            .collect();
+        let reader = Self::parse(bytes, |term| {
+            if named.contains(term) {
+                TermWalk::Blocks
+            } else {
+                TermWalk::Header
+            }
+        })?;
+        Ok(
+            reader.score_top_k_with_floor(
+                query_weights,
+                query_l1_slack,
+                initial_floor,
+                k,
+                admitted,
+            ),
+        )
+    }
+
+    /// The section's terms, each read as `walk` says. A term read with
+    /// [`TermWalk::Header`] is checked for bounds and order and left out.
+    fn parse(bytes: &'a [u8], walk: impl Fn(&[u8]) -> TermWalk) -> io::Result<Self> {
         if bytes.len() < 16 || &bytes[..8] != SPLADE_SECTION_MAGIC {
             return Err(splade_invalid("invalid SPLADE section magic"));
         }
@@ -27,10 +85,12 @@ impl<'a> SpladeSectionReader<'a> {
             return Err(splade_invalid("excessive SPLADE term count"));
         }
         let mut cur = 16usize;
-        let mut terms = Vec::with_capacity(n_terms);
+        let mut terms = Vec::new();
         let mut prev_term: Option<&[u8]> = None;
         for _ in 0..n_terms {
-            terms.push(parse_splade_term(bytes, &mut cur, &mut prev_term, scale)?);
+            if let Some(meta) = parse_splade_term(bytes, &mut cur, &mut prev_term, scale, &walk)? {
+                terms.push(meta);
+            }
         }
         if cur != bytes.len() {
             return Err(splade_invalid("trailing bytes in SPLADE section"));

@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tonic::{Request, Status};
 
 use super::CoordinatorServiceImpl;
-use crate::pb::GetDocumentsRequest;
+use crate::pb::{GetDocumentsRequest, GetDocumentsResponse};
 use crate::turbo_bridge::rerank::RerankCandidate;
+
+type RerankShardReply = (usize, HashSet<u64>, Result<GetDocumentsResponse, Status>);
 
 impl CoordinatorServiceImpl {
     /// Fetch stored text, sentence spans, and lineage in shortlist order.
@@ -40,7 +42,10 @@ impl CoordinatorServiceImpl {
         finish_deadline_us: u64,
     ) -> Result<Vec<RerankCandidate>, Status> {
         let remaining = crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?;
-        let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
+        let coordinator = match self.query_read_versions {
+            Some(_) => self.clone(),
+            None => self.request_snapshot().unwrap_or_else(|| self.clone()),
+        };
         let fetch =
             coordinator.fetch_rerank_candidates_inner(hit_scores, shard_owners, finish_deadline_us);
         let result = match remaining {
@@ -68,21 +73,68 @@ impl CoordinatorServiceImpl {
         shard_owners: &HashMap<u64, usize>,
         finish_deadline_us: u64,
     ) -> Result<Vec<RerankCandidate>, Status> {
+        if let Some(fields) = &self.field_permissions {
+            fields.rerank_candidates()?;
+        }
         if hit_scores.is_empty() {
             return Ok(Vec::new());
         }
-        let per_shard = rerank_fetch_plan(hit_scores, shard_owners, self.node_addrs.len());
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let mut visibility_known = vec![false; scope.column_count()];
+        let mut tasks = self.spawn_rerank_fetches(hit_scores, shard_owners, finish_deadline_us)?;
 
+        let mut shard_replies = BTreeMap::new();
+        while let Some(joined) = tasks.join_next().await {
+            let (shard, requested, response) = joined.map_err(|err| {
+                Status::internal(format!("rerank candidate fetch task failed: {err}"))
+            })?;
+            shard_replies.insert(shard, (requested, response?));
+        }
+
+        let mut seen_docs = HashSet::new();
+        let mut responses = BTreeMap::new();
+        for (shard, (requested, response)) in shard_replies {
+            self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
+            for doc in &response.documents {
+                if !requested.contains(&doc.doc_id) || !seen_docs.insert(doc.doc_id) {
+                    return Err(Status::failed_precondition(
+                        "rerank candidate fetch returned an unrequested or duplicate document",
+                    ));
+                }
+            }
+            responses.insert(shard, response.documents);
+        }
+        self.check_visibility_columns(&visibility_known)?;
+        Ok(assemble_rerank_candidates(hit_scores, responses))
+    }
+
+    fn spawn_rerank_fetches(
+        &self,
+        hit_scores: &[(u64, f64)],
+        shard_owners: &HashMap<u64, usize>,
+        finish_deadline_us: u64,
+    ) -> Result<tokio::task::JoinSet<RerankShardReply>, Status> {
+        let per_shard = rerank_fetch_plan(hit_scores, shard_owners, self.node_addrs.len());
         let mut tasks = tokio::task::JoinSet::new();
         for (shard, doc_ids) in per_shard.into_iter().enumerate() {
-            if doc_ids.is_empty() {
+            if self.shard_lost(shard) {
                 continue;
             }
+            if doc_ids.is_empty() && self.document_visibility.is_none() {
+                continue;
+            }
+            let claim = self
+                .query_read_versions
+                .as_ref()
+                .and_then(|claims| claims.get(shard).copied())
+                .unwrap_or_default();
+            let requested: HashSet<u64> = doc_ids.iter().copied().collect();
             let mut client = self.node_client(&self.node_addrs[shard])?;
             let mut request = Request::new(GetDocumentsRequest {
                 doc_ids,
                 visibility: self.document_visibility.clone(),
-                ..Default::default()
+                expected_stats_epoch: claim.epoch,
+                expected_stats_incarnation: claim.incarnation(),
             });
             if let Some(remaining) =
                 crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?
@@ -91,21 +143,14 @@ impl CoordinatorServiceImpl {
             }
             let mark = self.shard_mark(shard);
             tasks.spawn(async move {
-                let fetched = client.get_documents(request).await;
-                let documents = fetched.map(|resp| resp.into_inner().documents);
-                (shard, mark.noted(documents))
+                let fetched = client
+                    .get_documents(request)
+                    .await
+                    .map(tonic::Response::into_inner);
+                (shard, requested, mark.noted(fetched))
             });
         }
-
-        let mut responses = BTreeMap::new();
-        while let Some(joined) = tasks.join_next().await {
-            let (shard, response) = joined.map_err(|err| {
-                Status::internal(format!("rerank candidate fetch task failed: {err}"))
-            })?;
-            responses.insert(shard, response?);
-        }
-
-        Ok(assemble_rerank_candidates(hit_scores, responses))
+        Ok(tasks)
     }
 }
 
@@ -196,5 +241,178 @@ mod tests {
             .map(|c| (c.doc_id, c.prior_score, &c.text[..]))
             .collect();
         assert_eq!(texts, [(20, 3.0, "twenty"), (10, 1.0, "ten")]);
+    }
+
+    async fn add_text(node: &std::sync::Arc<crate::node::NodeServiceImpl>, text: &str) {
+        crate::link::NodeLink::local(node.clone())
+            .add_documents(tokio_stream::iter([crate::pb::AddDocumentsRequest {
+                text: text.into(),
+                analysis: Some(crate::analyzer::body_spec()),
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+    }
+
+    /// The rerank fetch reads the view Stage 1 pinned: a shard whose data
+    /// moved after the pin is refused, not read at its newer state.
+    #[tokio::test]
+    async fn a_rerank_fetch_after_the_pinned_view_moved_is_refused() {
+        let node = std::sync::Arc::new(crate::node::NodeServiceImpl::new(
+            None,
+            crate::node::NodeConfig {
+                analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+                ..Default::default()
+            },
+        ));
+        add_text(&node, "first passage").await;
+        let mut reader = CoordinatorServiceImpl::with_local_nodes(vec![node.clone()]);
+        let pinned: Vec<_> = reader
+            .read_query_versions(false)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, claim)| claim)
+            .collect();
+        reader.query_read_versions = Some(std::sync::Arc::new(pinned));
+        let fetched = reader.fetch_rerank_candidates(&[(0, 1.0)]).await.unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].text, "first passage");
+
+        add_text(&node, "second passage").await;
+        let refused = reader
+            .fetch_rerank_candidates(&[(0, 1.0)])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        // The shard refuses the pinned claim the fetch sends.
+        assert!(
+            refused
+                .message()
+                .contains("stale stats epoch: request epoch 2"),
+            "{refused}"
+        );
+    }
+
+    /// A wire peer that answers every GetDocuments with one scripted reply.
+    #[derive(Clone)]
+    struct DocumentsPeer(crate::pb::GetDocumentsResponse);
+    impl tonic::server::NamedService for DocumentsPeer {
+        const NAME: &'static str = "ai.protomolt.search.v1.NodeService";
+    }
+    impl<B> tonic::codegen::Service<tonic::codegen::http::Request<B>> for DocumentsPeer
+    where
+        B: http_body::Body + Send + 'static,
+        B::Error: Into<tonic::codegen::StdError> + Send + 'static,
+    {
+        type Response = tonic::codegen::http::Response<tonic::body::Body>;
+        type Error = std::convert::Infallible;
+        type Future = std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+        >;
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn call(&mut self, request: tonic::codegen::http::Request<B>) -> Self::Future {
+            struct Unary(crate::pb::GetDocumentsResponse);
+            impl tonic::server::UnaryService<GetDocumentsRequest> for Unary {
+                type Response = GetDocumentsResponse;
+                type Future = std::future::Ready<Result<tonic::Response<Self::Response>, Status>>;
+                fn call(&mut self, _: tonic::Request<GetDocumentsRequest>) -> Self::Future {
+                    std::future::ready(Ok(tonic::Response::new(self.0.clone())))
+                }
+            }
+            let reply = self.0.clone();
+            Box::pin(async move {
+                Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Unary(reply), request)
+                    .await)
+            })
+        }
+    }
+
+    /// A coordinator over one peer answering `reply`, pinned to epoch 4.
+    async fn pinned_over(
+        reply: GetDocumentsResponse,
+    ) -> (CoordinatorServiceImpl, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .add_service(DocumentsPeer(reply))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await;
+        });
+        let mut reader = CoordinatorServiceImpl::new(vec![address]);
+        reader.query_read_versions = Some(std::sync::Arc::new(vec![
+            crate::coordinator::StatsClaim::required(4, &[1; 32]).unwrap(),
+        ]));
+        (reader, server)
+    }
+
+    fn reply(epoch: u64, docs: &[u64]) -> GetDocumentsResponse {
+        GetDocumentsResponse {
+            documents: docs.iter().map(|&id| stored(id, "text")).collect(),
+            stats_epoch: epoch,
+            stats_incarnation: vec![1; 32],
+            ..Default::default()
+        }
+    }
+
+    /// The fetch checks what each shard answered: the read view it echoes
+    /// must be the pinned one, and only requested documents, once each.
+    #[tokio::test]
+    async fn a_reply_off_the_pinned_view_or_with_documents_not_asked_for_is_refused() {
+        let (reader, server) = pinned_over(reply(4, &[7])).await;
+        let fetched = reader.fetch_rerank_candidates(&[(7, 1.0)]).await.unwrap();
+        assert_eq!(fetched.len(), 1);
+        server.abort();
+        let cases = [
+            (reply(5, &[7]), "query data changed"),
+            (reply(4, &[7, 8]), "unrequested or duplicate"),
+            (reply(4, &[7, 7]), "unrequested or duplicate"),
+        ];
+        for (answer, needle) in cases {
+            let (reader, server) = pinned_over(answer).await;
+            let refused = reader
+                .fetch_rerank_candidates(&[(7, 1.0)])
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+            assert!(refused.message().contains(needle), "{needle}: {refused}");
+            server.abort();
+        }
+    }
+
+    /// Two shards that both answer for one document (overlapping slot
+    /// ranges) give the fetch a duplicate, which it refuses rather than
+    /// picking one copy.
+    #[tokio::test]
+    async fn a_document_two_shards_return_is_refused() {
+        let mut nodes = Vec::new();
+        for text in ["one copy", "another copy"] {
+            let node = std::sync::Arc::new(crate::node::NodeServiceImpl::new(
+                None,
+                crate::node::NodeConfig {
+                    analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+                    ..Default::default()
+                },
+            ));
+            add_text(&node, text).await;
+            nodes.push(node);
+        }
+        let reader = CoordinatorServiceImpl::with_local_nodes(nodes);
+        let refused = reader
+            .fetch_rerank_candidates(&[(0, 1.0)])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            refused.message().contains("unrequested or duplicate"),
+            "{refused}"
+        );
     }
 }

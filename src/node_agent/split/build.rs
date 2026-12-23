@@ -4,30 +4,46 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use crate::pb::{ClusterPlan, PlacementAction};
+use tonic::Request;
+
+use crate::pb::node_service_server::NodeService;
+use crate::pb::{ClusterPlan, HealthRequest, PlacementAction};
 use crate::replication::{LiveChild, LiveReshardState};
 use crate::reshard::{ChildImage, StableReshardOutput};
 
-use super::super::{NodeAgent, PlacedShard, SplitChild, SplitState};
+use super::super::host::rows_of;
+use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild, SplitState};
 use super::{Split, SplitSource};
 
 impl NodeAgent {
+    /// The slot ceiling of every shard served on this node, each from its
+    /// own tips: the plan's record of a shard is as old as its last
+    /// report, and a shard placed since has none.
+    async fn served_slot_tops(&self) -> Result<Vec<u64>, String> {
+        let served: Vec<ServedShard> = self.shards().values().map(ServedShard::snapshot).collect();
+        let mut tops = Vec::with_capacity(served.len());
+        for shard in served {
+            let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
+                .await
+                .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
+                .into_inner();
+            tops.push(health.slot_offset.saturating_add(rows_of(&health)));
+        }
+        Ok(tops)
+    }
+
     /// Two children halving the source's hash range, on fresh,
     /// non-overlapping slot ranges above every range the plan and this
     /// node know, spaced by the source's row count rounded up to a mebi:
     /// a child's ids never reuse another shard's.
-    pub(super) fn plan_split_children(
+    pub(super) async fn plan_split_children(
         &self,
         action: &PlacementAction,
         plan: &ClusterPlan,
         rows: u64,
     ) -> Result<Vec<SplitChild>, String> {
         let span = rows.saturating_add(1).div_ceil(1 << 20).max(1) << 20;
-        let served_tops: Vec<u64> = self
-            .shards()
-            .values()
-            .map(|shard| shard.node.config().slot_offset.saturating_add(rows))
-            .collect();
+        let served_tops = self.served_slot_tops().await?;
         let known_top = plan
             .replicas
             .iter()
@@ -87,6 +103,8 @@ impl NodeAgent {
         let topology = split.plan.topology_generation;
         split.state.live = Some(LiveReshardState {
             source: split.source.addr.clone(),
+            source_hash_lo: split.action.hash_lo,
+            source_hash_hi: split.action.hash_hi,
             source_wal_generation: cutoff.generation,
             source_clock: cutoff.high_watermark,
             old_topology_generation: topology,

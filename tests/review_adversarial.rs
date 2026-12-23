@@ -54,18 +54,18 @@ use scratch::scratch_path;
 #[test]
 fn block_skip_must_include_unaligned_query_terms() {
     for scale in [1.0_f32, 0.01] {
-        let mut idx = SpladeFieldIndex::default();
-        idx.insert_doc(0, scale.to_bits(), &[("b".into(), 10)]);
+        let (mut idx, sb) = (SpladeFieldIndex::default(), scale.to_bits());
+        idx.insert_doc(0, sb, &[("b".into(), 10)]).unwrap();
         for doc in 1..=128 {
             let mut terms = vec![("a".into(), 1)];
             if doc == 2 {
                 terms.push(("b".into(), 10));
             }
-            idx.insert_doc(doc, scale.to_bits(), &terms);
+            idx.insert_doc(doc, sb, &terms).unwrap();
         }
-        idx.insert_doc(129, scale.to_bits(), &[("a".into(), 100)]);
+        idx.insert_doc(129, sb, &[("a".into(), 100)]).unwrap();
         let query = vec![("a".into(), 1.0), ("b".into(), 1.0)];
-        let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129);
+        let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129).unwrap();
         assert_eq!(
             hits.first().map(|h| h.0),
             Some(2),
@@ -76,10 +76,12 @@ fn block_skip_must_include_unaligned_query_terms() {
 
 #[test]
 fn differing_document_scales_must_not_saturate_and_reverse_ranking() {
-    let mut idx = SpladeFieldIndex::default();
-    idx.insert_doc(0, 0.00001_f32.to_bits(), &[("x".into(), 65535)]);
-    idx.insert_doc(1, 0.00002_f32.to_bits(), &[("x".into(), 65535)]);
-    let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true);
+    let (mut idx, x) = (SpladeFieldIndex::default(), [("x".into(), 65535)]);
+    idx.insert_doc(0, 0.00001_f32.to_bits(), &x).unwrap();
+    idx.insert_doc(1, 0.00002_f32.to_bits(), &x).unwrap();
+    let (hits, _) = idx
+        .score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true)
+        .unwrap();
     assert_eq!(
         hits[0].0, 1,
         "doc 1 has twice doc 0's calibrated impact; {hits:?}"
@@ -149,10 +151,12 @@ fn new_column_payloads_are_crc_covered_and_roundtrip() {
 #[test]
 fn single_term_ties_and_admission_use_lower_live_doc_id() {
     let mut idx = SpladeFieldIndex::default();
-    for d in 0..300 {
-        idx.insert_doc(d, 1.0_f32.to_bits(), &[("x".into(), 10)]);
+    for (d, x) in (0..300).map(|d| (d, [("x".into(), 10)])) {
+        idx.insert_doc(d, 1.0_f32.to_bits(), &x).unwrap();
     }
-    let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2);
+    let (hits, _) = idx
+        .score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2)
+        .unwrap();
     assert_eq!(hits, vec![(2, 10.0), (3, 10.0), (4, 10.0)]);
 }
 
@@ -309,8 +313,10 @@ fn get_documents_rpc_count() -> u64 {
         .sum()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documents_rpcs_and_honor_grpc_timeout(
+async fn setup_single_pass_rerank_fixture() -> (
+    CoordinatorServiceImpl,
+    Vec<f32>,
+    tokio::task::JoinHandle<()>,
 ) {
     const DIM: usize = 16;
     let node = Arc::new(NodeServiceImpl::new(
@@ -322,13 +328,9 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         },
     ));
     let (addr, handle) = spawn_tcp_node(Arc::clone(&node)).await;
-
     let mut link = NodeLink::local(node);
     let docs = [
-        (
-            "Unrelated preamble about ocean currents and maritime shipping.",
-            0u32,
-        ),
+        ("Unrelated preamble about ocean currents and maritime shipping.", 0u32),
         (
             "First sentence setup. Solid state lithium battery cells deliver superior energy density.",
             200u32,
@@ -370,14 +372,50 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         platt_intercept: -0.5,
     });
     rerank_spec.compose_parent_lineage_offsets = true;
-
     let coord = CoordinatorServiceImpl::new(vec![addr])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
         .with_rerank_spec(rerank_spec);
+    (coord, vecs[0..DIM].to_vec(), handle)
+}
 
+async fn assert_expired_rerank_deadlines(coord: &CoordinatorServiceImpl, dense: DenseQuery) {
+    let dense_sel = SelectionQuery {
+        node: Some(selection_query::Node::Search(SearchQuery {
+            id: "v".to_string(),
+            query: Some(search_query::Query::Dense(dense)),
+        })),
+    };
+    let lex_sel = SelectionQuery {
+        node: Some(selection_query::Node::Search(SearchQuery {
+            id: "l".to_string(),
+            query: Some(search_query::Query::Lexical(LexicalQuery {
+                text: "lithium battery".to_string(),
+                analysis: Some(body_spec()),
+                ..Default::default()
+            })),
+        })),
+    };
+    for selection in [dense_sel, lex_sel] {
+        let mut expired = Request::new(QueryRequest {
+            selection: Some(selection),
+            k: 2,
+            ..Default::default()
+        });
+        expired
+            .metadata_mut()
+            .insert("grpc-timeout", "1n".parse().unwrap());
+        let err = SearchService::query(coord, expired).await.unwrap_err();
+        assert_eq!(err.code(), Code::DeadlineExceeded);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documents_rpcs_and_honor_grpc_timeout(
+) {
+    let (coord, q_vec, handle) = setup_single_pass_rerank_fixture().await;
     let dense = DenseQuery {
         field: "vector".into(),
-        vector: vecs[0..DIM].to_vec(),
+        vector: q_vec.clone(),
         query_text: "lithium battery energy density".to_string(),
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -388,15 +426,13 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
             id: "v".to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                vector: vecs[0..DIM].to_vec(),
+                vector: q_vec.clone(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
         })),
     };
 
-    // 1. Pure DenseQuery over TCP: inline RerankCandidatePayload produces calibrated scores + snippets
-    //    with ZERO GetDocuments RPCs!
     let dense_resp = SearchService::query(
         &coord,
         Request::new(QueryRequest {
@@ -426,7 +462,6 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         "parent lineage offset must be composed onto inline rerank snippet"
     );
 
-    // 2. Hybrid Composite RRF over TCP: also zero GetDocuments RPCs!
     let hybrid_resp = SearchService::query(
         &coord,
         Request::new(QueryRequest {
@@ -454,6 +489,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
                 })),
             }),
             k: 2,
+            highlight: Some(HighlightSpec::default()),
             ..Default::default()
         }),
     )
@@ -468,45 +504,7 @@ async fn single_pass_dense_and_hybrid_rerank_emit_snippets_with_zero_get_documen
         "Stage-2 rerank over TCP must perform ZERO second-pass GetDocuments RPCs"
     );
 
-    // 3. Expired `grpc-timeout: 1n` metadata propagates to `finish_deadline_us` and aborts with DeadlineExceeded!
-    let mut expired_dense = Request::new(QueryRequest {
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Search(SearchQuery {
-                id: "v".to_string(),
-                query: Some(search_query::Query::Dense(dense.clone())),
-            })),
-        }),
-        k: 2,
-        ..Default::default()
-    });
-    expired_dense
-        .metadata_mut()
-        .insert("grpc-timeout", "1n".parse().unwrap());
-    let err_dense = SearchService::query(&coord, expired_dense)
-        .await
-        .unwrap_err();
-    assert_eq!(err_dense.code(), Code::DeadlineExceeded);
-
-    let mut expired_req = Request::new(QueryRequest {
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Search(SearchQuery {
-                id: "l".to_string(),
-                query: Some(search_query::Query::Lexical(LexicalQuery {
-                    text: "lithium battery".to_string(),
-                    analysis: Some(body_spec()),
-                    ..Default::default()
-                })),
-            })),
-        }),
-        k: 2,
-        ..Default::default()
-    });
-    expired_req
-        .metadata_mut()
-        .insert("grpc-timeout", "1n".parse().unwrap());
-    let err = SearchService::query(&coord, expired_req).await.unwrap_err();
-    assert_eq!(err.code(), Code::DeadlineExceeded);
-
+    assert_expired_rerank_deadlines(&coord, dense).await;
     handle.abort();
 }
 

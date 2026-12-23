@@ -29,6 +29,47 @@ fn check_hash_tiling(mut ranges: Vec<(u64, u64, usize)>, scope: &str) -> Result<
     Ok(())
 }
 
+/// The routes a shard map file names, as a coordinator reads them: one
+/// per entry in map order, addresses normalized.
+pub fn shard_map_routes(map: &crate::config::ShardMap) -> Result<Vec<TopologyRoute>, String> {
+    use crate::config::normalize_addr;
+    map.shards
+        .iter()
+        .enumerate()
+        .map(|(shard, entry)| {
+            let hash_range = match (entry.hash_lo, entry.hash_hi) {
+                (Some(lo), Some(hi)) => Some((lo, hi)),
+                (None, None) => None,
+                _ => {
+                    return Err(format!(
+                        "shard map entry {shard} must provide both hash_lo and hash_hi or neither"
+                    ))
+                }
+            };
+            Ok(TopologyRoute {
+                addr: normalize_addr(entry.addr.clone()),
+                replica: entry.replica.clone().map(normalize_addr),
+                hash_range,
+                placement: entry.placement.map(|code| code as i64),
+            })
+        })
+        .collect()
+}
+
+/// Hold a shard map to the topology rules that startup, a reload and a
+/// publication all apply: placement codes, unique endpoints, and hash
+/// ranges that tile the space (per leaf under a tree). Each of those
+/// paths has rules of its own on top, such as a generation that
+/// increases.
+pub fn check_shard_map(map: &crate::config::ShardMap) -> Result<(), String> {
+    build_topology(
+        map.generation,
+        shard_map_routes(map)?,
+        map.placement.as_ref(),
+    )
+    .map(|_| ())
+}
+
 pub(in crate::coordinator) fn build_topology(
     generation: u64,
     routes: Vec<TopologyRoute>,

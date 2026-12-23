@@ -3,7 +3,7 @@
 
 use turbo_client::proto::result::{
     ModelRef, RerankAndHighlightRequest, RerankAndHighlightResponse, RerankCandidateInputProto,
-    RerankedCandidateProto, SemanticHighlightSpanProto,
+    RerankHighlightMode, RerankedCandidateProto, SemanticHighlightSpanProto,
 };
 
 /// Lowercased alphanumeric words.
@@ -95,7 +95,11 @@ fn rerank_candidate(
 /// Rerank every candidate, most probable first, input order on ties.
 pub(super) fn rerank_and_highlight(inner: RerankAndHighlightRequest) -> RerankAndHighlightResponse {
     let q_tokens = words(&inner.query);
-    let max_snips = inner.max_snippets_per_candidate as usize;
+    let max_snips = if inner.highlight_mode == RerankHighlightMode::None as i32 {
+        0
+    } else {
+        inner.max_snippets_per_candidate as usize
+    };
     let mut results: Vec<RerankedCandidateProto> = inner
         .candidates
         .iter()
@@ -107,6 +111,11 @@ pub(super) fn rerank_and_highlight(inner: RerankAndHighlightRequest) -> RerankAn
             .total_cmp(&a.calibrated_probability)
             .then_with(|| a.input_index.cmp(&b.input_index))
     });
+    if inner.highlight_top_k > 0 {
+        for item in results.iter_mut().skip(inner.highlight_top_k as usize) {
+            item.highlights.clear();
+        }
+    }
     RerankAndHighlightResponse {
         query: inner.query,
         rerank_model: Some(ModelRef {

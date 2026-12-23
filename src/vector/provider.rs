@@ -35,6 +35,19 @@ pub trait VectorProvider: Send + Sync {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<VectorStreamSummary, VectorError>;
+    /// Streaming search with an explicit emission-chunk row count (a positive
+    /// multiple of 64 rows on block-scanning engines). Non-chunked providers
+    /// delegate to [`Self::search_streaming_controlled`].
+    fn search_streaming_chunked_controlled(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        _chunk_rows: usize,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<VectorStreamSummary, VectorError> {
+        self.search_streaming_controlled(queries, options, sink, control)
+    }
     /// The segmented provider behind this index, when it is one
     /// (`src/segmented_vectors.rs`): the node seals its tail through it.
     fn as_segmented(&self) -> Option<&crate::segmented_vectors::SegmentedProvider> {

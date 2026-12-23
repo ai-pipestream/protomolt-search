@@ -94,7 +94,7 @@ impl CoordinatorServiceImpl {
         let disclosure = self
             .field_permissions
             .as_ref()
-            .map(|fields| fields.query(&request))
+            .map(|fields| fields.query_with_rerank(&request, self.rerank_spec()))
             .transpose()?;
         let started = std::time::Instant::now();
         let resumed = !request.cursor.is_empty();

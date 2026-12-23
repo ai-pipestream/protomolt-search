@@ -216,8 +216,11 @@ use topology::build_topology;
 pub use topology::stable_routing_hash;
 use topology::CoordinatorTopology;
 pub use topology::TopologyRoute;
+pub use topology::{check_shard_map, shard_map_routes};
+pub(crate) use variants::check_max_variant_arms;
 use variants::diff_against;
 use variants::variant_text;
+pub use variants::MAX_VARIANT_ARMS;
 
 /// Default distinct-value cap for `CARDINALITY` aggregations when unspecified.
 pub(crate) const DEFAULT_MAX_DISTINCT: u32 = 100_000;
@@ -397,8 +400,13 @@ pub struct CoordinatorServiceImpl {
     query_progress: Option<Arc<QueryProgressPublisher>>,
     /// Optional memory-mapped stem-to-surface FST lexicon for stemmed `Suggest`.
     surface_lexicon: Option<Arc<crate::turbo_bridge::query_plan::SharedSurfaceLexicon>>,
+    /// Optional per-field stem-to-surface FST lexicons overriding `surface_lexicon`.
+    field_surface_lexicons:
+        Option<Arc<HashMap<String, Arc<crate::turbo_bridge::query_plan::SharedSurfaceLexicon>>>>,
     /// Optional contextual bigram spellchecker for `TermSuggest`.
     spellchecker: Option<Arc<turbo_client::QuerySpellchecker>>,
+    /// Optional per-field contextual bigram spellcheckers overriding `spellchecker`.
+    field_spellcheckers: Option<Arc<HashMap<String, Arc<turbo_client::QuerySpellchecker>>>>,
     /// Optional one-pass query analyzer + typed NLP column mapping.
     one_pass_query: Option<
         Arc<(

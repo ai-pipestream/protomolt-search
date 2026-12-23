@@ -48,6 +48,9 @@ The raw explorer (`/api/*`, `/explorer`, `/dashboard`) transcodes every
 public RPC, including admin and diagnostics calls. It is off by default.
 `--enable-raw-explorer` turns it on, and the console refuses to start
 when that flag is combined with `--allow-remote`.
+Every raw explorer request, `/api/stream/...` included, passes the same
+`Host` and `Origin` check as a BFF call before any call is forwarded,
+and answers 403 when the check fails.
 
 ## Working on the UI
 
@@ -115,12 +118,45 @@ node tests/console_ui.mjs
 git diff --exit-code src/bin/console-ui/bff.js
 ```
 
+What CI runs on Forgejo:
+
+- `rust-ci` (`.forgejo/workflows/ci.yml`), on every pull request and push
+  to main: the root package's library, binary and integration tests with
+  the default features, doc tests, examples compile, and the Android and
+  iOS compile gates.
+- `feature-suites` (`.forgejo/workflows/feature-suites.yml`), after each
+  push to main, nightly and on request: the library tests with
+  `raft,tls,fault-injection`, the nine `control_*` Raft and crash-fault
+  suites one test at a time, the tests of the workspace crates under
+  `crates/`, and the `local-core` parity gate (`turbo_native_parity_gate`).
+  A pull request that touches the control plane should run these locally
+  first, since its own CI run does not.
+- `dependency-gate`, on its own schedule and on lockfile changes.
+
 The hygiene suites enforce the code ceilings:
 
-- hand-written `.rs`, `.ts` and `.js` files stay at or under 450 lines;
-- Rust functions stay at or under 80 lines and 7 parameters;
-- no new `#[allow(...)]`;
-- comments say what the code does now, not how it got there.
+- hand-written `.rs`, `.ts`, `.js` and `.mjs` files under `src/`,
+  `crates/`, `tests/`, `examples/`, `benchmarks/`, `sidecars/` and `ui/`
+  aim for 450 lines or fewer and stay at or under 600; one over 450 is
+  printed as a warning (`tree_hygiene`). The test, example and benchmark files that were longer
+  when the ceiling was set are listed in `tests/tree_hygiene/oversized.rs`
+  at their size: a listed file may shrink, never grow, and the list may
+  lose or lower entries, never gain or raise one;
+- under `src/` and `crates/`, non-test Rust functions stay at or under 80
+  lines and 7 parameters and test functions at or under 120 lines;
+- anywhere in the package, `tests/` included, a Rust function over 80 lines
+  that a branch adds or changes fails, test or not; moving one to another
+  file unchanged is not a change, so split a long function when you edit it;
+- under `src/` and `crates/`, no new unconditional `#[allow(dead_code)]` or
+  `#[allow(clippy::too_many_arguments)]`, and no issue-number, `docs/*.md`
+  or past-state breadcrumbs in comments.
+
+The merge-base rules (`code_hygiene` compares with the fork from `main`)
+see only files git tracks: `git add` a new file before running them.
+
+Review keeps the rest: no other new `#[allow(...)]`, the parameter limit,
+allows and breadcrumbs outside `src/` and `crates/`, and comments that say
+what the code does now, not how it got there.
 
 Tests are never weakened to make a change pass. A failing test either
 finds a bug or pins behavior that changed on purpose; in the second case

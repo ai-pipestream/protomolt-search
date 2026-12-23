@@ -70,10 +70,12 @@ pub trait PartNumbers {
 
 /// The columns of one shard, turned around: rows by the value they hold.
 pub trait ColumnSets {
-    /// Set in `out` the slots whose value in facet column `fi` has an
-    /// ordinal `accept` admits. Ordinals are the shard's, the ones a
-    /// resolved filter carries.
-    fn facet_rows(&self, fi: usize, accept: &dyn Fn(u32) -> bool, out: &mut Bits);
+    /// Set in `out` the slots whose value in facet column `fi` has a
+    /// shard ordinal in `ords` (sorted ascending, deduplicated).
+    fn facet_ords(&self, fi: usize, ords: &[u32], out: &mut Bits);
+    /// Set in `out` the slots whose value in facet column `fi` has a
+    /// shard ordinal in `[lo, hi)`; `lo >= hi` is the empty range.
+    fn facet_ord_range(&self, fi: usize, lo: u32, hi: u32, out: &mut Bits);
     /// Set in `out` the slots that hold a value in facet column `fi`.
     fn facet_present(&self, fi: usize, out: &mut Bits);
     /// Set in `out` the slots of `domain` where `range` evaluates to
@@ -199,6 +201,26 @@ fn any_of(
     found
 }
 
+fn facet_verdict(
+    fi: usize,
+    mut holding: Bits,
+    want: bool,
+    domain: &Bits,
+    sets: &dyn ColumnSets,
+) -> Bits {
+    if want {
+        holding.and_with(domain);
+        holding
+    } else {
+        // False where the row holds a value, and not an accepted one.
+        let mut present = Bits::empty(domain.len());
+        sets.facet_present(fi, &mut present);
+        present.and_with(domain);
+        present.and_not(&holding);
+        present
+    }
+}
+
 fn leaf_members(
     leaf: &ResolvedLeaf,
     want: bool,
@@ -206,21 +228,6 @@ fn leaf_members(
     cols: &dyn NumericRead,
     sets: &dyn ColumnSets,
 ) -> Bits {
-    let from_column = |fi: usize, accept: &dyn Fn(u32) -> bool| {
-        let mut holding = Bits::empty(domain.len());
-        sets.facet_rows(fi, accept, &mut holding);
-        if want {
-            holding.and_with(domain);
-            holding
-        } else {
-            // False where the row holds a value, and not an accepted one.
-            let mut present = Bits::empty(domain.len());
-            sets.facet_present(fi, &mut present);
-            present.and_with(domain);
-            present.and_not(&holding);
-            present
-        }
-    };
     match leaf {
         // A column the shard lacks is unknown for every row.
         ResolvedLeaf::Facet { column: None, .. }
@@ -229,12 +236,20 @@ fn leaf_members(
         ResolvedLeaf::Facet {
             column: Some(fi),
             ords,
-        } => from_column(*fi, &|ord| ords.binary_search(&ord).is_ok()),
+        } => {
+            let mut holding = Bits::empty(domain.len());
+            sets.facet_ords(*fi, ords, &mut holding);
+            facet_verdict(*fi, holding, want, domain, sets)
+        }
         ResolvedLeaf::FacetOrdRange {
             column: Some(fi),
             lo,
             hi,
-        } => from_column(*fi, &|ord| *lo <= ord && ord < *hi),
+        } => {
+            let mut holding = Bits::empty(domain.len());
+            sets.facet_ord_range(*fi, *lo, *hi, &mut holding);
+            facet_verdict(*fi, holding, want, domain, sets)
+        }
         other => {
             if let Some(range) = number_range(other) {
                 let mut found = Bits::empty(domain.len());

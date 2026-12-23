@@ -6,6 +6,7 @@ use tonic::Status;
 use super::cursor::Cursor;
 use super::prepare_dense::DensePlan;
 use super::refuse;
+use super::rerank::runs_stage2_rerank;
 use super::run::{Base, Depths};
 use super::selection::Shape;
 use crate::pb::QueryRequest;
@@ -60,11 +61,21 @@ pub(super) fn plan_depths(
     uses: PoolUse,
 ) -> Result<(Option<Cursor>, Depths), Status> {
     let (req, shape) = (base.req, &base.plan.shape);
+    if !req.cursor.is_empty() && req.k == 0 {
+        return Err(refuse("a cursor requires an explicit k"));
+    }
+    let max_k = base.coordinator.max_k();
+    let effective_k = if req.k == 0 { max_k } else { req.k };
+    if req.k == 0 {
+        selection_k = max_k;
+    }
+    let stage2_rerank = req.sort.is_empty() && runs_stage2_rerank(base.coordinator, shape);
+    check_stage2_pool_bounds(base, selection_k, &uses, stage2_rerank)?;
     let pooled = matches!(shape, Shape::Composite { .. })
         || uses.scorer
         || !req.boosts.is_empty()
         || dense.fp32_pool
-        || base.coordinator.rerank_spec().is_some()
+        || stage2_rerank
         || req.collapse.is_some()
         || uses.aggregate;
     // A collapse over a single leaf without a fixed-pool consumer deepens
@@ -77,9 +88,9 @@ pub(super) fn plan_depths(
         && req.boosts.is_empty()
         && !dense.fp32_pool
         && dense.policy_depth.is_none()
-        && base.coordinator.rerank_spec().is_none()
+        && !stage2_rerank
         && !uses.aggregate;
-    if !pooled && dense.policy_depth.is_none() && selection_k != req.k {
+    if !pooled && dense.policy_depth.is_none() && selection_k != effective_k {
         // AUTO names selection_k to ask a policy for the point measured at
         // that depth. When the policy qualified none, the exhaustive answer
         // it falls back to has no candidate depth, and the receipt says why.
@@ -89,17 +100,17 @@ pub(super) fn plan_depths(
                  extra depth; naming it would be a silent no-op",
             ));
         }
-        selection_k = req.k;
+        selection_k = effective_k;
     }
     let cursor = Cursor::from_request(req)?;
     if let (true, Some(c)) = (collapse_may_deepen, cursor.as_ref()) {
         let min_depth = u64::from(c.rank)
-            .saturating_add(u64::from(req.k))
-            .min(u64::from(base.coordinator.max_k())) as u32;
+            .saturating_add(u64::from(effective_k))
+            .min(u64::from(max_k)) as u32;
         selection_k = selection_k.max(min_depth);
     }
     let pool = pooled.then_some(selection_k);
-    let fetch_k = fetch_depth(base, cursor.as_ref(), pool, dense.policy_depth)?;
+    let fetch_k = fetch_depth(base, effective_k, cursor.as_ref(), pool, dense.policy_depth)?;
     if let (Some(outcome), Some(plan)) = (dense.execution.as_mut(), dense.plan.as_ref()) {
         if plan.approximate() {
             outcome.candidate_depth = fetch_k;
@@ -122,6 +133,7 @@ pub(super) fn plan_depths(
 /// the fixed selection_k pool.
 fn fetch_depth(
     base: &Base<'_>,
+    effective_k: u32,
     cursor: Option<&Cursor>,
     pool: Option<u32>,
     policy_depth: Option<u32>,
@@ -130,13 +142,13 @@ fn fetch_depth(
     match (&base.plan.shape, cursor, pool) {
         // Browse pages by an id floor (append-only ids are stable), so
         // every page fetches exactly k.
-        (Shape::Browse, _, _) => Ok(req.k),
+        (Shape::Browse, _, _) => Ok(effective_k),
         (_, _, Some(selection_k)) => {
             // Under a collapse the cursor's rank counts groups, and the
             // group count is what decides exhaustion when the pool is
             // collapsed.
             if let (Some(c), None) = (cursor, &req.collapse) {
-                if u64::from(c.rank) + u64::from(req.k) > u64::from(selection_k) {
+                if u64::from(c.rank) + u64::from(effective_k) > u64::from(selection_k) {
                     return Err(Status::failed_precondition(format!(
                         "the selection_k = {selection_k} candidate set is exhausted at rank {}; \
                          deepening it would change the ranking under the cursor; \
@@ -149,7 +161,7 @@ fn fetch_depth(
         }
         (_, Some(c), None) => match policy_depth {
             Some(depth) => {
-                if u64::from(c.rank) + u64::from(req.k) > u64::from(depth) {
+                if u64::from(c.rank) + u64::from(effective_k) > u64::from(depth) {
                     return Err(Status::failed_precondition(format!(
                         "the policy candidate depth = {depth} is exhausted at rank {}; a deeper \
                          traversal is a different measured point; re-run from the first page \
@@ -159,8 +171,38 @@ fn fetch_depth(
                 }
                 Ok(depth)
             }
-            None => Ok(c.rank + req.k),
+            None => c.rank.checked_add(effective_k).ok_or_else(|| {
+                refuse(format!(
+                    "cursor rank ({}) plus k ({effective_k}) overflows u32",
+                    c.rank
+                ))
+            }),
         },
-        (_, None, None) => Ok(policy_depth.unwrap_or(req.k)),
+        (_, None, None) => Ok(policy_depth.unwrap_or(effective_k)),
     }
+}
+
+fn check_stage2_pool_bounds(
+    base: &Base<'_>,
+    selection_k: u32,
+    uses: &PoolUse,
+    stage2_rerank: bool,
+) -> Result<(), Status> {
+    let post_rerank_pool =
+        uses.scorer || !base.req.boosts.is_empty() || base.req.collapse.is_some();
+    if !stage2_rerank || !post_rerank_pool {
+        return Ok(());
+    }
+    let shortlist_size = base
+        .coordinator
+        .rerank_spec()
+        .map_or(0, |spec| spec.shortlist_size);
+    if selection_k as usize > shortlist_size {
+        return Err(refuse(format!(
+            "selection_k ({selection_k}) exceeds Stage-2 rerank shortlist_size \
+             ({shortlist_size}); boosts, the composite scorer, and collapse require \
+             every candidate in the pool to share Stage-2 calibrated probability units"
+        )));
+    }
+    Ok(())
 }

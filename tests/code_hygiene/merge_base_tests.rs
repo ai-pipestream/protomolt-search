@@ -12,14 +12,14 @@ use crate::merge_base::{
 const DOC: &str = "/// Compute both raw legs for a hybrid query.\n";
 const OWNER: &str = "fn compute_legs() {}\n\nfn tail() -> usize {\n    7\n}\n";
 
-struct Repo {
-    dir: PathBuf,
+pub(crate) struct Repo {
+    pub(crate) dir: PathBuf,
 }
 
 impl Repo {
     /// A repository on `main` whose first commit holds `src/legs.rs` with a
     /// documented item, `src/other.rs` and `tests/outside.rs`.
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let repo = Self::empty(name);
         repo.git(&["-c", "init.defaultBranch=main", "init", "-q"]);
         repo.write("src/legs.rs", &format!("{DOC}{OWNER}"));
@@ -29,7 +29,7 @@ impl Repo {
         repo
     }
 
-    fn empty(name: &str) -> Self {
+    pub(crate) fn empty(name: &str) -> Self {
         let unique = format!("code-hygiene-{}-{name}", std::process::id());
         let dir = std::env::temp_dir().join(unique);
         let _ = fs::remove_dir_all(&dir);
@@ -37,7 +37,7 @@ impl Repo {
         Self { dir }
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         let identity = [
             "-c",
             "user.name=Test",
@@ -55,14 +55,14 @@ impl Repo {
         String::from_utf8_lossy(&run.stdout).trim().to_string()
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    pub(crate) fn write(&self, rel: &str, text: &str) {
         let path = self.dir.join(rel);
         fs::create_dir_all(path.parent().expect("a file path")).expect("create the parent");
         fs::write(path, text).expect("write the file");
     }
 
     /// Commit everything and return the new commit.
-    fn commit(&self, message: &str) -> String {
+    pub(crate) fn commit(&self, message: &str) -> String {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", message]);
         self.git(&["rev-parse", "HEAD"])

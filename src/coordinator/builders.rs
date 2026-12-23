@@ -81,7 +81,9 @@ impl CoordinatorServiceImpl {
             phrase_index: None,
             query_progress: None,
             surface_lexicon: None,
+            field_surface_lexicons: None,
             spellchecker: None,
+            field_spellcheckers: None,
             one_pass_query: None,
             rerank_spec: None,
         }
@@ -178,18 +180,8 @@ impl CoordinatorServiceImpl {
     /// an omitted field 0, so 0 selects `max_k` (the documented sentinel
     /// idiom here, like `rbo_p`); anything above the cap is refused with
     /// both numbers named rather than silently clamped.
-    pub(super) fn resolve_k(&self, requested: u32) -> Result<u32, Status> {
-        if requested == 0 {
-            return Ok(self.knobs.max_k());
-        }
-        if requested > self.knobs.max_k() {
-            return Err(Status::invalid_argument(format!(
-                "k={requested} exceeds this coordinator's max_k={}; \
-                 lower k or raise --max-k",
-                self.knobs.max_k()
-            )));
-        }
-        Ok(requested)
+    pub(crate) fn resolve_k(&self, requested: u32) -> Result<u32, Status> {
+        self.knobs.resolve_k(requested)
     }
 
     /// Configure the BM25 path: lexical analyzer for query analysis and
@@ -270,9 +262,39 @@ impl CoordinatorServiceImpl {
         self
     }
 
+    /// Install a field-scoped stem-to-surface lexicon consulted when
+    /// `SearchService.Suggest` targets `field`.
+    pub fn with_field_surface_lexicon(
+        mut self,
+        field: impl Into<String>,
+        lexicon: Arc<crate::turbo_bridge::query_plan::SharedSurfaceLexicon>,
+    ) -> Self {
+        Arc::make_mut(
+            self.field_surface_lexicons
+                .get_or_insert_with(Default::default),
+        )
+        .insert(field.into(), lexicon);
+        self
+    }
+
     /// Install a contextual bigram spellchecker consulted by `SearchService.TermSuggest`.
     pub fn with_spellchecker(mut self, spellchecker: Arc<turbo_client::QuerySpellchecker>) -> Self {
         self.spellchecker = Some(spellchecker);
+        self
+    }
+
+    /// Install a field-scoped contextual bigram spellchecker consulted when
+    /// `SearchService.TermSuggest` targets `field`.
+    pub fn with_field_spellchecker(
+        mut self,
+        field: impl Into<String>,
+        spellchecker: Arc<turbo_client::QuerySpellchecker>,
+    ) -> Self {
+        Arc::make_mut(
+            self.field_spellcheckers
+                .get_or_insert_with(Default::default),
+        )
+        .insert(field.into(), spellchecker);
         self
     }
 

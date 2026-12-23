@@ -16,7 +16,7 @@ use super::selection::{parse_selection, Shape};
 use crate::coordinator::{CompiledAggregate, CoordinatorServiceImpl};
 use crate::pb::{
     search_query, selection_query, AggregateRequest, QueryRequest, QueryResponse, SearchQuery,
-    SelectionQuery,
+    SelectionOperator, SelectionQuery,
 };
 
 /// Execute one public query.
@@ -119,20 +119,47 @@ fn check_highlight(
     req: &QueryRequest,
     selection: &SelectionQuery,
 ) -> Result<(), Status> {
-    let single_lexical = matches!(
+    let single_lexical = is_single_lexical_selection(selection);
+    let is_boolean = matches!(
         selection.node.as_ref(),
-        Some(selection_query::Node::Search(SearchQuery {
-            query: Some(search_query::Query::Lexical(_)),
-            ..
-        }))
+        Some(selection_query::Node::Boolean(_))
     );
-    if req.highlight.is_some() && !single_lexical && coordinator.rerank_spec().is_none() {
+    let rerank_enabled = coordinator
+        .rerank_spec()
+        .is_some_and(|spec| spec.shortlist_size > 0);
+    if req.highlight.is_some() && (is_boolean || (!single_lexical && !rerank_enabled)) {
         return Err(refuse(
             "highlight is served for the single lexical selection only: no other shape \
              carries the occurrence spans snippets are cut around",
         ));
     }
     Ok(())
+}
+
+fn is_single_lexical_selection(selection: &SelectionQuery) -> bool {
+    match selection.node.as_ref() {
+        Some(selection_query::Node::Search(leaf)) => is_lexical_leaf(leaf),
+        Some(selection_query::Node::Composite(composite))
+            if composite.operator() == SelectionOperator::And && composite.scoring.is_none() =>
+        {
+            let mut lexical_leaves = 0usize;
+            for clause in &composite.clauses {
+                match clause.node.as_ref() {
+                    Some(selection_query::Node::Filter(_)) => {}
+                    Some(selection_query::Node::Search(leaf)) if is_lexical_leaf(leaf) => {
+                        lexical_leaves += 1;
+                    }
+                    _ => return false,
+                }
+            }
+            lexical_leaves == 1
+        }
+        _ => false,
+    }
+}
+
+fn is_lexical_leaf(leaf: &SearchQuery) -> bool {
+    matches!(leaf.query, Some(search_query::Query::Lexical(_)))
 }
 
 async fn dispatch(run: Run<'_>) -> Result<Routed, Status> {

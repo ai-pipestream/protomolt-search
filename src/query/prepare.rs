@@ -28,7 +28,7 @@ pub(super) async fn prepare<'a>(
         ..
     } = base;
     let mut prof: Option<crate::pb::QueryProfile> = req.profile.then(Default::default);
-    check_dense_highlight(req, &plan.shape)?;
+    let highlight = prepare_highlight(coordinator, req, &plan.shape)?;
     let (filter, one_pass) = bind_filter(coordinator, plan)?;
     if let Some(p) = prof.as_mut() {
         // The route reports the shards its own fan-out skipped; the
@@ -57,6 +57,7 @@ pub(super) async fn prepare<'a>(
         filter,
         one_pass,
         dense,
+        highlight,
         scorer,
         boosts,
         projections,
@@ -73,12 +74,7 @@ fn bind_filter(
     coordinator: &CoordinatorServiceImpl,
     plan: &Plan<'_>,
 ) -> Result<(String, Option<BoundOnePassQuery>), Status> {
-    let mut filter = plan
-        .cel
-        .iter()
-        .map(|c| format!("({c})"))
-        .collect::<Vec<_>>()
-        .join(" && ");
+    let filter = all_of(&plan.cel, None);
     let Some((q_analyzer, q_cols)) = coordinator.one_pass_query() else {
         return Ok((filter, None));
     };
@@ -100,31 +96,78 @@ fn bind_filter(
         q_cols,
         (!filter.is_empty()).then_some(filter.as_str()),
     )?;
-    if !bound.synthesized_cel.is_empty() {
-        filter = if filter.is_empty() {
-            bound.synthesized_cel.clone()
-        } else {
-            format!("({filter}) && ({})", bound.synthesized_cel)
-        };
+    if bound.synthesized_cel.is_empty() {
+        return Ok((filter, Some(bound)));
     }
+    let filter = all_of(&plan.cel, Some(&bound.synthesized_cel));
     Ok((filter, Some(bound)))
 }
 
-/// A dense selection's snippets are cut by the Stage-2 text reranker,
-/// which reads the request's own `DenseQuery.query_text`; without it
-/// the request would come back with no snippets and no reason.
-fn check_dense_highlight(req: &QueryRequest, shape: &Shape<'_>) -> Result<(), Status> {
+/// One expression that holds when every filter leaf and the analyzer's
+/// synthesized clause, if there is one, does. A part with nothing to
+/// join passes through as written, so it meets the CEL front-end's
+/// ceilings exactly as its caller wrote it. Joined parts each take one
+/// bracket, which is one of their [`crate::cel::MAX_NESTING`] levels,
+/// and count together against [`crate::cel::MAX_SOURCE_BYTES`].
+fn all_of(leaves: &[&str], clause: Option<&str>) -> String {
+    let parts: Vec<&str> = leaves.iter().copied().chain(clause).collect();
+    match parts.as_slice() {
+        [part] => (*part).to_string(),
+        parts => parts
+            .iter()
+            .map(|part| format!("({part})"))
+            .collect::<Vec<_>>()
+            .join(" && "),
+    }
+}
+
+/// Validate `QueryRequest.highlight` across every shape that accepts it,
+/// refusing unscored or textless routes and mismatched Stage-2 fields
+/// before any shard is queried.
+fn prepare_highlight(
+    coordinator: &CoordinatorServiceImpl,
+    req: &QueryRequest,
+    shape: &Shape<'_>,
+) -> Result<Option<crate::highlight::Plan>, Status> {
+    let Some(spec) = req.highlight.as_ref() else {
+        return Ok(None);
+    };
     match shape {
-        Shape::Dense { query, .. }
-            if req.highlight.is_some() && query.query_text.trim().is_empty() =>
-        {
-            Err(refuse(
+        Shape::Browse => {
+            return Err(refuse(
+                "highlight requires a scored selection: a browse computes no relevance and \
+                 cuts no snippets",
+            ));
+        }
+        Shape::Dense { query, .. } if query.query_text.trim().is_empty() => {
+            return Err(refuse(
                 "highlight on a dense selection is cut by the Stage-2 text reranker, \
                  which reads DenseQuery.query_text; this request carries only the vector",
-            ))
+            ));
         }
-        _ => Ok(()),
+        Shape::Composite { lexical, .. } if lexical.text.trim().is_empty() => {
+            return Err(refuse(
+                "highlight on a composite selection is cut by the Stage-2 text reranker, \
+                 which reads the lexical query text",
+            ));
+        }
+        Shape::Lexical { .. } | Shape::Dense { .. } | Shape::Composite { .. } => {}
     }
+    let plan = crate::highlight::Plan::from_spec(spec)?;
+    if matches!(shape, Shape::Dense { .. } | Shape::Composite { .. }) {
+        let rerank_field = coordinator
+            .rerank_spec()
+            .map_or("body", |r| r.field.as_str());
+        for field in &plan.fields {
+            if field != rerank_field {
+                return Err(refuse(format!(
+                    "HighlightSpec.fields: Stage-2 reranking highlights field {rerank_field:?}, \
+                     not {field:?}"
+                )));
+            }
+        }
+    }
+    Ok(Some(plan))
 }
 
 /// The request's composite scorer, when it names one. An empty scorer
@@ -269,4 +312,33 @@ fn check_explain(req: &QueryRequest, shape: &Shape<'_>) -> Result<(), Status> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::all_of;
+    use crate::cel::{compile_filter, MAX_NESTING};
+
+    #[test]
+    fn a_lone_part_passes_through_and_joined_parts_take_one_bracket_each() {
+        assert_eq!(all_of(&[], None), "");
+        assert_eq!(all_of(&["a || b"], None), "a || b");
+        assert_eq!(all_of(&[], Some("s && t")), "s && t");
+        assert_eq!(all_of(&["a", "b"], None), "(a) && (b)");
+        assert_eq!(all_of(&["a || b"], Some("s && t")), "(a || b) && (s && t)");
+        assert_eq!(all_of(&["a", "b"], Some("s")), "(a) && (b) && (s)");
+    }
+
+    /// The one bracket is all a joined part pays: a leaf one level under
+    /// the nesting ceiling still compiles beside another and a clause.
+    #[test]
+    fn a_joined_part_one_level_under_the_ceiling_compiles() {
+        let under = MAX_NESTING - 1;
+        let leaf = format!("{}year >= 2{}", "(".repeat(under), ")".repeat(under));
+        let joined = all_of(&[&leaf, &leaf], Some("year < 9 && year != 4"));
+        compile_filter(&joined).unwrap();
+        let at = format!("({leaf})");
+        let refusal = compile_filter(&all_of(&[&at, &leaf], None)).unwrap_err();
+        assert!(refusal.message().contains("nests deeper than"));
+    }
 }

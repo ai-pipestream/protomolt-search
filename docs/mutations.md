@@ -24,6 +24,11 @@ Retries are idempotent. A committed replacement never mutates old postings or
 provider bytes in place. Health reports live rows, deleted rows, and the overlay
 revision. `Flush` persists `<index>.live`; snapshot generations use
 `live-docs.bin`. Delete and replacement records also enter the bucketed WAL.
+On a shard with a WAL the file holds the deletes up to the log's durable
+point (`docs/resharding.md`): a flush that seals every row it finds makes
+every delete before it durable, and a delete logged after a row that a flush
+could not seal is held back until that row seals, because a crash before
+then reopens the shard without the row and cuts the delete's record with it.
 
 Deletion order does not affect earlier tombstones. The bitmap grows when a
 newly deleted slot needs another word; deleting a lower slot cannot truncate
@@ -103,11 +108,18 @@ The shape is the live reshard's, in one process:
 6. **Closing flush.** The call then runs `Flush`, which writes the new
    generation's images, removes the marker, and retires the replaced segment
    directories. Any `Flush` completes a pending cutover the same way. A
-   plain flush that meets a tail mid-row (documents ahead of vectors with
-   some vectors present) refuses to seal; the closing flush instead leaves
+   flush that had synced the log before the cutover swapped it (the one
+   `ReadWal` or a snapshot export begins with; a `Flush` call waits for
+   the cutover) answers `ABORTED`, as does any flush a snapshot install
+   swaps the log under, and the call is to be retried. A plain
+   flush that meets a tail mid-row (documents ahead of vectors with some
+   vectors present) refuses to seal; the closing flush instead leaves
    such a tail in place, documents ahead of their vectors included, for the
    next flush once the vectors land, and persists only the sealed rows'
-   live overlay.
+   live overlay, without the deletes logged after the first row it left.
+   When a flush during the run had acknowledged one of those deletes, the
+   closing flush refuses instead and the cutover stays pending (see "A row
+   caught between its two calls").
 
 The response reports rows before and after, tombstones reclaimed, tail
 records applied (and how many under the lock), the write-lock hold and the
@@ -188,10 +200,27 @@ for it. What it answers depends on where the run is:
 - **At the cut, on both paths:** `FAILED_PRECONDITION` naming the tail's
   counts, before anything is built or staged. The same request runs once the
   vectors have landed.
-- **Past the cut, with a WAL:** nothing refuses. The log tail carries the
-  pair, the closing flush leaves a half-written row in the tail for the next
-  flush, and a pair that straddles the cutover is answered as "Costs" below
-  describes.
+- **Past the cut, with a WAL:** the build does not refuse. The log tail
+  carries the pair, the closing flush leaves a half-written row in the tail
+  for the next flush, and a pair that straddles the cutover is answered as
+  "Costs" below describes. Until that flush, the rows in the tail and the
+  deletes logged after the first of them are in the rewritten log past its
+  durable point: a crash reopens the shard without them, rows a flush
+  before the cutover had acknowledged included. A delete or a replacement
+  that a flush acknowledged during the run (a `Flush`, or the flush
+  `ReadWal` and a snapshot export begin with) is not put at that risk:
+  when one sits behind those rows, the closing flush answers
+  `FAILED_PRECONDITION` and the cutover stays pending. The shard serves
+  the compacted rows, and the next `Flush` that seals the tail completes
+  the cutover; a plain `Flush` refuses a tail caught mid-row here as on
+  any shard. A restart before then rolls back to the generation the run
+  read, which holds that delete and the rows flushed with it. A pending
+  cutover refuses `ReadWal`, a snapshot install and another compaction,
+  and the run's work directory stays to be removed by hand, as after any
+  failure of a run with a WAL. Beside a writer that splits rows over two
+  calls and deletes rows, with a replica polling `ReadWal` or a periodic
+  `Flush`, a run ends this way about as often as the cutover finds the
+  writer between its two calls.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the

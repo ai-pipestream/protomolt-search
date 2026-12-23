@@ -46,7 +46,7 @@ impl CoordinatorServiceImpl {
         validate_hybrid_rpc_query(&req)?;
         let request_id = Self::next_hybrid_request_id(&req.request_id);
         let filters = self.hybrid_rpc_filters(&req, k)?;
-        let legs = hybrid_rpc_legs(&req, k)?;
+        let legs = hybrid_rpc_legs(&self.knobs, &req, k)?;
         let runs_vector = matches!(
             legs.fusion_mode,
             FusionMode::Cascade | FusionMode::Unspecified
@@ -189,24 +189,44 @@ fn validate_hybrid_rpc_query(req: &HybridSearchRequest) -> Result<(), Status> {
     Ok(())
 }
 
-fn hybrid_rpc_legs(req: &HybridSearchRequest, k: u32) -> Result<HybridLegs, Status> {
+fn hybrid_rpc_legs(
+    knobs: &crate::diagnostics::Knobs,
+    req: &HybridSearchRequest,
+    k: u32,
+) -> Result<HybridLegs, Status> {
     let options = req.legs.as_ref().cloned().unwrap_or_default();
     let rrf_k = if options.rrf_k == 0.0 {
         fusion::DEFAULT_RRF_K
-    } else {
+    } else if options.rrf_k.is_finite() && options.rrf_k > 0.0 {
         f64::from(options.rrf_k)
+    } else {
+        return Err(Status::invalid_argument(format!(
+            "rrf_k must be finite and > 0; got {}",
+            options.rrf_k
+        )));
     };
+    knobs.check_depth(options.leg_k, "leg_k")?;
     // Weights: absent = 1.0; an explicit 0 disables the leg (the
     // proto documents which modes support that).
     let vector_weight = options.vector_weight.unwrap_or(1.0);
     let bm25_weight = options.bm25_weight.unwrap_or(1.0);
     validate_hybrid_rpc_options(&options, vector_weight, bm25_weight)?;
+    let max_k = knobs.coordinator_max_k();
+    let leg_k = if options.leg_k == 0 {
+        let default_rrf = rrf_k.ceil().min(f64::from(max_k)) as u32;
+        k.max(default_rrf).min(max_k)
+    } else {
+        options.leg_k.max(k)
+    };
+    if !matches!(
+        options.fusion_mode(),
+        FusionMode::Cascade | FusionMode::Unspecified
+    ) || (options.leg_k == 0 && options.rrf_k > 0.0)
+    {
+        knobs.check_depth(leg_k, "leg_k")?;
+    }
     let legs = HybridLegs {
-        leg_k: if options.leg_k == 0 {
-            k.max(rrf_k as u32)
-        } else {
-            options.leg_k.max(k)
-        },
+        leg_k,
         vector_weight,
         bm25_weight,
         rrf_k,

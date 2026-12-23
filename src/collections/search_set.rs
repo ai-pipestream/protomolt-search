@@ -139,32 +139,85 @@ impl CollectionSet {
         collections: Vec<String>,
         decisions: &[Option<AccessPermit>],
     ) -> Result<Response<HealthSummaryResponse>, Status> {
-        let (name, target, access) = self.resolve_summary_authorized(principal, requested)?;
-        let error_scope = ErrorScope::new(access.as_ref().map(|p| p.decision()));
-        let mut summary = SearchService::health_summary(
-            target,
-            Request::new(HealthSummaryRequest { collection: name }),
-        )
-        .await
-        .map_err(|error| error_scope.status(error))?
-        .into_inner();
-        if let Some(access) = &access {
-            access.check()?;
-        }
-        for decision in decisions.iter().flatten() {
-            decision.check()?;
-        }
+        let (name, target, access) = match self.resolve_summary_authorized(principal, requested) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                for decision in decisions.iter().flatten() {
+                    decision.check()?;
+                }
+                return Err(error);
+            }
+        };
+        let error_scope = ErrorScope::new(access.as_ref().map(AccessPermit::decision));
+        let scoped = target
+            .for_access(
+                access.as_ref().map(AccessPermit::decision),
+                "health_summary",
+            )
+            .map(|scoped| Self::scope_principal(scoped, principal));
+        let out = match scoped {
+            Ok(scoped) => {
+                let req = Request::new(HealthSummaryRequest { collection: name });
+                SearchService::health_summary(&scoped, req).await
+            }
+            Err(error) => Err(error),
+        };
+        let checks = access
+            .iter()
+            .chain(decisions.iter().flatten())
+            .try_for_each(AccessPermit::check);
+        let mut summary = checks
+            .and(out)
+            .map_err(|error| error_scope.status(error))?
+            .into_inner();
         summary.collections = collections;
         Ok(Response::new(summary))
     }
 
-    /// Admit an authenticated request under its principal's quotas: `k`
-    /// against `max_k`, and one in-flight slot, held by the returned
-    /// permit for the request's life. An unset `k` keeps its meaning —
-    /// the target coordinator's default, `default_k` — and is refused
-    /// when that resolved value is above the cap; the request is never
+    /// Attach an authenticated principal's `max_k` quota to a request-scoped
+    /// coordinator clone so internal planner depths enforce the same cap.
+    pub(super) fn scope_principal(
+        target: CoordinatorServiceImpl,
+        principal: Option<&Arc<Principal>>,
+    ) -> CoordinatorServiceImpl {
+        match principal {
+            Some(p) if p.max_k > 0 => {
+                target.with_principal_max_k(Arc::from(p.name.as_str()), p.max_k)
+            }
+            _ => target,
+        }
+    }
+
+    /// Run `collection_summary` under `access`, checking `access` and all held
+    /// `decisions` before propagating any downstream error.
+    pub(super) async fn scoped_collection_summary(
+        target: &CoordinatorServiceImpl,
+        principal: Option<&Arc<Principal>>,
+        access: Option<&AccessPermit>,
+        decisions: &[Option<AccessPermit>],
+    ) -> Result<crate::pb::CollectionSummary, Status> {
+        let error_scope = ErrorScope::new(access.map(AccessPermit::decision));
+        let scoped = target
+            .for_access(access.map(AccessPermit::decision), "list_collections")
+            .map(|scoped| Self::scope_principal(scoped, principal));
+        let out = match scoped {
+            Ok(scoped) => scoped.collection_summary().await,
+            Err(error) => Err(error),
+        };
+        let checks = access
+            .into_iter()
+            .chain(decisions.iter().flatten())
+            .try_for_each(AccessPermit::check);
+        checks.and(out).map_err(|error| error_scope.status(error))
+    }
+
+    /// Admit an authenticated request under its principal's quotas: every
+    /// candidate-depth field against `max_k`, and one in-flight slot, held by
+    /// the returned permit for the request's life. An unset `k` keeps its
+    /// meaning — the target coordinator's default, `default_k` — and is
+    /// refused when that resolved value is above the cap; the request is never
     /// rewritten to the cap.
-    pub(super) fn admit_under<T: RequestK>(
+    pub(super) fn admit_under<T: RequestDepths>(
         principal: Option<&Arc<Principal>>,
         request: &Request<T>,
         default_k: u32,
@@ -172,17 +225,13 @@ impl CollectionSet {
         let Some(principal) = principal else {
             return Ok(None);
         };
-        match request.get_ref().k() {
-            Some(0) => principal.admit_default_k(default_k)?,
-            Some(k) => principal.admit_k(k)?,
-            None => {}
-        }
+        request.get_ref().check_depths(principal, default_k)?;
         principal.admit_request().map(Some)
     }
 
     /// [`Self::authenticate`] then [`Self::admit_under`] for requests
     /// without a `k`.
-    pub(super) fn admit<T: RequestK>(
+    pub(super) fn admit<T: RequestDepths>(
         &self,
         request: &Request<T>,
     ) -> Result<(Option<Permit>, Option<Arc<Principal>>), Status> {
@@ -323,9 +372,9 @@ impl CollectionSet {
         Ok(())
     }
 
-    pub fn into_server(self, max_message_bytes: usize) -> SearchServiceServer<Self> {
-        SearchServiceServer::new(self)
-            .max_decoding_message_size(max_message_bytes)
-            .max_encoding_message_size(max_message_bytes)
+    /// The server a listener mounts for this set. `max_message_bytes`
+    /// bounds every response and the requests that carry documents.
+    pub fn into_server(self, max_message_bytes: usize) -> PublicSearchServer {
+        PublicSearchServer::new(self, max_message_bytes)
     }
 }

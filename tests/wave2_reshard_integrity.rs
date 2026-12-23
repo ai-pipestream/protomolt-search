@@ -125,7 +125,7 @@ fn generation(dir: &Path, name: &str, id: u64, declaration: &[DerivedColumnConfi
         }))
         .unwrap();
     writer
-        .append(wal_record::Op::Flush(FlushMarker {}))
+        .append(wal_record::Op::Flush(FlushMarker::default()))
         .unwrap();
     writer.flush().unwrap();
     wal::gen_dir(&root, 0)

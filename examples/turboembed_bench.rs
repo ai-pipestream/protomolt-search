@@ -282,7 +282,7 @@ async fn main() {
                 let weight = 0.02 + (((d + j) % 9) as f32) * 0.015;
                 raw.push((term, weight));
             }
-            let (scale, quantized, _) = quantize_splade_impacts(&raw, 16, bits);
+            let (scale, quantized, _) = quantize_splade_impacts(&raw, 16, bits).unwrap();
             splade_store.add_document(
                 d as u32,
                 String::new(),
@@ -316,7 +316,9 @@ async fn main() {
                 ));
             }
             let t0 = Instant::now();
-            let (hits, stats) = splade_view.score_splade(&q_terms, 0.002, 10, &|_| true);
+            let (hits, stats) = splade_view
+                .score_splade(&q_terms, 0.002, 10, &|_| true)
+                .expect("SPLADE section reads");
             assert_eq!(hits.len(), 10);
             sp_us.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
             total_blocks += stats.total_blocks;

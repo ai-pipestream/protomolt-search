@@ -5,6 +5,10 @@ use pipestream_search::{
 };
 use prost::Message;
 
+#[path = "common/sealed_bm25.rs"]
+mod sealed_bm25;
+use sealed_bm25::{assert_refused, sealed};
+
 fn binding(explicit_analysis: bool) -> StoredBinding {
     let plan = derive_plan(
         include_bytes!("fixtures/vector-binding/descriptor.bin"),
@@ -77,7 +81,8 @@ fn named_vector_binding_survives_both_writers_and_empty_stores() {
             mapped.verify_integrity().unwrap();
             drop(mapped);
 
-            // Exercise structural checks without the v8 CRC envelope masking failures.
+            // An envelope sealed over the doctored payload leaves the refusal to
+            // the structural checks, not to a checksum.
             let mut raw = Vec::new();
             heap.write_v6_to(&mut raw).unwrap();
             let kind = raw.windows(12).position(|v| v == b"plan-binding").unwrap() + 12;
@@ -96,19 +101,16 @@ fn named_vector_binding_survives_both_writers_and_empty_stores() {
                 &raw[cursor + 4..cursor + 4 + vector_len],
                 binding.vector_binding
             );
-            std::fs::write(&path, &raw).unwrap();
+            std::fs::write(&path, sealed(&raw)).unwrap();
             assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
+            assert_eq!(Bm25Store::load(&path).unwrap().binding(), Some(&binding));
             for cut in cursor..cursor + 4 + vector_len {
-                std::fs::write(&path, &raw[..cut]).unwrap();
-                assert!(Bm25Store::load(&path).is_err());
-                assert!(Bm25Reader::open(&path).is_err());
+                assert_refused(&path, &raw[..cut]);
             }
             for old_kind in [6, 12] {
                 let mut bad = raw.clone();
                 bad[kind] = old_kind;
-                std::fs::write(&path, bad).unwrap();
-                assert!(Bm25Store::load(&path).is_err());
-                assert!(Bm25Reader::open(&path).is_err());
+                assert_refused(&path, &bad);
             }
             for replacement in [vec![], vec![8, 2], {
                 let mut bytes = binding.vector_binding.clone();
@@ -119,9 +121,7 @@ fn named_vector_binding_survives_both_writers_and_empty_stores() {
                 bad.extend((replacement.len() as u32).to_le_bytes());
                 bad.extend(replacement);
                 bad.extend(&raw[cursor + 4 + vector_len..]);
-                std::fs::write(&path, bad).unwrap();
-                assert!(Bm25Store::load(&path).is_err());
-                assert!(Bm25Reader::open(&path).is_err());
+                assert_refused(&path, &bad);
             }
         }
     }

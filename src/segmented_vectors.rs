@@ -22,7 +22,7 @@ use crate::vector::{
     VectorSearchOptions, VectorSearchResults, VectorStreamBatch, VectorStreamControl,
     VectorStreamSummary,
 };
-use search::{collect_part_hits, segment_options, StreamState, UnaryAccum};
+use search::{collect_part_hits, segment_options, stream_segmented_parts, UnaryAccum};
 
 /// One sealed part's rows, with its image when it has vectors.
 struct Part {
@@ -367,41 +367,18 @@ impl VectorProvider for SegmentedProvider {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<VectorStreamSummary, VectorError> {
-        let dim = self
-            .dimension()
-            .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
-        let nq = queries.len().checked_div(dim).unwrap_or(0);
-        let search_images = self.search_images();
-        let mut state = StreamState::new(&options, search_images.len() as u32);
-        let shard_eligible = if options.floor_prune.is_some() {
-            options.allow.map_or_else(|| self.len(), |m| m.count())
-        } else {
-            0
-        };
-        for (base, rows, image) in search_images {
-            let allow = match options.allow {
-                Some(allow) => match allow.slice(base, base + rows) {
-                    Some(part) => Some(part),
-                    None => {
-                        state.note_skipped();
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            if state.is_stopped() {
-                continue;
-            }
-            let part_options = segment_options(
-                &options,
-                allow.as_ref().map(|part| part.as_mask()),
-                state.current_floor(),
-                rows,
-                shard_eligible,
-            );
-            state.run_part((base, image), queries, part_options, sink, control)?;
-        }
-        Ok(state.into_summary(nq))
+        stream_segmented_parts((self, None), queries, options, sink, control)
+    }
+
+    fn search_streaming_chunked_controlled(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        chunk_rows: usize,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<VectorStreamSummary, VectorError> {
+        stream_segmented_parts((self, Some(chunk_rows)), queries, options, sink, control)
     }
 
     fn as_segmented_mut(&mut self) -> Option<&mut SegmentedProvider> {

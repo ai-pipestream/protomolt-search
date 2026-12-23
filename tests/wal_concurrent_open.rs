@@ -28,6 +28,8 @@ use pipestream_search::wal::{self, WalManifest, WalWriter};
 
 const ITERATIONS: usize = 200;
 const OPENERS: usize = 2;
+/// The rows the shard already seals when its log is first created.
+const SEALED_ROWS: u64 = 10_829_824;
 
 fn fresh_dir(tag: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -53,8 +55,8 @@ fn manifest() -> WalManifest {
         generation: 0,
         bucket_bits: 2,
         bucket_count: 4,
-        preexisting_vectors: 10_829_824,
-        preexisting_documents: 10_829_824,
+        preexisting_vectors: SEALED_ROWS,
+        preexisting_documents: SEALED_ROWS,
         format_version: wal::FORMAT_VERSION,
         derived_fingerprint: String::new(),
         derived: Vec::new(),
@@ -65,7 +67,7 @@ fn manifest() -> WalManifest {
 /// The node WAL-init path (`node::open_wal`'s wal.rs spine), as both
 /// racing nodes run it.
 fn open_like_node(wal_dir: &Path, fresh: &WalManifest) -> std::io::Result<WalWriter> {
-    wal::open_or_create(wal_dir, 0, fresh.clone())
+    wal::open_or_create(wal_dir, SEALED_ROWS, fresh.clone())
 }
 
 /// `openers` threads start barrier-synchronized against `wal_dir`; every
@@ -160,7 +162,7 @@ fn open_racing_a_half_made_generation_waits_for_it() {
 #[test]
 fn concurrent_open_of_existing_generation_resumes_for_all() {
     let wal_dir = fresh_dir("existing").join("shard.tv.wal");
-    let first = wal::open_or_create(&wal_dir, 0, manifest()).unwrap();
+    let first = wal::open_or_create(&wal_dir, SEALED_ROWS, manifest()).unwrap();
     drop(first);
     let writers = concurrent_open(&wal_dir, OPENERS, &manifest());
     drop(writers);
@@ -176,7 +178,7 @@ fn first_open_creates_a_missing_parent_chain() {
         .join("missing")
         .join("chain")
         .join("shard.tv.wal");
-    let writer = wal::open_or_create(&wal_dir, 0, manifest()).unwrap();
+    let writer = wal::open_or_create(&wal_dir, SEALED_ROWS, manifest()).unwrap();
     assert_eq!(writer.generation(), 0);
     drop(writer);
     assert_one_wellformed_generation(&wal_dir, &manifest());

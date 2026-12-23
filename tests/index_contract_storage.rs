@@ -1,5 +1,12 @@
 mod common;
+#[path = "index_contract_storage/live_tail.rs"]
+mod live_tail;
+#[path = "index_contract_storage/old_binding_reply.rs"]
+mod old_binding_reply;
 
+use old_binding_reply::OldBindingReply;
+
+use common::sealed_bm25::{assert_refused, sealed};
 use pipestream_search::{
     index_contract, mapping, pb,
     postings::{Bm25Reader, Bm25Store, SpillBuilder, StoredBinding},
@@ -162,7 +169,7 @@ fn malformed_contracts_refuse_at_codec_image_and_catalog_boundaries() {
 }
 
 #[test]
-fn policy_entry_is_checked_without_the_outer_integrity_envelope() {
+fn policy_entry_is_checked_past_an_envelope_that_agrees_with_it() {
     let binding = binding();
     let mut store = Bm25Store::new();
     store.set_binding(Some(binding.clone()));
@@ -185,24 +192,21 @@ fn policy_entry_is_checked_without_the_outer_integrity_envelope() {
         .join(format!("index_contract_malformed_{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("image.bm25");
+    std::fs::write(&path, sealed(&raw)).unwrap();
+    assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
+    assert_eq!(Bm25Store::load(&path).unwrap().binding(), Some(&binding));
     for cut in cursor..cursor + 4 + len {
-        std::fs::write(&path, &raw[..cut]).unwrap();
-        assert!(Bm25Store::load(&path).is_err());
-        assert!(Bm25Reader::open(&path).is_err());
+        assert_refused(&path, &raw[..cut]);
     }
     let mut unsupported = raw.clone();
     unsupported[cursor + 5] = 2; // contract format_version
-    std::fs::write(&path, unsupported).unwrap();
-    assert!(Bm25Store::load(&path).is_err());
-    assert!(Bm25Reader::open(&path).is_err());
+    assert_refused(&path, &unsupported);
     for old_kind in [6, 12, 13] {
         let mut bad = raw.clone();
         bad[kind] = old_kind;
-        std::fs::write(&path, bad).unwrap();
+        std::fs::write(&path, sealed(&bad)).unwrap();
         assert!(Bm25Reader::open(&path).is_err());
     }
-    std::fs::write(&path, raw).unwrap();
-    assert_eq!(Bm25Reader::open(&path).unwrap().binding(), Some(&binding));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -331,69 +335,6 @@ async fn empty_binding_recovers_from_synced_wal_without_an_index_image() {
     server.abort();
     let _ = server.await;
     std::fs::remove_dir_all(root).unwrap();
-}
-
-/// A real receiver with an older response shape, to exercise the sender's
-/// capability check independently of whether the receiver stored the binding.
-#[derive(Clone)]
-struct OldBindingReply {
-    node: pipestream_search::node::NodeServiceImpl,
-    omit_policy: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-impl tonic::server::NamedService for OldBindingReply {
-    const NAME: &'static str = "ai.protomolt.search.v1.NodeService";
-}
-impl<B> tonic::codegen::Service<tonic::codegen::http::Request<B>> for OldBindingReply
-where
-    B: http_body::Body + Send + 'static,
-    B::Error: Into<tonic::codegen::StdError> + Send + 'static,
-{
-    type Response = tonic::codegen::http::Response<tonic::body::Body>;
-    type Error = std::convert::Infallible;
-    type Future = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
-    >;
-    fn poll_ready(
-        &mut self,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), Self::Error>> {
-        std::task::Poll::Ready(Ok(()))
-    }
-    fn call(&mut self, request: tonic::codegen::http::Request<B>) -> Self::Future {
-        let node = self.node.clone();
-        let omit_policy = self.omit_policy.load(std::sync::atomic::Ordering::SeqCst);
-        if !omit_policy || !request.uri().path().ends_with("/ApplyWalBinding") {
-            return Box::pin(pb::node_service_server::NodeServiceServer::new(node).call(request));
-        }
-        Box::pin(async move {
-            struct Unary(pipestream_search::node::NodeServiceImpl);
-            impl tonic::server::UnaryService<pb::ApplyWalBindingRequest> for Unary {
-                type Response = pb::ApplyWalBindingResponse;
-                type Future = std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<
-                                Output = Result<tonic::Response<Self::Response>, tonic::Status>,
-                            > + Send,
-                    >,
-                >;
-                fn call(
-                    &mut self,
-                    request: tonic::Request<pb::ApplyWalBindingRequest>,
-                ) -> Self::Future {
-                    use pb::node_service_server::NodeService;
-                    let node = self.0.clone();
-                    Box::pin(async move {
-                        let mut response = node.apply_wal_binding(request).await?;
-                        response.get_mut().index_contract.clear();
-                        Ok(response)
-                    })
-                }
-            }
-            Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
-                .unary(Unary(node), request)
-                .await)
-        })
-    }
 }
 
 #[tokio::test]

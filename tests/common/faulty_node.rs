@@ -78,7 +78,7 @@ impl Faults {
     /// Answer every `SearchShard` call with one floor of `floor` and then
     /// a failure with `code`, until [`Faults::heal`]. The answer leaves
     /// once `calls` calls of that RPC have arrived at the node `peer`
-    /// counts for, so the peer is being asked whenever the floor is out.
+    /// counts for: the peer has been asked, but the floor may reach it too late.
     pub fn floor_then_refuse(&self, floor: f32, code: Code, peer: &Faults, calls: usize) {
         self.floor_first(floor, AfterFloor::Refuse(code), peer, calls);
     }

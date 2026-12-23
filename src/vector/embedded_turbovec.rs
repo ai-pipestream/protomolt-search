@@ -1,14 +1,16 @@
 //! The embedded TurboVec adapter: the only code that names the native engine.
 
 mod planes;
+mod search;
 
 use std::ops::Range;
 use std::path::Path;
 
 use self::planes::{bit_planes_eligible, STAGED_MIN_ROWS};
+use self::search::DEFAULT_STREAM_CHUNK_ROWS;
 
 use serde::{Deserialize, Serialize};
-use turbovec::{CalibrationState, SearchOptions, StreamControl, TurboQuantIndex};
+use turbovec::{CalibrationState, TurboQuantIndex};
 
 use super::*;
 
@@ -173,35 +175,6 @@ impl EmbeddedTurboVec {
             scale,
         }
     }
-
-    /// `allow` is the search's mask in the kernel's shape
-    /// ([`Mask::bools`]), held by the caller for the search.
-    fn options<'a>(
-        options: VectorSearchOptions<'_>,
-        allow: Option<&'a [bool]>,
-    ) -> SearchOptions<'a> {
-        // This provider advertises `ExhaustiveQuantized`: unless a plan asks
-        // for staged selection, every top-k is the whole-index scan's, bit
-        // for bit. On a bit-plane cache (32,768+ rows on aarch64 or AVX-512
-        // VBMI + VNNI hosts) turbovec otherwise searches in stages, with an
-        // approximate id set that also depends on the caller's thread count.
-        let mut native = SearchOptions::new().with_exhaustive(!options.staged);
-        if let Some(allow) = allow {
-            native = native.with_mask(allow);
-        }
-        if let Some(score) = options.minimum_score {
-            native = native.with_initial_threshold(score);
-        }
-        native
-    }
-
-    fn map_control(control: VectorStreamControl) -> StreamControl {
-        match control {
-            VectorStreamControl::Continue => StreamControl::Continue,
-            VectorStreamControl::RaiseFloor(floor) => StreamControl::RaiseFloor(floor),
-            VectorStreamControl::Stop => StreamControl::Stop,
-        }
-    }
 }
 
 impl VectorProvider for EmbeddedTurboVec {
@@ -345,45 +318,7 @@ impl VectorProvider for EmbeddedTurboVec {
         k: usize,
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
-        let allow_mask = options.allow;
-        let ran_staged = options.staged && self.staged_eligible();
-        let allow = allow_mask.map(|mask| mask.bools());
-        let result = self
-            .index
-            .try_search_with_options(queries, k, Self::options(options, allow.as_deref()))
-            .map_err(|e| VectorError::new(e.to_string()))?;
-        let parts = if self.index.is_empty() || result.nq == 0 {
-            PartCounts::default()
-        } else if allow_mask.is_some_and(|m| !m.any_in(0, self.index.len())) {
-            PartCounts {
-                total: 1,
-                skipped: 1,
-                ..Default::default()
-            }
-        } else if ran_staged {
-            PartCounts {
-                total: 1,
-                staged: 1,
-                ..Default::default()
-            }
-        } else {
-            PartCounts {
-                total: 1,
-                scanned: 1,
-                ..Default::default()
-            }
-        };
-        Ok(VectorSearchResults {
-            scores: result.scores,
-            slots: result.indices,
-            query_count: result.nq,
-            result_count: result.k,
-            parts,
-            regimes: FilterRegimeCounts::default(),
-            tail_enumerated_rows: 0,
-            patience_stopped: 0,
-            floor_pruned: 0,
-        })
+        self.exec_search(queries, k, options)
     }
 
     fn search_streaming_controlled(
@@ -393,54 +328,17 @@ impl VectorProvider for EmbeddedTurboVec {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<VectorStreamSummary, VectorError> {
-        let allow_mask = options.allow;
-        let allow = allow_mask.map(|mask| mask.bools());
-        let summary = self
-            .index
-            .try_search_streaming_controlled(
-                queries,
-                Self::options(options, allow.as_deref()),
-                |batch| {
-                    Self::map_control(sink(&VectorStreamBatch {
-                        query_index: batch.query_index,
-                        block_base: batch.block_base,
-                        scores: batch.scores,
-                        slots: batch.slots,
-                    }))
-                },
-                || Self::map_control(control()),
-            )
-            .map_err(|e| VectorError::new(e.to_string()))?;
-        let parts = if self.index.is_empty() || summary.nq == 0 {
-            PartCounts::default()
-        } else if allow_mask.is_some_and(|m| !m.any_in(0, self.index.len())) {
-            PartCounts {
-                total: 1,
-                skipped: 1,
-                ..Default::default()
-            }
-        } else {
-            PartCounts {
-                total: 1,
-                scanned: u32::from(summary.completed),
-                ..Default::default()
-            }
-        };
-        Ok(VectorStreamSummary {
-            query_count: summary.nq,
-            emitted: summary.emitted,
-            units_scanned: summary.blocks_scanned,
-            completed: summary.completed,
-            end_reason: if summary.completed {
-                VectorStreamEndReason::Exhausted
-            } else {
-                VectorStreamEndReason::Abandoned
-            },
-            parts,
-            regimes: FilterRegimeCounts::default(),
-            tail_enumerated_rows: 0,
-            patience_stopped: 0,
-            floor_pruned: 0,
-        })
+        self.exec_stream_chunked(queries, options, DEFAULT_STREAM_CHUNK_ROWS, sink, control)
+    }
+
+    fn search_streaming_chunked_controlled(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        chunk_rows: usize,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<VectorStreamSummary, VectorError> {
+        self.exec_stream_chunked(queries, options, chunk_rows, sink, control)
     }
 }

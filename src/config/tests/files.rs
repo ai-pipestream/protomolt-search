@@ -41,6 +41,8 @@ nodes = ["host-a:50051", "host-b:50052"]
 chunk_blocks = 16
 floor_sharing = false
 max_message_mib = 32
+max_search_message_mib = 2
+max_concurrent_streams = 64
 
 [[shards]]
 listen = "0.0.0.0:50051"
@@ -71,6 +73,8 @@ slot_offset = 20000
     assert_eq!(cfg.chunk_blocks, 16);
     assert!(!cfg.share_floors);
     assert_eq!(cfg.max_message_bytes, 32 * 1024 * 1024);
+    assert_eq!(cfg.max_search_message_bytes, 2 * 1024 * 1024);
+    assert_eq!(cfg.max_concurrent_streams, 64);
 }
 
 #[test]
