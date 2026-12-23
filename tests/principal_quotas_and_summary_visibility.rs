@@ -250,6 +250,42 @@ async fn principal_max_k_enforced_on_hybrid_default_rrf_and_resumed_leaf_cursors
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cascade_hybrid_ignores_inert_rrf_k_above_principal_max_k() {
+    let (coord, qvec) = quota_coord().await;
+    let set50 = capped_set(&coord, 1000, 50);
+    let make_h = |legs| HybridSearchRequest {
+        field: "vector".into(),
+        text: "alpha".into(),
+        vector: qvec.clone(),
+        k: 4,
+        analysis: Some(body_spec()),
+        legs,
+        ..Default::default()
+    };
+    let explicit_cascade = HybridLegOptions {
+        fusion_mode: FusionMode::Cascade as i32,
+        rrf_k: 500.0,
+        ..Default::default()
+    };
+    let r =
+        SearchService::hybrid_search(&set50, authed(make_h(Some(explicit_cascade)), CAPPED)).await;
+    assert!(
+        r.is_ok(),
+        "cascade fusion never reads rrf_k: {}",
+        r.unwrap_err()
+    );
+    let rrf_500 = HybridLegOptions {
+        fusion_mode: FusionMode::GlobalRank as i32,
+        rrf_k: 500.0,
+        ..Default::default()
+    };
+    let err = SearchService::hybrid_search(&set50, authed(make_h(Some(rrf_500)), CAPPED))
+        .await
+        .unwrap_err();
+    assert_quota(err, 50);
+}
+
 async fn assert_resumed_leaf_refused(set: &CollectionSet, sel: SelectionQuery) {
     let p1 = q_ok(set, q_req(3, "", sel.clone()), Some(CAPPED)).await;
     let over = q_req(3, &p1.next_cursor, sel);
