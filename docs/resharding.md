@@ -392,7 +392,10 @@ ranges, or mismatched scoring fingerprints fail loudly.
 
    `--split=N` divides the whole hash space, so this baseline fits a source
    that covers `0..=u64::MAX` (the only shard of its map, or of its
-   placement leaf). For a source that covers a part of the hash space this
+   placement leaf). The live map must still state that range on the
+   source's entry (`hash_lo = 0`, `hash_hi = 18446744073709551615`): step 3
+   takes the range from the map, and a source entry without `hash_lo` and
+   `hash_hi` is refused there, even when it is the only shard. For a source that covers a part of the hash space this
    tool has no baseline: step 3 refuses children that do not tile the
    source's own range. Split such a shard with the node agent's
    `SPLIT_SHARD` ([cluster-control.md](cluster-control.md), "Shard split"),
