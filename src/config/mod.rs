@@ -200,6 +200,12 @@ pub struct Config {
     pub dense_execution_policy: Option<PathBuf>,
     /// gRPC message size cap applied to clients and servers.
     pub max_message_bytes: usize,
+    /// Coordinator: request size cap of the public calls that carry a
+    /// query and no documents (`--max-search-message-mib`).
+    pub max_search_message_bytes: usize,
+    /// Coordinator: HTTP/2 streams one connection to the public listener
+    /// may hold open at once (`--max-concurrent-streams`). At least 1.
+    pub max_concurrent_streams: u32,
     /// Issue one demo search against the coordinator at startup.
     pub demo_query: bool,
     /// Dimension of the demo-query vector.

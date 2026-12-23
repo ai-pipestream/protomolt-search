@@ -66,6 +66,28 @@ window on the channel all calls share.
   `unrouted`).
 - `GET /` and the static files under it: the UI.
 
+## The request check
+
+The `/api` routes and the `/explorer` and `/dashboard` pages are the
+operator's surface. They answer 404 unless the facade runs with
+`--enable-raw-explorer`, and the calls they forward carry the facade's
+own credentials. Each request to one is checked before anything is
+forwarded and answers 403 `PERMISSION_DENIED` unless:
+
+- the `Host` header is a loopback name: `localhost`, an address in
+  `127.0.0.0/8`, or `[::1]`, with or without a port. A page served
+  under a DNS name rebound to this machine carries that name instead.
+- the `Origin` header, when the request has one, names the same
+  authority as `Host`. A page of another site carries its own.
+
+A request with a loopback `Host` and no `Origin` is served. A browser
+sends such a `GET` when another site's page links to an address of the
+facade, frames it, or embeds it as an image or a classic script. That
+site can open `/explorer` and `/dashboard` that way (framed too: the
+facade sends no frame policy) and start `/api/health`, `/api/config`,
+`/api/describe` and the `GET` form of an event stream. It cannot read
+the bodies of the answers.
+
 ## The UI
 
 Three pages, plain ES modules and CSS embedded in the binary, no build

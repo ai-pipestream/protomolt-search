@@ -523,6 +523,8 @@ query_timeout_ms = 120000                      # safety timeout on a whole query
 allow_partial_results = true                   # answer with QUERY_STATUS_WARN without a shard that cannot answer
 hedge_delay_ms = 0                             # hedge slow shards to their replica after this (0 = failover only; set above healthy p99)
 max_message_mib = 64                           # gRPC message cap (both directions)
+max_search_message_mib = 4                     # request cap of a public call that carries a query
+max_concurrent_streams = 256                   # calls one connection to the coordinator holds open at once
 
 [[shards]]                                     # shards this process serves
 listen = "0.0.0.0:50051"                       # one NodeService listener per shard
@@ -1149,12 +1151,12 @@ hash-bucketed files per generation:
 
 Frames are `[u32 len][u32 crc32][prost WalRecord]` with a 1-based gapless
 sequence per file and a generation-wide logical clock, written after the mutation successfully applies under the shard
-lock. Writes are
-buffered; only Flush and generation rotation fsync, and the log is never
-on the search path. A crash can leave a torn tail frame in any file;
-replay ignores it (with a warning), and a restarted node truncates the
-tail and continues that file's sequence — damage stays scoped to the one
-bucket file it happened in. Provider state starts incomplete on a from-scratch
+lock. Writes are buffered; a seal, a Flush and a generation rotation fsync, and
+the log is never on the search path. A restarted node keeps the log through its
+last `FlushMarker` for the rows the catalog seals and cuts every later record, by
+the logical clock, from every file alike; with no such marker the log is emptied
+if it started over those rows, else refused ([docs/resharding.md](docs/resharding.md)).
+Replay ignores a torn tail frame, which the restart removes. Provider state starts incomplete on a from-scratch
 shard and the small manifest is rewritten atomically when it locks. A snapshot
 install supersedes the log, so the node rotates to `gen-(g+1)` with a
 fresh manifest (the installed image's provider state, same bucket geometry)

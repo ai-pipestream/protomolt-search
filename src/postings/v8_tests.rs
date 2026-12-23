@@ -2,7 +2,7 @@
 
 use std::io;
 
-use super::format::{MAGIC_V6, MAGIC_V8};
+use super::format::{parse_integrity, MAGIC_V6, MAGIC_V7, MAGIC_V8, TRAILER_MAGIC};
 use super::store_tests::synthetic_corpus;
 use super::*;
 
@@ -27,6 +27,82 @@ fn v8_store(columns: bool) -> Bm25Store {
         }
     }
     store
+}
+
+/// `payload` (a [`Bm25Store::write_v6_to`] image, changed or cut as the
+/// test needs) as a v8 file: one integrity entry spans the payload and
+/// every checksum is taken from the bytes given. Saving validates the
+/// payload first, so only an envelope built by hand carries a doctored
+/// one to the open-time validator. The envelope itself refuses a payload
+/// under 52 bytes.
+pub(super) fn sealed(payload: &[u8]) -> Vec<u8> {
+    let base_version: u64 = match &payload[..8] {
+        m if m == MAGIC_V6 => 6,
+        m if m == MAGIC_V7 => 7,
+        other => panic!("not a payload magic: {other:?}"),
+    };
+    let mut file = payload.to_vec();
+    file[..8].copy_from_slice(MAGIC_V8);
+    let payload_len = file.len() as u64;
+    let name = b"payload";
+    let mut table = 1u32.to_le_bytes().to_vec();
+    table.extend((name.len() as u16).to_le_bytes());
+    table.extend(name);
+    table.extend(0u64.to_le_bytes());
+    table.extend(payload_len.to_le_bytes());
+    table.extend(crate::wal::crc32(&file).to_le_bytes());
+    let table_crc = crate::wal::crc32(&table);
+    file.extend(table);
+    file.extend(table_crc.to_le_bytes());
+    file.extend(payload_len.to_le_bytes());
+    file.extend(base_version.to_le_bytes());
+    file.extend(TRAILER_MAGIC);
+    file
+}
+
+/// A sealed payload serves like a saved file, and the envelope holds for
+/// whatever bytes it is sealed over: a refusal of a doctored payload is
+/// then the validator's, never a checksum's.
+#[test]
+fn sealed_envelope_agrees_with_intact_cut_and_stomped_payloads() {
+    let dir = std::env::temp_dir().join(format!("v8-sealed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("x.bm25");
+    for columns in [false, true] {
+        let store = v8_store(columns);
+        let mut payload = Vec::new();
+        store.write_v6_to(&mut payload).unwrap();
+        std::fs::write(&path, sealed(&payload)).unwrap();
+        let reader = Bm25Reader::open(&path).unwrap();
+        assert_eq!(Bm25Index::doc_count(&reader), store.doc_count());
+        assert_eq!(
+            reader.verify_integrity().unwrap(),
+            (1, payload.len() as u64)
+        );
+        let loaded = Bm25Store::load(&path).unwrap();
+        assert_eq!(loaded.doc_count(), store.doc_count());
+
+        let envelope_holds = |payload: &[u8]| {
+            let file = sealed(payload);
+            let table = parse_integrity(&file).unwrap();
+            assert_eq!(table.payload_len, payload.len() as u64);
+            assert_eq!(table.base_v7, columns);
+            for e in &table.entries {
+                let bytes = &file[e.off as usize..(e.off + e.len) as usize];
+                assert_eq!(crate::wal::crc32(bytes), e.crc);
+            }
+        };
+        for cut in 52..payload.len() {
+            envelope_holds(&payload[..cut]);
+        }
+        for at in 8..payload.len() {
+            let mut stomped = payload.clone();
+            stomped[at] ^= 0xff;
+            envelope_holds(&stomped);
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Autocomplete over the dictionary: the heap
@@ -113,10 +189,9 @@ fn v8_roundtrip_serves_and_deep_verifies() {
         assert_eq!(&std::fs::read(&path).unwrap()[..8], MAGIC_V8);
 
         let reader = Bm25Reader::open(&path).unwrap();
-        assert!(reader.has_integrity());
         assert_eq!(Bm25Index::doc_count(&reader), store.doc_count());
         let (sections, bytes) = reader.verify_integrity().unwrap();
-        let table = reader.integrity.as_ref().unwrap();
+        let table = &reader.integrity;
         assert_eq!(sections, table.entries.len());
         assert_eq!(
             bytes, table.payload_len,
@@ -192,8 +267,6 @@ fn v8_deep_verify_names_the_rotted_section() {
     let reader = Bm25Reader::open(&path).unwrap();
     let e = reader
         .integrity
-        .as_ref()
-        .unwrap()
         .entries
         .iter()
         .find(|e| e.name == "field:body:postings")
@@ -215,23 +288,40 @@ fn v8_deep_verify_names_the_rotted_section() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A payload without the envelope is not a `.bm25` file: the reader and
+/// the loader refuse both payload shapes by their magic and say to
+/// rebuild, and the same bytes sealed in the envelope open.
 #[test]
-fn pre_v8_files_open_but_report_nothing_to_verify() {
-    let dir = std::env::temp_dir().join(format!("v8-old-{}", std::process::id()));
+fn bare_payloads_are_refused_by_the_reader_and_the_loader() {
+    let dir = std::env::temp_dir().join(format!("v8-bare-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("x.bm25");
-    // A raw v6 payload, no integrity pass: what every pre-v8 build
-    // on disk looks like.
-    let mut bytes = Vec::new();
-    v8_store(false).write_v6_to(&mut bytes).unwrap();
-    assert_eq!(&bytes[..8], MAGIC_V6);
-    std::fs::write(&path, &bytes).unwrap();
-
-    let reader = Bm25Reader::open(&path).unwrap();
-    assert!(!reader.has_integrity());
-    let err = reader.verify_integrity().unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    assert!(err.to_string().contains("predates v8"), "{err}");
+    let mut opened = Vec::new();
+    for (columns, magic) in [(false, MAGIC_V6), (true, MAGIC_V7)] {
+        let shape = String::from_utf8_lossy(magic);
+        let mut payload = Vec::new();
+        v8_store(columns).write_v6_to(&mut payload).unwrap();
+        assert_eq!(&payload[..8], magic);
+        std::fs::write(&path, &payload).unwrap();
+        let refusals = [
+            ("reader", Bm25Reader::open(&path).err()),
+            ("loader", Bm25Store::load(&path).err()),
+        ];
+        for (who, refusal) in refusals {
+            let Some(err) = refusal else {
+                opened.push(format!("the {who} opened a bare {shape} payload"));
+                continue;
+            };
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{who}: {err}");
+            let text = err.to_string();
+            assert!(text.contains(&*shape), "{who} names what it found: {text}");
+            assert!(text.contains("rebuild"), "{who} says to rebuild: {text}");
+        }
+        std::fs::write(&path, sealed(&payload)).unwrap();
+        Bm25Reader::open(&path).unwrap();
+        Bm25Store::load(&path).unwrap();
+    }
     std::fs::remove_dir_all(&dir).ok();
+    assert!(opened.is_empty(), "{opened:#?}");
 }

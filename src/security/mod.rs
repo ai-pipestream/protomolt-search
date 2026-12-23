@@ -13,6 +13,7 @@
 //! - **The UDP key is not the bearer.** A datagram tag is computed with
 //!   its own key, so a leaked client token cannot forge a floor.
 
+mod head_gate;
 mod principals;
 #[cfg(feature = "tls")]
 mod provider;
@@ -23,6 +24,7 @@ mod tls;
 mod tool_client;
 mod udp;
 
+pub use head_gate::{refuse_head, BearerGate};
 pub use principals::{PrincipalConfig, Principals};
 #[cfg(feature = "tls")]
 pub use provider::{key_exchange_groups, tls_provider};

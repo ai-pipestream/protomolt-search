@@ -57,10 +57,30 @@ impl NodeServiceImpl {
             marker,
             settlement: Default::default(),
         });
+        carry_acknowledged_retirements(shadow, live);
         shadow.state.stats_epoch = live.stats_epoch;
         shadow.state.advance_stats_epoch();
         shadow.state.parents = None;
         Ok(std::mem::replace(live, std::mem::take(&mut shadow.state)))
+    }
+}
+
+/// The deletes and replacements a flush reported durable in the
+/// generation being replaced stay reported in the rewritten one, at the
+/// clocks the tail gave them there. Its closing flush commits the cutover
+/// only once they are durable again.
+fn carry_acknowledged_retirements(shadow: &mut Shadow, live: &ShardState) {
+    let reported = live
+        .wal
+        .as_ref()
+        .map_or(0, wal::WalWriter::acknowledged_clock);
+    let carried = shadow
+        .tailed_retirements
+        .iter()
+        .rev()
+        .find(|(source, _)| *source <= reported);
+    if let (Some(&(_, clock)), Some(wal)) = (carried, shadow.state.wal.as_mut()) {
+        wal.note_acknowledged(clock);
     }
 }
 

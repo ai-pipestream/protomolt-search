@@ -23,6 +23,16 @@
 //! [`Console::with_raw_explorer`] (`--enable-raw-explorer`) turns it on, and
 //! that is refused for a console started with `--allow-remote`.
 //!
+//! Both surfaces forward calls with the console's credentials, so both
+//! run one check before anything is forwarded: on a loopback console the
+//! `Host` must be a loopback name, which a DNS name rebound to this
+//! machine is not, and an `Origin`, when the request carries one, must be
+//! the console's own. A request with a loopback `Host` and no `Origin`
+//! is served, and a browser sends one when another site links to, frames
+//! or embeds an address of the console: that reaches the explorer's `GET`
+//! routes (the operator pages, the convenience reads and the server
+//! streams), and the other site cannot read the bodies.
+//!
 //! The HTTP side is hand-rolled HTTP/1.1: persistent connections with
 //! pipelined requests answered in order, `Content-Length` and chunked
 //! request bodies up to 8 MiB, deadlines on reading a request's head and
@@ -132,8 +142,9 @@ struct Ctx {
     ui_dir: Option<PathBuf>,
     /// Whether the operator's `/api` routes and pages are served.
     raw_explorer: bool,
-    /// Whether the listener is a loopback address, so `/bff` requests
-    /// must name a loopback host (a rebound DNS name does not).
+    /// Whether the listener is a loopback address, so `/bff` and raw
+    /// explorer requests must name a loopback host (a rebound DNS name
+    /// does not).
     loopback: bool,
     /// The `: keepalive` period of `/bff/v1/sse` streams.
     sse_heartbeat: Duration,

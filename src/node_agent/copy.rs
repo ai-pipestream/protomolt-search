@@ -1,6 +1,7 @@
 //! `COPY_REPLICA` and `DROP_REPLICA`: bootstrap a replica of a shard
 //! here, or remove a retired copy.
 
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use tonic::{Code, Request};
@@ -219,22 +220,7 @@ impl NodeAgent {
                 ));
             }
         }
-        let removed = {
-            let mut shards = self.shards();
-            match shards.get(&action.shard_id) {
-                Some(shard) if shard.placed.is_none() => {
-                    return Err(format!(
-                        "refusing to drop shard {:?}: it is configured statically on this node; \
-                         remove it from the configuration instead",
-                        action.shard_id
-                    ));
-                }
-                Some(_) => shards.remove(&action.shard_id),
-                None => None,
-            }
-        };
-        if let Some(shard) = removed {
-            let dir = self.remove_placed(shard, &action.shard_id)?;
+        if let Some(dir) = self.drop_placed(&action.shard_id).await? {
             eprintln!(
                 "node {node_id:?}: dropped shard {:?} ({})",
                 action.shard_id,
@@ -249,6 +235,29 @@ impl NodeAgent {
             .drops_completed
             .fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Stop serving this node's placed copy of `shard_id` and remove its
+    /// files; `None` when no copy is served. A shard from the
+    /// configuration is refused.
+    pub(super) async fn drop_placed(&self, shard_id: &str) -> Result<Option<PathBuf>, String> {
+        let removed = {
+            let mut shards = self.shards();
+            match shards.get(shard_id) {
+                Some(shard) if shard.placed.is_none() => {
+                    return Err(format!(
+                        "refusing to drop shard {shard_id:?}: it is configured statically on \
+                         this node; remove it from the configuration instead"
+                    ));
+                }
+                Some(_) => shards.remove(shard_id),
+                None => None,
+            }
+        };
+        match removed {
+            Some(shard) => self.remove_placed(shard, shard_id).await.map(Some),
+            None => Ok(None),
+        }
     }
 }
 

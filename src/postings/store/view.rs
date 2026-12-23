@@ -111,11 +111,7 @@ impl Bm25Index for StoreFieldView<'_> {
         initial_floor: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
         match self.field.splade.as_ref() {
             Some(splade) => splade.score_top_k_with_floor(
                 query_weights,
@@ -124,7 +120,7 @@ impl Bm25Index for StoreFieldView<'_> {
                 k,
                 admitted,
             ),
-            None => (Vec::new(), initial_floor.max(0.0), Default::default()),
+            None => Ok((Vec::new(), initial_floor.max(0.0), Default::default())),
         }
     }
     fn has_sentences(&self) -> bool {
@@ -233,11 +229,7 @@ impl Bm25Index for Bm25Store {
         initial_floor: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
         self.field(0).score_splade_with_floor(
             query_weights,
             query_l1_slack,
