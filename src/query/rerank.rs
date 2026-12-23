@@ -4,10 +4,26 @@ use std::collections::{HashMap, HashSet};
 
 use tonic::Status;
 
+use super::prepare::named_scorer;
 use super::run::Base;
+use super::selection::Shape;
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{QueryHit, QuerySignal, QueryStage, RerankCandidatePayload};
+use crate::pb::{QueryHit, QueryRequest, QuerySignal, QueryStage, RerankCandidatePayload};
 use crate::turbo_bridge::rerank::{RerankCandidate, RerankSpec, RerankedHit};
+
+/// Whether `shape` supplies non-empty query text to an active Stage-2
+/// reranker (`shortlist_size > 0`).
+pub(crate) fn runs_stage2_rerank(coordinator: &CoordinatorServiceImpl, shape: &Shape<'_>) -> bool {
+    coordinator
+        .rerank_spec()
+        .is_some_and(|spec| spec.shortlist_size > 0)
+        && match shape {
+            Shape::Browse => false,
+            Shape::Lexical { query, .. } => !query.text.trim().is_empty(),
+            Shape::Dense { query, .. } => !query.query_text.trim().is_empty(),
+            Shape::Composite { lexical, .. } => !lexical.text.trim().is_empty(),
+        }
+}
 
 /// Inline candidate payloads and shard ownership for the Stage-1 hits
 /// that fall within the configured reranker's shortlist window.
@@ -101,7 +117,14 @@ pub(super) async fn turbo_rerank(
     stage2_highlight: Option<&crate::highlight::Plan>,
     hits: &mut Vec<QueryHit>,
 ) -> Result<bool, Status> {
-    let Some(spec) = base.coordinator.rerank_spec() else {
+    if query_text.trim().is_empty() {
+        return Ok(false);
+    }
+    let Some(spec) = base
+        .coordinator
+        .rerank_spec()
+        .filter(|spec| spec.shortlist_size > 0)
+    else {
         return Ok(false);
     };
     match apply_turbo_rerank(base, spec, query_text, sources, stage2_highlight, hits).await {
@@ -163,8 +186,18 @@ async fn apply_turbo_rerank(
             .unwrap_or(usize::MAX);
     }
     let any = !reranked.is_empty();
+    if any && reranked.len() < hits.len() && post_rerank_consumes_pool(base.req) {
+        return Err(Status::failed_precondition(
+            "Stage-2 rerank could not score every pool candidate, which would mix \
+             Stage-1 and Stage-2 score units in post-rerank scoring or collapse",
+        ));
+    }
     reorder(hits, limit, reranked, stage2_highlight);
     Ok(any)
+}
+
+fn post_rerank_consumes_pool(req: &QueryRequest) -> bool {
+    !req.boosts.is_empty() || named_scorer(req).is_some() || req.collapse.is_some()
 }
 
 fn effective_rerank_spec(
@@ -353,25 +386,22 @@ fn apply_highlight_plan(snip: &mut crate::pb::Snippet, plan: &crate::highlight::
     if snip.text.len() <= max_bytes {
         return;
     }
-    let bound = snip.text.floor_char_boundary(max_bytes);
-    let at_token_end = snip.text[bound..]
-        .chars()
-        .next()
-        .is_none_or(char::is_whitespace);
-    let trimmed_end = if at_token_end {
-        snip.text[..bound].trim_end().len()
-    } else {
-        snip.text[..bound]
-            .rfind(char::is_whitespace)
-            .map(|ws| snip.text[..ws].trim_end().len())
-            .filter(|&len| len > 0)
-            .unwrap_or(bound)
+    let (window_start, window_end) = match snip.text.find(|c: char| !c.is_whitespace()) {
+        Some(lead) => {
+            let rest = &snip.text[lead..];
+            if rest.len() <= max_bytes {
+                (lead, snip.text.len())
+            } else {
+                (lead, lead + trim_window_end(rest, max_bytes))
+            }
+        }
+        None => (0, snip.text.floor_char_boundary(max_bytes)),
     };
-    if trimmed_end == 0 {
-        return;
-    }
-    snip.text.truncate(trimmed_end);
-    snip.end = snip.start.saturating_add(trimmed_end as u32);
+    let orig_start = snip.start;
+    snip.text.drain(window_end..);
+    snip.text.drain(..window_start);
+    snip.start = orig_start.saturating_add(window_start as u32);
+    snip.end = orig_start.saturating_add(window_end as u32);
     snip.highlights.retain_mut(|span| {
         span.start = span.start.max(snip.start);
         span.end = span.end.min(snip.end);
@@ -382,6 +412,22 @@ fn apply_highlight_plan(snip: &mut crate::pb::Snippet, plan: &crate::highlight::
     } else {
         crate::pb::SnippetCut::Window as i32
     };
+}
+
+fn trim_window_end(rest: &str, max_bytes: usize) -> usize {
+    let bound = rest.floor_char_boundary(max_bytes);
+    let at_token_end = rest[bound..].chars().next().is_none_or(char::is_whitespace);
+    if at_token_end {
+        let trimmed = rest[..bound].trim_end().len();
+        if trimmed > 0 {
+            return trimmed;
+        }
+    }
+    rest[..bound]
+        .rfind(char::is_whitespace)
+        .map(|ws| rest[..ws].trim_end().len())
+        .filter(|&len| len > 0)
+        .unwrap_or(bound)
 }
 
 #[cfg(test)]

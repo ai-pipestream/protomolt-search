@@ -4,7 +4,7 @@
 use tonic::Status;
 
 use super::pool::{answer_pool, Answer, Routed};
-use super::rerank::{turbo_rerank, RerankSources};
+use super::rerank::{runs_stage2_rerank, turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
 use super::run::{Base, Run};
 use crate::coordinator::{dense_status, DenseScanExecution};
@@ -122,8 +122,7 @@ fn search_request(run: &mut Run<'_>, query: &DenseQuery) -> SearchRequest {
 /// `query_text`. None when no reranker is configured or the request
 /// carries only the vector, and the hits then keep their dense order.
 fn stage2_text<'a>(base: &Base<'_>, query: &'a DenseQuery) -> Option<&'a str> {
-    base.coordinator.rerank_spec()?;
-    Some(query.query_text.as_str()).filter(|text| !text.trim().is_empty())
+    runs_stage2_rerank(base.coordinator, &base.plan.shape).then_some(query.query_text.as_str())
 }
 
 /// Validate what the shards reported against the plan and stamp it.
