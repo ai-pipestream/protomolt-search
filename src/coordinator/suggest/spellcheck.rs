@@ -6,6 +6,10 @@ use super::*;
 use crate::pb::{AnalysisSpec, TermCandidate, TermSuggestion};
 use crate::turbo_bridge::query_plan::{spellcheck_query_edits, ContextualSpellEdit};
 
+#[cfg(test)]
+#[path = "spellcheck_tests.rs"]
+mod tests;
+
 /// Request context for verifying and merging contextual spellchecker edits.
 pub(super) struct SpellcheckMerge<'a> {
     pub(super) scan_prefixes: &'a [String],

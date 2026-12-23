@@ -4,7 +4,8 @@
 //!
 //! `cargo test --release --test suggest_spellcheck_latency -- --ignored --nocapture`
 //!
-//! It prints a best-of-3 mean per workload and a digest of every response,
+//! Per workload it prints the best mean of `REPETITIONS` runs, the per-call
+//! minimum, p10 and p50, and a digest of the first response,
 //! so two builds can be compared for both speed and identical answers.
 
 use std::collections::hash_map::DefaultHasher;
