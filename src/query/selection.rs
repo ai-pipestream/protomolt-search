@@ -70,7 +70,7 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// A filter's predicate, known to be present and non-empty.
+/// A filter's predicate, known to be present and not blank.
 pub(super) enum Predicate<'a> {
     Cel(&'a str),
     Geo(&'a GeoFilter),
@@ -78,9 +78,9 @@ pub(super) enum Predicate<'a> {
 
 pub(super) fn filter_predicate(filter: &FilterQuery) -> Result<Predicate<'_>, Status> {
     match filter.predicate.as_ref() {
-        Some(crate::pb::filter_query::Predicate::Cel(text)) if text.is_empty() => Err(refuse(
-            format!("filter {:?} has an empty CEL predicate", filter.id),
-        )),
+        Some(crate::pb::filter_query::Predicate::Cel(text)) if text.trim().is_empty() => Err(
+            refuse(format!("filter {:?} has an empty CEL predicate", filter.id)),
+        ),
         Some(crate::pb::filter_query::Predicate::Cel(text)) => Ok(Predicate::Cel(text)),
         Some(crate::pb::filter_query::Predicate::Geo(geo)) => Ok(Predicate::Geo(geo)),
         None => Err(refuse(format!("filter {:?} has no predicate", filter.id))),
