@@ -143,3 +143,36 @@ fn a_panic_in_the_serving_binary_aborts_the_process() {
         .unwrap_or_else(|| panic!("the abort is announced: {stderr}"));
     assert!(report < notice, "the panic is reported first: {stderr}");
 }
+
+/// The statements of `main` in `src`, after its opening line, without
+/// comments or blank lines.
+fn main_body(src: &str) -> Vec<&str> {
+    let lines = src.lines().map(str::trim);
+    let body = lines
+        .skip_while(|line| !line.starts_with("async fn main()"))
+        .skip(1);
+    body.filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect()
+}
+
+/// No input is known that panics the console, so this holds its entry
+/// point to the policy by reading it: the hook goes in before anything is
+/// bound, parsed or spawned, as in the serving binary.
+#[test]
+fn the_console_installs_the_policy_before_anything_else() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/console.rs");
+    let src = std::fs::read_to_string(path).unwrap();
+    let body = main_body(&src);
+    assert_eq!(
+        body.first().copied(),
+        Some("pipestream_search::fail_stop::install();"),
+        "{path}: main's first statement installs the panic policy"
+    );
+}
+
+#[test]
+fn main_body_skips_comments_and_blank_lines() {
+    let src = "fn other() {}\n#[tokio::main]\nasync fn main() {\n    // why\n\n    first();\n    second();\n}\n";
+    assert_eq!(main_body(src)[..2], ["first();", "second();"]);
+    assert!(main_body("fn main() {}").is_empty());
+}

@@ -127,9 +127,9 @@ reaches, and the supervisor's restart count shows it.
 
 The policy is the serving process's own. The operator subcommands (`raft-*`,
 `configure-backend`, `calibrate`) run one call and exit, and keep Rust's
-default. So does the `console` binary, which holds no shard and no lease: a
-panic there ends the task it is on, and one under a console lock leaves the
-routes that take that lock failing until the console restarts. The embedded
+default. The `console` binary installs the policy too: it holds no shard and
+no lease, but a panic under its channel or health-cache lock would leave the
+routes that take that lock failing while it still listens. The embedded
 runtime installs nothing: its mobile bridge answers a panic as an internal
 error, and the host app decides what follows.
 

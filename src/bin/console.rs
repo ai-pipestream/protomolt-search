@@ -4,6 +4,10 @@
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before anything is bound or spawned: a panic under the console's
+    // channel or health-cache lock would leave it poisoned, and every route
+    // that takes it failing while the console still listens.
+    pipestream_search::fail_stop::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         eprintln!(
