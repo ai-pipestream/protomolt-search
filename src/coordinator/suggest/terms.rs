@@ -142,20 +142,27 @@ impl CoordinatorServiceImpl {
         let field = req.field.clone();
         let terms = self.term_suggest_terms(&req).await?;
         let (tasks, scan_prefixes) = self.spawn_term_scans(&terms, &field, &bounds)?;
-        let (unions, tombstoned) = self
-            .union_term_scans(tasks, &terms, &field, bounds.max_scan)
-            .await?;
+        // The spellchecker's edits depend on the text alone: analyze their
+        // tokens while the shards scan, and match them to slots after.
+        let (scanned, prepared) = tokio::join!(
+            self.union_term_scans(tasks, &terms, &field, bounds.max_scan),
+            self.prepare_spellcheck(
+                &field,
+                &req.text,
+                req.analysis.as_ref(),
+                &terms,
+                &scan_prefixes
+            ),
+        );
+        let (unions, tombstoned) = scanned?;
         let mut out = term_suggestions(&terms, &unions, &field, &bounds, always)?;
         let merge_ctx = SpellcheckMerge {
-            field: &field,
-            text: &req.text,
-            analysis: req.analysis.as_ref(),
             scan_prefixes: &scan_prefixes,
             unions: &unions,
             limit: bounds.limit,
             always,
         };
-        self.merge_spellcheck(&mut out, &merge_ctx).await?;
+        self.merge_spellcheck(&mut out, &merge_ctx, prepared)?;
         Ok(Response::new(crate::pb::TermSuggestResponse {
             terms: out,
             df_includes_tombstoned_rows: tombstoned,

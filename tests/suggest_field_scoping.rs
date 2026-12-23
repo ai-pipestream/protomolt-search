@@ -533,3 +533,35 @@ async fn missing_mode_leaves_a_term_the_field_holds_uncorrected() {
         miss.terms[1].candidates
     );
 }
+
+#[tokio::test]
+async fn a_scan_error_wins_over_a_prepared_spellcheck() {
+    // A spellchecker on "summary", which no shard indexes: the edits are
+    // prepared alongside the scans, but the scans' error is returned.
+    let shards = [
+        vec![doc(
+            "Supreme court",
+            "Supreme court opinion",
+            "Note",
+            "public",
+        )],
+        vec![doc("Customs", "Supreme court appeal", "Note", "public")],
+    ];
+    let spell = build_spellchecker(&["Supreme court opinion", "Supreme court appeal"]);
+    let coord = base_coord(build_cluster(shards).await).with_field_spellchecker("summary", spell);
+    let err = term_suggest_on(
+        &coord,
+        false,
+        "summary",
+        "supreme kort",
+        TermSuggestMode::Missing,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(
+        err.message().contains("no shard indexes field \"summary\""),
+        "{}",
+        err.message()
+    );
+}

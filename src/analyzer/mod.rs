@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use tonic::Status;
 
+pub(crate) use batch::join_all;
 pub use batch::{analyze_batch, analyze_batch_streams};
 pub use embed::{
     embed_text, embed_text_with_options, embed_texts_with_options, embedder_identity,
