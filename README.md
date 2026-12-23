@@ -314,8 +314,11 @@ what makes "the distributed answer is the single-machine answer" true
 instead of aspirational. The full design, proof sketch, and measurements
 are in [Design](#design) below and [docs/optimizations.md](docs/optimizations.md).
 The measured headline there is an 86.6-million-passage corpus served
-from 8 shards on one machine, the distributed answer equal to the
-single-machine answer.
+from 8 shards on one machine. At that scale the run measured latency and
+compared scores, not ids: floor sharing on and off returned identical
+hits, and over 20 probes the 8-shard top-100 scores matched the
+single-shard layout's bit for bit. The id-level equality with a
+single-machine index is what the test suite checks, on smaller corpora.
 
 ## Also: search inside your app, and on phones
 

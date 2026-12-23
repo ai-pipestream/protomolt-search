@@ -7,7 +7,7 @@ pipeline stage. Numbers cited were measured on the CourtListener corpus:
 
 ## Measured results
 
-![Exact search latency vs shard count](benchmarks/scaling_ladder.svg)
+![Exhaustive (quantized) search latency vs shard count](benchmarks/scaling_ladder.svg)
 
 ![Recall vs exact fp32 search](benchmarks/recall_rerank.svg)
 

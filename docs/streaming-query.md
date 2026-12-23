@@ -11,8 +11,8 @@ inside one terminal completion message.
 Every accepted call emits these shapes in order:
 
 1. Revision 1, phase `ACCEPTED`, with no hits.
-2. Zero or more provisional replacement revisions. Exact lexical collectors
-   use phase `LEXICAL`; exact vector collectors use `DENSE`; composite routes
+2. Zero or more provisional replacement revisions. Lexical collectors
+   use phase `LEXICAL`; vector collectors use `DENSE`; composite routes
    may additionally publish a `HYBRID` snapshot.
 3. One `FINAL` replacement revision containing the authoritative ordered hits.
 4. Exactly one `QueryStreamCompletion`.

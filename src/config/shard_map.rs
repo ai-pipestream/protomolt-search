@@ -11,8 +11,9 @@ pub struct ShardMapShard {
     /// Node address (`host:port` or `http://host:port`).
     pub addr: String,
     /// Optional replica serving the same data — the target for the
-    /// coordinator's hedged retries and failover. Exact search over
-    /// identical data returns identical results from either copy.
+    /// coordinator's hedged retries and failover. Search is
+    /// deterministic, so identical data returns identical results from
+    /// either copy.
     pub replica: Option<String>,
     /// The shard's global id base.
     #[serde(default)]
