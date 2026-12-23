@@ -242,4 +242,177 @@ mod tests {
             .collect();
         assert_eq!(texts, [(20, 3.0, "twenty"), (10, 1.0, "ten")]);
     }
+
+    async fn add_text(node: &std::sync::Arc<crate::node::NodeServiceImpl>, text: &str) {
+        crate::link::NodeLink::local(node.clone())
+            .add_documents(tokio_stream::iter([crate::pb::AddDocumentsRequest {
+                text: text.into(),
+                analysis: Some(crate::analyzer::body_spec()),
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+    }
+
+    /// The rerank fetch reads the view Stage 1 pinned: a shard whose data
+    /// moved after the pin is refused, not read at its newer state.
+    #[tokio::test]
+    async fn a_rerank_fetch_after_the_pinned_view_moved_is_refused() {
+        let node = std::sync::Arc::new(crate::node::NodeServiceImpl::new(
+            None,
+            crate::node::NodeConfig {
+                analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+                ..Default::default()
+            },
+        ));
+        add_text(&node, "first passage").await;
+        let mut reader = CoordinatorServiceImpl::with_local_nodes(vec![node.clone()]);
+        let pinned: Vec<_> = reader
+            .read_query_versions(false)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, claim)| claim)
+            .collect();
+        reader.query_read_versions = Some(std::sync::Arc::new(pinned));
+        let fetched = reader.fetch_rerank_candidates(&[(0, 1.0)]).await.unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].text, "first passage");
+
+        add_text(&node, "second passage").await;
+        let refused = reader
+            .fetch_rerank_candidates(&[(0, 1.0)])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        // The shard refuses the pinned claim the fetch sends.
+        assert!(
+            refused
+                .message()
+                .contains("stale stats epoch: request epoch 2"),
+            "{refused}"
+        );
+    }
+
+    /// A wire peer that answers every GetDocuments with one scripted reply.
+    #[derive(Clone)]
+    struct DocumentsPeer(crate::pb::GetDocumentsResponse);
+    impl tonic::server::NamedService for DocumentsPeer {
+        const NAME: &'static str = "ai.protomolt.search.v1.NodeService";
+    }
+    impl<B> tonic::codegen::Service<tonic::codegen::http::Request<B>> for DocumentsPeer
+    where
+        B: http_body::Body + Send + 'static,
+        B::Error: Into<tonic::codegen::StdError> + Send + 'static,
+    {
+        type Response = tonic::codegen::http::Response<tonic::body::Body>;
+        type Error = std::convert::Infallible;
+        type Future = std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+        >;
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn call(&mut self, request: tonic::codegen::http::Request<B>) -> Self::Future {
+            struct Unary(crate::pb::GetDocumentsResponse);
+            impl tonic::server::UnaryService<GetDocumentsRequest> for Unary {
+                type Response = GetDocumentsResponse;
+                type Future = std::future::Ready<Result<tonic::Response<Self::Response>, Status>>;
+                fn call(&mut self, _: tonic::Request<GetDocumentsRequest>) -> Self::Future {
+                    std::future::ready(Ok(tonic::Response::new(self.0.clone())))
+                }
+            }
+            let reply = self.0.clone();
+            Box::pin(async move {
+                Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Unary(reply), request)
+                    .await)
+            })
+        }
+    }
+
+    /// A coordinator over one peer answering `reply`, pinned to epoch 4.
+    async fn pinned_over(
+        reply: GetDocumentsResponse,
+    ) -> (CoordinatorServiceImpl, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .add_service(DocumentsPeer(reply))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await;
+        });
+        let mut reader = CoordinatorServiceImpl::new(vec![address]);
+        reader.query_read_versions = Some(std::sync::Arc::new(vec![
+            crate::coordinator::StatsClaim::required(4, &[1; 32]).unwrap(),
+        ]));
+        (reader, server)
+    }
+
+    fn reply(epoch: u64, docs: &[u64]) -> GetDocumentsResponse {
+        GetDocumentsResponse {
+            documents: docs.iter().map(|&id| stored(id, "text")).collect(),
+            stats_epoch: epoch,
+            stats_incarnation: vec![1; 32],
+            ..Default::default()
+        }
+    }
+
+    /// The fetch checks what each shard answered: the read view it echoes
+    /// must be the pinned one, and only requested documents, once each.
+    #[tokio::test]
+    async fn a_reply_off_the_pinned_view_or_with_documents_not_asked_for_is_refused() {
+        let (reader, server) = pinned_over(reply(4, &[7])).await;
+        let fetched = reader.fetch_rerank_candidates(&[(7, 1.0)]).await.unwrap();
+        assert_eq!(fetched.len(), 1);
+        server.abort();
+        let cases = [
+            (reply(5, &[7]), "query data changed"),
+            (reply(4, &[7, 8]), "unrequested or duplicate"),
+            (reply(4, &[7, 7]), "unrequested or duplicate"),
+        ];
+        for (answer, needle) in cases {
+            let (reader, server) = pinned_over(answer).await;
+            let refused = reader
+                .fetch_rerank_candidates(&[(7, 1.0)])
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+            assert!(refused.message().contains(needle), "{needle}: {refused}");
+            server.abort();
+        }
+    }
+
+    /// Two shards that both answer for one document (overlapping slot
+    /// ranges) give the fetch a duplicate, which it refuses rather than
+    /// picking one copy.
+    #[tokio::test]
+    async fn a_document_two_shards_return_is_refused() {
+        let mut nodes = Vec::new();
+        for text in ["one copy", "another copy"] {
+            let node = std::sync::Arc::new(crate::node::NodeServiceImpl::new(
+                None,
+                crate::node::NodeConfig {
+                    analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+                    ..Default::default()
+                },
+            ));
+            add_text(&node, text).await;
+            nodes.push(node);
+        }
+        let reader = CoordinatorServiceImpl::with_local_nodes(nodes);
+        let refused = reader
+            .fetch_rerank_candidates(&[(0, 1.0)])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            refused.message().contains("unrequested or duplicate"),
+            "{refused}"
+        );
+    }
 }
