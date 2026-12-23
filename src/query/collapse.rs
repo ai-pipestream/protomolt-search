@@ -198,10 +198,11 @@ pub(super) async fn page_or_collapse(
 }
 
 /// A full pool's verdict on its group count: the depth to re-run at
-/// when it holds fewer groups than the page needs and may deepen, a
-/// refusal when it may not, and `None` when the pool serves the page —
-/// which includes a pool already at max_k, whose short page says
-/// nothing follows at the served depth.
+/// when it holds fewer groups than the page needs and may deepen, and
+/// `None` when the pool serves the page. A pool that may not deepen
+/// refuses, and so does a pool already at max_k (the principal's or the
+/// coordinator's): groups past it may exist, so a short page served from
+/// it would claim an end it cannot prove.
 fn short_pool(
     step: &PageStep<'_>,
     collapse: &crate::pb::CollapseSpec,
@@ -215,6 +216,29 @@ fn short_pool(
     let max_k = step.base.coordinator.max_k();
     if step.may_deepen && pool_depth < max_k {
         return Ok(Some(pool_depth.saturating_mul(2).min(max_k)));
+    }
+    if step.may_deepen {
+        // `check_depth` picks the code and names whose limit it is: the
+        // principal's quota (RESOURCE_EXHAUSTED) or the coordinator's
+        // max_k (INVALID_ARGUMENT).
+        let deeper = pool_depth.saturating_add(1);
+        let limit = match step.base.coordinator.check_depth(deeper, "collapse depth") {
+            Err(status) => status,
+            Ok(_) => Status::internal(format!(
+                "a collapse pool at max_k={max_k} found depth {deeper} within its limit"
+            )),
+        };
+        return Err(Status::new(
+            limit.code(),
+            format!(
+                "the collapse pool holds {group_count} groups by {:?} at depth {pool_depth}, \
+                 fewer than the {needed} the page needs, and groups past that depth may exist; \
+                 a short page would claim an end it cannot prove ({}); lower k or the cursor \
+                 depth",
+                crate::sortkeys::target_name(&collapse.column, collapse.map_key.as_deref()),
+                limit.message()
+            ),
+        ));
     }
     if !step.may_deepen {
         return Err(Status::failed_precondition(format!(

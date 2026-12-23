@@ -315,8 +315,44 @@ async fn dense_quality_and_collapse_auto_deepening_respect_principal_max_k() {
     let set4 = capped_set(&profiled, 100, 4);
     let adm = q_ok(&set4, col_q.clone(), Some(ADMIN)).await;
     assert_eq!(adm.groups.len(), 2);
-    let cap = q_ok(&set4, col_q, Some(CAPPED)).await;
-    assert_eq!((cap.groups.len(), cap.next_cursor.is_empty()), (1, true));
+    // The capped principal's pool stops at its max_k=4 holding 1 group:
+    // a second may lie past it, so the query refuses rather than serving
+    // one group with an empty cursor.
+    let refused = q_err(&set4, col_q.clone(), Some(CAPPED)).await;
+    assert_quota(
+        Status::new(refused.code(), refused.message().to_string()),
+        4,
+    );
+    assert!(
+        refused.message().contains("1 groups") && refused.message().contains("the 2 the page"),
+        "{}",
+        refused.message()
+    );
+    // The first page of one group fits; resuming its cursor needs a second
+    // group the capped pool cannot reach, so the resumed page refuses too.
+    let mut first = col_q.clone();
+    first.k = 1;
+    let page = q_ok(&set4, first.clone(), Some(CAPPED)).await;
+    assert_eq!(page.groups.len(), 1);
+    assert!(!page.next_cursor.is_empty());
+    let mut resumed = first;
+    resumed.cursor = page.next_cursor;
+    assert_quota(q_err(&set4, resumed, Some(CAPPED)).await, 4);
+    // The same stop at the coordinator's own max_k refuses as well, as an
+    // INVALID_ARGUMENT naming --max-k.
+    let coord4 = capped_set(&profiled, 4, 100);
+    let at_coord = q_err(&coord4, col_q, Some(ADMIN)).await;
+    assert_eq!(
+        at_coord.code(),
+        Code::InvalidArgument,
+        "{}",
+        at_coord.message()
+    );
+    assert!(
+        at_coord.message().contains("--max-k"),
+        "{}",
+        at_coord.message()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
