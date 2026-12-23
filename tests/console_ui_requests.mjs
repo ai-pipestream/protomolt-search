@@ -7,7 +7,10 @@
 //
 // CONSOLE_FORM may also set "embedded": {"vector": [...], "model": "..."}:
 // the pasted vector is then empty and PreviewEmbedding answers with it, as
-// the console's embedder would.
+// the console's embedder would. With "paste_after" (a vector's JSON text)
+// as well, one query is first built from the embedder, then that text is
+// typed into the vector input, as a person pasting a vector next would, and
+// the requests printed are the ones built after it.
 
 const form = JSON.parse(process.env.CONSOLE_FORM || '{}');
 
@@ -55,6 +58,7 @@ const request = await import('../src/bin/console-ui/search-request.js');
 const live = await import('../src/bin/console-ui/search-live.js');
 
 state.config = { analysis: Boolean(form.embedded) };
+request.wireVectorModel();
 if (form.embedded) {
   bff.call = async (method, input) => {
     if (method !== 'PreviewEmbedding') throw new Error(`unexpected BFF call ${method}`);
@@ -69,6 +73,13 @@ async function build(shape) {
   } catch (error) {
     return { error: error.error ?? String(error) };
   }
+}
+
+if (form.paste_after !== undefined) {
+  await build('dense');
+  const vector = element('vector');
+  vector.value = form.paste_after;
+  vector.listeners.input();
 }
 
 const out = {};

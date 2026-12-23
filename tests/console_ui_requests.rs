@@ -176,6 +176,24 @@ async fn a_vector_from_another_model_is_refused_by_the_node_with_both_named() {
     }
 }
 
+/// After an embedded query the model input holds the embedder's model. A
+/// vector pasted next may come from any model, so the input is cleared and
+/// the page waits for the pasted vector's model instead of labelling it
+/// with the embedder's.
+#[test]
+fn a_vector_pasted_after_an_embedded_query_does_not_keep_the_embedders_model() {
+    let embedded = json!({ "vector": query_vector(), "model": MODEL });
+    let pasted = serde_json::to_string(&unit_vectors(1, DIM, 0xC0_5020)).unwrap();
+    let built = page_requests(form(json!({ "embedded": embedded, "paste_after": pasted })));
+    assert_eq!(built["model_field"], "", "the embedder's model is cleared");
+    for shape in ["dense", "hybrid", "boolean", "variant"] {
+        let error = built[shape]["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{shape} was built: {}", built[shape]));
+        assert!(error.contains("embedding model"), "{shape}: {error}");
+    }
+}
+
 #[test]
 fn a_pasted_vector_without_a_model_is_refused_in_the_page() {
     let pasted = serde_json::to_string(&query_vector()).unwrap();

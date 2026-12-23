@@ -7,7 +7,9 @@
 import { copyText, debounce, el, loadConfig, mountHeader } from './common.js';
 import { $, BASELINE_KEY, state } from './search-state.js';
 import { readForm, renderHistory, restoreFromUrl, saveHistory } from './search-form.js';
-import { addAgg, addClause, addDim, addStage, syncFolds, syncShape } from './search-request.js';
+import {
+  addAgg, addClause, addDim, addStage, syncFolds, syncShape, wireVectorModel,
+} from './search-request.js';
 import { page, renderChips, run, showError, timeQuery } from './search-run.js';
 import {
   download, exportCsv, pinBaseline, renderBaseline, renderKnownColumns,
@@ -31,6 +33,7 @@ async function init() {
   if (!state.config.analysis) $('dense-note').classList.remove('hidden');
   $('shape').addEventListener('change', syncShape);
   $('fusion').addEventListener('change', syncShape);
+  wireVectorModel();
   $('add-clause').addEventListener('click', () => addClause());
   addClause('must', 'lexical', '');
   $('add-agg').addEventListener('click', () => addAgg());

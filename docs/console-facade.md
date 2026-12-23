@@ -185,7 +185,8 @@ too long for a URL). Dense shapes need an embedding: the sidecar's when
 `--analysis` is given, a pasted vector otherwise. Every vector query names
 the model its vector came from in the Embedding model input: the console
 fills it with the model the embedder reports (`PreviewEmbedding` returns
-it), and a pasted vector needs it typed. It has no default, and a node
+it), and a pasted vector needs it typed: a change to the pasted vector
+clears it, and the URL state omits it. It has no default, and a node
 refuses a vector from a model other than the one its field holds.
 `tests/console_ui_requests.rs` runs the page's own request builder under
 Node and sends what it builds to a real node, so CI needs `node`.

@@ -20,10 +20,11 @@ export const state = {
 };
 
 // The controls the URL carries. A pasted vector is left out: it does not
-// fit in a URL.
+// fit in a URL. So is its embedding model: a model restored without the
+// vector it named would label whatever vector the query sends next.
 export const FORM_IDS = [
   'q', 'shape', 'phrase', 'slop', 'prefix', 'prefix-max', 'synonyms', 'synonyms-off',
-  'boost-text', 'boost-window', 'boost-base', 'boost-weight', 'fusion', 'rrf-k', 'blend-norm', 'blend-comb', 'w-dense', 'w-lex', 'precision', 'exec-mode', 'vector-field', 'vector-model', 'scorer-op',
+  'boost-text', 'boost-window', 'boost-base', 'boost-weight', 'fusion', 'rrf-k', 'blend-norm', 'blend-comb', 'w-dense', 'w-lex', 'precision', 'exec-mode', 'vector-field', 'scorer-op',
   'msm', 'filter', 'k', 'selection-k', 'sort', 'collapse', 'inner-hits', 'columns', 'highlight',
   'hl-mode', 'explain', 'profile', 'fetch-text', 'group-by', 'hist-expr', 'hist-interval',
   'hist-calendar', 'pct-expr', 'pct-list', 'ab-a', 'ab-b',

@@ -227,6 +227,11 @@ const { readFileSync, readdirSync } = await import('node:fs');
 const uiDir = new URL('../src/bin/console-ui/', import.meta.url);
 const raw = readdirSync(uiDir).filter((f) => /^search.*\.js$/.test(f) && readFileSync(new URL(f, uiDir), 'utf8').includes('/api/'));
 assert.deepEqual(raw, []);
+// The page wires the clearing of the Embedding model input when the pasted
+// vector changes (tests/console_ui_requests.rs drives what it does), and the
+// URL state does not carry the model without its vector.
+assert.match(readFileSync(new URL('search.js', uiDir), 'utf8'), /\n {2}wireVectorModel\(\);\n/);
+assert.ok(!(await ui('search-state.js')).FORM_IDS.includes('vector-model'));
 const bundle = await import('../src/bin/console-ui/bff.js');
 assert.equal(bundle.BFF_BASE, '/bff/v1');
 assert.equal(bundle.bffMethod('Query', 'unary').parent.typeName, 'ai.protomolt.console.bff.v1.ConsoleBffService');

@@ -183,6 +183,14 @@ export function filterLeaf(id, cel) {
   return { filter: { id, cel } };
 }
 
+// The Embedding model input names the model of the vector the query sends.
+// When the pasted vector changes, the model in the input belonged to the
+// vector before it (often the embedder's), so the input is cleared and the
+// pasted vector waits for its own model to be typed.
+export function wireVectorModel() {
+  $('vector').addEventListener('input', () => { $('vector-model').value = ''; });
+}
+
 export async function queryVector(text) {
   const pasted = $('vector').value.trim();
   if (pasted) {
