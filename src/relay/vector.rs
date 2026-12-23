@@ -341,6 +341,7 @@ fn merge_splade_shares(
             &share.filter_columns_known,
         )?;
         merged.field_known |= share.field_known;
+        merged.splade_known |= share.splade_known;
         merged.blocks_visited = merged.blocks_visited.saturating_add(share.blocks_visited);
         merged.blocks_skipped = merged.blocks_skipped.saturating_add(share.blocks_skipped);
         merged.postings_scored = merged.postings_scored.saturating_add(share.postings_scored);

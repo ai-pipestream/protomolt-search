@@ -94,6 +94,7 @@ impl Drop for Fixture {
 
 fn request(k: u32, terms: bool) -> ScoreSpladeRequest {
     ScoreSpladeRequest {
+        field: "body".into(),
         k,
         query_weights: if terms {
             vec![SpladeTermWeight {

@@ -34,12 +34,15 @@ impl SpladeEcho {
         })
     }
 
-    /// The answer of a shard that scored nothing.
+    /// The answer of a shard that scored nothing: it does not index the
+    /// field, or the field has no SPLADE section here. The flags let the
+    /// coordinator tell either case from a field that matched no document.
     fn unscored(self, field_known: bool, initial_floor: f32) -> crate::pb::ScoreSpladeResponse {
         crate::pb::ScoreSpladeResponse {
             hits: Vec::new(),
             filter_columns_known: self.filter_columns_known,
             field_known,
+            splade_known: false,
             blocks_visited: 0,
             blocks_skipped: 0,
             postings_scored: 0,
@@ -52,12 +55,13 @@ impl SpladeEcho {
     }
 }
 
-fn splade_field(req: &crate::pb::ScoreSpladeRequest) -> &str {
+fn splade_field(req: &crate::pb::ScoreSpladeRequest) -> Result<&str, Status> {
     if req.field.is_empty() {
-        "body"
-    } else {
-        req.field.as_str()
+        return Err(Status::invalid_argument(
+            "ScoreSplade requires a field: the indexed field whose SPLADE section is scored",
+        ));
     }
+    Ok(req.field.as_str())
 }
 
 impl NodeServiceImpl {
@@ -72,7 +76,8 @@ impl NodeServiceImpl {
     }
 
     /// Score quantized SPLADE 128-doc Block-Max postings on `field` with
-    /// live-doc and CEL filter admission.
+    /// live-doc and CEL filter admission. A field this node does not index,
+    /// or keeps no SPLADE section for, is refused.
     pub fn score_splade_field(
         &self,
         field: &str,
@@ -99,6 +104,18 @@ impl NodeServiceImpl {
             expected_stats_epoch: 0,
             expected_stats_incarnation: Vec::new(),
         })?;
+        // The helper answers for this shard alone and returns no flags, so a
+        // field it cannot score is an error here, not an empty list.
+        if !resp.field_known {
+            return Err(Status::invalid_argument(format!(
+                "this node does not index field {field:?}"
+            )));
+        }
+        if !resp.splade_known {
+            return Err(Status::invalid_argument(format!(
+                "field {field:?} has no SPLADE section on this node"
+            )));
+        }
         Ok(resp.hits.into_iter().map(|h| (h.doc_id, h.score)).collect())
     }
 
@@ -140,7 +157,7 @@ impl NodeServiceImpl {
             .visibility
             .as_ref()
             .and_then(|view| view.filter.as_ref());
-        let field = splade_field(&req);
+        let field = splade_field(&req)?;
         let guard = read_shard(&self.state);
         let echo = SpladeEcho::admit(&guard, &req, &scope, visibility)?;
         let Some(store) = guard.bm25.as_ref() else {
@@ -185,6 +202,7 @@ impl NodeServiceImpl {
             hits,
             filter_columns_known: echo.filter_columns_known,
             field_known: true,
+            splade_known: true,
             blocks_visited: stats.blocks_visited,
             blocks_skipped: stats.blocks_skipped,
             postings_scored: stats.postings_scored,
