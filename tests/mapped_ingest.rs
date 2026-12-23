@@ -105,6 +105,8 @@ mod live_reshard_sub_range;
 mod planes_and_refusals;
 #[path = "mapped_ingest/replication_and_routing.rs"]
 mod replication_and_routing;
+#[path = "mapped_ingest/topology_freeze.rs"]
+mod topology_freeze;
 #[path = "mapped_ingest/vector_bindings_and_compaction.rs"]
 mod vector_bindings_and_compaction;
 #[path = "mapped_ingest/wire_boundaries_and_utf8.rs"]
