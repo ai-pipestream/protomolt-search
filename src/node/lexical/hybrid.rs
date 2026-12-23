@@ -215,10 +215,15 @@ impl NodeServiceImpl {
         let index = store.as_index();
         let numeric_read = ShardNumericRead(store);
         let filter = doc_filter.map(|f| (f, &numeric_read as &dyn crate::scorefn::NumericRead));
-        let request = bm25::TopK::new(k)
-            .filter(filter)
-            .block_max(self.config.block_max);
-        let docs = bm25::top_k(index, terms, stats, params, request);
+        let docs = score_bm25_leg(
+            index,
+            terms,
+            stats,
+            params,
+            filter,
+            self.config.block_max,
+            k,
+        );
         Ok(docs
             .into_iter()
             .map(|d| (self.config.slot_offset + u64::from(d.doc_id), d.score))
@@ -363,4 +368,82 @@ fn weight_or_default(value: f32, name: &str) -> Result<f64, Status> {
         return Err(Status::invalid_argument(format!("{name} must be >= 0")));
     }
     Ok(f64::from(value))
+}
+
+fn score_bm25_leg(
+    index: &dyn Bm25Index,
+    terms: &[String],
+    stats: &bm25::CorpusStats,
+    params: Bm25Params,
+    filter: bm25::FilterCtx<'_>,
+    block_max: bool,
+    k: usize,
+) -> Vec<bm25::ScoredDoc> {
+    let request = bm25::TopK::new(k)
+        .filter(filter)
+        .block_max(block_max)
+        .include_offsets(false);
+    bm25::top_k(index, terms, stats, params, request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::score_bm25_leg;
+    use crate::bm25::{Bm25Params, CorpusStats};
+    use crate::postings::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct OffsetSpy<'a>(&'a dyn Bm25Index, AtomicUsize);
+
+    macro_rules! fwd {
+        ($($name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
+            $(fn $name(&self $(, $arg: $ty)*) -> $ret { self.0.$name($($arg),*) })*
+        };
+    }
+
+    impl Bm25Index for OffsetSpy<'_> {
+        fwd! {
+            doc_count(&self) -> u64;
+            total_doc_length(&self) -> u64;
+            doc_length(&self, doc_id: u32) -> u32;
+            df(&self, term: &str) -> u32;
+            for_each_posting(&self, term: &str, f: &mut PostingCallback<'_>) -> ();
+            for_each_doc_tf(&self, term: &str, f: &mut dyn FnMut(u32, u32)) -> ();
+            impacts(&self, term: &str) -> Option<ImpactCursor<'_>>;
+            text(&self, doc_id: u32) -> Option<String>;
+            lineage(&self, doc_id: u32) -> Option<DocLineage>;
+            expand_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<String>, usize>;
+            suggest_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<(String, u32)>, usize>;
+            prefix_terms(&self, prefix: &str) -> Box<dyn Iterator<Item = String> + '_>;
+        }
+        fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.posting_offsets(term, doc_id)
+        }
+    }
+
+    #[test]
+    fn bm25_leg_skips_posting_offsets_on_heap_and_pruned_readers() {
+        let mut store = Bm25Store::new();
+        for d in 0..160u32 {
+            let terms = vec![("court".into(), 1 + (d % 3), vec![(0, 5)])];
+            store.add_document(d, format!("doc {d}"), AnalyzedDoc::body(terms, 3));
+        }
+        let path = std::env::temp_dir().join(format!("hybrid_leg_spy_{}.bm25", std::process::id()));
+        store.save(&path).unwrap();
+        let reader = Bm25Reader::open(&path).unwrap();
+        let terms = vec!["court".to_string()];
+        let stats = CorpusStats {
+            doc_count: 160,
+            total_doc_length: 480,
+            dfs: vec![160],
+        };
+        for target in [&store as &dyn Bm25Index, &reader as &dyn Bm25Index] {
+            let spy = OffsetSpy(target, AtomicUsize::new(0));
+            let hits = score_bm25_leg(&spy, &terms, &stats, Bm25Params::default(), None, true, 5);
+            assert_eq!((hits.len(), spy.1.load(Ordering::Relaxed)), (5, 0));
+            assert!(hits.iter().all(|h| h.term_offsets.is_empty()));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -71,22 +71,15 @@ impl OpenedSegmentSet {
             return Ok(Vec::new());
         }
         let stats = self.global_bm25_stats(terms)?;
-        let columns = NoColumns;
         let mut all = Vec::new();
         for segment in &self.segments {
-            let filter = crate::filter::DocFilter {
-                deleted: segment.live_docs.words(),
-                ..Default::default()
-            };
-            let mut pruning = bm25::PruneStats::default();
-            let hits = bm25::top_k(
+            let hits = search_segment_bm25(
                 segment.bm25.as_ref(),
+                &segment.live_docs,
                 terms,
                 &stats,
                 params,
-                bm25::TopK::new(k)
-                    .filter(Some((&filter, &columns)))
-                    .prune_stats(&mut pruning),
+                k,
             );
             for hit in hits {
                 all.push(SegmentHit {
@@ -220,4 +213,99 @@ fn sort_hits(hits: &mut Vec<SegmentHit>, k: usize) {
             .then_with(|| left.doc_id.cmp(&right.doc_id))
     });
     hits.truncate(k);
+}
+
+fn search_segment_bm25(
+    index: &dyn Bm25Index,
+    live_docs: &LiveDocs,
+    terms: &[String],
+    stats: &CorpusStats,
+    params: Bm25Params,
+    k: usize,
+) -> Vec<bm25::ScoredDoc> {
+    let columns = NoColumns;
+    let filter = crate::filter::DocFilter {
+        deleted: live_docs.words(),
+        ..Default::default()
+    };
+    bm25::top_k(
+        index,
+        terms,
+        stats,
+        params,
+        bm25::TopK::new(k)
+            .filter(Some((&filter, &columns)))
+            .include_offsets(false),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_segment_bm25;
+    use crate::bm25::{Bm25Params, CorpusStats};
+    use crate::live_docs::LiveDocs;
+    use crate::postings::{
+        AnalyzedDoc, Bm25Index, Bm25Reader, Bm25Store, DocLineage, ImpactCursor, PostingCallback,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct OffsetSpy<'a>(&'a dyn Bm25Index, AtomicUsize);
+
+    macro_rules! fwd {
+        ($($name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
+            $(fn $name(&self $(, $arg: $ty)*) -> $ret { self.0.$name($($arg),*) })*
+        };
+    }
+
+    impl Bm25Index for OffsetSpy<'_> {
+        fwd! {
+            doc_count(&self) -> u64;
+            total_doc_length(&self) -> u64;
+            doc_length(&self, doc_id: u32) -> u32;
+            df(&self, term: &str) -> u32;
+            for_each_posting(&self, term: &str, f: &mut PostingCallback<'_>) -> ();
+            for_each_doc_tf(&self, term: &str, f: &mut dyn FnMut(u32, u32)) -> ();
+            impacts(&self, term: &str) -> Option<ImpactCursor<'_>>;
+            text(&self, doc_id: u32) -> Option<String>;
+            lineage(&self, doc_id: u32) -> Option<DocLineage>;
+            expand_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<String>, usize>;
+            suggest_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<(String, u32)>, usize>;
+            prefix_terms(&self, prefix: &str) -> Box<dyn Iterator<Item = String> + '_>;
+        }
+        fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.posting_offsets(term, doc_id)
+        }
+    }
+
+    #[test]
+    fn bm25_segment_search_skips_posting_offsets() {
+        let mut store = Bm25Store::new();
+        for doc in 0..160u32 {
+            let terms = vec![("appeal".into(), 1 + (doc % 4), vec![(0, 6)])];
+            store.add_document(doc, format!("doc {doc}"), AnalyzedDoc::body(terms, 4));
+        }
+        let dir = std::env::temp_dir().join(format!("seg_search_spy_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("seg.bm25");
+        store.save(&path).unwrap();
+        let reader = Bm25Reader::open(&path).unwrap();
+        let mut live = LiveDocs::default();
+        live.delete(3);
+        let terms = vec!["appeal".to_string()];
+        let stats = CorpusStats {
+            doc_count: 159,
+            total_doc_length: store.total_doc_length() - 4,
+            dfs: vec![159],
+        };
+        for target in [&store as &dyn Bm25Index, &reader as &dyn Bm25Index] {
+            let spy = OffsetSpy(target, AtomicUsize::new(0));
+            let hits = search_segment_bm25(&spy, &live, &terms, &stats, Bm25Params::default(), 5);
+            assert_eq!((hits.len(), spy.1.load(Ordering::Relaxed)), (5, 0));
+            assert!(hits
+                .iter()
+                .all(|h| h.doc_id != 3 && h.term_offsets.is_empty()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
