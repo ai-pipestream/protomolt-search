@@ -212,10 +212,7 @@ fn run_exact_vector_rescore(
         return Ok(response);
     }
     let (exact, dim) = NodeServiceImpl::prepare_exact_sidecar(&guard, offset, Some(n))?;
-    let slots: Vec<usize> = slots
-        .into_iter()
-        .filter(|&slot| exact.contains_row(slot))
-        .collect();
+    let slots = exact.filter_present_slots(slots);
     let scored = score_exact_slots_checked(
         exact,
         dim,

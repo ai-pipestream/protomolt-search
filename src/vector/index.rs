@@ -293,6 +293,29 @@ impl VectorIndex {
         self.engine
             .search_streaming_controlled(queries, options, &mut sink, &mut control)
     }
+
+    /// Stream candidates at `chunk_rows` cadence (a positive multiple of 64
+    /// rows on block-scanning providers), polling `control` before each chunk.
+    pub fn try_search_streaming_chunked_controlled<F, C>(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        chunk_rows: usize,
+        mut sink: F,
+        mut control: C,
+    ) -> Result<VectorStreamSummary, VectorError>
+    where
+        F: FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        C: FnMut() -> VectorStreamControl,
+    {
+        self.engine.search_streaming_chunked_controlled(
+            queries,
+            options,
+            chunk_rows,
+            &mut sink,
+            &mut control,
+        )
+    }
 }
 
 /// Product-wide coordinate validation. It deliberately does not expose a
