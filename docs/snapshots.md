@@ -73,7 +73,7 @@ bearer_token?)` takes one of three sources:
 | source | what the node does |
 |---|---|
 | `directory` | reads the manifest and copies every artifact into its staging generation directory (`<index>.snap-tmp/`) |
-| `url` | GETs `<url>/snapshot-manifest.json`, then each artifact by `GET <url>/<file>`; an artifact whose transfer breaks resumes with `Range: bytes=<staged>-` (206 with a matching `Content-Range`; a 200 restarts it) up to eight attempts; `bearer_token` goes out as `Authorization: Bearer` on every request |
+| `url` | GETs `<url>/snapshot-manifest.json`, then each artifact by `GET <url>/<file>`; an artifact whose transfer breaks or stalls resumes with `Range: bytes=<staged>-` (206 with a matching `Content-Range`; a 200 restarts it) up to eight attempts, with a growing wait between them; no artifact is staged past the size the manifest declares for it; `bearer_token` goes out as `Authorization: Bearer` on every request |
 | `peer_addr` | opens the peer's `StreamSnapshot` and writes the frames to staging: the manifest first, then each artifact's bytes in manifest order, counted against the manifest |
 
 Then, before the live shard is touched: every staged artifact is hashed
@@ -146,13 +146,51 @@ rustls-pki-types); the embedded crate links none of them
 https URL by name; a build without `net` refuses `url` and `peer_addr`
 and still installs from a directory.
 
+The client bounds what a repository can make a node do:
+
+- **Size.** An artifact is never staged past the size its manifest
+  entry declares. A response whose `Content-Length` is more than the
+  response can add to the artifact (the bytes still missing, plus any
+  a 206 that starts early repeats; the whole size when a 200 restarts
+  it) is refused before a byte of it is written. A body with no
+  declared length is cut off at the first frame that would pass that
+  size, and that frame is not written. Either is `INVALID_ARGUMENT`
+  and is not retried.
+- **Time.** A request has 30 seconds to resolve its host, connect,
+  finish its TLS handshake and deliver the response head. Inside
+  that, the TCP connects get 10 seconds, split evenly across the
+  host's addresses of one family (the other family gets 10 seconds
+  of its own and starts at most 300 ms after the first), so one dead
+  address leaves time for the next. A body that delivers nothing for
+  30 seconds is abandoned. For an artifact each of these ends the
+  attempt the way a broken connection does, so the next attempt
+  resumes from the staged bytes. The manifest is requested once,
+  under the same limits.
+- **Spacing.** The second attempt at an artifact waits 0.5 seconds,
+  and each later attempt waits twice as long as the one before, up to
+  30 seconds: 0.5, 1, 2, 4, 8, 16, 30.
+
+A repository that accepts connections and never answers fails the
+install at the manifest after 30 seconds; a host whose one address
+never completes a connect, after 10. An artifact whose requests stop
+being answered fails it 301.5 seconds after its first attempt (eight
+30-second timeouts and 61.5 seconds of waits), or 141.5 seconds when
+its connects stop completing.
+
+The time limits are per request and per frame. A repository that
+delivers a few bytes inside every 30-second window is not cut off, and
+no limit bounds the whole install.
+
 Refusals name their cause: HTTP 401/403 as `UNAUTHENTICATED` ("bearer_token
 missing or wrong?"), 404 as `NOT_FOUND`, any other status as
 `UNAVAILABLE` with the status, a scheme other than http/https as
 `INVALID_ARGUMENT`, a TLS failure with the TLS error text and no
-status, an artifact that never completes with the attempt count and the
-last error. Nothing is installed on any refusal, and the staging
-directory is removed.
+status, a body longer than the manifest declares as `INVALID_ARGUMENT`
+with the declared size, an artifact that never completes with the
+attempt count and the last error (a timeout reads "tcp connect error:
+deadline has elapsed", "no response within 30 s" or "no body bytes for
+30 s"). Nothing is installed on any refusal, and the staging directory
+is removed.
 
 ## Costs
 
@@ -188,6 +226,24 @@ that kept ingesting, idempotently. `tests/snapshot_https.rs` serves the
 same file server under TLS from the test certificates: the install
 completes and resumes under the cluster CA, a host the certificate does
 not name fails the handshake without an HTTP status, and the wrong
-bearer is the same 401. `src/snapshot.rs` unit-tests the request
-builder and the HTTPS connector; `src/snapshot_repository.rs` the
-manifest encoding, path validation, and verification.
+bearer is the same 401. `src/snapshot/fetch_tests.rs` runs the fetch
+against a scripted in-memory repository on Tokio's paused clock, so the
+times are exact and no test waits: a body past the manifest's size is
+refused with nothing beyond that size staged (with and without a
+declared length, on a first and on a resumed transfer), a 200 to a
+`Range` request restarts the artifact and a 206 that starts early fills
+it exactly, an artifact that is never answered costs 30 seconds an
+attempt and 301.5 seconds in all, a body that goes quiet is abandoned at
+30 seconds and resumed with a `Range` request, a slow body that keeps
+arriving is left alone, the waits between attempts are 0.5 to 30
+seconds, a manifest request that is not answered or goes quiet fails at
+30 seconds without a second request, and every connection the fetch
+gave up on is closed while the client is still alive. One more test
+uses real sockets on the same paused clock, on Linux only: a loopback
+listener that never accepts and whose queue is full, so the kernel
+drops every connect. Over http and https the manifest fails at 10
+seconds and an artifact at 141.5. The split of the 10 seconds across
+several addresses is hyper-util's and has no test here.
+`src/snapshot/http.rs` unit-tests the request builder and the HTTPS
+connector; `src/snapshot_repository.rs` the manifest encoding, path
+validation, and verification.

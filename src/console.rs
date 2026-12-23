@@ -61,7 +61,10 @@ use tonic::{Code, Request, Status};
 use crate::analyzer::RemoteCallOptions;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::search_service_client::SearchServiceClient;
-use crate::pb::{ClusterHealthRequest, ClusterHealthResponse, GetDocumentsRequest, StoredDocument};
+use crate::pb::{
+    ClusterHealthRequest, GetDocumentsRequest, HealthSummaryRequest, ListCollectionsRequest,
+    PreviewDocumentsRequest, ShardHealth, StoredDocument,
+};
 use crate::security::{Bearer, PublicChannel, ToolClient};
 
 /// The compiled descriptor set (`build.rs`): every service and message
@@ -137,8 +140,8 @@ struct Ctx {
     /// One channel per address, connected lazily and reused across
     /// requests (a handshake per request would dominate a TLS fleet).
     channels: Mutex<HashMap<String, Channel>>,
-    /// The shard map for document routing, refreshed on a short TTL.
-    health: Mutex<Option<(Instant, Vec<ShardRange>)>>,
+    /// Shard maps per collection for explorer document routing, refreshed on a short TTL.
+    health: Mutex<HashMap<String, (Instant, Vec<ShardRange>)>>,
 }
 
 #[derive(Clone)]
@@ -244,7 +247,7 @@ impl Console {
                 loopback: crate::security::is_loopback(&addr),
                 sse_heartbeat: SSE_HEARTBEAT,
                 channels: Mutex::new(HashMap::new()),
-                health: Mutex::new(None),
+                health: Mutex::new(HashMap::new()),
             }),
             max_connections: MAX_CONNECTIONS,
             allow_remote: config.allow_remote,

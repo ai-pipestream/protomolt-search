@@ -98,25 +98,28 @@ pub(super) async fn turbo_rerank(
     base: &Base<'_>,
     query_text: &str,
     sources: &RerankSources,
+    stage2_highlight: Option<&crate::highlight::Plan>,
     hits: &mut Vec<QueryHit>,
 ) -> Result<bool, Status> {
     let Some(spec) = base.coordinator.rerank_spec() else {
         return Ok(false);
     };
-    match apply_turbo_rerank(base, spec, query_text, sources, hits).await {
+    match apply_turbo_rerank(base, spec, query_text, sources, stage2_highlight, hits).await {
         Ok(reranked) => Ok(reranked),
         Err(error) if base.coordinator.stage_fell_back(QueryStage::Rerank, &error) => Ok(false),
         Err(error) => Err(error),
     }
 }
 
-/// Rerank and highlight the Stage-1 shortlist using inline candidate payloads when carried by shards.
+/// Rerank the Stage-1 shortlist using inline candidate payloads when carried by shards,
+/// computing Stage-2 snippets only when `stage2_highlight` requests them.
 /// Returns whether any row was reranked.
 async fn apply_turbo_rerank(
     base: &Base<'_>,
     spec: &RerankSpec,
     query_text: &str,
     sources: &RerankSources,
+    stage2_highlight: Option<&crate::highlight::Plan>,
     hits: &mut Vec<QueryHit>,
 ) -> Result<bool, Status> {
     if hits.is_empty() || spec.shortlist_size == 0 {
@@ -136,11 +139,12 @@ async fn apply_turbo_rerank(
     let fallback = fetch_missing(base, sources, shortlist, deadline_us).await?;
     let (positions, candidates) =
         shortlist_candidates(&shortlist_pairs, &sources.inline, &fallback);
+    let effective_spec = effective_rerank_spec(spec, stage2_highlight, limit);
     let mut reranked = if candidates.is_empty() {
         Vec::new()
     } else {
         crate::turbo_bridge::rerank::rerank_and_highlight_shortlist(
-            spec,
+            &effective_spec,
             query_text,
             &candidates,
             deadline_us,
@@ -159,8 +163,27 @@ async fn apply_turbo_rerank(
             .unwrap_or(usize::MAX);
     }
     let any = !reranked.is_empty();
-    reorder(hits, limit, reranked);
+    reorder(hits, limit, reranked, stage2_highlight);
     Ok(any)
+}
+
+fn effective_rerank_spec(
+    spec: &RerankSpec,
+    stage2_highlight: Option<&crate::highlight::Plan>,
+    limit: usize,
+) -> RerankSpec {
+    let mut effective = spec.clone();
+    match stage2_highlight {
+        Some(plan) => {
+            effective.highlight_top_k = limit;
+            effective.max_snippets_per_candidate = plan.max_snippets;
+        }
+        None => {
+            effective.highlight_top_k = 0;
+            effective.max_snippets_per_candidate = 0;
+        }
+    }
+    effective
 }
 
 /// The shortlist as hits and as the id and Stage-1 score of each.
@@ -262,10 +285,16 @@ fn shortlist_candidates(
 }
 
 /// Put the reranked shortlist first, in the reranker's order with its
-/// score, snippets and signal; then any shortlist hit it did not return,
-/// such as one with no stored text, in Stage-1 order with its Stage-1
-/// score; then the hits past the shortlist, untouched.
-fn reorder(hits: &mut Vec<QueryHit>, limit: usize, reranked: Vec<RerankedHit>) {
+/// score, Stage-2 explain node, requested Stage-2 snippets, and signal;
+/// then any shortlist hit it did not return, such as one with no stored
+/// text, in Stage-1 order with its Stage-1 score; then the hits past
+/// the shortlist, untouched.
+fn reorder(
+    hits: &mut Vec<QueryHit>,
+    limit: usize,
+    reranked: Vec<RerankedHit>,
+    stage2_highlight: Option<&crate::highlight::Plan>,
+) {
     let mut reordered = Vec::with_capacity(hits.len());
     let mut old_shortlist: Vec<Option<QueryHit>> = hits.drain(..limit).map(Some).collect();
     for item in reranked {
@@ -273,11 +302,21 @@ fn reorder(hits: &mut Vec<QueryHit>, limit: usize, reranked: Vec<RerankedHit>) {
             .get_mut(item.input_index)
             .and_then(Option::take)
         {
-            hit.score = item.calibrated_probability as f32;
-            hit.snippets = item.snippets;
+            let score = crate::turbo_bridge::rerank::wire_probability(item.calibrated_probability);
+            hit.score = score;
+            if let Some(plan) = stage2_highlight {
+                let mut snippets = item.snippets;
+                for snip in &mut snippets {
+                    apply_highlight_plan(snip, plan);
+                }
+                hit.snippets = snippets;
+            }
+            if let Some(stage1) = hit.explain.take() {
+                hit.explain = Some(rerank_explain_node(score, item.raw_logit, stage1));
+            }
             hit.signals.push(QuerySignal {
                 id: "turbo_rerank".to_string(),
-                score: hit.score,
+                score,
             });
             reordered.push(hit);
         }
@@ -289,97 +328,62 @@ fn reorder(hits: &mut Vec<QueryHit>, limit: usize, reranked: Vec<RerankedHit>) {
     *hits = reordered;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::turbo_bridge::rerank::RerankBackend;
-
-    fn sample_hits(count: u64) -> Vec<QueryHit> {
-        (0..count)
-            .map(|doc_id| QueryHit {
-                doc_id,
-                score: (count - doc_id) as f32,
-                ..Default::default()
-            })
-            .collect()
-    }
-
-    fn payload(doc_id: u64) -> RerankCandidatePayload {
-        RerankCandidatePayload {
-            text: format!("passage-{doc_id}"),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn disabled_sources_skip_map_allocation_and_payload_clones() {
-        let hits = sample_hits(64);
-        let mut sources = RerankSources::for_shortlist(None, &hits);
-        assert!(!sources.is_enabled());
-        assert_eq!(sources.inline.capacity(), 0);
-        assert_eq!(sources.owners.capacity(), 0);
-        for doc_id in 0..64 {
-            let p = payload(doc_id);
-            sources.note_owner(doc_id, 1);
-            sources.note_candidate(doc_id, Some(&p));
-        }
-        assert!(sources.inline.is_empty());
-        assert!(sources.owners.is_empty());
-        assert_eq!(sources.inline.capacity(), 0);
-        assert_eq!(sources.owners.capacity(), 0);
-    }
-
-    #[test]
-    fn shortlist_sources_retain_only_shortlist_ids_with_presized_maps() {
-        let mut spec = RerankSpec::new(RerankBackend::DeterministicCalibrated {
-            platt_slope: 1.5,
-            platt_intercept: 0.0,
-        });
-        spec.shortlist_size = 4;
-        let hits = sample_hits(32);
-        let mut sources = RerankSources::for_shortlist(Some(&spec), &hits);
-        assert!(sources.is_enabled());
-        assert!(sources.inline.capacity() >= 4);
-        assert!(sources.owners.capacity() >= 4);
-        let inline_cap = sources.inline.capacity();
-        let owners_cap = sources.owners.capacity();
-        for doc_id in 0..32 {
-            let p = payload(doc_id);
-            sources.note_owner(doc_id, (doc_id % 3) as usize);
-            sources.note_candidate(doc_id, Some(&p));
-        }
-        assert_eq!(sources.inline.len(), 4);
-        assert_eq!(sources.owners.len(), 4);
-        assert_eq!(sources.inline.capacity(), inline_cap);
-        assert_eq!(sources.owners.capacity(), owners_cap);
-        assert!(sources.has_all_inline());
-        for doc_id in 0..4 {
-            assert_eq!(sources.inline[&doc_id].text, format!("passage-{doc_id}"));
-        }
-        for doc_id in 4..32 {
-            assert!(!sources.inline.contains_key(&doc_id));
-            assert!(!sources.owners.contains_key(&doc_id));
-        }
-    }
-
-    #[test]
-    fn a_shortlisted_id_without_a_passage_is_left_out_of_the_reranker() {
-        let inline = HashMap::from([(1, payload(1)), (2, RerankCandidatePayload::default())]);
-        let fetched = RerankCandidate {
-            doc_id: 3,
-            prior_score: 2.0,
-            text: "passage-3".into(),
-            sentence_spans: Vec::new(),
-            lineage_span_start: 0,
-        };
-        let fallback = HashMap::from([(3, fetched)]);
-        let shortlist = [(3, 2.0), (2, 1.5), (1, 1.0), (4, 0.5)];
-        let (positions, built) = shortlist_candidates(&shortlist, &inline, &fallback);
-        assert_eq!(positions, [0, 2]);
-        let texts: Vec<_> = built
-            .iter()
-            .map(|c| (c.doc_id, c.prior_score, &c.text[..]))
-            .collect();
-        assert_eq!(texts, [(3, 2.0, "passage-3"), (1, 1.0, "passage-1")]);
-    }
+fn rerank_explain_node(
+    score: f32,
+    raw_logit: f32,
+    stage1: crate::pb::Explanation,
+) -> crate::pb::Explanation {
+    crate::explain::node(
+        f64::from(score),
+        format!(
+            "Stage-2 turbo_rerank: calibrated probability from raw_logit {raw_logit} \
+             (Stage-1 selection score {} kept as shortlist provenance)",
+            stage1.value
+        ),
+        vec![stage1],
+    )
 }
+
+fn apply_highlight_plan(snip: &mut crate::pb::Snippet, plan: &crate::highlight::Plan) {
+    if plan.mode == crate::highlight::Mode::Window {
+        snip.cut = crate::pb::SnippetCut::Window as i32;
+        snip.sentence_index = None;
+    }
+    let max_bytes = plan.max_chars as usize;
+    if snip.text.len() <= max_bytes {
+        return;
+    }
+    let bound = snip.text.floor_char_boundary(max_bytes);
+    let at_token_end = snip.text[bound..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace);
+    let trimmed_end = if at_token_end {
+        snip.text[..bound].trim_end().len()
+    } else {
+        snip.text[..bound]
+            .rfind(char::is_whitespace)
+            .map(|ws| snip.text[..ws].trim_end().len())
+            .filter(|&len| len > 0)
+            .unwrap_or(bound)
+    };
+    if trimmed_end == 0 {
+        return;
+    }
+    snip.text.truncate(trimmed_end);
+    snip.end = snip.start.saturating_add(trimmed_end as u32);
+    snip.highlights.retain_mut(|span| {
+        span.start = span.start.max(snip.start);
+        span.end = span.end.min(snip.end);
+        span.start < span.end
+    });
+    snip.cut = if snip.sentence_index.is_some() {
+        crate::pb::SnippetCut::TruncatedSentence as i32
+    } else {
+        crate::pb::SnippetCut::Window as i32
+    };
+}
+
+#[cfg(test)]
+#[path = "rerank_tests.rs"]
+mod tests;

@@ -189,6 +189,7 @@ async fn signature(node: &Node) -> Signature {
     let documents = client
         .get_documents(GetDocumentsRequest {
             doc_ids: vec![0, 1],
+            ..Default::default()
         })
         .await
         .unwrap()

@@ -24,6 +24,8 @@ use tonic::Status;
 use crate::pb::Snippet;
 use crate::turbo_bridge::remaining_deadline_duration;
 
+pub(crate) use snippet::wire_probability;
+
 /// Execution backend for Stage-2 calibrated reranking and semantic highlighting.
 #[derive(Clone)]
 pub enum RerankBackend {

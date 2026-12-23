@@ -587,7 +587,7 @@ async fn quantized_u8_and_u16_splade_128_doc_block_max_matches_exhaustive_oracle
                 ("background_noise".to_string(), bg_w),
                 (format!("tok_{}", d % 17), 0.12_f32),
             ];
-            let (scale, quantized, l1_bound) = quantize_splade_impacts(&raw, 16, bits);
+            let (scale, quantized, l1_bound) = quantize_splade_impacts(&raw, 16, bits).unwrap();
             assert!(scale > 0.0 && l1_bound >= 0.0);
             if d == 0 {
                 oracle_scale = scale;

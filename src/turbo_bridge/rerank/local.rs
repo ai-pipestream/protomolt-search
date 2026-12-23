@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use tonic::Status;
 
-use super::snippet::{build_wire_snippet, sort_reranked_hits};
+use super::snippet::finish_reranked_hits;
 use super::{RerankCandidate, RerankSpec, RerankedHit};
 
 pub(super) async fn rerank(
@@ -60,52 +60,38 @@ fn rerank_candidates(
         .iter()
         .map(|c| (c.text.as_str(), &[][..]))
         .collect();
+    let max_snippets = if spec.highlight_top_k == 0 {
+        0
+    } else {
+        spec.max_snippets_per_candidate
+    };
     let hits = engine
         .rerank_and_highlight(
             query,
             &pairs,
             turbo_client::LocalRerankOptions::default(),
-            spec.max_snippets_per_candidate,
+            max_snippets,
             &spec.language,
             None,
         )
         .map_err(|e| Status::internal(format!("local rerank failed: {e}")))?;
 
     let mut out = Vec::with_capacity(hits.len());
-    for (rank, h) in hits.into_iter().enumerate() {
+    let mut spans_by_input = vec![Vec::new(); candidates.len()];
+    for h in hits {
         let cand = candidates.get(h.candidate_index).ok_or_else(|| {
             Status::internal("local rerank returned out-of-range candidate index")
         })?;
-        let mut snippets = Vec::new();
-        if rank < spec.highlight_top_k {
-            for s in h.snippets {
-                let (u8_start, u8_end) = s.spans.utf8;
-                if let Some(snip) = build_wire_snippet(
-                    &spec.field,
-                    &cand.text,
-                    &cand.sentence_spans,
-                    u8_start,
-                    u8_end,
-                    if spec.compose_parent_lineage_offsets {
-                        cand.lineage_span_start
-                    } else {
-                        0
-                    },
-                ) {
-                    snippets.push(snip);
-                }
-            }
-        }
+        spans_by_input[h.candidate_index] = h.snippets.into_iter().map(|s| s.spans.utf8).collect();
         out.push(RerankedHit {
             input_index: h.candidate_index,
             doc_id: cand.doc_id,
             raw_logit: h.score.raw_logit,
             calibrated_probability: h.score.calibrated_probability.clamp(0.0, 1.0),
-            snippets,
+            snippets: Vec::new(),
         });
     }
-    sort_reranked_hits(&mut out);
-    Ok(out)
+    Ok(finish_reranked_hits(spec, candidates, out, spans_by_input))
 }
 
 #[cfg(test)]

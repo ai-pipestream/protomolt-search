@@ -5,8 +5,14 @@ use super::*;
 mod admin;
 mod health;
 mod placement;
+mod preview;
 mod topology;
 mod variants;
+
+#[cfg(all(test, feature = "net"))]
+pub(crate) use preview::preview_snippet;
+#[cfg(feature = "net")]
+pub(crate) use preview::{MAX_PREVIEW_IDS, PREVIEW_CHARS};
 
 #[tonic::async_trait]
 impl SearchService for CoordinatorServiceImpl {
@@ -166,5 +172,26 @@ impl SearchService for CoordinatorServiceImpl {
         request: Request<VariantSearchRequest>,
     ) -> Result<Response<VariantSearchResponse>, Status> {
         self.rpc_variant_search(request).await
+    }
+
+    async fn list_collections(
+        &self,
+        request: Request<crate::pb::ListCollectionsRequest>,
+    ) -> Result<Response<crate::pb::ListCollectionsResponse>, Status> {
+        self.rpc_list_collections(request).await
+    }
+
+    async fn health_summary(
+        &self,
+        request: Request<crate::pb::HealthSummaryRequest>,
+    ) -> Result<Response<crate::pb::HealthSummaryResponse>, Status> {
+        self.rpc_health_summary(request).await
+    }
+
+    async fn preview_documents(
+        &self,
+        request: Request<crate::pb::PreviewDocumentsRequest>,
+    ) -> Result<Response<crate::pb::PreviewDocumentsResponse>, Status> {
+        self.rpc_preview_documents(request).await
     }
 }

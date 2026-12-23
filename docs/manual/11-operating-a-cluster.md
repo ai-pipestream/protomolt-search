@@ -145,6 +145,12 @@ a worker that executes placement actions. `--advertise-addr` is required when a
 shard listener binds `0.0.0.0`. `--replica-listen` with port 0 lets the OS
 choose, and the bound port is remembered across restarts.
 
+Upgrade the coordinator that holds the control state before its nodes, or
+together with them. A node times its lease renewals from the lease length
+the control plane states and does not take a lease from a control plane too
+old to state one: it logs that the lease states no length and registers again
+each second without serving its placed shards.
+
 Every lease renewal carries the node's observed scan rate (encoded
 index bytes per second of kernel time, over its last scans) with its
 observation time and sample count, and the node's residency: a phone

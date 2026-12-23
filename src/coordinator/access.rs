@@ -24,6 +24,9 @@ impl CoordinatorServiceImpl {
         if view.is_none() && fields.is_none() {
             return Ok(scoped);
         }
+        // Corpus-wide lexicons and spellcheckers carry no visibility or field scope.
+        scoped.surface_lexicon = None;
+        scoped.spellchecker = None;
         crate::visibility::VisibilityScope::new(view)?;
         scoped.field_permissions = fields
             .map(|fields| {
@@ -39,7 +42,13 @@ impl CoordinatorServiceImpl {
         }
         if !matches!(
             route,
-            "query" | "query_stream" | "bm25_search" | "suggest" | "term_suggest" | "aggregate"
+            "query"
+                | "query_stream"
+                | "bm25_search"
+                | "suggest"
+                | "term_suggest"
+                | "aggregate"
+                | "preview_documents"
         ) {
             return Err(Status::permission_denied(
                 "this route does not yet enforce document or field grants",

@@ -4,29 +4,38 @@ use super::request::{Controls, Flat};
 use super::{idf, passes, tf_norm, FieldQuery, FusedDoc, Phrase, ScoredDoc};
 use std::collections::HashMap;
 
-/// Which query terms a document matched, recorded during accumulation.
+/// Membership of matched query terms or `(field, term)` pairs recorded during
+/// accumulation.
 trait Members: Default {
-    fn insert(&mut self, term: usize);
-    fn terms(self, count: usize) -> Vec<usize>;
+    fn insert(&mut self, position: usize);
+    fn into_positions(self, count: usize) -> impl Iterator<Item = usize>;
+}
+
+impl Members for () {
+    fn insert(&mut self, _position: usize) {}
+
+    fn into_positions(self, _count: usize) -> impl Iterator<Item = usize> {
+        std::iter::empty()
+    }
 }
 
 impl Members for u64 {
-    fn insert(&mut self, term: usize) {
-        *self |= 1u64 << term;
+    fn insert(&mut self, position: usize) {
+        *self |= 1u64 << position;
     }
 
-    fn terms(self, count: usize) -> Vec<usize> {
-        (0..count).filter(|&ti| self >> ti & 1 == 1).collect()
+    fn into_positions(self, count: usize) -> impl Iterator<Item = usize> {
+        (0..count).filter(move |&ti| (self >> ti) & 1 == 1)
     }
 }
 
-impl Members for Vec<usize> {
-    fn insert(&mut self, term: usize) {
-        self.push(term);
+impl Members for Vec<u32> {
+    fn insert(&mut self, position: usize) {
+        self.push(position as u32);
     }
 
-    fn terms(self, _count: usize) -> Vec<usize> {
-        self
+    fn into_positions(self, _count: usize) -> impl Iterator<Item = usize> {
+        self.into_iter().map(|ti| ti as usize)
     }
 }
 
@@ -35,10 +44,15 @@ impl Members for Vec<usize> {
 /// documents below it before ranking.
 pub(super) fn flat(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<ScoredDoc> {
     debug_assert_eq!(query.terms.len(), query.stats.dfs.len());
-    if query.terms.len() <= 64 {
+    if controls.k == 0 {
+        return Vec::new();
+    }
+    if !controls.include_offsets {
+        flat_with::<()>(query, controls)
+    } else if query.terms.len() <= 64 {
         flat_with::<u64>(query, controls)
     } else {
-        flat_with::<Vec<usize>>(query, controls)
+        flat_with::<Vec<u32>>(query, controls)
     }
 }
 
@@ -75,8 +89,7 @@ fn flat_with<M: Members>(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<Score
         .map(|(doc_id, score, members)| {
             let term_offsets = if controls.include_offsets {
                 members
-                    .terms(terms.len())
-                    .into_iter()
+                    .into_positions(terms.len())
                     .map(|ti| (ti, store.posting_offsets(&terms[ti], doc_id)))
                     .collect()
             } else {
@@ -91,69 +104,38 @@ fn flat_with<M: Members>(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<Score
         .collect()
 }
 
-/// The exactness oracle: walks every posting with its occurrence offsets
-/// and attaches them as it goes. Honors `k`, the chain, the filter, and a
-/// finite floor, which drops hits below it before ranking and truncation.
-pub(super) fn oracle(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<ScoredDoc> {
-    let Flat {
-        store,
-        terms,
-        stats,
-        params,
-    } = *query;
-    debug_assert_eq!(terms.len(), stats.dfs.len());
-    type TermHits = Vec<(usize, Vec<(u32, u32)>)>;
-    let mut scores: HashMap<u32, (f64, TermHits)> = HashMap::new();
-    for (ti, term) in terms.iter().enumerate() {
-        if stats.dfs[ti] == 0 {
-            continue;
-        }
-        store.for_each_posting(term, &mut |doc_id, tf, offsets| {
-            let posting = crate::postings::Posting {
-                doc_id,
-                tf,
-                offsets: offsets.to_vec(),
-                positions: Vec::new(),
-                pos_lengths: Vec::new(),
-            };
-            let doc_len = store.doc_length(doc_id);
-            let contribution = super::score_posting(params, stats, ti, &posting, doc_len);
-            let entry = scores.entry(doc_id).or_default();
-            entry.0 += contribution;
-            entry.1.push((ti, posting.offsets));
-        });
-    }
-    let mut docs: Vec<ScoredDoc> = scores
-        .into_iter()
-        .filter(|&(doc_id, _)| passes(controls.filter, doc_id))
-        .map(|(doc_id, (score, term_offsets))| ScoredDoc {
-            doc_id,
-            score: controls.finish(score, doc_id),
-            term_offsets,
-        })
-        .filter(|doc| !controls.floor.is_finite() || doc.score >= controls.floor)
-        .collect();
-    docs.sort_by(|a, b| super::ranking::compare((a.doc_id, a.score), (b.doc_id, b.score)));
-    docs.truncate(controls.k);
-    docs
+/// Per-document fused accumulation state: additive base score, strongest
+/// phrase-group contribution, and matched `(field, term)` positions.
+#[derive(Default)]
+struct FusedAccum<M> {
+    base: f64,
+    group: Option<f64>,
+    members: M,
 }
 
-/// Per-document fused accumulation: the additive base, the strongest
-/// phrase-group contribution, and every matched (field, term) offset list.
-type FusedEntry = (f64, Option<f64>, Vec<super::FusedTermOffset>);
-
-fn accumulate_fused(
-    entry: &mut FusedEntry,
-    contribution: f64,
-    group: Option<Phrase<'_>>,
-    term: usize,
-) {
-    match group {
-        Some(group) => {
-            let weighted = contribution * group.weights[term];
-            entry.1 = Some(entry.1.unwrap_or(0.0).max(weighted));
+impl<M: Members> FusedAccum<M> {
+    fn accumulate(
+        &mut self,
+        contribution: f64,
+        group: Option<Phrase<'_>>,
+        term: usize,
+        pair_idx: usize,
+    ) {
+        match group {
+            Some(group) => {
+                let weighted = contribution * group.weights[term];
+                self.group = Some(self.group.unwrap_or(0.0).max(weighted));
+            }
+            None => self.base += contribution,
         }
-        None => entry.0 += contribution,
+        self.members.insert(pair_idx);
+    }
+
+    fn finish_score(&self, phrase: Option<Phrase<'_>>) -> f64 {
+        match phrase {
+            Some(_) => self.base + self.group.unwrap_or(0.0),
+            None => self.base,
+        }
     }
 }
 
@@ -166,50 +148,89 @@ pub(super) fn fused(
     controls: &Controls<'_>,
     phrase: Option<Phrase<'_>>,
 ) -> Vec<FusedDoc> {
-    let mut scores: HashMap<u32, FusedEntry> = HashMap::new();
-    for (fi, fq) in fields.iter().enumerate() {
+    for fq in fields {
         debug_assert_eq!(fq.terms.len(), fq.stats.dfs.len());
+    }
+    if controls.k == 0 {
+        return Vec::new();
+    }
+    let total_pairs: usize = fields.iter().map(|fq| fq.terms.len()).sum();
+    if !controls.include_offsets {
+        fused_with::<()>(fields, controls, phrase, total_pairs)
+    } else if total_pairs <= 64 {
+        fused_with::<u64>(fields, controls, phrase, total_pairs)
+    } else {
+        fused_with::<Vec<u32>>(fields, controls, phrase, total_pairs)
+    }
+}
+
+fn fused_with<M: Members>(
+    fields: &[FieldQuery<'_>],
+    controls: &Controls<'_>,
+    phrase: Option<Phrase<'_>>,
+    total_pairs: usize,
+) -> Vec<FusedDoc> {
+    let mut scores: HashMap<u32, FusedAccum<M>> = HashMap::new();
+    let mut field_base = 0usize;
+    for (fi, fq) in fields.iter().enumerate() {
         let group = phrase.filter(|phrase| phrase.field == fi);
         let avgdl = fq.stats.avgdl();
         for (ti, term) in fq.terms.iter().enumerate() {
             if fq.stats.dfs[ti] == 0 {
                 continue;
             }
-            let idf = idf(fq.stats.doc_count, fq.stats.dfs[ti]);
-            if controls.include_offsets {
-                fq.index.for_each_posting(term, &mut |doc_id, tf, offsets| {
-                    let contribution = fq.weight
-                        * idf
-                        * tf_norm(fq.params, tf, fq.index.doc_length(doc_id), avgdl);
-                    let entry = scores.entry(doc_id).or_default();
-                    accumulate_fused(entry, contribution, group, ti);
-                    entry.2.push((fi, ti, offsets.to_vec()));
-                });
-            } else {
-                fq.index.for_each_doc_tf(term, &mut |doc_id, tf| {
-                    let contribution = fq.weight
-                        * idf
-                        * tf_norm(fq.params, tf, fq.index.doc_length(doc_id), avgdl);
-                    accumulate_fused(scores.entry(doc_id).or_default(), contribution, group, ti);
-                });
-            }
+            let pair_idx = field_base + ti;
+            let scale = fq.weight * idf(fq.stats.doc_count, fq.stats.dfs[ti]);
+            fq.index.for_each_doc_tf(term, &mut |doc_id, tf| {
+                let contribution =
+                    scale * tf_norm(fq.params, tf, fq.index.doc_length(doc_id), avgdl);
+                scores
+                    .entry(doc_id)
+                    .or_default()
+                    .accumulate(contribution, group, ti, pair_idx);
+            });
         }
+        field_base += fq.terms.len();
     }
     let floor = controls.floor;
-    let mut docs: Vec<FusedDoc> = scores
+    let mut docs: Vec<(u32, f64, M)> = scores
         .into_iter()
         .filter(|&(doc_id, _)| passes(controls.filter, doc_id))
-        .map(|(doc_id, (base, group, term_offsets))| FusedDoc {
-            doc_id,
-            score: match (phrase, group) {
-                (Some(_), group) => base + group.unwrap_or(0.0),
-                (None, _) => base,
-            },
-            term_offsets,
+        .map(|(doc_id, accum)| {
+            let score = accum.finish_score(phrase);
+            (doc_id, score, accum.members)
         })
-        .filter(|doc| !floor.is_finite() || doc.score >= floor)
+        .filter(|(_, score, _)| !floor.is_finite() || *score >= floor)
         .collect();
-    docs.sort_by(|a, b| super::ranking::compare((a.doc_id, a.score), (b.doc_id, b.score)));
-    docs.truncate(controls.k);
-    docs
+    super::ranking::sort_truncate(&mut docs, controls.k);
+    let pairs: Vec<(usize, usize)> = if controls.include_offsets && !docs.is_empty() {
+        fields
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, fq)| (0..fq.terms.len()).map(move |ti| (fi, ti)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    docs.into_iter()
+        .map(|(doc_id, score, members)| {
+            let term_offsets = if controls.include_offsets {
+                members
+                    .into_positions(total_pairs)
+                    .map(|pair_idx| {
+                        let (fi, ti) = pairs[pair_idx];
+                        let fq = &fields[fi];
+                        (fi, ti, fq.index.posting_offsets(&fq.terms[ti], doc_id))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            FusedDoc {
+                doc_id,
+                score,
+                term_offsets,
+            }
+        })
+        .collect()
 }

@@ -212,6 +212,10 @@ fn disabled_offsets_avoid_positional_reads_on_every_scorer() {
     let no_off = || TopK::new(4).include_offsets(false);
     let expected = bm25::top_k_exhaustive(&store, &terms, &stats, PARAMS, no_off());
     assert_eq!(
+        bm25::top_k_exhaustive(&index, &terms, &stats, PARAMS, no_off()),
+        expected
+    );
+    assert_eq!(
         bm25::top_k(&index, &terms, &stats, PARAMS, no_off()),
         expected
     );
@@ -226,9 +230,15 @@ fn disabled_offsets_avoid_positional_reads_on_every_scorer() {
     let with_off = || TopK::new(4).include_offsets(true);
     let with_offsets = bm25::top_k(&index, &terms, &stats, PARAMS, with_off());
     assert!(with_offsets.iter().any(|doc| !doc.term_offsets.is_empty()));
-    assert!(offset_reads.get() > 0);
-    let _ = bm25::top_k_fused_exhaustive(&query, with_off(), None);
-    assert!(posting_walks.get() > 0);
+    let pruned_reads = offset_reads.get();
+    assert!(pruned_reads > 0);
+    let fused_offsets = bm25::top_k_fused_exhaustive(&query, with_off(), None);
+    let expected_fused_reads: usize = fused_offsets.iter().map(|d| d.term_offsets.len()).sum();
+    assert!(expected_fused_reads > 0 && expected_fused_reads <= 4 * terms.len());
+    assert_eq!(
+        (offset_reads.get() - pruned_reads, posting_walks.get()),
+        (expected_fused_reads, 0)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

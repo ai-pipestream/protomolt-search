@@ -167,8 +167,8 @@ fn validate_vector_floor(floor: f32) -> Result<(), Status> {
 
 fn validate_legs(legs: HybridLegs) -> Result<(), Status> {
     validate_vector_floor(legs.min_vector_score)?;
-    if legs.rrf_k <= 0.0 || legs.rrf_k.is_nan() {
-        return Err(Status::invalid_argument("rrf_k must be > 0"));
+    if !(legs.rrf_k.is_finite() && legs.rrf_k > 0.0) {
+        return Err(Status::invalid_argument("rrf_k must be finite and > 0"));
     }
     if legs.vector_weight < 0.0
         || legs.vector_weight.is_nan()

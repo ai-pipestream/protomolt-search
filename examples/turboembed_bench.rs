@@ -282,7 +282,7 @@ async fn main() {
                 let weight = 0.02 + (((d + j) % 9) as f32) * 0.015;
                 raw.push((term, weight));
             }
-            let (scale, quantized, _) = quantize_splade_impacts(&raw, 16, bits);
+            let (scale, quantized, _) = quantize_splade_impacts(&raw, 16, bits).unwrap();
             splade_store.add_document(
                 d as u32,
                 String::new(),

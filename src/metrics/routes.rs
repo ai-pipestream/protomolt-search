@@ -96,12 +96,18 @@ pub enum Route {
     ScoreSplade,
     /// `NodeService.RescoreMatryoshka`.
     RescoreMatryoshka,
+    /// `SearchService.ListCollections`.
+    ListCollections,
+    /// `SearchService.HealthSummary`.
+    HealthSummary,
+    /// `SearchService.PreviewDocuments`.
+    PreviewDocuments,
 }
 
 /// Route names as they appear in the `rpc` label, parallel to the
 /// counter tables, with whether the route answers with a response
 /// stream (and so reports two latency phases).
-pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 76] = [
+pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 79] = [
     (Route::SearchShard, "search_shard", true),
     (Route::StreamSearch, "stream_search", true),
     (Route::BrowseShard, "browse_shard", false),
@@ -194,6 +200,9 @@ pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 76] = [
     (Route::VerifyPublishedImage, "verify_published_image", false),
     (Route::ScoreSplade, "score_splade", false),
     (Route::RescoreMatryoshka, "rescore_matryoshka", false),
+    (Route::ListCollections, "list_collections", false),
+    (Route::HealthSummary, "health_summary", false),
+    (Route::PreviewDocuments, "preview_documents", false),
 ];
 
 pub(super) const N_ROUTES: usize = REQUEST_ROUTES.len();

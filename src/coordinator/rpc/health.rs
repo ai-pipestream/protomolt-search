@@ -100,6 +100,84 @@ impl CoordinatorServiceImpl {
         .await
     }
 
+    pub(in crate::coordinator) async fn rpc_health_summary(
+        &self,
+        request: Request<crate::pb::HealthSummaryRequest>,
+    ) -> Result<Response<crate::pb::HealthSummaryResponse>, Status> {
+        crate::metrics::timed(Route::HealthSummary, request, |request| async move {
+            self.admit(&request.get_ref().collection)?;
+            if let Some(snapshot) = self.request_snapshot() {
+                return Box::pin(SearchService::health_summary(
+                    &snapshot,
+                    crate::metrics::nested(Request::new(crate::pb::HealthSummaryRequest {
+                        collection: String::new(),
+                    })),
+                ))
+                .await;
+            }
+            let mut targets = self.probe_cluster_targets().await?;
+            self.grade_targets(&mut targets);
+            let provider_mismatch = !provider_mismatch_of(&targets).is_empty();
+            let shards = targets
+                .iter()
+                .map(|t| crate::pb::ShardSummary {
+                    shard: t.shard,
+                    replica: t.is_replica,
+                    reachable: t.reachable,
+                    live_docs: t.health.as_ref().map_or(0, |h| h.live_docs),
+                    deleted_docs: t.health.as_ref().map_or(0, |h| h.deleted_docs),
+                    ingest_active: t.health.as_ref().is_some_and(|h| h.ingest_active),
+                })
+                .collect();
+            Ok(Response::new(crate::pb::HealthSummaryResponse {
+                shards,
+                topology_generation: self.topology_generation,
+                provider_mismatch,
+                collections: Vec::new(),
+                collection: self.collection.clone(),
+            }))
+        })
+        .await
+    }
+
+    pub(in crate::coordinator) async fn rpc_list_collections(
+        &self,
+        request: Request<crate::pb::ListCollectionsRequest>,
+    ) -> Result<Response<crate::pb::ListCollectionsResponse>, Status> {
+        crate::metrics::timed(Route::ListCollections, request, |request| async move {
+            if let Some(snapshot) = self.request_snapshot() {
+                return Box::pin(SearchService::list_collections(
+                    &snapshot,
+                    crate::metrics::nested(request),
+                ))
+                .await;
+            }
+            let summary = self.collection_summary().await?;
+            Ok(Response::new(crate::pb::ListCollectionsResponse {
+                collections: vec![summary],
+            }))
+        })
+        .await
+    }
+
+    pub(crate) async fn collection_summary(&self) -> Result<crate::pb::CollectionSummary, Status> {
+        if let Some(snapshot) = self.request_snapshot() {
+            return Box::pin(snapshot.collection_summary()).await;
+        }
+        let mut targets = self.probe_cluster_targets().await?;
+        self.grade_targets(&mut targets);
+        let primaries: Vec<&ShardHealth> = targets.iter().filter(|t| !t.is_replica).collect();
+        let live_docs = primaries
+            .iter()
+            .filter_map(|t| t.health.as_ref().map(|h| h.live_docs))
+            .sum();
+        Ok(crate::pb::CollectionSummary {
+            name: self.collection.clone(),
+            shards: primaries.len() as u32,
+            live_docs,
+        })
+    }
+
     /// Tell the record of query issues which primaries answered this probe,
     /// then grade each target: a primary a query issue still stands against
     /// is WARN until it has answered both a probe and a query since.
