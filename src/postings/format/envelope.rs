@@ -18,7 +18,7 @@ use crate::postings::Bm25Reader;
 
 /// Every section start of a STRUCTURALLY VALIDATED v6/v7 payload, in
 /// file order with its integrity name. The walk mirrors
-/// [`Bm25Reader::open_v6v7`]'s header parse; ranges are the gaps
+/// [`Bm25Reader::open`]'s header parse; ranges are the gaps
 /// between consecutive starts (the writer lays sections with one
 /// cursor, so they are contiguous by construction).
 pub(in crate::postings) fn v6v7_section_starts(
@@ -146,9 +146,8 @@ fn push_column_section_start(
 /// place. Validates the payload (never stamp integrity onto malformed
 /// bytes), CRCs every section, appends the integrity section and
 /// trailer, and patches the leading magic LAST — a crash mid-pass
-/// leaves a v6/v7 magic with a garbage tail, which the validator's
-/// section-extent checks refuse loudly. Ends with `sync_all`; the
-/// caller renames and fsyncs the parent.
+/// leaves a payload magic, which every reader refuses. Ends with
+/// `sync_all`; the caller renames and fsyncs the parent.
 pub(in crate::postings) fn finalize_v8(path: &Path) -> io::Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut file = std::fs::OpenOptions::new()

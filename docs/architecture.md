@@ -255,8 +255,9 @@ response in UTF-16 units is refused rather than stored.
 
 A shard's lexical index is our own format. Writers emit a v6 (multi-field)
 or v7 (per-document columns) payload inside the v8 per-section CRC integrity
-envelope (`TVBM2508`, `src/postings/format.rs`); readers still open v6 and v7
-files. This section stays at the shape level. The file
+envelope (`TVBM2508`, `src/postings/format/`); readers open that envelope
+and refuse a bare v6 or v7 payload, as they refuse every older file. This
+section stays at the shape level. The file
 carries an explicit section table: per-field postings with per-field
 analysis fingerprints, document lengths, the stored chunk texts with an
 index over them, and lineage records tying each chunk back to its source

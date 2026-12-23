@@ -7,6 +7,7 @@ use super::super::columns::{
     IntegerMapSlice, IntegerSlice, MapFacetSlice, MapNumericSlice, NumericSlice, StoredBinding,
     StoredDerived, UnsignedSlice,
 };
+use super::super::format::IntegrityTable;
 use super::super::format::{
     COLUMN_KIND_ANALYSIS_BINDING, COLUMN_KIND_BINDING, COLUMN_KIND_DERIVED, COLUMN_KIND_F64,
     COLUMN_KIND_FACET, COLUMN_KIND_GEO, COLUMN_KIND_I64, COLUMN_KIND_I64_PRESENT,
@@ -18,25 +19,16 @@ use super::super::format::{
 use super::{validate_structure_v6, Bm25Reader, FieldSlice, SortedNumbers};
 
 impl Bm25Reader {
-    /// Open a validated v6 or v7 map, one [`FieldSlice`] per field-table entry
-    /// (plus typed and auxiliary column slices on v7 files). Run offsets are
-    /// rebased by each field's postings section offset.
-    pub(super) fn open_v6v7(map: memmap2::Mmap, v7: bool) -> io::Result<Self> {
-        let len = map.len();
-        Self::open_v6v7_bounded(map, v7, len)
-    }
-
-    /// [`Self::open_v6v7`] with the payload's byte length made
-    /// explicit: a v8 file carries its integrity section and trailer
-    /// AFTER the payload, and the structural validator derives the
-    /// last section's extent from where the bytes end, so it must see
-    /// the payload's end, not the file's.
-    pub(super) fn open_v6v7_bounded(
-        map: memmap2::Mmap,
-        v7: bool,
-        payload_len: usize,
-    ) -> io::Result<Self> {
-        validate_structure_v6(&map[..payload_len], v7)?;
+    /// Validate and decode the payload of a map whose envelope `table`
+    /// describes: one [`FieldSlice`] per field-table entry, plus typed and
+    /// auxiliary column slices on a v7 payload. Run offsets are rebased by
+    /// each field's postings section offset. The validator derives the
+    /// last section's extent from where the bytes end, so it is given the
+    /// payload's end, not the file's: the integrity section and trailer
+    /// follow the payload.
+    pub(super) fn open_payload(map: memmap2::Mmap, table: IntegrityTable) -> io::Result<Self> {
+        let v7 = table.base_v7;
+        validate_structure_v6(&map[..table.payload_len as usize], v7)?;
         let n_fields = u32_at(&map, 8) as usize;
         let n_slots = u32_at(&map, 12) as usize;
         let texts_off = u64_at(&map, 16);
@@ -75,7 +67,7 @@ impl Bm25Reader {
             derived: cols.derived,
             source_section: cols.source_section,
             lineage_index: std::sync::OnceLock::new(),
-            integrity: None,
+            integrity: table,
             facet_rows: std::sync::OnceLock::new(),
             number_rows: SortedNumbers::default(),
         })

@@ -104,7 +104,7 @@ impl SegmentedShard {
         };
         let reverse = &self.map_numeric_key_reverse[ci].per_part;
         for (i, table) in reverse.iter().enumerate().take(self.parts.len()) {
-            let local = table[key_ord as usize];
+            let local = table.get(key_ord as usize).copied().unwrap_or(u32::MAX);
             if local != u32::MAX {
                 fold(&mut acc, self.reader(i).map_numeric_key_min_max(ci, local));
             }
@@ -116,7 +116,10 @@ impl SegmentedShard {
             &heap_tables[1..]
         };
         for (&index, (_, heap)) in heap_indexes.iter().zip(self.heaps()) {
-            let local = reverse[index][key_ord as usize];
+            let local = reverse[index]
+                .get(key_ord as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
             if local != u32::MAX {
                 fold(&mut acc, heap.map_numeric_key_min_max(ci, local));
             }

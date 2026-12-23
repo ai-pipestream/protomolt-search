@@ -210,6 +210,41 @@ fn maturity_knobs_parse_with_safe_defaults() {
 }
 
 #[test]
+fn public_request_bounds_default_and_refuse_by_name() {
+    const MIB: usize = 1024 * 1024;
+    let node = ["--role=node", "--demo-vectors=10"];
+    let defaults = parse(&args(&node)).unwrap();
+    assert_eq!(
+        defaults.max_search_message_bytes,
+        crate::MAX_SEARCH_MESSAGE_BYTES
+    );
+    assert_eq!(
+        defaults.max_concurrent_streams,
+        crate::DEFAULT_MAX_CONCURRENT_STREAMS
+    );
+    let set = ["--max-search-message-mib=2", "--max-concurrent-streams=64"];
+    let cfg = parse(&with(&node, &set)).unwrap();
+    assert_eq!(cfg.max_search_message_bytes, 2 * MIB);
+    assert_eq!(cfg.max_concurrent_streams, 64);
+    // Unset, the query ceiling follows a large ceiling set below its default.
+    let lowered = parse(&with(&node, &["--max-message-mib=1"])).unwrap();
+    assert_eq!(lowered.max_search_message_bytes, MIB);
+    let equal = ["--max-message-mib=8", "--max-search-message-mib=8"];
+    assert_eq!(
+        parse(&with(&node, &equal))
+            .unwrap()
+            .max_search_message_bytes,
+        8 * MIB
+    );
+    let above = ["--max-message-mib=8", "--max-search-message-mib=9"];
+    let error = parse(&with(&node, &above)).unwrap_err();
+    assert!(error.contains("above --max-message-mib"), "{error}");
+    for refused in ["--max-search-message-mib=0", "--max-concurrent-streams=0"] {
+        assert!(parse(&with(&node, &[refused])).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn membership_flags_parse_and_shards_carry_their_identity() {
     let cfg = parse(&with(
         &INDEXED,

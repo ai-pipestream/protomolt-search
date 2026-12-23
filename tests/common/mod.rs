@@ -15,6 +15,7 @@ pub mod faulty_node;
 pub mod files;
 pub mod mock;
 pub mod policy;
+pub mod sealed_bm25;
 
 pub fn protobuf_source(text: &str, key: &str) -> pipestream_search::pb::ProtobufSource {
     let mut payload = Vec::new();

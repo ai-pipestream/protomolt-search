@@ -1,4 +1,4 @@
-//! Deserialization of `.bm25` v6, v7, and v8 files back into `Bm25Store`.
+//! Deserialization of v8 `.bm25` files back into `Bm25Store`.
 
 mod v6;
 mod v6_columns;
@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use super::super::format::{parse_integrity, u16_at, MAGIC_V6, MAGIC_V7, MAGIC_V8};
+use super::super::format::{check_magic, parse_integrity, u16_at};
 use super::super::reader::validate_structure_v6;
 use super::super::Posting;
 use super::Bm25Store;
@@ -50,36 +50,12 @@ impl<'a> PayloadView<'a> {
 }
 
 impl Bm25Store {
-    /// Load from `path`.
+    /// Load the v8 file at `path`: the integrity envelope, every section
+    /// checksum, structural validation, then the payload. Any other file
+    /// is refused.
     pub fn load(path: &Path) -> io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Self::read_from(&mut &bytes[..])
-    }
-
-    fn read_from(r: &mut &[u8]) -> io::Result<Self> {
-        let original = *r;
-        let Some(magic) = original.get(..8) else {
-            return Err(invalid("unsupported or invalid .bm25 magic"));
-        };
-        *r = &original[8..];
-        match magic {
-            m if m == MAGIC_V8 => Self::read_v8_from(r),
-            m if m == MAGIC_V7 => {
-                validate_structure_v6(original, true)?;
-                Self::read_v6v7_from(r, true)
-            }
-            m if m == MAGIC_V6 => {
-                validate_structure_v6(original, false)?;
-                Self::read_v6v7_from(r, false)
-            }
-            _ => Err(invalid("unsupported or invalid .bm25 magic")),
-        }
-    }
-
-    fn read_v8_from(r: &mut &[u8]) -> io::Result<Self> {
-        let mut full = Vec::with_capacity(8 + r.len());
-        full.extend_from_slice(MAGIC_V8);
-        full.extend_from_slice(r);
+        let full = std::fs::read(path)?;
+        check_magic(&full)?;
         let table = parse_integrity(&full)?;
         for e in &table.entries {
             let got = crate::wal::crc32(&full[e.off as usize..(e.off + e.len) as usize]);

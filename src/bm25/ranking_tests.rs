@@ -242,3 +242,44 @@ fn mmap_signed_zero_scores_keep_the_lower_id_and_raw_score_bits() {
     assert!(emitted.contains(&(0, (-0.0f32).to_bits())));
     assert!(stats.blocks_total > 0);
 }
+
+#[test]
+fn sort_truncate_partitions_exact_winners_across_depths_and_wire_ties() {
+    let mut empty: Vec<(u32, f64, u32)> = Vec::new();
+    super::sort_truncate(&mut empty, 0);
+    assert!(empty.is_empty());
+    super::sort_truncate(&mut empty, 4);
+    assert!(empty.is_empty());
+
+    // Distinct doc ids covering normal scores, signed zeros, and sub-f32-ULP
+    // f64 differences that tie on wire_score and break by ascending doc_id.
+    let base = 1.0f64;
+    let sub_ulp = 1.0f64 + 1e-12;
+    assert_eq!(super::wire_score(base), super::wire_score(sub_ulp));
+    let sample = vec![
+        (7u32, 0.25, 70u32),
+        (4, sub_ulp, 40),
+        (2, base, 20),
+        (5, 0.0, 50),
+        (1, -0.0, 10),
+        (9, 2.5, 90),
+        (3, 2.5, 30),
+        (6, -1.5, 60),
+    ];
+    let mut expected_all = sample.clone();
+    expected_all.sort_by(|a, b| super::compare((a.0, a.1), (b.0, b.1)));
+
+    for k in 0..=sample.len() + 3 {
+        let mut actual = sample.clone();
+        super::sort_truncate(&mut actual, k);
+        let want = &expected_all[..k.min(expected_all.len())];
+        assert_eq!(actual.len(), want.len(), "depth k={k}");
+        for (got, exp) in actual.iter().zip(want) {
+            assert_eq!(
+                (got.0, got.1.to_bits(), got.2),
+                (exp.0, exp.1.to_bits(), exp.2),
+                "depth k={k}"
+            );
+        }
+    }
+}

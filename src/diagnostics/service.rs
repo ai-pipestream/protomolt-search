@@ -219,10 +219,19 @@ impl CoordinatorDiagnostics {
         self
     }
 
-    pub fn into_server(self, max_message_bytes: usize) -> DiagnosticsServiceServer<Self> {
-        DiagnosticsServiceServer::new(self)
-            .max_decoding_message_size(max_message_bytes)
-            .max_encoding_message_size(max_message_bytes)
+    /// The server a coordinator listener mounts. It checks the bearer
+    /// token on the request head and holds a request, which is a few
+    /// fields, to [`crate::MAX_SEARCH_MESSAGE_BYTES`], whatever ceiling
+    /// queries are configured with; `max_message_bytes` bounds responses.
+    pub fn into_server(
+        self,
+        max_message_bytes: usize,
+    ) -> crate::security::BearerGate<DiagnosticsServiceServer<Self>> {
+        let principals = self.principals.clone();
+        let server = DiagnosticsServiceServer::new(self)
+            .max_decoding_message_size(crate::MAX_SEARCH_MESSAGE_BYTES.min(max_message_bytes))
+            .max_encoding_message_size(max_message_bytes);
+        crate::security::BearerGate::new(server, principals)
     }
 
     /// The default member: the unnamed one, else the first named one.

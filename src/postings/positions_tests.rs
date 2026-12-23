@@ -1,6 +1,7 @@
 //! Token positions through both writers and both readers.
 
 use super::format::{v6v7_section_starts, MAGIC_V7};
+use super::v8_tests::sealed;
 use super::*;
 use std::path::PathBuf;
 
@@ -238,13 +239,13 @@ fn positions_validation_refuses_a_lying_base_table_and_an_orphan_entry() {
         doc.fields.truncate(1);
         store.add_document(id, text, doc);
     }
-    // Write the raw v7 payload (no integrity envelope) so the doctored
+    // Doctor the payload and seal an envelope over it, so the doctored
     // bytes reach the structural validator rather than the CRC check.
     let mut bytes = Vec::new();
     store.write_v6_to(&mut bytes).unwrap();
     assert_eq!(&bytes[..8], MAGIC_V7);
     let good = base.join("good.bm25");
-    std::fs::write(&good, &bytes).unwrap();
+    std::fs::write(&good, sealed(&bytes)).unwrap();
     Bm25Reader::open(&good).unwrap();
 
     // Locate the kind-7 section through the header walk and break
@@ -259,7 +260,7 @@ fn positions_validation_refuses_a_lying_base_table_and_an_orphan_entry() {
     let second_base = off as usize + 4 + 4;
     broken[second_base..second_base + 4].copy_from_slice(&u32::MAX.to_le_bytes());
     let bad = base.join("bad.bm25");
-    std::fs::write(&bad, &broken).unwrap();
+    std::fs::write(&bad, sealed(&broken)).unwrap();
     let error = Bm25Reader::open(&bad).err().expect("refused").to_string();
     assert!(error.contains("base table"), "{error}");
 
@@ -271,7 +272,7 @@ fn positions_validation_refuses_a_lying_base_table_and_an_orphan_entry() {
     let mut orphan = bytes.clone();
     orphan[name_at + "positions:".len()..name_at + "positions:".len() + 4].copy_from_slice(b"nope");
     let orphan_path = base.join("orphan.bm25");
-    std::fs::write(&orphan_path, &orphan).unwrap();
+    std::fs::write(&orphan_path, sealed(&orphan)).unwrap();
     let error = Bm25Reader::open(&orphan_path)
         .err()
         .expect("refused")

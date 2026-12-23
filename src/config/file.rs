@@ -96,6 +96,8 @@ pub(super) struct FileConfig {
     pub(super) allow_partial_results: Option<bool>,
     pub(super) hedge_delay_ms: Option<u64>,
     pub(super) max_message_mib: Option<usize>,
+    pub(super) max_search_message_mib: Option<usize>,
+    pub(super) max_concurrent_streams: Option<u32>,
     pub(super) demo_query: Option<bool>,
     pub(super) stream_search: Option<bool>,
     pub(super) relay: Option<bool>,
