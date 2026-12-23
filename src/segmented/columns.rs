@@ -44,10 +44,12 @@ impl crate::filter_bits::ColumnSets for SegmentedShard {
     }
 
     /// Set in `out` the shard-local slots whose value in facet column `fi`
-    /// has a global ordinal `accept` admits. A sealed part answers from
-    /// its inverted column, a union per accepted value; the frozen part
-    /// and the tail are read forward, a row at a time.
-    fn facet_rows(&self, fi: usize, accept: &dyn Fn(u32) -> bool, out: &mut Bits) {
+    /// has a global ordinal in `ords` (sorted ascending): sorted sealed parts
+    /// binary-search their ascending remap, and heap parts scan forward.
+    fn facet_ords(&self, fi: usize, ords: &[u32], out: &mut Bits) {
+        if ords.is_empty() || fi >= self.facets.len() {
+            return;
+        }
         let dict = &self.facets[fi];
         for (index, part) in self.parts.iter().enumerate() {
             let reader = self.reader(index);
@@ -55,21 +57,65 @@ impl crate::filter_bits::ColumnSets for SegmentedShard {
                 continue;
             }
             let inverted = reader.facet_rows(fi);
-            for local in 0..inverted.values() as u32 {
-                if dict
-                    .to_global(Source::Sealed(index), local)
-                    .is_some_and(accept)
-                {
-                    inverted.union_into(local, part.base as usize, out);
+            let base = part.base as usize;
+            if reader.facet_dictionary_sorted(fi) {
+                let remap = &dict.remaps[index];
+                for &global in ords {
+                    if let Ok(local) = remap.binary_search(&global) {
+                        inverted.union_into(local as u32, base, out);
+                    }
                 }
+            } else {
+                Self::scan_unsorted_part(
+                    dict,
+                    index,
+                    inverted,
+                    base,
+                    |g| ords.binary_search(&g).is_ok(),
+                    out,
+                );
             }
         }
-        self.heap_rows(fi, out, &|global| global.is_some_and(accept));
+        self.heap_rows(fi, out, &|global| {
+            global.is_some_and(|g| ords.binary_search(&g).is_ok())
+        });
+    }
+
+    /// Set in `out` the shard-local slots whose value in facet column `fi`
+    /// has a global ordinal in `[lo, hi)`: sorted sealed parts slice their
+    /// ascending remap via two binary searches, and heap parts scan forward.
+    fn facet_ord_range(&self, fi: usize, lo: u32, hi: u32, out: &mut Bits) {
+        if lo >= hi || fi >= self.facets.len() {
+            return;
+        }
+        let dict = &self.facets[fi];
+        for (index, part) in self.parts.iter().enumerate() {
+            let reader = self.reader(index);
+            if fi >= reader.facet_count() {
+                continue;
+            }
+            let inverted = reader.facet_rows(fi);
+            let base = part.base as usize;
+            if reader.facet_dictionary_sorted(fi) {
+                let remap = &dict.remaps[index];
+                let start = remap.partition_point(|&g| g < lo);
+                let end = start + remap[start..].partition_point(|&g| g < hi);
+                for local in start..end {
+                    inverted.union_into(local as u32, base, out);
+                }
+            } else {
+                Self::scan_unsorted_part(dict, index, inverted, base, |g| lo <= g && g < hi, out);
+            }
+        }
+        self.heap_rows(fi, out, &|global| global.is_some_and(|g| lo <= g && g < hi));
     }
 
     /// Set in `out` the shard-local slots that hold a value in facet
     /// column `fi`.
     fn facet_present(&self, fi: usize, out: &mut Bits) {
+        if fi >= self.facets.len() {
+            return;
+        }
         for (index, part) in self.parts.iter().enumerate() {
             let reader = self.reader(index);
             if fi < reader.facet_count() {
@@ -113,6 +159,25 @@ impl SegmentedShard {
 
     pub fn facet_dictionary_sorted(&self, fi: usize) -> bool {
         self.facets[fi].sorted()
+    }
+
+    /// Scan an unsorted sealed part's inverted facet values against `accept`.
+    fn scan_unsorted_part(
+        dict: &UnionDict,
+        index: usize,
+        inverted: &crate::facet_rows::FacetRows,
+        base: usize,
+        accept: impl Fn(u32) -> bool,
+        out: &mut Bits,
+    ) {
+        for local in 0..inverted.values() as u32 {
+            if dict
+                .to_global(Source::Sealed(index), local)
+                .is_some_and(&accept)
+            {
+                inverted.union_into(local, base, out);
+            }
+        }
     }
 
     /// The frozen part's and the tail's rows whose global ordinal in facet
