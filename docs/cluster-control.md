@@ -182,8 +182,15 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
 - `--replica-listen=ip:port` is the interface and first port placed
   replicas listen on (port 0, the default, lets the OS choose; the port a
   replica bound is remembered in `placed.toml` and reused after a
-  restart). Every placed replica has a listener of its own, TLS when the
-  node's listeners have it.
+  restart). With a fixed port, a new placement takes the lowest port from
+  it up that no shard of its collection on the node holds and that binds,
+  so the port of a dropped copy is used again, and a port held by another
+  collection's shards on the node or by another process is passed over.
+  A dropped copy gives up both sockets of its port, the gRPC listener and
+  the UDP signal lane. The choice looks at the TCP side only: on a port
+  whose UDP side something else holds, the copy serves without the
+  signal lane and says so in the log. Every placed replica has a
+  listener of its own, TLS when the node's listeners have it.
 - `--node-report-ms` (default 10000), `--node-reconcile-ms` (default
   2000), `--node-lease-ms` (0: the plane's policy), and
   `--replica-lag-bound` (default 0) are the loops' knobs; the
@@ -303,6 +310,10 @@ the same split:
    range halved at its midpoint, and fresh slot ranges above every
    range the plan and this node know (spaced by the source's row count
    rounded up to a mebi), so a child's ids never reuse another shard's.
+   Each shard served here counts by its own current health (its slot
+   offset plus the larger of its vector and document slots, deleted
+   rows included), since the plan's record of it is as old as its last
+   report.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own

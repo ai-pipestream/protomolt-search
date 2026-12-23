@@ -523,6 +523,8 @@ query_timeout_ms = 120000                      # safety timeout on a whole query
 allow_partial_results = true                   # answer with QUERY_STATUS_WARN without a shard that cannot answer
 hedge_delay_ms = 0                             # hedge slow shards to their replica after this (0 = failover only; set above healthy p99)
 max_message_mib = 64                           # gRPC message cap (both directions)
+max_search_message_mib = 4                     # request cap of a public call that carries a query
+max_concurrent_streams = 256                   # calls one connection to the coordinator holds open at once
 
 [[shards]]                                     # shards this process serves
 listen = "0.0.0.0:50051"                       # one NodeService listener per shard

@@ -3,6 +3,53 @@ use pipestream_search::postings::{
 };
 use prost::Message;
 
+#[path = "common/sealed_bm25.rs"]
+mod sealed_bm25;
+use sealed_bm25::{assert_refused, sealed};
+
+/// `heap`'s payload opens under an envelope sealed to match it, and with
+/// its binding entry doctored it is refused: by structural validation, since
+/// no checksum stands in front of it.
+fn assert_doctored_binding_refused(
+    path: &std::path::Path,
+    heap: &Bm25Store,
+    binding: &StoredBinding,
+    explicit: bool,
+) {
+    let mut raw = Vec::new();
+    heap.write_v6_to(&mut raw).unwrap();
+    let name = raw
+        .windows(12)
+        .position(|window| window == b"plan-binding")
+        .unwrap();
+    let kind = name + 12;
+    assert_eq!(raw[kind], if explicit { 12 } else { 6 });
+    std::fs::write(path, sealed(&raw)).unwrap();
+    assert_eq!(Bm25Reader::open(path).unwrap().binding(), Some(binding));
+    assert_eq!(Bm25Store::load(path).unwrap().binding(), Some(binding));
+    if !explicit {
+        return;
+    }
+    let mut cursor = kind + 1;
+    for _ in 0..3 {
+        let len = u16::from_le_bytes(raw[cursor..cursor + 2].try_into().unwrap()) as usize;
+        cursor += 2 + len;
+    }
+    assert_eq!(&raw[cursor..cursor + 2], &64u16.to_le_bytes());
+    for bad_byte in [b'G', b'A', 0xff] {
+        let mut bad = raw.clone();
+        bad[cursor + 2] = bad_byte;
+        assert_refused(path, &bad);
+    }
+    for cut in cursor..cursor + 66 {
+        assert_refused(path, &raw[..cut]);
+    }
+    // An old-kind interpretation cannot silently eat the fourth string.
+    raw[kind] = 6;
+    std::fs::write(path, sealed(&raw)).unwrap();
+    assert!(Bm25Reader::open(path).is_err());
+}
+
 #[test]
 fn explicit_binding_roundtrips_in_both_writers_and_refuses_corruption() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -59,40 +106,7 @@ fn explicit_binding_roundtrips_in_both_writers_and_refuses_corruption() {
             assert_eq!(mapped.binding(), Some(&binding));
             mapped.verify_integrity().unwrap();
             drop(mapped);
-            // Non-CRC encoding exercises structural validation independently of CRC.
-            let mut raw = Vec::new();
-            heap.write_v6_to(&mut raw).unwrap();
-            let name = raw
-                .windows(12)
-                .position(|window| window == b"plan-binding")
-                .unwrap();
-            let kind = name + 12;
-            assert_eq!(raw[kind], if explicit { 12 } else { 6 });
-            if explicit {
-                let mut cursor = kind + 1;
-                for _ in 0..3 {
-                    let len =
-                        u16::from_le_bytes(raw[cursor..cursor + 2].try_into().unwrap()) as usize;
-                    cursor += 2 + len;
-                }
-                assert_eq!(&raw[cursor..cursor + 2], &64u16.to_le_bytes());
-                for bad_byte in [b'G', b'A', 0xff] {
-                    let mut bad = raw.clone();
-                    bad[cursor + 2] = bad_byte;
-                    std::fs::write(&path, bad).unwrap();
-                    assert!(Bm25Store::load(&path).is_err());
-                    assert!(Bm25Reader::open(&path).is_err());
-                }
-                for cut in cursor..cursor + 66 {
-                    std::fs::write(&path, &raw[..cut]).unwrap();
-                    assert!(Bm25Store::load(&path).is_err());
-                    assert!(Bm25Reader::open(&path).is_err());
-                }
-                // An old-kind interpretation cannot silently eat the fourth string.
-                raw[kind] = 6;
-                std::fs::write(&path, &raw).unwrap();
-                assert!(Bm25Reader::open(&path).is_err());
-            }
+            assert_doctored_binding_refused(&path, &heap, &binding, explicit);
         }
     }
     let mut heap = Bm25Store::new();

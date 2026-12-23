@@ -6,8 +6,6 @@ use std::time::Duration;
 use pipestream_search::config::load_shard_map;
 use pipestream_search::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use pipestream_search::coordinator::{shard_map_routes, CoordinatorServiceImpl};
-use pipestream_search::pb::cluster_control_server::ClusterControl;
-use pipestream_search::pb::ReconcileClusterRequest;
 use pipestream_search::replication::ReplicaState;
 use tokio::sync::watch::Receiver;
 
@@ -169,12 +167,8 @@ async fn reconcile_loop(
                 }
             }
             _ = interval.tick() => {
-                let request = tonic::Request::new(ReconcileClusterRequest {
-                    collection: String::new(),
-                    dry_run: false,
-                });
-                if let Err(error) = ClusterControl::reconcile_cluster(&reconcile, request).await {
-                    eprintln!("cluster reconciliation refused: {error}");
+                if let Err(error) = reconcile.reconcile_tick() {
+                    eprintln!("cluster reconciliation failed: {error}");
                 }
             }
         }

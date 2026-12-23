@@ -22,10 +22,11 @@ that originally gave this directory its name. Calibration is one explicit
 shared shift/scale pair: fit once and seed every shard from the same
 `calibration.json`. Do not fit independent shard calibrations.
 
-The current BM25 writer emits the CRC-protected `TVBM2508` container; readers
-accept v3 through v8. New query/coordinator behavior alone does not require
-reindexing. Rebuild when the actual stored vector format is refused, term
-identity or required columns change, or corpus/model inputs change. The dense
+The current BM25 writer emits the CRC-protected `TVBM2508` container, and
+readers open nothing else: an older `.bm25` file is refused by its magic. New
+query/coordinator behavior alone does not require reindexing. Rebuild when a
+stored BM25 or vector format is refused, term identity or required columns
+change, or corpus/model inputs change. The dense
 identity and integer keyword fixes do not themselves change stored formats.
 
 Keep the original chunk texts and embeddings. For a fresh corpus build use

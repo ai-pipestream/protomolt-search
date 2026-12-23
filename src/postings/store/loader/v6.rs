@@ -40,7 +40,7 @@ pub(super) struct V6ColumnMetas {
 }
 
 impl Bm25Store {
-    /// Parse a v6/v7 file back into a heap store.
+    /// Parse a v6/v7 payload back into a heap store.
     pub(super) fn read_v6v7_from(r: &mut &[u8], v7: bool) -> io::Result<Self> {
         let view = PayloadView { all: r };
         let n_fields = view.u32_at(8)? as usize;
