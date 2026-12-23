@@ -8,7 +8,7 @@ pipeline stage. Numbers cited were measured on the CourtListener corpus:
 The corpus measurements below are the July 2026 battery in
 [TEST_RESULTS.md](../TEST_RESULTS.md) and share its limits: probes taken
 from the indexed corpus (each probe's own row is a free top-1 hit, which
-raises recall and probably the pruning gains), 20 to 40 queries per
+raises recall and probably the pruning gains), 20 to 64 queries per
 configuration, and an engine from before sealed segments, mmap and HNSW.
 Read that page's opening note before quoting any of them.
 

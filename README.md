@@ -562,7 +562,8 @@ the file's `[[shards]]` entirely.
   optimization: set the delay ABOVE the healthy p99, or the timer fires
   on ordinary bottleneck shards and the duplicate scan compounds the
   saturation it was meant to escape. Measured both ways in Round 5 of
-  TEST_RESULTS.md — a 26–37% p99 improvement against a stalled node, a
+  TEST_RESULTS.md (a July run note; read the limits at the top of that
+  page) — a 26–37% p99 improvement against a stalled node, a
   25–40% throughput loss when hedging a healthy bandwidth-bound fleet.
 - **Replica catch-up.** With a shard map containing replicas,
   `replica_sync_ms` defaults to 1000 and tails each primary's fully clocked WAL
@@ -743,10 +744,13 @@ query so scoring is uniform.
 **Block-max pruning** (see `docs/block-max.md`): the v5 `.bm25` format
 stores per-term doc/occurrence/skip runs with two-level impact blocks
 (Lucene-style block-max), and scoring skips postings that provably
-cannot reach the running floor, with bit-identical results. (An earlier
-version of this line quoted a ~70x speed-up on high-df terms; no run
-record for it is in the repository, so the number is withdrawn until one
-is.) `Bm25SearchRequest.min_score` seeds the
+cannot reach the running floor, with bit-identical results. The timings
+for each stage (for example a mixed-shape query falling from 184 to 3.8 ms
+on a 1M-document court-shaped corpus) are in
+[docs/block-max.md](docs/block-max.md), "Staging"; that doc names its
+setups but links no run records, so treat them as run notes. (An earlier
+version of this line quoted a ~70x speed-up on high-df terms; no record
+for it exists in the repository, so it is removed.) `Bm25SearchRequest.min_score` seeds the
 whole fleet with a floor the client already holds (e.g. a previous
 query's `kth_best`, re-issued after appends); `min_score` and `kth_best`
 are additive, optional, and 0 means unseeded. `--block-max=false`
@@ -880,8 +884,8 @@ share the same weighting, so scores stay mutually comparable.
 gRPC `localhost:8095`, bge-m3 fp16, 1024d; vendored proto at
 `proto/tei/v1/tei.proto` from huggingface/text-embeddings-inference
 v1.9.3). `normalize=true`, `truncate=false` (the chunker bounds inputs
-well under TEI's 8192-token cap). Measured ~300 chunks/s (GPU-bound) —
-use it when bge-m3 quality matters more than ingest speed; the two
+well under TEI's 8192-token cap). It ran at about 300 chunks/s, GPU-bound
+(a run note; no record is in the repository), so use it when bge-m3 quality matters more than ingest speed; the two
 vector families produce separate shard sets, never mixed.
 
 Court/date metadata join from the CSVs is out of scope (second pass);
@@ -1361,7 +1365,8 @@ runs shard 1. Static membership — both configs list the same node set.
    builds linked system OpenBLAS and needed `libopenblas.so.0` +
    `libgfortran.so.5` under `LD_LIBRARY_PATH` on bare hosts.)
 
-   Executed 2026-07-27 on the wiki shards (4 x 61077 bge-m3 1024d docs;
+   Run note (no record in the repository; the wiki data is not published):
+   executed 2026-07-27 on the wiki shards (4 x 61077 bge-m3 1024d docs;
    shards 0+1 on host-a, 2+3 on host-b): correctness gate green at every
    k; candidate reduction from sharing fell from ~7% at k=10 to ~3% at
    k=10000 (the leg approaches a full scan), with wall medians ~20-24ms
