@@ -22,7 +22,7 @@ pub enum ChunkSource {
 /// One planned chunk: its span and how to compute its vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkPlan {
-    /// The chunk span in original-text (char) coordinates.
+    /// The chunk span in original-text UTF-8 bytes.
     pub span: Span,
     /// How the chunk's embedding is derived.
     pub source: ChunkSource,
@@ -46,7 +46,7 @@ pub fn plan_chunks(
     target_tokens: usize,
     hard_cap_tokens: usize,
 ) -> Vec<ChunkPlan> {
-    let text_len = text.chars().count() as u32;
+    let text_len = text.len() as u32;
     if text_len == 0 {
         return Vec::new();
     }

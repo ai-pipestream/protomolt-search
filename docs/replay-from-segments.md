@@ -21,7 +21,7 @@ keeps, for each field of the field table:
 - the doc-length table (one `u32` per row) and the field's total length;
 - a directory of terms, sorted, each with a document run (`doc_id`,
   `tf`, occurrence start) and an occurrence run of `(start, end)`
-  UTF-16 spans (`docs/highlighting.md`), when the file was written with
+  UTF-8 byte spans (`docs/highlighting.md`), when the file was written with
   skip runs (v5 and later; the archive is v8);
 - for a positional field, a kind-7 positions section: one ordinal per
   occurrence, parallel to the occurrence run (`docs/phrase-proximity.md`);

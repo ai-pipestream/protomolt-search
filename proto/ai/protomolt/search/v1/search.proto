@@ -436,7 +436,7 @@ service SearchService {
   //   3. the coordinator sums them into GLOBAL stats and sends them back
   //      with Bm25Query, so every shard scores with identical idf/avgdl;
   //   4. shard hits merge into the global top-k (score desc, shard, doc id).
-  // Hits carry per-term occurrence offsets in original-text UTF-16 code units;
+  // Hits carry per-term occurrence offsets in original-text UTF-8 bytes;
   // fetch the raw text with NodeService.GetDocuments to highlight.
   rpc Bm25Search(Bm25SearchRequest) returns (Bm25SearchResponse);
 
@@ -2582,7 +2582,11 @@ message DocLineage {
   // examples put the cluster id). The engine stores and returns it;
   // nothing scores or groups by it today. Once named cluster_id.
   uint64 group_id = 2;
-  // Chunk span start in original-text (char) coordinates.
+  // Chunk span start in the parent document's original text, in UTF-8
+  // bytes, so it composes with this row's term and snippet offsets
+  // (`span_start + offset` is the position in the parent). The engine
+  // stores and returns it without checking it against any text: the
+  // parent text is not stored.
   uint32 span_start = 3;
   // Chunk span end (exclusive).
   uint32 span_end = 4;
@@ -2851,7 +2855,7 @@ message AddDocumentsRequest {
   // Derived glossary phrase postings. Fresh client ingest leaves this empty;
   // a configured node derives it from `text` before applying and writes the
   // populated values to the WAL. Replay therefore preserves exact posting
-  // identities and original UTF-16 spans without needing the source glossary.
+  // identities and original UTF-8 byte spans without needing the source glossary.
   repeated PhrasePosting phrases = 15;
   // Fingerprint of the glossary that produced `phrases`. Non-zero whenever
   // phrases are populated and enforced against the configured vocabulary.
@@ -3783,9 +3787,10 @@ message PhraseLeg {
   repeated PhraseSequence alternatives = 3;
 }
 
-// A half-open span [start, end) in original-text UTF-16 code units. Search
+// A half-open span [start, end) in original-text UTF-8 bytes. Search
 // persistence uses this one canonical unit even though its analysis providers
-// can expose selectable units to direct callers.
+// can expose selectable units to direct callers; a provider response in
+// another unit is refused at ingest.
 message OffsetSpan {
   // Start offset (inclusive).
   uint32 start = 1;
@@ -3816,7 +3821,7 @@ message HighlightSpec {
   repeated string fields = 1;
   // Snippets per hit per field; 0 means 3, at most 64.
   uint32 max_snippets = 2;
-  // Snippet width in UTF-16 code units; 0 means 300, at least 16, at
+  // Snippet width in UTF-8 bytes; 0 means 300, at least 16, at
   // most 4096.
   uint32 max_chars = 3;
   HighlightMode mode = 4;
@@ -3833,7 +3838,7 @@ enum SnippetCut {
   SNIPPET_CUT_WINDOW = 3;
 }
 
-// One snippet of one hit. Offsets are UTF-16 code units of the ORIGINAL
+// One snippet of one hit. Offsets are UTF-8 bytes of the ORIGINAL
 // stored text, the unit every persisted span uses; `text` is the UTF-8
 // slice at [start, end). Highlights are merged (no two overlap or
 // touch), ascending, and lie inside [start, end); subtract `start` for
@@ -3858,7 +3863,7 @@ message Snippet {
 message TermOccurrences {
   // The query term as scored (stem identity when SOURCE_STEMS).
   string term = 1;
-  // Every occurrence span in original-text UTF-16 code units.
+  // Every occurrence span in original-text UTF-8 bytes.
   repeated OffsetSpan offsets = 2;
   // The field this term matched in. Empty on the single-field path
   // (the body); fused multi-field hits name the field explicitly

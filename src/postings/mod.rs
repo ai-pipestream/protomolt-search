@@ -85,7 +85,7 @@ pub struct DocLineage {
     pub parent_id: u64,
     /// Source cluster id.
     pub group_id: u64,
-    /// Chunk span start in original-text (char) coordinates.
+    /// Chunk span start in the parent's original text, UTF-8 bytes.
     pub span_start: u32,
     /// Chunk span end (exclusive).
     pub span_end: u32,

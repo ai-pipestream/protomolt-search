@@ -3,7 +3,7 @@
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
-use super::{is_contiguous, slice_chars, Chunk, Span};
+use super::{is_contiguous, slice_text, Chunk, Span};
 
 /// Chunk-file records as NDJSON lines (streamable, resumable).
 pub struct ChunkWriter<W: Write> {
@@ -40,7 +40,7 @@ impl<W: Write> ChunkWriter<W> {
                 span_end: span.end,
                 ordinal: ordinal as u32,
                 src_line,
-                text: slice_chars(text, span.start, span.end),
+                text: slice_text(text, span.start, span.end),
             };
             serde_json::to_writer(&mut self.writer, &chunk).map_err(std::io::Error::other)?;
             self.writer.write_all(b"\n")?;

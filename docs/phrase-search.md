@@ -29,7 +29,7 @@ Repeated concept ids are aliases. Empty values, malformed rows, exact
 duplicate pairs, and punctuation-only surfaces are refused. Matching uses
 Aho-Corasick over Unicode full case folding by default, requires Unicode word
 boundaries, and retains original-text spans. The portable matcher can report
-UTF-16 code units or UTF-8 bytes; Protomolt Search persists UTF-16. Indexing
+UTF-16 code units or UTF-8 bytes; Protomolt Search persists UTF-8 bytes. Indexing
 retains every explicit nested match. Annotation consumers can instead use the
 portable matcher's deterministic leftmost-longest, non-overlapping view.
 
@@ -118,7 +118,7 @@ certified. An ordinary `Bm25Search` remains available for those combinations.
 Clients leave `AddDocumentsRequest.phrases`, `phrase_fingerprint`, and
 `phrase_field` empty. Before applying a fresh document, the node:
 
-1. derives canonical concept postings and original UTF-16 spans;
+1. derives canonical concept postings and original UTF-8 byte spans;
 2. derives glossary and optional NER entity-map entries;
 3. installs the dedicated analyzed field;
 4. writes the populated request to the WAL.

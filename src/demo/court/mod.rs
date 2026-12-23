@@ -54,8 +54,8 @@ pub struct Chunk {
     pub opinion_id: u64,
     /// Owning cluster.
     pub cluster_id: u64,
-    /// Chunk span start in ORIGINAL text coordinates (char offsets,
-    /// matching the sidecar's spans).
+    /// Chunk span start in the ORIGINAL text, in UTF-8 bytes (the unit
+    /// `DocLineage` and every persisted search offset use).
     pub span_start: u32,
     /// Chunk span end (exclusive).
     pub span_end: u32,
@@ -67,7 +67,8 @@ pub struct Chunk {
     pub text: String,
 }
 
-/// A span in original-text (char) coordinates, half-open.
+/// A span in original-text UTF-8 bytes, half-open, on character
+/// boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     /// Start (inclusive).
@@ -76,12 +77,11 @@ pub struct Span {
     pub end: u32,
 }
 
-/// Slice `text` by char offsets (the sidecar's span coordinates).
-pub fn slice_chars(text: &str, start: u32, end: u32) -> String {
-    text.chars()
-        .skip(start as usize)
-        .take((end - start) as usize)
-        .collect()
+/// Slice `text` by UTF-8 byte offsets. Panics off a character boundary:
+/// the spans come from the analyzer's character-aligned UTF-8 view, so a
+/// misaligned one is a bug, not input to tolerate.
+pub fn slice_text(text: &str, start: u32, end: u32) -> String {
+    text[start as usize..end as usize].to_string()
 }
 
 /// Count the tokens (by span) inside `[start, end)`.

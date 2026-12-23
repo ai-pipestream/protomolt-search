@@ -116,19 +116,45 @@ export function textNode(text) {
   return el('div', {}, [body, toggle]);
 }
 
+// A snippet's start and its highlights are UTF-8 byte offsets of the whole
+// stored document; s.text begins at byte s.start. JavaScript strings index
+// UTF-16 units, so each highlight goes through a byte-to-unit table of the
+// snippet. A highlight that lands off a character edge or outside the
+// snippet is not drawn.
 export function snippetNodes(s) {
   const text = s.text || '';
-  const spans = (s.highlights || []).map((x) => [Number(x.start ?? 0), Number(x.end ?? 0)]).sort((a, b) => a[0] - b[0]);
+  const base = Number(s.start ?? 0);
+  const units = utf16Units(text);
+  const spans = (s.highlights || [])
+    .map((x) => [units.get(Number(x.start ?? 0) - base), units.get(Number(x.end ?? 0) - base)])
+    .filter(([start, end]) => start !== undefined && end !== undefined && start < end)
+    .sort((a, b) => a[0] - b[0]);
   const out = [];
   let pos = 0;
   for (const [start, end] of spans) {
-    if (start < pos || end > text.length) continue;
+    if (start < pos) continue;
     out.push(text.slice(pos, start), el('mark', { text: text.slice(start, end) }));
     pos = end;
   }
   out.push(text.slice(pos));
   if (s.field) out.unshift(el('span', { class: 'muted small', text: `${s.field}: ` }));
   return out;
+}
+
+// Map each UTF-8 byte offset that starts a character of `text` (and the
+// end) to its UTF-16 index.
+export function utf16Units(text) {
+  const table = new Map();
+  let bytes = 0;
+  let units = 0;
+  for (const ch of text) {
+    table.set(bytes, units);
+    const cp = ch.codePointAt(0);
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    units += ch.length;
+  }
+  table.set(bytes, units);
+  return table;
 }
 
 export function explainNode(node) {

@@ -151,6 +151,26 @@ assert.deepEqual([hits.projectedValue({ uintValue: '7' }), hits.projectedValue({
 assert.deepEqual([hits.foldValue({ doubleValue: 0.5 }), hits.foldValue({})], [0.5, '–']);
 assert.deepEqual([hits.epochLabel(Date.UTC(2005, 0, 1) * 1000), hits.epochLabel(2005)], ['2005-01-01', '2005']);
 
+// Snippet highlights are UTF-8 byte offsets of the stored document, and the
+// snippet text starts at byte `start`: "Rodríguez" is 10 bytes, the emoji 4,
+// so byte and UTF-16 offsets disagree after each. The third highlight
+// starts inside the two-byte "í" and is not drawn.
+const doc = 'Intro. Rodríguez 😀 argued, Rodríguez won.';
+const bytes = (needle, from = 0) => {
+  const at = doc.indexOf(needle, from);
+  const head = new TextEncoder().encode(doc.slice(0, at)).length;
+  return [head, head + new TextEncoder().encode(needle).length];
+};
+const snipStart = bytes('Rodríguez')[0];
+const second = bytes('Rodríguez', doc.indexOf('won') - 12);
+const marks = hits.snippetNodes({
+  text: doc.slice(doc.indexOf('Rodríguez')),
+  start: snipStart,
+  highlights: [{ start: snipStart, end: bytes('Rodríguez')[1] }, { start: second[0], end: second[1] }, { start: second[0] + 5, end: second[1] }],
+}).filter((n) => n.tag === 'mark').map((n) => n.textContent);
+assert.deepEqual(marks, ['Rodríguez', 'Rodríguez']);
+assert.deepEqual([...hits.utf16Units('a😀é')], [[0, 0], [1, 1], [5, 3], [7, 4]]);
+
 // The streaming phases and the A/B presets.
 const live = await ui('search-live.js');
 assert.deepEqual([live.phaseName('QUERY_STREAM_PHASE_LEXICAL'), live.phaseName(undefined)], ['lexical', '']);

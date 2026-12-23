@@ -5404,7 +5404,11 @@ export type DocLineage = Message<"ai.protomolt.search.v1.DocLineage"> & {
   groupId: bigint;
 
   /**
-   * Chunk span start in original-text (char) coordinates.
+   * Chunk span start in the parent document's original text, in UTF-8
+   * bytes, so it composes with this row's term and snippet offsets
+   * (`span_start + offset` is the position in the parent). The engine
+   * stores and returns it without checking it against any text: the
+   * parent text is not stored.
    *
    * @generated from field: uint32 span_start = 3;
    */
@@ -6006,7 +6010,7 @@ export type AddDocumentsRequest = Message<"ai.protomolt.search.v1.AddDocumentsRe
    * Derived glossary phrase postings. Fresh client ingest leaves this empty;
    * a configured node derives it from `text` before applying and writes the
    * populated values to the WAL. Replay therefore preserves exact posting
-   * identities and original UTF-16 spans without needing the source glossary.
+   * identities and original UTF-8 byte spans without needing the source glossary.
    *
    * @generated from field: repeated ai.protomolt.search.v1.PhrasePosting phrases = 15;
    */
@@ -8170,9 +8174,10 @@ export const PhraseLegSchema: GenMessage<PhraseLeg> = /*@__PURE__*/
   messageDesc(file_ai_protomolt_search_v1_search, 150);
 
 /**
- * A half-open span [start, end) in original-text UTF-16 code units. Search
+ * A half-open span [start, end) in original-text UTF-8 bytes. Search
  * persistence uses this one canonical unit even though its analysis providers
- * can expose selectable units to direct callers.
+ * can expose selectable units to direct callers; a provider response in
+ * another unit is refused at ingest.
  *
  * @generated from message ai.protomolt.search.v1.OffsetSpan
  */
@@ -8223,7 +8228,7 @@ export type HighlightSpec = Message<"ai.protomolt.search.v1.HighlightSpec"> & {
   maxSnippets: number;
 
   /**
-   * Snippet width in UTF-16 code units; 0 means 300, at least 16, at
+   * Snippet width in UTF-8 bytes; 0 means 300, at least 16, at
    * most 4096.
    *
    * @generated from field: uint32 max_chars = 3;
@@ -8244,7 +8249,7 @@ export const HighlightSpecSchema: GenMessage<HighlightSpec> = /*@__PURE__*/
   messageDesc(file_ai_protomolt_search_v1_search, 152);
 
 /**
- * One snippet of one hit. Offsets are UTF-16 code units of the ORIGINAL
+ * One snippet of one hit. Offsets are UTF-8 bytes of the ORIGINAL
  * stored text, the unit every persisted span uses; `text` is the UTF-8
  * slice at [start, end). Highlights are merged (no two overlap or
  * touch), ascending, and lie inside [start, end); subtract `start` for
@@ -8317,7 +8322,7 @@ export type TermOccurrences = Message<"ai.protomolt.search.v1.TermOccurrences"> 
   term: string;
 
   /**
-   * Every occurrence span in original-text UTF-16 code units.
+   * Every occurrence span in original-text UTF-8 bytes.
    *
    * @generated from field: repeated ai.protomolt.search.v1.OffsetSpan offsets = 2;
    */
@@ -20639,6 +20644,13 @@ export const ShardSummarySchema: GenMessage<ShardSummary> = /*@__PURE__*/
   messageDesc(file_ai_protomolt_search_v1_search, 381);
 
 /**
+ * Under a caller whose reads are scoped to visible documents, topology is
+ * redacted, not measured: `shards` holds one synthetic entry (shard 0,
+ * reachable, no deletes, no ingest) whose `live_docs` counts only the
+ * documents that caller may see; `provider_mismatch` is false and
+ * `collections` is empty. A shard that cannot be read fails the call, so
+ * the synthetic entry never stands in for an unreachable shard.
+ *
  * @generated from message ai.protomolt.search.v1.HealthSummaryResponse
  */
 export type HealthSummaryResponse = Message<"ai.protomolt.search.v1.HealthSummaryResponse"> & {
@@ -23896,7 +23908,7 @@ export const SearchService: GenService<{
    *   3. the coordinator sums them into GLOBAL stats and sends them back
    *      with Bm25Query, so every shard scores with identical idf/avgdl;
    *   4. shard hits merge into the global top-k (score desc, shard, doc id).
-   * Hits carry per-term occurrence offsets in original-text UTF-16 code units;
+   * Hits carry per-term occurrence offsets in original-text UTF-8 bytes;
    * fetch the raw text with NodeService.GetDocuments to highlight.
    *
    * @generated from rpc ai.protomolt.search.v1.SearchService.Bm25Search

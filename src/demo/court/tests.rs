@@ -66,7 +66,7 @@ fn oversize_sentence_splits_at_token_boundaries() {
     assert!(is_contiguous(text, &chunks));
     let joined: String = chunks
         .iter()
-        .map(|s| slice_chars(text, s.start, s.end))
+        .map(|s| slice_text(text, s.start, s.end))
         .collect();
     assert_eq!(
         joined, text,
@@ -84,7 +84,7 @@ fn gap_free_invariant_holds_with_inter_sentence_whitespace() {
     assert!(is_contiguous(text, &chunks));
     let joined: String = chunks
         .iter()
-        .map(|s| slice_chars(text, s.start, s.end))
+        .map(|s| slice_text(text, s.start, s.end))
         .collect();
     assert_eq!(joined, text);
 }
@@ -141,7 +141,7 @@ fn plan_chunks_splits_oversized_block_into_solo_pieces() {
     assert!(is_contiguous(text, &spans));
     let joined: String = spans
         .iter()
-        .map(|s| slice_chars(text, s.start, s.end))
+        .map(|s| slice_text(text, s.start, s.end))
         .collect();
     assert_eq!(joined, text);
 }
@@ -204,4 +204,41 @@ fn chunk_and_embedding_files_round_trip() {
     let records: Vec<EmbeddingRecord> = reader.collect::<std::io::Result<_>>().unwrap();
     assert_eq!(records[1].vector, vec![3.0, 4.0]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The span of `needle` in `text`, in UTF-8 bytes.
+fn byte_span(text: &str, needle: &str) -> (u32, u32) {
+    let start = text.find(needle).unwrap();
+    (start as u32, (start + needle.len()) as u32)
+}
+
+#[test]
+fn chunk_spans_are_utf8_bytes_of_multibyte_text() {
+    // Two sentences with two- and four-byte characters: character counts
+    // and byte offsets differ, so a span in the wrong unit would cut the
+    // text in the wrong place or fail the contiguity check.
+    let text = "Rodríguez argued.\nThe court agreed 😀.";
+    let first = byte_span(text, "Rodríguez argued.");
+    let second = byte_span(text, "The court agreed 😀.");
+    let sentences = spans(&[first, second]);
+    let tokens = spans(&[
+        byte_span(text, "Rodríguez"),
+        byte_span(text, "argued"),
+        byte_span(text, "The"),
+        byte_span(text, "court"),
+        byte_span(text, "agreed"),
+        byte_span(text, "😀"),
+    ]);
+    let plans = plan_chunks(text, &sentences, &tokens, 2, 100);
+    let chunk_spans: Vec<Span> = plans.iter().map(|p| p.span).collect();
+    assert!(is_contiguous(text, &chunk_spans));
+    let pieces: Vec<String> = chunk_spans
+        .iter()
+        .map(|s| slice_text(text, s.start, s.end))
+        .collect();
+    assert_eq!(pieces.concat(), text);
+    assert_eq!(pieces[0], "Rodríguez argued.\n");
+    assert_eq!(pieces[1], "The court agreed 😀.");
+    let assembled = assemble_chunks(text, &sentences, &tokens, 3);
+    assert!(is_contiguous(text, &assembled));
 }
