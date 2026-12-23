@@ -289,6 +289,37 @@ pub(crate) struct DenseRequestKey<'a> {
     pub(crate) filters: Option<&'a RequestFilters>,
 }
 
+/// Hold every shard to one embedding, naming both when two differ. A shard
+/// that states none differs from one that states one, unless it holds no
+/// vectors: an empty unbound shard (a reshard child before its bind) adds
+/// no vector to any answer.
+fn hold_embedding(
+    held: &mut Option<Option<crate::pb::VectorEmbedding>>,
+    backend: &crate::pb::GetVectorBackendResponse,
+    shard: usize,
+) -> Result<(), Status> {
+    let seen = backend.vector_embedding.clone();
+    if seen.is_none() && backend.num_vectors == 0 {
+        return Ok(());
+    }
+    let named = |e: Option<&crate::pb::VectorEmbedding>| {
+        e.map_or("no embedding".to_string(), crate::mapped_vector::describe)
+    };
+    match held {
+        Some(first) if *first != seen => Err(Status::failed_precondition(format!(
+            "shard {shard} holds {}, but an earlier shard holds {}; one collection holds one \
+             embedding",
+            named(seen.as_ref()),
+            named(first.as_ref())
+        ))),
+        Some(_) => Ok(()),
+        None => {
+            *held = Some(seen);
+            Ok(())
+        }
+    }
+}
+
 /// Hold `actual` as the fleet-wide value on first sight, and refuse with
 /// `mismatch` when a later shard reports a different one.
 fn hold_uniform<T: PartialEq>(

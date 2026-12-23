@@ -84,7 +84,7 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         let (addr, handle) = start_empty_node(NodeConfig {
             index_path: Some(index_path.clone()),
             slot_offset: start as u64,
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
         })
         .await;
         let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -127,7 +127,7 @@ impl Fixture {
             let (addr, handle) = start_opened_node(NodeConfig {
                 index_path: Some(index_path.clone()),
                 slot_offset: *slot_offset,
-                ..Default::default()
+                ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
             })
             .await;
             self.addrs.push(addr);

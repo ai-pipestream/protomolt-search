@@ -130,7 +130,11 @@ fn seal_five_more_rows(node: &NodeServiceImpl) {
         let document = crate::node::MaterializedDocument {
             doc,
             analyzed,
-            vector: Some(crate::harness::unit_vectors(1, 64, 200 + i)),
+            vector: Some(crate::harness::unit_vectors(
+                1,
+                super::walless_fixture::BINDING_DIM,
+                200 + i,
+            )),
             stable_routing_key: None,
         };
         let mut guard = crate::node::write_shard(&node.state);

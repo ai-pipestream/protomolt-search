@@ -99,6 +99,8 @@ mod columns_restart_and_timestamps;
 mod embedding_binding;
 #[path = "mapped_ingest/live_and_replay_reshard.rs"]
 mod live_and_replay_reshard;
+#[path = "mapped_ingest/live_reshard_late_bind.rs"]
+mod live_reshard_late_bind;
 #[path = "mapped_ingest/live_reshard_sub_range.rs"]
 mod live_reshard_sub_range;
 #[path = "mapped_ingest/planes_and_refusals.rs"]

@@ -79,7 +79,9 @@ impl NodeServiceImpl {
             guard.wal.as_ref().map_or((0, 0, false), |wal| {
                 (wal.generation(), wal.high_watermark(), true)
             });
+        let vector_embedding = guard.stated_embedding()?;
         Ok(Response::new(HealthResponse {
+            vector_embedding,
             multi_res_vector_version: 1,
             document_contract_version: crate::document_contract::VERSION,
             collection: self.config.collection.clone(),
@@ -119,6 +121,7 @@ impl NodeServiceImpl {
             .map_or((0, 0), |wal| (wal.generation(), wal.high_watermark()));
         let stats_epoch = guard.stats_epoch;
         let stats_incarnation = guard.stats_incarnation.bytes()?;
+        let vector_embedding = guard.stated_embedding()?;
         let Some(index) = guard.index.as_ref() else {
             return Ok(Response::new(GetVectorBackendResponse {
                 descriptor: None,
@@ -131,6 +134,7 @@ impl NodeServiceImpl {
                 stats_epoch,
                 stats_incarnation,
                 leaf_shards: 1,
+                vector_embedding,
             }));
         };
         let config = index
@@ -147,6 +151,7 @@ impl NodeServiceImpl {
             stats_epoch,
             stats_incarnation,
             leaf_shards: 1,
+            vector_embedding,
         }))
     }
 

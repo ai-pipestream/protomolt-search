@@ -88,6 +88,10 @@ fn node_args(port: u16, index: &Path, slot_offset: u64) -> Vec<String> {
         format!("--slot-offset={slot_offset}"),
         "--chunk-blocks=8".into(),
         "--vector-field=vector".into(),
+        "--vector-embedding-model=multiprocess-unit-vectors".into(),
+        format!("--vector-embedding-dims={DIM}"),
+        "--vector-embedding-similarity=dot_product".into(),
+        "--vector-embedding-normalize=false".into(),
     ]
 }
 

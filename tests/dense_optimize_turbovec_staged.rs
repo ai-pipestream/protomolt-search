@@ -11,7 +11,6 @@ use libtest_mimic::{Arguments, Completion, Failed, Trial};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES};
 use pipestream_search::harness::{fit_calibration, seeded_index};
-use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
@@ -120,7 +119,7 @@ async fn run_staged_turbovec_optimize() {
     let (shift, scale) = fit_calibration(TV_DIM, 4, &corpus[..1024 * TV_DIM]);
     let (addr, handle) = start_node(
         seeded_index(TV_DIM, 4, &shift, &scale),
-        NodeConfig::default(),
+        pipestream_search::harness::stated_embedding("test", TV_DIM),
     )
     .await;
     send_vectors(&addr, corpus).await;

@@ -52,7 +52,10 @@ cannot tell the end of the corpus from a cut, and reports false.
 
 Depth behaves as it does for paging. A single leaf has a depth-independent
 order, so the coordinator starts at `selection_k` and doubles the depth, up to
-`max_k`, until the page has its groups. A fixed pool (a composite strategy, a
+`max_k`, until the page has its groups. If the pool reaches `max_k` and still
+holds too few groups, the query refuses instead of serving a short page that
+claims nothing follows: RESOURCE_EXHAUSTED under a principal's quota,
+INVALID_ARGUMENT naming `--max-k` at the coordinator's. A fixed pool (a composite strategy, a
 scorer, a boost, an FP32 rerank, a policy-chosen depth) is not deepened, because
 its order moves with the pool; a full pool short of the groups the page needs
 gives FAILED_PRECONDITION naming `selection_k`.

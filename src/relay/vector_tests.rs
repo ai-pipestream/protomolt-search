@@ -88,3 +88,35 @@ fn a_relay_refuses_children_whose_leaf_shards_overflow_the_sum() {
         "relay: child 1 (c1) overflows the summed leaf shard count"
     );
 }
+
+#[test]
+fn a_relay_presents_one_embedding_and_refuses_children_that_state_different_ones() {
+    let children = vec!["c0".to_string(), "c1".to_string()];
+    let stated = |model: &str| GetVectorBackendResponse {
+        vector_embedding: Some(crate::pb::VectorEmbedding::dot_product(model, 32)),
+        ..child_report(10, &["batch_query"])
+    };
+    let merged = merge_vector_backend(&children, &[stated("a"), stated("a")]).unwrap();
+    assert_eq!(
+        merged.vector_embedding,
+        Some(crate::pb::VectorEmbedding::dot_product("a", 32))
+    );
+    // An empty child that states nothing (a reshard child before its bind)
+    // does not count, in either position.
+    let empty = child_report(0, &["batch_query"]);
+    for pair in [[stated("a"), empty.clone()], [empty.clone(), stated("a")]] {
+        let merged = merge_vector_backend(&children, &pair).unwrap();
+        assert_eq!(merged.vector_embedding.unwrap().model, "a");
+    }
+    for pair in [
+        [stated("a"), stated("b")],
+        [stated("a"), child_report(10, &["batch_query"])],
+    ] {
+        let err = merge_vector_backend(&children, &pair).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+        assert!(
+            err.message().contains("child 1 (c1)") && err.message().contains("\"a\""),
+            "{err}"
+        );
+    }
+}

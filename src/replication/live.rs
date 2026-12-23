@@ -5,9 +5,10 @@ use prost::Message;
 use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, WalRecord};
+use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding, WalRecord};
 use crate::pb::{FlushRequest, HealthRequest, HealthResponse, ReadWalRequest, ReadWalResponse};
 
+use super::binding::apply_logged_binding;
 use super::{
     client, keyed_request, require_fresh_ingest_replay, vector_row, LiveChild, LiveReshardState,
 };
@@ -225,8 +226,19 @@ impl LiveTail {
                 "source rotated from snapshot generation {}; rebuild the child baseline",
                 snapshot.source_generation
             )),
-            Some(wal_record::Op::Bind(_)) | Some(wal_record::Op::Flush(_)) | None => Ok(()),
+            Some(wal_record::Op::Bind(binding)) => self.apply_binding(&binding).await,
+            Some(wal_record::Op::Flush(_)) | None => Ok(()),
         }
+    }
+
+    /// Every child becomes a primary of the source's collection, so each
+    /// one takes the source's mapped binding, rows routed to it or not.
+    async fn apply_binding(&mut self, binding: &LoggedBinding) -> Result<(), String> {
+        for (child, tail) in self.updated.children.iter().zip(&mut self.children) {
+            let receiver = format!("live child {}", child.addr);
+            apply_logged_binding(&mut tail.client, binding, &receiver).await?;
+        }
+        Ok(())
     }
 
     async fn apply_vectors(&mut self, add: LoggedAddVectors) -> Result<(), String> {

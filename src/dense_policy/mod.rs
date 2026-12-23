@@ -64,6 +64,8 @@ pub struct LiveIdentity {
     pub deleted_docs: u64,
     pub dimensions: u32,
     pub corpus_fingerprint: String,
+    /// The embedding the vector field holds; the policy's model must be it.
+    pub embedding: Option<crate::pb::VectorEmbedding>,
 }
 
 /// A validated, immutable policy.
@@ -149,6 +151,11 @@ impl DenseExecutionPolicy {
     /// differs is named.
     pub fn verify_identity(&self, live: &LiveIdentity) -> Result<(), String> {
         let doc = &self.document;
+        crate::mapped_vector::require_model(
+            &format!("dense execution policy {:?}", doc.policy_id),
+            &doc.embedding_model,
+            live.embedding.as_ref(),
+        )?;
         let strings = [
             (
                 "provider_backend",

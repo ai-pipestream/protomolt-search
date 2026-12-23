@@ -75,6 +75,26 @@ pub(super) struct VectorShape<'a> {
     pub(super) backend: &'a str,
     /// The process-wide vector field name, when one is set.
     pub(super) field: Option<&'a str>,
+    /// The process-wide embedding, when one is stated.
+    pub(super) embedding: Option<&'a crate::pb::VectorEmbedding>,
+}
+
+/// Demo vectors are generated at `--dim`; the embedding a demo shard
+/// declares must be that width. A persisted index is checked when the
+/// shard opens.
+fn demo_width(
+    embedding: crate::pb::VectorEmbedding,
+    demo: Option<&DemoConfig>,
+    at: &str,
+) -> Result<crate::pb::VectorEmbedding, String> {
+    match demo {
+        Some(demo) if demo.dim != embedding.dims as usize => Err(format!(
+            "{at}: the demo vectors are {} dimensions (--dim), but the declared embedding \
+             is {} (--vector-embedding-dims)",
+            demo.dim, embedding.dims
+        )),
+        _ => Ok(embedding),
+    }
 }
 
 /// The vector field a shard declares: its own, else the process-wide one.
@@ -160,6 +180,15 @@ fn cli_shard(
         listen,
         vector_backend: defaults.shape.backend.to_string(),
         vector_field: vector_field(None, defaults.shape, "--index/--demo-vectors")?,
+        vector_embedding: demo_width(
+            super::embedding::shard_embedding(
+                None,
+                defaults.shape.embedding,
+                "--index/--demo-vectors",
+            )?,
+            demo.as_ref(),
+            "--index/--demo-vectors",
+        )?,
         wal: defaults.wal && demo.is_none(),
         wal_buckets: defaults.wal_buckets,
         vocab: defaults.vocab && demo.is_none(),
@@ -210,6 +239,15 @@ fn file_shard(
             .clone()
             .unwrap_or_else(|| defaults.shape.backend.to_string()),
         vector_field: vector_field(shard.vector_field.as_deref(), defaults.shape, &at)?,
+        vector_embedding: demo_width(
+            super::embedding::shard_embedding(
+                shard.vector_embedding.as_ref(),
+                defaults.shape.embedding,
+                &at,
+            )?,
+            demo.as_ref(),
+            &at,
+        )?,
         wal: shard.wal.unwrap_or(defaults.wal) && demo.is_none(),
         wal_buckets: wal_buckets(shard.wal_buckets.unwrap_or(defaults.wal_buckets), &at)?,
         vocab: shard.vocab.unwrap_or(defaults.vocab) && demo.is_none(),

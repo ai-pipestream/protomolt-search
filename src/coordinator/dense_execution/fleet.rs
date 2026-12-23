@@ -216,6 +216,32 @@ impl CoordinatorServiceImpl {
         Ok(tasks)
     }
 
+    /// The embedding the product shards hold, read from each one's vector
+    /// backend: on a clustered route the vectors live elsewhere, but the
+    /// shards still state the model. `None` without product shards.
+    pub(in crate::coordinator) async fn product_embedding(
+        &self,
+    ) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+        let mut tasks = Vec::with_capacity(self.node_addrs.len());
+        let deadline = self.fanout_deadline();
+        for (shard, addr) in self.node_addrs.iter().enumerate() {
+            let mut client = self.node_client(addr)?;
+            let asked = self.shard_call(shard, deadline);
+            tasks.push(tokio::spawn(async move {
+                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest {});
+                asked.answer("embedding preflight", call).await
+            }));
+        }
+        let mut held = None;
+        for (shard, task) in tasks.into_iter().enumerate() {
+            let backend = task.await.map_err(|error| {
+                Status::internal(format!("embedding preflight failed: {error}"))
+            })??;
+            hold_embedding(&mut held, &backend, shard)?;
+        }
+        Ok(held.flatten())
+    }
+
     /// The clustered backend's live identity, when one is configured.
     #[cfg(feature = "net")]
     pub(in crate::coordinator) async fn clustered_quality_identity(

@@ -35,7 +35,7 @@ fn build_doc_view_policy(
         crate::pb::DenseExecutionPolicyDocument {
             format_version: crate::dense_policy::FORMAT_VERSION,
             policy_id: "document-view".into(),
-            embedding_model: "test".into(),
+            embedding_model: "test-model".into(),
             provider_backend: "fake-ann".into(),
             scoring_fingerprint: fingerprint,
             corpus_generation: live.corpus_generation,

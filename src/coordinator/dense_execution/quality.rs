@@ -9,6 +9,8 @@ struct LiveQualityIdentity {
     rows: u64,
     generation: u64,
     dimensions: u32,
+    /// The embedding the shards state; the profile's model must be it.
+    embedding: Option<crate::pb::VectorEmbedding>,
 }
 
 /// Per-shard backends and health replies folded into one live identity.
@@ -18,14 +20,17 @@ struct ShardQualityFold {
     fingerprint: Option<String>,
     rows: u64,
     dimensions: Option<u32>,
+    embedding: Option<Option<crate::pb::VectorEmbedding>>,
 }
 
 impl ShardQualityFold {
     fn absorb(
         &mut self,
+        shard: usize,
         backend: crate::pb::GetVectorBackendResponse,
         health: crate::pb::HealthResponse,
     ) -> Result<(), Status> {
+        hold_embedding(&mut self.embedding, &backend, shard)?;
         let descriptor = backend.descriptor.ok_or_else(|| {
             Status::failed_precondition(
                 "quality preflight found a shard without a vector descriptor",
@@ -72,6 +77,7 @@ impl ShardQualityFold {
             rows: self.rows,
             generation,
             dimensions: self.dimensions.unwrap_or_default(),
+            embedding: self.embedding.flatten(),
         }
     }
 }
@@ -123,10 +129,20 @@ impl CoordinatorServiceImpl {
                 policy.max_candidates,
             )
             .map_err(Status::invalid_argument)?;
-        if resolution.selection_k > self.knobs.max_k() {
+        if let Some((principal, limit)) = self.knobs.principal_max_k() {
+            if resolution.selection_k > limit {
+                return Err(Status::resource_exhausted(format!(
+                    "principal {principal:?}: selection_k={} exceeds its max_k={limit}; \
+                     lower target_recall_ppm or max_candidates",
+                    resolution.selection_k
+                )));
+            }
+        }
+        let max_k = self.knobs.coordinator_max_k();
+        if resolution.selection_k > max_k {
             return Err(Status::failed_precondition(format!(
-                "quality profile resolves selection_k={} above coordinator max_k={}; raise --max-k or measure a bounded policy",
-                resolution.selection_k, self.knobs.max_k()
+                "quality profile resolves selection_k={} above coordinator max_k={max_k}; raise --max-k or measure a bounded policy",
+                resolution.selection_k
             )));
         }
         if resolution.dimensions as usize != query_dim {
@@ -192,6 +208,7 @@ impl CoordinatorServiceImpl {
             rows: identity.rows,
             generation: identity.topology_generation,
             dimensions: identity.dimensions,
+            embedding: self.product_embedding().await?,
         })
     }
 
@@ -217,7 +234,7 @@ impl CoordinatorServiceImpl {
                 Status::internal(format!("quality preflight task failed: {error}"))
             })??;
             self.note_leaf_shards(shard, &backend)?;
-            fold.absorb(backend, health)?;
+            fold.absorb(shard, backend, health)?;
         }
         Ok(fold.finish(self.topology_generation))
     }
@@ -227,6 +244,12 @@ fn check_profile_matches_live(
     resolution: &crate::quality::DenseQualityResolution,
     live: &LiveQualityIdentity,
 ) -> Result<(), Status> {
+    crate::mapped_vector::require_model(
+        &format!("quality profile {:?}", resolution.profile_id),
+        &resolution.embedding_model,
+        live.embedding.as_ref(),
+    )
+    .map_err(Status::failed_precondition)?;
     for (name, expected, actual) in [
         (
             "provider_backend",

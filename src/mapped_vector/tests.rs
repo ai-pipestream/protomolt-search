@@ -117,3 +117,17 @@ fn a_vector_of_another_dimension_or_length_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_stated_model_must_be_the_one_the_vector_field_holds() {
+    let held = VectorEmbedding::dot_product("minilm", 384);
+    require_model("profile \"p\"", "minilm", Some(&held)).unwrap();
+    let other = require_model("profile \"p\"", "bge", Some(&held)).unwrap_err();
+    assert_eq!(
+        other,
+        "profile \"p\" names embedding model \"bge\", but the vector field holds model \
+         \"minilm\" at 384 dimensions, VECTOR_EMBEDDING_SIMILARITY_DOT_PRODUCT, not normalized"
+    );
+    let none = require_model("profile \"p\"", "bge", None).unwrap_err();
+    assert!(none.contains("states no embedding"), "{none}");
+}

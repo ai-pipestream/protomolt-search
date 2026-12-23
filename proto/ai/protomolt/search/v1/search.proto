@@ -1392,6 +1392,11 @@ message HealthResponse {
   uint32 document_contract_version = 22;
   // Version 1 retains materialized vector tiers through ingestion and storage.
   uint32 multi_res_vector_version = 23;
+  // The embedding the vector field holds: the mapped binding's when
+  // the shard is bound, else the one the node states with
+  // --vector-embedding-*. Unset only when neither states one. A measured
+  // dense quality profile names this model.
+  VectorEmbedding vector_embedding = 24;
 }
 
 message ClusterHealthRequest {
@@ -2178,6 +2183,12 @@ message GetVectorBackendResponse {
   // the target, such as one that loses it as a whole, counts it as this many
   // shards (QueryCoverage).
   uint32 leaf_shards = 11;
+  // The embedding the shard's vector field holds: the mapped binding's when
+  // the shard is bound, else the one the node states (--vector-embedding-*).
+  // A relay reports its children's, which must agree. Absent only from a
+  // library-embedded node that states none; a dense quality profile or
+  // execution policy is then refused.
+  VectorEmbedding vector_embedding = 12;
 }
 
 message ConfigureVectorBackendRequest {
@@ -8863,6 +8874,12 @@ message ShardSummary {
   bool ingest_active = 6;
 }
 
+// Under a caller whose reads are scoped to visible documents, topology is
+// redacted, not measured: `shards` holds one synthetic entry (shard 0,
+// reachable, no deletes, no ingest) whose `live_docs` counts only the
+// documents that caller may see; `provider_mismatch` is false and
+// `collections` is empty. A shard that cannot be read fails the call, so
+// the synthetic entry never stands in for an unreachable shard.
 message HealthSummaryResponse {
   repeated ShardSummary shards = 1;
   uint64 topology_generation = 2;

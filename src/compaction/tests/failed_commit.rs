@@ -156,7 +156,8 @@ pub(in crate::compaction) fn sorted_texts(node: &NodeServiceImpl) -> Vec<String>
 /// Append rows `range` with their vectors; they stay in the tail.
 pub(in crate::compaction) fn append_rows(node: &NodeServiceImpl, range: std::ops::Range<usize>) {
     let spec = body_spec();
-    let vectors = crate::harness::unit_vectors(range.end, 64, 31);
+    let dim = super::walless_fixture::BINDING_DIM;
+    let vectors = crate::harness::unit_vectors(range.end, dim, 31);
     for i in range {
         let text = format!("later row{i} common");
         let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
@@ -174,7 +175,7 @@ pub(in crate::compaction) fn append_rows(node: &NodeServiceImpl, range: std::ops
                     ..Default::default()
                 },
                 analyzed,
-                vector: Some(vectors[i * 64..(i + 1) * 64].to_vec()),
+                vector: Some(vectors[i * dim..(i + 1) * dim].to_vec()),
                 stable_routing_key: None,
             },
             &mut 0,
