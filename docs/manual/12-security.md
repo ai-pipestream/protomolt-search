@@ -72,6 +72,13 @@ principal-level `admin` flag and an `admin` grant for every served collection.
 See [the capability contract](../security.md) for
 revision checks, stream revocation, and the remaining document/field boundary.
 
+The search, diagnostics and document-write services check the token on
+the request head:
+a call without a valid one is answered before the service reads its
+message. A query's request is refused above `--max-search-message-mib`
+(default 4), and one connection holds at most `--max-concurrent-streams`
+(default 256) calls open at once.
+
 - `max_k`: a `k` above it is rejected. `k = 0` keeps its meaning (the
   coordinator's `--max-k`) and is rejected when that resolved value is above the
   cap. The request is not rewritten to the cap.

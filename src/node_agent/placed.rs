@@ -1,6 +1,7 @@
 //! Serving shards the worker placed under `--data-dir`, each on a
 //! listener of its own.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,7 +61,6 @@ impl NodeAgent {
             .map_err(|e| format!("listener addr: {e}"))?;
         placed.port = bound.port();
         placed.write(&dir)?;
-        node.spawn_floor_listener(bound);
         let scheme = if self.inner.config.tls.is_some() {
             "https"
         } else {
@@ -69,6 +69,9 @@ impl NodeAgent {
         let host = &self.inner.config.advertise_host;
         let addr = format!("{scheme}://{host}:{}", bound.port());
         let server = self.spawn_server(node.clone(), listener)?;
+        // After the server, which can refuse: a lane without a shard
+        // would hold the port's UDP side for the life of the process.
+        let signal_lane = node.spawn_floor_listener(bound);
         eprintln!(
             "node {:?}: shard {:?} placed at {addr} ({})",
             self.inner.config.node_id,
@@ -82,6 +85,7 @@ impl NodeAgent {
             hash_range: Some((placed.hash_lo, placed.hash_hi)),
             placed: Some(placed),
             server: Some(server),
+            signal_lane,
         };
         self.shards().insert(shard.shard_id.clone(), shard);
         Ok(addr)
@@ -106,34 +110,50 @@ impl NodeAgent {
         )
     }
 
-    /// The shard's listener: the port it bound before, else the next one
-    /// above the configured base (or any, when the base port is 0).
+    /// The shard's listener: on the port it bound before, else on the
+    /// lowest port at or above the configured base that no shard of this
+    /// agent holds and that binds (or on any, when the base port is 0). A
+    /// port something else holds, another collection's agent on this node
+    /// or another process, is passed over.
     async fn bind_replica_listener(
         &self,
         placed: &PlacedShard,
     ) -> Result<tokio::net::TcpListener, String> {
         let base = self.inner.config.replica_listen;
-        let port = if placed.port != 0 {
-            placed.port
-        } else if base.port() == 0 {
-            0
-        } else {
-            let taken = self
-                .shards()
-                .values()
-                .filter(|shard| shard.placed.is_some())
-                .count() as u16;
-            base.port().saturating_add(taken)
+        let refusal = |port: u16, error: std::io::Error| {
+            format!(
+                "bind replica listener {}:{port} for shard {:?}: {error}",
+                base.ip(),
+                placed.shard_id
+            )
         };
-        tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), port))
-            .await
-            .map_err(|e| {
-                format!(
-                    "bind replica listener {}:{port} for shard {:?}: {e}",
-                    base.ip(),
-                    placed.shard_id
-                )
-            })
+        if placed.port != 0 || base.port() == 0 {
+            return tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), placed.port))
+                .await
+                .map_err(|error| refusal(placed.port, error));
+        }
+        let held = self.listener_ports();
+        for port in (base.port()..=u16::MAX).filter(|port| !held.contains(port)) {
+            match tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), port)).await {
+                Ok(listener) => return Ok(listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(error) => return Err(refusal(port, error)),
+            }
+        }
+        Err(format!(
+            "bind replica listener for shard {:?}: every port from {} up is in use",
+            placed.shard_id,
+            base.port()
+        ))
+    }
+
+    /// The listener ports of this agent's served shards, placed and
+    /// configured. A dropped shard is not among them: its port is free.
+    fn listener_ports(&self) -> BTreeSet<u16> {
+        self.shards()
+            .values()
+            .filter_map(|shard| listener_port(&shard.addr))
+            .collect()
     }
 
     fn spawn_server(
@@ -163,18 +183,28 @@ impl NodeAgent {
         }))
     }
 
-    /// Stop serving a removed placed shard and delete its directory.
-    pub(super) fn remove_placed(
+    /// Stop serving a removed placed shard and delete its directory. Its
+    /// listener and its signal lane are closed when this returns, so the
+    /// next shard can take both sockets of its port at once.
+    pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
-        if let Some(server) = shard.server {
-            server.abort();
+        for task in [shard.server, shard.signal_lane].into_iter().flatten() {
+            task.abort();
+            // The aborted task owns its socket, which is closed once the
+            // task has ended (aborted, or already over after a panic).
+            let _ = task.await;
         }
         drop(shard.node);
         let dir = self.shard_dir(shard_id);
         std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
         Ok(dir)
     }
+}
+
+/// The port of a listener address (`http(s)://host:port`).
+pub(super) fn listener_port(addr: &str) -> Option<u16> {
+    addr.rsplit_once(':')?.1.parse().ok()
 }

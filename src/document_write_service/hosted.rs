@@ -20,7 +20,7 @@ use crate::pb::{
     GetDocumentWriteTargetRequest,
 };
 use crate::raft::RaftHost;
-use crate::security::Principals;
+use crate::security::{BearerGate, Principals};
 use prost::Message;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -177,11 +177,12 @@ impl HostedDocumentWriteService {
         Ok(self)
     }
 
-    /// Use this builder when registering the adapter so tonic enforces the
-    /// request byte limit during decoding as well as at execution admission.
-    pub fn into_server(self) -> DocumentWriteServiceServer<Self> {
-        let max_bytes = self.inner.budget.max_request_bytes();
-        DocumentWriteServiceServer::new(self).max_decoding_message_size(max_bytes)
+    /// Use this builder when registering the adapter: the bearer token is
+    /// checked on the request head, and tonic enforces the request byte
+    /// limit during decoding as well as at execution admission.
+    pub fn into_server(self) -> BearerGate<DocumentWriteServiceServer<Self>> {
+        let inner = Arc::clone(&self.inner);
+        super::server::guarded(self, &inner.principals, inner.budget.max_request_bytes())
     }
 
     /// Arm a one-shot pause between the next call's lease and its grant.

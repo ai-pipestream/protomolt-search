@@ -23,7 +23,9 @@ opened each catalog under `Admin` permission before supplying it. The service
 does not discover, provision, activate, transfer, or replicate catalogs.
 `into_server` is the required registration path because it applies the
 configured maximum request size to tonic decoding as well as execution
-admission.
+admission, and because it checks the bearer token on the request head: a
+caller without a valid token is answered `UNAUTHENTICATED` before any of
+its request body is read.
 
 Both RPCs authenticate at the receiver and require current `Ingest` permission
 for the exact configured collection. Acceptance passes the receiver's

@@ -165,6 +165,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 }
 
 mod control;
+mod public_server;
 mod recent;
 mod search_service;
 mod search_set;
@@ -172,5 +173,6 @@ mod search_set;
 mod tests;
 
 pub use self::control::ClusterControlSet;
+pub use self::public_server::PublicSearchServer;
 use self::recent::*;
 pub use self::search_set::CollectionSet;

@@ -13,7 +13,7 @@ use crate::pb::{
     DocumentWriteRequest, DocumentWriteServiceLimits, DocumentWriteTarget,
     GetDocumentPublicationStatusRequest, GetDocumentWriteTargetRequest,
 };
-use crate::security::{Permit, Principals};
+use crate::security::{BearerGate, Permit, Principals};
 use prost::Message;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -59,6 +59,7 @@ macro_rules! impl_document_write_service {
 
 #[cfg(feature = "raft")]
 pub mod hosted;
+mod server;
 
 /// The admission limits every write service enforces, shared by the
 /// single-authority service and the hosted one: one validation, one pair
@@ -326,11 +327,12 @@ impl DocumentWriteServiceImpl {
         Ok(self)
     }
 
-    /// Use this builder when registering the adapter so tonic enforces the
-    /// request byte limit during decoding as well as at execution admission.
-    pub fn into_server(self) -> DocumentWriteServiceServer<Self> {
-        let max_bytes = self.inner.budget.max_request_bytes();
-        DocumentWriteServiceServer::new(self).max_decoding_message_size(max_bytes)
+    /// Use this builder when registering the adapter: the bearer token is
+    /// checked on the request head, and tonic enforces the request byte
+    /// limit during decoding as well as at execution admission.
+    pub fn into_server(self) -> BearerGate<DocumentWriteServiceServer<Self>> {
+        let inner = Arc::clone(&self.inner);
+        server::guarded(self, &inner.principals, inner.budget.max_request_bytes())
     }
 
     fn admit<T: Message>(

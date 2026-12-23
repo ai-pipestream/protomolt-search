@@ -78,6 +78,7 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("register node {:?}: {e}", self.inner.config.node_id))?
             .into_inner();
+        let lease = with_length(lease)?;
         *self.inner.lease.lock().expect("lease lock") = Some(lease.clone());
         self.inner
             .stats
@@ -101,7 +102,7 @@ impl NodeAgent {
         };
         match control.renew_node_lease(request).await {
             Ok(renewed) => {
-                let renewed = renewed.into_inner();
+                let renewed = with_length(renewed.into_inner())?;
                 *self.inner.lease.lock().expect("lease lock") = Some(renewed.clone());
                 self.inner.stats.renewals.fetch_add(1, Ordering::Relaxed);
                 Ok(renewed)
@@ -308,4 +309,19 @@ impl NodeAgent {
         }
         Ok(reported)
     }
+}
+
+/// A lease the node takes: one that states its length. Renewals are
+/// timed from the length alone, so a lease without one is not stored
+/// and the call fails, in place of renewing on a guess. A control plane
+/// built before leases stated their length sends none.
+fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
+    if lease.lease_ms == 0 {
+        return Err(format!(
+            "the control plane granted node {:?} a lease that states no length \
+             (a control plane older than this node sends none)",
+            lease.node_id
+        ));
+    }
+    Ok(lease)
 }

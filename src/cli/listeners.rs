@@ -101,9 +101,13 @@ pub(super) async fn serve_coordinator(
         .with_gauges(shard_gauges(node_services))
         .with_member_gauges(raft.member_gauges())
         .into_server(max);
+    let search = search_set
+        .into_server(max)
+        .max_search_message_size(cfg.max_search_message_bytes);
     let coord_base = windowed_server(cfg.tls.as_ref(), false)?
+        .max_concurrent_streams(cfg.max_concurrent_streams)
         .add_optional_service(control_set.map(|set| set.into_server(max)))
-        .add_service(search_set.into_server(max))
+        .add_service(search)
         .add_service(diagnostics);
     let coord_server = raft.on_write_listener(coord_base);
     handles.push(spawn_listener(coord_server, listener, &startup.shutdown_rx));

@@ -1,7 +1,7 @@
 //! Scan execution, floor publication, request limits, and streaming options.
 
 use crate::chunked::DEFAULT_CHUNK_BLOCKS;
-use crate::MAX_MESSAGE_BYTES;
+use crate::{MAX_MESSAGE_BYTES, MAX_SEARCH_MESSAGE_BYTES};
 
 use super::file::FileConfig;
 use super::option::Options;
@@ -32,6 +32,8 @@ pub(super) struct Floors {
 /// Request and message bounds, plus the startup demo query.
 pub(super) struct Limits {
     pub(super) max_message_bytes: usize,
+    pub(super) max_search_message_bytes: usize,
+    pub(super) max_concurrent_streams: u32,
     pub(super) max_k: u32,
     pub(super) signal_batch: u32,
     pub(super) max_rerank_bytes: u64,
@@ -117,6 +119,25 @@ fn mib_to_bytes(flag: &str, mib: u64) -> Result<u64, String> {
         .ok_or_else(|| format!("--{flag} {mib} overflows bytes"))
 }
 
+/// The query ceiling in bytes. Unset, it is the default or the large
+/// ceiling, whichever is smaller; set above the large ceiling it is refused.
+fn search_message_bytes(mib: Option<usize>, max_message_bytes: usize) -> Result<usize, String> {
+    let Some(mib) = mib else {
+        return Ok(MAX_SEARCH_MESSAGE_BYTES.min(max_message_bytes));
+    };
+    let bytes = mib
+        .checked_mul(1024 * 1024)
+        .filter(|bytes| *bytes > 0)
+        .ok_or_else(|| format!("--max-search-message-mib {mib} must be positive and fit bytes"))?;
+    if bytes > max_message_bytes {
+        return Err(format!(
+            "--max-search-message-mib {mib} is above --max-message-mib ({max_message_bytes} \
+             bytes), the ceiling of the calls that carry documents"
+        ));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Result<Limits, String> {
     let max_message_bytes = match o.value::<usize>("max-message-mib", file.max_message_mib)? {
         Some(mib) => mib
@@ -124,6 +145,15 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
             .ok_or_else(|| format!("--max-message-mib {mib} overflows bytes"))?,
         None => MAX_MESSAGE_BYTES,
     };
+    let max_search_message_bytes = search_message_bytes(
+        o.value("max-search-message-mib", file.max_search_message_mib)?,
+        max_message_bytes,
+    )?;
+    let max_concurrent_streams =
+        match o.value("max-concurrent-streams", file.max_concurrent_streams)? {
+            Some(n) => positive_u32("max-concurrent-streams", n, "0 would refuse every call")?,
+            None => crate::DEFAULT_MAX_CONCURRENT_STREAMS,
+        };
     let max_k = match o.value("max-k", file.max_k)? {
         Some(k) => positive_u32("max-k", k, "0 would refuse every query")?,
         None => crate::coordinator::DEFAULT_MAX_K,
@@ -138,6 +168,8 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
     };
     Ok(Limits {
         max_message_bytes,
+        max_search_message_bytes,
+        max_concurrent_streams,
         max_k,
         signal_batch,
         max_rerank_bytes,
