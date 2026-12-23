@@ -73,6 +73,33 @@ fn idf_is_positive_and_decreasing_in_df() {
     assert!(a > b && b > c && c > 0.0);
 }
 
+/// `idf` and `tf_norm` against values worked out by hand from the
+/// formulas, not from the code: the exhaustive oracles call these two, so
+/// nothing else would notice a change to either.
+#[test]
+fn idf_and_tf_norm_match_hand_computed_values() {
+    // idf = ln(1 + (N - df + 0.5) / (df + 0.5))
+    // N=3, df=1: ln(1 + 2.5/1.5) = ln(8/3)
+    assert!((idf(3, 1) - 0.980_829_253_011_726_2).abs() < 1e-15);
+    // N=100, df=1: ln(1 + 99.5/1.5) = ln(202/3)
+    assert!((idf(100, 1) - 4.209_655_408_733_095).abs() < 1e-14);
+    // N=10, df=10: ln(1 + 0.5/10.5) = ln(22/21), small and still positive
+    assert!((idf(10, 10) - 0.046_520_015_634_892_91).abs() < 1e-15);
+
+    // tf_norm = tf*(k1+1) / (tf + k1*(1 - b + b*dl/avgdl))
+    let p = Bm25Params { k1: 1.2, b: 0.75 };
+    // tf=3, dl=10, avgdl=5: 6.6 / (3 + 1.2*1.75) = 6.6/5.1 = 22/17
+    assert!((tf_norm(p, 3, 10, 5.0) - 22.0 / 17.0).abs() < 1e-15);
+    // a document of average length with tf=1 scores exactly 1
+    assert!((tf_norm(p, 1, 5, 5.0) - 1.0).abs() < 1e-15);
+    // b=0 drops length: tf=2, k1=1.2: 4.4/3.2 = 1.375
+    let flat = Bm25Params { k1: 1.2, b: 0.0 };
+    assert!((tf_norm(flat, 2, 1000, 5.0) - 1.375).abs() < 1e-15);
+    // k1=0 turns tf off: every matching document scores 1
+    let binary = Bm25Params { k1: 0.0, b: 0.75 };
+    assert_eq!(tf_norm(binary, 7, 3, 5.0), 1.0);
+}
+
 #[test]
 fn merge_stats_sums_shares() {
     let merged = merge_stats(&[

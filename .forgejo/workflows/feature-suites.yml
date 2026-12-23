@@ -1,0 +1,153 @@
+name: feature-suites
+
+# The suites the per-push rust-ci job does not build: everything behind the
+# `raft` and `fault-injection` features (the replicated control plane and
+# its crash-recovery harnesses), the `local-core` parity gate, and the
+# tests of the workspace crates under crates/. A build with these features
+# is a second full build of the engine, so this runs after each push to
+# main, nightly, and on request, not on every pull request push.
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+    inputs:
+      wipe_target:
+        description: Empty this workflow's target dir before building
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feature-suites-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: "4"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "5"
+  RUSTUP_MAX_RETRIES: "5"
+  # Its own target dir: the feature set differs from rust-ci's, so sharing
+  # would rebuild the engine back and forth.
+  CARGO_TARGET_DIR: /tmp/forgejo-ci/psearch-feature-suites-target
+  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/rustc-slots
+  PIPESTREAM_RUSTC_SLOTS: "12"
+  TARGET_DIR_CAP_GB: "60"
+  FEATURES: raft,tls,fault-injection
+
+jobs:
+  suites:
+    if: ${{ github.server_url != 'https://github.com' }}
+    # The library tests include the AVX-512 VBMI/VNNI dense kernels, as in
+    # rust-ci.
+    runs-on: avx512
+    steps:
+      - name: Require AVX-512 VBMI and VNNI on this runner
+        run: |
+          set -euo pipefail
+          grep -m1 'model name' /proc/cpuinfo || true
+          flags=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
+          missing=
+          for f in avx512f avx512bw avx512vbmi avx512_vnni; do
+            case "$flags" in *" $f "*) ;; *) missing="$missing $f" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::runner ${RUNNER_NAME:-unknown} lacks CPU flags:$missing; the avx512 label belongs only on hosts that expose them"
+            exit 1
+          fi
+          echo "avx512f avx512bw avx512vbmi avx512_vnni present on ${RUNNER_NAME:-unknown}"
+
+      # Full history: tests/code_hygiene compares rustdoc with the merge base
+      # with main and fails, by design, in a clone too shallow to hold it.
+      - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # The self-hosted runners map ubuntu-latest to the rokkon-ci image:
+      # root, no sudo, gcc and make but no rustup, protoc, or pkg-config.
+      # The job brings what it needs so it does not depend on the image.
+      - name: Install build prerequisites
+        run: |
+          set -euo pipefail
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
+          export DEBIAN_FRONTEND=noninteractive
+          $SUDO apt-get update
+          # libprotobuf-dev carries the well-known types the build script
+          # compiles against (google/protobuf/timestamp.proto and the
+          # descriptor); protobuf-compiler alone is only the binary.
+          $SUDO apt-get install -y --no-install-recommends \
+            protobuf-compiler libprotobuf-dev ripgrep curl ca-certificates git \
+            build-essential pkg-config cmake libssl-dev
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.98.0 --profile minimal
+          rustup default 1.98.0
+          echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/rustc-slot.sh" >> "$GITHUB_ENV"
+          rustc --version && cargo --version && protoc --version && rg --version | head -1
+
+      - name: Cap the shared target dir
+        run: |
+          set -euo pipefail
+          mkdir -p "$CARGO_TARGET_DIR"
+          used_gb=$(du -s --block-size=1G "$CARGO_TARGET_DIR" | cut -f1)
+          echo "shared target dir: ${used_gb}G (cap ${TARGET_DIR_CAP_GB}G)"
+          if [[ "${{ inputs.wipe_target || false }}" != true ]] && (( used_gb <= TARGET_DIR_CAP_GB )); then
+            exit 0
+          fi
+          # Wipe only under cargo's own build lock, so a cargo command of
+          # another job on this runner is never pulled out from under it.
+          mkdir -p "$CARGO_TARGET_DIR/debug"
+          exec 9>>"$CARGO_TARGET_DIR/debug/.cargo-lock"
+          if flock -n 9; then
+            find "$CARGO_TARGET_DIR" -mindepth 1 -maxdepth 1 ! -name debug -exec rm -rf {} +
+            find "$CARGO_TARGET_DIR/debug" -mindepth 1 -maxdepth 1 ! -name .cargo-lock -exec rm -rf {} +
+            echo "wiped the shared target dir"
+          else
+            echo "another job holds the target dir; not wiping this time"
+          fi
+
+      # Each suite is its own step and runs even when an earlier one failed,
+      # so one failure does not hide the rest.
+      - name: Library tests with raft and fault injection
+        if: success() || failure()
+        run: cargo test --locked --no-fail-fast --features "$FEATURES" --lib -- --test-threads=4
+
+      # The control-plane harnesses document a serial run (one Raft group,
+      # crash children and fixed ports per test): docs/control-authority-test-harness.md.
+      - name: Raft and crash-fault suites
+        if: success() || failure()
+        run: |
+          set -uo pipefail
+          failed=
+          for t in control_crash_faults control_raft_admission control_raft_crash_faults \
+                   control_raft_hosted_writes control_raft_migration control_raft_operator \
+                   control_raft_regressions control_raft_rotation control_raft_snapshots; do
+            echo "::group::$t"
+            cargo test --locked --features "$FEATURES" --test "$t" -- --test-threads=1 || failed="$failed $t"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failed suites:$failed"
+            exit 1
+          fi
+
+      - name: Workspace crates
+        if: success() || failure()
+        run: cargo test --locked --no-fail-fast --workspace --exclude pipestream-search
+
+      - name: local-core parity gate
+        if: success() || failure()
+        run: cargo test --locked --no-fail-fast --features local-core --test turbo_native_parity_gate
+
+      - name: Target dir size after the run
+        if: always()
+        run: du -sh "$CARGO_TARGET_DIR" || true
