@@ -311,22 +311,32 @@ impl SpladeFieldIndex {
     /// Evaluates top-`k` documents using 128-doc Block-Max upper bounds and
     /// `query_l1_slack` rounding slack so quantized pruning never drops a true
     /// top-`k` candidate within the calibration bound.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::score_top_k_with_floor`].
     pub fn score_top_k<F>(
         &self,
         query_weights: &[(String, f32)],
         query_l1_slack: f32,
         k: usize,
         admitted: F,
-    ) -> (Vec<(u32, f32)>, SpladeTraversalStats)
+    ) -> io::Result<(Vec<(u32, f32)>, SpladeTraversalStats)>
     where
         F: Fn(u32) -> bool,
     {
         let (hits, _, stats) =
-            self.score_top_k_with_floor(query_weights, query_l1_slack, 0.0, k, admitted);
-        (hits, stats)
+            self.score_top_k_with_floor(query_weights, query_l1_slack, 0.0, k, admitted)?;
+        Ok((hits, stats))
     }
 
     /// Evaluates top-`k` documents seeded with a monotonic cross-shard `initial_floor`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of encoding the query's terms, which
+    /// [`Self::insert_doc`] has already checked; an error here is an
+    /// index this type should not have built, and is never read as no hits.
     pub fn score_top_k_with_floor<F>(
         &self,
         query_weights: &[(String, f32)],
@@ -334,7 +344,7 @@ impl SpladeFieldIndex {
         initial_floor: f32,
         k: usize,
         admitted: F,
-    ) -> (Vec<(u32, f32)>, f32, SpladeTraversalStats)
+    ) -> io::Result<SpladeScored>
     where
         F: Fn(u32) -> bool,
     {
@@ -344,7 +354,7 @@ impl SpladeFieldIndex {
             0.0
         };
         if k == 0 || self.postings.is_empty() || query_weights.is_empty() {
-            return (Vec::new(), floor, SpladeTraversalStats::default());
+            return Ok((Vec::new(), floor, SpladeTraversalStats::default()));
         }
         let mut matched_terms: BTreeMap<&str, &[(u32, u16)]> = BTreeMap::new();
         for (term, weight) in query_weights {
@@ -357,24 +367,23 @@ impl SpladeFieldIndex {
             }
         }
         if matched_terms.is_empty() {
-            return (Vec::new(), floor, SpladeTraversalStats::default());
+            return Ok((Vec::new(), floor, SpladeTraversalStats::default()));
         }
         let encoded_len =
             self.encoded_len_for_terms(matched_terms.iter().map(|(&t, &p)| (t, p))) as usize;
         let mut buf = Vec::with_capacity(encoded_len);
-        if self
-            .write_terms(
-                matched_terms.len(),
-                matched_terms.iter().map(|(&t, &p)| (t, p)),
-                &mut buf,
-            )
-            .is_err()
-        {
-            return (Vec::new(), floor, SpladeTraversalStats::default());
-        }
-        let Ok(reader) = SpladeSectionReader::open(&buf) else {
-            return (Vec::new(), floor, SpladeTraversalStats::default());
-        };
-        reader.score_top_k_with_floor(query_weights, query_l1_slack, floor, k, admitted)
+        self.write_terms(
+            matched_terms.len(),
+            matched_terms.iter().map(|(&t, &p)| (t, p)),
+            &mut buf,
+        )?;
+        SpladeSectionReader::score_validated_with_floor(
+            &buf,
+            query_weights,
+            query_l1_slack,
+            floor,
+            k,
+            admitted,
+        )
     }
 }

@@ -20,7 +20,7 @@ fn block_skip_must_include_unaligned_query_terms() {
         idx.insert_doc(129, scale.to_bits(), &[("a".into(), 100)])
             .unwrap();
         let query = vec![("a".into(), 1.0), ("b".into(), 1.0)];
-        let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129);
+        let (hits, stats) = idx.score_top_k(&query, 0.0, 1, |d| d != 129).unwrap();
         assert_eq!(hits.first().map(|h| h.0), Some(2), "scale={scale}, hits={hits:?}, stats={stats:?}; doc 2 scores 11*scale, doc 0 scores 10*scale");
     }
 }
@@ -32,7 +32,9 @@ fn differing_document_scales_must_not_saturate_and_reverse_ranking() {
         .unwrap();
     idx.insert_doc(1, 0.00002_f32.to_bits(), &[("x".into(), 65535)])
         .unwrap();
-    let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true);
+    let (hits, _) = idx
+        .score_top_k(&[("x".into(), 1.0)], 0.0, 1, |_| true)
+        .unwrap();
     assert_eq!(
         hits[0].0, 1,
         "doc 1 has twice doc 0's calibrated impact; {hits:?}"
@@ -106,7 +108,9 @@ fn single_term_ties_and_admission_use_lower_live_doc_id() {
         idx.insert_doc(d, 1.0_f32.to_bits(), &[("x".into(), 10)])
             .unwrap();
     }
-    let (hits, _) = idx.score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2);
+    let (hits, _) = idx
+        .score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2)
+        .unwrap();
     assert_eq!(hits, vec![(2, 10.0), (3, 10.0), (4, 10.0)]);
 }
 
@@ -331,6 +335,6 @@ fn wand_pivot_bound_covers_different_float_accumulation_orders() {
     let mut query = vec![("t0".into(), 1.0)];
     query.extend((1..=8).map(|i| (format!("t{i}"), 0.6 * f32::EPSILON)));
     query.push(("z".into(), 1.0 + 7.0 * f32::EPSILON));
-    let (hits, _) = index.score_top_k(&query, 0.0, 1, |_| true);
+    let (hits, _) = index.score_top_k(&query, 0.0, 1, |_| true).unwrap();
     assert_eq!(hits, vec![(9, 1.0 + 8.0 * f32::EPSILON)]);
 }
