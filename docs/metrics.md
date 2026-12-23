@@ -170,7 +170,9 @@ therefore sums two phases; select the phase you mean.
     turbovec_request_errors_total{rpc="...",code="..."}
 
 Requests that ended in a gRPC error, by the canonical status code that
-left the handler (for a stream, the terminal `Err` it ended with):
+left the handler (for a stream, the terminal `Err` it ended with). A
+call the coordinator listener refuses on its request head for a missing
+or unknown bearer token never reaches a handler and is not counted here:
 
     invalid_argument  failed_precondition  not_found  resource_exhausted
     unavailable  deadline_exceeded  unauthenticated  permission_denied
