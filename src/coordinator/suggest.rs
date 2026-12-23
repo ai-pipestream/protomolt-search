@@ -1,5 +1,6 @@
 //! Distributed query suggestions and prefix dictionary limits.
 
+mod spellcheck;
 mod terms;
 
 use super::*;
@@ -17,6 +18,12 @@ pub const DEFAULT_TERM_SUGGEST_LIMIT: usize = 5;
 /// The largest edit bound a did-you-mean request may name.
 pub const MAX_TERM_SUGGEST_EDITS: u32 = 2;
 
+/// Maximum UTF-8 byte length of a `TermSuggestRequest.text` payload.
+pub const MAX_TERM_SUGGEST_TEXT_BYTES: usize = 8 * 1024;
+
+/// Maximum distinct analyzed query terms one `TermSuggest` request may scan.
+pub const MAX_TERM_SUGGEST_TERMS: usize = 32;
+
 /// Suggestions a `Suggest` request returns when `limit` is unset.
 pub const DEFAULT_SUGGEST_LIMIT: usize = 10;
 
@@ -30,7 +37,41 @@ pub const DEFAULT_SUGGEST_SCAN: usize = 100_000;
 /// The most dictionary terms one request may scan.
 pub const MAX_SUGGEST_SCAN: usize = 1_000_000;
 
+type SuggestJoinSet =
+    tokio::task::JoinSet<(usize, Result<crate::pb::SuggestTermsResponse, Status>)>;
+
+pub(in crate::coordinator::suggest) type DictionaryUnion =
+    std::collections::BTreeMap<String, (u64, u32)>;
+
 impl CoordinatorServiceImpl {
+    /// Maximum UTF-8 byte length accepted by `SearchService.TermSuggest`.
+    pub const MAX_TERM_SUGGEST_TEXT_BYTES: usize = MAX_TERM_SUGGEST_TEXT_BYTES;
+
+    /// Maximum distinct analyzed query terms accepted by `SearchService.TermSuggest`.
+    pub const MAX_TERM_SUGGEST_TERMS: usize = MAX_TERM_SUGGEST_TERMS;
+
+    pub(in crate::coordinator::suggest) fn surface_lexicon_for(
+        &self,
+        field: &str,
+    ) -> Option<&crate::turbo_bridge::query_plan::SharedSurfaceLexicon> {
+        self.field_surface_lexicons
+            .as_ref()
+            .and_then(|by_field| by_field.get(field))
+            .or(self.surface_lexicon.as_ref())
+            .map(Arc::as_ref)
+    }
+
+    pub(in crate::coordinator::suggest) fn spellchecker_for(
+        &self,
+        field: &str,
+    ) -> Option<&turbo_client::QuerySpellchecker> {
+        self.field_spellcheckers
+            .as_ref()
+            .and_then(|by_field| by_field.get(field))
+            .or(self.spellchecker.as_ref())
+            .map(Arc::as_ref)
+    }
+
     /// Autocomplete over one field's dictionary: normalize the prefix under the
     /// field's char filters (without stemming), union per-shard dictionary hits
     /// summing posting `df`, and rank by `(df desc, term asc)`, refusing if any
@@ -67,14 +108,18 @@ impl CoordinatorServiceImpl {
         }
         let field = req.field.as_str();
         let normalized = crate::analyzer::normalize_prefix(&req.prefix, req.analysis.as_ref())?;
+        let lexicon = self.surface_lexicon_for(field);
+        let extra_stems = lexicon
+            .map(|lex| extra_lexicon_stems(lex, &normalized, limit))
+            .unwrap_or_default();
         let tasks = self.spawn_suggest_terms(field, &normalized, max_scan)?;
-        let (mut union, tombstoned) = self
-            .union_suggest_terms(tasks, field, &normalized, max_scan)
-            .await?;
-        self.resolve_lexicon_stems(field, &normalized, limit, &mut union)
-            .await?;
-        let (suggestions, dictionary_terms_with_prefix) =
-            self.rank_suggestions(&normalized, union, limit);
+        let ((mut union, tombstoned), extra_union) = tokio::try_join!(
+            self.union_suggest_terms(tasks, field, &normalized, max_scan),
+            self.query_field_term_stats(field, &extra_stems),
+        )?;
+        let dictionary_terms_with_prefix = union.len() as u64;
+        union.extend(extra_union);
+        let suggestions = rank_suggestions(lexicon, &normalized, union, limit);
         Ok(Response::new(crate::pb::SuggestResponse {
             suggestions,
             dictionary_terms_with_prefix,
@@ -87,9 +132,9 @@ impl CoordinatorServiceImpl {
         field: &str,
         normalized: &str,
         max_scan: usize,
-    ) -> Result<Vec<(usize, SuggestTask)>, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for (i, node) in self.node_addrs.iter().enumerate() {
+    ) -> Result<SuggestJoinSet, Status> {
+        let mut tasks = SuggestJoinSet::new();
+        for (shard, node) in self.node_addrs.iter().enumerate() {
             let mut client = self.node_client(node)?;
             let request = crate::pb::SuggestTermsRequest {
                 visibility: self.document_visibility.clone(),
@@ -97,12 +142,12 @@ impl CoordinatorServiceImpl {
                 prefix: normalized.to_string(),
                 max_scan: max_scan as u64,
             };
-            tasks.push((
-                i,
-                tokio::spawn(
-                    async move { client.suggest_terms(request).await.map(|r| r.into_inner()) },
-                ),
-            ));
+            tasks.spawn(async move {
+                (
+                    shard,
+                    client.suggest_terms(request).await.map(|r| r.into_inner()),
+                )
+            });
         }
         Ok(tasks)
     }
@@ -111,28 +156,27 @@ impl CoordinatorServiceImpl {
     /// any shard's df counts tombstoned rows.
     async fn union_suggest_terms(
         &self,
-        tasks: Vec<(usize, SuggestTask)>,
+        mut tasks: SuggestJoinSet,
         field: &str,
         normalized: &str,
         max_scan: usize,
     ) -> Result<(DictionaryUnion, bool), Status> {
-        let mut union: std::collections::BTreeMap<String, (u64, u32)> =
-            std::collections::BTreeMap::new();
+        let mut union = DictionaryUnion::new();
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut known = false;
         let mut tombstoned = false;
-        for (shard, task) in tasks {
-            let resp = task
-                .await
-                .map_err(|e| Status::internal(format!("suggest task failed: {e}")))??;
+        while let Some(joined) = tasks.join_next().await {
+            let (shard, res) =
+                joined.map_err(|e| Status::internal(format!("suggest task failed: {e}")))?;
+            let resp = res?;
             tombstoned |= resp.tombstoned_rows > 0;
             scope.validate_echo(&resp.visibility_fingerprint, &resp.visibility_columns_known)?;
-            for (known, present) in visibility_known
+            for (known_col, present) in visibility_known
                 .iter_mut()
                 .zip(&resp.visibility_columns_known)
             {
-                *known |= present;
+                *known_col |= present;
             }
             if !resp.known {
                 continue;
@@ -170,52 +214,14 @@ impl CoordinatorServiceImpl {
         Ok((union, tombstoned))
     }
 
-    /// The top `limit` suggestions and the dictionary term count under the
-    /// prefix.
-    fn rank_suggestions(
-        &self,
-        normalized: &str,
-        union: DictionaryUnion,
-        limit: usize,
-    ) -> (Vec<crate::pb::Suggestion>, u64) {
-        if let Some(lexicon) = self.surface_lexicon.as_deref() {
-            let view = lexicon.view();
-            let resolved = crate::turbo_bridge::query_plan::resolve_stemmed_suggestions(
-                &view, normalized, &union, limit,
-            );
-            let count = (resolved.len().max(union.len())) as u64;
-            (resolved, count)
-        } else {
-            let count = union.len() as u64;
-            let mut ranked: Vec<(String, (u64, u32))> = union.into_iter().collect();
-            // df descending; the map's byte order breaks ties (stable sort).
-            ranked.sort_by_key(|(_, (df, _))| std::cmp::Reverse(*df));
-            ranked.truncate(limit);
-            (
-                ranked
-                    .into_iter()
-                    .map(|(term, (df, shards))| crate::pb::Suggestion { term, df, shards })
-                    .collect(),
-                count,
-            )
-        }
-    }
-
-    /// Populate `union` with live `(df, shards)` from `field` for surface-lexicon
-    /// stems that do not start with `normalized` and were outside the prefix scan.
-    async fn resolve_lexicon_stems(
+    /// Query live `(df, shards)` in `field` across all shards for `terms`.
+    pub(in crate::coordinator::suggest) async fn query_field_term_stats(
         &self,
         field: &str,
-        normalized: &str,
-        limit: usize,
-        union: &mut DictionaryUnion,
-    ) -> Result<(), Status> {
-        let Some(lexicon) = self.surface_lexicon.as_deref() else {
-            return Ok(());
-        };
-        let extra_stems = extra_lexicon_stems(lexicon, normalized, limit, union);
-        if extra_stems.is_empty() {
-            return Ok(());
+        terms: &[String],
+    ) -> Result<DictionaryUnion, Status> {
+        if terms.is_empty() {
+            return Ok(DictionaryUnion::new());
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let request = TermStatsRequest {
@@ -224,13 +230,13 @@ impl CoordinatorServiceImpl {
             terms: Vec::new(),
             fields: vec![crate::pb::FieldTerms {
                 field: field.to_string(),
-                terms: extra_stems.clone(),
+                terms: terms.to_vec(),
             }],
         };
         let replies = self
             .ask_shards(
                 crate::pb::QueryStage::Lexical,
-                "suggest stem statistics",
+                "suggest term statistics",
                 0..self.node_addrs.len(),
                 |_, mut client| {
                     let request = request.clone();
@@ -238,43 +244,67 @@ impl CoordinatorServiceImpl {
                 },
             )
             .await?;
+        let mut out = DictionaryUnion::new();
         let mut visibility_known = vec![false; scope.column_count()];
         for (_, resp) in replies {
             scope.validate_response(&resp)?;
-            for (known, present) in visibility_known
+            for (known_col, present) in visibility_known
                 .iter_mut()
                 .zip(&resp.visibility_columns_known)
             {
-                *known |= present;
+                *known_col |= present;
             }
             let Some(stats) = resp.field_stats.first() else {
                 return Err(Status::internal(
                     "shard returned no field stats for suggest",
                 ));
             };
-            if stats.doc_frequencies.len() != extra_stems.len() {
-                return Err(Status::internal("shard suggest stem df length mismatch"));
+            if stats.doc_frequencies.len() != terms.len() {
+                return Err(Status::internal("shard suggest term df length mismatch"));
             }
             if !stats.known {
                 continue;
             }
-            for (stem, &df) in extra_stems.iter().zip(&stats.doc_frequencies) {
+            for (term, &df) in terms.iter().zip(&stats.doc_frequencies) {
                 if df > 0 {
-                    let slot = union.entry(stem.clone()).or_insert((0, 0));
+                    let slot = out.entry(term.clone()).or_insert((0, 0));
                     slot.0 += u64::from(df);
                     slot.1 += 1;
                 }
             }
         }
-        self.check_visibility_columns(&visibility_known)
+        self.check_visibility_columns(&visibility_known)?;
+        Ok(out)
     }
 }
 
-type SuggestTask = tokio::task::JoinHandle<Result<crate::pb::SuggestTermsResponse, Status>>;
+fn rank_suggestions(
+    lexicon: Option<&crate::turbo_bridge::query_plan::SharedSurfaceLexicon>,
+    normalized: &str,
+    union: DictionaryUnion,
+    limit: usize,
+) -> Vec<crate::pb::Suggestion> {
+    if let Some(lexicon) = lexicon {
+        let view = lexicon.view();
+        crate::turbo_bridge::query_plan::resolve_stemmed_suggestions(
+            &view, normalized, &union, limit,
+        )
+    } else {
+        let mut ranked: Vec<(String, (u64, u32))> = union.into_iter().collect();
+        // df descending; the map's byte order breaks ties (stable sort).
+        ranked.sort_by_key(|(_, (df, _))| std::cmp::Reverse(*df));
+        ranked.truncate(limit);
+        ranked
+            .into_iter()
+            .map(|(term, (df, shards))| crate::pb::Suggestion { term, df, shards })
+            .collect()
+    }
+}
 
-type DictionaryUnion = std::collections::BTreeMap<String, (u64, u32)>;
-
-fn resolve_suggest_limit(raw: u32, default: usize) -> Result<usize, Status> {
+pub(in crate::coordinator::suggest) fn resolve_suggest_limit(
+    raw: u32,
+    default: usize,
+) -> Result<usize, Status> {
     let limit = match raw as usize {
         0 => default,
         n if n > MAX_SUGGEST_LIMIT => {
@@ -287,7 +317,7 @@ fn resolve_suggest_limit(raw: u32, default: usize) -> Result<usize, Status> {
     Ok(limit)
 }
 
-fn resolve_suggest_scan(raw: u64) -> Result<usize, Status> {
+pub(in crate::coordinator::suggest) fn resolve_suggest_scan(raw: u64) -> Result<usize, Status> {
     let max_scan = match raw {
         0 => DEFAULT_SUGGEST_SCAN,
         n if n > MAX_SUGGEST_SCAN as u64 => {
@@ -304,12 +334,11 @@ fn extra_lexicon_stems(
     lexicon: &crate::turbo_bridge::query_plan::SharedSurfaceLexicon,
     normalized: &str,
     limit: usize,
-    union: &DictionaryUnion,
 ) -> Vec<String> {
     let view = lexicon.view();
     let mut stems = std::collections::BTreeSet::new();
     for comp in view.suggest_prefix(normalized, limit.saturating_mul(4).max(32)) {
-        if !comp.stem.starts_with(normalized) && !union.contains_key(comp.stem) {
+        if !comp.stem.starts_with(normalized) {
             stems.insert(comp.stem.to_string());
         }
     }

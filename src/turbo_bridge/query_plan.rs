@@ -7,7 +7,7 @@ use tonic::Status;
 use super::{NlpColumnSpec, MICROS_PER_SECOND};
 use crate::pb::{
     self, filter_bound::Value as V, filter_expr::Expr as E, FilterBound, FilterExpr, Suggestion,
-    SynonymExpansion, TermCandidate, TermSuggestion,
+    SynonymExpansion,
 };
 use turbo_client::{QueryComparisonOp as Op, StructuredFilterPayload as P, StructuredFilterPlan};
 
@@ -415,31 +415,34 @@ pub fn resolve_stemmed_suggestions(
         .collect()
 }
 
-/// Return contextual bigram corrections as [`TermSuggestion`] entries in query order.
-pub fn spellcheck_query_terms(
+/// Contextual token edit proposed by [`turbo_client::QuerySpellchecker`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextualSpellEdit {
+    /// Original query surface token.
+    pub original: String,
+    /// Contextually selected replacement surface token.
+    pub replacement: String,
+    /// Edit distance between `original` and `replacement`.
+    pub distance: u32,
+}
+
+/// Evaluate contextual bigram corrections for `query_text`.
+pub fn spellcheck_query_edits(
     checker: &turbo_client::QuerySpellchecker,
     query_text: &str,
-    limit: usize,
-) -> Option<(String, Vec<TermSuggestion>)> {
+) -> Option<(String, Vec<ContextualSpellEdit>)> {
     let res = checker.check_query(query_text, &[]);
-    if !res.did_change {
+    if !res.did_change || res.edits.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(res.edits.len());
-    for edit in res.edits {
-        let mut candidates = vec![TermCandidate {
-            term: edit.replacement.clone(),
-            df: 1,
+    let edits = res
+        .edits
+        .into_iter()
+        .map(|edit| ContextualSpellEdit {
+            original: edit.original,
+            replacement: edit.replacement,
             distance: edit.edit_distance,
-            shards: 1,
-        }];
-        candidates.truncate(limit.max(1));
-        out.push(TermSuggestion {
-            term: edit.original,
-            df: 0,
-            candidates,
-            dictionary_terms_scanned: 1,
-        });
-    }
-    Some((res.corrected_query, out))
+        })
+        .collect();
+    Some((res.corrected_query, edits))
 }

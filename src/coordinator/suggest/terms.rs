@@ -1,5 +1,6 @@
 //! Did-you-mean term suggestions over the fleet's dictionaries.
 
+use super::spellcheck::SpellcheckMerge;
 use super::*;
 
 /// The request's bounds with their defaults applied.
@@ -52,10 +53,23 @@ fn require_term_suggest_inputs(req: &crate::pb::TermSuggestRequest) -> Result<()
     if req.text.trim().is_empty() {
         return Err(Status::invalid_argument("term suggestions need text"));
     }
+    if req.text.len() > MAX_TERM_SUGGEST_TEXT_BYTES {
+        return Err(Status::invalid_argument(format!(
+            "term suggest text of {} bytes exceeds the maximum {MAX_TERM_SUGGEST_TEXT_BYTES}",
+            req.text.len()
+        )));
+    }
     Ok(())
 }
 
-type TermScanTask = (usize, usize, String, SuggestTask);
+struct TermScanReply {
+    term_idx: usize,
+    shard: usize,
+    scan: String,
+    response: Result<crate::pb::SuggestTermsResponse, Status>,
+}
+
+type TermScanJoinSet = tokio::task::JoinSet<TermScanReply>;
 
 /// One suggestion per analyzed term: its own df, and candidates unless the
 /// term is shorter than the prefix or already indexed (outside ALWAYS mode).
@@ -127,12 +141,21 @@ impl CoordinatorServiceImpl {
         let always = req.mode == crate::pb::TermSuggestMode::Always as i32;
         let field = req.field.clone();
         let terms = self.term_suggest_terms(&req).await?;
-        let tasks = self.spawn_term_scans(&terms, &field, &bounds)?;
+        let (tasks, scan_prefixes) = self.spawn_term_scans(&terms, &field, &bounds)?;
         let (unions, tombstoned) = self
             .union_term_scans(tasks, &terms, &field, bounds.max_scan)
             .await?;
         let mut out = term_suggestions(&terms, &unions, &field, &bounds, always)?;
-        self.merge_spellcheck(&mut out, &req.text, bounds.limit, always);
+        let merge_ctx = SpellcheckMerge {
+            field: &field,
+            text: &req.text,
+            analysis: req.analysis.as_ref(),
+            scan_prefixes: &scan_prefixes,
+            unions: &unions,
+            limit: bounds.limit,
+            always,
+        };
+        self.merge_spellcheck(&mut out, &merge_ctx).await?;
         Ok(Response::new(crate::pb::TermSuggestResponse {
             terms: out,
             df_includes_tombstoned_rows: tombstoned,
@@ -156,6 +179,13 @@ impl CoordinatorServiceImpl {
                 terms.push(term);
             }
         }
+        if terms.len() > MAX_TERM_SUGGEST_TERMS {
+            return Err(Status::invalid_argument(format!(
+                "term suggest query analyzes to {} distinct terms, exceeding the maximum \
+                 {MAX_TERM_SUGGEST_TERMS}",
+                terms.len()
+            )));
+        }
         Ok(terms)
     }
 
@@ -166,14 +196,15 @@ impl CoordinatorServiceImpl {
         terms: &[String],
         field: &str,
         bounds: &TermSuggestBounds,
-    ) -> Result<Vec<TermScanTask>, Status> {
+    ) -> Result<(TermScanJoinSet, Vec<String>), Status> {
         let TermSuggestBounds {
             prefix_length,
             max_scan,
             ..
         } = *bounds;
-        let mut tasks = Vec::with_capacity(terms.len() * self.node_addrs.len());
-        for (ti, term) in terms.iter().enumerate() {
+        let mut tasks = TermScanJoinSet::new();
+        let mut scan_prefixes = Vec::with_capacity(terms.len());
+        for (term_idx, term) in terms.iter().enumerate() {
             let prefix: String = term.chars().take(prefix_length).collect();
             let scan = if term.chars().count() >= prefix_length {
                 prefix
@@ -188,24 +219,27 @@ impl CoordinatorServiceImpl {
                     prefix: scan.clone(),
                     max_scan: max_scan as u64,
                 };
-                tasks.push((
-                    ti,
-                    shard,
-                    scan.clone(),
-                    tokio::spawn(async move {
-                        client.suggest_terms(request).await.map(|r| r.into_inner())
-                    }),
-                ));
+                let scan_label = scan.clone();
+                tasks.spawn(async move {
+                    let response = client.suggest_terms(request).await.map(|r| r.into_inner());
+                    TermScanReply {
+                        term_idx,
+                        shard,
+                        scan: scan_label,
+                        response,
+                    }
+                });
             }
+            scan_prefixes.push(scan);
         }
-        Ok(tasks)
+        Ok((tasks, scan_prefixes))
     }
 
     /// Each term's dictionary union, plus whether any shard's df counts
     /// tombstoned rows.
     async fn union_term_scans(
         &self,
-        tasks: Vec<TermScanTask>,
+        mut tasks: TermScanJoinSet,
         terms: &[String],
         field: &str,
         max_scan: usize,
@@ -215,17 +249,17 @@ impl CoordinatorServiceImpl {
         let mut visibility_known = vec![false; scope.column_count()];
         let mut known = false;
         let mut tombstoned = false;
-        for (ti, shard, scan, task) in tasks {
-            let resp = task
-                .await
-                .map_err(|e| Status::internal(format!("term suggest task failed: {e}")))??;
+        while let Some(joined) = tasks.join_next().await {
+            let reply =
+                joined.map_err(|e| Status::internal(format!("term suggest task failed: {e}")))?;
+            let resp = reply.response?;
             tombstoned |= resp.tombstoned_rows > 0;
             scope.validate_echo(&resp.visibility_fingerprint, &resp.visibility_columns_known)?;
-            for (known, present) in visibility_known
+            for (known_col, present) in visibility_known
                 .iter_mut()
                 .zip(&resp.visibility_columns_known)
             {
-                *known |= present;
+                *known_col |= present;
             }
             if !resp.known {
                 continue;
@@ -233,14 +267,14 @@ impl CoordinatorServiceImpl {
             known = true;
             if resp.count as usize > max_scan {
                 return Err(Status::invalid_argument(format!(
-                    "prefix {scan:?} of term {:?} on field {field:?} matches {} dictionary \
-                     terms on shard {shard}; the scan bound is {max_scan} (raise max_scan \
+                    "prefix {:?} of term {:?} on field {field:?} matches {} dictionary \
+                     terms on shard {}; the scan bound is {max_scan} (raise max_scan \
                      up to {MAX_SUGGEST_SCAN}, or raise prefix_length)",
-                    terms[ti], resp.count
+                    reply.scan, terms[reply.term_idx], resp.count, reply.shard
                 )));
             }
             for entry in resp.entries {
-                let slot = unions[ti].entry(entry.term).or_insert((0, 0));
+                let slot = unions[reply.term_idx].entry(entry.term).or_insert((0, 0));
                 slot.0 += entry.df;
                 slot.1 += 1;
             }
@@ -252,36 +286,5 @@ impl CoordinatorServiceImpl {
             )));
         }
         Ok((unions, tombstoned))
-    }
-
-    /// Put the spellchecker's contextual candidates ahead of the dictionary
-    /// ones for terms the index does not hold (or all terms in ALWAYS mode).
-    fn merge_spellcheck(
-        &self,
-        out: &mut Vec<crate::pb::TermSuggestion>,
-        text: &str,
-        limit: usize,
-        always: bool,
-    ) {
-        if let Some(checker) = self.spellchecker.as_deref() {
-            if let Some((_, contextual)) =
-                crate::turbo_bridge::query_plan::spellcheck_query_terms(checker, text, limit)
-            {
-                for ctx in contextual {
-                    if let Some(existing) = out.iter_mut().find(|t| t.term == ctx.term) {
-                        if existing.df == 0 || always {
-                            for cand in ctx.candidates {
-                                if !existing.candidates.iter().any(|c| c.term == cand.term) {
-                                    existing.candidates.insert(0, cand);
-                                }
-                            }
-                            existing.candidates.truncate(limit);
-                        }
-                    } else {
-                        out.push(ctx);
-                    }
-                }
-            }
-        }
     }
 }
