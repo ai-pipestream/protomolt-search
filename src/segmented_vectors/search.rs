@@ -198,6 +198,7 @@ impl StreamState {
         (base, image): (usize, &VectorIndex),
         queries: &[f32],
         part_options: VectorSearchOptions<'_>,
+        chunk_rows: Option<usize>,
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<(), VectorError> {
@@ -214,7 +215,7 @@ impl StreamState {
                 );
                 let outward = VectorStreamBatch {
                     query_index: batch.query_index,
-                    block_base: batch.block_base,
+                    block_base: base + batch.block_base,
                     scores: batch.scores,
                     slots: &remapped,
                 };
@@ -227,12 +228,21 @@ impl StreamState {
                 state.note(verdict);
                 verdict
             };
-            image.try_search_streaming_controlled(
-                queries,
-                part_options,
-                &mut part_sink,
-                &mut part_control,
-            )?
+            match chunk_rows {
+                Some(rows) => image.try_search_streaming_chunked_controlled(
+                    queries,
+                    part_options,
+                    rows,
+                    &mut part_sink,
+                    &mut part_control,
+                )?,
+                None => image.try_search_streaming_controlled(
+                    queries,
+                    part_options,
+                    &mut part_sink,
+                    &mut part_control,
+                )?,
+            }
         };
         self.emitted += summary.emitted;
         self.units += summary.units_scanned;
@@ -286,6 +296,58 @@ impl StreamState {
             floor_pruned: self.floor_pruned,
         }
     }
+}
+
+pub(super) fn stream_segmented_parts(
+    (provider, chunk_rows): (&super::SegmentedProvider, Option<usize>),
+    queries: &[f32],
+    options: VectorSearchOptions<'_>,
+    sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+    control: &mut dyn FnMut() -> VectorStreamControl,
+) -> Result<VectorStreamSummary, VectorError> {
+    use crate::vector::VectorProvider;
+    let dim = provider
+        .dimension()
+        .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
+    let nq = queries.len().checked_div(dim).unwrap_or(0);
+    let search_images = provider.search_images();
+    let mut state = StreamState::new(&options, search_images.len() as u32);
+    let shard_eligible = if options.floor_prune.is_some() {
+        options.allow.map_or_else(|| provider.len(), |m| m.count())
+    } else {
+        0
+    };
+    for (base, rows, image) in search_images {
+        let allow = match options.allow {
+            Some(allow) => match allow.slice(base, base + rows) {
+                Some(part) => Some(part),
+                None => {
+                    state.note_skipped();
+                    continue;
+                }
+            },
+            None => None,
+        };
+        if state.is_stopped() {
+            continue;
+        }
+        let part_options = segment_options(
+            &options,
+            allow.as_ref().map(|part| part.as_mask()),
+            state.current_floor(),
+            rows,
+            shard_eligible,
+        );
+        state.run_part(
+            (base, image),
+            queries,
+            part_options,
+            chunk_rows,
+            sink,
+            control,
+        )?;
+    }
+    Ok(state.into_summary(nq))
 }
 
 #[cfg(test)]

@@ -310,6 +310,55 @@ impl ExactVectorStore {
         }
     }
 
+    /// Whether every physical row in `0..self.len()` holds an FP32 vector
+    /// without document-only segment gaps.
+    pub fn is_dense(&self) -> bool {
+        StoreView::from_store(self).dense
+    }
+
+    /// Return the first slot in non-decreasing `slots` that holds no FP32
+    /// vector, or `None` when every requested slot is present.
+    ///
+    /// Requires `slots.is_sorted()`. Dense stores check only the final slot in
+    /// `O(1)` (`O(log |slots|)` to locate an out-of-bounds suffix); sparse
+    /// segmented stores advance a monotonic segment cursor in `O(|slots|)`.
+    pub fn first_missing_sorted(&self, slots: &[usize]) -> Option<usize> {
+        debug_assert!(
+            slots.is_sorted(),
+            "first_missing_sorted requires non-decreasing slots"
+        );
+        let view = StoreView::from_store(self);
+        if view.dense {
+            return if slots.last().is_none_or(|&last| last < view.total_len) {
+                None
+            } else {
+                Some(slots[slots.partition_point(|&s| s < view.total_len)])
+            };
+        }
+        let mut cursor = StoreCursor::new(view);
+        slots
+            .iter()
+            .copied()
+            .find(|&slot| cursor.resolve_monotonic(slot).is_none())
+    }
+
+    /// Retain only slots that hold an FP32 vector, preserving caller order.
+    pub(crate) fn filter_present_slots(&self, mut slots: Vec<usize>) -> Vec<usize> {
+        let view = StoreView::from_store(self);
+        if view.dense {
+            let len = view.total_len;
+            slots.retain(|&slot| slot < len);
+            return slots;
+        }
+        if slots.is_sorted() {
+            let mut cursor = StoreCursor::new(view);
+            slots.retain(|&slot| cursor.resolve_monotonic(slot).is_some());
+            return slots;
+        }
+        slots.retain(|&slot| self.contains_row(slot));
+        slots
+    }
+
     /// Read all FP32 rows in [from, to) for sealing or reconstruction. Invalid
     /// ranges and short reads refuse the entire result instead of returning a
     /// partial range or synthesizing vector coordinates.

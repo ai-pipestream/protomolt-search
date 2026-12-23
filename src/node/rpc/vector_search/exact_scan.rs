@@ -78,7 +78,7 @@ pub(super) fn collect_checked_chunk_slots(
         Some(bits) => slots.extend(bits.iter_range(start, end)),
         None => slots.extend(start..end),
     }
-    if let Some(&missing) = slots.iter().find(|&&slot| !exact.contains_row(slot)) {
+    if let Some(missing) = exact.first_missing_sorted(slots) {
         return Err(Status::failed_precondition(format!(
             "exact-vector sidecar is missing admitted live vector row {}",
             slot_offset + missing as u64

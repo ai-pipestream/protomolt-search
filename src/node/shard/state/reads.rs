@@ -219,23 +219,38 @@ impl ShardState {
             },
             ..Default::default()
         };
+        let admits = |slot: usize| -> bool {
+            !self.live_docs.is_deleted(slot)
+                && (!restricted
+                    || store.is_some_and(|store| {
+                        slot < store.next_doc_id() as usize
+                            && filter.passes(slot as u32, &ShardNumericRead(store))
+                    }))
+        };
+        if ids.is_sorted() {
+            let lo = ids.partition_point(|&id| id < offset);
+            let tail = &ids[lo..];
+            let hi = tail
+                .partition_point(|&id| usize::try_from(id - offset).is_ok_and(|slot| slot < rows));
+            let owned = &tail[..hi];
+            let mut out = Vec::with_capacity(owned.len());
+            let mut prev = None;
+            for &id in owned {
+                if prev.replace(id) != Some(id) {
+                    let slot = (id - offset) as usize;
+                    if admits(slot) {
+                        out.push(slot);
+                    }
+                }
+            }
+            return Ok(out);
+        }
         let mut seen = std::collections::HashSet::new();
         Ok(ids
             .iter()
             .filter_map(|&id| {
                 let slot = usize::try_from(id.checked_sub(offset)?).ok()?;
-                if slot >= rows || self.live_docs.is_deleted(slot) || !seen.insert(slot) {
-                    return None;
-                }
-                if restricted
-                    && store.is_none_or(|store| {
-                        slot >= store.next_doc_id() as usize
-                            || !filter.passes(slot as u32, &ShardNumericRead(store))
-                    })
-                {
-                    return None;
-                }
-                Some(slot)
+                (slot < rows && seen.insert(slot) && admits(slot)).then_some(slot)
             })
             .collect())
     }
