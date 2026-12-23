@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tonic::{Request, Status};
 
 use super::CoordinatorServiceImpl;
-use crate::pb::GetDocumentsRequest;
+use crate::pb::{GetDocumentsRequest, GetDocumentsResponse};
 use crate::turbo_bridge::rerank::RerankCandidate;
+
+type RerankShardReply = (usize, HashSet<u64>, Result<GetDocumentsResponse, Status>);
 
 impl CoordinatorServiceImpl {
     /// Fetch stored text, sentence spans, and lineage in shortlist order.
@@ -40,7 +42,10 @@ impl CoordinatorServiceImpl {
         finish_deadline_us: u64,
     ) -> Result<Vec<RerankCandidate>, Status> {
         let remaining = crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?;
-        let coordinator = self.request_snapshot().unwrap_or_else(|| self.clone());
+        let coordinator = match self.query_read_versions {
+            Some(_) => self.clone(),
+            None => self.request_snapshot().unwrap_or_else(|| self.clone()),
+        };
         let fetch =
             coordinator.fetch_rerank_candidates_inner(hit_scores, shard_owners, finish_deadline_us);
         let result = match remaining {
@@ -68,21 +73,68 @@ impl CoordinatorServiceImpl {
         shard_owners: &HashMap<u64, usize>,
         finish_deadline_us: u64,
     ) -> Result<Vec<RerankCandidate>, Status> {
+        if let Some(fields) = &self.field_permissions {
+            fields.rerank_candidates()?;
+        }
         if hit_scores.is_empty() {
             return Ok(Vec::new());
         }
-        let per_shard = rerank_fetch_plan(hit_scores, shard_owners, self.node_addrs.len());
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let mut visibility_known = vec![false; scope.column_count()];
+        let mut tasks = self.spawn_rerank_fetches(hit_scores, shard_owners, finish_deadline_us)?;
 
+        let mut shard_replies = BTreeMap::new();
+        while let Some(joined) = tasks.join_next().await {
+            let (shard, requested, response) = joined.map_err(|err| {
+                Status::internal(format!("rerank candidate fetch task failed: {err}"))
+            })?;
+            shard_replies.insert(shard, (requested, response?));
+        }
+
+        let mut seen_docs = HashSet::new();
+        let mut responses = BTreeMap::new();
+        for (shard, (requested, response)) in shard_replies {
+            self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
+            for doc in &response.documents {
+                if !requested.contains(&doc.doc_id) || !seen_docs.insert(doc.doc_id) {
+                    return Err(Status::failed_precondition(
+                        "rerank candidate fetch returned an unrequested or duplicate document",
+                    ));
+                }
+            }
+            responses.insert(shard, response.documents);
+        }
+        self.check_visibility_columns(&visibility_known)?;
+        Ok(assemble_rerank_candidates(hit_scores, responses))
+    }
+
+    fn spawn_rerank_fetches(
+        &self,
+        hit_scores: &[(u64, f64)],
+        shard_owners: &HashMap<u64, usize>,
+        finish_deadline_us: u64,
+    ) -> Result<tokio::task::JoinSet<RerankShardReply>, Status> {
+        let per_shard = rerank_fetch_plan(hit_scores, shard_owners, self.node_addrs.len());
         let mut tasks = tokio::task::JoinSet::new();
         for (shard, doc_ids) in per_shard.into_iter().enumerate() {
-            if doc_ids.is_empty() {
+            if self.shard_lost(shard) {
                 continue;
             }
+            if doc_ids.is_empty() && self.document_visibility.is_none() {
+                continue;
+            }
+            let claim = self
+                .query_read_versions
+                .as_ref()
+                .and_then(|claims| claims.get(shard).copied())
+                .unwrap_or_default();
+            let requested: HashSet<u64> = doc_ids.iter().copied().collect();
             let mut client = self.node_client(&self.node_addrs[shard])?;
             let mut request = Request::new(GetDocumentsRequest {
                 doc_ids,
                 visibility: self.document_visibility.clone(),
-                ..Default::default()
+                expected_stats_epoch: claim.epoch,
+                expected_stats_incarnation: claim.incarnation(),
             });
             if let Some(remaining) =
                 crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?
@@ -91,21 +143,14 @@ impl CoordinatorServiceImpl {
             }
             let mark = self.shard_mark(shard);
             tasks.spawn(async move {
-                let fetched = client.get_documents(request).await;
-                let documents = fetched.map(|resp| resp.into_inner().documents);
-                (shard, mark.noted(documents))
+                let fetched = client
+                    .get_documents(request)
+                    .await
+                    .map(tonic::Response::into_inner);
+                (shard, requested, mark.noted(fetched))
             });
         }
-
-        let mut responses = BTreeMap::new();
-        while let Some(joined) = tasks.join_next().await {
-            let (shard, response) = joined.map_err(|err| {
-                Status::internal(format!("rerank candidate fetch task failed: {err}"))
-            })?;
-            responses.insert(shard, response?);
-        }
-
-        Ok(assemble_rerank_candidates(hit_scores, responses))
+        Ok(tasks)
     }
 }
 

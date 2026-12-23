@@ -149,8 +149,12 @@ pub(super) async fn page_or_collapse(
     prof: &mut Option<crate::pb::QueryProfile>,
 ) -> Result<Paged, Status> {
     let req = step.base.req;
+    let k = effective_k(step.base);
     let Some(collapse) = req.collapse.as_ref() else {
-        let (hits, next) = page(hits, req.k, step.cursor)?;
+        let (hits, mut next) = page(hits, k, step.cursor)?;
+        if req.k == 0 {
+            next.clear();
+        }
         return Ok(Paged::Done(hits, Vec::new(), next, executed));
     };
     let t0 = std::time::Instant::now();
@@ -168,7 +172,10 @@ pub(super) async fn page_or_collapse(
         .iter()
         .map(|(_, hits)| hits[0].clone())
         .collect();
-    let (page_reps, next) = page(reps, req.k, step.cursor)?;
+    let (page_reps, mut next) = page(reps, k, step.cursor)?;
+    if req.k == 0 {
+        next.clear();
+    }
     let listed = collapse.inner_hits.max(1) as usize;
     let mut out_groups = Vec::with_capacity(page_reps.len());
     for rep in &page_reps {
@@ -208,7 +215,8 @@ fn short_pool(
     group_count: usize,
 ) -> Result<Option<u32>, Status> {
     let pool_depth = step.pool_depth;
-    let needed = u64::from(step.cursor.map_or(0, |c| c.rank)) + u64::from(step.base.req.k);
+    let k = effective_k(step.base);
+    let needed = u64::from(step.cursor.map_or(0, |c| c.rank)) + u64::from(k);
     if group_count as u64 >= needed {
         return Ok(None);
     }
@@ -217,15 +225,28 @@ fn short_pool(
         return Ok(Some(pool_depth.saturating_mul(2).min(max_k)));
     }
     if !step.may_deepen {
+        let target = crate::sortkeys::target_name(&collapse.column, collapse.map_key.as_deref());
+        let tail = if step.cursor.is_some() {
+            "deepening it would change the ranking under the cursor; \
+             re-run from the first page with a larger selection_k"
+        } else {
+            "deepening a fixed pool would change its ranking; \
+             re-run with a larger selection_k"
+        };
         return Err(Status::failed_precondition(format!(
-            "the selection_k = {pool_depth} candidate pool holds {group_count} groups by {:?}, \
-             fewer than the {needed} the page needs; deepening it would change the \
-             ranking under the cursor; re-run from the first page with a larger \
-             selection_k",
-            crate::sortkeys::target_name(&collapse.column, collapse.map_key.as_deref())
+            "the selection_k = {pool_depth} candidate pool holds {group_count} groups by \
+             {target:?}, fewer than the {needed} the page needs; {tail}"
         )));
     }
     Ok(None)
+}
+
+fn effective_k(base: &Base<'_>) -> u32 {
+    if base.req.k == 0 {
+        base.coordinator.max_k()
+    } else {
+        base.req.k
+    }
 }
 
 /// Projections on the listed inner hits, the same seam the page's hits

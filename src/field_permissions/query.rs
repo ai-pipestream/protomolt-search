@@ -11,7 +11,16 @@ pub(crate) struct QueryDisclosure {
 }
 
 impl FieldScope {
+    #[cfg(test)]
     pub(crate) fn query(&self, req: &QueryRequest) -> Result<QueryDisclosure, Status> {
+        self.query_with_rerank(req, None)
+    }
+
+    pub(crate) fn query_with_rerank(
+        &self,
+        req: &QueryRequest,
+        rerank: Option<&crate::turbo_bridge::rerank::RerankSpec>,
+    ) -> Result<QueryDisclosure, Status> {
         let QueryRequest {
             request_id: _,
             k: _,
@@ -35,13 +44,39 @@ impl FieldScope {
             query_timeout_ms: _,
             include_shard_stats: _,
         } = req;
-        self.selection(
-            selection
-                .as_ref()
-                .ok_or_else(|| Status::invalid_argument("a query needs a selection tree"))?,
+        let selection_tree = selection
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("a query needs a selection tree"))?;
+        self.selection(selection_tree, *explain, 0)?;
+        self.query_rerank(
+            selection_tree,
+            sort.is_empty(),
+            highlight.is_some(),
             *explain,
-            0,
+            rerank,
         )?;
+        self.query_boosts_and_order(boosts, sort, collapse.as_ref(), *explain)?;
+        self.fetch_values(&crate::coordinator::compile_projections(projections)?, &[])?;
+        if let Some(spec) = highlight {
+            self.highlight(spec)?;
+        }
+        if let Some(aggregate) = aggregate {
+            self.query_aggregate(aggregate)?;
+        }
+        let hidden_dimensions = self.hidden_dimensions(scorer.as_ref(), *explain)?;
+        Ok(QueryDisclosure {
+            fields: self.clone(),
+            hidden_dimensions,
+        })
+    }
+
+    fn query_boosts_and_order(
+        &self,
+        boosts: &[BoostQuery],
+        sort: &[QuerySort],
+        collapse: Option<&CollapseSpec>,
+        explain: bool,
+    ) -> Result<(), Status> {
         for BoostQuery {
             query,
             window: _,
@@ -53,7 +88,7 @@ impl FieldScope {
                 query
                     .as_ref()
                     .ok_or_else(|| Status::invalid_argument("boost has no query"))?,
-                *explain,
+                explain,
             )?;
         }
         for QuerySort {
@@ -72,18 +107,7 @@ impl FieldScope {
         {
             self.dictionary(crate::sortkeys::target_field(column)?)?;
         }
-        self.fetch_values(&crate::coordinator::compile_projections(projections)?, &[])?;
-        if let Some(spec) = highlight {
-            self.highlight(spec)?;
-        }
-        if let Some(aggregate) = aggregate {
-            self.query_aggregate(aggregate)?;
-        }
-        let hidden_dimensions = self.hidden_dimensions(scorer.as_ref(), *explain)?;
-        Ok(QueryDisclosure {
-            fields: self.clone(),
-            hidden_dimensions,
-        })
+        Ok(())
     }
 
     /// Admit each bounded-value score dimension and name the ones whose
@@ -219,6 +243,89 @@ impl FieldScope {
         let filters = crate::coordinator::RequestFilters::compile(&req.geo_filters, &req.filter)?;
         self.aggregate(&filters, &crate::coordinator::compile_aggregations(req)?)
     }
+
+    pub(crate) fn rerank_candidates(&self) -> Result<(), Status> {
+        self.require_use("body")
+    }
+
+    fn query_rerank(
+        &self,
+        selection: &SelectionQuery,
+        sort_empty: bool,
+        has_highlight: bool,
+        explain: bool,
+        rerank: Option<&crate::turbo_bridge::rerank::RerankSpec>,
+    ) -> Result<(), Status> {
+        let Some(spec) = rerank.filter(|spec| spec.shortlist_size > 0) else {
+            return Ok(());
+        };
+        let Some(stage2_highlights_body) = selection_stage2_rerank(selection, sort_empty) else {
+            return Ok(());
+        };
+        self.require_use("body")?;
+        if spec.field != "body" {
+            self.require_use(&spec.field)?;
+        }
+        if explain || (has_highlight && stage2_highlights_body) {
+            self.require_disclose("body")?;
+            if spec.field != "body" {
+                self.require_disclose(&spec.field)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn selection_stage2_rerank(selection: &SelectionQuery, sort_empty: bool) -> Option<bool> {
+    match selection.node.as_ref()? {
+        selection_query::Node::Search(leaf) => leaf_stage2_rerank(leaf, sort_empty),
+        selection_query::Node::Filter(_) | selection_query::Node::Boolean(_) => None,
+        selection_query::Node::Composite(composite) => match composite.operator() {
+            SelectionOperator::And => and_stage2_rerank(composite, sort_empty),
+            SelectionOperator::Or | SelectionOperator::Unspecified => {
+                composite_stage2_rerank(composite)
+            }
+        },
+    }
+}
+
+fn leaf_stage2_rerank(leaf: &SearchQuery, sort_empty: bool) -> Option<bool> {
+    match leaf.query.as_ref()? {
+        search_query::Query::Lexical(q) => {
+            (sort_empty && !q.text.trim().is_empty()).then_some(false)
+        }
+        search_query::Query::Dense(q) => (!q.query_text.trim().is_empty()).then_some(true),
+    }
+}
+
+fn and_stage2_rerank(composite: &CompositeSearchStrategy, sort_empty: bool) -> Option<bool> {
+    let mut non_filters = composite
+        .clauses
+        .iter()
+        .filter_map(|clause| clause.node.as_ref())
+        .filter(|node| !matches!(node, selection_query::Node::Filter(_)));
+    let first = non_filters.next()?;
+    if non_filters.next().is_some() {
+        return None;
+    }
+    match first {
+        selection_query::Node::Search(leaf) => leaf_stage2_rerank(leaf, sort_empty),
+        selection_query::Node::Composite(inner) => composite_stage2_rerank(inner),
+        _ => None,
+    }
+}
+
+fn composite_stage2_rerank(composite: &CompositeSearchStrategy) -> Option<bool> {
+    let has_lexical_text = composite.clauses.iter().any(|clause| {
+        matches!(
+            clause.node.as_ref(),
+            Some(selection_query::Node::Search(SearchQuery {
+                query: Some(search_query::Query::Lexical(q)),
+                ..
+            })) if !q.text.trim().is_empty()
+        )
+    });
+    has_lexical_text.then_some(true)
 }
 
 impl QueryDisclosure {
