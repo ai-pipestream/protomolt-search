@@ -9,6 +9,8 @@
 //! plane refuses is retried next tick with the source still fenced.
 
 mod build;
+#[cfg(test)]
+mod build_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -168,7 +170,9 @@ impl NodeAgent {
                 action.shard_id, source_health.deleted_docs
             ));
         }
-        let children = self.plan_split_children(action, plan, rows_of(&source_health))?;
+        let children = self
+            .plan_split_children(action, plan, rows_of(&source_health))
+            .await?;
         let state = SplitState {
             action_id: action.action_id,
             shard_id: action.shard_id.clone(),

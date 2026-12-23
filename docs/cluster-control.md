@@ -303,6 +303,10 @@ the same split:
    range halved at its midpoint, and fresh slot ranges above every
    range the plan and this node know (spaced by the source's row count
    rounded up to a mebi), so a child's ids never reuse another shard's.
+   Each shard served here counts by its own current health (its slot
+   offset plus the larger of its vector and document slots, deleted
+   rows included), since the plan's record of it is as old as its last
+   report.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own
