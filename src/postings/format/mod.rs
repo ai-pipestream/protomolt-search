@@ -13,14 +13,17 @@ pub(super) use self::integrity::{integrity_eager, parse_integrity, IntegrityTabl
 #[cfg(doc)]
 use super::Bm25Reader;
 
-/// v6 layout: multi-field. Variable-length
-/// header holding an explicit section table (shared `texts` / `text_index` /
-/// `lineages` offsets plus a field table locating each field's
-/// `doc_lengths` / `postings` / `directory` sections); section-internal
-/// pointers (`text_index` entries and directory run offsets) are relative
-/// to their section's start so sections survive relocation.
+/// v6 payload shape: multi-field. A payload is what the v8 envelope
+/// ([`MAGIC_V8`]) wraps, never a file by itself: the writer emits it under
+/// this magic and the seal replaces the magic with the envelope's.
+/// Variable-length header holding an explicit section table (shared
+/// `texts` / `text_index` / `lineages` offsets plus a field table locating
+/// each field's `doc_lengths` / `postings` / `directory` sections);
+/// section-internal pointers (`text_index` entries and directory run
+/// offsets) are relative to their section's start so sections survive
+/// relocation.
 pub(super) const MAGIC_V6: &[u8; 8] = b"TVBM2506";
-/// v7 layout: v6 plus a kinded per-document column table.
+/// v7 payload shape: v6 plus a kinded per-document column table.
 /// The header gains a
 /// column table after the field table (u32 n_columns, then per column:
 /// name, u8 kind, kind-specific payload); the column sections follow
@@ -189,16 +192,34 @@ pub(super) const SPLADE_ENTRY_PREFIX: &str = "splade:";
 /// partition, and every section the open already reads (everything
 /// but the big lazily-paged blobs: `texts` and each field's
 /// `postings`); [`Bm25Reader::verify_integrity`] reads and checks all
-/// of them. Because the magic changes, a v8 file that loses its tail
-/// is REFUSED, never quietly demoted to an integrity-less v6/v7 —
-/// checksums that can vanish silently protect nothing. Pre-v8 files
-/// keep opening as before; they simply have nothing to verify.
+/// of them. This is the only magic a reader opens ([`check_magic`]): a
+/// file that loses its tail is REFUSED, and so is a bare payload, which
+/// has no checksums at all — checksums that can vanish silently protect
+/// nothing.
 pub(super) const MAGIC_V8: &[u8; 8] = b"TVBM2508";
 /// The v8 trailer's closing magic; the trailer is `u64 integrity_off,
 /// u64 base_version, TVBMINTG`.
 pub(super) const TRAILER_MAGIC: &[u8; 8] = b"TVBMINTG";
 /// Byte length of the v8 trailer.
 pub(super) const TRAILER_LEN: u64 = 24;
+
+/// Refuse `file` unless it leads with [`MAGIC_V8`]. The reader and the
+/// loader both start here, so a bare payload or the file of another
+/// build is turned away by name before any of it is parsed.
+pub(super) fn check_magic(file: &[u8]) -> io::Result<()> {
+    let found = file.get(..8).unwrap_or(file);
+    if found == MAGIC_V8 {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "not a {} .bm25 file (it starts with \"{}\"): rebuild the index",
+            MAGIC_V8.escape_ascii(),
+            found.escape_ascii()
+        ),
+    ))
+}
 
 /// fsync the directory holding `path`, making a just-renamed entry
 /// durable. `sync_all` on the file covers its bytes and inode, not the

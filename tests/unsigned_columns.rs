@@ -1,5 +1,6 @@
 mod common;
 
+use common::sealed_bm25::{assert_refused, sealed};
 use pipestream_search::postings::{
     AnalyzedDoc, Bm25Reader, Bm25Store, ColumnKind::*, SpillBuilder, StoredBinding,
 };
@@ -217,6 +218,10 @@ fn unsigned_presence_metadata_and_truncation_are_checked() {
     let base = kind + 1;
     let values = u64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap()) as usize;
     let bitmap = values + 9 * 8;
+    let path = dir.join("bad.bm25");
+    std::fs::write(&path, sealed(&bytes)).unwrap();
+    Bm25Store::load(&path).expect("the untouched payload loads");
+    Bm25Reader::open(&path).expect("the untouched payload opens");
     let mut bad = Vec::new();
     let mut padding = bytes.clone();
     padding[bitmap + 1] |= 0x80;
@@ -239,10 +244,7 @@ fn unsigned_presence_metadata_and_truncation_are_checked() {
         bad.push(bytes[..cut].to_vec());
     }
     for bytes in bad {
-        let path = dir.join("bad.bm25");
-        std::fs::write(&path, bytes).unwrap();
-        assert!(Bm25Store::load(&path).is_err());
-        assert!(Bm25Reader::open(&path).is_err());
+        assert_refused(&path, &bytes);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

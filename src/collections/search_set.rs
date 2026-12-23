@@ -319,9 +319,9 @@ impl CollectionSet {
         Ok(())
     }
 
-    pub fn into_server(self, max_message_bytes: usize) -> SearchServiceServer<Self> {
-        SearchServiceServer::new(self)
-            .max_decoding_message_size(max_message_bytes)
-            .max_encoding_message_size(max_message_bytes)
+    /// The server a listener mounts for this set. `max_message_bytes`
+    /// bounds every response and the requests that carry documents.
+    pub fn into_server(self, max_message_bytes: usize) -> PublicSearchServer {
+        PublicSearchServer::new(self, max_message_bytes)
     }
 }
