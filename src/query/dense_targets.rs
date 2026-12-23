@@ -54,3 +54,85 @@ fn search_target(search: &SearchQuery) -> Result<(), Status> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::{BoostQuery, CompositeSearchStrategy, DenseQuery};
+
+    fn dense(id: &str, field: &str, model: &str) -> SearchQuery {
+        SearchQuery {
+            id: id.into(),
+            query: Some(search_query::Query::Dense(DenseQuery {
+                field: field.into(),
+                embedding_model: model.into(),
+                vector: vec![1.0],
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn leaf(search: SearchQuery) -> SelectionQuery {
+        SelectionQuery {
+            node: Some(selection_query::Node::Search(search)),
+        }
+    }
+
+    fn refusal(request: &QueryRequest) -> String {
+        let status = require_dense_targets(request).unwrap_err();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        status.message().to_string()
+    }
+
+    #[test]
+    fn a_named_leaf_passes() {
+        let request = QueryRequest {
+            selection: Some(leaf(dense("v", "vector", "m"))),
+            ..Default::default()
+        };
+        require_dense_targets(&request).unwrap();
+    }
+
+    #[test]
+    fn a_leaf_without_a_field_is_refused() {
+        let request = QueryRequest {
+            selection: Some(leaf(dense("nofield", "", "m"))),
+            ..Default::default()
+        };
+        let message = refusal(&request);
+        assert!(message.contains("\"nofield\"") && message.contains("requires a field"));
+    }
+
+    #[test]
+    fn a_composite_clause_without_a_model_is_refused() {
+        let composite = CompositeSearchStrategy {
+            clauses: vec![
+                leaf(dense("named", "vector", "m")),
+                leaf(dense("unnamed", "vector", "")),
+            ],
+            ..Default::default()
+        };
+        let request = QueryRequest {
+            selection: Some(SelectionQuery {
+                node: Some(selection_query::Node::Composite(composite)),
+            }),
+            ..Default::default()
+        };
+        let message = refusal(&request);
+        assert!(message.contains("\"unnamed\"") && message.contains("embedding_model"));
+    }
+
+    #[test]
+    fn a_boost_without_a_model_is_refused() {
+        let request = QueryRequest {
+            selection: Some(leaf(dense("v", "vector", "m"))),
+            boosts: vec![BoostQuery {
+                query: Some(dense("boost", "vector", "")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let message = refusal(&request);
+        assert!(message.contains("\"boost\"") && message.contains("embedding_model"));
+    }
+}

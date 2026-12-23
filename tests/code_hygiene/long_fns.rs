@@ -29,8 +29,10 @@ pub(crate) const FN_LINES: usize = DEFAULT_FN_LINES;
 /// A named exception, `(path, function, lines)`: requiring each vector read
 /// to name its embedding model changed these long functions by that field
 /// alone. Each may be changed up to the listed length, its length with the
-/// model lines. Splitting them is tracked in the issue tracker; delete an
-/// entry once its function is split. Never add one for another reason.
+/// model lines, but only on the branch that adds this list: once the merge
+/// base holds it ([`exceptions_expired`]), the list grants nothing, so it
+/// cannot cover later growth. Delete the list when its functions are
+/// split. Never add an entry for another reason.
 const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[
     ("examples/ab.rs", "main", 315),
     ("examples/cluster_sweep.rs", "main", 142),
@@ -106,6 +108,22 @@ const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[
     ("tests/vector_scan_views.rs", "fixture", 124),
     ("tests/vector_scan_views.rs", "relay_read_routes_preserve_scoped_receipts_through_two_levels", 243),
 ];
+
+/// This file, as the changed-file listing names it.
+const THIS_FILE: &str = "tests/code_hygiene/long_fns.rs";
+
+/// The text that marks [`MODEL_FIELD_EXCEPTIONS`] in a version of this file.
+const EXCEPTIONS_MARKER: &str = "const MODEL_FIELD_EXCEPTIONS";
+
+/// Whether the merge base already holds [`MODEL_FIELD_EXCEPTIONS`]. When
+/// this file is unchanged since the base, the base holds the same list;
+/// when it changed, the base version says.
+pub(crate) fn exceptions_expired(changes: &Changes) -> bool {
+    match changes.base.iter().find(|v| v.path == THIS_FILE) {
+        Some(base) => base.src.contains(EXCEPTIONS_MARKER),
+        None => !changes.head.iter().any(|v| v.path == THIS_FILE),
+    }
+}
 
 /// Whether [`MODEL_FIELD_EXCEPTIONS`] covers `name` in `path` at `len` lines.
 fn model_field_exception(path: &str, name: &str, len: usize) -> bool {
@@ -208,13 +226,14 @@ pub(crate) fn long_changed_functions(changes: &Changes) -> Vec<String> {
         let found = functions(version, FN_LINES);
         before.extend(found.into_iter().map(|(name, text, ..)| (name, text)));
     }
+    let excepted = !exceptions_expired(changes);
     let mut out = Vec::new();
     for version in &changes.head {
         for (name, text, len, line) in functions(version, FN_LINES) {
             let same = before.iter().position(|(n, t)| *n == name && *t == text);
             match same {
                 Some(at) => drop(before.swap_remove(at)),
-                None if model_field_exception(&version.path, &name, len) => {}
+                None if excepted && model_field_exception(&version.path, &name, len) => {}
                 None => out.push(format!(
                     "{}:{line} `{name}` is {len}L and new or changed",
                     version.path
