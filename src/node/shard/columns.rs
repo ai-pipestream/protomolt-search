@@ -62,7 +62,8 @@ pub(in crate::node) struct ShardNumericRead<'a>(pub(in crate::node) &'a Bm25Shar
 
 /// The inverted facet columns of a searchable shard
 /// (`crate::filter_bits`). A heap store has no inverted columns and is
-/// read forward; a mapped file and a segmented shard answer from theirs.
+/// read forward; a segmented shard answers from its sealed inverted
+/// columns and scans its heap parts forward.
 impl crate::filter_bits::ColumnSets for Bm25Shard {
     fn number_rows(
         &self,
@@ -79,27 +80,50 @@ impl crate::filter_bits::ColumnSets for Bm25Shard {
         }
     }
 
-    fn facet_rows(
-        &self,
-        fi: usize,
-        accept: &dyn Fn(u32) -> bool,
-        out: &mut crate::boolean_bits::Bits,
-    ) {
+    fn facet_ords(&self, fi: usize, ords: &[u32], out: &mut crate::boolean_bits::Bits) {
         match self {
             Bm25Shard::Building(store) => {
+                if ords.is_empty() || fi >= store.facet_count() {
+                    return;
+                }
                 for slot in 0..(store.next_doc_id() as usize).min(out.len()) {
-                    if store.facet_ord(fi, slot as u32).is_some_and(accept) {
+                    if store
+                        .facet_ord(fi, slot as u32)
+                        .is_some_and(|ord| ords.binary_search(&ord).is_ok())
+                    {
                         out.set(slot);
                     }
                 }
             }
-            Bm25Shard::Segmented(shard) => shard.facet_rows(fi, accept, out),
+            Bm25Shard::Segmented(shard) => shard.facet_ords(fi, ords, out),
+        }
+    }
+
+    fn facet_ord_range(&self, fi: usize, lo: u32, hi: u32, out: &mut crate::boolean_bits::Bits) {
+        match self {
+            Bm25Shard::Building(store) => {
+                if lo >= hi || fi >= store.facet_count() {
+                    return;
+                }
+                for slot in 0..(store.next_doc_id() as usize).min(out.len()) {
+                    if store
+                        .facet_ord(fi, slot as u32)
+                        .is_some_and(|ord| lo <= ord && ord < hi)
+                    {
+                        out.set(slot);
+                    }
+                }
+            }
+            Bm25Shard::Segmented(shard) => shard.facet_ord_range(fi, lo, hi, out),
         }
     }
 
     fn facet_present(&self, fi: usize, out: &mut crate::boolean_bits::Bits) {
         match self {
             Bm25Shard::Building(store) => {
+                if fi >= store.facet_count() {
+                    return;
+                }
                 for slot in 0..(store.next_doc_id() as usize).min(out.len()) {
                     if store.facet_ord(fi, slot as u32).is_some() {
                         out.set(slot);
