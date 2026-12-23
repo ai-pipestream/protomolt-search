@@ -38,6 +38,7 @@ mod composite;
 mod composite_shape;
 mod cursor;
 mod dense;
+mod dense_targets;
 mod entry;
 mod ids;
 mod lexical;
@@ -50,6 +51,7 @@ mod response;
 mod run;
 mod selection;
 
+pub(crate) use dense_targets::require_dense_targets;
 pub(crate) use entry::execute;
 
 use tonic::Status;

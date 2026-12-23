@@ -99,6 +99,7 @@ impl CoordinatorServiceImpl {
         let started = std::time::Instant::now();
         let resumed = !request.cursor.is_empty();
         let mut cursor = self.bind_query_cursor(&mut request, access)?;
+        crate::query::require_dense_targets(&request)?;
         let (scoped, reads) = self.pin_read_versions().await?;
         // A shard the request went on without holds no version to bind; the
         // answer is then not a complete one and mints no cursor.
