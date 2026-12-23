@@ -178,7 +178,9 @@ fn push_solo_pieces(
 ///   are more numerous and not proportional to them.
 ///
 /// On the court corpus a direct whole-chunk embedding agrees with these
-/// pooled vectors at a median cosine of about 0.94. A chunk's span
+/// pooled vectors at a median cosine of 0.941 over the first 200 chunks
+/// (2026-12-23), and at 0.95 over 500 chunks in an earlier
+/// `--verify-pooling` run (see the README's pooling note). A chunk's span
 /// is therefore the text its vector was computed from, pooled from the
 /// blocks inside it; it is not the input of one model run.
 ///
