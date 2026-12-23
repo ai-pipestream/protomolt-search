@@ -114,7 +114,7 @@ async fn build_cluster(col: &str, mixed: bool) -> (Vec<Arc<NodeServiceImpl>>, Ve
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             integer_fields: vec!["year".into()],
             facet_fields: vec!["audience".into()],
-            ..Default::default()
+            ..pipestream_search::harness::stated_embedding("m", DIM)
         };
         let node = Arc::new(NodeServiceImpl::new(None, cfg));
         let mut link = NodeLink::local(Arc::clone(&node));
