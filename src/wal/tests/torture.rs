@@ -178,7 +178,7 @@ fn seq_gap_is_an_error() {
         WalRecord {
             seq: 1,
             clock: 1,
-            op: Some(wal_record::Op::Flush(FlushMarker {})),
+            op: Some(wal_record::Op::Flush(FlushMarker::default())),
         }
         .encode_to_vec(),
     );
@@ -186,7 +186,7 @@ fn seq_gap_is_an_error() {
         WalRecord {
             seq: 3,
             clock: 2,
-            op: Some(wal_record::Op::Flush(FlushMarker {})),
+            op: Some(wal_record::Op::Flush(FlushMarker::default())),
         }
         .encode_to_vec(),
     );

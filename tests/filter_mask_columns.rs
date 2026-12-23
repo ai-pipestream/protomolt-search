@@ -77,88 +77,88 @@ fn year(row: usize) -> Option<i64> {
     (row % 6 != 1).then_some(1990 + (row % 37) as i64)
 }
 
-fn check(shard: &SegmentedShard, stage: &str, rng: &mut Rng) {
+fn check_single_values(shard: &SegmentedShard, stage: &str) {
     let n = shard.next_doc_id() as usize;
-    let forward = Forward(shard);
-    let ordinal = |value: &str| shard.facet_value_ord_of(0, value);
-    // Every value's rows, and the rows holding any value.
     let mut any = Bits::empty(n);
     shard.facet_present(0, &mut any);
     let holding: Vec<usize> = (0..n).filter(|&row| court(row).is_some()).collect();
     assert_eq!(any.iter().collect::<Vec<_>>(), holding, "{stage}: present");
     for value in ["scotus", "late", "ca0", "ca7", "ca22", "nowhere"] {
         let mut got = Bits::empty(n);
-        if let Some(ord) = ordinal(value) {
-            shard.facet_rows(0, &|o| o == ord, &mut got);
+        if let Some(ord) = shard.facet_value_ord_of(0, value) {
+            shard.facet_ords(0, &[ord], &mut got);
         }
         let want: Vec<usize> = (0..n)
             .filter(|&row| court(row).as_deref() == Some(value))
             .collect();
         assert_eq!(got.iter().collect::<Vec<_>>(), want, "{stage}: {value}");
     }
-    // Random trees over both columns, both verdicts, two domains.
+}
+
+fn random_leaf(rng: &mut Rng, values: &[u32]) -> ResolvedFilter {
+    ResolvedFilter::Leaf(match rng.below(4) {
+        0 | 1 => {
+            let mut ords: Vec<u32> = (0..1 + rng.below(3))
+                .map(|_| values[rng.below(values.len() as u64) as usize])
+                .collect();
+            ords.sort_unstable();
+            ords.dedup();
+            ResolvedLeaf::Facet {
+                column: Some(0),
+                ords,
+            }
+        }
+        2 => {
+            let lo = 1985 + rng.below(40) as i64;
+            ResolvedLeaf::IntRange {
+                column: 0,
+                lo,
+                hi: lo + rng.below(20) as i64,
+            }
+        }
+        _ => ResolvedLeaf::Has {
+            facet: Some(0),
+            numeric: None,
+            integer: None,
+            unsigned_integer: None,
+            geo: None,
+        },
+    })
+}
+
+fn random_tree(rng: &mut Rng, depth: u32, values: &[u32]) -> ResolvedFilter {
+    if depth == 0 || rng.below(3) == 0 {
+        return random_leaf(rng, values);
+    }
+    match rng.below(3) {
+        0 => ResolvedFilter::And(
+            (0..1 + rng.below(3))
+                .map(|_| random_tree(rng, depth - 1, values))
+                .collect(),
+        ),
+        1 => ResolvedFilter::Or(
+            (0..1 + rng.below(3))
+                .map(|_| random_tree(rng, depth - 1, values))
+                .collect(),
+        ),
+        _ => ResolvedFilter::Not(Box::new(random_tree(rng, depth - 1, values))),
+    }
+}
+
+fn check(shard: &SegmentedShard, stage: &str, rng: &mut Rng) {
+    check_single_values(shard, stage);
+    let n = shard.next_doc_id() as usize;
+    let forward = Forward(shard);
     let values: Vec<u32> = ["scotus", "late", "ca0", "ca3", "ca7", "ca11", "ca22"]
         .iter()
-        .filter_map(|value| ordinal(value))
+        .filter_map(|value| shard.facet_value_ord_of(0, value))
         .collect();
-    let leaf = |rng: &mut Rng| {
-        ResolvedFilter::Leaf(match rng.below(4) {
-            0 | 1 => {
-                let mut ords: Vec<u32> = (0..1 + rng.below(3))
-                    .map(|_| values[rng.below(values.len() as u64) as usize])
-                    .collect();
-                ords.sort_unstable();
-                ords.dedup();
-                ResolvedLeaf::Facet {
-                    column: Some(0),
-                    ords,
-                }
-            }
-            2 => {
-                let lo = 1985 + rng.below(40) as i64;
-                ResolvedLeaf::IntRange {
-                    column: 0,
-                    lo,
-                    hi: lo + rng.below(20) as i64,
-                }
-            }
-            _ => ResolvedLeaf::Has {
-                facet: Some(0),
-                numeric: None,
-                integer: None,
-                unsigned_integer: None,
-                geo: None,
-            },
-        })
-    };
-    fn tree(
-        rng: &mut Rng,
-        depth: u32,
-        leaf: &dyn Fn(&mut Rng) -> ResolvedFilter,
-    ) -> ResolvedFilter {
-        if depth == 0 || rng.below(3) == 0 {
-            return leaf(rng);
-        }
-        match rng.below(3) {
-            0 => ResolvedFilter::And(
-                (0..1 + rng.below(3))
-                    .map(|_| tree(rng, depth - 1, leaf))
-                    .collect(),
-            ),
-            1 => ResolvedFilter::Or(
-                (0..1 + rng.below(3))
-                    .map(|_| tree(rng, depth - 1, leaf))
-                    .collect(),
-            ),
-            _ => ResolvedFilter::Not(Box::new(tree(rng, depth - 1, leaf))),
-        }
-    }
     let domains = [
         Bits::full(n),
         Bits::from_bools(&(0..n).map(|row| row % 4 != 2).collect::<Vec<_>>()),
     ];
     for round in 0..60 {
-        let filter = tree(rng, 3, &leaf);
+        let filter = random_tree(rng, 3, &values);
         for domain in &domains {
             for want in [true, false] {
                 let got = members(&filter, want, domain, &forward, shard);

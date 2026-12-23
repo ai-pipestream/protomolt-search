@@ -152,7 +152,7 @@ mod tests {
         writer.flush().unwrap();
         assert_eq!(writer.manifest().format_version, crate::wal::FORMAT_VERSION);
         let persisted = std::fs::read_to_string(crate::wal::manifest_path(writer.dir())).unwrap();
-        assert!(persisted.contains("format_version = 9"));
+        assert!(persisted.contains("format_version = 10"));
         drop(writer);
         std::fs::remove_dir_all(path).unwrap();
     }

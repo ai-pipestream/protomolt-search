@@ -312,7 +312,9 @@ fn framing(lengths: &[String], codings: &[String], max_body: usize) -> Result<Fr
 
 /// Serves one connection: requests in order, each reply flagged with
 /// whether the connection stays open. A stream (server-sent events or a
-/// Connect stream) is the last response on its connection.
+/// Connect stream) is the last response on its connection. Every raw
+/// explorer request, streamed or not, meets [`raw_refusal`] before its
+/// route is chosen.
 pub(super) async fn handle_conn(stream: TcpStream, ctx: Arc<Ctx>) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
     let mut conn = Conn::new(stream);
@@ -325,23 +327,24 @@ pub(super) async fn handle_conn(stream: TcpStream, ctx: Arc<Ctx>) -> std::io::Re
         let segments: Vec<&str> = request.path.split('/').filter(|s| !s.is_empty()).collect();
         let out = &mut conn.stream;
         let connect_stream = request.headers.content_type == CONNECT_STREAM_TYPE;
-        match (request.method.as_str(), segments.as_slice()) {
-            ("GET" | "POST", ["api", "stream", service, method]) if ctx.raw_explorer => {
-                return stream_rpc(out, &ctx, service, method, &request).await;
-            }
-            ("POST", ["bff", "v1", "sse", method]) => {
-                return bff_sse(out, &ctx, &request, method).await;
-            }
-            ("POST", ["bff", "v1", BFF_SERVICE, method]) if connect_stream => {
-                return bff_connect_stream(out, &ctx, &request, method).await;
-            }
-            _ => {
-                let reply = route(&ctx, &request, &segments).await;
-                write_reply(out, reply, request.keep_alive).await?;
-                if !request.keep_alive {
-                    return Ok(());
+        let reply = match raw_refusal(&ctx, &request, &segments) {
+            Some(refusal) => refusal,
+            None => match (request.method.as_str(), segments.as_slice()) {
+                ("GET" | "POST", ["api", "stream", service, method]) => {
+                    return stream_rpc(out, &ctx, service, method, &request).await;
                 }
-            }
+                ("POST", ["bff", "v1", "sse", method]) => {
+                    return bff_sse(out, &ctx, &request, method).await;
+                }
+                ("POST", ["bff", "v1", BFF_SERVICE, method]) if connect_stream => {
+                    return bff_connect_stream(out, &ctx, &request, method).await;
+                }
+                _ => route(&ctx, &request, &segments).await,
+            },
+        };
+        write_reply(out, reply, request.keep_alive).await?;
+        if !request.keep_alive {
+            return Ok(());
         }
     }
 }

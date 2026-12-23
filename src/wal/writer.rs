@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use prost::Message;
 
+use super::fence::FenceLedger;
 use super::frames::{scan_records, write_frame, RecordScan};
 use super::layout::{
     bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
@@ -16,8 +17,8 @@ use super::manifest::{
     check_manifest_tables, check_version, read_manifest, validate_derived, write_manifest,
     WalManifest,
 };
+use super::recover::cut_to_durable_point;
 use super::sources;
-use super::tail::truncate_records_at_or_above;
 use crate::pb::wal::{wal_record, WalRecord};
 
 /// How long a first-open waits for a concurrent creator's manifest to
@@ -48,9 +49,10 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 }
 
 /// Open a shard's WAL the way a starting node does: resume the newest
-/// generation (truncating records at or above `cutoff`, the applied
-/// tip — buffered appends that outlived a crash) or, when no log
-/// exists, create generation 0 from `fresh`.
+/// generation, cut back to the last durable point of a catalog that
+/// seals `sealed_rows` rows (buffered appends that outlived a crash go,
+/// from every file) or, when no log exists, create generation 0 from
+/// `fresh`.
 ///
 /// Concurrent first-open is idempotent: twin nodes sharing the shard
 /// files can cold-start together. A peer's create is visible (the
@@ -59,7 +61,11 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 /// until `PEER_CREATE_TIMEOUT` rather than failing the open, and the
 /// create side is claimed atomically — every opener returns a valid
 /// writer onto the SAME well-formed generation.
-pub fn open_or_create(wal_dir: &Path, cutoff: u64, fresh: WalManifest) -> io::Result<WalWriter> {
+pub fn open_or_create(
+    wal_dir: &Path,
+    sealed_rows: u64,
+    fresh: WalManifest,
+) -> io::Result<WalWriter> {
     let deadline = Instant::now() + PEER_CREATE_TIMEOUT;
     loop {
         let attempt = match latest_gen(wal_dir)? {
@@ -67,15 +73,7 @@ pub fn open_or_create(wal_dir: &Path, cutoff: u64, fresh: WalManifest) -> io::Re
                 Ok(m) => {
                     check_manifest_tables(&m, &fresh)
                         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                    let dropped = truncate_records_at_or_above(&gen, cutoff)?;
-                    if dropped > 0 {
-                        eprintln!(
-                            "wal: truncated {dropped} record(s) at or above applied tip {cutoff} \
-                             in {} (buffered appends that outlived a crash; never durable-acked)",
-                            gen.display()
-                        );
-                    }
-                    WalWriter::resume(&gen, m)
+                    resume_at_durable_point(&gen, m, sealed_rows)
                 }
                 Err(e) => Err(e),
             },
@@ -88,6 +86,26 @@ pub fn open_or_create(wal_dir: &Path, cutoff: u64, fresh: WalManifest) -> io::Re
             result => return result,
         }
     }
+}
+
+fn resume_at_durable_point(
+    gen: &Path,
+    manifest: WalManifest,
+    sealed_rows: u64,
+) -> io::Result<WalWriter> {
+    let recovery = cut_to_durable_point(gen, &manifest, sealed_rows)?;
+    if recovery.dropped > 0 {
+        eprintln!(
+            "wal: cut {} record(s) past clock {} in {} (appends after the last durable point \
+             of the {sealed_rows} sealed rows)",
+            recovery.dropped,
+            recovery.fence_clock,
+            gen.display()
+        );
+    }
+    let mut writer = WalWriter::resume(gen, manifest)?;
+    writer.fence = FenceLedger::reopened(recovery, sealed_rows);
+    Ok(writer)
 }
 
 /// One open bucket file: buffered appends plus its own seq counter.
@@ -126,9 +144,16 @@ impl BucketWriter {
         Ok(())
     }
 
-    pub(super) fn flush(&mut self) -> io::Result<()> {
+    pub(super) fn sync(&mut self) -> io::Result<()> {
         self.file.flush()?;
         self.file.get_ref().sync_all()
+    }
+
+    /// Hand the buffered frames to the kernel and return a handle whose
+    /// fsync makes them durable.
+    pub(super) fn handle(&mut self) -> io::Result<File> {
+        self.file.flush()?;
+        self.file.get_ref().try_clone()
     }
 }
 
@@ -145,6 +170,7 @@ pub struct WalWriter {
     pub(super) next_clock: u64,
     pub(super) dirty: bool,
     pub(super) sources: Option<sources::Writer>,
+    pub(super) fence: FenceLedger,
 }
 
 impl WalWriter {
@@ -167,6 +193,7 @@ impl WalWriter {
         write_manifest(&dir, &manifest)?;
         Ok(Self {
             markers: BucketWriter::create(&markers_path(&dir))?,
+            fence: FenceLedger::starting_over(manifest.started_over()),
             dir,
             manifest,
             buckets: HashMap::new(),
@@ -214,6 +241,7 @@ impl WalWriter {
                     write_manifest(&dir, &manifest)?;
                     return Ok(Self {
                         markers: BucketWriter::create(&markers_path(&dir))?,
+                        fence: FenceLedger::starting_over(manifest.started_over()),
                         dir,
                         manifest,
                         buckets: HashMap::new(),
@@ -273,6 +301,7 @@ impl WalWriter {
             next_clock: max_clock.saturating_add(1).max(1),
             dirty: false,
             sources: None,
+            fence: FenceLedger::default(),
         })
     }
 

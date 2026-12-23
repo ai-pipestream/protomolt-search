@@ -122,6 +122,36 @@ impl NodeServiceImpl {
         Ok(self)
     }
 
+    /// Retire again the rows the reopened log retired up to its durable
+    /// point. A seal publishes its rows without rewriting the overlay, so
+    /// the overlay on disk can miss a delete the log holds below that
+    /// point; the log is the record of it.
+    fn retire_logged_rows(
+        &self,
+        guard: &mut ShardState,
+        live_docs: &mut LiveDocs,
+        rows: u64,
+    ) -> Result<(), String> {
+        let Some(wal) = guard.wal.as_mut() else {
+            return Ok(());
+        };
+        for id in wal.take_recovered_tombstones() {
+            let slot = id
+                .checked_sub(self.config.slot_offset)
+                .filter(|slot| *slot < rows)
+                .ok_or_else(|| {
+                    format!(
+                        "the log at {} retires row {id}, outside the {rows} rows the shard \
+                         holds at slot offset {}",
+                        wal.dir().display(),
+                        self.config.slot_offset
+                    )
+                })?;
+            live_docs.delete(slot as usize);
+        }
+        Ok(())
+    }
+
     /// Attach the persisted generation overlay loaded at startup.
     pub fn with_live_docs(self, mut live_docs: LiveDocs) -> Result<Self, String> {
         {
@@ -140,6 +170,7 @@ impl NodeServiceImpl {
                         .map_err(|error| error.message().to_string())?;
                 }
             }
+            self.retire_logged_rows(&mut guard, &mut live_docs, rows)?;
             guard.live_docs = live_docs;
         }
         Ok(self)

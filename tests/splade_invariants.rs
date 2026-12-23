@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 
-use pipestream_search::postings::{AnalyzedDoc, AnalyzedField, SpillBuilder};
+use pipestream_search::postings::{
+    AnalyzedDoc, AnalyzedField, Bm25Index, Bm25Reader, Bm25Store, SpillBuilder,
+};
 use pipestream_search::turbo_bridge::splade::{
     quantize_splade_impacts, SpladeFieldIndex, SpladeSectionReader, SPLADE_BLOCK_SIZE,
     SPLADE_SECTION_MAGIC,
@@ -87,7 +89,9 @@ fn wand_loop_reproducer_rejected_in_raw_section_and_field_index() {
 
     idx.insert_doc(300, scale_bits, &[("t".into(), 1000)])
         .unwrap();
-    let (hits, _, _) = idx.score_top_k_with_floor(&[("t".into(), 1.0)], 0.0, 5.0, 1, |_| true);
+    let (hits, _, _) = idx
+        .score_top_k_with_floor(&[("t".into(), 1.0)], 0.0, 5.0, 1, |_| true)
+        .unwrap();
     assert_eq!(hits, vec![(300, 1000.0)]);
 
     let mut bypassed = direct_field(
@@ -103,12 +107,19 @@ fn wand_loop_reproducer_rejected_in_raw_section_and_field_index() {
         ErrorKind::InvalidData
     );
     assert!(out.is_empty());
-    let (bypassed_hits, _, _) =
-        bypassed.score_top_k_with_floor(&[("t".into(), 1.0)], 0.0, 5.0, 1, |_| true);
-    assert!(bypassed_hits.is_empty());
+    // An index that cannot encode its own postings is an error, never
+    // an empty answer that reads as "nothing matched".
+    assert_eq!(
+        bypassed
+            .score_top_k_with_floor(&[("t".into(), 1.0)], 0.0, 5.0, 1, |_| true)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
     bypassed.postings.get_mut("t").unwrap()[127] = (137, 1);
-    let (fixed_hits, _, _) =
-        bypassed.score_top_k_with_floor(&[("t".into(), 1.0)], 0.0, 5.0, 1, |_| true);
+    let (fixed_hits, _, _) = bypassed
+        .score_top_k_with_floor(&[("t".into(), 1.0)], 0.0, 5.0, 1, |_| true)
+        .unwrap();
     assert_eq!(fixed_hits, vec![(300, 1000.0)]);
 }
 
@@ -378,4 +389,160 @@ fn u16_max_term_length_boundary_enforced_across_quantize_index_spill_and_open() 
         ErrorKind::InvalidData
     );
     let _ = std::fs::remove_dir_all(&spill_dir);
+}
+
+/// Two terms, `a` then `b`, each with postings on docs 0..4.
+fn two_term_section() -> Vec<u8> {
+    let scale_bits = 1.0_f32.to_bits();
+    let mut idx = SpladeFieldIndex::default();
+    for doc in 0..4 {
+        idx.insert_doc(
+            doc,
+            scale_bits,
+            &[("a".into(), 10 + doc as u16), ("b".into(), 20 + doc as u16)],
+        )
+        .unwrap();
+    }
+    let mut out = Vec::new();
+    idx.write(&mut out).unwrap();
+    out
+}
+
+/// Where term `b`'s first posting starts in [`two_term_section`]: the
+/// section header, then `a` (length, byte, df, block count, one block,
+/// four postings), then `b`'s own header and block.
+const B_FIRST_POSTING: usize = 16 + (2 + 1 + 8 + 12 + 4 * 10) + (2 + 1 + 8 + 12);
+
+#[test]
+fn a_query_over_a_checked_section_reads_only_its_own_terms() {
+    let clean = two_term_section();
+    let query = [("a".to_string(), 1.0_f32)];
+    let expected = SpladeSectionReader::open(&clean)
+        .unwrap()
+        .score_top_k_with_floor(&query, 0.0, 0.0, 3, |_| true);
+
+    // A posting of `b` breaks its block bound. The check at open walks
+    // every posting and refuses it; a query for `a` must not walk `b`'s
+    // postings at all, or every query would cost the whole section.
+    // Guard the hardcoded offset: it must land on `b`'s first posting,
+    // doc 0 with impact 20, or the test below would prove nothing.
+    let doc = u32::from_le_bytes(
+        clean[B_FIRST_POSTING..B_FIRST_POSTING + 4]
+            .try_into()
+            .unwrap(),
+    );
+    let q = u16::from_le_bytes(
+        clean[B_FIRST_POSTING + 4..B_FIRST_POSTING + 6]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!((doc, q), (0, 20));
+    let mut broken_b = clean.clone();
+    broken_b[B_FIRST_POSTING + 4..B_FIRST_POSTING + 6].copy_from_slice(&0_u16.to_le_bytes());
+    assert_eq!(
+        SpladeSectionReader::open(&broken_b).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    let scored =
+        SpladeSectionReader::score_validated_with_floor(&broken_b, &query, 0.0, 0.0, 3, |_| true)
+            .unwrap();
+    assert_eq!(scored, expected);
+    assert_eq!(scored.0, vec![(3, 13.0), (2, 12.0), (1, 11.0)]);
+}
+
+#[test]
+fn a_section_whose_headers_no_longer_read_is_an_error_not_an_empty_answer() {
+    let mut cut = two_term_section();
+    cut.truncate(cut.len() - 1);
+    let err = SpladeSectionReader::score_validated_with_floor(
+        &cut,
+        &[("a".to_string(), 1.0)],
+        0.0,
+        0.0,
+        3,
+        |_| true,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+}
+
+/// A saved `.bm25` with a SPLADE body field: four docs over terms `a`, `b`.
+fn saved_splade_store(path: &std::path::Path) {
+    let scale_bits = 1.0_f32.to_bits();
+    let mut store = Bm25Store::new();
+    for doc in 0..4_u16 {
+        store.add_document(
+            u32::from(doc),
+            format!("doc {doc}"),
+            AnalyzedDoc {
+                fields: vec![AnalyzedField {
+                    terms: vec![("doc".into(), 1, Vec::new())],
+                    length: 1,
+                    splade: vec![("a".into(), 10 + doc), ("b".into(), 20 + doc)],
+                    splade_scale_bits: scale_bits,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    store.save(path).unwrap();
+}
+
+fn splade_section_offset(bytes: &[u8]) -> usize {
+    let at: Vec<usize> = bytes
+        .windows(SPLADE_SECTION_MAGIC.len())
+        .enumerate()
+        .filter(|(_, w)| *w == SPLADE_SECTION_MAGIC)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 1, "one SPLADE section in the file");
+    at[0]
+}
+
+#[test]
+fn the_field_view_errors_on_a_splade_section_that_no_longer_parses() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let path = scratch_path("splade_field_view_refusal.bm25");
+    saved_splade_store(&path);
+    let section = splade_section_offset(&std::fs::read(&*path).unwrap());
+    let reader = Bm25Reader::open(&path).unwrap();
+    let query = [("a".to_string(), 1.0_f32)];
+    let (hits, _) = reader
+        .field(0)
+        .score_splade(&query, 0.0, 3, &|_| true)
+        .unwrap();
+    assert_eq!(hits, vec![(3, 13.0), (2, 12.0), (1, 11.0)]);
+
+    // The open-time check passed. Zero the section's term count under
+    // the live map, so the bytes the field view reads stop parsing: the
+    // query must be an error naming the field, not an empty answer.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&*path)
+        .unwrap();
+    file.seek(SeekFrom::Start((section + 12) as u64)).unwrap();
+    file.write_all(&0_u32.to_le_bytes()).unwrap();
+    file.sync_all().unwrap();
+    let err = reader
+        .field(0)
+        .score_splade(&query, 0.0, 3, &|_| true)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert!(
+        err.to_string().contains("field \"body\": SPLADE section"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_corrupt_splade_section_fails_the_file_at_open() {
+    let path = scratch_path("splade_open_refusal.bm25");
+    saved_splade_store(&path);
+    let mut bytes = std::fs::read(&*path).unwrap();
+    let section = splade_section_offset(&bytes);
+    bytes[section + 12..section + 16].copy_from_slice(&0_u32.to_le_bytes());
+    std::fs::write(&*path, &bytes).unwrap();
+    assert!(Bm25Reader::open(&path).is_err());
 }

@@ -27,6 +27,13 @@ impl NodeServiceImpl {
         flush_shadow: &mut dyn FnMut(&mut Shadow) -> Result<(), Status>,
     ) -> Result<(u64, u64), Status> {
         let (mut tail, mut passes) = self.catch_up_compaction(pre, shadow, tail_bound, analyze)?;
+        #[cfg(test)]
+        super::segment_staging_hook::run(
+            super::segment_staging_hook::Point::CaughtUp,
+            self,
+            &pre.index_path,
+        )
+        .map_err(|error| Status::internal(format!("caught-up hook: {error}")))?;
 
         // Reserve commits before taking the seal lock, matching Flush's
         // order. Writers wait asynchronously while analysis and reads can

@@ -140,6 +140,13 @@ impl WalWriter {
             wal_record::Op::AddDocuments(batch) => self.admit_documents(batch)?,
             _ => {}
         }
+        if let Some(marker) = self.fence.marker_ahead_of(&op, self.high_watermark()) {
+            self.write(wal_record::Op::Flush(marker), None)?;
+        }
+        self.write(op, forced)
+    }
+
+    fn write(&mut self, op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
         let hashed = hashed_bucket(&op, self.manifest.bucket_count);
         // A forced bucket applies to record ops; markers keep their file.
         let bucket = match (forced, hashed) {
@@ -155,6 +162,7 @@ impl WalWriter {
             None => self.markers.append(clock, &op),
         };
         if result.is_ok() {
+            self.fence.record(clock, &op);
             self.next_clock = self.next_clock.saturating_add(1);
             self.dirty = true;
         }
@@ -170,12 +178,12 @@ impl WalWriter {
         }
         for (bucket, writer) in &mut self.buckets {
             writer
-                .flush()
+                .sync()
                 .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?;
         }
-        self.markers.flush()?;
+        self.markers.sync()?;
         File::open(&self.dir)?.sync_all()?;
-        self.dirty = false;
+        self.note_synced_through(self.high_watermark());
         Ok(())
     }
 }

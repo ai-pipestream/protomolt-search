@@ -476,7 +476,7 @@ async fn merge_reproduces_monolithic() {
         let mut writer = pipestream_search::wal::WalWriter::create(&wal_root, manifest).unwrap();
         writer
             .append(pipestream_search::pb::wal::wal_record::Op::Flush(
-                pipestream_search::pb::wal::FlushMarker {},
+                pipestream_search::pb::wal::FlushMarker::default(),
             ))
             .unwrap();
         writer.flush().unwrap();

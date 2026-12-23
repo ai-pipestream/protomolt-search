@@ -242,18 +242,14 @@ impl Bm25Index for UnionField<'_> {
         initial_floor: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
         let mut floor = if initial_floor.is_finite() && initial_floor > 0.0 {
             initial_floor
         } else {
             0.0
         };
         if k == 0 {
-            return (Vec::new(), floor, Default::default());
+            return Ok((Vec::new(), floor, Default::default()));
         }
         let mut merged: Vec<(u32, f32)> = Vec::new();
         let mut total_stats = crate::turbo_bridge::splade::SpladeTraversalStats::default();
@@ -264,7 +260,7 @@ impl Bm25Index for UnionField<'_> {
             let (hits, _, stats) =
                 view.score_splade_with_floor(query_weights, query_l1_slack, floor, k, &|local| {
                     admitted(base + local)
-                });
+                })?;
             total_stats.total_blocks += stats.total_blocks;
             total_stats.blocks_visited += stats.blocks_visited;
             total_stats.blocks_skipped += stats.blocks_skipped;
@@ -283,7 +279,7 @@ impl Bm25Index for UnionField<'_> {
             let (hits, _, stats) =
                 view.score_splade_with_floor(query_weights, query_l1_slack, floor, k, &|local| {
                     admitted(base + local)
-                });
+                })?;
             total_stats.total_blocks += stats.total_blocks;
             total_stats.blocks_visited += stats.blocks_visited;
             total_stats.blocks_skipped += stats.blocks_skipped;
@@ -295,7 +291,7 @@ impl Bm25Index for UnionField<'_> {
                 floor = floor.max(merged.last().unwrap().1);
             }
         }
-        (merged, floor, total_stats)
+        Ok((merged, floor, total_stats))
     }
     fn has_sentences(&self) -> bool {
         self.shard.field_has_sentences(self.fi)

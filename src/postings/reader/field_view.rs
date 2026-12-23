@@ -171,25 +171,28 @@ impl Bm25Index for FieldView<'_> {
         initial_floor: f32,
         k: usize,
         admitted: &dyn Fn(u32) -> bool,
-    ) -> (
-        Vec<(u32, f32)>,
-        f32,
-        crate::turbo_bridge::splade::SpladeTraversalStats,
-    ) {
+    ) -> std::io::Result<crate::turbo_bridge::splade::SpladeScored> {
         let Some((off, len)) = self.field.splade_range else {
-            return (Vec::new(), initial_floor.max(0.0), Default::default());
+            return Ok((Vec::new(), initial_floor.max(0.0), Default::default()));
         };
+        // The whole section passed `SpladeSectionReader::open` when the
+        // file opened (`validate_structure_v6`); a query reads only its
+        // own terms' headers.
         let bytes = &self.reader.map[off as usize..(off + len) as usize];
-        match crate::turbo_bridge::splade::SpladeSectionReader::open(bytes) {
-            Ok(reader) => reader.score_top_k_with_floor(
-                query_weights,
-                query_l1_slack,
-                initial_floor,
-                k,
-                admitted,
-            ),
-            Err(_) => (Vec::new(), initial_floor.max(0.0), Default::default()),
-        }
+        crate::turbo_bridge::splade::SpladeSectionReader::score_validated_with_floor(
+            bytes,
+            query_weights,
+            query_l1_slack,
+            initial_floor,
+            k,
+            admitted,
+        )
+        .map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("field {:?}: SPLADE section: {e}", self.field.name),
+            )
+        })
     }
     fn prefix_terms(&self, prefix: &str) -> Box<dyn Iterator<Item = String> + '_> {
         self.prefix_iter(prefix)

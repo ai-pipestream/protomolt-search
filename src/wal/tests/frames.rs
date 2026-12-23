@@ -50,7 +50,7 @@ fn roundtrip_buckets_and_resume() {
     }
     writer.append(doc_op(3)).unwrap();
     writer
-        .append(wal_record::Op::Flush(FlushMarker {}))
+        .append(wal_record::Op::Flush(FlushMarker::default()))
         .unwrap();
     writer.flush().unwrap();
     drop(writer);
@@ -218,52 +218,5 @@ fn corruption_is_an_error_with_offset() {
         other.len(),
         (0..10u64).filter(|&id| bucket_of(id, 2) == 0).count()
     );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn truncate_cuts_records_at_or_above_the_applied_tip() {
-    let dir = tempdir("truncate");
-    let mut writer = WalWriter::create(&dir, manifest(4)).unwrap();
-    // Ids 0..12 applied and flushed; 12..20 are the crash-surviving
-    // tail the index never persisted.
-    for id in 0..20u64 {
-        writer.append(add_op(id)).unwrap();
-    }
-    writer.append(doc_op(20)).unwrap();
-    writer
-        .append(wal_record::Op::Flush(FlushMarker {}))
-        .unwrap();
-    writer.flush().unwrap();
-    drop(writer);
-
-    let gen = gen_dir(&dir, 0);
-    let dropped = truncate_records_at_or_above(&gen, 12).unwrap();
-    assert_eq!(dropped, 9, "ids 12..20 plus the id-20 document");
-
-    // Survivors are exactly ids < 12, each in its bucket, sequences
-    // still gapless; the marker file is untouched; resume appends
-    // continue cleanly at the cut.
-    let mut survivors = 0;
-    for bucket in 0..4u32 {
-        let path = bucket_path(&gen, bucket);
-        if !path.exists() {
-            continue;
-        }
-        for record in read_all(&path).unwrap() {
-            match record.op {
-                Some(wal_record::Op::AddVectors(a)) => assert!(a.first_id < 12),
-                other => panic!("unexpected survivor: {other:?}"),
-            }
-            survivors += 1;
-        }
-    }
-    assert_eq!(survivors, 12);
-    assert_eq!(read_all(&markers_path(&gen)).unwrap().len(), 1);
-    let m = read_manifest(&gen).unwrap();
-    let mut writer = WalWriter::resume(&gen, m).unwrap();
-    writer.append(add_op(12)).unwrap();
-    writer.flush().unwrap();
-    assert_eq!(truncate_records_at_or_above(&gen, 13).unwrap(), 0);
     std::fs::remove_dir_all(&dir).ok();
 }
