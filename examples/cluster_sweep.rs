@@ -261,7 +261,11 @@ async fn run_cell(
         CoordinatorServiceImpl::new(nodes.to_vec())
             .with_replicas(replicas.to_vec())
             .with_limits(limits)
-            .with_vector_field("vector"),
+            .with_vector_field(
+                "vector",
+                &pipestream_search::security::embedding_model_flag()
+                    .expect("main checks --embedding-model before any query"),
+            ),
     );
     for (qi, (_, vector)) in probes.iter().take(warmup).enumerate() {
         run_query(&coordinator, &format!("sweep-{k}-warm-{qi}"), vector, k).await;
@@ -377,6 +381,8 @@ fn json_line(
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Both modes build a coordinator that names the query vectors' model.
+    pipestream_search::security::embedding_model_flag()?;
     // Lexical mode: --bm25-terms runs the block-max factorial instead of
     // the vector sweep.
     if arg("bm25-terms").is_some() {
@@ -575,7 +581,11 @@ async fn run_lexical_cell(
 ) -> LexCell {
     let coordinator = CoordinatorServiceImpl::new(addrs.to_vec())
         .with_bm25(Some(analysis.to_string()), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field(
+            "vector",
+            &pipestream_search::security::embedding_model_flag()
+                .expect("main checks --embedding-model before any query"),
+        );
     let mut walls = Vec::with_capacity(n_queries);
     let mut signature = Vec::new();
     let mut kth_best = 0.0f32;

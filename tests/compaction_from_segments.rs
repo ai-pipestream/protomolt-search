@@ -116,6 +116,7 @@ fn config(index_path: PathBuf, analysis: &str) -> NodeConfig {
         numeric_fields: vec!["score".into()],
         position_fields: vec!["body".into()],
         sentence_fields: vec!["body".into()],
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     }
 }
@@ -440,6 +441,7 @@ async fn observe(addr: &str, analysis: &str) -> Reads {
             &coordinator,
             Request::new(SearchRequest {
                 field: "semantic".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: query,
                 k: 20,
                 ..Default::default()
@@ -685,6 +687,7 @@ async fn walless_compaction_refusals_name_the_cause() {
         let (addr, handle) = start_empty_node(NodeConfig {
             wal: true,
             wal_buckets: 4,
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..config(index_path.clone(), &analysis)
         })
         .await;
@@ -892,6 +895,7 @@ async fn walless_compaction_preserves_the_derived_declaration() {
     bind_catalog(&index_path);
     let (addr, handle) = start_opened_node(NodeConfig {
         derived: Some(declaration),
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(index_path.clone(), &analysis)
     })
     .await;

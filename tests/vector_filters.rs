@@ -71,6 +71,7 @@ async fn seed_shard(
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 ) {
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         analysis_addr: Some(analysis.to_string()),
         facet_fields: vec!["court".to_string()],
@@ -165,6 +166,7 @@ async fn vector_search(
     coord
         .search(Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k,
             vector: query.to_vec(),
             filter: filter.into(),
@@ -301,6 +303,7 @@ async fn every_fusion_mode_filters_both_legs() {
         let response = coord
             .hybrid_search(Request::new(HybridSearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 text: "opinion".into(),
                 vector: query.clone(),
                 k: N_DOCS as u32,

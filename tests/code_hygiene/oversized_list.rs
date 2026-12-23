@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::merge_base::{find_base, git, note, requested_base};
 use crate::merge_base_tests::Repo;
+use crate::model_field_raises::MODEL_FIELD_RAISES;
 use crate::oversized::OVERSIZED;
 use crate::scan::read_utf8;
 
@@ -49,11 +50,16 @@ pub(crate) fn raised_entries(base: &[(String, usize)], head: &[(String, usize)])
 
 /// The list at `base`, or `None` when `base` has none.
 fn list_at(root: &Path, base: &str) -> Result<Option<String>, String> {
-    let tracked = git(root, &["ls-tree", "--name-only", base, "--", LIST])?;
+    file_at(root, base, LIST)
+}
+
+/// The text of `path` at `base`, or `None` when `base` has no such file.
+fn file_at(root: &Path, base: &str, path: &str) -> Result<Option<String>, String> {
+    let tracked = git(root, &["ls-tree", "--name-only", base, "--", path])?;
     if tracked.trim().is_empty() {
         return Ok(None);
     }
-    git(root, &["show", &format!("{base}:./{LIST}")]).map(Some)
+    git(root, &["show", &format!("{base}:./{path}")]).map(Some)
 }
 
 /// [`raised_entries`] of `now` against the list at `base`, or `None` when
@@ -184,5 +190,35 @@ fn a_branch_is_held_to_the_list_it_forked_from() {
     assert!(
         raised_since(&repo.dir, &moved, &raised).is_err(),
         "a moved list"
+    );
+}
+
+/// The named raises of the list, relative to the package root.
+const RAISES: &str = "tests/tree_hygiene/model_field_raises.rs";
+
+#[test]
+fn the_model_field_raises_only_shrink_since_the_merge_base() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let own = |(path, lines): &(&str, usize)| (path.to_string(), *lines);
+    let compiled: Vec<_> = MODEL_FIELD_RAISES.iter().map(own).collect();
+    let text = parse(&read_utf8(&root.join(RAISES))).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        text, compiled,
+        "write each entry of {RAISES} as (\"path\", lines), one per line"
+    );
+    let (given, required) = requested_base();
+    let found = find_base(&root, given.as_deref(), required);
+    let Some(base) = found.unwrap_or_else(|why| panic!("cannot compare {RAISES}: {why}")) else {
+        return note(&format!("not a git checkout: {RAISES} was not compared"));
+    };
+    let Some(before) = file_at(&root, &base, RAISES).unwrap_or_else(|why| panic!("{why}")) else {
+        return note(&format!("{base} has no {RAISES}: this branch brings it"));
+    };
+    let before = parse(&before).unwrap_or_else(|why| panic!("at {base}: {why}"));
+    let raised = raised_entries(&before, &compiled);
+    assert!(
+        raised.is_empty(),
+        "{RAISES} may only lose or lower entries since {base}:\n  {}",
+        raised.join("\n  ")
     );
 }

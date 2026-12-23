@@ -80,8 +80,13 @@ impl Peer {
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let gate = Arc::new(ProbeGate::default());
         let index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
-        let node =
-            pipestream_search::node::NodeServiceImpl::new(Some(index), NodeConfig::default());
+        let node = pipestream_search::node::NodeServiceImpl::new(
+            Some(index),
+            pipestream_search::harness::stated_embedding(
+                pipestream_search::harness::TEST_MODEL,
+                DIM,
+            ),
+        );
         let service = HeldRoute {
             inner: pipestream_search::pb::node_service_server::NodeServiceServer::new(node),
             route,
@@ -114,6 +119,7 @@ async fn a_map_move_during_capability_probe_refuses_before_any_child_stream() {
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "capability-map-move".into(),
             vector: unit_vectors(1, DIM, 122),
             ..Default::default()
@@ -207,6 +213,7 @@ async fn pending_stream(
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "capability-lifecycle".into(),
             vector: unit_vectors(1, DIM, 123),
             ..Default::default()
@@ -317,6 +324,7 @@ async fn search_shard_map_movement_interrupts_capability_probe() {
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: unit_vectors(1, DIM, 124),
             k: 1,
             ..Default::default()
@@ -369,6 +377,7 @@ async fn pending_shard(
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: unit_vectors(1, DIM, 125),
             k: 1,
             ..Default::default()

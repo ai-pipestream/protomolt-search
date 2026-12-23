@@ -337,6 +337,7 @@ async fn open_node(
         slot_offset: offset,
         wal: false,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     };
     serve_node(NodeServiceImpl::open(cfg, None).unwrap()).await
@@ -349,6 +350,7 @@ async fn rescore_bits(
 ) -> (Vec<(u64, u32)>, u64) {
     let req = ExactVectorRescoreRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: query.to_vec(),
         candidate_ids: ids,
         ..Default::default()
@@ -410,6 +412,7 @@ async fn assert_sparse_exact_fp32_scan(client: &mut NodeServiceClient<Channel>, 
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "exact-scan-sparse".into(),
             k: 3,
             vector: query.to_vec(),

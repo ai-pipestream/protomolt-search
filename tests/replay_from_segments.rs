@@ -97,6 +97,7 @@ fn corpus() -> Vec<f32> {
 
 fn config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL as u32,
@@ -195,6 +196,7 @@ async fn source_shard_at(
 ) -> (PathBuf, String) {
     let index_path = dir.join(name);
     let (addr, _handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         ..config(index_path.clone())
     })
@@ -298,6 +300,7 @@ async fn serve(out: &reshard::TreeReshardOutput) -> Served {
     let mut handles = Vec::new();
     for (image, child) in out.images.children.iter().zip(&out.children) {
         let (addr, handle) = pipestream_search::harness::start_opened_node(NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: image.slot_offset,
             placement_column: Some("placement".into()),
             placement_leaf: Some(child.code),
@@ -918,6 +921,7 @@ async fn serve_child(out: &reshard::TreeReshardOutput, index: usize) -> Served {
     let image = &out.images.children[index];
     let child = &out.children[index];
     let (addr, handle) = pipestream_search::harness::start_opened_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: image.slot_offset,
         placement_column: Some("placement".into()),
         placement_leaf: Some(child.code),

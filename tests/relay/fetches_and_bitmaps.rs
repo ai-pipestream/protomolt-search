@@ -341,6 +341,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     let vectors = relay
         .resolve_vector_bitmap(pipestream_search::pb::VectorBitmapRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             ..Default::default()
         })
         .await
@@ -358,6 +359,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     let (gapped, _handle) = start_empty_node(NodeConfig {
         slot_offset: (LEX_ROWS + 3) as u64,
         analysis_addr: Some(leaves.analysis.clone()),
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     })
     .await;
@@ -366,6 +368,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     let err = relay
         .resolve_vector_bitmap(pipestream_search::pb::VectorBitmapRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             ..Default::default()
         })
         .await
@@ -375,6 +378,7 @@ async fn bitmaps_through_a_relay_lie_over_the_children_and_refuse_a_gap() {
     let err = relay
         .vector_rescore(pipestream_search::pb::VectorRescoreRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: leaves.corpus[..DIM].to_vec(),
             candidate_ids: vec![0],
 

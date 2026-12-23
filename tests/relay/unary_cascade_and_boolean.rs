@@ -34,7 +34,8 @@ fn pool(result: &pipestream_search::coordinator::FanoutResult, k: usize) -> Vec<
 async fn unary_vector_search_through_relays_equals_the_flat_fanout() {
     let leaves = leaves().await;
     let l = &leaves.addrs;
-    let flat = CoordinatorServiceImpl::new(l.clone()).with_vector_field("vector");
+    let flat = CoordinatorServiceImpl::new(l.clone())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let a = relay_over(&[&l[0], &l[1]]).await;
     let b = relay_over(&[&l[2], &l[3]]).await;
     // Children out of slot order, relays out of order at the root; the
@@ -45,15 +46,18 @@ async fn unary_vector_search_through_relays_equals_the_flat_fanout() {
     let trees = [
         (
             "one level",
-            CoordinatorServiceImpl::new(vec![a.clone(), b.clone()]).with_vector_field("vector"),
+            CoordinatorServiceImpl::new(vec![a.clone(), b.clone()])
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         ),
         (
             "permuted",
-            CoordinatorServiceImpl::new(vec![q, p]).with_vector_field("vector"),
+            CoordinatorServiceImpl::new(vec![q, p])
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         ),
         (
             "two levels",
-            CoordinatorServiceImpl::new(vec![top]).with_vector_field("vector"),
+            CoordinatorServiceImpl::new(vec![top])
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         ),
     ];
     let mut queries: Vec<(String, Vec<f32>)> = (0..4u64)
@@ -156,7 +160,7 @@ async fn cascade_and_decomposed_fusion_through_relays_equal_the_flat_fanout() {
         CoordinatorServiceImpl::new(addrs)
             .with_bm25(Some(leaves.analysis.clone()), Default::default())
             .with_stream_search(true)
-            .with_vector_field("vector")
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
     };
     let a = relay_over(&[&l[0], &l[1]]).await;
     let b = relay_over(&[&l[2], &l[3]]).await;
@@ -318,7 +322,7 @@ async fn filtered_and_boolean_queries_through_relays_equal_the_flat_fanout() {
         CoordinatorServiceImpl::new(addrs)
             .with_bm25(Some(leaves.analysis.clone()), Default::default())
             .with_stream_search(true)
-            .with_vector_field("vector")
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
     };
     let a = relay_over(&[&l[0], &l[1]]).await;
     let b = relay_over(&[&l[2], &l[3]]).await;

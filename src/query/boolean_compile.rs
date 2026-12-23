@@ -213,6 +213,7 @@ fn dense_leaf(id: &str, query: &DenseQuery) -> Result<crate::pb::boolean_plan_le
     Ok(crate::pb::boolean_plan_leaf::Leaf::Dense(
         crate::pb::BooleanPlanDense {
             field: query.field.clone(),
+            embedding_model: query.embedding_model.clone(),
             vector: query.vector.clone(),
             exact_fp32: request.precision == crate::pb::DensePrecisionRequest::Fp32,
         },

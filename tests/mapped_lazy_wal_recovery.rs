@@ -135,6 +135,7 @@ async fn verify_lazy_case(root: &Path, backend: &str) {
     let mut reopened = open(cfg);
     let req = ShardLegsRequest {
         vector_field: "embedding".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: corpus[0..DIM].to_vec(),
         terms: vec!["token2".into()],
         global_doc_count: 4,

@@ -368,6 +368,9 @@ run_sweeps() {
     twin+="${twin:+,}${HOST_IP[${SHARD_HOST[$i]}]}:$((SHARD_PORT[$i] + 1))"
   done
   [[ -x $SWEEP ]] || die "no cluster_sweep at $SWEEP (cargo build --release --examples)"
+  # The model the probe embeddings came from (#392): each shard checks it
+  # against the model its vector field holds. No default.
+  : "${EMBED_MODEL:?set EMBED_MODEL to the model that produced the probe embeddings}"
   [[ -f $PROBES ]] || die "no probe embeddings at $PROBES"
   SWEEP_LABELS=()
   for c in ${CONCURRENCY_LIST//,/ }; do
@@ -384,6 +387,7 @@ run_sweeps() {
       --k="$K_LIST" \
       --queries="$q" --warmup="$w" --concurrency="$c" \
       --probes-from="$PROBES" \
+      --embedding-model="$EMBED_MODEL" \
       --label="$label" \
       --json="$jsonl"; then
       say "CORRECTNESS GATE FAILED (or sweep errored) for $label."

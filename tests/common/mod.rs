@@ -119,6 +119,7 @@ impl Cluster {
                     slot_offset: shard.slot_offset,
                     chunk_blocks,
                     share_floors,
+                    vector_embedding: harness::test_embedding(DIM),
                     ..Default::default()
                 },
             )
@@ -198,6 +199,7 @@ pub fn dense_field_selection(
             id: id.into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: field.into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector,
                 execution_mode: mode,
                 precision,
@@ -232,6 +234,7 @@ pub fn dense_boost(
             id: id.into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: field.into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector,
                 execution_mode: mode,
                 ..Default::default()

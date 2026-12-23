@@ -64,6 +64,7 @@ async fn blocks_seal_with_their_vectors_and_documents_first_is_refused_by_name()
     let index_path = dir.join("blocks.vector");
     let (addr, handle) = start_empty_node(NodeConfig {
         seal_tail_docs: 100,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(Some(index_path.clone()), &analysis)
     })
     .await;
@@ -117,6 +118,7 @@ async fn blocks_seal_with_their_vectors_and_documents_first_is_refused_by_name()
     let other_path = dir.join("docs-first.vector");
     let (addr, handle) = start_empty_node(NodeConfig {
         seal_tail_docs: 100,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(Some(other_path.clone()), &analysis)
     })
     .await;
@@ -178,6 +180,7 @@ async fn a_node_reopened_without_a_flush_shares_its_exact_segment_images() {
     let index_path = dir.join("reopen.vector");
     let (addr, handle) = start_empty_node(NodeConfig {
         seal_tail_docs: 64,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(Some(index_path.clone()), &analysis)
     })
     .await;
@@ -239,6 +242,7 @@ async fn a_plain_seal_records_column_summaries() {
     let index_path = dir.join("shard.vector");
     let (addr, _handle) = start_empty_node(NodeConfig {
         seal_tail_docs: 100,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..config(Some(index_path.clone()), &analysis)
     })
     .await;

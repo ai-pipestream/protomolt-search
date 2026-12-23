@@ -45,6 +45,7 @@ async fn leg_disabling_and_vector_floor() {
     let request = |legs: HybridLegOptions| {
         tonic::Request::new(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             text: "zebra".to_string(),
             vector: query.clone(),
@@ -73,6 +74,7 @@ async fn leg_disabling_and_vector_floor() {
     let plain = coordinator
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k: 8,
             vector: query.clone(),

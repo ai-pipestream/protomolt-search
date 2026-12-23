@@ -10,6 +10,7 @@ async fn run_scoped_hybrid(
 ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
     let req = crate::pb::HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         text: "word".into(),
         vector: vec![0.25; 16],
         analysis: Some(crate::analyzer::body_spec()),
@@ -42,7 +43,7 @@ async fn fused_legs_admit_empty_shards_and_apply_the_document_view_to_both_lists
                 )
                 .for_access(Some(&decision), "bm25_search")
                 .unwrap()
-                .for_vector_field("semantic")
+                .for_vector_field("semantic", crate::harness::TEST_MODEL)
                 .unwrap();
             let result = run_scoped_hybrid(
                 &reader,
@@ -87,7 +88,7 @@ async fn decomposed_lexical_admission_matches_a_physically_restricted_corpus() {
         Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
         Default::default(),
     )
-    .for_vector_field("semantic")
+    .for_vector_field("semantic", crate::harness::TEST_MODEL)
     .unwrap();
     let mut decision = access("semantic", FieldAction::Use);
     decision
@@ -109,7 +110,7 @@ async fn decomposed_lexical_admission_matches_a_physically_restricted_corpus() {
     )
     .for_access(Some(&decision), "bm25_search")
     .unwrap()
-    .for_vector_field("semantic")
+    .for_vector_field("semantic", crate::harness::TEST_MODEL)
     .unwrap();
     let legs = HybridLegs {
         leg_k: 1,

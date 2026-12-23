@@ -112,7 +112,10 @@ async fn start_hnsw_fleet(shards: usize, per_shard: usize, seed: u64, persist: b
         let mut cfg = NodeConfig {
             slot_offset: (shard * per_shard) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            ..pipestream_search::harness::stated_embedding("test-embed", DIM)
+            ..pipestream_search::harness::stated_embedding(
+                pipestream_search::harness::TEST_MODEL,
+                DIM,
+            )
         };
         if persist {
             let dir = TempDir::new("shard");
@@ -147,6 +150,7 @@ fn dense_request(vector: &[f32], k: u32, mode: DenseExecutionMode) -> QueryReque
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: mode as i32,
                     ..Default::default()
@@ -196,7 +200,7 @@ fn graph_policy(
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "hnsw-v2".into(),
-        embedding_model: "test-embed".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
         corpus_generation: live.corpus_generation,

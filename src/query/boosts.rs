@@ -45,6 +45,7 @@ pub(super) enum BoostKind<'a> {
     },
     Dense {
         field: &'a str,
+        model: &'a str,
         vector: &'a [f32],
     },
 }
@@ -215,6 +216,7 @@ fn dense_boost<'a>(id: &str, dense: &'a DenseQuery) -> Result<BoostKind<'a>, Sta
     }
     Ok(BoostKind::Dense {
         field: &dense.field,
+        model: &dense.embedding_model,
         vector: &dense.vector,
     })
 }
@@ -252,9 +254,11 @@ pub(super) async fn apply_boosts(
                     .lexical_signal(text, analysis.as_ref(), &ids)
                     .await?
             }
-            BoostKind::Dense { field, vector } => {
-                coordinator.dense_signal(vector, &ids, field).await?
-            }
+            BoostKind::Dense {
+                field,
+                model,
+                vector,
+            } => coordinator.dense_signal(vector, &ids, field, model).await?,
         };
         for hit in hits[..window].iter_mut() {
             if let Some(score) = scores.get(&hit.doc_id) {

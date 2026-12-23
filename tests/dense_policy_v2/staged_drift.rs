@@ -37,7 +37,7 @@ fn staged_policy_for(
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "staged-drift-v2".into(),
-        embedding_model: "test-embed".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
         corpus_generation: live.corpus_generation,
@@ -72,6 +72,7 @@ fn auto_precision_request(
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: DenseExecutionMode::Auto as i32,
                     precision: precision as i32,
@@ -94,7 +95,10 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
         let index = seeded_index(DIM, 4, &shift, &scale);
         let cfg = NodeConfig {
             slot_offset: (shard * PER_SHARD) as u64,
-            ..pipestream_search::harness::stated_embedding("test-embed", DIM)
+            ..pipestream_search::harness::stated_embedding(
+                pipestream_search::harness::TEST_MODEL,
+                DIM,
+            )
         };
         let (addr, handle) = start_node(index, cfg).await;
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();

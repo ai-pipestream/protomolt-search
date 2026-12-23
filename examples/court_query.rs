@@ -61,7 +61,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let coordinator = CoordinatorServiceImpl::new(nodes.clone())
         .with_bm25(Some(analysis_addr), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field(
+            "vector",
+            &pipestream_search::security::embedding_model_flag()?,
+        );
     let spec = analysis_spec();
 
     for probe_id in probe_ids {
@@ -102,6 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("text: {:?}", prefix(&doc.text, 140));
         let req = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             text: doc.text.clone(),
             vector: vector.to_vec(),
             analysis: Some(spec.clone()),

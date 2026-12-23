@@ -59,6 +59,7 @@ async fn fixture() -> (
         NodeConfig {
             slot_offset: 100,
             coalesce: false,
+            vector_embedding: pipestream_search::harness::test_embedding(64),
             ..Default::default()
         },
     )
@@ -100,6 +101,7 @@ async fn start(
     tx.send(StreamSearchRequest {
         payload: Some(request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: common::unit_vectors(1, 64, 721),
             identity_limits: Some(limits),
             ..Default::default()
@@ -246,6 +248,7 @@ async fn solo_classic_scan_carries_the_same_identity_and_excludes_deleted_rows()
                 payload: Some(pipestream_search::pb::search_shard_request::Payload::Start(
                     pipestream_search::pb::StartShardSearch {
                         vector_field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         vector: common::unit_vectors(1, 64, 721),
                         k: 4,
                         ..Default::default()

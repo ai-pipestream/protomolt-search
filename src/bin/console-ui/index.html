@@ -42,6 +42,7 @@
         <div class="field"><label for="precision">Precision</label>
           <select id="precision" title="DenseQuery.precision: the score precision"><option value="">native</option><option value="DENSE_PRECISION_REQUEST_FP32">FP32</option><option value="DENSE_PRECISION_REQUEST_QUANTIZED">quantized</option></select></div>
         <div class="field"><label for="vector-field">Vector field</label><input id="vector-field" title="DenseQuery.field: the vector field the shards declare (required)" placeholder="the nodes' --vector-field"></div>
+        <div class="field"><label for="vector-model">Embedding model</label><input id="vector-model" title="DenseQuery.embedding_model: the model the query vector came from (required). Embedding the query text fills it with the model the provider reports; a pasted vector needs it typed." placeholder="filled by the embedder; type it for a pasted vector"></div>
         <div class="field"><label for="vector">Vector</label><textarea id="vector" rows="2" placeholder="paste [f32,...] or leave empty to embed the query text"></textarea></div>
       </div>
       <div id="shape-boolean" class="hidden">

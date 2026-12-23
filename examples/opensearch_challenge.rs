@@ -654,6 +654,8 @@ fn search_leaf(workload: &Workload, dense: bool) -> SelectionQuery {
     let query = if dense {
         search_query::Query::Dense(DenseQuery {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()
+                .expect("main checks --embedding-model before any query"),
             vector: workload.vector.clone(),
             execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
             ..Default::default()
@@ -731,6 +733,7 @@ async fn one_protomolt(
             let response = client
                 .search(SearchRequest {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::security::embedding_model_flag()?,
                     request_id: format!("challenge-{}-{iteration}", workload.id),
                     vector: workload.vector.clone(),
                     k: workload.k,
@@ -1042,6 +1045,7 @@ async fn rerank_protomolt() -> Result<(), Error> {
         let response = client
             .search(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::security::embedding_model_flag()?,
                 request_id: format!("rerank-sweep-{}", workload.id),
                 vector: workload.vector.clone(),
                 k: max_depth as u32,
@@ -1486,7 +1490,11 @@ async fn main() -> Result<(), Error> {
         Some("health-protomolt") => health_protomolt().await,
         Some("ingest-protomolt") => ingest_protomolt().await,
         Some("ingest-opensearch") => ingest_opensearch().await,
-        Some("run-protomolt") => run_engine("protomolt").await,
+        Some("run-protomolt") => {
+            // Dense leaves name the query vectors' model; fail before any work.
+            pipestream_search::security::embedding_model_flag()?;
+            run_engine("protomolt").await
+        }
         Some("run-opensearch") => run_engine("opensearch").await,
         Some("rerank-protomolt") => rerank_protomolt().await,
         Some("report") => report(),

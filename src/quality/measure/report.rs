@@ -22,11 +22,14 @@ pub(super) fn sorted_positive(name: &str, values: &[u32]) -> Result<Vec<u32>, St
     Ok(values)
 }
 
-/// One held-out query: its vector, the field it reads and its position.
+/// One held-out query: its vector, the field it reads, the model it came
+/// from and its position.
 #[derive(Clone, Copy)]
 pub(super) struct Probe<'a> {
     pub(super) vector: &'a [f32],
     pub(super) field: &'a str,
+    /// The model the held-out vectors came from; every shard checks it.
+    pub(super) embedding_model: &'a str,
     pub(super) index: usize,
 }
 
@@ -36,6 +39,7 @@ pub(super) fn fp32_leaf(probe: Probe<'_>) -> SelectionQuery {
             id: "dense".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: probe.field.to_string(),
+                embedding_model: probe.embedding_model.to_string(),
                 vector: probe.vector.to_vec(),
                 // The profile describes an exhaustive quantized selection
                 // whose pool is rescored in FP32; check_exact refuses any

@@ -350,12 +350,17 @@ pub struct CoordinatorServiceImpl {
     /// them at the read boundary as well.
     query_read_versions: Option<Arc<Vec<StatsClaim>>>,
     vector_read_field: Option<String>,
+    /// The embedding model the query vector of that read came from.
+    vector_read_model: Option<String>,
     /// Optional distributed vector collection. The product coordinator calls
     /// it once as one provider; it never learns or re-fans its shard topology.
     #[cfg(feature = "net")]
     clustered_vectors: Option<ClusteredTurboVecBackend>,
     /// The name the clustered collection's vectors are read as.
     clustered_vector_field: String,
+    /// The embedding the clustered collection's vectors came from. No
+    /// shard sees a clustered read, so the coordinator checks the model.
+    clustered_embedding: Option<crate::pb::VectorEmbedding>,
     /// Optional measured candidate-depth contract for FP32 reranking.
     dense_quality_profile: Option<Arc<crate::quality::DenseQualityProfile>>,
     /// Synonym table applied to lexical queries unless disabled per request.

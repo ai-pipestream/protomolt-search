@@ -83,6 +83,7 @@ async fn a_shard_that_fails_the_hybrid_call_is_missing_from_both_legs() {
     ] {
         let request = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "zebra".into(),
             vector: fleet.qvec.clone(),
             k: 8,

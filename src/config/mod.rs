@@ -30,7 +30,7 @@
 mod args;
 mod columns;
 mod dataset;
-mod embedding;
+pub(crate) mod embedding;
 mod file;
 mod membership;
 mod option;

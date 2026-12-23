@@ -44,6 +44,7 @@ const BLOCK: usize = 250;
 
 fn config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL as u32,
@@ -134,6 +135,7 @@ fn dense(id: &str, q: usize) -> SelectionQuery {
             query: Some(pipestream_search::pb::search_query::Query::Dense(
                 DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: corpus()[q * DIM..(q + 1) * DIM].to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                     ..Default::default()

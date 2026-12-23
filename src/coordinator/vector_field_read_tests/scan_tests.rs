@@ -18,7 +18,7 @@ async fn every_scoped_scan_mode_uses_the_same_authorized_read_set() {
     let reader = owner
         .for_access(Some(&decision), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     let vector = vec![0.25; 16];
     let filters = RequestFilters::compile(&[], "").unwrap();
@@ -39,7 +39,7 @@ async fn every_scoped_scan_mode_uses_the_same_authorized_read_set() {
         .await
         .unwrap();
     let reference = owner
-        .dense_signal(&vector, &[0, 100], "semantic")
+        .dense_signal(&vector, &[0, 100], "semantic", crate::harness::TEST_MODEL)
         .await
         .unwrap();
     for hits in [
@@ -65,7 +65,7 @@ async fn every_scoped_scan_mode_uses_the_same_authorized_read_set() {
     let no_parent = owner
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     assert_eq!(
         no_parent
@@ -83,7 +83,7 @@ async fn incompatible_scan_receipts_refuse_before_provisional_disclosure() {
     let reader = CoordinatorServiceImpl::with_local_nodes(vec![node(0, false), node(100, true)])
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap()
         .with_query_progress(progress);
     let filters = RequestFilters::compile(&[], "").unwrap();
@@ -98,7 +98,7 @@ async fn incompatible_scan_receipts_refuse_before_provisional_disclosure() {
     let reader = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     let (pinned, _) = reader.pin_read_versions().await.unwrap();
     nodes[0]
@@ -137,6 +137,7 @@ async fn pushed_boolean_dense_domains_preserve_optional_negative_and_vector_only
                 id: "dense".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "semantic".into(),
+                    embedding_model: crate::harness::TEST_MODEL.into(),
                     vector: vec![0.25; 16],
                     execution_mode: crate::pb::DenseExecutionMode::Exhaustive as i32,
                     precision: if exact {
@@ -195,7 +196,7 @@ async fn a_scoped_stream_open_refuses_a_skip_mask() {
     let reader = CoordinatorServiceImpl::with_local_nodes(vec![node(0, false), node(100, false)])
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
         .unwrap()
-        .for_vector_field("semantic")
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     let (pinned, _) = reader.pin_read_versions().await.unwrap();
     let filters = RequestFilters::compile(&[], "").unwrap();

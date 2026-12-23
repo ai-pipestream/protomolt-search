@@ -132,6 +132,7 @@ async fn fixture(coalesce: bool) -> Fixture {
     let membership = client
         .resolve_vector_bitmap(VectorBitmapRequest {
             field: "semantic".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             visibility: Some(visibility.clone()),
         })
         .await
@@ -181,6 +182,7 @@ async fn shard_scan(
         .search_shard(tokio_stream::iter([SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
                 vector_field: fixture.field.clone(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: fixture.vector.clone(),
                 k: 10,
                 collapse_parents: collapse,
@@ -232,6 +234,7 @@ async fn streaming_scan(
         .stream_search(tokio_stream::iter([StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
                 vector_field: fixture.field.clone(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: fixture.vector.clone(),
                 collapse_parents: collapse,
                 read_context: context.clone(),
@@ -413,6 +416,7 @@ async fn streamed_identity_resolution_cannot_escape_the_scans_authority_view() {
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: fixture.field.clone(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: fixture.vector.clone(),
             read_context: Some(fixture.context.clone()),
             identity_limits: Some(StreamIdentityLimits {
@@ -469,6 +473,7 @@ async fn relay_refuses_a_scoped_scan_before_dialing_any_children() {
         .stream_search(tokio_stream::iter([StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
                 vector_field: "semantic".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 read_context: Some(VectorReadContext::default()),
                 ..Default::default()
             })),
@@ -504,6 +509,7 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
                 vector: fixture.vector.clone(),
                 candidate_ids: vec![100, 101, 102, 103],
                 field: "semantic".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 visibility: visibility.clone(),
                 expected_stats_epoch: stats.stats_epoch,
                 expected_stats_incarnation: stats.stats_incarnation.clone(),
@@ -529,6 +535,7 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
                 vector: fixture.vector.clone(),
                 candidate_ids: vec![100, 101, 102, 103],
                 field: "semantic".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 visibility: visibility.clone(),
                 expected_stats_epoch: stats.stats_epoch,
                 expected_stats_incarnation: stats.stats_incarnation.clone(),
@@ -553,6 +560,7 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
         let dense = client
             .resolve_vector_bitmap(VectorBitmapRequest {
                 field: "semantic".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 visibility: visibility.clone(),
             })
             .await
@@ -649,6 +657,7 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
                 leaves: vec![BooleanPlanLeaf {
                     leaf: Some(boolean_plan_leaf::Leaf::Dense(BooleanPlanDense {
                         field: "semantic".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         vector: fixture.vector.clone(),
                         exact_fp32: false,
                     })),
@@ -683,6 +692,7 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
         let refused = client
             .vector_rescore(VectorRescoreRequest {
                 field: "wrong".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: fixture.vector.clone(),
                 ..Default::default()
             })
@@ -705,6 +715,7 @@ async fn relay_read_routes_preserve_scoped_receipts_through_two_levels() {
         .unwrap()
         .vector_rescore(VectorRescoreRequest {
             field: "semantic".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: fixture.vector.clone(),
             visibility,
             expected_stats_epoch: stats.stats_epoch,
@@ -727,6 +738,7 @@ async fn public_dense_selection_requires_the_declared_field_and_refuses_an_alias
             .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default());
         let request = SearchRequest {
             field: "semantic".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: fixture.vector.clone(),
             k: 4,
             ..Default::default()
@@ -744,6 +756,7 @@ async fn public_dense_selection_requires_the_declared_field_and_refuses_an_alias
             let refused = coordinator
                 .search(tonic::Request::new(SearchRequest {
                     field: field.into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     ..request.clone()
                 }))
                 .await

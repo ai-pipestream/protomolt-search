@@ -137,7 +137,10 @@ impl SearchService for CoordinatorServiceImpl {
                     return Box::pin(SearchService::optimize_dense_policy(&snapshot, request))
                         .await;
                 }
-                super::access::require_vector_field(&request.get_ref().field)?;
+                super::access::require_vector_field(
+                    &request.get_ref().field,
+                    &request.get_ref().embedding_model,
+                )?;
                 self.run_optimize_dense_policy(request.into_inner())
                     .await
                     .map(Response::new)

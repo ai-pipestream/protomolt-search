@@ -221,6 +221,7 @@ pub(crate) async fn lexical_leaves(positions: &[bool; LEX_LEAVES]) -> LexicalLea
             } else {
                 Vec::new()
             },
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         })
         .await;

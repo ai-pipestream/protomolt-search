@@ -134,6 +134,7 @@ async fn node_stream(
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: format!("depth-{candidate_depth:?}"),
             vector: vector.to_vec(),
             candidate_depth,

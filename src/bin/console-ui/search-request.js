@@ -165,8 +165,15 @@ export function lexicalLeafWithOptions(id, text) {
   return { search: { id, lexical } };
 }
 
+// The vector field and embedding model every vector query names. The
+// model is the one the query vector came from: the embedder's answer, or
+// what the user typed for a pasted vector. Nothing is assumed.
+export function vectorTarget() {
+  return { field: $('vector-field').value.trim(), embedding_model: $('vector-model').value.trim() };
+}
+
 export function denseLeaf(id, vector) {
-  const dense = { field: $('vector-field').value.trim(), vector };
+  const dense = { ...vectorTarget(), vector };
   dense.execution_mode = $('exec-mode').value;
   if ($('precision').value) dense.precision = $('precision').value;
   return { search: { id, dense } };
@@ -176,18 +183,30 @@ export function filterLeaf(id, cel) {
   return { filter: { id, cel } };
 }
 
+// The Embedding model input names the model of the vector the query sends.
+// When the pasted vector changes, the model in the input belonged to the
+// vector before it (often the embedder's), so the input is cleared and the
+// pasted vector waits for its own model to be typed.
+export function wireVectorModel() {
+  $('vector').addEventListener('input', () => { $('vector-model').value = ''; });
+}
+
 export async function queryVector(text) {
   const pasted = $('vector').value.trim();
   if (pasted) {
     const v = JSON.parse(pasted);
     if (!Array.isArray(v) || !v.every((x) => typeof x === 'number')) throw { error: 'the pasted vector is not a JSON array of numbers' };
+    if (!$('vector-model').value.trim()) throw { error: 'a pasted vector needs its embedding model: type the model it came from', code: 'INVALID_ARGUMENT' };
     return v;
   }
   if (!state.config.analysis) throw { error: 'a dense query needs a pasted vector: no analysis sidecar is configured', code: 'FAILED_PRECONDITION' };
-  if (state.vector && state.vector.text === text) return state.vector.vector;
-  const r = await bff.call('PreviewEmbedding', { text });
-  state.vector = { text, vector: r.vector };
-  return r.vector;
+  if (!(state.vector && state.vector.text === text)) {
+    const r = await bff.call('PreviewEmbedding', { text });
+    state.vector = { text, vector: r.vector, model: r.model };
+  }
+  // The embedded vector came from the model the provider reports.
+  $('vector-model').value = state.vector.model;
+  return state.vector.vector;
 }
 
 export function parseSort(spec) {

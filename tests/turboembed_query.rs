@@ -71,6 +71,7 @@ fn full_nlp_spec() -> NlpColumnSpec {
 
 fn nlp_node_config(slot_offset: u64) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
         sentence_fields: vec!["body".into()],
@@ -240,6 +241,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: doc3_vec.clone(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
@@ -302,6 +304,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
+                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                         vector: doc3_vec,
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,
@@ -327,6 +330,7 @@ async fn multi_word_query_synonyms_expand_contiguous_phrases_without_false_singl
     let node = Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
             ..Default::default()
         },
@@ -461,6 +465,7 @@ async fn mapped_surface_lexicon_and_contextual_spellchecker_serve_suggest_and_te
         let node = Arc::new(NodeServiceImpl::new(
             None,
             NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: (shard * 2) as u64,
                 analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
                 ..Default::default()
@@ -728,6 +733,7 @@ async fn quantized_u8_and_u16_splade_128_doc_block_max_matches_exhaustive_oracle
             let opened = Arc::new(
                 NodeServiceImpl::open(
                     NodeConfig {
+                        vector_embedding: pipestream_search::harness::test_embedding(DIM),
                         index_path: Some(idx_base),
                         slot_offset: (shard_idx * split) as u64,
                         ..Default::default()

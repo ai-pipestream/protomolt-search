@@ -16,6 +16,7 @@ async fn with_sidecar(
 ) {
     let (shift, scale) = fit_calibration(DIM, 4, calibration);
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".into()],
         ..Default::default()
@@ -26,8 +27,11 @@ async fn with_sidecar(
         append_rows(&addr, rows, start_id, "ca9").await;
         start_id += rows.len() / DIM;
     }
-    let coord =
-        CoordinatorServiceImpl::new(vec![addr]).with_clustered_turbovec(backend.clone(), "vector");
+    let coord = CoordinatorServiceImpl::new(vec![addr]).with_clustered_turbovec(
+        backend.clone(),
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     (coord, handle)
 }
 

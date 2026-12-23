@@ -21,6 +21,7 @@ fn hybrid(vector: &[f32]) -> QueryRequest {
     };
     let dense = search_query::Query::Dense(DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: vector.to_vec(),
         execution_mode: DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -84,6 +85,7 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
         let node = Arc::new(NodeServiceImpl::new(
             None,
             NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: (shard * 2) as u64,
                 analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
                 sentence_fields: vec!["body".into()],
@@ -209,6 +211,7 @@ async fn stage2_rerank_and_highlight_reorders_dense_and_composite_and_composes_l
                         id: "vec".into(),
                         query: Some(search_query::Query::Dense(DenseQuery {
                             field: "vector".into(),
+                            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                             vector: q_vec.clone(),
                             execution_mode: DenseExecutionMode::Exhaustive as i32,
                             query_text: RERANK_TEXT.into(),

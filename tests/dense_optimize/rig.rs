@@ -214,7 +214,7 @@ pub(crate) async fn start_shard_with(
 ) -> ControlledShard {
     let node = NodeServiceImpl::new(
         Some(index),
-        pipestream_search::harness::stated_embedding("test", dim),
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, dim),
     );
     let host_override = Arc::new(Mutex::new(None));
     let withdrawn = Arc::new(Mutex::new(None));

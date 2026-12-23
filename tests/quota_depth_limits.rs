@@ -39,6 +39,7 @@ async fn setup_fixture() -> Fixture {
     }];
     let phrases = Arc::new(PhraseIndex::new(entries, "phrases".into(), None, true, false).unwrap());
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         bm25_fields: vec!["body".into(), "phrases".into()],
         ..Default::default()
@@ -144,6 +145,7 @@ fn rrf_legs(leg_k: u32, rrf_k: f32) -> HybridLegOptions {
 fn hybrid_req(qvec: &[f32], k: u32, legs: Option<HybridLegOptions>) -> HybridSearchRequest {
     HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "court opinion".into(),
         vector: qvec.to_vec(),
         k,

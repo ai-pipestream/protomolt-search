@@ -127,6 +127,7 @@ async fn served_requests_move_the_histogram() {
     let (analysis, _mock) = start_mock_analysis().await;
     let (addr, _node) = start_empty_node(NodeConfig {
         analysis_addr: Some(analysis),
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     })
     .await;
@@ -224,6 +225,7 @@ fn dense_leaf(vector: &[f32]) -> SelectionQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
@@ -245,7 +247,11 @@ async fn coordinator_routes_and_streaming_phases_move() {
     let mut index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
     index.add(&corpus, DIM).unwrap();
     index.prepare().unwrap();
-    let (node_addr, _node) = start_node(index, NodeConfig::default()).await;
+    let (node_addr, _node) = start_node(
+        index,
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    )
+    .await;
     let (coordinator_addr, _coordinator) = start_coordinator(vec![node_addr]).await;
     let exporter = serve_metrics(Vec::new()).await;
     let query = corpus[..DIM].to_vec();
@@ -257,6 +263,7 @@ async fn coordinator_routes_and_streaming_phases_move() {
     let search = client
         .search(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "metrics-search".into(),
             k: K,
             vector: query.clone(),

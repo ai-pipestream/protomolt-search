@@ -48,6 +48,7 @@ static SCAN_MODE: Mutex<()> = Mutex::new(());
 
 fn config(index_path: PathBuf, slot_offset: u64) -> pipestream_search::node::NodeConfig {
     pipestream_search::node::NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL as u32,
@@ -250,6 +251,7 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
     let (addr, handle) = start_empty_node(pipestream_search::node::NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         seal_tail_docs: 0,
         ..config(dir.join("shard-0.tv"), 0)
     })

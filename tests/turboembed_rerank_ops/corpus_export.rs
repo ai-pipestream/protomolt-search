@@ -24,6 +24,7 @@ async fn a_flush_files_corpus_statistics_under_the_corpus_language() {
     let node = Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             analysis_addr: Some(TURBO_ANALYSIS_BACKEND.to_string()),
             index_path: Some(dir.join("shard.tv")),
             vocab_kserve_endpoint: Some(addr),

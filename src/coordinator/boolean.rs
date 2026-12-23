@@ -11,11 +11,11 @@ type SpineOffsets = [(usize, usize, usize)];
 type BooleanTask =
     tokio::task::JoinHandle<Result<(usize, crate::pb::BooleanShardResponse), Status>>;
 
-fn boolean_dense_fields(plan: &BooleanFanoutPlan) -> Vec<&str> {
+fn boolean_dense_fields(plan: &BooleanFanoutPlan) -> Vec<(&str, &str)> {
     plan.leaves
         .iter()
         .filter_map(|leaf| match leaf.leaf.as_ref() {
-            Some(L::Dense(dense)) => Some(dense.field.as_str()),
+            Some(L::Dense(dense)) => Some((dense.field.as_str(), dense.embedding_model.as_str())),
             _ => None,
         })
         .collect()
@@ -101,7 +101,7 @@ struct BooleanFold<'a> {
     plan: &'a BooleanFanoutPlan,
     claims: &'a [StatsClaim],
     scope: crate::visibility::VisibilityScope,
-    dense_fields: Vec<&'a str>,
+    dense_fields: Vec<(&'a str, &'a str)>,
     visibility_known: Vec<bool>,
     binding: Option<Option<crate::pb::MappedVectorBinding>>,
     known: Vec<Option<FilterKnown>>,
@@ -157,8 +157,8 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let dense_fields = boolean_dense_fields(plan);
-        for field in &dense_fields {
-            access::require_vector_field(field)?;
+        for (field, model) in &dense_fields {
+            access::require_vector_field(field, model)?;
         }
         self.check_boolean_fields(plan)?;
         let (spine, spine_offsets) = boolean_spine(plan);
@@ -344,7 +344,7 @@ impl CoordinatorServiceImpl {
                 "Boolean response changed its admitted read version",
             ));
         }
-        for field in &fold.dense_fields {
+        for (field, _) in &fold.dense_fields {
             Self::check_vector_binding(field, receipt.vector_binding.as_ref(), &mut fold.binding)?;
         }
         if response.filters_known.len() != plan.leaves.len()

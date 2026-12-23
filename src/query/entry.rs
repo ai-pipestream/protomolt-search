@@ -65,7 +65,7 @@ async fn execute_once(
     }
     let plan = parse_selection(selection)?;
     let scoped = match plan.dense_query() {
-        Some(query) => Some(coordinator.for_vector_field(&query.field)?),
+        Some(query) => Some(coordinator.for_vector_field(&query.field, &query.embedding_model)?),
         None => None,
     };
     let base = Base {

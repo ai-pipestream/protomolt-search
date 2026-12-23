@@ -114,9 +114,18 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
         .map(|shard| shard.vector_field.clone())
         .or_else(|| cfg.vector_field.clone())
         .ok_or("--demo-query needs a vector field name (--vector-field)")?;
+    // The demo query comes from the generator that made the demo corpus, so
+    // it is of the model the shards declare.
+    let embedding_model = cfg
+        .shards
+        .first()
+        .map(|shard| shard.vector_embedding.model.clone())
+        .or_else(|| cfg.vector_embedding.as_ref().map(|e| e.model.clone()))
+        .ok_or("--demo-query needs the shards' embedding (--vector-embedding-model)")?;
     let response = client
         .search(SearchRequest {
             field,
+            embedding_model,
             collection: String::new(),
             request_id: String::new(),
             k: 10,

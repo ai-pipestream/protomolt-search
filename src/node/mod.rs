@@ -50,6 +50,7 @@ pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
     exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, segments_root,
 };
+pub use self::vectors::MatryoshkaRead;
 
 pub(crate) use self::aggregate::{agg_op_name, agg_op_of};
 pub(crate) use self::boolean::{evaluate_boolean_membership, EvaluatedBoolean};

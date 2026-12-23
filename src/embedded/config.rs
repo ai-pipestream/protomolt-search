@@ -47,6 +47,14 @@ impl EmbeddedShardConfig {
         };
         Self { node }
     }
+
+    /// Declare the embedding this shard's vector field holds. Every vector
+    /// read names an embedding model, and a shard that declares none
+    /// refuses them all, so a shard that serves vectors needs this.
+    pub fn with_vector_embedding(mut self, embedding: crate::pb::VectorEmbedding) -> Self {
+        self.node.vector_embedding = Some(embedding);
+        self
+    }
 }
 
 /// Runtime-wide search settings. Shard field tables in

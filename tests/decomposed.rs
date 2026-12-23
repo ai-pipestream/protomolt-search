@@ -70,6 +70,7 @@ async fn start_fixture() -> Fixture {
     for shard in 0..N_SHARDS {
         let start = shard * SHARD_DOCS;
         let (addr, handle) = start_empty_node(NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: start as u64,
             analysis_addr: Some(analysis.clone()),
             ..Default::default()
@@ -139,7 +140,7 @@ async fn start_fixture() -> Fixture {
     }
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(Some(analysis), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     Fixture {
         coordinator,
         addrs,
@@ -394,6 +395,7 @@ async fn vector_rescore_matches_full_search_bitwise() {
         let hits = client
             .vector_rescore(VectorRescoreRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: query.clone(),
                 candidate_ids: candidates,
                 ..Default::default()
@@ -419,6 +421,7 @@ async fn vector_rescore_matches_full_search_bitwise() {
         let empty = client
             .vector_rescore(VectorRescoreRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: query.clone(),
                 candidate_ids: vec![],
                 ..Default::default()
@@ -441,6 +444,7 @@ async fn decomposed_rejects_disabled_or_negative_legs() {
             .coordinator
             .hybrid_search(tonic::Request::new(HybridSearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 request_id: String::new(),
                 text: "zebra".to_string(),
                 vector: query.clone(),
@@ -478,6 +482,7 @@ async fn decomposed_serves_through_hybrid_search_with_debug() {
         .coordinator
         .hybrid_search(tonic::Request::new(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             text: "zebra crossing".to_string(),
             vector: query.clone(),

@@ -16,6 +16,7 @@ fn query(filters: &RequestFilters) -> HybridQuery<'_> {
 fn plain_read() -> ShardVectorRead<'static> {
     ShardVectorRead {
         field: "vector",
+        model: crate::harness::TEST_MODEL,
         context: None,
     }
 }

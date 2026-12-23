@@ -116,6 +116,7 @@ async fn composites_execute_their_fusion_modes() {
         let direct = coordinator
             .hybrid_search(Request::new(HybridSearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 text: "zebra".into(),
                 vector: qvec.clone(),
                 k: 6,
@@ -197,6 +198,7 @@ async fn a_boost_rescoring_draws_from_selection_k_and_returns_k() {
     let direct = coordinator
         .hybrid_search(Request::new(HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "zebra".into(),
             vector: qvec.clone(),
             k: 8,

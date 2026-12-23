@@ -25,6 +25,7 @@ async fn exhaustive_fp32_above_max_k_scans_shard_sidecars_and_direct_rpcs_guard_
     let mut handles = Vec::new();
     for shard in 0..2 {
         let cfg = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: (shard * rows_per_shard) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             facet_fields: vec!["court".into()],
@@ -100,6 +101,7 @@ async fn assert_exhaustive_fp32_matches_oracle(
 async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, qvec: &[f32]) {
     let bad_search = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 5,
         vector: qvec.to_vec(),
         enumerate_all: true,
@@ -114,6 +116,7 @@ async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, q
 
     let unsupported_enum = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 5,
         vector: qvec.to_vec(),
         enumerate_all: true,
@@ -127,6 +130,7 @@ async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, q
 
     let bad_hybrid = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 5,
         text: "appellate".into(),
         vector: qvec.to_vec(),
@@ -143,6 +147,7 @@ async fn assert_direct_rpc_knob_barriers(coordinator: &CoordinatorServiceImpl, q
 
     let unsupported_hybrid = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 5,
         text: "appellate".into(),
         vector: qvec.to_vec(),
@@ -163,6 +168,7 @@ async fn assert_half_patience_refused(coordinator: &CoordinatorServiceImpl, qvec
     for (saturation, hops) in [(Some(990_000), None), (None, Some(15))] {
         let search = SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 5,
             vector: qvec.to_vec(),
             patience_saturation_ppm: saturation,
@@ -171,6 +177,7 @@ async fn assert_half_patience_refused(coordinator: &CoordinatorServiceImpl, qvec
         };
         let hybrid = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 5,
             text: "appellate".into(),
             vector: qvec.to_vec(),
@@ -214,6 +221,7 @@ async fn assert_search_shard_collapse_messages(addr: &str, qvec: &[f32]) {
         let req = SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
                 vector_field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 request_id: "collapse-exclusivity".into(),
                 k: 5,
                 vector: qvec.to_vec(),
@@ -332,7 +340,7 @@ async fn exhaustive_fp32_handles_doc_only_gaps_and_refuses_missing_live_vector_r
     .unwrap();
     let valid_node = NodeServiceImpl::new(
         Some(VectorIndex::from_provider(seg_provider)),
-        NodeConfig::default(),
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
     )
     .with_bm25(Some(Bm25Shard::Segmented(seg_bm25)))
     .with_exact_vectors(Some(ExactVectorStore::from_segments(&set, DIM).unwrap()))
@@ -346,6 +354,7 @@ async fn exhaustive_fp32_handles_doc_only_gaps_and_refuses_missing_live_vector_r
     let short_node = NodeServiceImpl::new(
         Some(full_idx),
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: 100,
             ..Default::default()
         },

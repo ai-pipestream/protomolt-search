@@ -211,6 +211,7 @@ async fn search_shard(
     tx.send(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "lifecycle".into(),
             k,
             vector,
@@ -257,6 +258,7 @@ async fn a_snapshot_of_the_graph_installs_and_survives_a_restart() {
     let dir = tempdir("snapshot");
     let n = 500;
     let at = |name: &str| NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 100,
         ..config(&dir.join(name), true, false)
     };

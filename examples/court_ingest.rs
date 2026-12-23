@@ -15,8 +15,16 @@
 //! Nodes must then run with `--facet-fields=court --integer-fields=year,decided`.
 //!
 //! ```text
-//! court_ingest --shards=4 --out-dir=/work/court-corpus/shards
+//! court_ingest --shards=4 --out-dir=/work/court-corpus/shards \
+//!     --embedding-model=<model> --embedding-similarity=<similarity> \
+//!     --embedding-normalize=<true|false>
 //! ```
+//!
+//! The in-process nodes hold the embedding those three flags state (at the
+//! embeddings file's width), and the sample queries name the model, which
+//! each node checks (#392). No flag has a default: the tool cannot know
+//! which model produced the embeddings file. With `--nodes` the ingest
+//! itself reads no vectors and needs none of them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -478,6 +486,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => return Err(format!("analysis sidecar unavailable: {e}").into()),
     };
 
+    let embedding = pipestream_search::security::embedding_flags(dim)?;
     // --- Shard nodes + coordinator ----------------------------------------
     let per = m / n_shards;
     let mut node_addrs = Vec::new();
@@ -485,6 +494,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for shard in 0..n_shards {
         let start = shard * per;
         let (addr, handle) = harness::start_empty_node(NodeConfig {
+            vector_embedding: Some(embedding.clone()),
             slot_offset: start as u64,
             index_path: Some(PathBuf::from(&out_dir).join(format!("shard-{shard}.tv"))),
             analysis_addr: Some(analysis_addr.clone()),
@@ -496,7 +506,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let coordinator = CoordinatorServiceImpl::new(node_addrs.clone())
         .with_bm25(Some(analysis_addr), Default::default())
-        .with_vector_field("vector");
+        .with_vector_field(
+            "vector",
+            &pipestream_search::security::embedding_model_flag()?,
+        );
     let backend = harness::embedded_backend_request(dim, 4, &shift, &scale);
     let results = coordinator
         .fanout_vector_backend(&BroadcastVectorBackendRequest {
@@ -654,6 +667,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         let req = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             text: chunk.text.clone(),
             vector: vector.to_vec(),
             analysis: Some(spec.clone()),
@@ -868,8 +882,7 @@ async fn run_remote(
         .with_bm25(
             Some(arg("analysis-addr", "http://127.0.0.1:59111")),
             Default::default(),
-        )
-        .with_vector_field("vector");
+        );
     let backend = harness::embedded_backend_request(dim, 4, &shift, &scale);
     let results = coordinator
         .fanout_vector_backend(&BroadcastVectorBackendRequest {

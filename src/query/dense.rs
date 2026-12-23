@@ -171,7 +171,7 @@ async fn fp32_rescore(
     let reranked = run
         .base
         .coordinator
-        .exact_vector_scores(&query.vector, &ids, &query.field)
+        .exact_vector_scores(&query.vector, &ids, &query.field, &query.embedding_model)
         .await?;
     for hit in hits.iter_mut() {
         let score = *reranked.scores.get(&hit.doc_id).ok_or_else(|| {

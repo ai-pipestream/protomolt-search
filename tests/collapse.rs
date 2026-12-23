@@ -84,6 +84,7 @@ async fn start_shard(
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 ) {
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         analysis_addr: Some(analysis.to_string()),
         ..Default::default()
@@ -145,7 +146,8 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
         addrs.push(addr);
         handles.push(handle);
     }
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let query = corpus[..DIM].to_vec();
     let k = 4u32;
 
@@ -184,6 +186,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
     let request = || {
         tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k,
             vector: query.clone(),
@@ -231,6 +234,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
     let all = coordinator
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k: 6,
             vector: query.clone(),
@@ -251,6 +255,7 @@ async fn collapse_returns_distinct_parents_and_matches_reference() {
     let plain = coordinator
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: String::new(),
             k,
             vector: query.clone(),

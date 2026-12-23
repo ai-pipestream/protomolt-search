@@ -82,6 +82,7 @@ async fn lexical(coordinator: &CoordinatorServiceImpl, filter: &str) -> Answer {
 async fn vector(coordinator: &CoordinatorServiceImpl, qvec: &[f32], filter: &str) -> Answer {
     let request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: qvec.to_vec(),
         k: 4,
         filter: filter.into(),
@@ -93,6 +94,7 @@ async fn vector(coordinator: &CoordinatorServiceImpl, qvec: &[f32], filter: &str
 async fn hybrid(coordinator: &CoordinatorServiceImpl, qvec: &[f32], filter: &str) -> Answer {
     let request = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "zebra".into(),
         vector: qvec.to_vec(),
         k: 4,

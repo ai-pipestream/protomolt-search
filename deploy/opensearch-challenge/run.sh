@@ -175,7 +175,7 @@ run_cells() {
   for concurrency in ${CONCURRENCY//,/ }; do
     local output="$WORK/$engine-c$concurrency.jsonl"
     if [[ $engine == protomolt ]]; then
-      "$DRIVER" run-protomolt \
+      "$DRIVER" run-protomolt --embedding-model=opensearch-challenge-synthetic \
         --coordinator="127.0.0.1:$COORD_PORT" \
         --workload="$WORK/data/workload.jsonl" \
         --output="$output" --iterations="$ITERATIONS" \
@@ -220,7 +220,7 @@ PROTO_COLD_STARTUP_MS=$PROTO_READY_MS
 run_cells protomolt
 if [[ -n $RERANK_DEPTHS ]]; then
   say "measuring TurboQuant candidate expansion with exact FP32 reranking"
-  "$DRIVER" rerank-protomolt \
+  "$DRIVER" rerank-protomolt --embedding-model=opensearch-challenge-synthetic \
     --coordinator="127.0.0.1:$COORD_PORT" \
     --corpus="$WORK/data/corpus.jsonl" \
     --workload="$WORK/data/workload.jsonl" \
@@ -239,7 +239,7 @@ PROTO_PID=""
 sed -n '1p' "$WORK/data/workload.jsonl" >"$WORK/data/recovery-workload.jsonl"
 started=$(ns)
 start_protomolt "$started"
-"$DRIVER" run-protomolt --coordinator="127.0.0.1:$COORD_PORT" \
+"$DRIVER" run-protomolt --embedding-model=opensearch-challenge-synthetic --coordinator="127.0.0.1:$COORD_PORT" \
   --workload="$WORK/data/recovery-workload.jsonl" \
   --output="$WORK/protomolt-recovery.jsonl" --iterations=1 --warmup=0 \
   --concurrency=1 >/dev/null

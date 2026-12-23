@@ -72,6 +72,7 @@ court_ingest \
 echo "== gate: end-to-end verification =="
 court_verify \
   --coordinator="$COORD" \
+  --embedding-model="${EMBED_MODEL:?set EMBED_MODEL to the model that produced the embeddings}" \
   --embeddings="$WORK/embeddings.bin"
 
 echo "COURT E2E OK"

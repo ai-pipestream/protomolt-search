@@ -99,8 +99,15 @@ Then the acceptance matrix:
 ```bash
 cargo run --release --example v7_verify -- \
   --coord=127.0.0.1:59291 --analysis-addr=http://127.0.0.1:59202 \
-  --shards=8 --offset-stride=21659648 --wait-ready=600
+  --shards=8 --offset-stride=21659648 --wait-ready=600 \
+  --embedding-model="$EMBED_MODEL"
 ```
+
+Every vector read names the model its query vectors came from, and each
+node refuses a model other than the one its vector field holds (#392), so
+the verifier, like every tool that sends vector queries, requires
+`--embedding-model`; it has no default. `--ready-only` sends no vector
+query and needs no model.
 
 `serve` now waits for this itself, so the flag mainly matters when
 running the matrix by hand. Measured on the finished corpus: `serve`
@@ -394,7 +401,7 @@ sidecar stays plaintext (it has no TLS), and the tools address it as
 before. From the operator box:
 
 ```bash
-v7_verify --coord=192.168.1.195:19291 --shards=8 \
+v7_verify --coord=192.168.1.195:19291 --shards=8 --embedding-model="$EMBED_MODEL" \
   --tls-ca=$T/ca.pem --tls-client-cert=$T/client.pem --tls-client-key=$T/client.key \
   --bearer-token-file=$T/bearer.token
 ```

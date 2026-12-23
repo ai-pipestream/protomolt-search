@@ -29,6 +29,7 @@ async fn shard(slot_offset: usize, rows: usize) -> Arc<NodeServiceImpl> {
     let node = Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(FULL_DIM),
             slot_offset: slot_offset as u64,
             matryoshka_prefix_dims: vec![ACTIVE_DIM as u32, FULL_DIM as u32],
             matryoshka_active_dim: Some(ACTIVE_DIM as u32),
@@ -91,8 +92,10 @@ async fn three_shards() -> Vec<Arc<NodeServiceImpl>> {
 
 #[tokio::test]
 async fn three_shards_rescore_a_shortlist_bit_for_bit_as_one_shard_does() {
-    let one = CoordinatorServiceImpl::with_local_nodes(vec![shard(0, ROWS).await]);
-    let three = CoordinatorServiceImpl::with_local_nodes(three_shards().await);
+    let one = CoordinatorServiceImpl::with_local_nodes(vec![shard(0, ROWS).await])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+    let three = CoordinatorServiceImpl::with_local_nodes(three_shards().await)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let expected = rescored(&one).await;
     assert_eq!(expected.len(), ROWS);
     assert_eq!(expected[0].0, 2, "the query is row 2's own vector");
@@ -110,12 +113,18 @@ async fn remote_and_relayed_shards_rescore_bit_for_bit_as_in_process_shards_do()
         servers.push(server);
     }
     let (relay_addr, _relay, relay_server) = start_relay(addrs[..2].to_vec()).await;
-    let expected = rescored(&CoordinatorServiceImpl::with_local_nodes(nodes)).await;
+    let expected = rescored(
+        &CoordinatorServiceImpl::with_local_nodes(nodes)
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+    )
+    .await;
     assert_eq!(expected.len(), ROWS);
     assert_eq!(expected[0].0, 2, "the query is row 2's own vector");
-    let remote = CoordinatorServiceImpl::new(addrs.clone());
+    let remote = CoordinatorServiceImpl::new(addrs.clone())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     assert_eq!(rescored(&remote).await, expected, "three remote shards");
-    let relayed = CoordinatorServiceImpl::new(vec![relay_addr, addrs[2].clone()]);
+    let relayed = CoordinatorServiceImpl::new(vec![relay_addr, addrs[2].clone()])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     assert_eq!(
         rescored(&relayed).await,
         expected,
@@ -134,9 +143,14 @@ async fn a_candidate_without_a_live_tier_row_refuses_by_id_local_or_remote() {
     let layouts = [
         (
             "local",
-            CoordinatorServiceImpl::with_local_nodes(vec![Arc::clone(&node)]),
+            CoordinatorServiceImpl::with_local_nodes(vec![Arc::clone(&node)])
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         ),
-        ("remote", CoordinatorServiceImpl::new(vec![address])),
+        (
+            "remote",
+            CoordinatorServiceImpl::new(vec![address])
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+        ),
     ];
     let refuses = |missing: u64, refused: tonic::Status| {
         assert_eq!(refused.code(), Code::FailedPrecondition);
@@ -196,8 +210,16 @@ impl HeldShard {
         let (address, server) = serve(held.wrap(service)).await;
         let (relay_addr, relay, relay_server) = start_relay(vec![address.clone()]).await;
         let layouts = [
-            ("direct", CoordinatorServiceImpl::new(vec![address])),
-            ("relayed", CoordinatorServiceImpl::new(vec![relay_addr])),
+            (
+                "direct",
+                CoordinatorServiceImpl::new(vec![address])
+                    .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+            ),
+            (
+                "relayed",
+                CoordinatorServiceImpl::new(vec![relay_addr])
+                    .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+            ),
         ];
         Self {
             held,

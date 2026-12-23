@@ -73,6 +73,7 @@ fn plan(
 fn requests_name_a_mode_and_routing_only_where_the_caller_owns_it() {
     let query = |mode: Mode, strategy: Strategy| DenseQuery {
         field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         execution_mode: mode as i32,
         filter_strategy: strategy as i32,
         ..Default::default()

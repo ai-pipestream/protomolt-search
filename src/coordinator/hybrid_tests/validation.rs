@@ -136,6 +136,7 @@ fn borrowed_request_constructors_preserve_preanalysis_and_normalized_options() {
     let filters = RequestFilters::default();
     let request = HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
         text: "raw text".into(),
         vector: vec![0.5],
         pre_analyzed_terms: vec!["prepared".into()],

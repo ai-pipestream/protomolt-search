@@ -2,10 +2,16 @@
 
 use super::*;
 
-/// A request that reads vectors names the field it reads.
-pub(super) fn require_vector_field(field: &str) -> Result<(), Status> {
+/// A request that reads vectors names the field it reads and the embedding
+/// model its query vector came from.
+pub(super) fn require_vector_field(field: &str, model: &str) -> Result<(), Status> {
     if field.is_empty() {
         return Err(Status::invalid_argument("a vector read requires a field"));
+    }
+    if model.is_empty() {
+        return Err(Status::invalid_argument(
+            "a vector read requires an embedding_model",
+        ));
     }
     Ok(())
 }
@@ -76,22 +82,26 @@ impl CoordinatorServiceImpl {
         Ok(scoped)
     }
 
-    /// This coordinator reading the named vector field. Every vector read
-    /// runs on one; each shard refuses a name it does not declare.
-    pub(crate) fn for_vector_field(&self, field: &str) -> Result<Self, Status> {
-        require_vector_field(field)?;
+    /// This coordinator reading the named vector field with a query vector
+    /// from `model`. Every vector read runs on one; each shard refuses a field
+    /// it does not declare and a model its field does not hold.
+    pub(crate) fn for_vector_field(&self, field: &str, model: &str) -> Result<Self, Status> {
+        require_vector_field(field, model)?;
         if let Some(fields) = &self.field_permissions {
             fields.vector(field)?;
         }
         let mut named = self.clone();
         named.vector_read_field = Some(field.to_string());
+        named.vector_read_model = Some(model.to_string());
         Ok(named)
     }
 
-    /// Name the vector field this coordinator's direct fan-out calls read.
-    /// A served request names its own.
-    pub fn with_vector_field(mut self, field: &str) -> Self {
+    /// Name the vector field this coordinator's direct fan-out calls read,
+    /// and the embedding model their query vectors came from. A served
+    /// request names its own.
+    pub fn with_vector_field(mut self, field: &str, model: &str) -> Self {
         self.vector_read_field = Some(field.to_string());
+        self.vector_read_model = Some(model.to_string());
         self
     }
 
@@ -101,16 +111,44 @@ impl CoordinatorServiceImpl {
             .ok_or_else(|| Status::invalid_argument("a vector read requires a field"))
     }
 
+    pub(crate) fn embedding_model(&self) -> Result<&str, Status> {
+        self.vector_read_model
+            .as_deref()
+            .ok_or_else(|| Status::invalid_argument("a vector read requires an embedding_model"))
+    }
+
     /// A clustered collection answers for exactly the field it was
-    /// configured as; no shard checks the name on that route.
+    /// configured as, and for query vectors from the model its vectors came
+    /// from; no shard checks either on that route, so the coordinator does,
+    /// with the node's errors.
     pub(super) fn check_clustered_field(&self) -> Result<(), Status> {
-        if self.has_clustered_vectors() && self.vector_field()? != self.clustered_vector_field {
+        if !self.has_clustered_vectors() {
+            return Ok(());
+        }
+        let field = self.vector_field()?;
+        if field != self.clustered_vector_field {
             return Err(Status::failed_precondition(format!(
-                "vector field {:?} is not the one the clustered collection declares",
-                self.vector_field()?
+                "vector field {field:?} is not the one the clustered collection declares"
             )));
         }
-        Ok(())
+        let model = self.embedding_model()?;
+        if model.is_empty() {
+            return Err(Status::invalid_argument(
+                "a vector read requires an embedding_model",
+            ));
+        }
+        match &self.clustered_embedding {
+            Some(held) if held.model == model => Ok(()),
+            Some(held) => Err(Status::failed_precondition(format!(
+                "the query vector came from embedding model {model:?}, but the clustered \
+                 collection's vector field {field:?} holds model {:?}",
+                held.model
+            ))),
+            None => Err(Status::failed_precondition(format!(
+                "the clustered collection declares no embedding, so the query vector's \
+                 model {model:?} cannot be confirmed"
+            ))),
+        }
     }
 
     pub(crate) fn scoped_vector_scan(&self) -> bool {

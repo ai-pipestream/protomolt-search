@@ -247,6 +247,7 @@ async fn ask_of(
     }
     let request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 8,
         vector: fleet.qvec.clone(),
         shard_timeout_ms: Some(300),

@@ -50,6 +50,7 @@ const PLAIN: &str = "console-token-0123456789";
 
 fn config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".to_string()],
@@ -597,6 +598,7 @@ async fn shard_diagnostics_describe_the_catalog_and_a_heap_shard() {
     // A shard without an index path reports the memory layout and no
     // segments.
     let memory_config = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: None,
         ..config(PathBuf::new())
     };

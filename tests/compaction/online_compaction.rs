@@ -164,6 +164,7 @@ async fn verify_distributed_matches_monolithic(check: &ReplayCheck<'_>, reopened
     let other_cfg = config(Some(check.dir.join("other.vector")), check.analysis);
     let (other, other_h) = start_empty_node(NodeConfig {
         slot_offset: 1_000_000,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..other_cfg
     })
     .await;

@@ -30,11 +30,13 @@ pub(super) struct Shard {
 /// Shard `n`'s configuration: persisted at `path` when it has one.
 pub(super) fn shard_config(path: Option<&Path>, n: u64) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: n * STRIDE,
         integer_fields: vec![YEAR.to_string()],
         ..match path {
             Some(path) => config(path),
             None => NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 ..Default::default()
             },
@@ -121,6 +123,7 @@ pub(super) async fn stream_scan(
 ) -> tonic::Streaming<StreamSearchResponse> {
     let start = stream_search_request::Payload::Start(StartStreamSearch {
         vector_field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: chunk_vector(0),
         collapse_parents: collapse,
         exact_fp32_scan: exact,
@@ -152,6 +155,7 @@ pub(super) async fn shard_answers(
 ) -> [bool; 3] {
     let start = search_shard_request::Payload::Start(StartShardSearch {
         vector_field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: chunk_vector(0),
         k: K,
         collapse_parents: collapse,

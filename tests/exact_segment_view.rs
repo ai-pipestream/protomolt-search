@@ -95,6 +95,7 @@ impl Fixture {
     }
     fn config(&self) -> NodeConfig {
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             index_path: Some(self.index.clone()),
             wal: false,
             ..Default::default()
@@ -103,6 +104,7 @@ impl Fixture {
     async fn scores(&self, node: &NodeServiceImpl) -> ExactVectorRescoreResponse {
         node.exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: self.vectors[..DIM].to_vec(),
             candidate_ids: (0..6).collect(),
             ..Default::default()
@@ -139,6 +141,7 @@ async fn reopen_preserves_document_only_gaps_without_writing_a_sidecar() {
     let limited = node
         .exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: fixture.vectors[..DIM].to_vec(),
             candidate_ids: (0..6).collect(),
             max_logical_bytes: 4 * DIM as u64 * 4,
@@ -264,6 +267,7 @@ async fn sparse_flush_export_install_and_reopen_keep_exact_scores() {
     let installed_path = fixture.directory.join("installed");
     let receiver = NodeServiceImpl::open(
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             index_path: Some(installed_path.clone()),
             wal: false,
             ..Default::default()
@@ -285,6 +289,7 @@ async fn sparse_flush_export_install_and_reopen_keep_exact_scores() {
     drop(receiver);
     let reopened = NodeServiceImpl::open(
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             index_path: Some(installed_path.clone()),
             wal: false,
             ..Default::default()
@@ -358,6 +363,7 @@ async fn sealed_retirements_remain_hidden_on_reopen_and_snapshot_install() {
         pipestream_search::snapshot_repository::write_manifest(&repository, &manifest).unwrap();
     let receiver = NodeServiceImpl::open(
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             index_path: Some(fixture.directory.join("receiver")),
             wal: false,
             ..Default::default()
@@ -393,6 +399,7 @@ async fn an_empty_configured_catalog_does_not_reuse_retired_sidecar_rows() {
         .unwrap();
     let node = NodeServiceImpl::open(
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             index_path: Some(index.clone()),
             wal: false,
             ..Default::default()
@@ -474,6 +481,7 @@ fn rescore(
         .block_on(
             node.exact_vector_rescore(Request::new(ExactVectorRescoreRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: fixture.vectors[..DIM].to_vec(),
                 candidate_ids: candidates,
                 expected_stats_epoch: epoch,

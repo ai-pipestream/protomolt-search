@@ -49,6 +49,8 @@ fn dense(id: &str, vector: Vec<f32>) -> SelectionQuery {
             id: id.to_string(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::security::embedding_model_flag()
+                    .expect("main checks --embedding-model before any query"),
                 vector,
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
@@ -213,6 +215,8 @@ async fn run_allowlist(
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Every vector read names the query vectors' model; fail before any work.
+    pipestream_search::security::embedding_model_flag()?;
     let security = ToolClient::from_env_args()?;
     let coord = security.url(&arg("coord", "127.0.0.1:59291"));
     let rounds: u32 = arg("rounds", "3").parse()?;

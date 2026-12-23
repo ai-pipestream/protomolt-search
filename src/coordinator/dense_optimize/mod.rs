@@ -119,7 +119,7 @@ impl CoordinatorServiceImpl {
         mut req: OptimizeDensePolicyRequest,
     ) -> Result<OptimizeDensePolicyResponse, Status> {
         if !req.field.is_empty() {
-            let named = self.for_vector_field(&req.field)?;
+            let named = self.for_vector_field(&req.field, &req.embedding_model)?;
             req.field.clear();
             return Box::pin(named.run_optimize_dense_policy(req)).await;
         }

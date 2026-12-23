@@ -123,8 +123,10 @@ impl CoordinatorServiceImpl {
         vector: &[f32],
         ids: &[u64],
         field: &str,
+        model: &str,
     ) -> Result<HashMap<u64, f32>, Status> {
-        self.for_vector_field(field)?.check_clustered_field()?;
+        self.for_vector_field(field, model)?
+            .check_clustered_field()?;
         if self.has_clustered_vectors() && self.scoped_vector_scan() {
             return Err(Status::failed_precondition(
                 "scoped vector scoring requires a product-node field binding",
@@ -174,7 +176,8 @@ impl CoordinatorServiceImpl {
                 .collect();
         }
         let by_shard = self.signal_shards(ids, "dense boost")?;
-        self.fanout_vector_rescore(vector, by_shard, field).await
+        self.fanout_vector_rescore(vector, by_shard, field, model)
+            .await
     }
 
     /// The shards a signal over `ids` is sent to, each with every id: a

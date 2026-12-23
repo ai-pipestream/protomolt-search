@@ -206,7 +206,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        VectorRead::scan(&ctx.start.vector_field, ctx.start.read_context.as_ref()),
+        VectorRead::of_stream(&ctx.start),
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;

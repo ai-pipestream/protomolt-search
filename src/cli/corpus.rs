@@ -268,7 +268,13 @@ pub(super) async fn build_corpus(
             backend.transport_name()
         );
         let field = cfg.vector_field.as_deref().unwrap_or_default();
-        coordinator = coordinator.with_clustered_turbovec(backend, field);
+        // The clustered collection answers reads no shard checks, so the
+        // coordinator needs the embedding to check the model itself.
+        let embedding = cfg.vector_embedding.clone().ok_or(
+            "a clustered TurboVec collection requires the embedding its vectors came from \
+             (--vector-embedding-model, -dims, -similarity, -normalize); there is no default",
+        )?;
+        coordinator = coordinator.with_clustered_turbovec(backend, field, embedding);
     }
     if let Some(map) = dataset.shard_map {
         coordinator = with_shard_map(&dataset, map, coordinator)?;

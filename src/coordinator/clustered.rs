@@ -66,6 +66,9 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
         initial_floor: Option<f32>,
     ) -> Result<crate::clustered_turbovec::ClusteredCandidateStream, Status> {
+        // Every clustered candidate stream opens here: no shard checks the
+        // field or the model on this route, so check both before reading.
+        self.check_clustered_field()?;
         let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
             Status::failed_precondition("clustered TurboVec backend is not configured")
         })?;

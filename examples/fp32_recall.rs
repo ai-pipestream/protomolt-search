@@ -102,7 +102,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let truth = fp32_topk(&probes_path, &probes, kmax)?;
     eprintln!("fp32 pass done in {:?}", t0.elapsed());
 
-    let coordinator = CoordinatorServiceImpl::new(cluster).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(cluster).with_vector_field(
+        "vector",
+        &pipestream_search::security::embedding_model_flag()?,
+    );
     let mut quant: Vec<Vec<u64>> = Vec::with_capacity(probes.len());
     for (qi, vector) in probes.iter().enumerate() {
         let result = coordinator

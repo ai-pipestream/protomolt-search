@@ -40,6 +40,7 @@ async fn document_only_segment_is_a_gap_in_bitmap_and_boolean_membership() {
     let bitmap = node
         .resolve_vector_bitmap(Request::new(VectorBitmapRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             visibility: None,
         }))
         .await
@@ -149,6 +150,7 @@ fn build_gapped_node(
         Some(index),
         NodeConfig {
             slot_offset: 100,
+            vector_embedding: pipestream_search::harness::test_embedding(16),
             ..Default::default()
         },
     )
@@ -161,6 +163,7 @@ fn boolean_leaves(vectors: &[f32]) -> Vec<BooleanPlanLeaf> {
         BooleanPlanLeaf {
             leaf: Some(boolean_plan_leaf::Leaf::Dense(BooleanPlanDense {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vectors[..16].to_vec(),
                 ..Default::default()
             })),

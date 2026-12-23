@@ -84,7 +84,10 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         let (addr, handle) = start_empty_node(NodeConfig {
             index_path: Some(index_path.clone()),
             slot_offset: start as u64,
-            ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
+            ..pipestream_search::harness::stated_embedding(
+                pipestream_search::harness::TEST_MODEL,
+                DIM,
+            )
         })
         .await;
         let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -127,7 +130,10 @@ impl Fixture {
             let (addr, handle) = start_opened_node(NodeConfig {
                 index_path: Some(index_path.clone()),
                 slot_offset: *slot_offset,
-                ..pipestream_search::harness::stated_embedding("test-unit-vectors", DIM)
+                ..pipestream_search::harness::stated_embedding(
+                    pipestream_search::harness::TEST_MODEL,
+                    DIM,
+                )
             })
             .await;
             self.addrs.push(addr);
@@ -154,7 +160,7 @@ impl Fixture {
             field: "vector",
             collection: String::new(),
             profile_id: "held-out-4096".into(),
-            embedding_model: "test-unit-vectors".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             queries: &self.queries,
             dimensions: DIM as u32,
             ks: vec![K],
@@ -182,6 +188,7 @@ fn dense_leaf(
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: execution as i32,
                 precision: precision as i32,
@@ -777,7 +784,7 @@ async fn balanced_fp32_pools_stay_at_k_without_a_default_and_refuse_on_drift() {
     std::fs::write(
         &v1_path,
         format!(
-            "format_version = 1\nprofile_id = \"v1-held-out\"\nembedding_model = \"test-unit-vectors\"\n\
+            "format_version = 1\nprofile_id = \"v1-held-out\"\nembedding_model = \"test-model\"\n\
              corpus_generation = {GENERATION}\ncorpus_rows = {ROWS}\ndimensions = {DIM}\n\
              provider_backend = \"{}\"\nscoring_fingerprint = \"{}\"\nmeasured_queries = 8\n\n\
              [[points]]\nk = {K}\ntarget_recall_ppm = 1000000\ncandidates = {ROWS}\n",

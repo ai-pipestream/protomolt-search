@@ -46,6 +46,7 @@ fn shard_config(index_path: PathBuf) -> NodeConfig {
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".to_string()],
         wal: true,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     }
 }
@@ -161,6 +162,7 @@ async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
             c,
             Request::new(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 k: 10,
                 vector: queries[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()

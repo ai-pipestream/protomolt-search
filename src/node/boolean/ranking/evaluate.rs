@@ -385,6 +385,7 @@ impl NodeServiceImpl {
         guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
         let receipt = guard.vector_read_receipt(VectorRead {
             field: None,
+            model: "",
             context: Some(&crate::pb::VectorReadContext {
                 visibility: req.visibility.clone(),
                 expected_stats_epoch: req.expected_stats_epoch,

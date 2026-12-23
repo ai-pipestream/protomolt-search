@@ -57,7 +57,7 @@ async fn coordinator_shape(
     index.add(&corpus, dim).unwrap();
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding("test-embed", dim),
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, dim),
     )
     .await;
     let coordinator = CoordinatorServiceImpl::new(vec![addr]).with_stream_search(stream);
@@ -76,6 +76,7 @@ fn balanced(vector: &[f32], k: u32) -> QueryRequest {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: Mode::Balanced as i32,
                     ..Default::default()
@@ -164,6 +165,7 @@ fn auto_query(vector: &[f32], k: u32, precision: PrecisionRequest) -> QueryReque
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -205,7 +207,7 @@ fn staged_policy(
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "staged-v2".into(),
-        embedding_model: "test-embed".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
         corpus_generation: live.corpus_generation,
@@ -251,7 +253,7 @@ async fn auto_qualifies_staged_quantized_and_fp32_points_deterministically() {
     let index = fake_ann::fake_staged_index(seeded_index(DIM, 4, &shift, &scale));
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding("test-embed", DIM),
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
     )
     .await;
     ingest_vectors(&addr, &corpus).await;
@@ -306,7 +308,7 @@ async fn auto_serves_staged_policy_over_real_embedded_turbovec_40k() {
     let index = seeded_index(DIM, 4, &shift, &scale);
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding("test-embed", DIM),
+        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
     )
     .await;
     ingest_vectors(&addr, &corpus).await;
@@ -359,7 +361,7 @@ async fn start_parented_staged_node(
     let index = fake_ann::fake_staged_index(seeded_index(DIM, 4, &shift, &scale));
     let cfg = NodeConfig {
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-        ..pipestream_search::harness::stated_embedding("test-embed", DIM)
+        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
     };
     let (addr, handle) = start_node(index, cfg).await;
     let mut node_client = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -390,6 +392,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
     let search_err = coordinator
         .search(Request::new(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             k: 4,
             vector: qvec.clone(),
             collapse_parents: true,
@@ -407,6 +410,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
         .search_shard(tokio_stream::iter([SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
                 vector_field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 k: 4,
                 vector: qvec.clone(),
                 collapse_parents: true,

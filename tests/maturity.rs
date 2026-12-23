@@ -70,7 +70,7 @@ async fn cluster_health_reports_reachable_and_unreachable_targets() {
     };
     let coordinator = CoordinatorServiceImpl::new(vec![cluster.node_addrs[0].clone(), dead])
         .with_replicas(vec![None, Some(cluster.node_addrs[1].clone())])
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let report = coordinator
         .cluster_health(Request::new(ClusterHealthRequest {
             collection: String::new(),
@@ -106,7 +106,7 @@ async fn replica_failover_returns_identical_results() {
     let real = std::mem::replace(&mut addrs[1], dead);
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_replicas(vec![None, Some(real), None])
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let result = coordinator
         .fanout_search("failover-test", &query, K, false, &Default::default())
@@ -132,7 +132,7 @@ async fn hedged_query_returns_identical_results() {
             hedge_delay: Some(std::time::Duration::from_millis(1)),
             ..Default::default()
         })
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     for round in 0..5 {
         let result = coordinator
@@ -172,7 +172,7 @@ async fn hedge_counters_record_a_fired_leg() {
             hedge_delay: Some(std::time::Duration::from_millis(100)),
             ..Default::default()
         })
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let result = coordinator
         .fanout_search("hedge-counter-test", &query, K, false, &Default::default())
@@ -199,7 +199,7 @@ async fn the_shard_timeout_fires_on_a_hanging_node() {
             shard_timeout: std::time::Duration::from_millis(300),
             ..Default::default()
         })
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let query = unit_vectors(1, DIM, 0xDEAD_11E5);
     let err = coordinator
@@ -222,10 +222,12 @@ async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
     let (hanging, guard) = hanging_addr().await;
     let mut addrs = cluster.node_addrs.clone();
     addrs[2] = hanging.clone();
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     let request = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: unit_vectors(1, DIM, 0xDEAD_11E5),
         k: K,
         allow_partial_results: Some(true),
@@ -265,7 +267,7 @@ async fn pooled_channel_reconnects_after_node_restart() {
     use pipestream_search::harness::{
         build_monolithic, build_shards, fit_calibration, nodelay_incoming,
     };
-    use pipestream_search::node::{NodeConfig, NodeServiceImpl};
+    use pipestream_search::node::NodeServiceImpl;
     use pipestream_search::MAX_MESSAGE_BYTES;
     use tonic::transport::Server;
 
@@ -275,7 +277,13 @@ async fn pooled_channel_reconnects_after_node_restart() {
     let monolithic = build_monolithic(&corpus, DIM, 4, &shift, &scale);
     let build_node = || {
         let mut shards = build_shards(&corpus, DIM, 4, 1, &shift, &scale);
-        NodeServiceImpl::new(Some(shards.remove(0).index), NodeConfig::default())
+        NodeServiceImpl::new(
+            Some(shards.remove(0).index),
+            pipestream_search::harness::stated_embedding(
+                pipestream_search::harness::TEST_MODEL,
+                DIM,
+            ),
+        )
     };
 
     // First incarnation on a fixed ephemeral port.
@@ -290,8 +298,8 @@ async fn pooled_channel_reconnects_after_node_restart() {
             .serve_with_incoming(nodelay_incoming(listener)),
     );
 
-    let coordinator =
-        CoordinatorServiceImpl::new(vec![format!("http://{addr}")]).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(vec![format!("http://{addr}")])
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let query = unit_vectors(1, DIM, 0x2EC0_44EC);
     let expected = monolithic_topk(&monolithic, &query, K as usize);
     let before = coordinator
@@ -364,6 +372,7 @@ async fn floor_delta_gate_never_changes_results() {
                 chunk_blocks: 64,
                 share_floors: true,
                 floor_delta: 1_000.0,
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 ..Default::default()
             },
         )
@@ -372,7 +381,8 @@ async fn floor_delta_gate_never_changes_results() {
         handles.push(handle);
     }
 
-    let coordinator = CoordinatorServiceImpl::new(addrs).with_vector_field("vector");
+    let coordinator = CoordinatorServiceImpl::new(addrs)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let query = unit_vectors(1, DIM, 0xDE17_A001);
     let expected = monolithic_topk(&monolithic, &query, K as usize);
     let result = coordinator

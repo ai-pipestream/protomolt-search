@@ -53,6 +53,7 @@ async fn run_auto(
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: unit_vectors(1, TV_DIM, 0x0971_0003),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -119,7 +120,10 @@ async fn run_staged_turbovec_optimize() {
     let (shift, scale) = fit_calibration(TV_DIM, 4, &corpus[..1024 * TV_DIM]);
     let (addr, handle) = start_node(
         seeded_index(TV_DIM, 4, &shift, &scale),
-        pipestream_search::harness::stated_embedding("test", TV_DIM),
+        pipestream_search::harness::stated_embedding(
+            pipestream_search::harness::TEST_MODEL,
+            TV_DIM,
+        ),
     )
     .await;
     send_vectors(&addr, corpus).await;
@@ -132,7 +136,7 @@ async fn run_staged_turbovec_optimize() {
     let req = OptimizeDensePolicyRequest {
         field: "vector".into(),
         policy_id: "tv-opt".into(),
-        embedding_model: "test".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         target_recall_ppm: 500_000,
         k: vec![10],
         query_vectors: unit_vectors(MIN_MEASURED_QUERIES as usize, TV_DIM, 0x7B04_0002),

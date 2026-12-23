@@ -57,6 +57,7 @@ async fn a_lost_shards_floor_costs_a_second_pass_only_when_it_could_cost_a_top_r
 fn boosted_hybrid(fleet: &FaultyFleet) -> HybridSearchRequest {
     HybridSearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "zebra".into(),
         vector: fleet.qvec.clone(),
         k: 8,
@@ -162,6 +163,7 @@ fn lexical_boost() -> search_query::Query {
 fn dense_boost(fleet: &FaultyFleet) -> search_query::Query {
     search_query::Query::Dense(DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: fleet.qvec.clone(),
         ..Default::default()
     })
@@ -235,6 +237,7 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
     };
     let plain = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 8,
         vector: fleet.qvec.clone(),
         ..Default::default()
@@ -248,11 +251,13 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
     fleet.faults.take_down(down);
     let filtered = SearchRequest {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         filter: "year >= 0".into(),
         ..plain.clone()
     };
     let named_field = SearchRequest {
         field: "semantic".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         ..plain.clone()
     };
     for (name, request) in [

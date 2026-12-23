@@ -45,9 +45,11 @@ async fn clustered_backend() -> ClusteredTurboVecBackend {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_legs() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet
-        .coordinator()
-        .with_clustered_turbovec(clustered_backend().await, "vector");
+    let coordinator = fleet.coordinator().with_clustered_turbovec(
+        clustered_backend().await,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     // The query vector is a shard 1 document's own, so the vector leg
     // ranks that shard's rows first.
     let corpus = fleet_corpus();
@@ -55,6 +57,7 @@ async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_leg
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
         let request = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "zebra".into(),
             vector: vector.clone(),
             k: 8,
@@ -92,9 +95,11 @@ async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_leg
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_vector_query_under_a_clustered_provider_fails_once_a_shard_is_lost() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet
-        .coordinator()
-        .with_clustered_turbovec(clustered_backend().await, "vector");
+    let coordinator = fleet.coordinator().with_clustered_turbovec(
+        clustered_backend().await,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     let balanced = DenseExecutionMode::Balanced as i32;
     let selection = common::dense_selection("vec", fleet.qvec.clone(), balanced, 0);
     let request = QueryRequest {
@@ -124,9 +129,11 @@ async fn a_vector_query_under_a_clustered_provider_fails_once_a_shard_is_lost() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet
-        .coordinator()
-        .with_clustered_turbovec(clustered_backend().await, "vector");
+    let coordinator = fleet.coordinator().with_clustered_turbovec(
+        clustered_backend().await,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     let global_rank = HybridLegOptions {
         fusion_mode: FusionMode::GlobalRank as i32,
         leg_k: 8,
@@ -137,6 +144,7 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     for (route, legs) in [("cascade", None), ("global rank", Some(global_rank))] {
         let request = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "zebra".into(),
             vector: fleet.qvec.clone(),
             k: 8,
@@ -176,9 +184,11 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet
-        .coordinator()
-        .with_clustered_turbovec(clustered_backend().await, "vector");
+    let coordinator = fleet.coordinator().with_clustered_turbovec(
+        clustered_backend().await,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
     let global_rank = HybridLegOptions {
         fusion_mode: FusionMode::GlobalRank as i32,
         leg_k: 8,
@@ -191,6 +201,7 @@ async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() 
         let search = coordinator
             .search(Request::new(SearchRequest {
                 field: field.into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: fleet.qvec.clone(),
                 k: 4,
                 ..Default::default()
@@ -203,6 +214,7 @@ async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() 
             let hybrid = coordinator
                 .hybrid_search(Request::new(HybridSearchRequest {
                     field: field.into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     text: "zebra".into(),
                     vector: fleet.qvec.clone(),
                     k: 4,

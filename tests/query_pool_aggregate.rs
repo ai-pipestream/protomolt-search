@@ -70,6 +70,7 @@ async fn start_fleet() -> (CoordinatorServiceImpl, Vec<f32>, Vec<ShardGuard>) {
             .collect();
         let (addr, handle) = start_shard(ShardSpec {
             config: NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: (shard * SHARD_DOCS) as u64,
                 analysis_addr: Some(analysis.clone()),
                 integer_fields: vec!["year".into()],

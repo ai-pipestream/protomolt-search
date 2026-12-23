@@ -77,6 +77,7 @@ impl<'a> DecomposedRun<'a> {
                 shard,
                 ShardVectorRead {
                     field: coordinator.vector_field()?,
+                    model: coordinator.embedding_model()?,
                     context: admission
                         .as_ref()
                         .map(|barrier| barrier.context(shard))
@@ -173,6 +174,7 @@ impl<'a> DecomposedRun<'a> {
                 self.round.query().input().vector(),
                 ids,
                 coordinator.vector_field()?,
+                coordinator.embedding_model()?,
             )
             .await?;
         for (&doc, &vector) in &scores {

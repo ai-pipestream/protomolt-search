@@ -1,6 +1,8 @@
 //! Tests of the merge-base rule for function length.
 
-use crate::long_fns::{changes_since, entries, long_changed_functions, Changes, Version, FN_LINES};
+use crate::long_fns::{
+    changes_since, entries, exceptions_expired, long_changed_functions, Changes, Version, FN_LINES,
+};
 use crate::merge_base_tests::Repo;
 
 /// A function `name` spanning `lines` lines, signature to closing brace,
@@ -132,5 +134,60 @@ fn a_branch_that_adds_or_edits_a_long_test_function_fails() {
         long_changed_functions(&changes),
         ["tests/cases.rs:2 `long_case` is 90L and new or changed"],
         "an uncommitted edit is compared"
+    );
+}
+
+/// A listed function, over its old length by the model lines, in a branch
+/// whose base has or lacks the exception list.
+fn listed_change(base_has_list: bool) -> Vec<String> {
+    let path = "tests/turboembed_query.rs";
+    let name = "one_pass_analyze_query_binds_structured_filters_across_lexical_dense_and_composite";
+    let list = if base_has_list {
+        "const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[];"
+    } else {
+        "const OTHER: usize = 0;"
+    };
+    let this_file = |src: &str| Version {
+        path: "tests/code_hygiene/long_fns.rs".to_string(),
+        src: src.to_string(),
+    };
+    let base = vec![version(path, &[long(name, 205)]), this_file(list)];
+    let head = vec![
+        version(path, &[long(name, 211)]),
+        this_file("const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[];"),
+    ];
+    found(base, head)
+}
+
+#[test]
+fn the_model_field_exceptions_apply_only_until_the_base_has_the_list() {
+    assert!(
+        listed_change(false).is_empty(),
+        "on the branch that adds the list, a listed function may reach its length"
+    );
+    assert_eq!(
+        listed_change(true).len(),
+        1,
+        "once the base holds the list, the same change is reported"
+    );
+}
+
+#[test]
+fn an_unchanged_list_means_the_base_holds_it() {
+    let untouched = Changes {
+        base: vec![version("tests/other.rs", &[])],
+        head: vec![version("tests/other.rs", &[])],
+    };
+    assert!(exceptions_expired(&untouched));
+    let added = Changes {
+        base: vec![],
+        head: vec![Version {
+            path: "tests/code_hygiene/long_fns.rs".to_string(),
+            src: "const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[];".to_string(),
+        }],
+    };
+    assert!(
+        !exceptions_expired(&added),
+        "a branch adding the file has no base list"
     );
 }

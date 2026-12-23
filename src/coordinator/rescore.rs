@@ -12,8 +12,10 @@ impl CoordinatorServiceImpl {
         vector: &[f32],
         by_shard: HashMap<u32, Vec<u64>>,
         field: &str,
+        model: &str,
     ) -> Result<HashMap<u64, f32>, Status> {
-        self.for_vector_field(field)?.check_clustered_field()?;
+        self.for_vector_field(field, model)?
+            .check_clustered_field()?;
         if self.has_clustered_vectors() && self.scoped_vector_scan() {
             return Err(Status::failed_precondition(
                 "scoped vector scoring requires a product-node field binding",
@@ -25,7 +27,8 @@ impl CoordinatorServiceImpl {
         }
         if self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field)).await;
+            let result =
+                Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
@@ -39,7 +42,7 @@ impl CoordinatorServiceImpl {
                 by_shard.entry(shard as u32).or_default();
             }
         }
-        let tasks = self.spawn_vector_rescores(vector, by_shard, field)?;
+        let tasks = self.spawn_vector_rescores(vector, by_shard, field, model)?;
         let mut scores = HashMap::new();
         let mut held_binding = None;
         for (shard, requested, task) in tasks {
@@ -164,6 +167,7 @@ impl CoordinatorServiceImpl {
         vector: &[f32],
         by_shard: HashMap<u32, Vec<u64>>,
         field: &str,
+        model: &str,
     ) -> Result<Vec<(usize, HashSet<u64>, VectorRescoreTask)>, Status> {
         let mut tasks = Vec::with_capacity(by_shard.len());
         let deadline = self.fanout_deadline();
@@ -172,6 +176,7 @@ impl CoordinatorServiceImpl {
             let requested: HashSet<u64> = ids.iter().copied().collect();
             let request = VectorRescoreRequest {
                 field: field.into(),
+                embedding_model: model.into(),
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),

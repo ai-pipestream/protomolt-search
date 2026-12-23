@@ -117,6 +117,7 @@ pub(super) fn prepare_exec_filters(
         exec.start.filter.as_ref(),
         VectorRead {
             field: Some(&exec.start.vector_field),
+            model: &exec.start.embedding_model,
             context: exec.start.read_context.as_ref(),
         },
         exec.segment_pruning,
@@ -287,6 +288,7 @@ async fn enqueue_coalesced_scan(
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let job = ScanJob {
         vector_field: exec.start.vector_field,
+        embedding_model: exec.start.embedding_model,
         read_context: exec.start.read_context,
         ready_tx: exec.ready_tx,
         vector: exec.start.vector,

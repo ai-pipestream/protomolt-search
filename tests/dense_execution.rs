@@ -81,7 +81,10 @@ async fn start_fixture(shards: usize, fake: bool) -> Fixture {
                 slot_offset: (shard * per_shard) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 facet_fields: vec!["court".to_string()],
-                ..pipestream_search::harness::stated_embedding("e", DIM)
+                ..pipestream_search::harness::stated_embedding(
+                    pipestream_search::harness::TEST_MODEL,
+                    DIM,
+                )
             },
         )
         .await;
@@ -152,7 +155,7 @@ fn fake_policy(fingerprint: &str, corpus_fp: &str, generation: u64) -> Vec<u8> {
     DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "court-ann-v2".into(),
-        embedding_model: "e".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         provider_backend: fake_ann::BACKEND_KIND.into(),
         scoring_fingerprint: fingerprint.into(),
         corpus_generation: generation,

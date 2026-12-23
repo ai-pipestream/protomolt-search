@@ -235,6 +235,9 @@ fn corpus() -> Vec<Doc> {
         .collect()
 }
 
+/// The name the demo embedder reports and the demo nodes hold.
+const DEMO_MODEL: &str = "console-demo-hashed-words";
+
 /// The demo embedding: each stemmed word of three letters or more adds a
 /// signed one to three hashed dimensions; the sum is unit-normalized.
 fn embed(text: &str) -> Vec<f32> {
@@ -612,11 +615,22 @@ impl GrpcInferenceService for DemoInference {
         Err(Status::unimplemented("demo inference server"))
     }
 
+    /// The model the demo embedder runs, as a turbo-kserve endpoint reports
+    /// it: the console names it on every dense query it builds.
     async fn model_metadata(
         &self,
-        _request: Request<ModelMetadataRequest>,
+        request: Request<ModelMetadataRequest>,
     ) -> Result<Response<ModelMetadataResponse>, Status> {
-        Err(Status::unimplemented("demo inference server"))
+        let properties = HashMap::from([
+            ("model_info.model_id".to_string(), DEMO_MODEL.to_string()),
+            ("model_info.dim".to_string(), DIM.to_string()),
+            ("model_info.task".to_string(), "embed".to_string()),
+        ]);
+        Ok(Response::new(ModelMetadataResponse {
+            name: request.into_inner().name,
+            properties,
+            ..Default::default()
+        }))
     }
 
     async fn model_infer(
@@ -696,6 +710,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut nodes = Vec::new();
     for shard in 0..SHARDS {
         let (addr, _handle) = start_empty_node(NodeConfig {
+            vector_embedding: Some(pipestream_search::harness::embedding(DEMO_MODEL, DIM)),
             slot_offset: (shard * SHARD_DOCS) as u64,
             analysis_addr: Some(analysis.clone()),
             integer_fields: vec!["year".into(), "filed".into()],

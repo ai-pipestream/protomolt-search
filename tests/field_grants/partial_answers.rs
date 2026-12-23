@@ -22,6 +22,7 @@ async fn vector_fleet(stage: &Arc<ScanStage>) -> (CoordinatorServiceImpl, Vec<f3
             slot_offset: (shard * SHARD_ROWS) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["audience".into()],
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             ..Default::default()
         };
         let node = Arc::new(NodeServiceImpl::new(Some(index), config));
@@ -127,6 +128,7 @@ async fn a_restricted_readers_boost_scores_the_rows_of_the_shards_its_query_stil
     let exhaustive = DenseExecutionMode::Exhaustive as i32;
     let dense = search_query::Query::Dense(DenseQuery {
         field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: vector.clone(),
         ..Default::default()
     });

@@ -184,7 +184,15 @@ const presets = live.variantPresets();
 assert.deepEqual(presets.map((p) => p.id),
   ['bm25', 'hybrid:global_rank', 'hybrid:cascade', 'hybrid:score_blend', 'hybrid:decomposed', 'hybrid:two_level']);
 assert.deepEqual(presets[0].build('t'), { bm25: { text: 't' } });
-assert.deepEqual(presets[3].build('t', [1]), { hybrid: { text: 't', vector: [1], legs: { fusion_mode: 'FUSION_MODE_SCORE_BLEND' } } });
+// A hybrid arm names the vector field and the model its vector came from,
+// read from the form like every other vector query.
+const formValues = { 'vector-field': 'vector', 'vector-model': 'model-a' };
+const lookup = globalThis.document.getElementById;
+globalThis.document.getElementById = (id) => (id in formValues ? { value: formValues[id] } : null);
+assert.deepEqual(presets[3].build('t', [1]), {
+  hybrid: { text: 't', vector: [1], field: 'vector', embedding_model: 'model-a', legs: { fusion_mode: 'FUSION_MODE_SCORE_BLEND' } },
+});
+globalThis.document.getElementById = lookup;
 
 // The dashboard: snapshots keyed by name and sorted labels, merged
 // latency histograms, placement codes, and the placement tree file.
@@ -239,6 +247,11 @@ const { readFileSync, readdirSync } = await import('node:fs');
 const uiDir = new URL('../src/bin/console-ui/', import.meta.url);
 const raw = readdirSync(uiDir).filter((f) => /^search.*\.js$/.test(f) && readFileSync(new URL(f, uiDir), 'utf8').includes('/api/'));
 assert.deepEqual(raw, []);
+// The page wires the clearing of the Embedding model input when the pasted
+// vector changes (tests/console_ui_requests.rs drives what it does), and the
+// URL state does not carry the model without its vector.
+assert.match(readFileSync(new URL('search.js', uiDir), 'utf8'), /\n {2}wireVectorModel\(\);\n/);
+assert.ok(!(await ui('search-state.js')).FORM_IDS.includes('vector-model'));
 const bundle = await import('../src/bin/console-ui/bff.js');
 assert.equal(bundle.BFF_BASE, '/bff/v1');
 assert.equal(bundle.bffMethod('Query', 'unary').parent.typeName, 'ai.protomolt.console.bff.v1.ConsoleBffService');

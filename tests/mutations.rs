@@ -27,6 +27,7 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(dir.join("shard.vector")),
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
         ..Default::default()
@@ -133,6 +134,7 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
         let rescored = node
             .exact_vector_rescore(ExactVectorRescoreRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 candidate_ids: (0..ROWS as u64).collect(),
                 max_logical_bytes: 0,
@@ -194,6 +196,7 @@ fn fp32_balanced_query(vector: &[f32], k: u32) -> QueryRequest {
                 id: "dense".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Balanced as i32,
                     precision: pipestream_search::pb::DensePrecisionRequest::Fp32 as i32,
@@ -216,6 +219,7 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     let corpus = common::unit_vectors(5, DIM, 0xD311_7001);
     let (shift, scale) = common::fit_calibration(DIM, 4, &corpus);
     let (addr, node_handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.clone()),
         analysis_addr: Some(analysis.clone()),
         ..Default::default()
@@ -310,6 +314,7 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     assert!(node
         .exact_vector_rescore(ExactVectorRescoreRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: corpus[..DIM].to_vec(),
             candidate_ids: vec![0],
             max_logical_bytes: 0,

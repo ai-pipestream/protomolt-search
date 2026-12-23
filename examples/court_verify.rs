@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let response = client
         .search(SearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::security::embedding_model_flag()?,
             request_id: "verify".into(),
             k,
             vector: first.vector,

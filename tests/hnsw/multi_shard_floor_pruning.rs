@@ -47,6 +47,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
         let node = NodeServiceImpl::new(
             Some(index),
             NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: offset,
                 ..Default::default()
             },
@@ -79,7 +80,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
 
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
         .with_stream_search(true)
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     // 1. Baseline (`floor_prune = None`) vs `gateK` (`g = 0`) vs `clamp` (`g = 500_000`):
     //    exact top-K matches, cold shard prunes sub-floor candidates, empty shard completes.
@@ -242,6 +243,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
             spam_score: 100.0,
         })),
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: 42,
             ..Default::default()
         },
@@ -252,7 +254,7 @@ async fn floor_prune_multi_shard_prunes_cold_shard_handles_underfilled_and_dedup
 
     let dedup_coord = CoordinatorServiceImpl::new(vec![dup_addr, real_addr])
         .with_stream_search(true)
-        .with_vector_field("vector");
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let dedup_res = dedup_coord
         .fanout_stream_search(
             "dedup-stream",

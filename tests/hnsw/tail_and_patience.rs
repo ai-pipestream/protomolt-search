@@ -15,6 +15,7 @@ async fn unsealed_tail_enumerates_until_flushed() {
         let (addr, handle) = start_node(
             graph_index(),
             NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: start as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 ..Default::default()
@@ -152,6 +153,7 @@ async fn half_specified_patience_is_refused_on_the_node() {
             .stream_search(tokio_stream::iter(vec![StreamSearchRequest {
                 payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
                     vector_field: "vector".into(),
+                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                     request_id: "half-patience".into(),
                     vector: fixture.query_vector.clone(),
                     candidate_depth: Some(64),

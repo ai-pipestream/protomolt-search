@@ -154,6 +154,7 @@ async fn a_relay_that_sends_no_coverage_counts_the_leaves_it_reported() {
             CoordinatorServiceImpl::new(relays.clone()).with_bm25(analysis, Default::default());
         let hybrid = HybridSearchRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             text: "court".into(),
             vector: vector.clone(),
             k: LEX_K,

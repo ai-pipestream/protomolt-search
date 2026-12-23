@@ -81,6 +81,7 @@ fn dense(fp32: bool) -> SelectionQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "embedding".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vec![0.25; 8],
                 execution_mode: if fp32 {
                     pipestream_search::pb::DenseExecutionMode::Balanced as i32

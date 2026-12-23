@@ -48,6 +48,7 @@ const SEALED: u32 = 4;
 
 fn config(index_path: PathBuf, segment_pruning: bool) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".to_string()],
@@ -573,6 +574,7 @@ async fn facets_aggregation_browse_and_the_stream_report_the_counts() {
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "prune-stream".to_string(),
             vector: corpus()[..DIM].to_vec(),
             filter,

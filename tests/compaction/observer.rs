@@ -197,6 +197,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
             &coordinator,
             Request::new(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 k: 20,
                 vector: query.clone(),
                 ..Default::default()
@@ -220,6 +221,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
             &coordinator.clone().with_stream_search(true),
             Request::new(SearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 k: 20,
                 vector: query.clone(),
                 ..Default::default()
@@ -244,6 +246,7 @@ pub(crate) async fn observe(addrs: &[String], analysis: &str, queries: &[Vec<f32
             &coordinator,
             Request::new(HybridSearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 text: "common revised".into(),
                 vector: query.clone(),
                 k: 20,

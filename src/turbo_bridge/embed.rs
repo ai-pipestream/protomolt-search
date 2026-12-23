@@ -133,6 +133,11 @@ impl LocalBatchEmbedder {
         self.engine.scoring_spec().dim as usize
     }
 
+    /// The model id the bundle's manifest names.
+    pub fn model_id(&self) -> String {
+        self.engine.scoring_spec().model_id.clone()
+    }
+
     /// Embed on the calling thread. A text that pools to nothing becomes a
     /// zero row listed in `empty_rows`; the bundle's own refusals surface
     /// as `internal`.

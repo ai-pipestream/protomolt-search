@@ -32,6 +32,7 @@ fn shard_index(corpus: &[f32], rows: usize, shard: usize) -> VectorIndex {
 
 fn at(rows: usize, shard: usize) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: (shard * rows) as u64,
         ..Default::default()
     }
@@ -149,7 +150,7 @@ async fn hedge_floor_cost() {
                     hedge_delay,
                     ..Default::default()
                 })
-                .with_vector_field("vector")
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
         };
         for (walk, filters) in walks() {
             println!("-- {rows} rows a shard, k {k}, {walk}");

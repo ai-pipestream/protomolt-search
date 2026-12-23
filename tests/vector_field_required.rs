@@ -25,6 +25,7 @@ async fn shard(field: &str, slot_offset: u64) -> (String, Task) {
     let mut index = seeded_index(DIM, 4, &shift, &scale);
     index.add(&vectors, DIM).unwrap();
     let config = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         vector_field: field.into(),
         slot_offset,
         ..Default::default()
@@ -35,6 +36,7 @@ async fn shard(field: &str, slot_offset: u64) -> (String, Task) {
 fn search(field: &str) -> Request<SearchRequest> {
     Request::new(SearchRequest {
         field: field.into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         vector: vectors()[..DIM].to_vec(),
         k: 4,
         ..Default::default()
@@ -112,12 +114,14 @@ async fn node_candidate_and_membership_reads_require_the_declared_field() {
         let membership = client
             .resolve_vector_bitmap(VectorBitmapRequest {
                 field: field.into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 visibility: None,
             })
             .await;
         let scores = client
             .vector_rescore(VectorRescoreRequest {
                 field: field.into(),
+                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
                 vector: vector.clone(),
                 candidate_ids: vec![0, 1],
                 ..Default::default()
@@ -171,6 +175,7 @@ async fn query_boosts_and_boolean_dense_leaves_refuse_an_empty_field() {
         id: id.into(),
         query: Some(search_query::Query::Dense(DenseQuery {
             field: field.into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector: vectors()[..DIM].to_vec(),
             execution_mode: mode as i32,
             ..Default::default()

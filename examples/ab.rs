@@ -145,6 +145,8 @@ impl Arm {
         let query = match &self.legs {
             Some(legs) => search_variant::Query::Hybrid(HybridSearchRequest {
                 field: "vector".into(),
+                embedding_model: pipestream_search::security::embedding_model_flag()
+                    .expect("main checks --embedding-model before any query"),
                 request_id: String::new(),
                 text: text.to_string(),
                 vector: vector.to_vec(),
@@ -471,6 +473,8 @@ impl Totals {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Every vector read names the query vectors' model; fail before any work.
+    pipestream_search::security::embedding_model_flag()?;
     let coord = arg("coord", "127.0.0.1:59291");
     let k: u32 = arg("k", "10").parse()?;
     let specs = args_all("arm");

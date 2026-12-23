@@ -165,3 +165,57 @@ impl tonic::service::Interceptor for Bearer {
 /// channel with the bearer interceptor.
 pub type PublicChannel =
     tonic::service::interceptor::InterceptedService<tonic::transport::Channel, Bearer>;
+
+/// Read `--embedding-model=<name>` from the process arguments: the model
+/// a tool's query vectors came from. Every vector read names it and each
+/// shard refuses a model other than the one its field holds, so a tool
+/// that reads vectors requires the flag. There is no default: a guessed
+/// name would be checked as if it were known.
+pub fn embedding_model_flag() -> Result<String, String> {
+    std::env::args()
+        .find_map(|arg| arg.strip_prefix("--embedding-model=").map(str::to_string))
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| {
+            "--embedding-model=<name> is required: the embedding model the query vectors \
+             came from (each shard checks it against the model its vector field holds)"
+                .to_string()
+        })
+}
+
+/// The embedding a tool's in-process nodes hold, for a tool that starts
+/// its own shards over vectors it read from a file: `--embedding-model`,
+/// `--embedding-similarity` (`dot_product`, `max_inner_product` or
+/// `cosine`) and `--embedding-normalize` (`true` or `false`), at the
+/// `dims` the file's vectors have. All three are required, as a node's
+/// `--vector-embedding-*` flags are: the tool cannot know what produced
+/// the file, so it does not guess.
+pub fn embedding_flags(dims: usize) -> Result<crate::pb::VectorEmbedding, String> {
+    let flag = |key: &str| {
+        let prefix = format!("--{key}=");
+        std::env::args()
+            .find_map(|arg| arg.strip_prefix(&prefix).map(str::to_string))
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("--{key}=<value> is required to start in-process nodes"))
+    };
+    let similarity = crate::config::embedding::similarity(
+        &flag("embedding-similarity")?,
+        "--embedding-similarity",
+    )?;
+    let normalize = match flag("embedding-normalize")?.as_str() {
+        "true" => true,
+        "false" => false,
+        other => {
+            return Err(format!(
+                "--embedding-normalize={other} is not true or false"
+            ))
+        }
+    };
+    let embedding = crate::pb::VectorEmbedding {
+        model: embedding_model_flag()?,
+        dims: u32::try_from(dims).map_err(|_| format!("{dims} dimensions do not fit a u32"))?,
+        similarity: similarity as i32,
+        normalize,
+    };
+    crate::mapped_vector::check_embedding(&embedding).map_err(|e| format!("--embedding-*: {e}"))?;
+    Ok(embedding)
+}

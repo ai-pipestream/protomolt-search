@@ -93,6 +93,7 @@ async fn request_for(
         .into_inner();
     ShardLegsRequest {
         vector_field: "semantic".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 8,
         vector: vec![0.25; 16],
         terms: vec!["word".into()],

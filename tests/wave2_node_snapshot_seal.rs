@@ -150,6 +150,7 @@ impl Drop for Node {
 fn config(root: &Path, name: &str) -> NodeConfig {
     std::fs::create_dir_all(root.join(name)).unwrap();
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(root.join(name).join("index")),
         vector_backend: HNSW.into(),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
@@ -203,6 +204,7 @@ async fn signature(node: &Node) -> Signature {
     let vectors = client
         .exact_vector_rescore(ExactVectorRescoreRequest {
             field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             vector,
             candidate_ids: vec![0, 1],
             ..Default::default()

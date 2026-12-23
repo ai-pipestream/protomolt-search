@@ -10,10 +10,22 @@ async fn broadcast_vector_backend_reaches_all_shards() {
     let corpus = unit_vectors(2_000, DIM, 0x5555_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
 
-    let (addr_a, handle_a) = start_empty_node(NodeConfig::default()).await;
-    let (addr_b, handle_b) = start_empty_node(NodeConfig::default()).await;
+    let (addr_a, handle_a) = start_empty_node(pipestream_search::harness::stated_embedding(
+        pipestream_search::harness::TEST_MODEL,
+        DIM,
+    ))
+    .await;
+    let (addr_b, handle_b) = start_empty_node(pipestream_search::harness::stated_embedding(
+        pipestream_search::harness::TEST_MODEL,
+        DIM,
+    ))
+    .await;
     // A third node that already holds vectors: must refuse.
-    let (addr_c, handle_c) = start_empty_node(NodeConfig::default()).await;
+    let (addr_c, handle_c) = start_empty_node(pipestream_search::harness::stated_embedding(
+        pipestream_search::harness::TEST_MODEL,
+        DIM,
+    ))
+    .await;
     add_vectors(&addr_c, corpus[..100 * DIM].to_vec()).await;
 
     let coordinator =
@@ -90,6 +102,7 @@ async fn hybrid_lexical_leg_matches_between_heap_and_v5_resident() {
         .join(format!("hybrid_v5_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (addr_v5, handle_v5) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(analysis.clone()),
         index_path: Some(dir.join("shard.tv")),
         ..Default::default()

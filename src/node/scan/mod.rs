@@ -171,6 +171,7 @@ pub(in crate::node) struct ScanOutcome {
 /// One shard scan queued for a batched kernel pass.
 pub(in crate::node) struct ScanJob {
     pub(in crate::node) vector_field: String,
+    pub(in crate::node) embedding_model: String,
     pub(in crate::node) read_context: Option<crate::pb::VectorReadContext>,
     pub(in crate::node) ready_tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
     pub(in crate::node) vector: Vec<f32>,

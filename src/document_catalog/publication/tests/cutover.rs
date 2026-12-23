@@ -38,6 +38,7 @@ async fn hit_count(runtime: &EmbeddedSearch) -> usize {
     runtime
         .search(SearchRequest {
             field: "embedding".into(),
+            embedding_model: crate::harness::TEST_MODEL.into(),
             k: 2,
             vector: vec![0.25; 8],
             ..Default::default()
