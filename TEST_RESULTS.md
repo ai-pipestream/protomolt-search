@@ -32,8 +32,8 @@ complete CourtListener opinion corpus. 2026-07-29/30.
 >
 >   Most of these are too few for stable tails, and 5 is too few for any
 >   conclusion on its own.
-> - Where each round ran. Round 1: one host (Setup below). Round 2: the
->   page names no host. Round 3: two hosts. Round 4: five machines.
+> - Where each round ran. Round 1: one host (Setup below). Round 2: one
+>   machine. Round 3: two hosts. Round 4: five machines.
 >   Round 5: the five-machine fleet. Round 6: one box, with an in-process
 >   node. Round 7: the full 86.6M-chunk live cluster; its hosts are not
 >   recorded.

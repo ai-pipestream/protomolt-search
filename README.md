@@ -861,7 +861,9 @@ paragraph-ish blocks with exact original-text offsets.
    scores true dot products, so vectors must be unit-length).
    Outputs `chunks.ndjson` + `embeddings-static.bin`, both resumable.
    On the build machine it ran at about 860 opinions/s (about 9,000
-   chunks and vectors per second). That is a run note: no run record is
+   chunks and vectors per second). docs/optimizations.md gives about
+   3,500 opinions/s for the same stage from another run; the two run
+   notes conflict, and no settings were kept for either. No run record is
    in the repository, and the TEI path it was once compared with runs a
    different, larger model (bge-m3), so the two speeds say nothing about
    equal-quality embedding.
