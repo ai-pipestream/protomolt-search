@@ -272,6 +272,9 @@ reconcile, plan, rollback) require a client certificate when the
 listener runs TLS with a client CA: `ClusterControlService::membership`
 refuses a call without one as `UNAUTHENTICATED` — "a bearer token is
 not membership". The collection set applies the same rule per member.
+The coordinator's own `--control-reconcile-ms` timer is not such a call:
+it reconciles in process (`ClusterControlService::reconcile_tick`), with
+no certificate and no `reconcile_cluster` request counted.
 The Raft operator routes (`GetMemberStatus`, `AddLearner`,
 `PromoteLearners`, `RemoveMember`, `VerifyPublishedImage`,
 `docs/raft-hosting.md`, "Operator surface") share the one check
