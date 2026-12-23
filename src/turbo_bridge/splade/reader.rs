@@ -27,6 +27,10 @@ impl<'a> SpladeSectionReader<'a> {
     /// traversal, so a query costs what its terms' blocks cost, not the
     /// whole section.
     ///
+    /// Postings are not rechecked here, the queried terms' included:
+    /// their order and their impact and scale bounds rest on the walk at
+    /// open and, for a v8 file, on its section CRCs.
+    ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidData`] when a header no longer
