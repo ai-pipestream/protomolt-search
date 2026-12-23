@@ -170,6 +170,8 @@ return. Query streams check before disclosing each item and wake on policy
 replacement even while their producer is pending. Routed ingest checks the bind
 before schema/fan-out work and checks each subsequent stream item. Already
 admitted mutations are not rolled back by revocation or a later stream error.
+A topology freeze is the exception: when the last check refuses it, its token
+reaches nobody, so the freeze ends with the call.
 
 Authorization precedes coordinator cache lookup. Revoked callers cannot retrieve
 a previous cached response through the public service. Mandatory document views

@@ -1,9 +1,12 @@
 //! Validated routing maps and topology cutover barriers.
 
 mod build;
+mod cutover;
 
 pub(super) use self::build::build_topology;
 pub use self::build::{check_shard_map, shard_map_routes};
+pub(crate) use self::cutover::UnansweredFreeze;
+pub(super) use self::cutover::{CutoverLease, PendingCutover};
 
 use super::*;
 
@@ -27,35 +30,6 @@ pub(super) struct CoordinatorTopology {
     pub(super) stats_cache: Arc<crate::stats_cache::StatsCache>,
     /// The validated placement tree of this generation, if any.
     pub(super) placement: Option<Arc<crate::placement::Placement>>,
-}
-
-/// The claim on the one topology cutover a coordinator allows at a time.
-/// Dropping it gives the claim up, so a freeze that ends early for any
-/// reason, its caller going away included, leaves no cutover pending.
-pub(super) struct PendingCutover(Arc<std::sync::atomic::AtomicBool>);
-
-impl PendingCutover {
-    /// Claim the cutover `pending` stands for, or `None` when it is taken.
-    pub(super) fn claim(pending: &Arc<std::sync::atomic::AtomicBool>) -> Option<Self> {
-        pending
-            .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
-            .is_ok()
-            .then(|| Self(Arc::clone(pending)))
-    }
-}
-
-impl Drop for PendingCutover {
-    fn drop(&mut self) {
-        self.0.store(false, AtomicOrdering::Release);
-    }
-}
-
-/// A granted write freeze: routed writes wait, and no other topology change
-/// starts, until its owner publishes or aborts and the lease is dropped.
-pub(super) struct CutoverLease {
-    pub(super) token: u64,
-    pub(super) _writes: tokio::sync::OwnedRwLockWriteGuard<()>,
-    pub(super) _pending: PendingCutover,
 }
 
 /// One generation's routing inputs: generation, hash range per shard,

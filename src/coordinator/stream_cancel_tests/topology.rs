@@ -3,7 +3,7 @@
 use super::*;
 use crate::coordinator::topology::BEFORE_PUBLISH;
 
-fn route(addr: &str, lo: u64, hi: u64) -> TopologyRoute {
+pub(super) fn route(addr: &str, lo: u64, hi: u64) -> TopologyRoute {
     TopologyRoute {
         addr: addr.to_string(),
         replica: None,
