@@ -35,14 +35,33 @@ fn admit_optional_depth(principal: &Principal, depth: u32) -> Result<(), Status>
     Ok(())
 }
 
-/// Check the auxiliary candidate depths (`legs.leg_k` and `boost.window`) of a
-/// [`HybridSearchRequest`].
+/// Check the auxiliary candidate depths (`legs.leg_k`, implicit RRF leg depth,
+/// and `boost.window`) of a [`HybridSearchRequest`].
 fn check_hybrid_auxiliary_depths(
     req: &HybridSearchRequest,
     principal: &Principal,
+    default_k: u32,
 ) -> Result<(), Status> {
     if let Some(legs) = &req.legs {
-        admit_optional_depth(principal, legs.leg_k)?;
+        if legs.leg_k > 0 {
+            principal.admit_k(legs.leg_k)?;
+        } else if !matches!(
+            legs.fusion_mode(),
+            crate::pb::FusionMode::Cascade | crate::pb::FusionMode::Unspecified
+        ) || (legs.rrf_k.is_finite() && legs.rrf_k > 0.0)
+        {
+            let rrf = if legs.rrf_k == 0.0 {
+                crate::fusion::DEFAULT_RRF_K
+            } else if legs.rrf_k.is_finite() && legs.rrf_k > 0.0 {
+                f64::from(legs.rrf_k)
+            } else {
+                0.0
+            };
+            if rrf > 0.0 {
+                let effective = rrf.ceil().min(f64::from(default_k)) as u32;
+                principal.admit_k(effective)?;
+            }
+        }
     }
     if let Some(boost) = &req.boost {
         admit_optional_depth(principal, boost.window)?;
@@ -90,7 +109,7 @@ impl RequestDepths for HybridSearchRequest {
 
     fn check_depths(&self, principal: &Principal, default_k: u32) -> Result<(), Status> {
         admit_primary_k(principal, self.k, default_k)?;
-        check_hybrid_auxiliary_depths(self, principal)
+        check_hybrid_auxiliary_depths(self, principal, default_k)
     }
 }
 
@@ -104,7 +123,7 @@ impl RequestDepths for VariantSearchRequest {
         admit_primary_k(principal, self.k, default_k)?;
         for variant in &self.variants {
             if let Some(crate::pb::search_variant::Query::Hybrid(hybrid)) = &variant.query {
-                check_hybrid_auxiliary_depths(hybrid, principal)?;
+                check_hybrid_auxiliary_depths(hybrid, principal, default_k)?;
             }
         }
         Ok(())
@@ -122,7 +141,11 @@ impl RequestDepths for QueryRequest {
         for boost in &self.boosts {
             admit_optional_depth(principal, boost.window)?;
         }
-        let pooled_boolean = (self.scorer.is_some() || !self.boosts.is_empty())
+        let has_scorer = self
+            .scorer
+            .as_ref()
+            .is_some_and(|s| s.operation != 0 || !s.dimensions.is_empty());
+        let pooled_boolean = (has_scorer || !self.boosts.is_empty())
             && matches!(
                 self.selection.as_ref().and_then(|s| s.node.as_ref()),
                 Some(crate::pb::selection_query::Node::Boolean(_))

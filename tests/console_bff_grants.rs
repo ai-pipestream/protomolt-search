@@ -219,7 +219,7 @@ async fn preview_documents_enforces_visibility_and_field_disclosure_without_node
             { "docId": "10", "shard": 0, "snippet": "public ten", "truncated": true, "parentId": "0" }
         ])
     );
-    assert_eq!(body["unrouted"], json!(["999"]));
+    assert_eq!(body["unrouted"], json!([]));
     assert!(!body.to_string().contains("classified"), "{body}");
 
     authority

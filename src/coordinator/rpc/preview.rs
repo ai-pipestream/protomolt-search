@@ -106,14 +106,18 @@ impl CoordinatorServiceImpl {
         if !self.node_addrs.is_empty() {
             self.check_visibility_columns(&visibility_known)?;
         }
-        let unrouted = doc_ids
-            .into_iter()
-            .filter(|&id| {
-                !ranges
-                    .iter()
-                    .any(|&(offset, slots)| id >= offset && id - offset < slots)
-            })
-            .collect();
+        let unrouted = if redact_shard {
+            Vec::new()
+        } else {
+            doc_ids
+                .into_iter()
+                .filter(|&id| {
+                    !ranges
+                        .iter()
+                        .any(|&(offset, slots)| id >= offset && id - offset < slots)
+                })
+                .collect()
+        };
         Ok(PreviewDocumentsResponse {
             documents,
             unrouted,
