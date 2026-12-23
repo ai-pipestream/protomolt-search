@@ -9,6 +9,7 @@ use tonic::Status;
 use crate::exact_vectors::ExactVectorStore;
 use crate::live_docs::LiveDocs;
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
+use crate::pb::wal::{wal_record, FlushMarker};
 use crate::segments::{
     OpenedSegmentSet, SegmentCatalog, SegmentMetadata, SegmentSetManifest, SegmentSource,
 };
@@ -124,6 +125,21 @@ pub(in crate::compaction) fn open_segmented_vectors(
     Ok(Some((VectorIndex::from_provider(provider), exact)))
 }
 
+/// Close the rewritten rows with their flush marker, synced: once the
+/// cutover publishes the staged segments, the rewritten generation is
+/// durable up to here and the tail records applied after it are not.
+fn mark_staged_rows(mut wal: WalWriter, staged: &[SegmentMetadata]) -> Result<WalWriter, Status> {
+    let mut sealed_rows = 0u64;
+    for segment in staged {
+        sealed_rows = sealed_rows.max(segment.end_label_exclusive().map_err(Status::internal)?);
+    }
+    wal.append(wal_record::Op::Flush(FlushMarker { sealed_rows }))
+        .and_then(|()| wal.flush())
+        .map_err(|e| Status::internal(format!("mark the rewritten generation's rows: {e}")))?;
+    wal.flush_marker_in_force(sealed_rows);
+    Ok(wal)
+}
+
 impl NodeServiceImpl {
     pub(super) fn open_segmented_shadow(
         &self,
@@ -219,6 +235,7 @@ impl NodeServiceImpl {
             exact_vectors = Some(exact);
         }
         let mapped_binding = bm25.binding().cloned();
+        let new_wal = mark_staged_rows(new_wal, staged)?;
         Ok(Shadow {
             state: ShardState {
                 multi_res_vectors: set.retained_vectors().map_err(Status::internal)?,
@@ -239,6 +256,7 @@ impl NodeServiceImpl {
             staged: staged.to_vec(),
             tail_records: 0,
             epoch_at_open,
+            tailed_retirements: Vec::new(),
         })
     }
 

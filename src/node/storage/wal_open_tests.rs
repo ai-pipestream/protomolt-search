@@ -17,11 +17,22 @@ mod missing_manifest;
 mod stat_error;
 #[path = "swap_recovery_tests.rs"]
 mod swap_recovery;
+#[path = "wal_clock_tests.rs"]
+mod wal_clock;
+#[path = "wal_cutover_tests.rs"]
+mod wal_cutover;
+#[path = "wal_fence_tests.rs"]
+mod wal_fence;
 
 const DIM: usize = 64;
 
 /// A WAL shard over a fresh catalog in its own directory.
 fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    wal_shard_at(label, 0)
+}
+
+/// [`wal_shard`] whose rows are numbered from `slot_offset`.
+fn wal_shard_at(label: &str, slot_offset: u64) -> (NodeConfig, NodeServiceImpl) {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -33,6 +44,7 @@ fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
         index_path: Some(directory.join("shard.vector")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
+        slot_offset,
         ..Default::default()
     };
     (
@@ -50,6 +62,12 @@ fn fresh_index() -> VectorIndex {
 
 /// Append rows `{prefix}0`.. with their vectors, then flush them.
 fn flush_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
+    append_rows(node, prefix, rows);
+    node.flush_index().unwrap();
+}
+
+/// Append rows `{prefix}0`.. with their vectors and leave them in the tail.
+fn append_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
     let spec = body_spec();
     for i in 0..rows {
         let text = format!("{prefix}{i} common");
@@ -68,7 +86,6 @@ fn flush_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
         node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
             .unwrap();
     }
-    node.flush_index().unwrap();
 }
 
 /// What stands at a path, read without following a link.
