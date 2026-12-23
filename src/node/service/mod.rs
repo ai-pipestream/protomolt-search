@@ -102,8 +102,21 @@ fn open_vocab(config: &NodeConfig) -> Option<Arc<crate::vocab::VocabularyListene
 }
 
 impl NodeServiceImpl {
-    /// Wrap an optional preloaded index in a node service.
-    pub fn new(index: Option<VectorIndex>, mut config: NodeConfig) -> Self {
+    /// Wrap an optional preloaded index in a node service. Panics where
+    /// [`Self::open`] returns its refusal. The stored documents and
+    /// overlay are not loaded here: the deletes a reopened log holds below
+    /// its durable point stay unapplied until [`Self::with_live_docs`]
+    /// attaches an overlay.
+    pub fn new(index: Option<VectorIndex>, config: NodeConfig) -> Self {
+        Self::with_log(index, config).unwrap_or_else(|refusal| panic!("{refusal}"))
+    }
+
+    /// [`Self::new`], with a log that cannot be opened over this shard as
+    /// the returned error.
+    pub(in crate::node) fn with_log(
+        index: Option<VectorIndex>,
+        mut config: NodeConfig,
+    ) -> Result<Self, String> {
         declare_placement_column(&mut config);
         if let Err(error) =
             declare_derived_columns(&mut config).and_then(|()| check_placement_columns(&config))
@@ -113,7 +126,7 @@ impl NodeServiceImpl {
         if let Some(path) = &config.index_path {
             crate::compaction::refuse_unsettled(path).unwrap_or_else(|reason| panic!("{reason}"));
         }
-        let wal = open_wal(index.as_ref(), &config);
+        let wal = open_wal(index.as_ref(), &config)?;
         let mapped_binding = wal.as_ref().and_then(|wal| {
             crate::reshard::read_generation_binding(wal.dir())
                 .unwrap_or_else(|error| panic!("cannot recover mapped binding: {error}"))
@@ -122,7 +135,7 @@ impl NodeServiceImpl {
         let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
-        Self {
+        Ok(Self {
             knobs,
             state: Arc::new(RwLock::new(ShardState {
                 index,
@@ -157,7 +170,7 @@ impl NodeServiceImpl {
             nlp_columns: None,
             turbo_handshake: configured_handshake,
             auto_turbo_handshake: Arc::new(std::sync::Mutex::new(None)),
-        }
+        })
     }
 
     /// Wake `notify` after every flush (the node agent's report trigger).

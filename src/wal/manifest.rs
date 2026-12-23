@@ -184,6 +184,12 @@ pub fn check_manifest_tables(held: &WalManifest, fresh: &WalManifest) -> Result<
 }
 
 impl WalManifest {
+    /// The rows the shard sealed when this generation was created: the
+    /// row count a log with no flush marker yet stands for.
+    pub(super) fn started_over(&self) -> u64 {
+        self.preexisting_vectors.max(self.preexisting_documents)
+    }
+
     /// The provider state the generation's vectors were built under.
     pub fn backend_config(&self) -> Result<crate::vector::VectorBackendConfig, String> {
         if self.vector_backend.is_empty() || self.vector_config_format.is_empty() {

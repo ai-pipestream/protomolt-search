@@ -179,7 +179,7 @@ async fn http(addr: SocketAddr, method: &str, path: &str, body: Option<&str>) ->
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let body = body.unwrap_or("");
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: console\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -604,7 +604,7 @@ async fn the_stream_route_delivers_server_sent_events_and_ends() {
     let body = json!({ "query": { "k": 3, "selection": lexical("document") } }).to_string();
     let mut stream = TcpStream::connect(c).await.unwrap();
     let request = format!(
-        "POST /api/stream/SearchService/QueryStream HTTP/1.1\r\nHost: console\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/stream/SearchService/QueryStream HTTP/1.1\r\nHost: {c}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -679,7 +679,7 @@ async fn the_stream_route_delivers_server_sent_events_and_ends() {
 /// of the first SSE event (the first blank line after a `data:` line).
 async fn sse_first_event(addr: SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: console\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];

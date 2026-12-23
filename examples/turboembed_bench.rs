@@ -316,7 +316,9 @@ async fn main() {
                 ));
             }
             let t0 = Instant::now();
-            let (hits, stats) = splade_view.score_splade(&q_terms, 0.002, 10, &|_| true);
+            let (hits, stats) = splade_view
+                .score_splade(&q_terms, 0.002, 10, &|_| true)
+                .expect("SPLADE section reads");
             assert_eq!(hits.len(), 10);
             sp_us.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
             total_blocks += stats.total_blocks;

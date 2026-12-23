@@ -51,6 +51,10 @@ pub struct SpladeTraversalStats {
     pub postings_scored: u64,
 }
 
+/// A scored SPLADE query: `(hits, final_floor, stats)`, hits best first
+/// as `(doc, score)`.
+pub type SpladeScored = (Vec<(u32, f32)>, f32, SpladeTraversalStats);
+
 /// Quantized `(scale, sorted_term_impacts, l1_rounding_bound)` output tuple.
 pub type QuantizedSpladeImpacts = (f32, Vec<(String, u16)>, f32);
 
