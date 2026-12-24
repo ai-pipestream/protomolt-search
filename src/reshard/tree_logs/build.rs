@@ -79,7 +79,7 @@ impl<'a> TreeBuild<'a> {
             binding: plan.binding.as_ref(),
             derived: pinned.derived.as_ref(),
             columns: pinned.columns.as_ref(),
-            hnsw_sources: None,
+            ..ChildSchema::default()
         };
         let generation = plan
             .top_generation

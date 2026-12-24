@@ -78,13 +78,6 @@ fn check_stores(
         }
         rows_total = meta.end_label_exclusive()?;
         let bm25 = set.bm25(i);
-        if u64::from(bm25.next_doc_id()) != meta.rows {
-            return Err(format!(
-                "{root} segment {id}: the store has {} rows, the metadata {}",
-                bm25.next_doc_id(),
-                meta.rows
-            ));
-        }
         if !tables.admit(&segment_tables(bm25)) {
             return Err(format!(
                 "{root} segment {id}: field or column tables differ from the first segment's; \

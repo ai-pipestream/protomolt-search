@@ -115,6 +115,7 @@ pub fn compact_segments_partitioned(
     check_build_memory(&bucket_rows, options)?;
     let hnsw_sources = HnswCompactionSources::from_segment_set(slot_offset, set);
     let manifest = spill_manifest(rows, &shape)?;
+    let layers = shape.tables.layers();
     let cuts = CutBuild {
         manifest: &manifest,
         schema: super::child_build::ChildSchema {
@@ -123,6 +124,7 @@ pub fn compact_segments_partitioned(
             binding: Some(&binding),
             derived: shape.derived.as_ref(),
             columns: Some(&shape.tables.columns),
+            layers: Some(&layers),
             hnsw_sources: hnsw_sources.as_ref(),
         },
         column: spec.column,

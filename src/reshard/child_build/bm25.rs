@@ -317,12 +317,14 @@ pub(in crate::reshard) fn write_store_range(
         row_parent_ids: parent_ids[lo as usize..hi as usize].to_vec(),
         parent_of_local,
     };
+    let layers = tables.layers();
     let schema = ChildSchema {
         bm25_fields: Some(&tables.fields),
         pinned_fingerprints: Some(tables.analysis.fingerprints()),
         binding: reader.binding(),
         derived: reader.derived(),
         columns: Some(&tables.columns),
+        layers: Some(&layers),
         hnsw_sources: None,
     };
     let mut no_analyze = |_: &[(&str, Option<&AnalysisSpec>, SessionLayers)]| {

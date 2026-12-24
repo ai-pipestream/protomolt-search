@@ -7,6 +7,7 @@ use crate::pb::wal::wal_record;
 use crate::segments::TextAnalysis;
 use crate::wal::{self, RecordReader, WalManifest};
 
+use super::child_build::FieldLayers;
 use super::replay::read_gen_manifest;
 use super::source_agreement::PinnedSources;
 use super::ColumnTables;
@@ -54,6 +55,13 @@ pub(crate) struct SourceTables {
 }
 
 impl SourceTables {
+    pub(super) fn layers(&self) -> FieldLayers {
+        FieldLayers {
+            positions: self.position_fields.clone(),
+            sentences: self.sentence_fields.clone(),
+        }
+    }
+
     /// Take the tables of one more segment. They must be these, with an
     /// analysis per field that agrees with what is known so far and can add
     /// to it. Returns `false` for any other.
