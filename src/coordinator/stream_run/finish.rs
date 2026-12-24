@@ -62,8 +62,9 @@ impl StreamRun<'_> {
             }
         }
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
+        let short = result.hits.len() < self.query.k as usize;
         self.completion
-            .report(coordinator, kept, self.started.elapsed());
+            .report(coordinator, kept, short, self.started.elapsed());
         Ok(self.completion.finish(result, &rows_kept))
     }
 }
@@ -118,10 +119,15 @@ impl RowExchange<'_> {
 impl StreamCompletion {
     /// Tell the request what each asked shard did: answered its scan in
     /// full, or was left out with `kept` of its rows still in the answer.
+    /// A shared floor or a seeded cap proves that k rows score above it, so
+    /// an answer `short` of k after rows that raised it were set aside is
+    /// short because of them: a graph walk of the replica may miss a row
+    /// its primary had found.
     pub(super) fn report(
         &self,
         coordinator: &CoordinatorServiceImpl,
         kept: Vec<Vec<KeptRow>>,
+        short: bool,
         elapsed: Duration,
     ) {
         for (shard, held) in kept.into_iter().enumerate() {
@@ -142,17 +148,22 @@ impl StreamCompletion {
                     }
                 }
                 (None, Some(summary)) => {
+                    // A primary that answered after its replica failed is
+                    // no failover, as on the unary route.
                     let primary_error = self.failed_over[shard].as_ref();
-                    if let Some(primary_error) = primary_error {
+                    if let Some(primary_error) = primary_error.filter(|_| self.by_replica[shard]) {
                         coordinator.shard_failed_over(shard, QueryStage::Dense, primary_error);
                     }
                     coordinator.shard_answered(ShardReport {
                         shard,
                         stage: QueryStage::Dense,
-                        by_replica: primary_error.is_some(),
+                        by_replica: self.by_replica[shard],
                         rows: summary.emitted,
                         elapsed,
                     });
+                    if short && self.pruned_with[shard] {
+                        coordinator.shard_pruned_by_dropped_rows(shard, QueryStage::Dense);
+                    }
                 }
                 (None, None) => {}
             }

@@ -269,7 +269,7 @@ impl RequestScope {
             stage: stage as i32,
             shard: Some(shard as u32),
             target: self.primaries[shard].clone(),
-            detail: "the primary's rows, dropped for its replica's, had already raised the \
+            detail: "the rows of the shard's failed copy, dropped for its other copy's, had already raised the \
                      floor that pruned the other shards: the answer may hold fewer rows than \
                      asked"
                 .into(),

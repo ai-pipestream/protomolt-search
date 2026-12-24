@@ -141,6 +141,8 @@ pub(in crate::coordinator) struct ShardDispatch {
     under_other_copy: bool,
     /// The passes of this fan-out dropped before this one stood.
     pub(in crate::coordinator) dropped: DroppedPasses,
+    /// Shards whose replica gave the answer this pass took.
+    pub(in crate::coordinator) by_replica: Vec<u32>,
     /// The stage the shards' answers and losses report under.
     stage: QueryStage,
 }
@@ -224,6 +226,9 @@ impl ShardDispatch {
         )?;
         if let Some(primary_error) = answered.primary_error() {
             coordinator.shard_failed_over(shard as usize, self.stage, primary_error);
+        }
+        if answered.by_replica {
+            self.by_replica.push(shard);
         }
         coordinator.shard_answered(ShardReport {
             shard: shard as usize,
@@ -354,6 +359,7 @@ impl CoordinatorServiceImpl {
             skipped,
             under_other_copy: false,
             dropped: DroppedPasses::default(),
+            by_replica: Vec::new(),
             stage: ask.stage,
         })
     }

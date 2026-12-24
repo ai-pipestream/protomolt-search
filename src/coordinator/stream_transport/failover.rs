@@ -12,6 +12,10 @@
 //! the replica opens at, so the replica sends each of them again. The two
 //! copies share the shard timeout of the fan-out, as unary ones do.
 //!
+//! A shard whose replica answered the seed pass of a `SEEDED_CAP` search is
+//! scanned on that replica, and its primary is the copy held ready: the
+//! roles below are then swapped.
+//!
 //! A scoped scan is pinned to the copies its read barrier admitted and gets
 //! no replica here, as on the unary route.
 
@@ -21,10 +25,11 @@ use crate::coordinator::request_entry::FanoutTerms;
 
 type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
-/// What it takes to open a shard's replica stream later.
+/// What it takes to open the stream of a shard's other copy later.
 pub(crate) struct StreamFailover {
+    pub(super) tag: super::CopyTag,
     pub(super) client: crate::link::NodeLink,
-    /// The primary's Start, with the replica's own floor token.
+    /// The first copy's Start, with this copy's own floor token.
     pub(super) start: StreamSearchRequest,
     pub(super) lane: Option<(u64, std::net::SocketAddr)>,
     pub(super) merged: StreamInboundSender,
@@ -33,43 +38,41 @@ pub(crate) struct StreamFailover {
 }
 
 impl CoordinatorServiceImpl {
-    /// `shard`'s replica held ready to open with `start`, when the shard
-    /// has one. `reads` are what its reader feeds: the merged lane, the
+    /// A shard's other copy, `tag` at `addr`, held ready to open with
+    /// `start`. `reads` are what its reader feeds: the merged lane, the
     /// fan-out's terms and its receipt deadline.
     pub(super) fn stream_failover(
         &self,
-        shard: usize,
+        (tag, addr): (super::CopyTag, &str),
         start: &dyn Fn(u64) -> Result<StreamSearchRequest, Status>,
         reads: (&StreamInboundSender, &FanoutTerms, tokio::time::Instant),
-    ) -> Result<Option<StreamFailover>, Status> {
-        let Some(addr) = self.replica_addrs.get(shard).and_then(Option::as_deref) else {
-            return Ok(None);
-        };
+    ) -> Result<StreamFailover, Status> {
         let lane = self.stream_lane(addr);
         let (merged, terms, receipt_by) = reads;
-        Ok(Some(StreamFailover {
+        Ok(StreamFailover {
+            tag,
             client: self.node_client(addr)?,
             start: start(super::open::lane_token(lane))?,
             lane,
             merged: merged.clone(),
             terms: terms.clone(),
             receipt_by,
-        }))
+        })
     }
 }
 
 impl StreamFanout {
-    /// Ask `shard`'s replica for the shard, its scan starting at `floor`
+    /// Ask `shard`'s other copy for the shard, its scan starting at `floor`
     /// (the floor the fan-out has shared, `-inf` before any). Returns false
-    /// when the shard has no replica to ask, or already asked it.
+    /// when the shard has no other copy to ask, or already asked it.
     pub(crate) fn fail_over(&mut self, shard: usize, floor: f32) -> bool {
         let Some(failover) = self.failovers[shard].take() else {
             return false;
         };
-        if let Some(primary) = self.reader_aborts[shard].take() {
-            primary.abort();
+        if let Some(failed) = self.reader_aborts[shard].take() {
+            failed.abort();
         }
-        self.answer_with_replica(shard);
+        self.answer_with(shard, failover.tag);
         let mut start = failover.start;
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
@@ -81,7 +84,7 @@ impl StreamFanout {
         self.floor_txs[shard] = Some(requests_tx);
         self.udp_lanes[shard] = failover.lane;
         let reader = StreamReader {
-            tag: super::CopyTag::replica(shard),
+            tag: failover.tag,
             client: failover.client,
             requests,
             merged: failover.merged,

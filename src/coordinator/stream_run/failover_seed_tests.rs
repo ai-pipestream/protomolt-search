@@ -55,7 +55,7 @@ fn seeded_then_failed_over(filters: &RequestFilters) -> (StreamRun<'_>, Shards) 
     ];
     run.collector.seed(&seed, 3).unwrap();
     run.fanout.answer_with_replica(1);
-    run.set_primary_aside(1, &Status::unavailable("primary went away"));
+    run.set_rows_aside(1, &Status::unavailable("primary went away"));
     assert_eq!(run.completion.floors_sent, 0);
     (run, shards)
 }
@@ -131,6 +131,37 @@ async fn seed_rows_dropped_with_a_replica_that_failed_after_sending_say_the_answ
         vec![
             (QueryIssueReason::ShardUnavailable as i32, Some(1)),
             (QueryIssueReason::PrunedByDroppedRows as i32, Some(1)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_replica_whose_walk_misses_a_seed_row_leaves_an_answer_that_says_it_is_short() {
+    let coordinator = scoped(true);
+    let filters = seeded_filters(0.80_f32.next_down());
+    let (mut run, shards) = seeded_then_failed_over(&filters);
+    // The replica finishes its scan without doc-b, which its primary's
+    // seed walk had found and the cap was measured from.
+    for (tag, reply) in [
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(0)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        ids(&result),
+        vec![(70, b"doc-a".to_vec()), (1, b"doc-0".to_vec())]
+    );
+    let outcome = coordinator.request_outcome().unwrap();
+    let reasons: Vec<_> = outcome.issues.iter().map(|issue| issue.reason).collect();
+    assert_eq!(
+        reasons,
+        vec![
+            QueryIssueReason::ReplicaFailover as i32,
+            QueryIssueReason::PrunedByDroppedRows as i32,
         ]
     );
 }

@@ -75,6 +75,8 @@ pub(super) fn fold_seed(replies: &mut [ShardDone], seed: Vec<ShardDone>) {
 pub(in crate::coordinator) struct Seed {
     pub(in crate::coordinator) cap: Option<f32>,
     pub(in crate::coordinator) replies: Vec<ShardDone>,
+    /// Shards whose seed rows are their replica's.
+    pub(in crate::coordinator) by_replica: Vec<u32>,
     hedges: (u64, u64),
 }
 
@@ -106,6 +108,7 @@ impl CoordinatorServiceImpl {
         Ok(Seed {
             cap: cap_of(&replies, ask.k),
             replies,
+            by_replica: scan.by_replica,
             hedges,
         })
     }

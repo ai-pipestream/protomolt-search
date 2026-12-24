@@ -17,6 +17,8 @@ pub(crate) struct StreamOpen<'a> {
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     inline_identities: bool,
     replica_failover: bool,
+    /// Shards scanned on their replica from the start.
+    on_replica: &'a [u32],
 }
 
 impl<'a> StreamOpen<'a> {
@@ -50,6 +52,7 @@ impl<'a> StreamOpen<'a> {
             identity_limits,
             inline_identities: false,
             replica_failover: false,
+            on_replica: &[],
         })
     }
 
@@ -69,6 +72,14 @@ impl<'a> StreamOpen<'a> {
     /// (`failover.rs`), for a consumer that asks for it on a failure.
     pub(crate) fn with_replica_failover(mut self) -> Self {
         self.replica_failover = true;
+        self
+    }
+
+    /// Scan `shards` on their replica, their primary held ready in its
+    /// place: the replica answered an earlier pass whose rows the fan-out
+    /// keeps, and a row id means the same row on one copy only.
+    pub(crate) fn on_replicas_of(mut self, shards: &'a [u32]) -> Self {
+        self.on_replica = shards;
         self
     }
 
@@ -204,7 +215,9 @@ impl CoordinatorServiceImpl {
             udp_key: self.udp_hmac_key.clone(),
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: self.request_scope.clone(),
-            by_replica: vec![false; n_nodes],
+            by_replica: (0..n_nodes as u32)
+                .map(|shard| query.on_replica.contains(&shard))
+                .collect(),
             failovers,
         })
     }
@@ -237,8 +250,9 @@ impl CoordinatorServiceImpl {
     }
 
     /// Open `shard`'s stream at its primary, its Start queued, and hold its
-    /// replica ready when the open asks for one. A scoped scan stays with
-    /// the copies its barrier admitted.
+    /// replica ready when the open asks for one; the other way round for a
+    /// shard scanned on its replica. A scoped scan stays with the copies
+    /// its barrier admitted.
     fn open_shard(&self, shard: usize, open: &ShardOpen<'_, '_>) -> Result<OpenedShard, Status> {
         let query = open.query;
         let read_context = open
@@ -255,19 +269,34 @@ impl CoordinatorServiceImpl {
                 open.terms.allows_partial(),
             ))
         };
-        let failover = if query.replica_failover && open.admission.is_none() {
-            self.stream_failover(shard, &start, (open.merged, open.terms, open.receipt_by))?
-        } else {
-            None
+        let primary = (
+            super::CopyTag::primary(shard),
+            self.node_addrs[shard].as_str(),
+        );
+        let replica = (self.replica_addrs.get(shard).and_then(Option::as_deref))
+            .filter(|_| query.replica_failover && open.admission.is_none())
+            .map(|addr| (super::CopyTag::replica(shard), addr));
+        let ((tag, addr), other) = match replica {
+            Some(replica) if query.on_replica.contains(&(shard as u32)) => (replica, Some(primary)),
+            None if query.on_replica.contains(&(shard as u32)) => {
+                return Err(Status::internal(format!(
+                    "shard {shard} has no replica to scan, though one answered an earlier pass"
+                )));
+            }
+            replica => (primary, replica),
         };
-        let lane = self.stream_lane(&self.node_addrs[shard]);
+        let reads = (open.merged, open.terms, open.receipt_by);
+        let failover = other
+            .map(|other| self.stream_failover(other, &start, reads))
+            .transpose()?;
+        let lane = self.stream_lane(addr);
         let (requests, requests_rx) = mpsc::channel(64);
         requests
             .try_send(start(lane_token(lane))?)
             .expect("fresh channel accepts the Start message");
         let reader = StreamReader {
-            tag: super::CopyTag::primary(shard),
-            client: self.node_client(&self.node_addrs[shard])?,
+            tag,
+            client: self.node_client(addr)?,
             requests: requests_rx,
             merged: open.merged.clone(),
             admission: open.admission.cloned(),

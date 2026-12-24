@@ -43,6 +43,8 @@ mod multi_shard_floor_pruning;
 mod seeded_cap;
 #[path = "hnsw/seeded_cap_cost.rs"]
 mod seeded_cap_cost;
+#[path = "hnsw/seeded_failover.rs"]
+mod seeded_failover;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
 #[path = "hnsw/tail_and_patience.rs"]

@@ -25,7 +25,7 @@ fn query(filters: &RequestFilters, k: u32) -> StreamQuery<'_> {
 /// sent anything, without opening a real replica.
 fn fail_over_shard_1(run: &mut StreamRun<'_>) {
     run.fanout.answer_with_replica(1);
-    run.set_primary_aside(1, &Status::unavailable("primary went away"));
+    run.set_rows_aside(1, &Status::unavailable("primary went away"));
 }
 
 fn ready() -> StreamSearchResponse {

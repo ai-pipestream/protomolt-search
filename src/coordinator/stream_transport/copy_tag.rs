@@ -43,10 +43,17 @@ impl CopyTag {
 pub(crate) type CopyDelivery = (CopyTag, Result<Option<StreamSearchResponse>, Status>);
 
 impl StreamFanout {
-    /// From now on `shard`'s replica answers for it: what its primary had
-    /// queued no longer counts.
+    /// From now on the copy `tag` names answers for `shard`: what its other
+    /// copy had queued no longer counts.
+    pub(super) fn answer_with(&mut self, shard: usize, tag: CopyTag) {
+        self.by_replica[shard] = tag.replica;
+    }
+
+    /// A stand-in for a failover that opens no stream: `shard`'s replica
+    /// answers for it from now on.
+    #[cfg(test)]
     pub(in crate::coordinator) fn answer_with_replica(&mut self, shard: usize) {
-        self.by_replica[shard] = true;
+        self.answer_with(shard, CopyTag::replica(shard));
     }
 
     /// The delivery as its shard's, when it comes from the copy that

@@ -93,6 +93,7 @@ fn pass<const N: usize>(replies: Vec<ShardReply>, raised: [Raised; N]) -> ShardD
         skipped: Vec::new(),
         under_other_copy: false,
         dropped: DroppedPasses::default(),
+        by_replica: Vec::new(),
         stage: QueryStage::Dense,
     }
 }
