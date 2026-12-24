@@ -80,6 +80,17 @@ pub(in crate::coordinator) struct Seed {
 }
 
 impl Seed {
+    /// A seed of these replies, which no known copy gave.
+    #[cfg(test)]
+    pub(in crate::coordinator) fn of_replies(cap: Option<f32>, replies: Vec<ShardDone>) -> Self {
+        Self {
+            cap,
+            replies,
+            answered_by: AnsweredBy::new(),
+            hedges: (0, 0),
+        }
+    }
+
     /// Whether a main pass, whose answers name their rows as `version_of`
     /// says, read the very rows the seed did in every shard that gave the
     /// seed its rows. The cap and the row ids hold for those rows alone:
