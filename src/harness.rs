@@ -473,3 +473,15 @@ pub mod fake_ann;
 /// A provider wrapper that holds a streaming scan until the stream delivers
 /// the event a test is about.
 pub mod staged_scan;
+
+/// `coordinator`, reaching the node at `addr` in this process by direct
+/// calls instead of dialing it; its other addresses are still dialed.
+/// For tests that put in-process shards beside a real socket, such as a
+/// node that never answers.
+pub fn with_local_link(
+    coordinator: crate::coordinator::CoordinatorServiceImpl,
+    addr: &str,
+    node: std::sync::Arc<crate::node::NodeServiceImpl>,
+) -> crate::coordinator::CoordinatorServiceImpl {
+    coordinator.with_local_link(addr, node)
+}

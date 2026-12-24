@@ -108,6 +108,22 @@ impl CoordinatorServiceImpl {
         coordinator
     }
 
+    /// Reach the node at `addr` in this process, through
+    /// [`crate::link::NodeLink::Local`], instead of dialing it. Other
+    /// addresses are still dialed over the network. Test support, reached
+    /// through `harness::with_local_link`.
+    pub(crate) fn with_local_link(
+        self,
+        addr: &str,
+        node: Arc<crate::node::NodeServiceImpl>,
+    ) -> Self {
+        self.links
+            .lock()
+            .expect("node link cache mutex poisoned")
+            .insert(addr.to_string(), crate::link::NodeLink::local(node));
+        self
+    }
+
     /// Serve plain vector `Search` over the streaming protocol: shards
     /// emit above the relayed floor and this coordinator holds the only
     /// top-k. Results are identical to the default fan-out; the modes

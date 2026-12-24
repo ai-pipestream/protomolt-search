@@ -43,6 +43,63 @@ async fn hanging_addr() -> (String, tokio::task::JoinHandle<()>) {
     (addr, handle)
 }
 
+/// A coordinator over three shards of a 3,000-row corpus: shards 0 and 1
+/// live in this process (reached by direct calls, no socket), shard 2 is
+/// a node that accepts connections and never answers. Returns the
+/// coordinator's shard addresses, with the hanging node's task.
+async fn two_local_shards_and_a_hanging_one(
+    limits: Option<FanoutLimits>,
+) -> (CoordinatorServiceImpl, String, tokio::task::JoinHandle<()>) {
+    use pipestream_search::harness::{build_shards, fit_calibration};
+    use pipestream_search::node::{NodeConfig, NodeServiceImpl};
+    let corpus = unit_vectors(3_000, DIM, 0x5EED_CA11);
+    let (shift, scale) = fit_calibration(DIM, common::BIT_WIDTH, &corpus[..2_000 * DIM]);
+    let shards = build_shards(&corpus, DIM, common::BIT_WIDTH, 3, &shift, &scale);
+    let (hanging, guard) = hanging_addr().await;
+    let mut addrs: Vec<String> = (0..2).map(|i| format!("in-process://shard-{i}")).collect();
+    addrs.push(hanging.clone());
+    let mut coordinator = CoordinatorServiceImpl::new(addrs.clone());
+    if let Some(limits) = limits {
+        coordinator = coordinator.with_limits(limits);
+    }
+    for (shard, addr) in shards.into_iter().zip(&addrs).take(2) {
+        let node = NodeServiceImpl::new(
+            Some(shard.index),
+            NodeConfig {
+                slot_offset: shard.slot_offset,
+                chunk_blocks: 64,
+                share_floors: true,
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
+                ..Default::default()
+            },
+        );
+        coordinator = pipestream_search::harness::with_local_link(
+            coordinator,
+            addr,
+            std::sync::Arc::new(node),
+        );
+    }
+    let coordinator =
+        coordinator.with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+    (coordinator, hanging, guard)
+}
+
+/// Await `call` on the paused test clock, failing when it is still
+/// waiting a virtual minute later, and return it with the virtual time
+/// it took. The hanging-node tests run on paused time: the clock moves
+/// only when every task is idle. The healthy shards are called in
+/// process, so the shard timeout fires once they have answered and only
+/// the hanging node is left, however slowly the host runs them.
+async fn on_paused_clock<T>(
+    call: impl std::future::Future<Output = T>,
+) -> (T, std::time::Duration) {
+    let started = tokio::time::Instant::now();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), call)
+        .await
+        .expect("the request must end within a virtual minute");
+    (out, started.elapsed())
+}
+
 #[tokio::test]
 async fn health_reports_shard_shape() {
     let cluster = Cluster::start(3_000, 64, true).await;
@@ -188,42 +245,40 @@ async fn hedge_counters_record_a_fired_leg() {
     cluster.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_shard_timeout_fires_on_a_hanging_node() {
-    let cluster = Cluster::start(3_000, 64, true).await;
-    let (hanging, guard) = hanging_addr().await;
-    let mut addrs = cluster.node_addrs.clone();
-    addrs[2] = hanging;
-    let coordinator = CoordinatorServiceImpl::new(addrs)
-        .with_limits(FanoutLimits {
-            shard_timeout: std::time::Duration::from_millis(300),
-            ..Default::default()
-        })
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+    let (coordinator, _, guard) = two_local_shards_and_a_hanging_one(Some(FanoutLimits {
+        shard_timeout: std::time::Duration::from_millis(300),
+        ..Default::default()
+    }))
+    .await;
 
     let query = unit_vectors(1, DIM, 0xDEAD_11E5);
-    let err = coordinator
-        .fanout_search("deadline-test", &query, K, false, &Default::default())
-        .await
-        .expect_err("a hanging shard must trip the shard timeout");
+    let (result, waited) = on_paused_clock(coordinator.fanout_search(
+        "deadline-test",
+        &query,
+        K,
+        false,
+        &Default::default(),
+    ))
+    .await;
+    let err = result.expect_err("a hanging shard must trip the shard timeout");
+    assert!(
+        waited >= std::time::Duration::from_millis(300),
+        "{waited:?}"
+    );
     assert_eq!(err.code(), tonic::Code::DeadlineExceeded, "{err}");
     assert!(
         err.message().contains("shard 2") && err.message().contains("the shard timeout"),
         "unexpected error: {err}"
     );
     guard.abort();
-    cluster.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
     use pipestream_search::pb::{QueryCoverage, QueryIssueReason, QueryStatus, SearchRequest};
-    let cluster = Cluster::start(3_000, 64, true).await;
-    let (hanging, guard) = hanging_addr().await;
-    let mut addrs = cluster.node_addrs.clone();
-    addrs[2] = hanging.clone();
-    let coordinator = CoordinatorServiceImpl::new(addrs)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+    let (coordinator, hanging, guard) = two_local_shards_and_a_hanging_one(None).await;
 
     let request = SearchRequest {
         field: "vector".into(),
@@ -234,11 +289,14 @@ async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
         shard_timeout_ms: Some(300),
         ..Default::default()
     };
-    let answer = coordinator
-        .search(Request::new(request))
-        .await
+    let (answer, waited) = on_paused_clock(coordinator.search(Request::new(request))).await;
+    let answer = answer
         .expect("the request accepts an answer without the hanging shard")
         .into_inner();
+    assert!(
+        waited >= std::time::Duration::from_millis(300),
+        "{waited:?}"
+    );
     assert_eq!(answer.status, QueryStatus::Warn as i32);
     assert_eq!(answer.hits.len(), K as usize);
     assert_eq!(
@@ -259,7 +317,6 @@ async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
     let timed_out = QueryIssueReason::ShardTimeout as i32;
     assert_eq!(issues, vec![(timed_out, Some(2), hanging.as_str())]);
     guard.abort();
-    cluster.shutdown().await;
 }
 
 #[tokio::test]
