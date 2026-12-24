@@ -181,14 +181,24 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   `shard.snap/` or `shard.segments/`) and `placed.toml`, the record of
   what the plan said and how far the bootstrap got. A shard id or a
   collection name that is not one plain path component (empty, `.`,
-  `..`, or with a separator) is refused by name.
+  `..`, or with a separator) is refused by name. So is a new placement
+  whose shard id, or whose collection's name, differs from one already
+  on the node only by letter case (`S0` beside `s0`, `Books` beside
+  `books`): on a disk that ignores case, the default on macOS and
+  Windows, the two would be one directory. A placed shard's log always
+  names its collection; one that names none under a named root fails
+  the open.
 
   The layout before this put every collection's shards directly under
   `<data-dir>` (`<data-dir>/<shard_id>/`, `<data-dir>/<shard_id>.split/`,
   `<data-dir>/retired/`), where collections with a shard of one id
   shared its files. An agent that finds that layout does not start: the
-  error lists each directory and where it goes. Stop the node, move
-  them, and start it again; the agent moves nothing itself.
+  error lists each directory and the full path it goes to. A split's
+  staging and a retired marker do not record their collection, so the
+  error reads it from a placed shard of the split (the source, or a
+  child); for one with neither, it says so, and the collection is that
+  of the configured shard of that id. Stop the node, move them, and
+  start it again; the agent moves nothing itself.
 - `--advertise-addr=host:port` is the address the node registers and
   the host every one of its listeners is advertised under; it defaults
   to the first shard listener when that binds a concrete interface, and

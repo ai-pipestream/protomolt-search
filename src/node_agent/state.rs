@@ -223,6 +223,32 @@ pub fn collection_root(data_dir: &Path, collection: &str) -> Result<PathBuf, Str
     Ok(data_dir.join(NAMED_ROOTS).join(collection))
 }
 
+/// Fail when `parent` has an entry that differs from `name` only by
+/// letter case. On a disk that folds case (the default on macOS and
+/// Windows) the two would be one directory, so a new shard or
+/// collection root of that name would open the other one's files. An
+/// entry of exactly `name` is not a twin.
+pub(super) fn refuse_case_twin(parent: &Path, name: &str, what: &str) -> Result<(), String> {
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read {}: {error}", parent.display())),
+    };
+    let folded = name.to_lowercase();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read {}: {e}", parent.display()))?;
+        let other = entry.file_name().to_string_lossy().into_owned();
+        if other != name && other.to_lowercase() == folded {
+            return Err(format!(
+                "{what} {name:?} differs from {other:?} at {} only by letter case; on a disk \
+                 that ignores case the two would share one directory",
+                parent.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The directory of an agent's root that holds its placed shards.
 pub(super) const SHARDS_DIR: &str = "shards";
 /// The directory of an agent's root that holds split staging.

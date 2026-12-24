@@ -144,6 +144,23 @@ fn every_shard_names_its_vector_field_itself_or_through_the_process() {
     assert!(parse(&clustered).unwrap_err().contains("--vector-field"));
 }
 
+/// Two shards on one index path would open one set of files twice.
+#[test]
+fn two_shards_on_one_index_fail() {
+    let path = temp_file(
+        "pipestream_search_shared_index",
+        "role = \"node\"\n\n[[shards]]\nindex = \"/data/a.tv\"\ncollection = \"books\"\n\n\
+         [[shards]]\nindex = \"/data/a.tv\"\ncollection = \"films\"\n",
+    );
+    let result = parse(&args(&[&config_flag(&path)]));
+    let _ = std::fs::remove_file(&path);
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("shards[0] and shards[1] both use index /data/a.tv"),
+        "{error}"
+    );
+}
+
 #[test]
 fn file_shard_needs_exactly_one_source() {
     let path = temp_file(

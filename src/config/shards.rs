@@ -299,9 +299,29 @@ pub(super) fn parse_shards(
             .map(|(i, shard)| file_shard(i, shard, &defaults))
             .collect::<Result<_, String>>()?
     };
+    refuse_shared_index(&shards)?;
     Ok(ShardSet {
         shards,
         vocab_window_docs,
         vocab_top_k,
     })
+}
+
+/// Two configured shards on one index path would open one set of files
+/// and one log twice, under two collections when their names differ.
+fn refuse_shared_index(shards: &[ShardConfig]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeMap::new();
+    for (i, shard) in shards.iter().enumerate() {
+        let Some(path) = shard.index_path.as_ref() else {
+            continue;
+        };
+        if let Some(first) = seen.insert(path, i) {
+            return Err(format!(
+                "shards[{first}] and shards[{i}] both use index {}; each shard has files of \
+                 its own",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }

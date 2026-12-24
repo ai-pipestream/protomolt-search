@@ -360,32 +360,6 @@ async fn the_wal_manifest_carries_the_collection_and_refuses_a_foreign_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A log of another collection fails the open with an error that names
-/// both, before the open cuts anything.
-#[test]
-fn a_log_of_another_collection_fails_the_open() {
-    let dir = tempdir("foreign-wal");
-    let foreign_path = dir.join("foreign.tv");
-    let foreign_wal = wal::wal_dir(&foreign_path);
-    drop(wal::open_or_create(&foreign_wal, 0, manifest("b")).unwrap());
-    let message = NodeServiceImpl::open(
-        NodeConfig {
-            index_path: Some(foreign_path.clone()),
-            wal: true,
-            wal_buckets: 4,
-            ..config("a")
-        },
-        None,
-    )
-    .err()
-    .unwrap_or_else(|| String::from("opened"));
-    assert!(
-        message.contains("belongs to collection \"b\"") && message.contains("serves \"a\""),
-        "{message}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 fn policy() -> ControlPolicy {
     ControlPolicy {
         lease_ms: 60_000,

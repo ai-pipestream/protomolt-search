@@ -46,6 +46,7 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut shards = node_role::NodeShards::default();
     if matches!(cfg.role, Role::Node | Role::Both) {
+        pipestream_search::node::refuse_unnamed_logs(&cfg.shards)?;
         for shard in &cfg.shards {
             node_role::serve_shard(&startup, &raft, shard, &mut shards, &mut handles).await?;
         }

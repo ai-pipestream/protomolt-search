@@ -257,37 +257,111 @@ async fn shard_ids_that_cannot_name_a_directory_fail() {
 }
 
 /// A data directory in the layout where collections shared it fails the
-/// agent's start, naming where each directory goes; nothing is moved.
+/// agent's start, naming where each directory goes; nothing is moved. A
+/// split's staging and a retired marker go under the collection a placed
+/// shard of the split names; one with no such shard names how to tell.
 #[tokio::test]
 async fn the_shared_layout_fails_the_start_and_names_the_moves() {
     let dir = data_dir("old-layout");
     let old = dir.join("s0");
     std::fs::create_dir_all(&old).unwrap();
     placement("s0", "books").write(&old).unwrap();
-    std::fs::create_dir_all(dir.join("s1.split")).unwrap();
+    // s1 split into s0 (placed here, of books); s9's split has no shard here.
+    let split = dir.join("s1.split");
+    std::fs::create_dir_all(&split).unwrap();
+    let state = super::SplitState {
+        shard_id: "s1".to_string(),
+        children: vec![super::SplitChild {
+            shard_id: "s0".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    state.write(&split).unwrap();
     std::fs::create_dir_all(dir.join("retired")).unwrap();
+    std::fs::write(dir.join("retired").join("s1"), "split by action 1\n").unwrap();
+    std::fs::write(dir.join("retired").join("s9"), "split by action 2\n").unwrap();
     let before = file_sizes(&dir);
     let agent = collection_agent(&dir, "films", &NodeConfig::default());
     let error = agent.open_placed().await.unwrap_err();
-    let moved = dir
-        .join("collection")
-        .join("books")
-        .join("shards")
-        .join("s0");
+    let books = dir.join("collection").join("books");
+    let at = |from: PathBuf, to: PathBuf| format!("{} -> {}", from.display(), to.display());
     for expected in [
-        format!("{} -> {}", old.display(), moved.display()),
-        format!(
-            "{} -> <collection root>/splits/s1",
-            dir.join("s1.split").display()
+        at(old, books.join("shards").join("s0")),
+        at(split, books.join("splits").join("s1")),
+        at(
+            dir.join("retired").join("s1"),
+            books.join("retired").join("s1"),
         ),
         format!(
-            "{} -> <collection root>/retired",
-            dir.join("retired").display()
+            "{} -> <root of the collection of shard \"s9\">/retired/s9 (no placed shard here \
+             names it",
+            dir.join("retired").join("s9").display()
         ),
     ] {
         assert!(error.contains(&expected), "{expected:?} in {error}");
     }
     assert_eq!(file_sizes(&dir), before, "the start moved files");
     assert!(!dir.join("collection").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new placement fails when its shard id, or its collection's name,
+/// differs from one already on the node only by letter case: on a disk
+/// that ignores case the two would share one directory.
+#[tokio::test]
+async fn names_that_differ_only_by_case_fail_a_new_placement() {
+    let dir = data_dir("case-twins");
+    let books = collection_agent(&dir, "books", &NodeConfig::default());
+    books.serve_placed(placement("s0", "books")).await.unwrap();
+    let error = books
+        .serve_placed(placement("S0", "books"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("shard id \"S0\" differs from \"s0\"") && error.contains("letter case"),
+        "{error}"
+    );
+    assert!(books.served("S0").is_none());
+    let error = collection_agent(&dir, "Books", &NodeConfig::default())
+        .serve_placed(placement("s1", "Books"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("collection \"Books\" differs from \"books\""),
+        "{error}"
+    );
+    assert!(!dir.join("collection").join("Books").exists());
+    // The same name again is the same shard, not a twin.
+    books.serve_placed(placement("s0", "books")).await.unwrap();
+    books.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A log that names no collection under a named root fails the open: the
+/// agent always names the log of a shard it places, so the log was put
+/// there by hand and is not adopted.
+#[tokio::test]
+async fn an_unnamed_log_under_a_named_root_fails_the_open() {
+    let dir = data_dir("unnamed-placed-log");
+    let books = collection_agent(&dir, "books", &NodeConfig::default());
+    books.serve_placed(placement("s0", "books")).await.unwrap();
+    let shard_dir = books.shard_dir("s0").unwrap();
+    books.stop();
+    drop(books);
+    let wal_dir = crate::wal::wal_dir(&shard_dir.join("shard"));
+    let (_, gen_dir) = crate::wal::latest_gen(&wal_dir).unwrap().unwrap();
+    let mut manifest = crate::wal::read_manifest(&gen_dir).unwrap();
+    assert_eq!(manifest.collection, "books");
+    manifest.collection.clear();
+    crate::wal::write_manifest(&gen_dir, &manifest).unwrap();
+    let again = collection_agent(&dir, "books", &NodeConfig::default());
+    let error = again.open_placed().await.unwrap_err();
+    assert!(
+        error.contains("names no collection, but it is under the root of collection \"books\""),
+        "{error}"
+    );
+    let manifest = crate::wal::read_manifest(&gen_dir).unwrap();
+    assert_eq!(manifest.collection, "", "the failed open adopted the log");
     let _ = std::fs::remove_dir_all(&dir);
 }

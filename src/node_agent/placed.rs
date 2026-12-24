@@ -71,6 +71,7 @@ impl NodeAgent {
             return Ok(shard.addr.clone());
         }
         let dir = self.shard_dir(&placed.shard_id)?;
+        self.refuse_case_twins(&placed.shard_id)?;
         let node = self.open_placed_node(&placed, &dir)?;
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
@@ -123,6 +124,19 @@ impl NodeAgent {
         config.slot_limit = placed.slot_limit;
         config.collection = placed.collection.clone();
         config.wal = true;
+        // The agent creates a placed shard's log under the collection's
+        // name, so a log naming none under a named root was put there by
+        // hand, and adopting it would claim it for this collection.
+        if !placed.collection.is_empty() {
+            if let Some(log) = crate::node::unnamed_log(&dir.join("shard"))? {
+                return Err(format!(
+                    "WAL at {} names no collection, but it is under the root of collection \
+                     {:?}; a placed shard's log always names its collection",
+                    log.display(),
+                    placed.collection
+                ));
+            }
+        }
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         Ok(
             NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?
@@ -238,7 +252,7 @@ impl NodeAgent {
 /// shared its files. Nothing is moved here; the error says where each
 /// directory goes, and the operator moves it.
 fn refuse_shared_layout(data_dir: &std::path::Path) -> Result<(), String> {
-    use super::state::{NAMED_ROOTS, RETIRED_DIR, SHARDS_DIR, SPLITS_DIR, UNNAMED_ROOT};
+    use super::state::{NAMED_ROOTS, UNNAMED_ROOT};
     let entries = match std::fs::read_dir(data_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -248,33 +262,14 @@ fn refuse_shared_layout(data_dir: &std::path::Path) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == UNNAMED_ROOT || name == NAMED_ROOTS {
-            continue;
-        }
         let is_dir = entry
             .file_type()
             .map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?
             .is_dir();
-        if !is_dir {
+        if name == UNNAMED_ROOT || name == NAMED_ROOTS || !is_dir {
             continue;
         }
-        let path = entry.path();
-        if let Some(placed) = PlacedShard::load(&path)? {
-            let to = super::collection_root(data_dir, &placed.collection)?
-                .join(SHARDS_DIR)
-                .join(&placed.shard_id);
-            found.push(format!("{} -> {}", path.display(), to.display()));
-        } else if let Some(shard_id) = name.strip_suffix(".split") {
-            found.push(format!(
-                "{} -> <collection root>/{SPLITS_DIR}/{shard_id}",
-                path.display()
-            ));
-        } else if name == RETIRED_DIR {
-            found.push(format!(
-                "{} -> <collection root>/{RETIRED_DIR}",
-                path.display()
-            ));
-        }
+        found.extend(old_layout_moves(data_dir, &name)?);
     }
     if found.is_empty() {
         return Ok(());
@@ -289,6 +284,82 @@ fn refuse_shared_layout(data_dir: &std::path::Path) -> Result<(), String> {
         data_dir.join(UNNAMED_ROOT).display(),
         found.join("; ")
     ))
+}
+
+/// The moves for one directory `name` of the old shared layout: a placed
+/// shard, a split's staging (`<id>.split`), or the markers of retired
+/// configured shards, each marker on its own. Empty for a directory of
+/// none of these.
+fn old_layout_moves(data_dir: &std::path::Path, name: &str) -> Result<Vec<String>, String> {
+    use super::state::{RETIRED_DIR, SHARDS_DIR, SPLITS_DIR};
+    let path = data_dir.join(name);
+    if let Some(placed) = PlacedShard::load(&path)? {
+        let to = super::collection_root(data_dir, &placed.collection)?
+            .join(SHARDS_DIR)
+            .join(&placed.shard_id);
+        return Ok(vec![format!("{} -> {}", path.display(), to.display())]);
+    }
+    if let Some(shard_id) = name.strip_suffix(".split") {
+        let to = old_layout_target(data_dir, shard_id, SPLITS_DIR)?;
+        return Ok(vec![format!("{} -> {to}", path.display())]);
+    }
+    if name != RETIRED_DIR {
+        return Ok(Vec::new());
+    }
+    let mut moves = Vec::new();
+    for marker in std::fs::read_dir(&path).map_err(|e| format!("read {}: {e}", path.display()))? {
+        let marker = marker.map_err(|e| format!("read {}: {e}", path.display()))?;
+        let shard_id = marker.file_name().to_string_lossy().into_owned();
+        let to = old_layout_target(data_dir, &shard_id, RETIRED_DIR)?;
+        moves.push(format!("{} -> {to}", marker.path().display()));
+    }
+    Ok(moves)
+}
+
+/// Where the split staging or retired marker of `shard_id` goes, under
+/// `kind` of its collection's root. The old files do not name a
+/// collection, so it is read from the split's shards: the source when it
+/// was placed here, else a child the split placed here. With neither,
+/// the text says how the operator finds it.
+fn old_layout_target(
+    data_dir: &std::path::Path,
+    shard_id: &str,
+    kind: &str,
+) -> Result<String, String> {
+    let mut candidates = vec![shard_id.to_string()];
+    if let Some(split) = super::SplitState::load(&data_dir.join(format!("{shard_id}.split")))? {
+        candidates.extend(split.children.into_iter().map(|child| child.shard_id));
+    }
+    for candidate in candidates {
+        let dir = data_dir.join(&candidate);
+        if dir == data_dir || !dir.starts_with(data_dir) {
+            continue;
+        }
+        if let Some(placed) = PlacedShard::load(&dir)? {
+            let root = super::collection_root(data_dir, &placed.collection)?;
+            return Ok(root.join(kind).join(shard_id).display().to_string());
+        }
+    }
+    Ok(format!(
+        "<root of the collection of shard {shard_id:?}>/{kind}/{shard_id} (no placed shard \
+         here names it: it is the collection this node's configuration gives shard \
+         {shard_id:?}, or the control plane's map shows)"
+    ))
+}
+
+impl NodeAgent {
+    /// A new placement fails when its shard id, or the agent's
+    /// collection name, differs from another on this node only by letter
+    /// case.
+    fn refuse_case_twins(&self, shard_id: &str) -> Result<(), String> {
+        let config = &self.inner.config;
+        if !config.collection.is_empty() {
+            let named = config.data_dir.join(super::state::NAMED_ROOTS);
+            super::state::refuse_case_twin(&named, &config.collection, "collection")?;
+        }
+        let shards = self.root()?.join(super::state::SHARDS_DIR);
+        super::state::refuse_case_twin(&shards, shard_id, "shard id")
+    }
 }
 
 /// The port of a listener address (`http(s)://host:port`).
