@@ -134,7 +134,7 @@ impl CoordinatorServiceImpl {
             ));
         }
         let query = if req.fields.is_empty() {
-            FusedLexicalQuery::body_phrase(req, k, projections, filter)?
+            FusedLexicalQuery::body(req, k, projections, filter)?
         } else {
             validate_bm25_fused_route(req)?;
             FusedLexicalQuery::new(req, k, projections, filter)?

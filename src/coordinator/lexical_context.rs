@@ -74,15 +74,17 @@ impl<'a> FusedLexicalQuery<'a> {
         })
     }
 
-    pub(crate) fn body_phrase(
+    /// The body as the one fused field, which carries what the flat route
+    /// does not serve: a phrase, and expansions beside it.
+    pub(crate) fn body(
         request: &'a Bm25SearchRequest,
         k: u32,
         projections: &'a [crate::pb::CompiledProjection],
         filter: Option<&'a crate::pb::FilterExpr>,
     ) -> Result<Self, Status> {
-        if !request.fields.is_empty() || request.phrase.is_none() {
+        if !request.fields.is_empty() {
             return Err(Status::invalid_argument(
-                "body phrase context requires a flat phrase request",
+                "body lexical context cannot carry query fields",
             ));
         }
         let options = ValidatedLexicalQuery::new(request, k, projections, filter)?;

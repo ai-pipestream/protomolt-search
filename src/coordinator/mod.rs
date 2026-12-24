@@ -26,6 +26,7 @@ mod hybrid_reduce;
 #[cfg(test)]
 mod hybrid_tests;
 mod ingest;
+mod leaf_clause;
 mod lexical;
 mod lexical_context;
 mod lexical_fused;
@@ -43,7 +44,6 @@ mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
 mod phrase;
-mod phrase_clause;
 mod placement;
 mod query_progress;
 #[cfg(test)]
@@ -88,9 +88,9 @@ mod vector_rows;
 
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
+pub(crate) use leaf_clause::{Expansions, LeafClause};
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
-pub(crate) use phrase_clause::PhraseClause;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;

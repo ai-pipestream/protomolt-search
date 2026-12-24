@@ -5239,6 +5239,12 @@ message HybridSearchRequest {
   // leg found it. Cannot be combined with `pre_analyzed_terms`, which carry
   // no token positions.
   PhraseMatch phrase = 31;
+  // Term prefixes and synonym rules for the BM25 leg alone, as
+  // `Bm25SearchRequest.prefixes` and `synonyms`. `text` may be empty beside
+  // a prefix. Neither combines with `pre_analyzed_terms`, which are the
+  // whole term list.
+  repeated TermPrefix prefixes = 32;
+  repeated SynonymRule synonyms = 33;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5336,6 +5342,9 @@ message HybridSearchResponse {
   QueryCoverage coverage = 6;
   repeated QueryIssue issues = 7;
   repeated ShardQueryStats shard_stats = 8;
+  // What the request's prefixes and synonym rules added to the BM25 leg.
+  repeated PrefixExpansion prefix_expansions = 9;
+  repeated SynonymExpansion synonym_expansions = 10;
 }
 
 // A shard's raw per-leg lists for a hybrid query (FUSION_MODE_GLOBAL_RANK).
@@ -6137,15 +6146,19 @@ message LexicalQuery {
   repeated ScoreStage score_stages = 3;
   // Ordered-window constraint over the analyzed terms
   // (docs/phrase-proximity.md); served on the single lexical leaf through
-  // Bm25Search's phrase route, on a lexical clause of BooleanQuery, and on
-  // the lexical leaf of a composite, where it gates that leg alone; refused
-  // by name on a boost.
+  // Bm25Search's phrase route, on a lexical clause of BooleanQuery, on the
+  // lexical leaf of a composite, where it gates that leg alone, and on a
+  // boost, where a candidate without the window gets no signal.
   PhraseMatch phrase = 4;
   // Term prefixes expanded in the field's dictionary
-  // (docs/prefix-terms.md); served on the single lexical leaf.
+  // (docs/prefix-terms.md), wherever the query is served. `text` may be
+  // empty beside a prefix.
   repeated TermPrefix prefixes = 5;
-  // Query-time synonym rules for the leaf (docs/synonyms.md), on top
-  // of the coordinator's table unless `synonyms_off`.
+  // Query-time synonym rules (docs/synonyms.md), on top of the
+  // coordinator's table unless `synonyms_off`. The table expands the single
+  // lexical leaf, and a clause of BooleanQuery that carries a phrase, a
+  // prefix or rules of its own; a composite's leaf and a boost use only the
+  // rules given here.
   repeated SynonymRule synonyms = 6;
   bool synonyms_off = 7;
 }
@@ -6563,7 +6576,8 @@ message QueryResponse {
   // Collapsed queries only: one group per hit, parallel to `hits`
   // (hits[i] is groups[i]'s representative).
   repeated QueryGroup groups = 10;
-  // The synonym expansions of a lexical leaf (docs/synonyms.md).
+  // The synonym expansions of every lexical query of the request, a clause
+  // or a boost included (docs/synonyms.md).
   repeated SynonymExpansion synonym_expansions = 11;
   // Authority withheld automatic field details (identity, dictionary expansions
   // or stored-value scorer dimensions). Ranking is unchanged; omitted dimensions
@@ -6583,6 +6597,9 @@ message QueryResponse {
   QueryCoverage coverage = 15;
   repeated QueryIssue issues = 16;
   repeated ShardQueryStats shard_stats = 17;
+  // What each term prefix of the request expanded to, a prefix of a clause
+  // or a boost included (docs/prefix-terms.md).
+  repeated PrefixExpansion prefix_expansions = 18;
 }
 
 // One collapse group (QueryRequest.collapse).

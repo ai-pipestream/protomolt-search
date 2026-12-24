@@ -7,7 +7,7 @@ use super::boosts::BoostPlan;
 use super::cursor::Cursor;
 use super::prepare_dense::DensePlan;
 use super::selection::Plan;
-use crate::coordinator::CoordinatorServiceImpl;
+use crate::coordinator::{CoordinatorServiceImpl, LeafClause};
 use crate::pb::{LexicalQuery, QueryRequest};
 use crate::turbo_bridge::query_plan::BoundOnePassQuery;
 
@@ -68,14 +68,13 @@ impl Run<'_> {
 
     /// The one-pass analyzer's residual terms, when they are the terms
     /// the leaf's own analysis would produce: a plain leaf (no phrase,
-    /// no prefixes) under the body analysis.
+    /// prefixes or synonym rules) under the body analysis.
     pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Vec<String> {
         self.one_pass
             .as_ref()
             .filter(|b| {
                 !b.residual_terms.is_empty()
-                    && query.phrase.is_none()
-                    && query.prefixes.is_empty()
+                    && !LeafClause::needed(query)
                     && (query.analysis.is_none()
                         || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()))
             })

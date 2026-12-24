@@ -5,7 +5,7 @@ mod dispatch;
 use self::dispatch::LocalHybridReply;
 use super::hybrid_context::{HybridQuery, HybridRound};
 use super::hybrid_reduce::{finish_two_level, fuse_clustered_shard, hybrid_debug, GlobalHybrid};
-use super::lexical_leg::HybridText;
+use super::lexical_leg::{HybridAnswer, HybridText};
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -23,14 +23,14 @@ impl CoordinatorServiceImpl {
         &self,
         query: HybridQuery<'_>,
     ) -> Result<(Vec<HybridHit>, Option<HybridDebug>), Status> {
-        let (hits, debug, _) = self.fanout_hybrid_with_terms(query).await?;
-        Ok((hits, debug))
+        let answer = self.fanout_hybrid_with_terms(query).await?;
+        Ok((answer.hits, answer.debug))
     }
 
     pub(super) async fn fanout_hybrid_with_terms(
         &self,
         query: HybridQuery<'_>,
-    ) -> Result<(Vec<HybridHit>, Option<HybridDebug>, DenseScanExecution), Status> {
+    ) -> Result<HybridAnswer<HybridHit>, Status> {
         let input = query.input();
         self.check_vector_scan(input.filters(), false)?;
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
@@ -40,7 +40,7 @@ impl CoordinatorServiceImpl {
             return result;
         }
         if input.k() == 0 || input.vector().is_empty() {
-            return Ok((Vec::new(), None, DenseScanExecution::default()));
+            return Ok(HybridAnswer::default());
         }
         if !self.hybrid_is_clustered() && query.legs().vector_weight > 0.0 {
             self.ensure_shard_vector_rows().await?;
@@ -53,7 +53,12 @@ impl CoordinatorServiceImpl {
             debug.stats_ms = stats_ms;
             debug.total_ms = total_started.elapsed().as_secs_f32() * 1e3;
         }
-        Ok((hits, debug, exec))
+        Ok(HybridAnswer {
+            hits,
+            debug,
+            exec,
+            expansions: text.into_expansions(),
+        })
     }
 
     async fn hybrid_stats_rounds(

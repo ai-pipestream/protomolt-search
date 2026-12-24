@@ -54,7 +54,8 @@ impl CoordinatorServiceImpl {
         let rows = self
             .check_hybrid_raw_controls(&req, legs.fusion_mode, runs_vector)
             .await?;
-        let (mut hits, mut cascade_hits, mut debug, mut exec) = match legs.fusion_mode {
+        let ((mut hits, mut cascade_hits), mut debug, mut exec, expansions) = match legs.fusion_mode
+        {
             FusionMode::Cascade | FusionMode::Unspecified => {
                 let query = CascadeQuery::from_request(
                     &request_id,
@@ -63,13 +64,15 @@ impl CoordinatorServiceImpl {
                     legs.min_vector_score,
                     &filters,
                 )?;
-                let (cascade_hits, debug, exec) = self.fanout_cascade_with_terms(query).await?;
-                (Vec::new(), cascade_hits, debug, exec)
+                let answer = self.fanout_cascade_with_terms(query).await?;
+                let hits = (Vec::new(), answer.hits);
+                (hits, answer.debug, answer.exec, answer.expansions)
             }
             _ => {
                 let query = HybridQuery::from_request(&request_id, &req, k, legs, &filters)?;
-                let (hits, debug, exec) = self.fanout_hybrid_with_terms(query).await?;
-                (hits, Vec::new(), debug, exec)
+                let answer = self.fanout_hybrid_with_terms(query).await?;
+                let hits = (answer.hits, Vec::new());
+                (hits, answer.debug, answer.exec, answer.expansions)
             }
         };
         if exec.evidence.rows == 0 {
@@ -98,6 +101,8 @@ impl CoordinatorServiceImpl {
                 hits,
                 cascade_hits,
                 debug,
+                prefix_expansions: expansions.prefixes,
+                synonym_expansions: expansions.synonyms,
                 ..Default::default()
             },
             exec,
@@ -172,9 +177,9 @@ fn raw_hybrid_controls(req: &HybridSearchRequest) -> crate::dense_execution::Raw
 }
 
 fn validate_hybrid_rpc_query(req: &HybridSearchRequest) -> Result<(), Status> {
-    if req.text.is_empty() {
+    if req.text.is_empty() && req.prefixes.is_empty() {
         return Err(Status::invalid_argument(
-            "hybrid search requires query text",
+            "hybrid search requires query text or a term prefix",
         ));
     }
     if req.vector.is_empty() {

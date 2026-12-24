@@ -23,10 +23,13 @@ A rule is a line of words (`SynonymRule`):
 Rules live in the coordinator's table (`--synonyms=<file>`, a TOML file
 of `[[rules]]`, also per collection) and on the request:
 `Bm25SearchRequest.synonyms` (the flat route), `QueryField.synonyms`
-(that field on the fused route), and `LexicalQuery.synonyms` (the single
-lexical leaf of `Query`). The table applies to every lexical query of the
-collection unless the request says `synonyms_off`; the request's rules
-apply on top either way.
+(that field on the fused route), and `LexicalQuery.synonyms` (any lexical
+query of `Query`: the single leaf, a `BooleanQuery` clause, a composite's
+leaf, a boost). The table applies to `Bm25Search`, to the single leaf, and
+to a Boolean clause that carries a phrase, a prefix or rules, unless the
+request says `synonyms_off`; the request's rules apply on top either way.
+On a plain Boolean clause, a composite's leaf and a boost, only the rules
+the query carries apply.
 
 Entries are surface words. At expansion time the coordinator analyzes
 each entry under the field's analysis spec — the same chain the query
@@ -44,8 +47,8 @@ that identity is what `tests/synonyms.rs` pins — and the hit's occurrences
 name the term that matched.
 
 `Bm25SearchResponse.synonym_expansions` (and
-`QueryResponse.synonym_expansions` on the lexical leaf) report one entry
-per matched query term: the field, the analyzed term, and the analyzed
+`QueryResponse.synonym_expansions`, for every lexical query of the request)
+report one entry per matched query term: the field, the analyzed term, and the analyzed
 terms added. A rule with fewer than two entries, or a blank entry,
 refuses by name before any shard is asked. A sorted lexical leaf computes
 no relevance and refuses rules on the leaf, as it refuses every other

@@ -3,6 +3,7 @@
 //! tree skips, and the request still opens, awaits and reports the
 //! shards of its one reading, with the filter each of them was sent.
 
+use super::lexical_leg::HybridAnswer;
 use super::*;
 use crate::node::{Bm25Shard, NodeConfig, NodeServiceImpl};
 #[cfg(feature = "net")]
@@ -322,7 +323,7 @@ async fn a_decomposed_hybrid_keeps_the_skip_set_its_lexical_legs_used() {
         let filters = RequestFilters::compile(&[], case.filter.cel).unwrap();
         let legs = hybrid_legs(FusionMode::Decomposed);
         let query = HybridQuery::from_request(&id, &request, K, legs, &filters).unwrap();
-        let (hits, _, exec) = coordinator
+        let HybridAnswer { hits, exec, .. } = coordinator
             .fanout_hybrid_with_terms(query)
             .await
             .unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -357,7 +358,7 @@ async fn each_hybrid_fusion_reads_flags_over_the_tree_a_shard_was_sent() {
                 let query =
                     HybridQuery::from_request(&id, &request, K, hybrid_legs(mode), &filters)
                         .unwrap();
-                let (hits, _, _) = coordinator
+                let HybridAnswer { hits, .. } = coordinator
                     .fanout_hybrid_with_terms(query)
                     .await
                     .unwrap_or_else(|e| panic!("{id}: {e}"));

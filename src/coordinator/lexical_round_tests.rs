@@ -271,7 +271,7 @@ fn body_phrase_context_preserves_field_analysis_and_expansion_inputs() {
         pre_analyzed_terms: vec!["ignored in positioned query".into()],
         ..Default::default()
     };
-    let query = FusedLexicalQuery::body_phrase(&request, 4, &[], None).unwrap();
+    let query = FusedLexicalQuery::body(&request, 4, &[], None).unwrap();
     assert_eq!(query.fields().len(), 1);
     let field = &query.fields()[0];
     assert_eq!(field.field, "body");

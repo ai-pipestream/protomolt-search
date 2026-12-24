@@ -1,7 +1,7 @@
 //! Tie-complete vector candidate selection followed by lexical cascade reranking.
 
 use super::hybrid_context::{CascadeQuery, HybridInput};
-use super::lexical_leg::HybridText;
+use super::lexical_leg::{HybridAnswer, HybridText};
 use super::*;
 
 type CascadePool = Vec<(u64, u32, f64)>;
@@ -28,17 +28,17 @@ impl CoordinatorServiceImpl {
         &self,
         query: CascadeQuery<'_>,
     ) -> Result<(Vec<CascadeHit>, Option<HybridDebug>), Status> {
-        let (hits, debug, _) = self.fanout_cascade_with_terms(query).await?;
-        Ok((hits, debug))
+        let answer = self.fanout_cascade_with_terms(query).await?;
+        Ok((answer.hits, answer.debug))
     }
 
     pub(super) async fn fanout_cascade_with_terms(
         &self,
         query: CascadeQuery<'_>,
-    ) -> Result<(Vec<CascadeHit>, Option<HybridDebug>, DenseScanExecution), Status> {
+    ) -> Result<HybridAnswer<CascadeHit>, Status> {
         let input = query.input();
         if input.k() == 0 || input.vector().is_empty() {
-            return Ok((Vec::new(), None, DenseScanExecution::default()));
+            return Ok(HybridAnswer::default());
         }
         self.require_every_shard("cascade")?;
         let total = std::time::Instant::now();
@@ -67,7 +67,12 @@ impl CoordinatorServiceImpl {
                 legs_ms,
             },
         );
-        Ok((hits, debug, exec))
+        Ok(HybridAnswer {
+            hits,
+            debug,
+            exec,
+            expansions: text.into_expansions(),
+        })
     }
 
     async fn cascade_candidates(

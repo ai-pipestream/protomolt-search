@@ -33,6 +33,8 @@ use ingest::ingest;
 
 #[path = "phrase_proximity/boolean_clauses.rs"]
 mod boolean_clauses;
+#[path = "phrase_proximity/boosts_and_expansions.rs"]
+mod boosts_and_expansions;
 #[path = "phrase_proximity/hybrid_legs.rs"]
 mod hybrid_legs;
 
