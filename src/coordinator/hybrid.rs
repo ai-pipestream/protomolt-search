@@ -118,7 +118,15 @@ impl CoordinatorServiceImpl {
                     fresh = true;
                 }
                 Err(error) => return Err(error),
-                Ok((hits, debug, exec)) => return Ok((hits, debug, stats_ms, exec)),
+                Ok((hits, debug, exec)) => {
+                    self.remember_lexical_basis(super::request_scope::LexicalBasis {
+                        terms: terms.to_vec(),
+                        analysis_fingerprint: fingerprint,
+                        global,
+                        claims,
+                    });
+                    return Ok((hits, debug, stats_ms, exec));
+                }
             }
         }
     }

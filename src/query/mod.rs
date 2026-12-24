@@ -41,6 +41,7 @@ mod dense;
 mod dense_targets;
 mod document;
 mod document_group;
+mod document_scorer;
 mod entry;
 mod ids;
 mod lexical;

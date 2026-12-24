@@ -1,64 +1,16 @@
 //! Document mode: a parent collapse whose groups are whole documents.
 //! Discovery is the ordinary collapse over the selection's pool; each
 //! returned document is then expanded to every admitted chunk across the
-//! shards, and the chunks outside the pool are scored by the leaf's own
-//! candidate scorer.
-
-use std::collections::HashMap;
+//! shards, and the chunks outside the pool are scored by the leaves' own
+//! candidate scorers.
 
 use tonic::Status;
 
+use super::document_scorer::ChunkScorer;
 use super::refuse;
 use super::run::Run;
-use super::selection::Shape;
 use crate::coordinator::{CoordinatorServiceImpl, ExpandedPage, RequestFilters};
-use crate::pb::{
-    AnalysisSpec, DocumentChunkOrder, DocumentMode, QueryGroup, QueryHit, QueryRequest, QuerySignal,
-};
-
-/// How a chunk outside the pool is scored: the selection leaf's own
-/// candidate seam, which emits the same scores a full search does.
-pub(super) enum ChunkScorer<'a> {
-    Dense {
-        id: &'a str,
-        vector: &'a [f32],
-        field: &'a str,
-        model: &'a str,
-    },
-    Lexical {
-        id: &'a str,
-        text: String,
-        analysis: Option<AnalysisSpec>,
-    },
-}
-
-impl ChunkScorer<'_> {
-    fn id(&self) -> &str {
-        match self {
-            ChunkScorer::Dense { id, .. } | ChunkScorer::Lexical { id, .. } => id,
-        }
-    }
-
-    async fn score(
-        &self,
-        coordinator: &CoordinatorServiceImpl,
-        ids: &[u64],
-    ) -> Result<HashMap<u64, f32>, Status> {
-        match self {
-            ChunkScorer::Dense {
-                vector,
-                field,
-                model,
-                ..
-            } => coordinator.dense_signal(vector, ids, field, model).await,
-            ChunkScorer::Lexical { text, analysis, .. } => {
-                coordinator
-                    .selection_lexical_signal(text, analysis.as_ref(), ids)
-                    .await
-            }
-        }
-    }
-}
+use crate::pb::{DocumentChunkOrder, DocumentMode, QueryGroup, QueryHit, QueryRequest};
 
 /// A validated document-mode request.
 pub(super) struct DocumentPlan<'a> {
@@ -79,50 +31,7 @@ pub(super) fn plan<'a>(run: &Run<'a>) -> Result<Option<DocumentPlan<'a>>, Status
     check_collapse_shape(req)?;
     let order = check_spec(spec, run.base.coordinator.max_k())?;
     check_companions(req, run)?;
-    let scorer = match &selection.shape {
-        Shape::Dense { id, query } => {
-            if run.dense.fp32_pool
-                || query.precision == crate::pb::DensePrecisionRequest::Fp32 as i32
-            {
-                return Err(refuse(
-                    "document mode scores the chunks outside the pool with the provider's \
-                     native scores, so it is not served on an FP32 dense selection; request \
-                     native or quantized precision",
-                ));
-            }
-            ChunkScorer::Dense {
-                id,
-                vector: &query.vector,
-                field: &query.field,
-                model: &query.embedding_model,
-            }
-        }
-        Shape::Lexical { id, query } => {
-            if query.phrase.is_some()
-                || !query.prefixes.is_empty()
-                || !query.score_stages.is_empty()
-                || !query.synonyms.is_empty()
-            {
-                return Err(refuse(
-                    "document mode is served on a plain lexical leaf: a phrase, term \
-                     prefixes, score stages or synonym rules change the score the chunks \
-                     outside the pool would need",
-                ));
-            }
-            ChunkScorer::Lexical {
-                id,
-                text: run.effective_text(query),
-                analysis: query.analysis.clone(),
-            }
-        }
-        Shape::Composite { .. } => {
-            return Err(refuse(
-                "document mode is served on a single dense or lexical leaf; a hybrid \
-                 selection is refused until its chunks outside the pool can be scored",
-            ))
-        }
-        Shape::Browse => unreachable!("a collapse refuses a browse first"),
-    };
+    let scorer = ChunkScorer::of(run)?;
     Ok(Some(DocumentPlan {
         max_chunks: spec.max_chunks_per_document,
         order,
@@ -248,14 +157,7 @@ pub(super) async fn expand_groups(
             chunks: &page.documents[parent].chunks,
             whole: page.whole,
         };
-        super::document_group::complete(
-            group,
-            *parent,
-            expanded,
-            &scores,
-            plan.order,
-            plan.scorer.id(),
-        )?;
+        super::document_group::complete(group, *parent, expanded, &scores, plan.order)?;
     }
     Ok(())
 }
@@ -295,24 +197,6 @@ fn leave_out_lost_rows(
         group.hits.retain(|hit| page.answered(hit.doc_id));
     }
     Ok(())
-}
-
-/// A chunk's hit as expansion lists it outside the pool.
-pub(super) fn expanded_hit(doc_id: u64, score: Option<f32>, leaf: &str) -> QueryHit {
-    QueryHit {
-        doc_id,
-        score: score.unwrap_or(0.0),
-        signals: score
-            .map(|score| QuerySignal {
-                id: leaf.to_string(),
-                score,
-            })
-            .into_iter()
-            .collect(),
-        matched: score.map(|_| leaf.to_string()).into_iter().collect(),
-        in_pool: false,
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]

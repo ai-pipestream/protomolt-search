@@ -236,3 +236,39 @@ async fn a_racing_replica_that_loses_leaves_the_seed_standing() {
         (QueryStatus::Success as i32, Vec::new())
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_scanned_on_its_replica_is_not_raced() {
+    let mut copies = start().await;
+    copies.coordinator = copies.coordinator.with_limits(FanoutLimits {
+        hedge_delay: Some(Duration::from_millis(30)),
+        ..Default::default()
+    });
+    copies.primary.refuse("SearchShard", Code::Unavailable);
+    copies
+        .replica
+        .slow_start("StreamSearch", Duration::from_millis(300));
+    let told = copies.seeded().await;
+    assert_eq!(copies.primary.calls("StreamSearch"), 0);
+    assert!(!told.seeded_cap_dropped);
+    copies.assert_one_copy("the replica that answered the seed", &told, true);
+}
+
+/// A replica that wins the race and then breaks gives the shard back to the
+/// primary that answered the seed. Every row is again the primary's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_wins_and_breaks_gives_the_shard_back_to_the_seeds_primary() {
+    let copies = start().await.hedged();
+    let (primary, replica) = (&copies.primary, &copies.replica);
+    primary.slow_start("StreamSearch", Duration::from_millis(300));
+    replica.fail_after_rows(Code::Unavailable);
+    let told = copies.seeded().await;
+    assert_eq!(replica.calls("StreamSearch"), 1, "the replica raced");
+    assert_eq!(primary.calls("StreamSearch"), 2, "raced, then asked again");
+    assert!(!told.seeded_cap_dropped);
+    copies.assert_one_copy("back to the primary", &told, false);
+    assert_eq!(
+        (told.status, issues(&told)),
+        (QueryStatus::Success as i32, Vec::new())
+    );
+}

@@ -1,10 +1,7 @@
 //! Document-mode requests that are refused by name, never reinterpreted.
 
 use super::*;
-use pipestream_search::pb::{
-    selection_query, selection_score_strategy, BoostQuery, CompositeSearchStrategy,
-    QueryStreamRequest, RrfScore, SelectionOperator, SelectionScoreStrategy,
-};
+use pipestream_search::pb::{BoostQuery, QueryStreamRequest};
 
 /// A document-mode request over the dense leaf.
 fn base(fleet: &Fleet, document: (Option<CollapseSpec>, DocumentMode)) -> QueryRequest {
@@ -98,21 +95,6 @@ async fn parts_a_chunk_outside_the_pool_cannot_carry_are_refused() {
         query(&fleet.coordinator, boosted).await,
         Code::InvalidArgument,
         "does not combine with a boost",
-    );
-    let mut hybrid = base(&fleet, collapse.clone());
-    hybrid.selection = Some(SelectionQuery {
-        node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-            operator: SelectionOperator::Or as i32,
-            clauses: vec![dense_leaf(&fleet.qvec), lexical_leaf("zebra")],
-            scoring: Some(SelectionScoreStrategy {
-                strategy: Some(selection_score_strategy::Strategy::Rrf(RrfScore::default())),
-            }),
-        })),
-    });
-    expect_refusal(
-        query(&fleet.coordinator, hybrid).await,
-        Code::InvalidArgument,
-        "a hybrid selection is refused",
     );
 }
 

@@ -141,8 +141,10 @@ counts. No streamed row is kept before the race is decided, and rows held
 from the primary are set aside when the replica wins, so the shard's rows
 still come from one copy. A replica that fails in the race leaves the shard
 to its primary, its error weighed with the primary's should that fail too; a
-primary that fails in the race is a failover. A primary that won and fails
-later fails over to a fresh replica stream. A primary that has sent something
+primary that fails in the race is a failover. A copy that won and fails later
+fails over to a fresh stream of the copy it beat, on the same rules as above:
+a primary to its replica, and a replica to the primary, which was only slower.
+When that primary answers in full, the answer is whole and carries no issue. A primary that has sent something
 and then slows is not raced, nor is a shard whose stream opened on its
 replica.
 The backend read that opens a `Search` asks the replica of a primary that
