@@ -188,29 +188,35 @@ impl NodeAgent {
         }))
     }
 
-    /// Stop serving a removed placed shard and delete its directory. Its
-    /// listener, its accepted connections and its signal lane are closed
-    /// when this returns, so the next shard can take both sockets of its
-    /// port at once, and a client connected before the drop gets a
-    /// transport error rather than an answer from the dropped shard.
+    /// Stop serving a removed placed shard and delete its directory.
     pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
-        if let Some(connections) = &shard.connections {
+        shard.stop().await;
+        let dir = self.shard_dir(shard_id);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
+        Ok(dir)
+    }
+}
+
+impl ServedShard {
+    /// Stop serving a shard that was taken out of the served ones. Its
+    /// listener, its accepted connections and its signal lane are closed
+    /// when this returns, so the next shard can take both sockets of its
+    /// port at once, and a client connected before gets a transport error
+    /// rather than an answer from the shard that is gone.
+    pub(super) async fn stop(self) {
+        if let Some(connections) = &self.connections {
             connections.close();
         }
-        for task in [shard.server, shard.signal_lane].into_iter().flatten() {
+        for task in [self.server, self.signal_lane].into_iter().flatten() {
             task.abort();
             // The aborted task owns its socket, which is closed once the
             // task has ended (aborted, or already over after a panic).
             let _ = task.await;
         }
-        drop(shard.node);
-        let dir = self.shard_dir(shard_id);
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
-        Ok(dir)
     }
 }
 

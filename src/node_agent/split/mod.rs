@@ -11,6 +11,9 @@
 mod build;
 #[cfg(test)]
 mod build_tests;
+mod place;
+#[cfg(test)]
+mod retry_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;

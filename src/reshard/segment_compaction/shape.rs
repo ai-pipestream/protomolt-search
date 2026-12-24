@@ -17,14 +17,14 @@ pub(super) struct CatalogShape {
 }
 
 impl CatalogShape {
-    /// Every segment declares the same tables, fingerprints, and
-    /// declaration over one contiguous id space, and carries the same
-    /// vector provider state with exact rows; a difference is refused
-    /// naming the segment.
+    /// Every segment declares the same tables and declaration over one
+    /// contiguous id space, names the same analysis for a field or none, and
+    /// carries the same vector provider state with exact rows; a difference
+    /// is refused naming the segment.
     pub(super) fn check(set: &OpenedSegmentSet) -> Result<Self, String> {
-        let tables = segment_tables(set.bm25(0));
+        let mut tables = segment_tables(set.bm25(0));
         let derived = set.bm25(0).derived().cloned();
-        check_stores(set, &tables, derived.as_ref())?;
+        check_stores(set, &mut tables, derived.as_ref())?;
         let (dim, backend_config) = check_provider(set)?;
         Ok(Self {
             tables,
@@ -61,7 +61,7 @@ fn span_field(set: &OpenedSegmentSet) -> Result<String, String> {
 
 fn check_stores(
     set: &OpenedSegmentSet,
-    tables: &SourceTables,
+    tables: &mut SourceTables,
     derived: Option<&crate::postings::StoredDerived>,
 ) -> Result<(), String> {
     let root = set.root().display();
@@ -78,14 +78,7 @@ fn check_stores(
         }
         rows_total = meta.end_label_exclusive()?;
         let bm25 = set.bm25(i);
-        if u64::from(bm25.next_doc_id()) != meta.rows {
-            return Err(format!(
-                "{root} segment {id}: the store has {} rows, the metadata {}",
-                bm25.next_doc_id(),
-                meta.rows
-            ));
-        }
-        if segment_tables(bm25) != *tables {
+        if !tables.admit(&segment_tables(bm25)) {
             return Err(format!(
                 "{root} segment {id}: field or column tables differ from the first segment's; \
                  one catalog compacts under one table"

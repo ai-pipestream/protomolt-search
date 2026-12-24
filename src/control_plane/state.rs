@@ -112,6 +112,21 @@ pub(super) struct StoredReplica {
     pub(super) tombstones: u64,
 }
 
+impl StoredReplica {
+    /// Whether this shard and `other` can hold the same rows, or a part of
+    /// them, as far as their analyzers tell. A node reports one fingerprint
+    /// per text field, all zeros while no row names an analyzer for it.
+    /// Which rows a split child got, or a replica so far, decides that, so
+    /// such a field agrees with any other.
+    pub(super) fn analyzes_like(&self, other: &Self) -> bool {
+        let fields = |replica: &Self| replica.analysis_fingerprint.split(',').count();
+        let open = |field: &str| !field.is_empty() && field.bytes().all(|digit| digit == b'0');
+        let pairs = self.analysis_fingerprint.split(',');
+        let mut pairs = pairs.zip(other.analysis_fingerprint.split(','));
+        fields(self) == fields(other) && pairs.all(|(a, b)| a == b || open(a) || open(b))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredRoute {

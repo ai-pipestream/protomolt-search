@@ -346,9 +346,7 @@ fn staged_metadata(
         live_rows: rows as u64 - images.live_docs.deleted_count(),
         backend_kind,
         scoring_fingerprint,
-        analysis_fingerprints: (0..bm25.field_count())
-            .map(|field| bm25.analysis_fingerprint(field))
-            .collect(),
+        analysis_fingerprints: TextAnalysis::of(bm25).fingerprints().to_vec(),
         parents_colocated: source.parents_colocated,
         document_count: Bm25Index::doc_count(bm25),
         total_document_length: Bm25Index::total_doc_length(bm25),

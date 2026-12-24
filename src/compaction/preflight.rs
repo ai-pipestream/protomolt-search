@@ -13,9 +13,9 @@ use crate::pb::CompactShardRequest;
 
 use self::checks::{
     check_no_stranded_marker, check_tail_row_alignment, check_unclaimed_staged_segments,
-    extract_column_tables, provider_descriptor, resolve_empty_work_dir, resolve_hnsw_sources,
-    resolve_wal_partition_column, shard_field_fingerprints, validate_partition_integer_column,
-    validate_wal_preconditions,
+    extract_column_tables, field_layers, provider_descriptor, resolve_empty_work_dir,
+    resolve_hnsw_sources, resolve_wal_partition_column, shard_field_fingerprints,
+    validate_partition_integer_column, validate_wal_preconditions,
 };
 use super::{MidRow, Preflight, PreflightKind, SegmentPreflight};
 
@@ -94,6 +94,7 @@ impl NodeServiceImpl {
             stats_epoch: guard.stats_epoch,
             partition,
             columns,
+            layers: field_layers(shard),
             hnsw_sources,
         }))))
     }

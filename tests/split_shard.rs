@@ -31,6 +31,8 @@ use tonic::Request;
 mod dir;
 use dir::tempdir;
 
+#[path = "split_shard/partial_rows.rs"]
+mod partial_rows;
 #[path = "split_shard/sub_range.rs"]
 mod sub_range;
 
@@ -94,8 +96,12 @@ fn stable_metadata(key: &[u8]) -> tonic::metadata::MetadataValue<tonic::metadata
 /// One document and its vector, each as a stream carrying the row's
 /// stable routing key (the form replication and the live tail use).
 async fn ingest_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
+    add_document_keyed(addr, i).await?;
+    add_vector_keyed(addr, i).await
+}
+
+async fn add_document_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
     let key = format!("case-{i}");
-    let mut c = client(addr).await;
     let mut request = Request::new(tokio_stream::iter([AddDocumentsRequest {
         text: doc_text(i),
         analysis: Some(body_spec()),
@@ -109,7 +115,12 @@ async fn ingest_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(key.as_bytes()),
     );
-    c.add_documents(request).await?;
+    client(addr).await.add_documents(request).await?;
+    Ok(())
+}
+
+async fn add_vector_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
+    let key = format!("case-{i}");
     let corpus = unit_vectors(i + 1, DIM, 0x5EED_CA11);
     let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
         corpus[i * DIM..(i + 1) * DIM].to_vec(),
@@ -119,7 +130,7 @@ async fn ingest_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(key.as_bytes()),
     );
-    c.add_vectors(request).await?;
+    client(addr).await.add_vectors(request).await?;
     Ok(())
 }
 

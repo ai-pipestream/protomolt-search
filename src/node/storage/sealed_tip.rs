@@ -16,7 +16,7 @@ use crate::segments::SegmentCatalog;
 /// reconciliation does not depend on attachment order. A manifest that
 /// cannot be read is refused, and so is a missing one beside a live-doc
 /// overlay that covers sealed rows.
-pub(in crate::node) fn sealed_row_tip(index_path: &Path) -> Result<u64, String> {
+pub(crate) fn sealed_row_tip(index_path: &Path) -> Result<u64, String> {
     let root = segments_root(index_path);
     match SegmentCatalog::read_manifest(&root)? {
         Some(manifest) => Ok(manifest

@@ -46,6 +46,15 @@ fn persisted_provider(guard: &ShardState) -> Result<Option<&SegmentedProvider>, 
     }
 }
 
+/// Refuse to seal while the shard's vectors are outside its catalog: the
+/// segment would hold the documents alone and could never take the vectors.
+pub(super) fn check_vectors_can_seal(guard: &ShardState) -> Result<(), Status> {
+    if matches!(guard.bm25, Some(Bm25Shard::Segmented(_))) {
+        persisted_provider(guard)?;
+    }
+    Ok(())
+}
+
 /// With no rows, no sealed image carries the provider state: persist the
 /// empty tail so reopening without WAL retains its dimension and
 /// calibration, including after full compaction.

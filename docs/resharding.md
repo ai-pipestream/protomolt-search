@@ -389,6 +389,12 @@ ranges, or mismatched scoring fingerprints fail loudly.
 
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
+   The baseline ends at the source's last flush, the point a restart of the
+   source would go on from. Rows written since come with the live tail, each
+   one whole, so nothing has to be stopped or flushed for the baseline. Flush
+   the source first when it has taken many rows since its last flush: the
+   baseline builds them faster than the tail brings them. A log that does not
+   hold what the catalog beside it has sealed is refused.
 
    `--split=N` divides the whole hash space, so this baseline fits a source
    that covers `0..=u64::MAX` (the only shard of its map, or of its
@@ -424,10 +430,16 @@ ranges, or mismatched scoring fingerprints fail loudly.
    A child gets whole rows. The document of a row waits for its vector until
    the source has sealed it without one, so a round that ends while a writer
    is between the two records the point before that row, and the next round
-   goes on from there. Rows that have only a vector or only a document keep
-   their place among the others. A round flushes each child once, however
-   often the source sealed. It flushes more often only where rows that lack
-   a part follow rows that have it, because a segment cannot end that way.
+   goes on from there. Each round starts with a flush of the source, though.
+   When every unsealed row there is a document without its vector, the flush
+   seals those documents alone, and the source then refuses their vectors
+   and every later one. Do not start a round while a client is between the
+   two calls of a row and nothing else is unsealed.
+
+   Rows that have only a vector or only a document keep their place among
+   the others. A round flushes each child once, however often the source
+   sealed. It flushes more often only where rows that lack a part follow
+   rows that have it, because a segment cannot end that way.
    When nothing was written since the round read the log, it also compares
    the number of documents, which shows a row whose document is missing.
 
@@ -441,7 +453,9 @@ ranges, or mismatched scoring fingerprints fail loudly.
    one) refuses before anything is frozen. The freeze does not reach a
    client that writes to the source node itself. When such a write lands
    after the final prefix was read, the cutover refuses, releases the freeze
-   and keeps generation 7; stop that client and cut over again:
+   and keeps generation 7; stop that client and cut over again. After a
+   delete or a replacement no further round is accepted, so build the
+   children again from a new baseline (steps 1 to 3):
 
    ```bash
    cargo run --release --example live_reshard -- cutover \
