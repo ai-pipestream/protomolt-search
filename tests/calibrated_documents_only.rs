@@ -100,6 +100,17 @@ impl Shard {
         self.client.add_documents(documents).await.unwrap();
     }
 
+    /// Documents, and then a vector for each.
+    async fn add_rows(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.add_documents(count).await;
+        let vectors = AddVectorsRequest::vectors_only(unit_vectors(count, DIM, 3), DIM as u32);
+        let vectors = tokio_stream::iter([vectors]);
+        self.client.add_vectors(vectors).await.unwrap();
+    }
+
     async fn flush(&mut self) {
         self.client.flush(FlushRequest {}).await.unwrap();
     }
@@ -415,23 +426,53 @@ async fn a_snapshot_of_documents_alone_installs() {
     }
 }
 
+/// What the two children of a split of the shard in `directory` say.
+async fn children(directory: &Path) -> Vec<Says> {
+    let runtime = tokio::runtime::Handle::current();
+    let (gens, out) = ([generation(directory)], directory.join("children"));
+    let split = split_logs_with(&SplitRequest::new(&gens, 2, &out), &mut |documents| {
+        let analyzed = analyze_batch_streams(NATIVE_ANALYSIS_BACKEND, documents, 1);
+        tokio::task::block_in_place(|| runtime.block_on(analyzed)).map_err(|e| e.to_string())
+    });
+    let mut children = Vec::new();
+    for image in split.unwrap().children {
+        let mut child = Shard::serve(config(&image.vector_path)).await.unwrap();
+        children.push(child.says().await);
+    }
+    children
+}
+
+/// A live split holds each child to the fingerprint of its source, so it
+/// would never finish for a source that came back without its calibration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_that_stopped_before_its_first_flush_splits_into_its_like() {
+    for rows_before in [0, 2] {
+        let directory = directory("stopped-early");
+        let mut shard = Shard::open(&directory).await.unwrap();
+        shard.calibrate().await;
+        let calibrated = shard.says().await.fingerprint;
+        shard.add_rows(rows_before).await;
+
+        let mut shard = Shard::open(&directory).await.unwrap();
+        shard.add_rows(8).await;
+        shard.flush().await;
+        assert_eq!(shard.says().await.fingerprint, calibrated, "{rows_before}");
+        let children = children(&directory).await;
+        assert_eq!(children.iter().map(|says| says.vectors).sum::<u64>(), 8);
+        for says in children {
+            assert_eq!(says.fingerprint, calibrated, "{rows_before}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_children_of_documents_alone_keep_the_calibration() {
-    let runtime = tokio::runtime::Handle::current();
     for calibrated in EITHER_SIDE {
         let directory = directory("split");
         let mut source = documents_alone(&directory, calibrated).await;
         let parent = source.says().await;
-        let (gens, out) = ([generation(&directory)], directory.join("children"));
-        let split = split_logs_with(&SplitRequest::new(&gens, 2, &out), &mut |documents| {
-            let analyzed = analyze_batch_streams(NATIVE_ANALYSIS_BACKEND, documents, 1);
-            tokio::task::block_in_place(|| runtime.block_on(analyzed)).map_err(|e| e.to_string())
-        });
-
         let mut documents = 0;
-        for image in split.unwrap().children {
-            let mut child = Shard::serve(config(&image.vector_path)).await.unwrap();
-            let says = child.says().await;
+        for says in children(&directory).await {
             let rows = says.documents;
             documents += rows;
             let expected = Says {
