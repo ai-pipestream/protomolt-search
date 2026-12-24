@@ -350,25 +350,35 @@ impl NodeServiceImpl {
         Ok(())
     }
 
-    /// Log the binding a shard without rows took from its catalog, and sync
-    /// it. The shard serves only with the record on disk: nothing would
-    /// write it later, and whatever reads the log finds it unbound until
-    /// then.
-    pub(in crate::node) fn log_catalog_binding(&self) -> Result<(), String> {
+    /// Put the binding a shard without rows took from its catalog on disk
+    /// in its log. The shard serves only with the record there: nothing
+    /// would write it later, and whatever reads the log finds it unbound
+    /// until then. A record the log held when it was opened (`logged`) is
+    /// synced again, because the process that wrote it may have ended
+    /// before its own sync. After a failure the shard has no log, and the
+    /// open refuses.
+    pub(in crate::node) fn settle_catalog_binding(&self, logged: bool) -> Result<(), String> {
         let mut guard = write_shard(&self.state);
         let Some(bind) = guard.catalog_bind_record() else {
             return Ok(());
         };
-        let Some(wal) = guard.wal.as_mut() else {
+        let Some(mut wal) = guard.wal.take() else {
             return Ok(());
         };
-        wal.append(bind).and_then(|()| wal.flush()).map_err(|e| {
+        let dir = wal.dir().to_path_buf();
+        let synced = if logged {
+            wal.flush().map(|()| wal)
+        } else {
+            wal.append_marker_synced(bind)
+        };
+        let mut wal = synced.map_err(|e| {
             format!(
-                "log the catalog's mapped binding in {}: {e}",
-                wal.dir().display()
+                "put the catalog's mapped binding on disk in {}: {e}",
+                dir.display()
             )
         })?;
         wal.flush_marker_in_force(0);
+        guard.wal = Some(wal);
         Ok(())
     }
 

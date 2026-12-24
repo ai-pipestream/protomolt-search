@@ -3,16 +3,38 @@
 use std::fs::File;
 use std::io;
 
+use super::layout::markers_path;
 use super::sources;
+#[cfg(test)]
+use super::writer::BucketWriter;
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding};
 use crate::reshard::bucket_of;
 
+/// Where a test fails the next flush on its thread.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkerFault {
+    /// The marker file's frames are still in the buffer.
+    Unwritten,
+    /// They are in the file and not synced.
+    Unsynced,
+}
+
 #[cfg(test)]
 thread_local! {
-    /// Fail the next flush on this thread before it syncs the marker file.
-    pub(crate) static FAIL_MARKER_SYNC: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_MARKER_SYNC: std::cell::Cell<Option<MarkerFault>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn injected_fault(markers: &mut BucketWriter) -> io::Result<()> {
+    match FAIL_MARKER_SYNC.with(std::cell::Cell::take) {
+        None => return Ok(()),
+        Some(MarkerFault::Unwritten) => {}
+        Some(MarkerFault::Unsynced) => drop(markers.handle()?),
+    }
+    Err(io::Error::other("injected marker sync failure"))
 }
 
 fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
@@ -176,6 +198,29 @@ impl WalWriter {
         result
     }
 
+    /// Append the marker `op` and sync the log. A failure uses the writer
+    /// up and leaves the marker file as long as it was, so a later open
+    /// does not find a record that was never synced. The cut is not synced
+    /// itself: a crash can bring the record back, and an open syncs the
+    /// one it finds.
+    pub(crate) fn append_marker_synced(mut self, op: wal_record::Op) -> io::Result<Self> {
+        let len = self.markers.written_len()?;
+        let Err(error) = self.append(op).and_then(|()| self.flush()) else {
+            return Ok(self);
+        };
+        let Err(uncut) = self.markers.cut_back(len) else {
+            return Err(error);
+        };
+        Err(io::Error::new(
+            error.kind(),
+            format!(
+                "{error}; {} could not be cut back to {len} bytes either and may hold the \
+                 record unsynced: {uncut}",
+                markers_path(&self.dir).display()
+            ),
+        ))
+    }
+
     /// Flush all buffers and fsync every open file. Called on Flush and
     /// on generation rotation.
     pub fn flush(&mut self) -> io::Result<()> {
@@ -189,9 +234,7 @@ impl WalWriter {
                 .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?;
         }
         #[cfg(test)]
-        if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
-            return Err(io::Error::other("injected marker sync failure"));
-        }
+        injected_fault(&mut self.markers)?;
         self.markers.sync()?;
         File::open(&self.dir)?.sync_all()?;
         self.note_synced_through(self.high_watermark());

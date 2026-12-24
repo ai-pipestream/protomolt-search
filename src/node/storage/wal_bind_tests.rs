@@ -6,11 +6,12 @@ use prost::Message;
 
 use super::wal_clock::replayable_log;
 use super::*;
+use crate::compaction::{CommitFault, FAIL_COMMIT};
 use crate::exact_vectors::ExactVectorStore;
 use crate::pb::wal::wal_record::Op;
 use crate::postings::StoredBinding;
 use crate::segments::SegmentCatalog;
-use crate::wal::{WalWriter, FAIL_MARKER_SYNC};
+use crate::wal::{MarkerFault, WalWriter, FAIL_MARKER_SYNC};
 
 fn binding() -> StoredBinding {
     bound_vectors().0
@@ -33,6 +34,15 @@ fn bound_vectors() -> (StoredBinding, usize) {
         ..Default::default()
     };
     (binding, plan.dim as usize)
+}
+
+/// A binding without a vector field, for a shard that takes documents.
+fn body_binding() -> StoredBinding {
+    StoredBinding {
+        plan_fingerprint: "a".repeat(64),
+        body_path: "body".into(),
+        ..Default::default()
+    }
 }
 
 /// What the shard's log holds before the open.
@@ -168,27 +178,125 @@ fn a_refused_open_logs_no_binding() {
     }
 }
 
+/// Open the shard while the sync of its log fails at `fault`: the open gets
+/// as far as that sync, and refuses with the generation's name.
+fn assert_sync_refused(config: &NodeConfig, fault: MarkerFault, at: &str) {
+    FAIL_MARKER_SYNC.with(|fail| fail.set(Some(fault)));
+    let opened = NodeServiceImpl::open(config.clone(), None).err();
+    let unused = FAIL_MARKER_SYNC.with(std::cell::Cell::take);
+    assert_eq!(unused, None, "{at}: the open synced nothing");
+    let refusal = opened.unwrap_or_else(|| panic!("{at}: the open went on"));
+    let generation = markers_file(config).parent().unwrap().to_path_buf();
+    assert!(
+        refusal.contains("injected marker sync failure")
+            && refusal.contains(&generation.display().to_string()),
+        "{at}: {refusal}"
+    );
+}
+
 /// A shard served without its binding in the log would pass an unbound
-/// child on when it splits, so the open refuses. It keeps the log for the
-/// next open, and the copies only a finished open retires.
+/// child on when it splits, so the open refuses. It leaves the log as it
+/// was, for the next open to find no record that was never synced, and the
+/// copies only a finished open retires.
 #[test]
 fn an_open_that_cannot_log_the_binding_refuses() {
+    for fault in [MarkerFault::Unwritten, MarkerFault::Unsynced] {
+        for log in [Log::Missing, Log::Installed] {
+            let config = bound_shard("failed-sync", log);
+            let index_path = config.index_path.clone().unwrap();
+            leave_leftover_copies(&index_path);
+            let before = match log {
+                Log::Missing => Vec::new(),
+                Log::Installed => std::fs::read(markers_file(&config)).unwrap(),
+            };
+            for attempt in ["first", "second"] {
+                let at = format!("{fault:?}, {log:?}, {attempt} open");
+                assert_sync_refused(&config, fault, &at);
+                let after = std::fs::read(markers_file(&config)).unwrap();
+                assert_eq!(after, before, "{at}");
+            }
+            for copy in leftover_copies(&index_path) {
+                assert_ne!(entry_at(&copy), Entry::Missing, "{}", copy.display());
+            }
+            assert_logged_once(&config, &open(&config), &format!("{fault:?}, {log:?}"));
+            remove_shard(&config);
+        }
+    }
+}
+
+/// A process that ends between writing the record and syncing it leaves the
+/// same bytes as one that synced them, so the open that finds the record
+/// syncs it before it serves.
+#[test]
+fn a_binding_found_in_the_log_is_synced_before_the_shard_serves() {
     for log in [Log::Missing, Log::Installed] {
-        let config = bound_shard("failed-sync", log);
-        let index_path = config.index_path.clone().unwrap();
-        leave_leftover_copies(&index_path);
-        FAIL_MARKER_SYNC.with(|fail| fail.set(true));
-        let refusal = refusal_of(&config);
-        let generation = markers_file(&config).parent().unwrap().to_path_buf();
-        assert!(
-            refusal.contains("injected marker sync failure")
-                && refusal.contains(&generation.display().to_string()),
-            "{refusal}"
-        );
-        for copy in leftover_copies(&index_path) {
-            assert_ne!(entry_at(&copy), Entry::Missing, "{}", copy.display());
+        let config = bound_shard("found", log);
+        drop(open(&config));
+        let logged = std::fs::read(markers_file(&config)).unwrap();
+        for fault in [MarkerFault::Unwritten, MarkerFault::Unsynced] {
+            let at = format!("{fault:?}, {log:?}");
+            assert_sync_refused(&config, fault, &at);
+            let after = std::fs::read(markers_file(&config)).unwrap();
+            assert_eq!(after, logged, "{at}");
         }
         assert_logged_once(&config, &open(&config), &format!("{log:?}"));
+        remove_shard(&config);
+    }
+}
+
+/// Open the shard with a fault set that its first sync would meet.
+fn open_without_sync(config: &NodeConfig, what: &str) -> NodeServiceImpl {
+    let fault = Some(MarkerFault::Unwritten);
+    FAIL_MARKER_SYNC.with(|fail| fail.set(fault));
+    let node = open(config);
+    let unused = FAIL_MARKER_SYNC.with(std::cell::Cell::take);
+    assert_eq!(unused, fault, "{what}: the open synced the log");
+    node
+}
+
+/// Only a bound shard without rows pays a sync for its open.
+#[test]
+fn an_open_without_a_binding_to_log_syncs_nothing() {
+    let (config, node) = wal_shard("no-sync");
+    drop(node);
+    let node = open_without_sync(&config, "unbound, without rows");
+    flush_rows(&node, "row", 2);
+    drop(node);
+    drop(open_without_sync(&config, "unbound, with rows"));
+    remove_shard(&config);
+
+    let (config, node) = wal_shard("no-sync-bound");
+    NodeServiceImpl::apply_binding_locked(&mut write_shard(&node.state), body_binding()).unwrap();
+    flush_rows(&node, "row", 2);
+    drop(node);
+    drop(open_without_sync(&config, "bound, with rows"));
+    let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
+    std::fs::remove_dir_all(&wal_dir).unwrap();
+    drop(open_without_sync(&config, "bound, with rows, new log"));
+    remove_shard(&config);
+}
+
+/// The leftover copies of a cutover are checked and their directory synced
+/// before the log takes the record, so an open that they refuse adds none.
+#[test]
+fn an_open_refused_by_leftover_copies_logs_no_binding() {
+    for log in [Log::Missing, Log::Installed] {
+        let config = bound_shard("unsynced-copies", log);
+        let index_path = config.index_path.clone().unwrap();
+        leave_leftover_copies(&index_path);
+        let before = match log {
+            Log::Missing => Vec::new(),
+            Log::Installed => std::fs::read(markers_file(&config)).unwrap(),
+        };
+        FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::SyncIo)));
+        let refusal = refusal_of(&config);
+        assert!(refusal.contains("before retiring copies"), "{refusal}");
+        let after = std::fs::read(markers_file(&config)).unwrap();
+        assert_eq!(after, before, "{log:?}");
+        assert_logged_once(&config, &open(&config), &format!("{log:?}"));
+        for copy in leftover_copies(&index_path) {
+            assert_eq!(entry_at(&copy), Entry::Missing, "{}", copy.display());
+        }
         remove_shard(&config);
     }
 }
@@ -198,14 +306,7 @@ fn an_open_that_cannot_log_the_binding_refuses() {
 #[test]
 fn a_new_log_over_rows_takes_no_binding() {
     let (config, node) = wal_shard("bind-over-rows");
-    NodeServiceImpl::apply_binding_locked(&mut write_shard(&node.state), {
-        StoredBinding {
-            plan_fingerprint: "a".repeat(64),
-            body_path: "body".into(),
-            ..Default::default()
-        }
-    })
-    .unwrap();
+    NodeServiceImpl::apply_binding_locked(&mut write_shard(&node.state), body_binding()).unwrap();
     flush_rows(&node, "row", 2);
     drop(node);
     let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());

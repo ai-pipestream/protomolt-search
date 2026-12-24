@@ -50,7 +50,7 @@ mod writer;
 mod tests;
 
 #[cfg(test)]
-pub(crate) use append::FAIL_MARKER_SYNC;
+pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
 pub use crc::crc32;
 pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};
