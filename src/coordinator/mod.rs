@@ -203,6 +203,7 @@ pub use results::CollapseStreamResult;
 pub use results::FanoutResult;
 pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
+#[cfg(feature = "net")]
 use results::StreamHeapEntry;
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
