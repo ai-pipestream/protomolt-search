@@ -41,6 +41,7 @@ mod lineage;
 mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
+mod opportunistic;
 mod phrase;
 mod placement;
 mod query_progress;

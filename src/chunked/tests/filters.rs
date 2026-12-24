@@ -46,6 +46,7 @@ fn batch_matches_solo_bitwise() {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             })
             .collect();
         let mut published: Vec<Vec<f32>> = vec![Vec::new(); specs.len()];
@@ -54,9 +55,11 @@ fn batch_matches_solo_bitwise() {
                 published[qi].push(f);
                 true
             });
-        for (qi, ((hits, _), (solo_hits, solo_published))) in results.iter().zip(&solo).enumerate()
-        {
-            assert_eq!(hits, solo_hits, "query {qi} chunk_blocks {chunk_blocks}");
+        for (qi, (answer, (solo_hits, solo_published))) in results.iter().zip(&solo).enumerate() {
+            assert_eq!(
+                &answer.hits, solo_hits,
+                "query {qi} chunk_blocks {chunk_blocks}"
+            );
             assert_eq!(
                 &published[qi], solo_published,
                 "query {qi} floor sequence, chunk_blocks {chunk_blocks}"
@@ -229,6 +232,7 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             },
             BatchQuery {
                 vector: &q1,
@@ -240,6 +244,7 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             },
             BatchQuery {
                 vector: &q2,
@@ -251,6 +256,7 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             },
         ];
         let batched =
@@ -258,7 +264,10 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 false
             });
         for (qi, (batched, solo)) in batched.iter().zip(&solo).enumerate() {
-            assert_eq!(&batched.0, solo, "query {qi}, chunk_blocks {chunk_blocks}");
+            assert_eq!(
+                &batched.hits, solo,
+                "query {qi}, chunk_blocks {chunk_blocks}"
+            );
         }
     }
 }
@@ -374,6 +383,7 @@ fn per_query_floor_stays_isolated() {
             patience: None,
             floor_prune: None,
             prune_floor: None,
+            opportunistic_hops: None,
         },
         BatchQuery {
             vector: &q1,
@@ -385,6 +395,7 @@ fn per_query_floor_stays_isolated() {
             patience: None,
             floor_prune: None,
             prune_floor: None,
+            opportunistic_hops: None,
         },
     ];
     // The true k-th best floors query 0 from the start; query 1 runs
@@ -396,13 +407,13 @@ fn per_query_floor_stays_isolated() {
         &mut |qi| (qi == 0).then_some(kth0),
         &mut |_, _| false,
     );
-    assert_eq!(results[0].0, solo0, "floored member");
-    assert_eq!(results[1].0, solo1, "unfloored member");
+    assert_eq!(results[0].hits, solo0, "floored member");
+    assert_eq!(results[1].hits, solo1, "unfloored member");
     assert!(
-        results[0].1.candidates_collected < results[1].1.candidates_collected,
+        results[0].stats.candidates_collected < results[1].stats.candidates_collected,
         "the floored member should collect less: {} vs {}",
-        results[0].1.candidates_collected,
-        results[1].1.candidates_collected
+        results[0].stats.candidates_collected,
+        results[1].stats.candidates_collected
     );
 }
 

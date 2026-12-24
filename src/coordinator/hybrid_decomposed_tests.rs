@@ -101,6 +101,7 @@ fn one_row() -> StreamSearchResponse {
     let batch = StreamSearchBatch {
         hits,
         identities: Vec::new(),
+        ..Default::default()
     };
     StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),

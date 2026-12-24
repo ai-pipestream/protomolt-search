@@ -28,6 +28,7 @@ impl CoordinatorServiceImpl {
             .await?;
         Ok(StreamFanoutResult {
             hits: result.hits,
+            opportunistic: result.opportunistic,
             summaries: result.summaries,
             floors_sent: result.floors_sent,
             shards_floor_pruned: result.shards_floor_pruned,
@@ -48,6 +49,13 @@ pub(super) type RowIdentities = HashMap<(u32, u64), Option<crate::pb::DocumentId
 /// A row taken out of a collection, with the identity it arrived with.
 pub(super) type HeldRow = (MergedHit, Option<Option<crate::pb::DocumentIdentity>>);
 
+/// One 12-byte batch record.
+fn record(rec: &[u8; 12]) -> (u64, f32) {
+    let id = rec[..8].try_into().expect("8-byte id");
+    let score = rec[8..].try_into().expect("4-byte score");
+    (u64::from_le_bytes(id), f32::from_le_bytes(score))
+}
+
 pub(super) struct RowCollector {
     heap: std::collections::BinaryHeap<StreamHeapEntry>,
     seen: std::collections::HashSet<(u32, u64)>,
@@ -56,6 +64,9 @@ pub(super) struct RowCollector {
     /// The identity each held row arrived with.
     identities: RowIdentities,
     identity_bytes: usize,
+    /// Rows found past a walk's deterministic end. They take no place in
+    /// `heap`, so no floor the coordinator broadcasts counts them.
+    opportunistic: Vec<(u32, ScoredHit)>,
 }
 
 impl RowCollector {
@@ -66,6 +77,7 @@ impl RowCollector {
             inline_identities,
             identities: HashMap::new(),
             identity_bytes: 0,
+            opportunistic: Vec::new(),
         }
     }
 
@@ -77,6 +89,11 @@ impl RowCollector {
     pub(super) fn kth(&self, k: u32) -> Option<f32> {
         let worst = self.heap.peek().filter(|_| self.is_full(k));
         worst.map(|entry| entry.0.score)
+    }
+
+    #[cfg(test)]
+    pub(super) fn held_identity_bytes(&self) -> usize {
+        self.identity_bytes
     }
 
     pub(super) fn snapshot(&self) -> Vec<(u64, f32)> {
@@ -110,11 +127,19 @@ impl RowCollector {
                 batch.identities.len()
             )));
         }
+        if batch.opportunistic {
+            self.set_aside(shard as u32, batch, k)?;
+            return Ok(super::stream_run::BatchUpdate {
+                full: false,
+                kth: None,
+            });
+        }
         for (row, rec) in bytes.as_chunks::<12>().0.iter().enumerate() {
+            let (vector_id, score) = record(rec);
             let hit = MergedHit {
-                vector_id: u64::from_le_bytes(rec[..8].try_into().expect("8-byte id")),
+                vector_id,
                 shard: shard as u32,
-                score: f32::from_le_bytes(rec[8..12].try_into().expect("4-byte score")),
+                score,
             };
             let identity = batch.identities.get(row);
             let identity =
@@ -162,12 +187,62 @@ impl RowCollector {
         hit: &MergedHit,
         identity: Option<crate::pb::DocumentIdentity>,
     ) -> Result<(), Status> {
+        let identity = self.checked(hit.shard, hit.vector_id, identity)?;
+        self.identities.insert((hit.shard, hit.vector_id), identity);
+        Ok(())
+    }
+
+    /// Keep the rows of an opportunistic batch that can still have a place
+    /// beside the top k.
+    fn set_aside(
+        &mut self,
+        shard: u32,
+        batch: &crate::pb::StreamSearchBatch,
+        k: u32,
+    ) -> Result<(), Status> {
+        let kth = self.heap.peek().filter(|_| self.is_full(k));
+        let kth = kth.map(|entry| entry.0.score);
+        for (row, rec) in batch.hits.as_chunks::<12>().0.iter().enumerate() {
+            let (vector_id, score) = record(rec);
+            if kth.is_some_and(|kth| score < kth) {
+                continue;
+            }
+            let identity = match batch.identities.get(row) {
+                Some(identity) => {
+                    let named = !identity.document_key.is_empty();
+                    self.checked(shard, vector_id, named.then(|| identity.clone()))?
+                }
+                None => None,
+            };
+            let hit = ScoredHit {
+                vector_id,
+                score,
+                identity,
+                ..Default::default()
+            };
+            self.opportunistic.push((shard, hit));
+        }
+        Ok(())
+    }
+
+    /// The opportunistic rows held, with the shard that sent each.
+    pub(super) fn take_opportunistic(&mut self) -> Vec<(u32, ScoredHit)> {
+        std::mem::take(&mut self.opportunistic)
+    }
+
+    /// A row's identity as it is held, its bytes counted.
+    fn checked(
+        &mut self,
+        shard: u32,
+        vector_id: u64,
+        identity: Option<crate::pb::DocumentIdentity>,
+    ) -> Result<Option<crate::pb::DocumentIdentity>, Status> {
         if let Some(identity) = &identity {
             crate::source_archive::validate_identity(identity, identity.chunk_ordinal).map_err(
                 |_| {
                     Status::failed_precondition(format!(
                         "shard {} sent an invalid identity for row {}",
-                        hit.shard, hit.vector_id
+                        shard, vector_id
                     ))
                 },
             )?;
@@ -178,13 +253,14 @@ impl RowCollector {
                 ));
             }
         }
-        self.identities.insert((hit.shard, hit.vector_id), identity);
-        Ok(())
+        Ok(identity)
     }
 
     /// Take every row of `shard` out of the collection, each with the
     /// identity it arrived with, and forget which of its rows were seen:
-    /// another copy of the shard numbers its rows on its own.
+    /// another copy of the shard numbers its rows on its own. Its
+    /// opportunistic rows go for good: no floor counted them, so an answer
+    /// without the shard leaves them out as well.
     pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
         let shard = shard as u32;
         let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.heap)
@@ -192,6 +268,11 @@ impl RowCollector {
             .partition(|entry| entry.0.shard == shard);
         self.heap = kept.into_iter().collect();
         self.seen.retain(|(of, _)| *of != shard);
+        let dropped = self.opportunistic.extract_if(.., |(of, _)| *of == shard);
+        self.identity_bytes -= dropped
+            .filter_map(|(_, hit)| hit.identity)
+            .map(|identity| prost::Message::encoded_len(&identity))
+            .sum::<usize>();
         taken
             .into_iter()
             .map(|entry| {

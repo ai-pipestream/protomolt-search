@@ -161,6 +161,8 @@ pub fn scan_batch_counters() -> (u64, u64) {
 /// coordinator refuse a filter column no shard resolves.
 pub(in crate::node) struct ScanOutcome {
     pub(in crate::node) hits: Vec<ChunkHit>,
+    /// The rows found past the walks' deterministic end, best first.
+    pub(in crate::node) opportunistic: Vec<ChunkHit>,
     pub(in crate::node) identities: crate::source_archive::IdentitySnapshot,
     pub(in crate::node) rerank_candidates: HashMap<u32, crate::pb::RerankCandidatePayload>,
     pub(in crate::node) stats: ScanStats,
@@ -205,6 +207,9 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) prune_floor: Option<f32>,
     /// The version whose rows the answer accounts for (`StartShardSearch`).
     pub(in crate::node) rows_since: Vec<u8>,
+    /// How far each walk may go on past its deterministic end
+    /// (`StartShardSearch`).
+    pub(in crate::node) max_opportunistic_hops: Option<u32>,
     /// Polled between chunks for the best coordinator-pushed floor
     /// (returns `None` when floor sharing is off or no floor arrived).
     pub(in crate::node) external: Box<dyn FnMut() -> Option<f32> + Send>,
@@ -370,6 +375,11 @@ impl NodeServiceImpl {
             start.prune_floor,
             start.floor_prune,
             (start.collapse_parents, start.exact_fp32_scan),
+        )?;
+        check_opportunistic_hops(
+            start.max_opportunistic_hops,
+            start.floor_prune,
+            start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
         )?;
         Ok(())
     }

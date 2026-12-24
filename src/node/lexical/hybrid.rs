@@ -185,6 +185,7 @@ impl NodeServiceImpl {
             patience,
             floor_prune,
             prune_floor: None,
+            opportunistic_hops: None,
         };
         let (hits, mut scan_stats) =
             scan_vector_leg(index, query, cut.max_ties, self.config.chunk_blocks)?;

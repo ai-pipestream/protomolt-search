@@ -24,7 +24,10 @@ impl StreamRun<'_> {
         let mut kept: Vec<Vec<KeptRow>> = self.completion.lost.iter().map(|_| Vec::new()).collect();
         let lost = &self.completion.lost;
         match self.collector {
-            StreamCollector::Rows(rows) => {
+            StreamCollector::Rows(mut rows) => {
+                // No floor counted these, so none of a lost shard's stay.
+                let mut extras = rows.take_opportunistic();
+                extras.retain(|(shard, _)| lost[*shard as usize].is_none());
                 let (all, identities) = rows.finish();
                 for hit in all.iter().filter(|hit| lost[hit.shard as usize].is_some()) {
                     let identity = identities.get(&(hit.shard, hit.vector_id)).cloned();
@@ -42,6 +45,11 @@ impl StreamRun<'_> {
                     limits: limits.as_ref(),
                 };
                 result.hits = exchange.hits(all, identities).await?;
+                result.opportunistic = crate::coordinator::opportunistic::beside(
+                    &result.hits,
+                    self.query.k,
+                    extras.into_iter().map(|(_, hit)| hit),
+                );
             }
             StreamCollector::Parents(parents) => {
                 let seen;
@@ -113,6 +121,7 @@ impl RowExchange<'_> {
                 parent_id: 0,
                 identity,
                 rerank_candidate: candidates.remove(&key).flatten(),
+                ..Default::default()
             });
         }
         Ok(hits)

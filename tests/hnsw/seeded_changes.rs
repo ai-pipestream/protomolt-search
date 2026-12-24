@@ -31,7 +31,7 @@ const GONE: usize = 9;
 const DELETED: usize = 40;
 
 #[derive(Clone, Copy, Debug)]
-enum Change {
+pub(super) enum Change {
     Delete,
     Replace,
     Compact,
@@ -41,14 +41,14 @@ enum Change {
 
 /// How the coordinator reaches the two shards.
 #[derive(Clone, Copy, Debug)]
-enum Route {
+pub(super) enum Route {
     Unary,
     Streamed,
     RelayedUnary,
     RelayedStreamed,
 }
 
-const ROUTES: [Route; 4] = [
+pub(super) const ROUTES: [Route; 4] = [
     Route::Unary,
     Route::Streamed,
     Route::RelayedUnary,
@@ -69,15 +69,15 @@ pub(super) fn config(dir: &Path) -> NodeConfig {
 }
 
 /// Shard 0, which never changes, and shard 1 on disk.
-struct Shards {
+pub(super) struct Shards {
     dir: TestDir,
     first: String,
     changing: String,
-    faults: Faults,
+    pub(super) faults: Faults,
 }
 
 impl Shards {
-    async fn serve(tag: &str) -> Self {
+    pub(super) async fn serve(tag: &str) -> Self {
         let dir = tempdir(tag);
         let first: Vec<usize> = (0..IDENTIFIED).collect();
         let second: Vec<usize> = (IDENTIFIED..2 * IDENTIFIED).collect();
@@ -97,7 +97,7 @@ impl Shards {
         }
     }
 
-    async fn coordinator(&self, route: Route) -> CoordinatorServiceImpl {
+    pub(super) async fn coordinator(&self, route: Route) -> CoordinatorServiceImpl {
         let leaves = vec![self.first.clone(), self.changing.clone()];
         let (addrs, streamed) = match route {
             Route::Unary => (leaves, false),
@@ -109,9 +109,9 @@ impl Shards {
     }
 
     /// Have `change` happen on shard 1 after its seed answer and before
-    /// its main pass. `best` are the ids of its rows in an
-    /// answer to `query`, best first.
-    fn change_between_passes(
+    /// its main pass: to the rows `best`, of which there is at least one, or
+    /// a new row holding `query`.
+    pub(super) fn change_between_passes(
         &self,
         route: Route,
         change: Change,
@@ -122,7 +122,7 @@ impl Shards {
         let config = config(&self.dir);
         let work = async move {
             match change {
-                Change::Delete => delete(&addr, best[..DELETED].to_vec()).await,
+                Change::Delete => delete(&addr, best).await,
                 Change::Replace => replace(&addr, best[0], query).await,
                 Change::Compact => {
                     let mut client = NodeServiceClient::connect(addr).await.unwrap();
@@ -201,7 +201,7 @@ async fn replace(addr: &str, old: usize, vector: Vec<f32>) {
 }
 
 /// The ids of the rows of an answer that are shard 1's, best first.
-fn of_the_changing_shard(answer: &SearchResponse) -> Vec<usize> {
+pub(super) fn of_the_changing_shard(answer: &SearchResponse) -> Vec<usize> {
     let ids = answer.hits.iter().map(|hit| hit.vector_id as usize);
     ids.filter(|id| *id >= IDENTIFIED).collect()
 }
@@ -234,7 +234,8 @@ async fn changed(route: Route, change: Change, q: u64) -> (SearchResponse, Searc
     let before = search(&coordinator, ask.clone()).await;
     check_cap(&name, &before, false);
     let undisturbed = shards.faults.calls(rpc);
-    let best = of_the_changing_shard(&before);
+    let mut best = of_the_changing_shard(&before);
+    best.truncate(DELETED);
     shards.change_between_passes(route, change, best, query);
     let answer = search(&coordinator, ask.clone()).await;
     assert!(shards.faults.changed(), "{name}: the change never ran");

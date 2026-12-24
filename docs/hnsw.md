@@ -673,8 +673,8 @@ prunes a walk; it only filters which rows a shard sends back. A walk that
 pruned against the broadcast floor reached different rows depending on when
 that floor arrived, so results changed from run to run with CPU speed and
 network timing. Rows a walk reaches only because it is allowed to read the
-live floor are the opportunistic rows of issue #252, tagged so that the
-deterministic answer can always be recovered from a response.
+live floor are opportunistic rows, tagged so that the deterministic answer can
+always be recovered from a response (`BOUNDED_SHARED` below).
 
 - **Kernel-vs-exact numerical slack.** HNSW traverses with SIMD `dot` kernels
   whose lane association differs from `exact_vectors::dot`. Before comparing any
@@ -776,6 +776,49 @@ deterministic answer can always be recovered from a response.
   shard holds and the larger `k` is: on shards of 25,000 rows 1x found 99.5% at
   `k = 1,000`. Every value and the cases left out here are in the measurement
   on `#251`.
+- **A bounded look past the cap (`floor_prune_mode = BOUNDED_SHARED`).** A
+  `SEEDED_CAP` search that then has every shard of its main pass walk on past
+  its deterministic end, for at most `SearchRequest.max_opportunistic_hops`
+  expansions per walk. The bound is required; there is no default.
+  `SearchResponse.hits` is one list by score. The rows without a tag are the
+  `SEEDED_CAP` answer and carry their place in it as `baseline_rank`, from 1.
+  Rows the extra work found are added when they score at or over the last of
+  those, each with `opportunistic = true` and rank 0, so the list can hold
+  more than `k` rows. A caller who wants the best `k` takes the first `k` of
+  the list; one who compares runs drops the tagged rows, because which of them
+  arrive can depend on when the live floor reached a shard.
+
+  Tagged rows travel apart from the others: `SearchShardDone.opportunistic_hits`,
+  and stream batches marked `StreamSearchBatch.opportunistic`. They take no
+  place in the coordinator's top `k`, raise no floor and prove no cap. A row
+  the answer already holds, from the seed or another walk, is not listed
+  again. The tagged rows of a shard that failed, or whose replica took over,
+  leave with the copy that sent them. When a cap is lowered or dropped, only
+  the last run's tagged rows count; after a dropped cap they are the ones past
+  the end of `LOCAL_ONLY` walks. It is refused where `SEEDED_CAP` is, and with
+  `include_rerank_candidate`, whose payload tagged rows do not carry.
+
+  What the extra rows are worth: best rows found counting the tagged ones, and
+  mean time, unary, on eight shards in one process on four cores, one set of
+  queries (60, 40 and 20 by `k`), seed depth 1x:
+
+  | rows per shard, data | `k` | `LOCAL_ONLY` | `SEEDED_CAP` | 512 hops | 4,096 hops |
+  |---|---|---|---|---|---|
+  | 1,000,000 evenly spread, 32 dims | 100 | 87.5%, 3 ms | 80.4%, 3 ms | 99.3%, 13 ms | 100%, 51 ms |
+  | | 1,000 | 99.2%, 8 ms | 91.4%, 7 ms | 97.5%, 15 ms | 99.97%, 49 ms |
+  | | 10,000 | 99.98%, 54 ms | 98.0%, 29 ms | 98.0%, 38 ms | 99.9%, 66 ms |
+  | the same, one shard 8 times slower | 100 | 87.5%, 8 ms | 80.4%, 11 ms | 99.3%, 63 ms | 100%, 286 ms |
+  | 1,000,000 clustered, 32 dims | 100 | 99.7%, 3 ms | 98.5%, 4 ms | 99.98%, 9 ms | 100%, 23 ms |
+  | | 10,000 | 100%, 48 ms | 99.7%, 22 ms | 99.7%, 23 ms | 99.98%, 36 ms |
+  | 100,000 evenly spread, 256 dims | 100 | 43.9%, 5 ms | 35.2%, 5 ms | 78.1%, 32 ms | 96.7%, 96 ms |
+  | | 1,000 | 79.4%, 15 ms | 55.8%, 10 ms | 68.8%, 33 ms | 94.3%, 94 ms |
+  | | 10,000 | 95.7%, 72 ms | 78.0%, 44 ms | 78.0%, 54 ms | 91.3%, 102 ms |
+
+  The gain is at small `k`, where a walk is short and stops before it has seen
+  the best rows. 64 hops found next to nothing in every case. At `k = 10,000`
+  `LOCAL_ONLY` finds as many or more in less time, except on clustered data.
+  The bound is spent by every walk of every shard, so a slow shard pays for
+  all of it.
 - **Opportunistic rows past the deterministic end
   (`VectorSearchOptions::opportunistic_hops`).** A pruning walk normally
   stops where its prune floor leaves nothing to expand. With a bound of

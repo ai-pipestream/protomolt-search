@@ -88,6 +88,7 @@ fn best_parents(
     });
     hits.truncate(k as usize);
     Ok(FanoutResult {
+        opportunistic: Vec::new(),
         hits,
         shard_stats: scan.shard_stats,
         shard_hits: scan.shard_hits,

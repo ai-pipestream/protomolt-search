@@ -141,6 +141,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             floor_clamp_min: ctx.filters.floor_clamp_min,
             prune_floor: ctx.filters.prune_floor,
             rows_since: ctx.filters.rows_since_of(shard as usize),
+            max_opportunistic_hops: ctx.filters.max_opportunistic_hops,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
@@ -375,7 +376,7 @@ impl CoordinatorServiceImpl {
             stage: crate::pb::QueryStage::Dense,
             copies: CopiesAsked::Both,
         };
-        if filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
+        if filters.measures_cap() {
             return self.seeded_cap_search(&ask).await;
         }
         let (scan, replies) = self.standing_vector_pass(&ask).await?;
@@ -392,7 +393,12 @@ pub(super) fn best_rows(
 ) -> Result<FanoutResult, Status> {
     let mut identities = HashMap::new();
     let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
-    for (shard, wall_ms, done) in replies {
+    let mut opportunistic = Vec::new();
+    for (shard, wall_ms, mut done) in replies {
+        if filters.max_opportunistic_hops.is_none() && !done.opportunistic_hits.is_empty() {
+            return Err(opportunistic::unasked(shard));
+        }
+        opportunistic.append(&mut done.opportunistic_hits);
         for hit in &done.hits {
             if let Some(identity) = hit.identity.as_ref() {
                 identities.insert((shard, hit.vector_id), identity.clone());
@@ -416,7 +422,7 @@ pub(super) fn best_rows(
 
     scan.known.refuse_unknown(filters)?;
 
-    let hits = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
+    let hits: Vec<ScoredHit> = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
         .into_iter()
         .map(|h| ScoredHit {
             identity: identities.get(&(h.shard, h.vector_id)).cloned(),
@@ -424,9 +430,11 @@ pub(super) fn best_rows(
             score: h.score,
             parent_id: 0,
             rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
+            ..Default::default()
         })
         .collect();
     Ok(FanoutResult {
+        opportunistic: opportunistic::beside(&hits, k, opportunistic),
         hits,
         shard_stats: scan.shard_stats,
         shard_hits: scan.shard_hits,

@@ -119,6 +119,7 @@ impl<'a> StreamOpen<'a> {
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
                 prune_floor: filters.prune_floor,
+                max_opportunistic_hops: filters.max_opportunistic_hops,
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
                 allow_partial_results,

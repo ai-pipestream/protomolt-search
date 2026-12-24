@@ -98,6 +98,7 @@ fn child_start(
         floor_clamp_min: filters.floor_clamp_min,
         prune_floor: filters.prune_floor,
         rows_since: filters.rows_since_of(child),
+        max_opportunistic_hops: filters.max_opportunistic_hops,
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
     }
@@ -349,6 +350,7 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
         exact_fp32: args.start.exact_fp32_scan,
         missing_parts: false,
         hits: Vec::new(),
+        opportunistic: Vec::new(),
         stats: None,
         done: (0..n)
             .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
@@ -366,10 +368,13 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
 async fn send_done(args: &ShardArgs, mut scan: ShardScan) -> Result<(), Status> {
     let outcome = args.coordinator.request_outcome()?;
     let stats = scan.finish_stats();
-    let mut hits = scan.hits;
-    hits.sort_by(|a, b| by_score_then_id((a.score, a.vector_id), (b.score, b.vector_id)));
+    let (mut hits, mut opportunistic_hits) = (scan.hits, scan.opportunistic);
+    for rows in [&mut hits, &mut opportunistic_hits] {
+        rows.sort_by(|a, b| by_score_then_id((a.score, a.vector_id), (b.score, b.vector_id)));
+    }
     let done = crate::pb::SearchShardDone {
         hits,
+        opportunistic_hits,
         stats,
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,

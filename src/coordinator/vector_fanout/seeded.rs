@@ -192,6 +192,7 @@ impl CoordinatorServiceImpl {
         filters.floor_clamp_min = None;
         filters.floor_prune_mode = FloorPruneMode::LocalOnly;
         filters.prune_floor = None;
+        filters.max_opportunistic_hops = None;
         filters.floor_k = Some(depth);
         let seed = VectorAsk {
             k: depth,

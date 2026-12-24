@@ -21,6 +21,8 @@ pub(super) struct StreamQuery<'a> {
 
 pub(super) struct StreamRunResult {
     pub hits: Vec<ScoredHit>,
+    /// See `StreamFanoutResult::opportunistic`.
+    pub opportunistic: Vec<ScoredHit>,
     pub groups: Vec<ParentGroup>,
     pub chunk_floor: f32,
     pub summaries: Vec<StreamSearchSummary>,
@@ -45,6 +47,7 @@ impl StreamRunResult {
     fn empty() -> Self {
         Self {
             hits: Vec::new(),
+            opportunistic: Vec::new(),
             groups: Vec::new(),
             chunk_floor: f32::NEG_INFINITY,
             summaries: Vec::new(),

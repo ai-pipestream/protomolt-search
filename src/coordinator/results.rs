@@ -97,6 +97,10 @@ pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u3
 pub struct FanoutResult {
     /// Merged global top-k (score desc, shard/id tie-break).
     pub hits: Vec<ScoredHit>,
+    /// The rows found past the walks' deterministic end
+    /// (`RequestFilters::max_opportunistic_hops`), best first, none of them
+    /// in `hits`. Empty unless the request bounded them.
+    pub opportunistic: Vec<ScoredHit>,
     /// Per-shard scan stats, one entry per shard, in completion order.
     pub shard_stats: Vec<Option<ShardScanStats>>,
     /// The raw per-shard lists (shard index, `(doc_id, score)`), in
@@ -185,6 +189,10 @@ pub struct StreamFanoutResult {
     /// Merged global top-k, in the same total order as
     /// [`FanoutResult::hits`].
     pub hits: Vec<ScoredHit>,
+    /// The rows found past the walks' deterministic end
+    /// (`RequestFilters::max_opportunistic_hops`), best first, none of them
+    /// in `hits`. Empty unless the request bounded them.
+    pub opportunistic: Vec<ScoredHit>,
     /// Per-shard terminal summaries, shard order. A shard the request went
     /// on without has a stand-in that says so.
     pub summaries: Vec<StreamSearchSummary>,

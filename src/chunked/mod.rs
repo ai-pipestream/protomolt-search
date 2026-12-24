@@ -330,9 +330,24 @@ pub struct BatchQuery<'a> {
     /// (`VectorSearchOptions::prune_floor`): a walk may prune against it,
     /// and a chunk scan starts its floor there.
     pub prune_floor: Option<f32>,
+    /// How far a walk may go on past its deterministic end
+    /// (`VectorSearchOptions::opportunistic_hops`); what it finds is
+    /// [`BatchAnswer::opportunistic`].
+    pub opportunistic_hops: Option<usize>,
     /// The plan's mask routing and whole-set enumeration for a provider
     /// that chooses a filter regime; ignored by chunk scans.
     pub controls: crate::vector::SelectionControls,
+}
+
+/// One query's answer in a batched chunked scan.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BatchAnswer {
+    /// The local top k.
+    pub hits: Vec<ChunkHit>,
+    /// The rows found past the deterministic end of a walk, best first.
+    /// None is in `hits`, and no published floor counts them.
+    pub opportunistic: Vec<ChunkHit>,
+    pub stats: ScanStats,
 }
 
 mod batch;

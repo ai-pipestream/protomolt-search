@@ -84,8 +84,8 @@ pub(in crate::node) use self::boolean::EvaluatedLeaf;
 #[cfg(test)]
 pub(in crate::node) use self::boolean::LeafSlot;
 pub(in crate::node) use self::boolean::{
-    check_enumerate_threshold, check_floor_prune_options, check_patience_options,
-    check_prune_floor, selection_controls,
+    check_enumerate_threshold, check_floor_prune_options, check_opportunistic_hops,
+    check_patience_options, check_prune_floor, selection_controls,
 };
 pub(in crate::node) use self::config::{
     check_placement_columns, declare_derived_columns, declare_placement_column, node_knobs,

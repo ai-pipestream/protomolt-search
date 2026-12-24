@@ -155,6 +155,7 @@ fn a_bitmap_batch_shares_passes_exactly_like_its_flags() {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             })
             .collect();
         let mut passes = Vec::new();
@@ -168,7 +169,7 @@ fn a_bitmap_batch_shares_passes_exactly_like_its_flags() {
         );
         let results: Vec<_> = results
             .into_iter()
-            .map(|(hits, stats)| (hits, timeless(stats)))
+            .map(|answer| (answer.hits, timeless(answer.stats)))
             .collect();
         (results, passes)
     };

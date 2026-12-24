@@ -197,6 +197,7 @@ fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Stat
         hits.iter().map(|h| h.slot),
     );
     Ok(DonePayload {
+        opportunistic: Vec::new(),
         hits: hits
             .into_iter()
             .map(|h| (h.slot, h.score, h.parent))
@@ -247,8 +248,9 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
         patience,
         floor_prune,
         prune_floor: exec.start.prune_floor,
+        opportunistic_hops: exec.start.max_opportunistic_hops.map(|hops| hops as usize),
     }];
-    let (hits, mut stats) = crate::chunked::chunked_topk_batch(
+    let answer = crate::chunked::chunked_topk_batch(
         index,
         &solo_queries,
         exec.chunk_blocks,
@@ -257,6 +259,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
     )
     .pop()
     .expect("one query in, one result out");
+    let (hits, mut stats) = (answer.hits, answer.stats);
     stats.segments_total = filters.prune.segments_total;
     stats.segments_skipped = filters.prune.segments_skipped;
     crate::metrics::record_scan(&stats);
@@ -268,6 +271,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
     );
     Ok(ScanOutcome {
         hits,
+        opportunistic: answer.opportunistic,
         identities: guard
             .bm25
             .as_ref()
@@ -320,6 +324,7 @@ async fn enqueue_coalesced_scan(
         floor_clamp_min: exec.start.floor_clamp_min,
         prune_floor: exec.start.prune_floor,
         rows_since: exec.start.rows_since,
+        max_opportunistic_hops: exec.start.max_opportunistic_hops,
         external: exec.external,
         publish: exec.publish,
         done: done_tx,

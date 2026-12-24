@@ -256,6 +256,9 @@ impl StreamRun<'_> {
         shard: usize,
         batch: &crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
+        if batch.opportunistic && self.query.filters.max_opportunistic_hops.is_none() {
+            return Err(crate::coordinator::opportunistic::unasked(shard));
+        }
         let update = self.collector.batch(shard, batch, self.query.k)?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);

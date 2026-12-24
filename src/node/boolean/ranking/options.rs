@@ -140,6 +140,36 @@ pub(in crate::node) fn check_prune_floor(
     Ok(Some(floor))
 }
 
+/// Validate a start's `max_opportunistic_hops`: a bound of at least 1 on
+/// what a pruning walk does past its deterministic end, on a scan that can
+/// carry the tag (`untagged` says this one cannot).
+pub(in crate::node) fn check_opportunistic_hops(
+    hops: Option<u32>,
+    floor_prune: Option<bool>,
+    untagged: bool,
+) -> Result<(), Status> {
+    let Some(hops) = hops else {
+        return Ok(());
+    };
+    if hops == 0 {
+        return Err(Status::invalid_argument(
+            "max_opportunistic_hops must be at least 1",
+        ));
+    }
+    if floor_prune != Some(true) {
+        return Err(Status::invalid_argument(
+            "max_opportunistic_hops requires floor_prune = true",
+        ));
+    }
+    if untagged {
+        return Err(Status::invalid_argument(
+            "collapse_parents, exact_fp32_scan and include_rerank_candidate do not carry \
+             opportunistic rows; they refuse max_opportunistic_hops",
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::node) fn check_floor_prune_options(
     index: &VectorIndex,
     floor_prune: Option<bool>,
@@ -215,7 +245,7 @@ pub(in crate::node) fn check_floor_prune_options(
 
 #[cfg(test)]
 mod prune_floor_tests {
-    use super::check_prune_floor;
+    use super::{check_opportunistic_hops, check_prune_floor};
     use tonic::Code;
 
     #[test]
@@ -250,6 +280,25 @@ mod prune_floor_tests {
         for floor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let refused = check_prune_floor(Some(floor), Some(true), (false, false)).unwrap_err();
             assert_eq!(refused.code(), Code::InvalidArgument, "{floor}");
+        }
+    }
+
+    #[test]
+    fn an_opportunistic_bound_needs_a_floor_pruning_scan_that_carries_the_tag() {
+        assert!(check_opportunistic_hops(None, None, true).is_ok());
+        assert!(check_opportunistic_hops(Some(1), Some(true), false).is_ok());
+        for (hops, floor_prune, untagged) in [
+            (0, Some(true), false),
+            (8, None, false),
+            (8, Some(false), false),
+            (8, Some(true), true),
+        ] {
+            let refused = check_opportunistic_hops(Some(hops), floor_prune, untagged);
+            assert_eq!(
+                refused.unwrap_err().code(),
+                Code::InvalidArgument,
+                "{hops} {floor_prune:?} {untagged}"
+            );
         }
     }
 }

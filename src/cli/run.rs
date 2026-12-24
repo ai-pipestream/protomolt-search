@@ -143,6 +143,7 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
             floor_clamp_min: None,
             floor_prune_mode: pipestream_search::pb::FloorPruneMode::Unspecified as i32,
             seed_depth_percent: None,
+            max_opportunistic_hops: None,
             include_rerank_candidate: false,
             allow_partial_results: None,
             shard_timeout_ms: None,

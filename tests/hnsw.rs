@@ -33,6 +33,10 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "hnsw/ann_and_qualification.rs"]
 mod ann_and_qualification;
+#[path = "hnsw/bounded_shared.rs"]
+mod bounded_shared;
+#[path = "hnsw/bounded_shared_changes.rs"]
+mod bounded_shared_changes;
 #[path = "hnsw/filtered_and_policy.rs"]
 mod filtered_and_policy;
 #[path = "hnsw/hedge_floor_cost.rs"]

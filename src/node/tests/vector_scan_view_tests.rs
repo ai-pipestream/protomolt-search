@@ -34,6 +34,7 @@ fn scan_job(
         floor_clamp_min: None,
         prune_floor: None,
         rows_since: Vec::new(),
+        max_opportunistic_hops: None,
         include_rerank_candidate: false,
         external: Box::new(|| None),
         publish: Box::new(|_| false),

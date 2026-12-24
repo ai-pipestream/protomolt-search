@@ -6,8 +6,8 @@ mod evaluate;
 mod options;
 
 pub(in crate::node) use options::{
-    check_enumerate_threshold, check_floor_prune_options, check_patience_options,
-    check_prune_floor, selection_controls,
+    check_enumerate_threshold, check_floor_prune_options, check_opportunistic_hops,
+    check_patience_options, check_prune_floor, selection_controls,
 };
 
 /// One ranked member: better is a higher score, then a lower slot, the
