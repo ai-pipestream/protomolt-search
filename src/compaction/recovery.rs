@@ -175,7 +175,20 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io::Result<()> {
+/// A commit marker written and synced under a temporary name beside its
+/// final one. Dropped before it lands, it takes the temporary file along:
+/// left behind, a restart under another pid would never write over it.
+pub(super) struct StagedMarker {
+    tmp: PathBuf,
+    path: PathBuf,
+    landed: bool,
+}
+
+/// Write and sync `marker` beside its final name, without putting it there.
+pub(super) fn stage_marker(
+    index_path: &Path,
+    marker: &CommitMarker,
+) -> std::io::Result<StagedMarker> {
     use std::io::Write;
     let path = marker_path(index_path);
     let bytes = serde_json::to_vec_pretty(marker)
@@ -184,21 +197,45 @@ pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io:
     tmp.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let mut file = std::fs::File::create(&tmp)?;
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
-        // The temporary file is this call's own; left behind, a restart
-        // under another pid would never write over it.
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+    // The file is this call's own from here on, also when a write fails.
+    let staged = StagedMarker {
+        tmp,
+        path,
+        landed: false,
+    };
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(staged)
+}
+
+impl StagedMarker {
+    /// Rename the marker into place and sync its directory. An error after
+    /// the rename leaves it there.
+    pub(super) fn land(mut self) -> std::io::Result<()> {
+        std::fs::rename(&self.tmp, &self.path)?;
+        self.landed = true;
+        #[cfg(test)]
+        if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
+            return Err(std::io::Error::other(
+                "injected directory sync failure after the marker rename",
+            ));
+        }
+        crate::postings::fsync_parent(&self.path)
     }
-    #[cfg(test)]
-    if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
-        return Err(std::io::Error::other(
-            "injected directory sync failure after the marker rename",
-        ));
+}
+
+impl Drop for StagedMarker {
+    fn drop(&mut self) {
+        if !self.landed {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
     }
-    crate::postings::fsync_parent(&path)
+}
+
+/// Stage and land `marker` at once.
+#[cfg(test)]
+pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io::Result<()> {
+    stage_marker(index_path, marker)?.land()
 }
 
 /// A commit marker the cutover could not write.
@@ -210,17 +247,18 @@ pub(super) struct MarkerNotWritten {
     pub(super) landed: bool,
 }
 
-/// Write `marker` for a cutover that holds every fence and has published
-/// nothing yet. A rename that lands before its directory sync fails leaves
-/// the marker on disk; it is rolled back here, before the caller lets go of
-/// its fences, since left for the open it would make every Flush and seal
-/// refuse until then. Another run's marker is not this run's to roll back,
-/// and one that cannot be read is left for the open.
-pub(super) fn write_marker_or_roll_back(
+/// Land `staged`, which holds `marker`, for a cutover that holds every
+/// fence and has published nothing yet. A rename that lands before its
+/// directory sync fails leaves the marker on disk; it is rolled back here,
+/// before the caller lets go of its fences, since left for the open it would
+/// make every Flush and seal refuse until then. Another run's marker is not
+/// this run's to roll back, and one that cannot be read is left for the open.
+pub(super) fn land_marker_or_roll_back(
     index_path: &Path,
+    staged: StagedMarker,
     marker: &CommitMarker,
 ) -> Result<(), MarkerNotWritten> {
-    let Err(error) = write_marker(index_path, marker) else {
+    let Err(error) = staged.land() else {
         return Ok(());
     };
     let landed = marker_on_disk(index_path, marker);
@@ -245,8 +283,8 @@ fn marker_on_disk(index_path: &Path, marker: &CommitMarker) -> Option<bool> {
 
 #[cfg(test)]
 thread_local! {
-    /// Fails the next [`write_marker`] on this thread after its rename, as a
-    /// directory sync that fails once the marker is in place.
+    /// Fails the next [`StagedMarker::land`] on this thread after its rename,
+    /// as a directory sync that fails once the marker is in place.
     pub(super) static FAIL_MARKER_SYNC: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
