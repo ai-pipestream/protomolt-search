@@ -249,6 +249,7 @@ impl NodeServiceImpl {
             state: ShardState {
                 multi_res_vectors: set.retained_vectors().map_err(Status::internal)?,
                 index,
+                empty_image: Default::default(),
                 exact_vectors,
                 bm25: Some(bm25),
                 live_docs: LiveDocs::default(),

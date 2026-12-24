@@ -125,24 +125,38 @@ driver that sends its rows in blocks (the rebuild driver's
 `--ingest-block`) never waits longer than one block. A flush or a
 compaction with disagreeing counts refuses by name at once (a segment's
 artifacts cover the same rows); mapped ingest keeps them aligned. Vectors
-that `AddVectors` brings after document-only rows were sealed are refused
-by name ("rows are sealed in segments without vectors"), before anything
-is logged and whether or not the shard has a calibration. A documents-only
-shard seals documents-only segments (no vector artifact); the catalog and
-its collectors accept them.
+that come after document-only rows were sealed are refused by name ("rows
+are sealed in segments without vectors"), before anything is logged and
+whether or not the shard has a calibration. That holds for `AddVectors` and
+for a mapped row with a vector: the vector's segment would have to start at
+a row that is sealed already, and a replica could not follow it. A mapped
+row without a vector is taken. A documents-only shard seals documents-only
+segments (no vector artifact); the catalog and its collectors accept them.
 
 **A calibration over documents alone.** `ConfigureVectorBackend` may come
 before or after a shard's first documents, and vectors may never come. On
 a shard with a calibration a sealed document takes one place in the vector
 index and one in the exact rows whether it has a vector or not. A search
 skips a place without a vector; `Health.num_vectors` counts places, so on
-such a shard it equals the documents. No sealed image can carry the
-calibration while no segment holds a vector, so every flush writes the
-empty tail image at the index path until one does. A restart and a
-snapshot install read the dimension and the calibration from that image,
-a compaction and a reshard child keep it, and all of them count the same
-places as the shard did before. A compaction of a shard without a log still
-refuses segments without a vector image.
+such a shard it equals the documents.
+
+The calibration is on disk when `ConfigureVectorBackend` returns, in two
+files, and a call that cannot write one of them fails and leaves the shard
+without a calibration, so it can be sent again. The manifest of the log
+takes the dimension and the provider state, because a compaction and a
+split build the vectors from the log under them. The manifest accepts them
+until the log holds its first vector, whatever documents it holds; the
+first vector of a shard without a calibration settles them in the same way,
+before it is logged. No sealed image can carry the calibration while no
+segment holds a vector, so the empty tail image at the index path carries
+it. A flush writes that image again only when the calibration has changed
+or the file is gone. A new image is written beside the old one and takes
+its place in one step. A restart and a snapshot install read the dimension
+and the calibration from the image, a compaction and a reshard child keep
+it, and all of them count the same places as the shard did before. A start
+also completes the manifest of a log that an earlier build left without the
+state. A compaction of a shard without a log still refuses segments without
+a vector image.
 
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into
