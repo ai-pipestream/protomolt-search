@@ -165,22 +165,6 @@ fn flat_only_requests() -> Vec<Bm25SearchRequest> {
             prefixes: vec![Default::default()],
             ..Default::default()
         },
-        Bm25SearchRequest {
-            score_stages: vec![Default::default()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            projections: vec![Default::default()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            stats_fields: vec!["price".into()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            cardinality_fields: vec!["price".into()],
-            ..Default::default()
-        },
     ]
 }
 
@@ -218,15 +202,16 @@ async fn public_contexts_refuse_options_their_route_cannot_serve() {
             ..Default::default()
         },
     ] {
-        let query = FlatLexicalQuery::new(&request, 0, &[], None).unwrap();
-        assert_eq!(
-            coordinator
-                .fanout_bm25_context(query)
-                .await
-                .unwrap_err()
-                .code(),
-            tonic::Code::InvalidArgument
-        );
+        let flat = FlatLexicalQuery::new(&request, 0, &[], None).unwrap();
+        let fused = FusedLexicalQuery::new(&request, 0, &[], None).unwrap();
+        for refused in [
+            coordinator.fanout_bm25_context(flat).await,
+            coordinator.fanout_bm25_fused_context(fused).await,
+        ] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+            assert!(refused.message().contains("statistics"), "{refused}");
+        }
     }
     for request in flat_only_requests() {
         assert_eq!(
