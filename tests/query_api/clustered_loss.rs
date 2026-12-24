@@ -18,7 +18,7 @@ const LONG_SHARD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The fleet's whole corpus behind one clustered provider, labelled by
 /// document id.
-async fn clustered_backend() -> ClusteredTurboVecBackend {
+pub(crate) async fn clustered_service() -> CoordinatorService {
     let corpus = fleet_corpus();
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let mut index = turbovec::TurboQuantIndex::from_parts(
@@ -46,7 +46,11 @@ async fn clustered_backend() -> ClusteredTurboVecBackend {
             .unwrap();
     });
     let table = NodeTable::new(vec![ShardConfig::with_index(address, index_id)]);
-    ClusteredTurboVecBackend::in_process(CoordinatorService::new(table))
+    CoordinatorService::new(table)
+}
+
+async fn clustered_backend() -> ClusteredTurboVecBackend {
+    ClusteredTurboVecBackend::in_process(clustered_service().await)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

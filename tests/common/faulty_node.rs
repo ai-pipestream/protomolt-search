@@ -26,7 +26,7 @@ use tonic::{Code, Status};
 mod answers;
 use answers::{
     broken_answer, failed_after_rows, failed_at_end, failed_trailers, opening_start,
-    rows_then_failed, slow_answer,
+    rows_then_failed, slow_answer, stalled_after_rows,
 };
 
 #[derive(Clone)]
@@ -42,6 +42,8 @@ enum Fault {
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
+    /// Pass the node's answer up to its first row batch, then say nothing.
+    StallAfterRows,
     /// Pass the node's answer up to its first row batch, then fail.
     FailAfterRows(Code),
     /// Pass a `StreamSearch` call's rows on and fail it at its summary.
@@ -244,6 +246,15 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
     }
 
+    /// Pass every `StreamSearch` call to the node and send nothing after the
+    /// first batch of rows it answers, until [`Faults::heal`]: a node that
+    /// stops in the middle of its scan with the call still open.
+    pub fn stall_after_rows(&self) {
+        self.plan()
+            .by_rpc
+            .insert("StreamSearch", Fault::StallAfterRows);
+    }
+
     /// Pass every `StreamSearch` call to the node and fail it with `code`
     /// right after the first batch of rows it sends, until
     /// [`Faults::heal`]: a node that dies in the middle of its scan, once
@@ -439,6 +450,10 @@ where
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
+            }
+            Some(Fault::StallAfterRows) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
             }
             Some(Fault::FailAfterRows(code)) => {
                 let answer = self.node.call(request);

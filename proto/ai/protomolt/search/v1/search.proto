@@ -2076,7 +2076,9 @@ message StreamSearchSummary {
   repeated bool geo_columns_known = 5;
   repeated bool filter_columns_known = 6;
   // Provider score-space identity for this exact generation. Every shard in
-  // one successful stream must report the same non-empty fingerprint.
+  // one successful stream must report the same non-empty fingerprint. Empty
+  // only in a relay's WARN summary whose coverage has no complete shard: a
+  // finished scan names the score space, and there was none.
   string scoring_fingerprint = 7;
   // Sealed segments in this shard's snapshot, and how many of them the
   // request ruled out from their summaries without opening them
@@ -4864,7 +4866,8 @@ enum FusionMode {
   // is EXACTLY the monolithic result for k <= leg_k: any doc in the true
   // global top-leg_k of a leg is in its shard's local top-leg_k (local
   // rank <= global rank), so the union of shard lists contains the exact
-  // global top-leg_k and merging by score reconstructs it.
+  // global top-leg_k and merging by score reconstructs it. Rows that tie
+  // where a leg is cut stay in ascending doc id, whichever shard holds them.
   FUSION_MODE_GLOBAL_RANK = 1;
 
   // Fallback for incomparable scores: each shard RRF-fuses its legs
@@ -4897,6 +4900,8 @@ enum FusionMode {
   // weighted by vector_weight/bm25_weight. Rank-free: score GAPS
   // survive fusion — a runaway leg leader stays far ahead where RRF
   // compresses every gap to the fixed distance between adjacent ranks.
+  // A shard sends every row that ties its leg_k-th, and refuses the search
+  // when more do than ShardLegsRequest.tie_complete allows.
   // Requires globally comparable scores per leg, same as GLOBAL_RANK.
   FUSION_MODE_SCORE_BLEND = 4;
 
@@ -5332,8 +5337,8 @@ message HybridHit {
 message HybridSearchResponse {
   // Echoes the request id (or the assigned one).
   string request_id = 1;
-  // Global fused top-k: coordinator-level RRF score descending, ties by
-  // shard then doc id. Populated for FUSION_MODE_GLOBAL_RANK and
+  // Global fused top-k: coordinator-level RRF score descending, ties by the
+  // number of legs that hold the doc, then doc id. Populated for FUSION_MODE_GLOBAL_RANK and
   // FUSION_MODE_TWO_LEVEL.
   repeated HybridHit hits = 2;
   // Cascade top-k (BM25 rerank order; pool beyond k is truncated here).
@@ -5409,6 +5414,13 @@ message ShardLegsRequest {
   optional uint32 floor_greediness_ppm = 23;
   optional uint32 floor_clamp_min = 24;
   bool staged_selection = 25;
+  // When true, each leg also carries every row that ties its `k`-th, so a
+  // leg may exceed `k` by the size of that tie, as with
+  // `StartShardSearch.tie_complete`. FUSION_MODE_SCORE_BLEND sets it: its cut
+  // is score-defined and must see every tied row of every shard. A shard
+  // where more than 1,048,576 rows tie the `k`-th refuses the call
+  // (FAILED_PRECONDITION naming the leg) instead of leaving any out.
+  bool tie_complete = 28;
 }
 
 // One raw leg hit.
