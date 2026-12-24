@@ -3,6 +3,8 @@
 mod columns;
 mod ingest;
 mod loader;
+mod vector_spans;
+pub use self::vector_spans::check_vector_span;
 mod view;
 mod writer;
 

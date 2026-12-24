@@ -103,6 +103,7 @@ pub(crate) fn wal_manifest(
             .map(|declaration| declaration.config())
             .unwrap_or_default(),
         columns: Some(wal::ColumnTable::of_config(config)),
+        vector_field: config.vector_field.clone(),
     }
 }
 

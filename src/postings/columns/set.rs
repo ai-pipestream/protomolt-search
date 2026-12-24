@@ -8,6 +8,7 @@ use super::stores::{
     dictionary_sorted, validate_column_names, FacetStore, GeoStore, IntStore, NumericStore,
     UintStore,
 };
+use super::vector_span::VectorSpanStore;
 
 /// Typed per-document column family stored in a v7/v8 `.bm25` shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +31,9 @@ pub enum ColumnKind {
     MapInteger,
     /// Exact `map<string, u64>` column (`COLUMN_KIND_MAP_U64`).
     MapUnsignedInteger,
+    /// Per-row source span of one vector field (`COLUMN_KIND_VECTOR_SPAN`),
+    /// named by the vector field.
+    VectorSpan,
 }
 
 impl ColumnKind {
@@ -43,6 +47,7 @@ impl ColumnKind {
             Self::MapFacet | Self::MapNumeric | Self::MapInteger | Self::MapUnsignedInteger => {
                 "map columns"
             }
+            Self::VectorSpan => "vector fields",
         }
     }
 }
@@ -96,6 +101,7 @@ pub(in crate::postings) struct ColumnSet {
     pub(in crate::postings) integers: Vec<IntStore>,
     pub(in crate::postings) unsigned_integers: Vec<UintStore>,
     pub(in crate::postings) geos: Vec<GeoStore>,
+    pub(in crate::postings) vector_spans: Vec<VectorSpanStore>,
     pub(in crate::postings) binding: Option<StoredBinding>,
     pub(in crate::postings) derived: Option<StoredDerived>,
 }
@@ -112,6 +118,7 @@ impl ColumnSet {
             && self.integers.is_empty()
             && self.unsigned_integers.is_empty()
             && self.geos.is_empty()
+            && self.vector_spans.is_empty()
             && self.binding.is_none()
             && self.derived.is_none()
     }
@@ -128,6 +135,7 @@ impl ColumnSet {
             + self.integers.len()
             + self.unsigned_integers.len()
             + self.geos.len()
+            + self.vector_spans.len()
             + usize::from(self.binding.is_some())
             + usize::from(self.derived.is_some())
     }
@@ -179,6 +187,11 @@ impl ColumnSet {
                 .iter()
                 .map(|c| 2 + c.name.len() as u64 + 1 + 8 * 5)
                 .sum::<u64>()
+            + self
+                .vector_spans
+                .iter()
+                .map(|c| 2 + c.entry_name().len() as u64 + 1 + 8)
+                .sum::<u64>()
             + binding_entry_size(self.binding.as_ref())
             + derived_entry_size(self.derived.as_ref())
     }
@@ -220,6 +233,9 @@ impl ColumnSet {
                     .map(|n| crate::integer_map::Store::new(n))
                     .collect();
             }
+            ColumnKind::VectorSpan => {
+                self.vector_spans = names.iter().map(|n| VectorSpanStore::new(n)).collect();
+            }
         }
     }
 
@@ -235,6 +251,7 @@ impl ColumnSet {
             ColumnKind::MapNumeric => self.map_numerics.len(),
             ColumnKind::MapInteger => self.map_integers.len(),
             ColumnKind::MapUnsignedInteger => self.map_unsigned_integers.len(),
+            ColumnKind::VectorSpan => self.vector_spans.len(),
         }
     }
 
@@ -250,6 +267,7 @@ impl ColumnSet {
             ColumnKind::MapNumeric => &self.map_numerics[index].name,
             ColumnKind::MapInteger => &self.map_integers[index].name,
             ColumnKind::MapUnsignedInteger => &self.map_unsigned_integers[index].name,
+            ColumnKind::VectorSpan => &self.vector_spans[index].field,
         }
     }
 
@@ -270,6 +288,7 @@ impl ColumnSet {
                 .map_unsigned_integers
                 .iter()
                 .position(|c| c.name == name),
+            ColumnKind::VectorSpan => self.vector_spans.iter().position(|c| c.field == name),
         }
     }
 
@@ -291,6 +310,16 @@ impl ColumnSet {
 
     pub(in crate::postings) fn set_geo(&mut self, gi: usize, doc_id: u32, lat: f64, lon: f64) {
         self.geos[gi].set(doc_id, lat, lon);
+    }
+
+    pub(in crate::postings) fn set_vector_span(
+        &mut self,
+        vi: usize,
+        doc_id: u32,
+        start: u32,
+        end: u32,
+    ) {
+        self.vector_spans[vi].set(doc_id, start, end);
     }
 
     pub(in crate::postings) fn set_map_facet(
