@@ -212,6 +212,56 @@ impl crate::pb::StreamSearchSummary {
     pub fn certified(&self) -> bool {
         self.status == QueryStatus::Success as i32
     }
+
+    /// Whether this is a relay's partial answer in which no leaf shard
+    /// finished its scan: it has rows, and no certificate to pass on.
+    pub fn no_scan_finished(&self) -> bool {
+        !self.certified()
+            && !self.issues.is_empty()
+            && self
+                .coverage
+                .is_some_and(|coverage| coverage.shards_complete == 0)
+    }
+
+    /// The score space the scans under this summary ran in. `None` for a
+    /// relay's partial answer in which no leaf shard finished: what names a
+    /// score space is a finished scan's certificate, and the relay has none
+    /// to pass on. Any other summary without one is refused, told of as
+    /// `shard`.
+    pub fn score_space(&self, shard: impl std::fmt::Display) -> Result<Option<&str>, Status> {
+        if !self.scoring_fingerprint.is_empty() {
+            return Ok(Some(&self.scoring_fingerprint));
+        }
+        if self.no_scan_finished() {
+            return Ok(None);
+        }
+        Err(Status::failed_precondition(format!(
+            "{shard} completed without a vector scoring fingerprint"
+        )))
+    }
+
+    /// Hold this summary to the score space of the ones before it: the first
+    /// that names one sets `joined`, and one that names another is refused,
+    /// since its scores compare with none of theirs.
+    pub(crate) fn join_score_space(
+        &self,
+        shard: impl std::fmt::Display,
+        joined: &mut Option<String>,
+    ) -> Result<(), Status> {
+        let Some(space) = self.score_space(&shard)? else {
+            return Ok(());
+        };
+        match joined {
+            Some(expected) if expected != space => Err(Status::failed_precondition(format!(
+                "{shard} vector scoring fingerprint {space} differs from {expected}"
+            ))),
+            Some(_) => Ok(()),
+            None => {
+                *joined = Some(space.to_owned());
+                Ok(())
+            }
+        }
+    }
 }
 
 impl crate::pb::Bm25StreamCompletion {
