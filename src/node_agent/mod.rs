@@ -18,6 +18,8 @@ mod lifecycle_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
+#[cfg(test)]
+mod report_tests;
 mod split;
 mod state;
 mod worker;
