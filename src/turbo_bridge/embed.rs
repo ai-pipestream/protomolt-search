@@ -117,6 +117,9 @@ impl LocalBatchEmbedder {
         dir: &std::path::Path,
         handshake: Option<&turbo_client::IndexGenerationHandshake>,
     ) -> Result<Self, Status> {
+        // The default is a session on the CPU, which gives a row the same bits
+        // alone and in any batch. Requests share batches because of that; a
+        // GPU session only comes close, so it could not be opened here.
         let engine = turbo_client::LocalEmbedEngine::open(
             dir,
             &turbo_client::LocalEncoderOptions::default(),

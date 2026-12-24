@@ -3,7 +3,8 @@
 //! An in-process session computes on every processor, so two runs at once would
 //! only take turns on the same ones: requests wait while one runs. The request
 //! whose turn it is takes those that wait with the same prompt role along, as
-//! one batch, which costs less than a run each and returns the same vectors.
+//! one batch, which costs less than a run each. A text's vector has the same
+//! bits alone and in any batch, so no request sees that it had company.
 //! No request waits for others to come: a lone one starts at once.
 
 use std::future::Future;
