@@ -227,7 +227,10 @@ fn a_publication_that_retires_rows_moves_the_rows_version() {
         .unwrap();
     let after = read(&before);
     assert_ne!(after.version, before);
-    assert!(after.retired.is_none(), "a publication accounts for no rows");
+    assert!(
+        after.retired.is_none(),
+        "a publication accounts for no rows"
+    );
     drop(node);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -186,6 +186,16 @@ fn scoring_fingerprint_for(guard: &ShardState, dim: usize) -> String {
         .unwrap_or_else(|| format!("exact-fp32:dim={dim}"))
 }
 
+/// A completed exact scan scored every admitted row, or its answer is wrong.
+fn check_rows_scored(scored: u64, admitted: u64) -> Result<(), Status> {
+    if scored == admitted {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "exact FP32 stream scan scored {scored} rows, expected {admitted} admitted live vector rows"
+    )))
+}
+
 pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) -> StreamScanResult {
     let parents = if ctx.start.collapse_parents {
         let n = exact_row_span(&read_shard(&ctx.state));
@@ -240,11 +250,8 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         parallel,
     })?;
     let certified = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
-    if certified && totals.fp32_rows != admitted {
-        return Err(Status::internal(format!(
-            "exact FP32 stream scan scored {} rows, expected {admitted} admitted live vector rows",
-            totals.fp32_rows
-        )));
+    if certified {
+        check_rows_scored(totals.fp32_rows, admitted)?;
     }
     let identities = ctx
         .identity_enabled

@@ -230,7 +230,8 @@ A unary vector pass is dropped and run again when a shard it went on
 without, or the copy of a shard whose answer it did not take, had raised the
 floor and the answer cannot show that nothing under that floor was lost
 (`docs/query-status.md`), or when the rows at hand after a `SEEDED_CAP` pass
-do not prove its cap (`docs/hnsw.md`). The second counter
+do not prove its cap (`docs/hnsw.md`): it then runs again under a lower cap or
+without one, and can be dropped twice. The second counter
 counts the passes the floors of shards' other copies would have dropped on
 their own, whatever a lost shard raised: what winning hedges and failovers
 under those floors cost. Compare its rate with the hedges a coordinator
