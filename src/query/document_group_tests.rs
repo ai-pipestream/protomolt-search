@@ -226,12 +226,16 @@ fn a_fused_pool_chunk_is_checked_leg_by_leg() {
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert!(status.message().contains("different score"), "{status:?}");
     }
-    // A signal naming no leg is refused too.
-    let mut rep = pool_hit(4, 0.03);
-    rep.signals = vec![signal("other", 2.0)];
-    let mut g = group(vec![rep]);
-    let s = ChunkScores::hybrid(("v", leg(&[(4, 0.8)])), ("t", leg(&[(4, 2.0)])));
-    assert!(complete(&mut g, 1, whole(&[(4, 0)]), &s, DocumentChunkOrder::Score).is_err());
+    // A signal naming no leg is refused too, and so is a hit with none.
+    for signals in [vec![signal("other", 2.0)], Vec::new()] {
+        let mut rep = pool_hit(4, 0.03);
+        rep.signals = signals;
+        let mut g = group(vec![rep]);
+        let s = ChunkScores::hybrid(("v", leg(&[(4, 0.8)])), ("t", leg(&[(4, 2.0)])));
+        let status =
+            complete(&mut g, 1, whole(&[(4, 0)]), &s, DocumentChunkOrder::Score).unwrap_err();
+        assert!(status.message().contains("different score"), "{status:?}");
+    }
 }
 
 #[test]

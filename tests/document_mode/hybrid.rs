@@ -217,6 +217,41 @@ async fn fused_documents_in_position_order_read_in_span_order() {
     }
 }
 
+/// A fused pool is not deepened, so one cut before it holds `k` documents
+/// refuses instead of returning a short page. Only a pool that reached the
+/// end of the selection serves fewer than `k`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pool_too_shallow_for_k_documents_is_refused_never_a_short_page() {
+    let fleet = start_fleet().await;
+    for (name, strategy) in fused_strategies() {
+        let ask = |k: u32, selection_k: u32| QueryRequest {
+            k,
+            selection_k,
+            selection: Some(composite(&fleet, SelectionOperator::Or, strategy.clone())),
+            collapse: parent_collapse(),
+            document: document_mode(SHARD_ROWS as u32, DocumentChunkOrder::Score),
+            ..Default::default()
+        };
+        // Left unset, the pool is as deep as k: ten chunks of fewer
+        // documents.
+        for selection_k in [0, 10] {
+            expect_refusal(
+                query(&fleet.coordinator, ask(10, selection_k)).await,
+                Code::FailedPrecondition,
+                "re-run with a larger selection_k",
+            );
+        }
+        // A pool deeper than the corpus reached the end: ten documents are
+        // all there are.
+        let depth = ROWS as u32 + 1;
+        let all = query(&fleet.coordinator, ask(12, depth))
+            .await
+            .unwrap_or_else(|status| panic!("{name}: {status:?}"));
+        assert_eq!(all.groups.len(), 10, "{name}");
+        assert!(all.next_cursor.is_empty(), "{name}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cascade_is_refused() {
     let fleet = start_fleet().await;

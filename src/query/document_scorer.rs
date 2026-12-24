@@ -172,15 +172,17 @@ impl ChunkScores {
 
     /// Checks that every leaf scores pool chunk `hit` exactly as the
     /// selection did: its score for a single leaf, and each signal the
-    /// selection reported for a fused one.
+    /// selection reported for a fused one. A fused hit always reports the
+    /// leaves that scored it, so one without a signal does not agree.
     pub(super) fn check_pool(&self, hit: &QueryHit) -> Result<(), Status> {
         let agrees = if self.fused {
-            hit.signals.iter().all(|signal| {
-                self.legs
-                    .iter()
-                    .find(|(id, _)| *id == signal.id)
-                    .is_some_and(|(_, scores)| same(scores.get(&hit.doc_id), signal.score))
-            })
+            !hit.signals.is_empty()
+                && hit.signals.iter().all(|signal| {
+                    self.legs
+                        .iter()
+                        .find(|(id, _)| *id == signal.id)
+                        .is_some_and(|(_, scores)| same(scores.get(&hit.doc_id), signal.score))
+                })
         } else {
             same(self.legs[0].1.get(&hit.doc_id), hit.score)
         };

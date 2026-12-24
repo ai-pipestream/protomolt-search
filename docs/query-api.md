@@ -798,6 +798,15 @@ pool chunks lead in fused order and the added chunks follow by doc id; a
 caller that wants them ranked can combine the leg signals itself. A
 cascade is refused, because a chunk outside its pool never passed the gate.
 
+A fused pool counts chunks and is never deepened, so `selection_k` has to be
+deep enough to hold chunks of `k` documents (and of the documents on the pages
+before, when a cursor is resumed). Unset it equals `k`, which is too shallow
+whenever two of the best `k` chunks share a document. A pool cut before it
+holds enough documents refuses the request with `FAILED_PRECONDITION` naming
+`selection_k`; it never returns a short page. A page with fewer than `k`
+documents and `QUERY_STATUS_SUCCESS` means the selection has no more; with a
+graph (HNSW) dense leg, no more that its walk found.
+
 A document whose admitted chunks, counted over every shard, exceed
 `max_chunks_per_document` refuses the request with `FAILED_PRECONDITION`
 naming it, and so does a page whose documents hold more than `max_k` chunks
