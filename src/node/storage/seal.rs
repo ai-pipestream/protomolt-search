@@ -255,6 +255,19 @@ impl NodeServiceImpl {
         Ok(())
     }
 
+    /// Whether the tail holds every row that is not sealed. While some are
+    /// still in the log it has a part of them at most, and a seal in any
+    /// mode but [`TailSeal::Deferred`] is refused.
+    fn tail_can_seal(&self, guard: &ShardState, mode: TailSeal) -> Result<bool, Status> {
+        guard.check_catalog_publication()?;
+        self.check_no_stranded_marker(guard)?;
+        if mode != TailSeal::Deferred {
+            guard.check_rows_are_back()?;
+        }
+        seal_flush::check_vectors_can_seal(guard)?;
+        Ok(guard.rows_in_the_log().is_none())
+    }
+
     /// Step one of a seal, under the write lock: freeze the tail (or
     /// pick up the frozen part a failed seal left) and gather what the
     /// writer needs, with the log sync it finishes before it publishes.
@@ -265,16 +278,9 @@ impl NodeServiceImpl {
         mode: TailSeal,
     ) -> Result<Option<(SealPlan, Option<wal::LogSync>)>, Status> {
         let mut guard = write_shard(&self.state);
-        guard.check_catalog_publication()?;
-        self.check_no_stranded_marker(&guard)?;
-        if mode != TailSeal::Deferred {
-            guard.check_rows_are_back()?;
-        }
-        if guard.rows_in_the_log().is_some() {
-            // The tail has a part of them at most.
+        if !self.tail_can_seal(&guard, mode)? {
             return Ok(None);
         }
-        seal_flush::check_vectors_can_seal(&guard)?;
         seal_fence::publish_binding(&mut guard)?;
         let ShardState {
             bm25,
