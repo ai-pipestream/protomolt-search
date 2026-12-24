@@ -111,6 +111,12 @@ fn switches_default_and_turn_off() {
             .share_floors
     );
     assert!(parse(&args(&COORDINATOR)).unwrap().bm25_stream);
+    assert!(parse(&args(&COORDINATOR)).unwrap().stream_search);
+    assert!(
+        !parse(&with(&COORDINATOR, &["--stream-search=false"]))
+            .unwrap()
+            .stream_search
+    );
     assert!(
         !parse(&with(&COORDINATOR, &["--bm25-stream=false"]))
             .unwrap()

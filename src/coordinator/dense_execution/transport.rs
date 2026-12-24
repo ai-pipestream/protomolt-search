@@ -1,0 +1,165 @@
+//! Which transport a dense selection runs over. Streaming is the default on
+//! a `--stream-search` coordinator. A single dense leaf runs unary only when
+//! its plan needs a technique that exists on the unary route alone, and the
+//! receipt names the reason (`DenseExecutionOutcome.unary_reason`), so a
+//! search that did not stream says why.
+
+use super::provider::DenseProviderFacts;
+use super::resolve::PolicyDecision;
+use super::*;
+use crate::dense_execution::{ResolvedDensePlan, Route};
+use crate::pb::{DenseExecutionShape, DenseTechnique, DenseUnaryReason};
+
+/// The transport a dense selection runs over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DenseTransport {
+    /// `StreamSearch`: shards emit rows above a floor the coordinator shares.
+    Streaming,
+    /// One unary `SearchShard` answer per shard, and why.
+    Unary(DenseUnaryReason),
+}
+
+impl DenseTransport {
+    pub(crate) fn streams(self) -> bool {
+        self == DenseTransport::Streaming
+    }
+
+    /// Record the transport, and why it is unary, on a receipt.
+    pub(crate) fn stamp(self, outcome: &mut crate::pb::DenseExecutionOutcome) {
+        let (shape, reason) = match self {
+            DenseTransport::Streaming => (
+                DenseExecutionShape::Streaming,
+                DenseUnaryReason::Unspecified,
+            ),
+            DenseTransport::Unary(reason) => (DenseExecutionShape::Unary, reason),
+        };
+        outcome.shape = shape as i32;
+        outcome.unary_reason = reason as i32;
+    }
+}
+
+/// Whether a plan selects by staged bit-plane top-k, which runs on the unary
+/// route only: directly, or as the candidate pool an FP32 rescore reads.
+pub(crate) fn plan_is_staged(plan: &ResolvedDensePlan) -> bool {
+    plan.route == Route::Staged
+        || (plan.route == Route::Fp32Pool && plan.pool_selection == DenseTechnique::BitplaneStaged)
+}
+
+impl CoordinatorServiceImpl {
+    /// The transport of a plain vector `Search`, whose raw controls name its
+    /// technique: it streams on a streaming coordinator unless it asks for
+    /// staged selection.
+    pub(crate) fn raw_search_transport(&self, staged_selection: bool) -> DenseTransport {
+        if !self.stream_search {
+            DenseTransport::Unary(DenseUnaryReason::StreamingDisabled)
+        } else if staged_selection {
+            DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        } else {
+            DenseTransport::Streaming
+        }
+    }
+
+    /// The transport a route runs over regardless of its plan; `None` for
+    /// a single leaf on a streaming coordinator, which its plan decides.
+    pub(super) fn fixed_transport(&self, mode: DenseRouteMode) -> Option<DenseTransport> {
+        match mode {
+            DenseRouteMode::SingleLeaf if self.stream_search => None,
+            DenseRouteMode::SingleLeaf => {
+                Some(DenseTransport::Unary(DenseUnaryReason::StreamingDisabled))
+            }
+            DenseRouteMode::CompositeUnary => {
+                Some(DenseTransport::Unary(DenseUnaryReason::CompositeLeg))
+            }
+            DenseRouteMode::CompositeDecomposed => Some(DenseTransport::Streaming),
+        }
+    }
+
+    /// Plan a single dense leaf on a streaming coordinator. It streams,
+    /// unless the unary route would have served it with a technique that
+    /// route alone has: a staged selection, or a policy point measured
+    /// unary when no streaming point qualifies. Those run unary, so turning
+    /// streaming on changes no request's plan or results.
+    pub(super) async fn decide_single_leaf(
+        &self,
+        request: crate::dense_execution::DenseRequest,
+        facts: &DenseProviderFacts,
+        key: DenseRequestKey<'_>,
+    ) -> Result<(PolicyDecision, DenseTransport), Status> {
+        let streamed = self.decide(request, facts, key, true).await?;
+        if streamed.qualified.is_some() || streamed.drifted {
+            // A drifted policy qualifies nothing on either route; asking
+            // the unary route too would count the drift twice.
+            return Ok((streamed, DenseTransport::Streaming));
+        }
+        let unary = self.decide(request, facts, key, false).await?;
+        let transport = if unary.qualified.is_some() {
+            DenseTransport::Unary(DenseUnaryReason::UnaryPolicyPoint)
+        } else if plan_is_staged(&unary.plan) {
+            DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        } else if unary.drifted {
+            // The unary point qualified but its technique is gone from the
+            // fleet: the receipt carries that drift, which was counted, and
+            // the exhaustive plan it fell back to streams.
+            return Ok((unary, DenseTransport::Streaming));
+        } else {
+            return Ok((streamed, DenseTransport::Streaming));
+        };
+        Ok((unary, transport))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_single_leaf_waits_for_its_plan_only_on_a_streaming_coordinator() {
+        let unary = CoordinatorServiceImpl::new(Vec::new());
+        let streaming = unary.clone().with_stream_search(true);
+        let disabled = Some(DenseTransport::Unary(DenseUnaryReason::StreamingDisabled));
+        let leg = Some(DenseTransport::Unary(DenseUnaryReason::CompositeLeg));
+        assert_eq!(unary.fixed_transport(DenseRouteMode::SingleLeaf), disabled);
+        assert_eq!(streaming.fixed_transport(DenseRouteMode::SingleLeaf), None);
+        for coordinator in [&unary, &streaming] {
+            assert_eq!(
+                coordinator.fixed_transport(DenseRouteMode::CompositeUnary),
+                leg
+            );
+            assert_eq!(
+                coordinator.fixed_transport(DenseRouteMode::CompositeDecomposed),
+                Some(DenseTransport::Streaming)
+            );
+        }
+    }
+
+    #[test]
+    fn a_raw_search_streams_unless_it_asks_for_staged_selection_or_streaming_is_off() {
+        let unary = CoordinatorServiceImpl::new(Vec::new());
+        let streaming = unary.clone().with_stream_search(true);
+        assert_eq!(
+            streaming.raw_search_transport(false),
+            DenseTransport::Streaming
+        );
+        assert_eq!(
+            streaming.raw_search_transport(true),
+            DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        );
+        for staged in [false, true] {
+            assert_eq!(
+                unary.raw_search_transport(staged),
+                DenseTransport::Unary(DenseUnaryReason::StreamingDisabled)
+            );
+        }
+    }
+
+    #[test]
+    fn the_receipt_names_the_shape_and_why_it_was_unary() {
+        let mut outcome = crate::pb::DenseExecutionOutcome::default();
+        DenseTransport::Unary(DenseUnaryReason::StagedSelection).stamp(&mut outcome);
+        assert_eq!(outcome.shape(), DenseExecutionShape::Unary);
+        assert_eq!(outcome.unary_reason(), DenseUnaryReason::StagedSelection);
+        DenseTransport::Streaming.stamp(&mut outcome);
+        assert_eq!(outcome.shape(), DenseExecutionShape::Streaming);
+        assert_eq!(outcome.unary_reason(), DenseUnaryReason::Unspecified);
+    }
+}

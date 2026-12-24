@@ -395,8 +395,8 @@ async fn an_fp32_pool_honours_the_rerank_byte_limit_and_streams_the_same_answer(
         "{completion:?}"
     );
     assert_eq!(
-        completion.response.as_ref().unwrap().encode_to_vec(),
-        stream_expected.encode_to_vec()
+        encoded_answer(completion.response.as_ref().unwrap()),
+        encoded_answer(&stream_expected)
     );
     assert!(revisions.iter().any(|revision| {
         QueryStreamPhase::try_from(revision.phase).unwrap() == QueryStreamPhase::Dense

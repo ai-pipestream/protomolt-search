@@ -7,6 +7,9 @@ mod fleet;
 mod provider;
 mod quality;
 mod resolve;
+mod transport;
+
+pub(crate) use transport::{plan_is_staged, DenseTransport};
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,

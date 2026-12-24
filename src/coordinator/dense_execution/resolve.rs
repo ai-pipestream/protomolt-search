@@ -64,13 +64,18 @@ pub(crate) struct DensePlanned {
     pub(crate) outcome: crate::pb::DenseExecutionOutcome,
     /// Physical rows across the fleet.
     pub(crate) rows: u64,
+    /// The transport the selection runs over.
+    pub(crate) transport: DenseTransport,
 }
 
-/// What a policy decided for an AUTO request.
-struct PolicyDecision {
-    plan: ResolvedDensePlan,
-    qualified: Option<Box<Qualified>>,
+/// What the planner, or a policy for an AUTO request, decided.
+pub(super) struct PolicyDecision {
+    pub(super) plan: ResolvedDensePlan,
+    pub(super) qualified: Option<Box<Qualified>>,
     selectivity_ppm: u32,
+    /// Whether the policy's evidence no longer held and the plan fell back
+    /// to the exhaustive technique (the drift is counted once, here).
+    pub(super) drifted: bool,
 }
 
 /// What `OptimizeDensePolicy` binds its evidence to.
@@ -125,19 +130,13 @@ impl CoordinatorServiceImpl {
                 facts.dimensions
             )));
         }
-        let streaming = self.route_streams(key);
-        let caps = facts.caps(streaming);
-        let policy = self.dense_execution_policy.current();
-        let decision = match (policy.as_deref(), request.mode) {
-            (Some(policy), crate::pb::DenseExecutionMode::Auto) => {
-                self.decide_auto(policy, request, &facts, &caps, key, streaming)
-                    .await?
-            }
-            _ => PolicyDecision {
-                plan: crate::dense_execution::resolve(request, &caps).map_err(dense_status)?,
-                qualified: None,
-                selectivity_ppm: 0,
-            },
+        let (decision, transport) = match self.fixed_transport(key.route_mode) {
+            Some(transport) => (
+                self.decide(request, &facts, key, transport.streams())
+                    .await?,
+                transport,
+            ),
+            None => self.decide_single_leaf(request, &facts, key).await?,
         };
         if let (Route::Fp32AllRows, Some(exact_rows)) = (decision.plan.route, sidecar_rows) {
             certify_sidecar_rows(exact_rows, facts.rows)?;
@@ -149,10 +148,12 @@ impl CoordinatorServiceImpl {
         if let Some(hit) = decision.qualified {
             stamp_provenance(&mut outcome, &hit, decision.selectivity_ppm);
         }
+        transport.stamp(&mut outcome);
         Ok(DensePlanned {
             plan: decision.plan,
             outcome,
             rows: facts.rows,
+            transport,
         })
     }
 
@@ -189,8 +190,8 @@ impl CoordinatorServiceImpl {
         &self,
         raw: &RawDenseControls,
     ) -> Result<u64, Status> {
-        self.validate_raw_controls_for_route(raw, self.stream_search)
-            .await
+        let streaming = self.raw_search_transport(raw.staged_selection).streams();
+        self.validate_raw_controls_for_route(raw, streaming).await
     }
 
     /// Validate raw dense controls on a direct `HybridSearch` call, classifying
@@ -233,12 +234,28 @@ impl CoordinatorServiceImpl {
         Ok(facts.live_identity())
     }
 
-    /// Whether the route's dense selection runs over `StreamSearch`.
-    fn route_streams(&self, key: DenseRequestKey<'_>) -> bool {
-        match key.route_mode {
-            DenseRouteMode::SingleLeaf => self.stream_search,
-            DenseRouteMode::CompositeUnary => false,
-            DenseRouteMode::CompositeDecomposed => true,
+    /// Plan a request for one transport: through the policy for an AUTO
+    /// request when one is installed, by the built-in planner otherwise.
+    pub(super) async fn decide(
+        &self,
+        request: DenseRequest,
+        facts: &DenseProviderFacts,
+        key: DenseRequestKey<'_>,
+        streaming: bool,
+    ) -> Result<PolicyDecision, Status> {
+        let caps = facts.caps(streaming);
+        let policy = self.dense_execution_policy.current();
+        match (policy.as_deref(), request.mode) {
+            (Some(policy), crate::pb::DenseExecutionMode::Auto) => {
+                self.decide_auto(policy, request, facts, &caps, key, streaming)
+                    .await
+            }
+            _ => Ok(PolicyDecision {
+                plan: crate::dense_execution::resolve(request, &caps).map_err(dense_status)?,
+                qualified: None,
+                selectivity_ppm: 0,
+                drifted: false,
+            }),
         }
     }
 
@@ -282,6 +299,7 @@ impl CoordinatorServiceImpl {
                         plan,
                         qualified: Some(hit),
                         selectivity_ppm,
+                        drifted: false,
                     }),
                     Err(crate::dense_execution::DenseExecutionError::FailedPrecondition(drift)) => {
                         auto_drift_fallback(slot, request, caps, drift, selectivity_ppm)
@@ -320,6 +338,7 @@ fn unqualified(
         plan,
         qualified: None,
         selectivity_ppm,
+        drifted: false,
     })
 }
 
@@ -348,6 +367,7 @@ fn auto_drift_fallback(
         plan,
         qualified: None,
         selectivity_ppm,
+        drifted: true,
     })
 }
 
@@ -380,27 +400,4 @@ fn stamp_provenance(
     outcome.filter_selectivity_ppm = selectivity_ppm;
     outcome.candidate_depth = hit.point.candidates;
     outcome.evidence_scope = crate::pb::DenseEvidenceScope::SelectivityBandBenchmark as i32;
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::coordinator::{CoordinatorServiceImpl, DenseRequestKey, DenseRouteMode};
-
-    #[test]
-    fn a_single_leaf_streams_under_stream_search_and_a_composite_by_its_shape() {
-        let unary = CoordinatorServiceImpl::new(Vec::new());
-        let streaming = unary.clone().with_stream_search(true);
-        let key = |route_mode| DenseRequestKey {
-            k: 10,
-            candidate_depth: 0,
-            route_mode,
-            filters: None,
-        };
-        assert!(!unary.route_streams(key(DenseRouteMode::SingleLeaf)));
-        assert!(streaming.route_streams(key(DenseRouteMode::SingleLeaf)));
-        assert!(!unary.route_streams(key(DenseRouteMode::CompositeUnary)));
-        assert!(!streaming.route_streams(key(DenseRouteMode::CompositeUnary)));
-        assert!(unary.route_streams(key(DenseRouteMode::CompositeDecomposed)));
-        assert!(streaming.route_streams(key(DenseRouteMode::CompositeDecomposed)));
-    }
 }

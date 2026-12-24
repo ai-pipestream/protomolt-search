@@ -181,7 +181,7 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
 
 pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Stream {
     Stream {
-        stream_search: o.switch_or_bare("stream-search", file.stream_search, false),
+        stream_search: o.switch_or_bare("stream-search", file.stream_search, true),
         relay: o.switch_or_bare("relay", file.relay, false),
         bm25_stream: o.switch_or_bare("bm25-stream", file.bm25_stream, true),
     }

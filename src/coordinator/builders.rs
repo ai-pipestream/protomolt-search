@@ -108,10 +108,13 @@ impl CoordinatorServiceImpl {
         coordinator
     }
 
-    /// Serve plain vector `Search` over the streaming protocol: shards
-    /// emit above the relayed floor and this coordinator holds the only
-    /// top-k. Results are identical to the default fan-out; the modes
-    /// differ in where pruning happens, not in what they return.
+    /// Serve single dense leaves over the streaming protocol: shards emit
+    /// above the relayed floor and this coordinator holds the only top-k.
+    /// Results are identical to the unary fan-out; the modes differ in where
+    /// pruning happens, not in what they return. A plan that needs a
+    /// unary-only technique still runs unary and says why
+    /// (`DenseExecutionOutcome.unary_reason`). The serving binary turns this
+    /// on by default (`--stream-search`); the builder leaves it off.
     pub fn with_stream_search(mut self, on: bool) -> Self {
         self.stream_search = on;
         self

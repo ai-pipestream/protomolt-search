@@ -52,7 +52,7 @@ impl CoordinatorServiceImpl {
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
-                let (mut response, _) = scoped.search_with_evidence(req, false).await?;
+                let (mut response, _) = scoped.search_with_evidence(req, false, None).await?;
                 response.set_outcome(scoped.disclosed_outcome()?);
                 Ok(Response::new(response))
             })
@@ -63,16 +63,19 @@ impl CoordinatorServiceImpl {
 
     /// The vector search of an admitted request, with what its scan did.
     /// Narrows the search to its vector field and pins its read versions,
-    /// each by running the search again on the narrowed clone.
+    /// each by running the search again on the narrowed clone. A planned
+    /// `transport` comes from the dense plan; without one, a plain `Search`
+    /// takes the one its raw controls imply.
     pub(crate) async fn search_with_evidence(
         &self,
         mut req: SearchRequest,
         exact_fp32_scan: bool,
+        transport: Option<DenseTransport>,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         if !req.field.is_empty() {
             let scoped = self.for_vector_field(&req.field, &req.embedding_model)?;
             req.field.clear();
-            return Box::pin(scoped.search_with_evidence(req, exact_fp32_scan)).await;
+            return Box::pin(scoped.search_with_evidence(req, exact_fp32_scan, transport)).await;
         }
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
             let mut filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
@@ -82,11 +85,14 @@ impl CoordinatorServiceImpl {
             filters.exact_fp32_scan = exact_fp32_scan;
             self.check_vector_scan(&filters, req.collapse_parents)?;
             let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.search_with_evidence(req, exact_fp32_scan)).await;
+            let result =
+                Box::pin(pinned.search_with_evidence(req, exact_fp32_scan, transport)).await;
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
-        self.search_vectors(req, exact_fp32_scan).await
+        let transport =
+            transport.unwrap_or_else(|| self.raw_search_transport(req.staged_selection));
+        self.search_vectors(req, exact_fp32_scan, transport).await
     }
 
     /// The validated vector search past admission, scoping, and read pinning.
@@ -94,6 +100,7 @@ impl CoordinatorServiceImpl {
         &self,
         req: SearchRequest,
         exact_fp32_scan: bool,
+        transport: DenseTransport,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         self.vector_field()?;
         let k = self.resolve_k(req.k)?;
@@ -140,12 +147,12 @@ impl CoordinatorServiceImpl {
         let (response, exec) = if self.clustered_vectors.is_some() && !exact_fp32_scan {
             self.search_clustered(request_id, &req, k, &filters).await?
         } else {
-            self.search_shards(request_id, &req, k, &filters, rows)
+            self.search_shards(request_id, &req, k, &filters, rows, transport)
                 .await?
         };
         #[cfg(not(feature = "net"))]
         let (response, exec) = self
-            .search_shards(request_id, &req, k, &filters, rows)
+            .search_shards(request_id, &req, k, &filters, rows, transport)
             .await?;
 
         if req.enumerate_all {
@@ -224,8 +231,9 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
         rows: u64,
+        transport: DenseTransport,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        if self.stream_search {
+        if transport.streams() {
             return self
                 .search_shards_streaming(request_id, req, k, filters, rows)
                 .await;

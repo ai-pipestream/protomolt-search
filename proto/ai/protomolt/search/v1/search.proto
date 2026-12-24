@@ -6612,6 +6612,29 @@ message DenseExecutionOutcome {
   bool policy_qualified = 27;
   // Why the resolved mode differs from the requested one; empty otherwise.
   string fallback_reason = 28;
+  // The transport the dense selection ran over: STREAMING (shards emit
+  // rows above a floor the coordinator shares) or UNARY (each shard
+  // answers once).
+  DenseExecutionShape shape = 29;
+  // Why the selection ran UNARY; UNSPECIFIED when it streamed.
+  DenseUnaryReason unary_reason = 30;
+}
+
+// Why a dense selection ran over the unary transport instead of the
+// streaming one, which is the default (`--stream-search`).
+enum DenseUnaryReason {
+  DENSE_UNARY_REASON_UNSPECIFIED = 0;
+  // The coordinator runs with `--stream-search=false`.
+  DENSE_UNARY_REASON_STREAMING_DISABLED = 1;
+  // The dense leg of an RRF, score blend or cascade composite, which runs
+  // unary leg rounds.
+  DENSE_UNARY_REASON_COMPOSITE_LEG = 2;
+  // The plan selects by staged bit-plane top-k, which exists on the unary
+  // route only.
+  DENSE_UNARY_REASON_STAGED_SELECTION = 3;
+  // The measured policy point that qualified the request was measured on
+  // the unary route, and no streaming point qualified it.
+  DENSE_UNARY_REASON_UNARY_POLICY_POINT = 4;
 }
 
 // One measured point of a dense execution policy

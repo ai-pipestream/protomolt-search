@@ -163,7 +163,8 @@ use dense_execution::provider_mismatch_of;
 pub(crate) use dense_execution::ExactRerankScores;
 pub use dense_execution::FleetVectorIdentity;
 pub(crate) use dense_execution::{
-    clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
+    clustered_scan_execution, dense_status, plan_is_staged, DenseRequestKey, DenseRouteMode,
+    DenseScanExecution, DenseTransport,
 };
 pub use expand_parents::ExpandedDocument;
 use filters::mark_known;

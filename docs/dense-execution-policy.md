@@ -172,8 +172,29 @@ advertising `staged_top_k` fleet-wide.
 segmented shard advertises `staged_top_k` only while the writable tail itself
 holds at least `32,768` eligible rows; after sealing a segment, staging stays
 off until the tail regrows past `32,768` rows. Staged selection is `UNARY`
-only: streaming coordinators do not advertise it, and nodes refuse it on the
-streaming route.
+only: nodes refuse it on the streaming route.
+
+## Transport of a single dense leaf
+
+`--stream-search` is on by default. A single dense leaf on such a
+coordinator streams, unless its plan needs a technique only the unary route
+has; that request runs unary and returns what a unary coordinator returns:
+
+| The plan | Runs | `DenseExecutionOutcome.unary_reason` |
+|---|---|---|
+| anything else | `STREAMING` | `UNSPECIFIED` |
+| `BALANCED` (or a raw `staged_selection`) served by staged top-k | `UNARY` | `STAGED_SELECTION` |
+| `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
+| any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
+| the dense leg of an `RRF`, `SCORE_BLEND` or `CASCADE` composite | `UNARY` | `COMPOSITE_LEG` |
+
+The planner asks the streaming route first. Only when it qualifies no point
+(and the policy did not drift) does it ask the unary route, so a point
+measured on either route keeps serving after the default changed, and a
+drift is counted once. `DenseExecutionOutcome.shape` names the transport
+that ran. `tests/stream_search_default.rs` holds the streamed and unary
+answers to each other and to an exhaustive monolithic reference on shards
+past the 32,768-row bit-plane threshold.
 
 ## optimize()
 

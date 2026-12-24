@@ -110,11 +110,10 @@ both were, and as unavailable in every other case. A primary that reports
 A replica answers for its primary in two kinds of call.
 
 The first is the vector search of a request that is not pinned: a plain
-`Search`, collapsing or not, unary or streamed (on a coordinator with
-`stream_search`), and the vector leg of a cascade. On the unary route the
-replica is asked for the same search once the primary has failed, or beside
-a primary that is slower than the hedge delay. On the streamed route the
-replica is asked once the primary has failed, before it sent anything or in
+`Search`, collapsing or not, unary or streamed, and the vector leg of a
+cascade. On the unary route the replica is asked for the same search once
+the primary has failed, or beside a primary that is slower than the hedge
+delay. On the streamed route (the default for a plain `Search`) the replica is asked once the primary has failed, before it sent anything or in
 the middle of its scan. It runs the whole scan again from the floor the
 request had reached. A row id is a physical locator that each copy numbers
 on its own, so the answer takes the shard's rows from one copy only: the

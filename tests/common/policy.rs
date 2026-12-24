@@ -1,8 +1,12 @@
 //! Checks shared by the suites that install a measured dense policy.
 
-use pipestream_search::dense_policy::{DenseExecutionPolicy, Qualification, RequestKey};
+use pipestream_search::dense_policy::{
+    DenseExecutionPolicy, LiveIdentity, Qualification, RequestKey,
+};
 use pipestream_search::pb::{
-    DenseExecutionMode as Mode, DenseExecutionOutcome, DenseExecutionPolicyDocument, DenseTechnique,
+    DenseExecutionMode as Mode, DenseExecutionOutcome, DenseExecutionPolicyDocument,
+    DenseExecutionShape, DenseFilterStrategy, DensePolicyPoint, DenseScorePrecision,
+    DenseTechnique,
 };
 
 /// `outcome` is what `policy` says `AUTO` does for `key`: its fastest
@@ -45,4 +49,61 @@ pub fn with_staged_faster(mut doc: DenseExecutionPolicyDocument) -> DenseExecuti
         point.exhaustive_p99_us = exhaustive;
     }
     DenseExecutionPolicy::from_document(doc).unwrap()
+}
+
+/// A policy bound to `live` whose two unfiltered `BALANCED` points at `k`
+/// select by staged top-k (measured on the unary route, the only one staged
+/// selection has): quantized output at `q_depth` candidates, FP32 output at
+/// `fp32_depth`.
+pub fn staged_policy(
+    live: &LiveIdentity,
+    k: u32,
+    q_depth: u32,
+    fp32_depth: u32,
+) -> DenseExecutionPolicy {
+    let point = |output: DenseScorePrecision, candidates: u32| DensePolicyPoint {
+        k,
+        filter_selectivity_ppm_min: 1_000_000,
+        filter_selectivity_ppm_max: 1_000_000,
+        candidates,
+        measured_recall_ppm: 995_000,
+        mode: Mode::Balanced as i32,
+        technique: DenseTechnique::BitplaneStaged as i32,
+        selection_precision: DenseScorePrecision::Quantized as i32,
+        output_precision: output as i32,
+        filter_strategy: DenseFilterStrategy::Default as i32,
+        shape: DenseExecutionShape::Unary as i32,
+        approximate_p50_us: 10,
+        approximate_p99_us: 20,
+        exhaustive_p50_us: 100,
+        exhaustive_p99_us: 200,
+        approximate_qps: 1000.0,
+        exhaustive_qps: 100.0,
+        ..Default::default()
+    };
+    let hosts = vec![pipestream_search::dense_policy::local_host_profile()];
+    DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
+        format_version: pipestream_search::dense_policy::FORMAT_VERSION,
+        policy_id: "staged-v2".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        provider_backend: live.provider_backend.clone(),
+        scoring_fingerprint: live.scoring_fingerprint.clone(),
+        corpus_generation: live.corpus_generation,
+        corpus_rows: live.corpus_rows,
+        deleted_docs: live.deleted_docs,
+        corpus_fingerprint: live.corpus_fingerprint.clone(),
+        dimensions: live.dimensions,
+        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
+        target_recall_ppm: 950_000,
+        hardware_fingerprint: pipestream_search::dense_policy::fleet_fingerprint(&hosts),
+        node_count: 1,
+        hosts,
+        points: vec![
+            point(DenseScorePrecision::Quantized, q_depth),
+            point(DenseScorePrecision::Fp32, fp32_depth),
+        ],
+        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
+        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
+    })
+    .unwrap()
 }

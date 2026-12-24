@@ -28,7 +28,6 @@ use tonic::Request;
 
 use common::faulty_node::{serve_faulty, Faults};
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
-use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
