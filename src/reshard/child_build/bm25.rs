@@ -319,7 +319,7 @@ pub(in crate::reshard) fn write_store_range(
     };
     let schema = ChildSchema {
         bm25_fields: Some(&tables.fields),
-        pinned_fingerprints: Some(&tables.fingerprints),
+        pinned_fingerprints: Some(tables.analysis.fingerprints()),
         binding: reader.binding(),
         derived: reader.derived(),
         columns: Some(&tables.columns),

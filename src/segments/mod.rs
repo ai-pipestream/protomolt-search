@@ -41,7 +41,7 @@ mod summary;
 mod tests;
 mod validate;
 
-pub(crate) use analysis::agree_on_analysis;
+pub(crate) use analysis::{has_text, TextAnalysis};
 #[cfg(test)]
 pub(crate) use artifact::FAIL_SET_SYNC;
 use artifact::{copy_artifact, digest_file, verify_artifact, write_json_atomic};
@@ -152,7 +152,7 @@ pub struct OpenedSegmentSet {
     binding: Option<StoredBinding>,
     declaration: Option<crate::pb::storage::IndexGenerationDeclaration>,
     /// The analyzer fingerprint the segments agree on for each text field.
-    analysis: Vec<u64>,
+    analysis: TextAnalysis,
     manifest: SegmentSetManifest,
     /// Shared with the set this one was published from: a segment that
     /// is already open and verified stays open across a publish.

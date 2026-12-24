@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::postings::StoredDerived;
-use crate::segments::{agree_on_analysis, OpenedSegmentSet};
+use crate::segments::OpenedSegmentSet;
 use crate::wal::WalManifest;
 
 use super::child_build::manifest_derived;
@@ -82,11 +82,12 @@ fn require_same_tables(
             this.fields, first.fields
         ));
     }
-    if !agree_on_analysis(&mut first.fingerprints, &this.fingerprints) {
+    if !first.analysis.admit(&this.analysis) {
         return Err(format!(
             "{what}: analysis fingerprints {:?} differ from the first source's \
              {:?}; a child cannot mix analyzers, split from the logs to re-analyze",
-            this.fingerprints, first.fingerprints
+            this.analysis.fingerprints(),
+            first.analysis.fingerprints()
         ));
     }
     if first.position_fields != this.position_fields {

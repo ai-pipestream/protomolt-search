@@ -190,16 +190,43 @@ impl SegmentedShard {
     /// Record field `f`'s analyzer fingerprint on the tail, refusing a
     /// contradiction with the sealed parts or the tail's own record.
     pub fn set_analysis_fingerprint(&mut self, f: usize, fingerprint: u64) -> Result<(), String> {
-        let held = self.sealed_analysis_fingerprint(f);
-        if held != 0 && fingerprint != 0 && held != fingerprint {
-            return Err(format!(
-                "field {:?} was sealed under analyzer fingerprint {held:#x}; this ingest \
-                 analyzes under {fingerprint:#x}; the two differ in term identity or corpus \
-                 sentence language",
-                self.tail.field_name(f)
-            ));
+        let name = self.tail.field_name(f);
+        match self.sealed_analysis_fingerprint(f) {
+            0 if fingerprint != 0 && self.sealed_text_is_unnamed(f) => {
+                return Err(format!(
+                    "field {name:?} has sealed text that names no analyzer; this ingest \
+                     analyzes under {fingerprint:#x}, and the two can differ in term identity"
+                ))
+            }
+            held if held != 0 && fingerprint == 0 => {
+                return Err(format!(
+                    "field {name:?} was sealed under analyzer fingerprint {held:#x}; this \
+                     ingest names no analyzer, and the two can differ in term identity"
+                ))
+            }
+            held if held != 0 && held != fingerprint => {
+                return Err(format!(
+                    "field {name:?} was sealed under analyzer fingerprint {held:#x}; this \
+                     ingest analyzes under {fingerprint:#x}; the two differ in term identity \
+                     or corpus sentence language"
+                ))
+            }
+            _ => {}
         }
         self.tail.set_analysis_fingerprint(f, fingerprint)
+    }
+
+    /// Whether the sealed or the frozen rows have text in field `f` that
+    /// names no analyzer.
+    fn sealed_text_is_unnamed(&self, f: usize) -> bool {
+        let unnamed = |store: &Bm25Store| {
+            store.analysis_fingerprint(f) == 0 && crate::segments::has_text(&store.field(f))
+        };
+        self.set.leaves_analysis_unnamed(f)
+            || self
+                .frozen
+                .as_ref()
+                .is_some_and(|part| unnamed(&part.store))
     }
 
     pub fn binding(&self) -> Option<&StoredBinding> {

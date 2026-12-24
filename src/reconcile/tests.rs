@@ -167,7 +167,7 @@ fn a_child_that_took_a_title_later_can_be_read() {
         catalog.append(segment).unwrap();
     }
     let (_, tables) = rows::open_child(&root.join("child.segments")).unwrap();
-    assert_eq!(tables.fingerprints, [5, 7]);
+    assert_eq!(tables.analysis.fingerprints(), [5, 7]);
     std::fs::remove_dir_all(root).unwrap();
 }
 

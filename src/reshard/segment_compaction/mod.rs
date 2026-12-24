@@ -119,7 +119,7 @@ pub fn compact_segments_partitioned(
         manifest: &manifest,
         schema: super::child_build::ChildSchema {
             bm25_fields: Some(&shape.tables.fields),
-            pinned_fingerprints: Some(&shape.tables.fingerprints),
+            pinned_fingerprints: Some(shape.tables.analysis.fingerprints()),
             binding: Some(&binding),
             derived: shape.derived.as_ref(),
             columns: Some(&shape.tables.columns),

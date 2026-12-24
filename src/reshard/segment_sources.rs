@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::pb::wal::wal_record;
-use crate::segments::agree_on_analysis;
+use crate::segments::TextAnalysis;
 use crate::wal::{self, RecordReader, WalManifest};
 
 use super::replay::read_gen_manifest;
@@ -47,7 +47,7 @@ impl SegmentSourceShard {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceTables {
     pub(crate) fields: Vec<String>,
-    pub(crate) fingerprints: Vec<u64>,
+    pub(crate) analysis: TextAnalysis,
     pub(crate) position_fields: Vec<String>,
     pub(crate) sentence_fields: Vec<String>,
     pub(crate) columns: ColumnTables,
@@ -62,7 +62,7 @@ impl SourceTables {
             && self.position_fields == segment.position_fields
             && self.sentence_fields == segment.sentence_fields
             && self.columns == segment.columns
-            && agree_on_analysis(&mut self.fingerprints, &segment.fingerprints)
+            && self.analysis.admit(&segment.analysis)
     }
 }
 
@@ -70,9 +70,6 @@ impl SourceTables {
 pub(crate) fn segment_tables(bm25: &crate::postings::Bm25Reader) -> SourceTables {
     let fields: Vec<String> = (0..bm25.field_count())
         .map(|f| bm25.field_name(f).to_string())
-        .collect();
-    let fingerprints: Vec<u64> = (0..bm25.field_count())
-        .map(|f| bm25.analysis_fingerprint(f))
         .collect();
     let position_fields: Vec<String> = (0..bm25.field_count())
         .filter(|&f| bm25.field_has_positions(f))
@@ -113,7 +110,7 @@ pub(crate) fn segment_tables(bm25: &crate::postings::Bm25Reader) -> SourceTables
     };
     SourceTables {
         fields,
-        fingerprints,
+        analysis: TextAnalysis::of(bm25),
         position_fields,
         sentence_fields,
         columns,
@@ -368,7 +365,7 @@ mod tests {
     fn a_segment_with_other_tables_is_not_admitted() {
         let tables = SourceTables {
             fields: vec!["body".into()],
-            fingerprints: vec![5],
+            analysis: TextAnalysis::default(),
             position_fields: Vec::new(),
             sentence_fields: Vec::new(),
             columns: ColumnTables::default(),

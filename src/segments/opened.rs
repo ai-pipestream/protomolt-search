@@ -16,7 +16,13 @@ impl OpenedSegmentSet {
     /// The analyzer fingerprint the segments agree on for text field `f`,
     /// 0 while none of them names one.
     pub fn analysis_fingerprint(&self, f: usize) -> u64 {
-        self.analysis.get(f).copied().unwrap_or(0)
+        let fingerprints = self.analysis.fingerprints();
+        fingerprints.get(f).copied().unwrap_or(0)
+    }
+
+    /// Whether the segments have text in field `f` that names no analyzer.
+    pub(crate) fn leaves_analysis_unnamed(&self, f: usize) -> bool {
+        self.analysis.leaves_unnamed(f)
     }
 
     /// Whether segment `i` is the same opened segment as `other`'s
