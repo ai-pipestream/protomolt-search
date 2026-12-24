@@ -463,7 +463,7 @@ impl HnswIndex {
                     (index, query),
                     n2r,
                     (prune, &mut floor),
-                    None,
+                    (None, None),
                     sink,
                     control,
                 );
