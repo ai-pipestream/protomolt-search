@@ -397,3 +397,53 @@ fn a_stop_past_the_deterministic_end_never_costs_a_deterministic_row() {
     }
     assert!(walked_on > 0, "no walk went past its end");
 }
+
+/// The phase takes at most the bound's expansions, and one
+/// more is taken when the bound allows it.
+#[test]
+fn an_opportunistic_phase_keeps_to_its_bound() {
+    let (vectors, queries) = corpus_with_queries(ROWS, 6, DIM, 0x2527);
+    let index = built(&vectors, DIM, BuildMode::FixedOrder);
+    let mut reached = 0;
+    for query in queries.as_chunks::<DIM>().0 {
+        let options = || pruning().with_prune_floor(prune_floor(&index, query));
+        let baseline = stop_at(&index, query, options(), None).polls;
+        for hops in [1, 2, HOPS] {
+            let walked = options().with_opportunistic_hops(hops);
+            let extra = stop_at(&index, query, walked, None).polls - baseline;
+            assert!(extra <= hops, "{extra} expansions past a bound of {hops}");
+            reached += usize::from(extra == hops);
+        }
+    }
+    assert!(reached > 0, "no walk reached its bound");
+}
+
+/// A stop in the first of two queries' phases leaves the second
+/// query unanswered, so the stream must not report itself completed.
+#[test]
+fn a_late_stop_before_the_last_query_abandons_the_stream() {
+    let (vectors, queries) = corpus_with_queries(ROWS, 6, DIM, 0x2527);
+    let index = built(&vectors, DIM, BuildMode::FixedOrder);
+    let mut tested = 0;
+    for query in queries.as_chunks::<DIM>().0 {
+        let options = || pruning().with_prune_floor(prune_floor(&index, query));
+        let walked = || options().with_opportunistic_hops(HOPS);
+        let baseline = stop_at(&index, query, options(), None).polls;
+        if stop_at(&index, query, walked(), None).polls <= baseline {
+            continue;
+        }
+        let two = [query.as_slice(), query.as_slice()].concat();
+        let stopped = stop_at(&index, &two, walked(), Some(baseline + 1));
+        assert!(
+            !stopped.summary.completed,
+            "the second query was never answered"
+        );
+        assert_eq!(
+            stopped.polls,
+            baseline + 1,
+            "the walk went on after the stop"
+        );
+        tested += 1;
+    }
+    assert!(tested > 0, "no walk went past its end");
+}
