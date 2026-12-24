@@ -118,8 +118,11 @@ async fn a_graph_walk_returns_whole_documents_scored_like_a_full_scan() {
         let outranks = group.hits.iter().any(|h| {
             !h.in_pool && (h.score > rep.score || (h.score == rep.score && h.doc_id < rep.doc_id))
         });
-        assert_eq!(group.pool_missed_best_chunk, outranks);
+        assert_eq!(group.pool_missed_best_chunk, Some(outranks));
         let best = group.hits.iter().map(|h| h.score).fold(f32::MIN, f32::max);
-        assert_eq!(group.best_chunk_score.to_bits(), best.to_bits());
+        assert_eq!(
+            group.best_chunk_score.map(f32::to_bits),
+            Some(best.to_bits())
+        );
     }
 }

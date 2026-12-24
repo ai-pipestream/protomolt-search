@@ -140,7 +140,7 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup toolchain install 1.98.0 --profile minimal
+          rustup toolchain install 1.98.0 --profile minimal --component clippy
           rustup default 1.98.0
           rustup target add aarch64-linux-android x86_64-linux-android \
             aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
@@ -186,8 +186,11 @@ jobs:
       - name: Doc tests
         run: cargo test --locked --no-fail-fast --doc
 
-      - name: Examples compile
-        run: cargo check --locked --examples
+      # Also the compile check of the examples: --all-targets covers the
+      # library, the binaries, the tests and the examples. An earlier run
+      # left the checked dependencies in the shared target dir.
+      - name: Clippy, examples included
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Android and iOS compile gates
         run: scripts/check-mobile.sh

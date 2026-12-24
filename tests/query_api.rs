@@ -75,3 +75,5 @@ mod shard_faults;
 mod shard_loss;
 #[path = "query_api/stack_depth.rs"]
 mod stack_depth;
+#[path = "query_api/streamed_failover.rs"]
+mod streamed_failover;

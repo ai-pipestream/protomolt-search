@@ -5,7 +5,8 @@
 
 use super::*;
 use pipestream_search::pb::{
-    CollapseSpec, DocumentChunkOrder, DocumentMode, QueryIssueReason, QueryStage, QueryStatus,
+    BlendScore, CollapseSpec, DocumentChunkOrder, DocumentMode, QueryIssueReason, QueryStage,
+    QueryStatus,
 };
 use tonic::Code;
 
@@ -170,6 +171,61 @@ async fn a_shard_lost_before_expansion_is_not_asked_and_leaves_no_document_whole
     };
     assert_eq!(issue.shard, Some(1));
     assert_ne!(issue.stage, QueryStage::DocumentExpansion as i32);
+}
+
+/// RRF and blend go on without a shard lost in expansion; decomposed
+/// scoring needs every shard, so the loss fails its document query too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fused_selection_loses_a_shard_in_expansion_unless_it_needs_every_shard() {
+    use selection_score_strategy::Strategy;
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator();
+    for strategy in [
+        Strategy::Rrf(RrfScore::default()),
+        Strategy::ScoreBlend(BlendScore::default()),
+        Strategy::Decomposed(DecomposedScore::default()),
+    ] {
+        let fused = |allow_partial_results| {
+            let mut request = documents(&fleet.qvec, allow_partial_results);
+            request.selection_k = 8;
+            request.selection = Some(SelectionQuery {
+                node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
+                    operator: SelectionOperator::Or as i32,
+                    clauses: vec![dense_leaf("vec", &fleet.qvec), lexical_leaf("lex", "zebra")],
+                    scoring: Some(SelectionScoreStrategy {
+                        strategy: Some(strategy.clone()),
+                    }),
+                })),
+            });
+            request
+        };
+        let whole = groups(&query(&coordinator, fused(Some(true))).await.unwrap());
+        assert!(whole.iter().any(|(parent, _, _)| shard_of(*parent) == 1));
+        assert!(whole.iter().all(|(_, complete, _)| *complete));
+        fleet.faults.refuse("ExpandParents", Code::Unavailable);
+        let lenient = query(&coordinator, fused(Some(true))).await;
+        let strict = query(&coordinator, fused(Some(false))).await.unwrap_err();
+        fleet.faults.heal();
+        assert_eq!(strict.code(), Code::Unavailable, "{strategy:?}");
+        if matches!(strategy, Strategy::Decomposed(_)) {
+            assert_eq!(lenient.unwrap_err().code(), Code::Unavailable);
+            continue;
+        }
+        let partial = lenient.unwrap_or_else(|status| panic!("{strategy:?}: {status:?}"));
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{strategy:?}");
+        let [issue] = partial.issues.as_slice() else {
+            panic!("{strategy:?}: one lost shard, got {:?}", partial.issues);
+        };
+        assert_eq!(issue.shard, Some(1));
+        assert_eq!(issue.stage, QueryStage::DocumentExpansion as i32);
+        let expected: Vec<(u64, bool, Vec<u64>)> = whole
+            .into_iter()
+            .filter(|(parent, _, _)| shard_of(*parent) == 0)
+            .map(|(parent, _, chunks)| (parent, false, chunks))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(groups(&partial), expected, "{strategy:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
