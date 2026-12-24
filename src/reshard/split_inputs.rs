@@ -10,7 +10,7 @@ use crate::wal::{self, WalManifest};
 use super::child_build::{manifest_derived, ChildSchema};
 use super::child_catalog::sealed;
 use super::replay::{
-    read_gen_manifest, read_gens_binding, replay_buckets, require_backend_config,
+    read_gen_manifest, read_gens_binding, replay_buckets_through, require_backend_config,
     require_complete_history, same_backend_config, Replay,
 };
 use super::{ChildImage, ColumnTables, ReshardOutput, WalCutoff};
@@ -145,10 +145,11 @@ fn reached_clock(gen: &Path) -> Result<u64, String> {
     Ok(clocked.last().map_or(0, |record| record.clock))
 }
 
-/// Every input replayed whole into one replay, with the clock each
-/// input's log had reached: a live catch-up resumes strictly after it.
-/// A source that still takes writes can bind after `inputs` was checked,
-/// so `inputs` takes the binding again once the cutoffs are fixed.
+/// Every input replayed into one replay up to the clock its log had
+/// reached, and those clocks: a live catch-up resumes strictly after them,
+/// so a row the source takes meanwhile is the catch-up's to bring.
+/// The source can also bind after `inputs` was checked, so `inputs` takes
+/// the binding again once the cutoffs are fixed.
 pub(super) fn replay_clocked(
     inputs: &mut SplitInputs,
     gens: &[PathBuf],
@@ -158,20 +159,22 @@ pub(super) fn replay_clocked(
     let mut replay = Replay::default();
     for gen in gens {
         let current = read_gen_manifest(gen)?;
+        let high_watermark = reached_clock(gen)?;
         cutoffs.push(WalCutoff {
             generation: current.generation,
-            high_watermark: reached_clock(gen)?,
+            high_watermark,
         });
         #[cfg(test)]
         if let Some(step) = AFTER_CUTOFF.take() {
             step();
         }
-        replay_buckets(
+        replay_buckets_through(
             gen,
             0..current.bucket_count,
             current.bucket_count as usize,
             current.dim as usize,
             vectors_only,
+            high_watermark,
             &mut replay,
         )?;
     }
