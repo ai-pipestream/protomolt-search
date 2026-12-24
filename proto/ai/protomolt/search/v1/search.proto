@@ -7688,6 +7688,15 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // Why the node holds this shard's files but could not open them at its
+  // last start (an unreadable record, a damaged log, a listener that did
+  // not bind). Empty for a shard that serves. A report with `closed` set
+  // names only `shard_id` (and `collection`); every other field is left
+  // unset, since the node may not be able to read them. The authority
+  // marks its copy of the shard on that node not ready, keeps the rest of
+  // what it knew, and lists the reason in the plan, so no route points at
+  // the copy until the node reports it open again.
+  string closed = 18;
 }
 
 message ReportShardRequest {

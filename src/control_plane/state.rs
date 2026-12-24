@@ -110,6 +110,10 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// Why the node could not open this copy at its last start; empty
+    /// while it serves. A closed copy is never ready.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) closed: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

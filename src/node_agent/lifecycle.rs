@@ -27,27 +27,33 @@ impl NodeAgent {
     /// grants a lease), renew a third of the granted lease after the
     /// request that granted it, report on the timer and after every
     /// flush, and run the worker every reconcile interval. Each loop
-    /// ends when `shutdown` turns true. A data directory in the layout
-    /// from before collection roots fails here, before the agent
-    /// registers ([`super::check_data_dir_layout`]).
+    /// ends when `shutdown` turns true. What concerns the whole data
+    /// directory fails here, before anything opens or registers: the
+    /// layout from before collection roots ([`super::check_data_dir_layout`]),
+    /// a shards directory that cannot be read or holds a file, a record
+    /// of another collection. The placed shards open before the agent
+    /// registers, so its first reports name every shard that did not.
     pub fn start(
         &self,
         shutdown: watch::Receiver<bool>,
     ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
-        super::check_data_dir_layout(&self.inner.config.data_dir)?;
+        self.scan_placed()?;
         let agent = self.clone();
         Ok(vec![tokio::spawn(async move { agent.run(shutdown).await })])
     }
 
     async fn run(self, mut shutdown: watch::Receiver<bool>) {
-        // Registration first; the other loops wait for it.
+        let node_id = &self.inner.config.node_id;
+        // Checked by `start`; a data directory changed since then stops
+        // the agent before it registers.
+        if let Err(error) = self.open_placed().await {
+            eprintln!("node {node_id:?}: {error}; not registering");
+            return;
+        }
+        // Registration next; the other loops wait for it.
         let Some((sent, lease_ms)) = self.register_until_granted(&mut shutdown).await else {
             return;
         };
-        let node_id = &self.inner.config.node_id;
-        if let Err(error) = self.open_placed().await {
-            eprintln!("node {node_id:?}: {error}");
-        }
         if let Err(error) = self.report_all().await {
             eprintln!("node {node_id:?}: report: {error}");
         }

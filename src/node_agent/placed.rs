@@ -10,40 +10,99 @@ use crate::node::NodeServiceImpl;
 
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
+/// A placed shard found at start: its directory name, and its record or
+/// the reason it cannot be read.
+pub(super) type Scanned = (String, Result<PlacedShard, String>);
+
+/// Whether an entry under `shards/` can be read, or why not.
+type Readable = Result<(), String>;
+
 impl NodeAgent {
     /// Reopen and serve every shard the worker placed under the data
-    /// directory before (a restart resumes them where they were).
+    /// directory before (a restart resumes them where they were). A shard
+    /// that does not open (an unreadable record or entry, damaged files, a
+    /// listener that does not bind) is closed by name ([`Self::closed_shards`])
+    /// and the others still open. Fails, opening nothing, on what concerns
+    /// the whole data directory: the old shared layout, a shards directory
+    /// that cannot be read or holds a file, or a record of another
+    /// collection under this root. Returns the shards opened.
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
+        let found = self.scan_placed()?;
+        let mut opened = Vec::new();
+        for (shard_id, record) in found {
+            let placed = match record {
+                Ok(placed) => placed,
+                Err(reason) => {
+                    self.close_shard(&shard_id, reason, None);
+                    continue;
+                }
+            };
+            let port = (placed.port != 0).then_some(placed.port);
+            if placed.shard_id != shard_id {
+                let reason = format!(
+                    "its placed.toml names shard {:?}, not the directory's name",
+                    placed.shard_id
+                );
+                self.close_shard(&shard_id, reason, port);
+                continue;
+            }
+            match self.serve_placed(placed).await {
+                Ok(_) => opened.push(shard_id),
+                Err(reason) => self.close_shard(&shard_id, reason, port),
+            }
+        }
+        Ok(opened)
+    }
+
+    /// The placed shards under this agent's root, by directory name, each
+    /// with its record or the reason it cannot be read. Fails on what
+    /// concerns the whole data directory (see [`Self::open_placed`]).
+    pub(super) fn scan_placed(&self) -> Result<Vec<Scanned>, String> {
         let data_dir = &self.inner.config.data_dir;
         super::layout::check_data_dir_layout(data_dir)?;
         let shards = self.root()?.join(super::state::SHARDS_DIR);
         std::fs::create_dir_all(&shards)
             .map_err(|e| format!("create {}: {e}", shards.display()))?;
-        let mut opened = Vec::new();
-        let mut entries = placed_dirs(&shards)?;
-        entries.sort();
-        for dir in entries {
-            let placed = PlacedShard::load(&dir)?.expect("checked above");
-            if placed.collection != self.inner.config.collection {
-                return Err(format!(
-                    "{} names collection {:?}, but it is under the root of collection {:?}; \
-                     move it under {}",
-                    PlacedShard::path(&dir).display(),
-                    placed.collection,
-                    self.inner.config.collection,
-                    super::collection_root(data_dir, &placed.collection)?
-                        .join(super::state::SHARDS_DIR)
-                        .display()
-                ));
+        let mut found = Vec::new();
+        for (dir, readable) in placed_dirs(&shards)? {
+            let shard_id = dir
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let record = readable.and_then(|()| match PlacedShard::load(&dir) {
+                Ok(Some(placed)) => Ok(placed),
+                Ok(None) => Err(format!("{} is gone", PlacedShard::path(&dir).display())),
+                Err(error) => Err(error),
+            });
+            if let Ok(placed) = &record {
+                self.refuse_other_collection(&dir, placed)?;
             }
-            self.serve_placed(placed).await?;
-            opened.push(
-                dir.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            );
+            found.push((shard_id, record));
         }
-        Ok(opened)
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
+    }
+
+    /// A record of another collection under this agent's root was put
+    /// there by hand, and the whole directory is suspect.
+    fn refuse_other_collection(
+        &self,
+        dir: &std::path::Path,
+        placed: &PlacedShard,
+    ) -> Result<(), String> {
+        if placed.collection == self.inner.config.collection {
+            return Ok(());
+        }
+        Err(format!(
+            "{} names collection {:?}, but it is under the root of collection {:?}; \
+             move it under {}",
+            PlacedShard::path(dir).display(),
+            placed.collection,
+            self.inner.config.collection,
+            super::collection_root(&self.inner.config.data_dir, &placed.collection)?
+                .join(super::state::SHARDS_DIR)
+                .display()
+        ))
     }
 
     /// Open (or create) the placed shard's files and put them on a
@@ -102,6 +161,7 @@ impl NodeAgent {
             connections: Some(connections),
             signal_lane,
         };
+        self.reopened(&shard.shard_id);
         self.shards().insert(shard.shard_id.clone(), shard);
         Ok(addr)
     }
@@ -161,7 +221,8 @@ impl NodeAgent {
                 .await
                 .map_err(|error| refusal(placed.port, error));
         }
-        let held = self.listener_ports();
+        let mut held = self.listener_ports();
+        held.extend(self.reserved_ports(&placed.shard_id));
         for port in (base.port()..=u16::MAX).filter(|port| !held.contains(port)) {
             match tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), port)).await {
                 Ok(listener) => return Ok(listener),
@@ -255,21 +316,30 @@ impl NodeAgent {
     }
 }
 
-/// The directories under `shards` that hold a placed record. An entry
-/// that is not a readable directory (a dangling link, a file) fails by
-/// name: a shard there would be left closed without a word. A directory
-/// without a record is a placement that stopped before writing it, and
-/// is passed over as before.
-fn placed_dirs(shards: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+/// The directories under `shards` that hold a placed record, each with
+/// whether it can be read. An entry that cannot be read (a dangling link,
+/// as a disk that is not mounted leaves) is a shard that cannot open, and
+/// is closed by name. A file under `shards` is not a shard and fails the
+/// open. A directory without a record is a placement that stopped before
+/// writing it, and is passed over as before.
+fn placed_dirs(shards: &std::path::Path) -> Result<Vec<(PathBuf, Readable)>, String> {
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(shards).map_err(|e| format!("read {}: {e}", shards.display()))? {
         let path = entry
             .map_err(|e| format!("read {}: {e}", shards.display()))?
             .path();
-        let is_dir = std::fs::metadata(&path)
-            .map_err(|e| format!("placed shard entry {} cannot be read: {e}", path.display()))?
-            .is_dir();
-        if !is_dir {
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                let reason = format!(
+                    "placed shard entry {} cannot be read: {error}",
+                    path.display()
+                );
+                dirs.push((path, Err(reason)));
+                continue;
+            }
+        };
+        if !meta.is_dir() {
             return Err(format!(
                 "placed shard entry {} is not a directory; only shard directories belong \
                  under {}",
@@ -278,7 +348,7 @@ fn placed_dirs(shards: &std::path::Path) -> Result<Vec<PathBuf>, String> {
             ));
         }
         if PlacedShard::path(&path).exists() {
-            dirs.push(path);
+            dirs.push((path, Ok(())));
         } else {
             eprintln!(
                 "{}: no placed record (a placement that stopped before writing it); not opened",

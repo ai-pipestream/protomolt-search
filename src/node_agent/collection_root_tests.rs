@@ -302,11 +302,11 @@ async fn names_that_differ_only_by_case_fail_a_new_placement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A log that names no collection under a named root fails the open: the
-/// agent always names the log of a shard it places, so the log was put
-/// there by hand and is not adopted.
+/// A log that names no collection under a named root closes its shard by
+/// name: the agent always names the log of a shard it places, so the log
+/// was put there by hand and is not adopted.
 #[tokio::test]
-async fn an_unnamed_log_under_a_named_root_fails_the_open() {
+async fn an_unnamed_log_under_a_named_root_closes_the_shard() {
     let dir = data_dir("unnamed-placed-log");
     let books = collection_agent(&dir, "books", &NodeConfig::default());
     books.serve_placed(placement("s0", "books")).await.unwrap();
@@ -320,7 +320,8 @@ async fn an_unnamed_log_under_a_named_root_fails_the_open() {
     manifest.collection.clear();
     crate::wal::write_manifest(&gen_dir, &manifest).unwrap();
     let again = collection_agent(&dir, "books", &NodeConfig::default());
-    let error = again.open_placed().await.unwrap_err();
+    assert!(again.open_placed().await.unwrap().is_empty());
+    let error = &again.closed_shards()["s0"].reason;
     assert!(
         error.contains("names no collection, but it is under the root of collection \"books\""),
         "{error}"

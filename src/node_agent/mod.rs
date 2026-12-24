@@ -9,6 +9,9 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+mod closed;
+#[cfg(test)]
+mod closed_tests;
 #[cfg(test)]
 mod collection_root_tests;
 mod connections;
@@ -43,6 +46,7 @@ use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
+pub use self::closed::ClosedShard;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 pub use self::layout::check_data_dir_layout;
 use self::state::{check_path_component, retired_marker};
@@ -185,6 +189,11 @@ struct Inner {
     unranged: Mutex<BTreeSet<String>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
+    /// Placed shards whose files did not open, by shard id.
+    closed: Mutex<BTreeMap<String, ClosedShard>>,
+    /// The ports the last plan lists for this node's shards, with the
+    /// shard each belongs to.
+    plan_ports: Mutex<BTreeMap<u16, String>>,
 }
 
 /// The node's membership: lease, reports, and the worker.
@@ -219,6 +228,8 @@ impl NodeAgent {
                 unhandled: Mutex::new(BTreeSet::new()),
                 unranged: Mutex::new(BTreeSet::new()),
                 before_complete: Mutex::new(None),
+                closed: Mutex::new(BTreeMap::new()),
+                plan_ports: Mutex::new(BTreeMap::new()),
             }),
         }
     }

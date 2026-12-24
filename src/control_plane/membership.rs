@@ -153,32 +153,10 @@ impl DurableControlPlane {
         if replica.shard_id.trim().is_empty() {
             return Err(Status::invalid_argument("shard report needs shard_id"));
         }
-        let role = match ShardReplicaRole::try_from(replica.role) {
-            Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
-            Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
-            _ => {
-                return Err(Status::invalid_argument(
-                    "shard report needs PRIMARY or REPLICA role",
-                ))
-            }
-        };
-        if replica.hash_lo > replica.hash_hi {
-            return Err(Status::invalid_argument(
-                "shard report hash range is inverted",
-            ));
+        if !replica.closed.is_empty() {
+            return self.report_closed(&request.node_id, request.lease_token, replica, now);
         }
-        if replica.tombstones > replica.rows {
-            return Err(Status::invalid_argument(
-                "shard tombstone count exceeds physical rows",
-            ));
-        }
-        crate::slot_range::check_reported(
-            &format!("shard {:?}", replica.shard_id),
-            replica.slot_offset,
-            replica.slot_limit,
-            replica.rows,
-        )
-        .map_err(Status::invalid_argument)?;
+        let role = Self::checked_report(&replica)?;
         let mut state = self.lock_state()?;
         let revision = state
             .revision
@@ -216,9 +194,94 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint,
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                closed: String::new(),
             },
         );
         state.revision = revision;
+        if let Err(error) = self.persist_locked(&state) {
+            *state = before;
+            return Err(Status::internal(error));
+        }
+        Ok(())
+    }
+
+    /// The role of a reported open copy, once its fields are consistent.
+    fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
+        let role = match ShardReplicaRole::try_from(replica.role) {
+            Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
+            Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
+            _ => {
+                return Err(Status::invalid_argument(
+                    "shard report needs PRIMARY or REPLICA role",
+                ))
+            }
+        };
+        if replica.hash_lo > replica.hash_hi {
+            return Err(Status::invalid_argument(
+                "shard report hash range is inverted",
+            ));
+        }
+        if replica.tombstones > replica.rows {
+            return Err(Status::invalid_argument(
+                "shard tombstone count exceeds physical rows",
+            ));
+        }
+        crate::slot_range::check_reported(
+            &format!("shard {:?}", replica.shard_id),
+            replica.slot_offset,
+            replica.slot_limit,
+            replica.rows,
+        )
+        .map_err(Status::invalid_argument)?;
+        Ok(role)
+    }
+
+    /// A copy the node holds files of but could not open: mark the copy
+    /// this plane recorded for that node not ready and keep the reason,
+    /// so the next topology routes nothing to it. The rest of the record
+    /// stays as last reported, since the node may not be able to read it.
+    /// A copy this plane never recorded on the node needs no change.
+    fn report_closed(
+        &self,
+        node_id: &str,
+        lease_token: u64,
+        replica: ShardReplicaState,
+        now: u64,
+    ) -> Result<(), Status> {
+        let only_named = ShardReplicaState {
+            shard_id: replica.shard_id.clone(),
+            closed: replica.closed.clone(),
+            collection: replica.collection.clone(),
+            node_id: replica.node_id.clone(),
+            ..Default::default()
+        };
+        if replica != only_named {
+            return Err(Status::invalid_argument(format!(
+                "a report of closed shard {:?} names only the shard; it carries other fields",
+                replica.shard_id
+            )));
+        }
+        let mut state = self.lock_state()?;
+        let before = state.clone();
+        Self::validate_lease(&mut state, node_id, lease_token, now)?;
+        if !replica.node_id.is_empty() && replica.node_id != node_id {
+            return Err(Status::invalid_argument(
+                "shard report node_id differs from the lease owner",
+            ));
+        }
+        let key = replica_key(&replica.shard_id, node_id);
+        let Some(stored) = state.replicas.get_mut(&key) else {
+            return Ok(());
+        };
+        if !stored.ready && stored.closed == replica.closed {
+            return Ok(());
+        }
+        stored.ready = false;
+        stored.closed = replica.closed;
+        state.revision = state
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
         if let Err(error) = self.persist_locked(&state) {
             *state = before;
             return Err(Status::internal(error));

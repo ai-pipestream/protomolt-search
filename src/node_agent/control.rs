@@ -132,13 +132,15 @@ impl NodeAgent {
     /// `GetClusterPlan` for this agent's collection.
     pub async fn plan(&self) -> Result<ClusterPlan, String> {
         let mut control = self.control().await?;
-        Ok(control
+        let plan = control
             .get_cluster_plan(GetClusterPlanRequest {
                 collection: self.inner.config.collection.clone(),
             })
             .await
             .map_err(|e| format!("get cluster plan: {e}"))?
-            .into_inner())
+            .into_inner();
+        self.remember_plan_ports(&plan);
+        Ok(plan)
     }
 
     /// `CompletePlacementAction` under this node's lease: the outer error
@@ -217,6 +219,7 @@ impl NodeAgent {
         };
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
+            closed: String::new(),
             shard_id: shard.shard_id.clone(),
             node_id: node_id.clone(),
             addr: shard.addr.clone(),
@@ -270,13 +273,28 @@ impl NodeAgent {
         let Some(replica) = self.replica_state(&shard, plan).await? else {
             return Ok(false);
         };
+        let request = ReportShardRequest {
+            node_id: self.inner.config.node_id.clone(),
+            lease_token: 0,
+            replica: Some(replica),
+            collection: self.inner.config.collection.clone(),
+        };
+        self.send_report(shard_id, request).await?;
+        Ok(true)
+    }
+
+    /// Send one shard report under the current lease, registering again
+    /// once when the plane no longer knows the lease.
+    pub(super) async fn send_report(
+        &self,
+        shard_id: &str,
+        request: ReportShardRequest,
+    ) -> Result<(), String> {
         let token = self.lease_token().await?;
         let mut control = self.control().await?;
         let request = ReportShardRequest {
-            node_id: self.inner.config.node_id.clone(),
             lease_token: token,
-            replica: Some(replica),
-            collection: self.inner.config.collection.clone(),
+            ..request
         };
         match control.report_shard(request.clone()).await {
             Ok(_) => {}
@@ -296,10 +314,11 @@ impl NodeAgent {
             Err(status) => return Err(format!("report shard {shard_id:?}: {status}")),
         }
         self.inner.stats.reports.fetch_add(1, Ordering::Relaxed);
-        Ok(true)
+        Ok(())
     }
 
-    /// Report every served shard.
+    /// Report every served shard, then every closed one. Returns how many
+    /// served shards were reported.
     pub async fn report_all(&self) -> Result<usize, String> {
         let plan = self.plan().await?;
         let mut reported = 0;
@@ -308,6 +327,7 @@ impl NodeAgent {
                 reported += 1;
             }
         }
+        self.report_closed().await?;
         Ok(reported)
     }
 }

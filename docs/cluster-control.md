@@ -208,6 +208,20 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   it up that no shard of its collection on the node holds and that binds,
   so the port of a dropped copy is used again, and a port held by another
   collection's shards on the node or by another process is passed over.
+  A new placement also passes over the port of a closed shard (below)
+  and any port the last plan lists for another shard on this node, which
+  covers a closed shard whose record cannot be read.
+- At start, the agent opens its placed shards before it registers. A
+  shard that does not open (an unreadable `placed.toml` or entry under
+  `shards/`, a damaged log or index, a listener that does not bind) is
+  closed: the node logs it by name, the others open and serve, and every
+  report pass sends it to the plane as `ShardReplicaState.closed` with
+  the reason. The plane marks its record of that copy not ready, keeps
+  the reason in the plan, and routes nothing new to it; a search that
+  accepts a partial answer names it as lost. What concerns the whole
+  data directory still stops the node before it registers: the old
+  shared layout, a `shards/` directory that cannot be read or holds a
+  file, or a record of another collection under the root.
   A dropped copy gives up both sockets of its port, the gRPC listener and
   the UDP signal lane. The choice looks at the TCP side only: on a port
   whose UDP side something else holds, the copy serves without the

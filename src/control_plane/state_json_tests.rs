@@ -60,6 +60,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-a".into(),
         immutable_segments: 4,
         tombstones: (1u64 << 53) + 5,
+        closed: String::new(),
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -78,6 +79,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-b".into(),
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
+        closed: String::new(),
     };
     (replica_a, replica_b)
 }

@@ -156,10 +156,11 @@ async fn shards_that_differ_by_case_already_on_disk_still_open() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An entry under shards/ that is not a readable directory fails the
-/// open by name instead of leaving a shard closed without a word.
+/// An entry under `shards/` that cannot be read (a dangling link, as a
+/// disk that is not mounted leaves) closes that shard by name; a file
+/// there, which is no shard, fails the open.
 #[tokio::test]
-async fn an_unreadable_entry_under_shards_fails_the_open() {
+async fn an_unreadable_entry_under_shards_closes_its_shard() {
     let dir = data_dir("dangling-shard");
     let books = collection_agent(&dir, "books", &NodeConfig::default());
     let shards = books
@@ -170,7 +171,8 @@ async fn an_unreadable_entry_under_shards_fails_the_open() {
         .to_path_buf();
     std::fs::create_dir_all(&shards).unwrap();
     std::os::unix::fs::symlink("../../elsewhere/s0", shards.join("s0")).unwrap();
-    let error = books.open_placed().await.unwrap_err();
+    assert!(books.open_placed().await.unwrap().is_empty());
+    let error = &books.closed_shards()["s0"].reason;
     assert!(
         error.contains(&format!("{} cannot be read", shards.join("s0").display())),
         "{error}"
