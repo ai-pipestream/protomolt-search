@@ -155,3 +155,64 @@ fn redaction_keeps_the_reason_stage_and_shard_of_an_issue() {
         }
     );
 }
+
+/// A summary without a score space passes only as a relay's partial answer
+/// in which no leaf shard finished its scan.
+#[test]
+fn a_summary_names_its_score_space_unless_no_shard_under_it_finished() {
+    let coverage = |complete: u32| crate::pb::QueryCoverage {
+        shards_planned: 2,
+        shards_complete: complete,
+        shards_partial: 1,
+        shards_missing: 1 - complete,
+        timed_out: true,
+    };
+    let nameless = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Warn as i32,
+        coverage: Some(coverage(0)),
+        issues: vec![QueryIssue::default()],
+        ..Default::default()
+    };
+    assert_eq!(nameless.score_space("shard 1").unwrap(), None);
+    let named = crate::pb::StreamSearchSummary {
+        scoring_fingerprint: "space".into(),
+        ..nameless.clone()
+    };
+    assert_eq!(named.score_space("shard 1").unwrap(), Some("space"));
+
+    let node = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        ..Default::default()
+    };
+    let whole = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        ..nameless.clone()
+    };
+    let one_finished = crate::pb::StreamSearchSummary {
+        coverage: Some(coverage(1)),
+        ..nameless.clone()
+    };
+    let no_coverage = crate::pb::StreamSearchSummary {
+        coverage: None,
+        ..nameless.clone()
+    };
+    let no_cause = crate::pb::StreamSearchSummary {
+        issues: Vec::new(),
+        ..nameless
+    };
+    for (case, summary) in [
+        ("a node's full scan", node),
+        ("a certified relay", whole),
+        ("one shard finished", one_finished),
+        ("no coverage", no_coverage),
+        ("no cause", no_cause),
+    ] {
+        let refusal = summary.score_space("shard 1").unwrap_err();
+        assert_eq!(refusal.code(), Code::FailedPrecondition, "{case}");
+        assert_eq!(
+            refusal.message(),
+            "shard 1 completed without a vector scoring fingerprint",
+            "{case}"
+        );
+    }
+}

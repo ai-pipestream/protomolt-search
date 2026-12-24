@@ -23,12 +23,15 @@ async fn a_relay_with_rows_and_no_certificate_leaves_a_partial_answer() {
     let flat = streamed(tree.over(&[first, second, silent, child]));
     let flat = flat.with_limits(relay_limits());
     let root = streamed(tree.over(&[&a, &b]));
+    let above = tree.relay("above", streamed(tree.over(&[&b])));
+    let deeper = streamed(tree.over(&[&a, &above]));
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
 
     held.hang("StreamSearch");
     faults.stall_after_rows();
     let want = after(RELAY_TIMEOUT_MS, search(&flat, &query, true)).await;
     let told = after(RELAY_TIMEOUT_MS, search(&root, &query, true)).await;
+    let deeper = after(RELAY_TIMEOUT_MS, search(&deeper, &query, true)).await;
     held.heal();
     faults.heal();
     let want = want.unwrap();
@@ -39,8 +42,10 @@ async fn a_relay_with_rows_and_no_certificate_leaves_a_partial_answer() {
     });
     assert_eq!(want.status, QueryStatus::Warn as i32);
     assert_eq!(want.coverage, coverage, "without relays");
-    let told = told.unwrap();
-    assert_eq!(told.status, QueryStatus::Warn as i32);
-    assert_eq!(told.coverage, coverage, "through relays");
-    assert_eq!(bits(&told.hits), bits(&want.hits));
+    for (through, told) in [("one relay", told), ("two relays", deeper)] {
+        let told = told.unwrap();
+        assert_eq!(told.status, QueryStatus::Warn as i32, "{through}");
+        assert_eq!(told.coverage, coverage, "{through}");
+        assert_eq!(bits(&told.hits), bits(&want.hits), "{through}");
+    }
 }

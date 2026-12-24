@@ -211,6 +211,28 @@ impl crate::pb::StreamSearchSummary {
     pub fn certified(&self) -> bool {
         self.status == QueryStatus::Success as i32
     }
+
+    /// The score space the scans under this summary ran in. `None` for a
+    /// relay's partial answer in which no leaf shard finished: what names a
+    /// score space is a finished scan's certificate, and the relay has none
+    /// to pass on. Any other summary without one is refused, told of as
+    /// `shard`.
+    pub fn score_space(&self, shard: impl std::fmt::Display) -> Result<Option<&str>, Status> {
+        if !self.scoring_fingerprint.is_empty() {
+            return Ok(Some(&self.scoring_fingerprint));
+        }
+        let none_finished = !self.certified()
+            && !self.issues.is_empty()
+            && self
+                .coverage
+                .is_some_and(|coverage| coverage.shards_complete == 0);
+        if none_finished {
+            return Ok(None);
+        }
+        Err(Status::failed_precondition(format!(
+            "{shard} completed without a vector scoring fingerprint"
+        )))
+    }
 }
 
 impl crate::pb::Bm25StreamCompletion {

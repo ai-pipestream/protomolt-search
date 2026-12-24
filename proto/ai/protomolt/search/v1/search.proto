@@ -2062,7 +2062,9 @@ message StreamSearchSummary {
   repeated bool geo_columns_known = 5;
   repeated bool filter_columns_known = 6;
   // Provider score-space identity for this exact generation. Every shard in
-  // one successful stream must report the same non-empty fingerprint.
+  // one successful stream must report the same non-empty fingerprint. Empty
+  // only in a relay's WARN summary whose coverage has no complete shard: a
+  // finished scan names the score space, and there was none.
   string scoring_fingerprint = 7;
   // Sealed segments in this shard's snapshot, and how many of them the
   // request ruled out from their summaries without opening them

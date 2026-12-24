@@ -253,9 +253,10 @@ impl ForwardState {
             floor_raises_applied: t.floor_raises_applied,
             geo_columns_known: self.known.geo.clone(),
             filter_columns_known: self.known.tree.clone(),
-            // Every child agreed, or the loop refused; a relay over
-            // masked-out children only has no fingerprint to report and
-            // the parent refuses that, as it refuses a node without one.
+            // Every child agreed, or the loop refused. A relay that kept
+            // rows and no finished scan has none to report, and the parent
+            // takes that partial answer. It refuses one from a relay over
+            // masked-out children only, as from a node without one.
             scoring_fingerprint: self.scoring_fingerprint.clone().unwrap_or_default(),
             segments_total: t.segments_total,
             segments_skipped: t.segments_skipped,
@@ -330,19 +331,15 @@ impl ForwardState {
             summary.coverage,
             summary.issues.clone(),
         )?;
-        if summary.scoring_fingerprint.is_empty() {
-            return Err(Status::failed_precondition(format!(
-                "relay: child {shard} completed without a vector scoring fingerprint"
-            )));
-        }
-        match self.scoring_fingerprint.as_ref() {
-            Some(expected) if expected != &summary.scoring_fingerprint => {
+        let space = summary.score_space(format_args!("relay: child {shard}"))?;
+        match (self.scoring_fingerprint.as_deref(), space) {
+            (Some(expected), Some(space)) if expected != space => {
                 return Err(Status::failed_precondition(format!(
-                    "relay: child {shard} vector scoring fingerprint {} differs from {expected}",
-                    summary.scoring_fingerprint
+                    "relay: child {shard} vector scoring fingerprint {space} differs from \
+                     {expected}"
                 )));
             }
-            None => self.scoring_fingerprint = Some(summary.scoring_fingerprint.clone()),
+            (None, Some(space)) => self.scoring_fingerprint = Some(space.to_owned()),
             _ => {}
         }
         self.known.merge(
