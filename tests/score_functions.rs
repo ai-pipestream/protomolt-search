@@ -430,27 +430,9 @@ async fn distributed_chain_matches_monolith_and_reorders() {
     let resp = SearchService::bm25_search(
         &distributed,
         Request::new(Bm25SearchRequest {
-            explain: false,
-            collection: String::new(),
-            highlight: None,
-            projections: Vec::new(),
-            filter: String::new(),
-            map_facet_fields: Vec::new(),
             text: "rust".to_string(),
             k: 6,
-            analysis: None,
-            min_score: 0.0,
-            fields: Vec::new(),
-            facet_fields: Vec::new(),
             score_stages: stages.clone(),
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-            prefixes: Vec::new(),
-            synonyms: Vec::new(),
-            synonyms_off: false,
             ..Default::default()
         }),
     )
