@@ -6,7 +6,8 @@
 //! - `PROFILE_OFFSET`: first row read for the corpus (default 0).
 //! - `PROFILE_QUERY_OFFSET`: first row read for queries (default: just
 //!   past the corpus), so queries are held out.
-//! - `PROFILE_PLACEMENT`: `even` (default) or `clustered`: each row goes
+//! - `PROFILE_PLACEMENT`: `even` (default: row `i` to shard `i % shards`,
+//!   so neighbouring rows of one document spread out) or `clustered`: each row goes
 //!   to the shard whose seed row it scores highest against, so a query's
 //!   best rows crowd onto few shards.
 //! - `PROFILE_CACHE`: directory for shard images, reused when present.
@@ -71,7 +72,7 @@ impl ProfileData {
         let (corpus, starts) = if placement == "clustered" {
             clustered(&corpus, dim, shards)
         } else {
-            (corpus, (0..=shards).map(|s| s * rows).collect())
+            round_robin(&corpus, dim, shards)
         };
         let label = format!("{source}, {placement} placement, {dim} dims");
         Self {
@@ -158,6 +159,20 @@ fn clustered(corpus: &[f32], dim: usize, shards: usize) -> (Vec<f32>, Vec<usize>
     let mut starts = vec![0];
     for group in groups {
         for i in group {
+            out.extend_from_slice(&corpus[i * dim..(i + 1) * dim]);
+        }
+        starts.push(out.len() / dim);
+    }
+    (out, starts)
+}
+
+/// Rows regrouped so row `i` lands on shard `i % shards`.
+fn round_robin(corpus: &[f32], dim: usize, shards: usize) -> (Vec<f32>, Vec<usize>) {
+    let n = corpus.len() / dim;
+    let mut out = Vec::with_capacity(corpus.len());
+    let mut starts = vec![0];
+    for s in 0..shards {
+        for i in (s..n).step_by(shards) {
             out.extend_from_slice(&corpus[i * dim..(i + 1) * dim]);
         }
         starts.push(out.len() / dim);
