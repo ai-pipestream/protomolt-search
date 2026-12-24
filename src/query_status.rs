@@ -154,6 +154,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
             | QueryIssueReason::StageUnavailable
             | QueryIssueReason::MissingCandidate
             | QueryIssueReason::ResourceExhausted
+            | QueryIssueReason::PrunedByDroppedRows
     )
 }
 

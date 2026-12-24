@@ -9,6 +9,7 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+mod connections;
 mod control;
 mod copy;
 mod host;
@@ -97,6 +98,9 @@ pub struct ServedShard {
     /// The server task of a placed shard (a configured shard's server
     /// belongs to the binary).
     server: Option<tokio::task::JoinHandle<()>>,
+    /// Ends the placed shard's accepted connections; the server task
+    /// alone would close only its listener.
+    connections: Option<connections::ConnectionCloser>,
     /// The UDP signal lane of a placed shard, on its listener's port.
     signal_lane: Option<tokio::task::JoinHandle<()>>,
 }
@@ -116,6 +120,7 @@ impl ServedShard {
             hash_range,
             placed: None,
             server: None,
+            connections: None,
             signal_lane: None,
         }
     }
@@ -130,6 +135,7 @@ impl ServedShard {
             hash_range: self.hash_range,
             placed: self.placed.clone(),
             server: None,
+            connections: None,
             signal_lane: None,
         }
     }
@@ -251,7 +257,9 @@ impl NodeAgent {
     }
 
     /// Stop the listeners and signal lanes of placed shards (the
-    /// configured shards' servers belong to the binary).
+    /// configured shards' servers belong to the binary). Accepted
+    /// connections are left to finish their calls, as the configured
+    /// shards' are; only a removal closes them.
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
             let tasks = [shard.server.take(), shard.signal_lane.take()];
