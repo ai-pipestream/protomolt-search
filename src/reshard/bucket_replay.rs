@@ -175,6 +175,14 @@ fn replay_vectors(
     crate::multi_res_wal::decode_batch(&batch)
         .map_err(|error| format!("replay {}: {error}", path.display()))?;
     let keys = &add.stable_routing_keys;
+    let rows = batch.vectors.len() / dim;
+    if !batch.source_spans.is_empty() && batch.source_spans.len() != rows {
+        return Err(format!(
+            "replay {}: {} source spans for {rows} vectors",
+            path.display(),
+            batch.source_spans.len()
+        ));
+    }
     for (i, vector) in batch.vectors.chunks_exact(dim).enumerate() {
         if !keys.is_empty() && keys.len() != batch.vectors.len() / dim {
             return Err(format!(
@@ -197,6 +205,9 @@ fn replay_vectors(
         }
         if let Some(retained) = batch.materialized_rows.get(i) {
             out.retained.insert(id, retained.clone());
+        }
+        if let Some(span) = batch.source_spans.get(i) {
+            out.spans.insert(id, *span);
         }
         record_stable_key(file, id, keys.get(i), out)?;
     }

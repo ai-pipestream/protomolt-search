@@ -163,6 +163,7 @@ pub(super) fn spill_row(
                         materialized_rows: replay.retained.get(&id).cloned().into_iter().collect(),
                         vectors: vector.clone(),
                         dim,
+                        source_spans: replay.spans.get(&id).copied().into_iter().collect(),
                     }),
                     stable_routing_keys: keys,
                 },
