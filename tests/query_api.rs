@@ -26,13 +26,13 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::Request;
 
-use common::faulty_node::{serve_faulty, Faults};
+use common::faulty_node::Faults;
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
-use cluster::{load_shard, start_shard, ShardGuard, ShardSpec};
+use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
 mod fixtures;

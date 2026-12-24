@@ -55,14 +55,20 @@ struct Leaves {
     corpus: Vec<f32>,
 }
 
-/// Four unseeded leaves with contiguous slot ranges, one duplicated row
-/// across the relay boundary, and the monolithic reference built from
-/// the same corpus.
-async fn leaves() -> Leaves {
+/// The rows of every leaf, with [`TIE_SOURCE`] copied to [`TIE_COPY`].
+fn leaf_corpus() -> Vec<f32> {
     let mut corpus = unit_vectors(N, DIM, 0x5EED_2E1A);
     let (src, dst) = (TIE_SOURCE * DIM, TIE_COPY * DIM);
     let row: Vec<f32> = corpus[src..src + DIM].to_vec();
     corpus[dst..dst + DIM].copy_from_slice(&row);
+    corpus
+}
+
+/// Four unseeded leaves with contiguous slot ranges, one duplicated row
+/// across the relay boundary, and the monolithic reference built from
+/// the same corpus.
+async fn leaves() -> Leaves {
+    let corpus = leaf_corpus();
     let mut addrs = Vec::new();
     for leaf in 0..N_LEAVES {
         let mut index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
@@ -125,6 +131,8 @@ mod child_loss;
 mod dictionaries_and_diagnostics;
 #[path = "relay/fetches_and_bitmaps.rs"]
 mod fetches_and_bitmaps;
+#[path = "relay/in_process_tree.rs"]
+mod in_process_tree;
 #[path = "relay/leaf_count.rs"]
 mod leaf_count;
 #[path = "relay/lexical_and_hybrid_fanout.rs"]

@@ -8,7 +8,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use super::in_process_node::serve_in_process;
 use pipestream_search::harness::nodelay_incoming;
+use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
     search_shard_response, stream_search_request, FloorUpdate, SearchShardResponse,
@@ -455,6 +457,16 @@ where
             None => Box::pin(self.node.call(request)),
         }
     }
+}
+
+/// Serve `node` to whoever holds the returned link, with `faults` deciding
+/// which calls it answers.
+pub fn serve_faulty_in_process(
+    node: NodeServiceImpl,
+    faults: Faults,
+) -> (NodeLink, JoinHandle<Result<(), tonic::transport::Error>>) {
+    let node = NodeServiceImpl::into_server(node, MAX_MESSAGE_BYTES);
+    serve_in_process(Faulty { node, faults })
 }
 
 /// Serve `node` on 127.0.0.1:0 with `faults` deciding which calls it
