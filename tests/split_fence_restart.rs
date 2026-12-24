@@ -141,7 +141,11 @@ async fn a_shard_with_no_split_marker_is_not_fenced() {
             8,
         )]))
         .await;
-    assert_eq!(write.map(|r| r.into_inner().added).ok(), Some(1), "the write is taken");
+    assert_eq!(
+        write.map(|r| r.into_inner().added).ok(),
+        Some(1),
+        "the write is taken"
+    );
     drop(node);
     let _ = std::fs::remove_dir_all(&scratch);
 }
