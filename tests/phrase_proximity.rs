@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use common::{mock::start_mock_analysis, start_empty_node};
 use pipestream_search::analyzer::{self, body_spec, NATIVE_ANALYSIS_BACKEND};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
@@ -19,8 +18,7 @@ use pipestream_search::pb::{
     QueryRequest, SearchQuery, SelectionQuery,
 };
 use pipestream_search::postings::{AnalyzedDoc, Bm25Index, Bm25Reader, Bm25Store};
-use pipestream_search::proximity;
-use pipestream_search::reshard;
+use pipestream_search::{coordinator::CoordinatorServiceImpl, proximity, reshard};
 use tonic::{Code, Request};
 
 #[path = "common/dir.rs"]
