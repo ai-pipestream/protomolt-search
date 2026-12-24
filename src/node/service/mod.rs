@@ -285,6 +285,15 @@ impl NodeServiceImpl {
         *self.ingest_fence.lock().expect("ingest fence lock") = Some(reason);
     }
 
+    /// Take back the fence raised with `reason`. One that was raised since
+    /// for another reason stays.
+    pub fn lift_ingest_fence(&self, reason: &str) {
+        let mut fence = self.ingest_fence.lock().expect("ingest fence lock");
+        if fence.as_deref() == Some(reason) {
+            *fence = None;
+        }
+    }
+
     /// The fence reason, when the shard is fenced.
     pub fn ingest_fence(&self) -> Option<String> {
         self.ingest_fence.lock().expect("ingest fence lock").clone()

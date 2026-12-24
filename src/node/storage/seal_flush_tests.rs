@@ -8,6 +8,9 @@ use crate::live_docs::LiveDocs;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "read_log_tests.rs"]
+mod read_log;
+
 const DIM: usize = 64;
 
 struct Fixture {

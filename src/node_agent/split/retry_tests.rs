@@ -26,6 +26,9 @@ use super::super::placed::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
 
+#[path = "open_row_tests.rs"]
+mod open_row;
+
 const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
 pub(super) const ROWS: u64 = 8;
@@ -150,26 +153,33 @@ pub(super) fn planned(node_id: &str, first: u64) -> (PlacementAction, ClusterPla
     (action, plan)
 }
 
+/// The split of `s0` from its record on disk or from a new one.
+async fn opened<'a>(
+    agent: &NodeAgent,
+    (action, plan): &'a (PlacementAction, ClusterPlan),
+) -> Result<Split<'a>, String> {
+    let source = agent.split_source(action, plan)?;
+    let dir = agent.split_dir("s0");
+    let state = agent.load_or_start_split(action, plan, &source, &dir);
+    let state = state.await?;
+    Ok(Split {
+        action,
+        plan,
+        source,
+        dir,
+        state,
+    })
+}
+
 async fn tick(agent: &NodeAgent) -> Result<(), String> {
     tick_at(agent, 1).await
 }
 
-/// One worker tick of the split up to the live tail, from its record on
-/// disk or from a new one.
+/// One worker tick of the split up to the live tail.
 pub(super) async fn tick_at(agent: &NodeAgent, first: u64) -> Result<(), String> {
-    let (action, plan) = planned(agent.node_id(), first);
-    let source = agent.split_source(&action, &plan)?;
-    let dir = agent.split_dir("s0");
-    let state = agent.load_or_start_split(&action, &plan, &source, &dir);
-    let state = state.await?;
-    assert!(!state.built, "this tick has the children to build");
-    let mut split = Split {
-        action: &action,
-        plan: &plan,
-        source,
-        dir,
-        state,
-    };
+    let planned = planned(agent.node_id(), first);
+    let mut split = opened(agent, &planned).await?;
+    assert!(!split.state.built, "this tick has the children to build");
     agent.build_split_children(&mut split).await?;
     agent.tail_children(&mut split).await
 }
