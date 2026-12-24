@@ -175,13 +175,16 @@ impl BucketWriter {
 /// Buffered writer for one generation directory. Bucket files open lazily
 /// on the first record that routes to them; the manifest is on disk from
 /// creation and atomically rewritten by [`WalWriter::update_manifest`]
-/// until the first record lands.
+/// until the first record lands, and by [`WalWriter::settle_vector_state`]
+/// until the first vector does.
 pub struct WalWriter {
     pub(super) dir: PathBuf,
     pub(super) manifest: WalManifest,
     pub(super) buckets: HashMap<u32, BucketWriter>,
     pub(super) markers: BucketWriter,
     pub(super) records_appended: u64,
+    /// Whether one of those records is a vector.
+    pub(super) holds_vectors: bool,
     pub(super) next_clock: u64,
     pub(super) dirty: bool,
     pub(super) sources: Option<sources::Writer>,
@@ -213,6 +216,7 @@ impl WalWriter {
             manifest,
             buckets: HashMap::new(),
             records_appended: 0,
+            holds_vectors: false,
             next_clock: 1,
             dirty: false,
             sources: None,
@@ -270,6 +274,7 @@ impl WalWriter {
                         manifest,
                         buckets: HashMap::new(),
                         records_appended: 0,
+                        holds_vectors: false,
                         next_clock: 1,
                         dirty: false,
                         sources: None,
@@ -295,6 +300,7 @@ impl WalWriter {
         validate_derived(&manifest)?;
         let mut buckets = HashMap::new();
         let mut max_clock = 0u64;
+        let mut holds_vectors = false;
         for entry in std::fs::read_dir(gen_dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -302,6 +308,7 @@ impl WalWriter {
                 let path = entry.path();
                 let scan = scan_records(&path)?;
                 max_clock = max_clock.max(scan.max_clock);
+                holds_vectors |= scan.holds_vectors;
                 buckets.insert(bucket, BucketWriter::open_append(&path, &scan)?);
             }
         }
@@ -322,48 +329,12 @@ impl WalWriter {
             buckets,
             markers,
             records_appended,
+            holds_vectors,
             next_clock: max_clock.saturating_add(1).max(1),
             dirty: false,
             sources: None,
             fence: FenceLedger::default(),
         })
-    }
-
-    /// Complete the manifest (provider state on configuration, dimension on
-    /// the first batch); rewrites `manifest.toml` atomically when anything
-    /// changed. Returns false once any vector/document record has been
-    /// logged — the manifest records describe the shard as the log
-    /// started and must never change under it.
-    pub fn update_manifest(&mut self, update: impl FnOnce(&mut WalManifest)) -> bool {
-        if self.records_appended > 0 {
-            return false;
-        }
-        let mut updated = self.manifest.clone();
-        update(&mut updated);
-        updated.format_version = FORMAT_VERSION;
-        if let Err(error) = validate_derived(&updated) {
-            eprintln!(
-                "wal: refusing manifest update in {}: {error}",
-                self.dir.display()
-            );
-            return false;
-        }
-        if updated == self.manifest {
-            return true;
-        }
-        match write_manifest(&self.dir, &updated) {
-            Ok(()) => {
-                self.manifest = updated;
-                true
-            }
-            Err(e) => {
-                eprintln!(
-                    "wal: manifest rewrite in {} failed: {e}",
-                    self.dir.display()
-                );
-                false
-            }
-        }
     }
 
     pub fn manifest(&self) -> &WalManifest {

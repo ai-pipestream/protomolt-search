@@ -139,6 +139,7 @@ impl NodeServiceImpl {
             knobs,
             state: Arc::new(RwLock::new(ShardState {
                 index,
+                empty_image: Default::default(),
                 exact_vectors: None,
                 multi_res_vectors: Default::default(),
                 bm25: None,
