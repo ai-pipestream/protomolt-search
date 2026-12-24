@@ -350,7 +350,9 @@ the same split:
    `ShardReplicaState` carry the limit, and a copy keeps its source's.
    `ReportShard` also fails a report whose range overlaps another
    shard's recorded range or a queued split's reservation (copies of one
-   shard share theirs), and a coordinator refuses a shard map whose
+   shard share theirs), and a report of a shard that a split or a merge
+   has replaced: one that is not on record, while shards of a newer
+   generation hold its hash range. A coordinator refuses a shard map whose
    entries' stated ranges (`slot_offset` up to `slot_limit`) overlap. A
    snapshot install fails, and the old image keeps serving, when the
    image holds ids past the target's limit.
