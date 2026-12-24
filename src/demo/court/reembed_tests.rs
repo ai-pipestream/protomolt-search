@@ -81,6 +81,36 @@ fn a_batch_reports_its_first_failing_chunk() {
     assert!(embed_batch(&fake, "m", 2, &chunks, 0).is_err());
 }
 
+#[test]
+fn every_unusable_chunk_is_listed_in_order() {
+    let chunks = vec![
+        chunk(0, "ok"),
+        chunk(1, "none"),
+        chunk(2, "fine"),
+        chunk(3, "zero"),
+        chunk(4, ""),
+        chunk(5, "nan"),
+    ];
+    for threads in [1, 2, 4, 16] {
+        let listed = unusable_chunks(&fake, "m", 2, &chunks, threads).unwrap();
+        let ids: Vec<bool> = [1, 3, 4, 5]
+            .iter()
+            .zip(&listed)
+            .map(|(id, error)| error.contains(&format!("chunk {id} ")))
+            .collect();
+        assert_eq!(
+            (listed.len(), ids),
+            (4, vec![true; 4]),
+            "{threads} threads: {listed:?}"
+        );
+    }
+    let clean = [chunk(0, "ok"), chunk(1, "fine")];
+    assert!(unusable_chunks(&fake, "m", 2, &clean, 3)
+        .unwrap()
+        .is_empty());
+    assert!(unusable_chunks(&fake, "m", 2, &clean, 0).is_err());
+}
+
 fn record() -> Provenance {
     Provenance {
         model: "model2vec/all-MiniLM-L6-v2@1110a243-pca256".to_string(),

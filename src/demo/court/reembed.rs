@@ -154,11 +154,39 @@ pub fn embed_batch(
     chunks: &[Chunk],
     threads: usize,
 ) -> Result<Vec<Vec<f32>>, String> {
+    embed_each(embed, model, dim, chunks, threads)?
+        .into_iter()
+        .collect()
+}
+
+/// The error of every chunk in `chunks` the model gives no usable vector
+/// for, in input order; empty when all of them have one.
+pub fn unusable_chunks(
+    embed: Embed<'_>,
+    model: &str,
+    dim: usize,
+    chunks: &[Chunk],
+    threads: usize,
+) -> Result<Vec<String>, String> {
+    Ok(embed_each(embed, model, dim, chunks, threads)?
+        .into_iter()
+        .filter_map(Result::err)
+        .collect())
+}
+
+/// [`embed_chunk`] of each chunk, in input order, on `threads` threads.
+fn embed_each(
+    embed: Embed<'_>,
+    model: &str,
+    dim: usize,
+    chunks: &[Chunk],
+    threads: usize,
+) -> Result<Vec<Result<Vec<f32>, String>>, String> {
     if threads == 0 {
         return Err("at least one thread is needed".to_string());
     }
     let per = chunks.len().div_ceil(threads).max(1);
-    let parts: Vec<Result<Vec<Vec<f32>>, String>> = std::thread::scope(|scope| {
+    let parts: Vec<Vec<Result<Vec<f32>, String>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = chunks
             .chunks(per)
             .map(|part| {
@@ -174,9 +202,5 @@ pub fn embed_batch(
             .map(|handle| handle.join().expect("an embedding thread panicked"))
             .collect()
     });
-    let mut out = Vec::with_capacity(chunks.len());
-    for part in parts {
-        out.extend(part?);
-    }
-    Ok(out)
+    Ok(parts.into_iter().flatten().collect())
 }

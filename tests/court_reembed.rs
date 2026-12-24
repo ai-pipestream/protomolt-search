@@ -100,9 +100,16 @@ fn reembed_bin() -> PathBuf {
 }
 
 fn run(dir: &Path) -> std::process::Output {
+    run_with(
+        dir,
+        &format!("--output={}", dir.join("embeddings.bin").display()),
+    )
+}
+
+fn run_with(dir: &Path, mode: &str) -> std::process::Output {
     Command::new(reembed_bin())
         .arg(format!("--chunks={}", dir.join("chunks.ndjson").display()))
-        .arg(format!("--output={}", dir.join("embeddings.bin").display()))
+        .arg(mode)
         .arg(format!("--model-dir={}", dir.display()))
         .arg(format!("--model-name={MODEL}"))
         .arg("--threads=2")
@@ -184,5 +191,55 @@ fn a_chunk_the_model_has_no_vector_for_stops_the_run_by_name() {
     }
     assert!(!dir.join("embeddings.bin").exists());
     assert!(!Provenance::path_for(&dir.join("embeddings.bin")).exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_check_lists_every_unusable_chunk_and_writes_no_vectors() {
+    let dir = scratch("check");
+    write_model(&dir);
+    write_chunks(&dir, &["appeal", "zzz", "court", "qqq www", "denied"]);
+    let report = dir.join("unusable.txt");
+    let out = run_with(&dir, &format!("--check-report={}", report.display()));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("2 of 5 chunks have no usable vector"),
+        "{stderr}"
+    );
+    let lines: Vec<String> = std::fs::read_to_string(&report)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("chunk 1 (opinion 500, ordinal 1"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("chunk 3 (opinion 501, ordinal 1"),
+        "{lines:?}"
+    );
+    assert!(lines
+        .iter()
+        .all(|line| line.contains(MODEL) && line.contains("no vector")));
+    assert!(!dir.join("embeddings.bin").exists());
+
+    let both = Command::new(reembed_bin())
+        .arg(format!("--chunks={}", dir.join("chunks.ndjson").display()))
+        .arg(format!(
+            "--check-report={}",
+            dir.join("other.txt").display()
+        ))
+        .arg(format!("--output={}", dir.join("embeddings.bin").display()))
+        .arg(format!("--model-dir={}", dir.display()))
+        .arg(format!("--model-name={MODEL}"))
+        .arg("--threads=1")
+        .output()
+        .unwrap();
+    assert!(
+        !both.status.success() && String::from_utf8_lossy(&both.stderr).contains("drop --output")
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
