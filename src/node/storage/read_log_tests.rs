@@ -93,3 +93,35 @@ async fn a_reader_of_the_log_gets_no_row_that_a_crash_takes_back() {
     drop(node);
     std::fs::remove_dir_all(&directory).unwrap();
 }
+
+/// A copy can hold rows that its shard has not sealed yet, when an earlier
+/// version of the shard handed them out. Going on from there would skip the
+/// rows that take their clocks after a crash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_ahead_of_the_last_seal_has_to_come_back() {
+    let fixture = Fixture::new();
+    append_row(&fixture.node, "first".into(), Some(fixture.vector.clone()));
+    let guard = read_shard(&fixture.node.state);
+    let first = guard.wal.as_ref().unwrap().high_watermark();
+    drop(guard);
+    let index_path = fixture.config.index_path.clone().unwrap();
+    let vector = fixture.vector.clone();
+    segment_staging_hook::install_at(Point::FlushSealed, index_path, move |node| {
+        for text in ["second", "third", "fourth"] {
+            append_row(node, text.into(), Some(vector.clone()));
+        }
+        Ok(())
+    });
+    // The marker of the flush, and "second".
+    let after_clock = first + 2;
+    let request = ReadWalRequest {
+        generation: 0,
+        after_clock,
+    };
+    let refused = fixture.node.read_wal(Request::new(request)).await;
+    let refused = refused.map(|_| ()).unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("next flush"), "{refused}");
+    let (read, _) = read_log(&fixture.node, after_clock).await;
+    assert_eq!(read, ["third", "fourth"]);
+}
