@@ -2379,14 +2379,14 @@ message SnapshotRepositoryManifest {
   uint64 live_rows = 10;
   // Per-BM25-field analysis fingerprints, in field-table order.
   repeated uint64 analysis_fingerprints = 11;
-  // The WAL cutoff the image contains: every record at or before
-  // `wal_high_watermark` of `wal_generation` is in the artifacts, so
-  // replication catch-up resumes from exactly this clock. Zero with
-  // `wal_clocked=false` when the shard has no catch-up-capable WAL.
+  // The WAL cutoff: the artifacts hold every record of `wal_generation` up to
+  // `wal_high_watermark`, where catch-up resumes. `wal_clocked` is false without.
   uint64 wal_generation = 12;
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // Rows the shard held at the export that the artifacts lack.
+  uint64 unsealed_rows = 16;
 }
 
 message ExportSnapshotRequest {

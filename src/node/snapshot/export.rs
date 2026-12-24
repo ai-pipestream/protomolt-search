@@ -307,6 +307,7 @@ impl NodeServiceImpl {
                     .as_ref()
                     .map_or(0, |b| u64::from(b.next_doc_id())),
                 live_rows: physical - deleted,
+                unsealed_rows: 0,
                 analysis_fingerprints: Self::analysis_fingerprints_of(guard),
                 wal_generation,
                 wal_high_watermark,
