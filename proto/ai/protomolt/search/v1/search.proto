@@ -5962,6 +5962,12 @@ message QueryRequest {
   optional uint32 shard_timeout_ms = 18;
   optional uint32 query_timeout_ms = 19;
   bool include_shard_stats = 20;
+  // Document mode (docs/query-api.md "Document mode"): the collapse's
+  // groups become whole parent documents, each listing every chunk the
+  // document view and the selection's filters admit, not only the chunks
+  // in the candidate pool. Requires `collapse` on "parent_id" with no
+  // `map_key` and `inner_hits` = 0; anything else refuses by name.
+  DocumentMode document = 21;
 }
 
 // One node of a score explanation (docs/explain.md): the value this
@@ -6005,6 +6011,29 @@ message CollapseSpec {
   // key is a valid entry. Absent entries form no group; floating map
   // values are not group identities.
   optional string map_key = 4;
+}
+
+// Document mode of a parent collapse: k means k documents, each ranked by
+// its best chunk in the selection's order, each returned with all of its
+// admitted chunks.
+message DocumentMode {
+  // Required, nonzero, at most the coordinator's max_k: the most chunks
+  // one document may have. A returned document with more admitted chunks,
+  // counted over every shard, refuses the request by name; a document is
+  // never cut short.
+  uint32 max_chunks_per_document = 1;
+  // Required: the order of each group's hits.
+  DocumentChunkOrder chunk_order = 2;
+}
+
+enum DocumentChunkOrder {
+  // Refused: every document-mode request names its chunk order.
+  DOCUMENT_CHUNK_ORDER_UNSPECIFIED = 0;
+  // By score under the selection's leaf, descending, ties by doc id;
+  // chunks the leaf cannot score follow, by doc id.
+  DOCUMENT_CHUNK_ORDER_SCORE = 1;
+  // Reading order: lineage span start ascending, ties by doc id.
+  DOCUMENT_CHUNK_ORDER_POSITION = 2;
 }
 
 // One node of the selection tree.
@@ -6529,6 +6558,19 @@ message QueryGroup {
   bool complete = 3;
   // The group's hits in the candidate pool.
   uint32 pool_hits = 4;
+  // Document mode: the document's admitted chunks over every shard, which
+  // `hits` lists in full (`complete` is then always true).
+  uint32 document_chunks = 5;
+  // Document mode: a chunk outside the candidate pool outscores the
+  // document's representative under the leaf's own scorer. Only an
+  // approximate selection can miss a chunk that way; the document keeps the
+  // rank its representative earned, and this says the pool missed better.
+  bool pool_missed_best_chunk = 6;
+  // Document mode: the best score any of the document's chunks has under
+  // the leaf, so a caller can re-sort documents by it. Above the
+  // representative's score exactly when `pool_missed_best_chunk` is set by
+  // a strictly better score.
+  float best_chunk_score = 7;
 }
 
 // Describes the evidence used to choose a depth, not a per-query recall
@@ -6939,6 +6981,11 @@ message QueryHit {
   // when identity disclosure is authorized. Absent for unkeyed rows or when
   // disclosure is denied; doc_id remains a generation-local locator.
   DocumentIdentity identity = 12;
+  // Document mode, on group hits: whether the chunk was in the selection's
+  // candidate pool. A chunk added by expansion is false; its score is the
+  // leaf's score for it, and 0 with no signal when the leaf cannot score it
+  // (no vector, or no matching term).
+  bool in_pool = 13;
 }
 
 // One named raw relevance signal.
