@@ -223,7 +223,7 @@ pub(super) async fn expand_groups(
         .await?;
     let total: u64 = documents.values().map(|d| d.chunks.len() as u64).sum();
     if total > u64::from(coordinator.max_k()) {
-        return Err(refuse(format!(
+        return Err(Status::failed_precondition(format!(
             "document mode: the {} documents of this page hold {total} chunks, above the \
              coordinator's max_k ({}); lower k or max_chunks_per_document",
             groups.len(),

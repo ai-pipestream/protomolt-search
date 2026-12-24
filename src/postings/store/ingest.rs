@@ -28,9 +28,8 @@ impl Bm25Store {
         }
     }
 
-    /// Like [`Self::add_document_with_lineage`], but refuses, leaving the
-    /// store unchanged, a used doc id, more fields than the store has, or
-    /// a field that keeps sentence spans arriving without them.
+    /// Like [`Self::add_document_with_lineage`], but refuses what
+    /// [`Self::check_document`] refuses and leaves the store unchanged.
     pub fn try_add_document_with_lineage(
         &mut self,
         doc_id: u32,
@@ -38,28 +37,8 @@ impl Bm25Store {
         doc: AnalyzedDoc,
         lineage: Option<DocLineage>,
     ) -> Result<(), String> {
+        self.check_document(doc_id, &doc)?;
         let slot = doc_id as usize;
-        if slot < self.texts.len() {
-            return Err(format!("doc id {doc_id} already used"));
-        }
-        if doc.fields.len() > self.fields.len() {
-            return Err(format!(
-                "document carries {} fields, store has {}",
-                doc.fields.len(),
-                self.fields.len()
-            ));
-        }
-        if let Some((field, _)) = self
-            .fields
-            .iter()
-            .zip(&doc.fields)
-            .find(|(field, analyzed)| field.sentences && analyzed.sentences.is_none())
-        {
-            return Err(format!(
-                "field {:?} keeps sentence spans but the document carried none",
-                field.name
-            ));
-        }
         self.lineages.set(slot, lineage)?;
         for field in &mut self.fields {
             field.doc_lengths.resize(slot + 1, 0);
@@ -71,6 +50,36 @@ impl Bm25Store {
         self.texts[slot] = Some(text);
         for (fi, analyzed) in doc.fields.into_iter().enumerate() {
             self.fields[fi].record_analyzed(doc_id, analyzed);
+        }
+        Ok(())
+    }
+
+    /// Whether `doc` can be added at `doc_id`: the id is unused, the
+    /// document carries no more fields than the store has, and every field
+    /// that keeps sentence spans or positions receives them.
+    pub fn check_document(&self, doc_id: u32, doc: &AnalyzedDoc) -> Result<(), String> {
+        if (doc_id as usize) < self.texts.len() {
+            return Err(format!("doc id {doc_id} already used"));
+        }
+        if doc.fields.len() > self.fields.len() {
+            return Err(format!(
+                "document carries {} fields, store has {}",
+                doc.fields.len(),
+                self.fields.len()
+            ));
+        }
+        for (field, analyzed) in self.fields.iter().zip(&doc.fields) {
+            let missing = if field.sentences && analyzed.sentences.is_none() {
+                "sentence spans"
+            } else if field.positions && analyzed.positions.is_none() {
+                "positions"
+            } else {
+                continue;
+            };
+            return Err(format!(
+                "field {:?} keeps {missing} but the document carried none",
+                field.name
+            ));
         }
         Ok(())
     }

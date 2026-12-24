@@ -258,3 +258,50 @@ async fn a_document_over_the_cap_refuses_by_name_and_is_never_cut() {
         &format!("parent {key} has {} admitted chunks", rows.len()),
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_over_max_k_chunks_refuses_by_name_though_no_document_is() {
+    let fleet = start_fleet().await;
+    let every = every_score(&fleet, dense_leaf(&fleet.qvec)).await;
+    let documents = oracle(&every, |_| true);
+    let (first, second) = (documents[0].1.len(), documents[1].1.len());
+    // Each document fits under the cap and the coordinator's max_k; the
+    // two together do not.
+    let max_k = first.max(second) as u32;
+    assert!((first + second) as u32 > max_k);
+    let coordinator = CoordinatorServiceImpl::new(fleet.addrs.clone()).with_max_k(max_k);
+    let result = query(
+        &coordinator,
+        QueryRequest {
+            k: 2,
+            selection: Some(dense_leaf(&fleet.qvec)),
+            collapse: parent_collapse(),
+            document: document_mode(max_k, DocumentChunkOrder::Score),
+            ..Default::default()
+        },
+    )
+    .await;
+    expect_refusal(
+        result,
+        Code::FailedPrecondition,
+        &format!(
+            "the 2 documents of this page hold {} chunks, above the coordinator's max_k \
+             ({max_k})",
+            first + second
+        ),
+    );
+    // One document alone under the same coordinator is served whole.
+    let one = query(
+        &coordinator,
+        QueryRequest {
+            k: 1,
+            selection: Some(dense_leaf(&fleet.qvec)),
+            collapse: parent_collapse(),
+            document: document_mode(max_k, DocumentChunkOrder::Score),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(one.groups[0].hits.len(), first);
+}
