@@ -89,6 +89,23 @@ fn the_rows_being_sealed_name_an_analysis_too() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The same for text whose row names no analyzer.
+#[test]
+fn text_without_an_analyzer_in_the_rows_being_sealed_takes_no_named_one() {
+    let root = directory("in-flight-unnamed");
+    publish(&root, &[[0, 0]]).unwrap();
+    let mut shard = reopen(&root);
+    let words = AnalyzedDoc::body(vec![("text".into(), 1, vec![(0, 4)])], 1);
+    shard.add_document(1, "text".into(), words, None).unwrap();
+    let fresh = Bm25Store::with_text_fields(&FIELDS);
+    shard.freeze_tail(fresh, 1).unwrap();
+    let refused = shard.set_analysis_fingerprint(0, 5).unwrap_err();
+    assert!(refused.contains("names no analyzer"), "{refused}");
+    shard.set_analysis_fingerprint(0, 0).unwrap();
+    shard.set_analysis_fingerprint(1, 7).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The manifest repeats what the documents file of a segment says, and the
 /// shard refuses queries and writes by it.
 #[test]

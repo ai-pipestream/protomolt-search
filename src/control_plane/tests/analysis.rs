@@ -103,28 +103,47 @@ fn a_replica_that_waits_for_the_first_title_stays_a_copy() {
     }
 }
 
-/// Merge two shards that report `both` when the merge is planned, and
-/// `peer` for the second one before it completes, into one with `output`.
-fn merge(peer: &str, output: &str) -> Result<(), tonic::Status> {
+/// Report half of the hash range as a small shard under `analysis`.
+fn report_half(plane: &DurableControlPlane, node: &NodeLease, name: &str, analysis: &str) {
+    let range = if name == "left" {
+        0..=HALF
+    } else {
+        HALF + 1..=u64::MAX
+    };
+    let replica = replica_state(name, ShardReplicaRole::Primary, 10, 1, range);
+    report_replica(plane, node, analyzed(replica, analysis), 100);
+}
+
+/// Two shards small enough for a merge, the first without a title.
+fn small_shards(right: &str) -> (DurableControlPlane, NodeLease) {
     let (plane, node) = plane(ControlPolicy {
         replication_factor: 1,
         split_rows: u64::MAX,
         merge_rows: 100,
         ..Default::default()
     });
-    let shard = |name: &str, analysis: &str| {
-        let range = if name == "left" {
-            0..=HALF
-        } else {
-            HALF + 1..=u64::MAX
-        };
-        let replica = replica_state(name, ShardReplicaRole::Primary, 10, 1, range);
-        report_replica(&plane, &node, analyzed(replica, analysis), 100);
-    };
-    shard("left", BODY_ALONE);
-    shard("right", BODY_ALONE);
+    report_half(&plane, &node, "left", BODY_ALONE);
+    report_half(&plane, &node, "right", right);
+    (plane, node)
+}
+
+/// Zeros do not tell a field that no row uses from text whose rows name no
+/// analyzer.
+#[test]
+fn a_merge_is_planned_only_for_shards_that_name_the_same_analyzers() {
+    for (right, both) in [(BODY_ALONE, true), (BOTH, false)] {
+        let (plane, _) = small_shards(right);
+        let merge = planned(&plane, PlacementActionKind::MergeShards);
+        assert_eq!(merge.is_some(), both, "{right}");
+    }
+}
+
+/// Merge two shards without a title. The second reports `peer` once the
+/// merge is planned, and the merged shard `output`.
+fn merge(peer: &str, output: &str) -> Result<(), tonic::Status> {
+    let (plane, node) = small_shards(BODY_ALONE);
     let action = planned(&plane, PlacementActionKind::MergeShards).expect("both are small");
-    shard("right", peer);
+    report_half(&plane, &node, "right", peer);
     let merged = action_output("merged", 8, 0, u64::MAX, 20);
     complete(&plane, &node, action, vec![analyzed(merged, output)], 100)
 }

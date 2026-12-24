@@ -89,6 +89,22 @@ async fn delete(shard: &mut Client, id: u64) {
     shard.delete_documents(request).await.unwrap();
 }
 
+/// A calibrated shard that can compact: one without a log has to be bound.
+async fn shard_to_compact(directory: &Path, wal: bool) -> Client {
+    if !wal {
+        let catalog = SegmentCatalog::open(segments_root(&directory.join("shard"))).unwrap();
+        let binding = StoredBinding {
+            plan_fingerprint: "plan".into(),
+            body_path: "body".into(),
+            ..Default::default()
+        };
+        catalog.publish_binding(&binding).unwrap();
+    }
+    let (_, mut shard) = serve_config(keeps_layers(directory, wal)).await;
+    calibrate(&mut shard).await;
+    shard
+}
+
 /// By WAL bucket, by a column that rows without a document do not have, and
 /// by that column from the segments of a shard without a log.
 #[tokio::test]
@@ -96,17 +112,7 @@ async fn a_compaction_keeps_the_rows_without_a_document() {
     for (column, wal) in [("", true), ("year", true), ("year", false)] {
         let case = format!("{column:?}, log {wal}");
         let directory = directory("vectors-compacted");
-        if !wal {
-            let catalog = SegmentCatalog::open(segments_root(&directory.join("shard"))).unwrap();
-            let binding = StoredBinding {
-                plan_fingerprint: "plan".into(),
-                body_path: "body".into(),
-                ..Default::default()
-            };
-            catalog.publish_binding(&binding).unwrap();
-        }
-        let (_, mut shard) = serve_config(keeps_layers(&directory, wal)).await;
-        calibrate(&mut shard).await;
+        let mut shard = shard_to_compact(&directory, wal).await;
         write_rows(&mut shard, 0, &[false, false, false, true, true]).await;
         delete(&mut shard, 1).await;
 
@@ -129,6 +135,34 @@ async fn a_compaction_keeps_the_rows_without_a_document() {
         write_rows(&mut shard, 5, &[true]).await;
         let found = hits(&mut shard, "body", "document", &body_spec()).await;
         assert_eq!(found.unwrap().len(), 3, "{case}");
+    }
+}
+
+/// The rows without a value come last in the order of their ids, whether they
+/// have a document or not.
+#[tokio::test]
+async fn a_compaction_by_a_column_keeps_the_order_of_the_rows_without_a_value() {
+    for wal in [true, false] {
+        let directory = directory("vectors-in-order");
+        let mut shard = shard_to_compact(&directory, wal).await;
+        write_rows(&mut shard, 0, &[false]).await;
+        let without_a_year = AddDocumentsRequest {
+            text: row(1, true).text.unwrap(),
+            integers: Vec::new(),
+            ..document(0, None)
+        };
+        add_document(&mut shard, without_a_year).await.unwrap();
+        write_rows(&mut shard, 1, &[false]).await;
+        write_rows(&mut shard, 2, &[false, true]).await;
+
+        let request = CompactShardRequest {
+            partition_column: "year".into(),
+            tail_bound: 1,
+            ..Default::default()
+        };
+        shard.compact_shard(request).await.unwrap();
+        let kept = [row(3, true), row(0, false), row(1, true), row(2, false)];
+        assert_eq!(sealed(&directory), kept, "log {wal}");
     }
 }
 
@@ -189,6 +223,24 @@ async fn a_replica_seals_what_an_earlier_attempt_left() {
     write(&mut copy, 0, true).await;
     sync_once(&cursor).await.unwrap();
     assert_eq!(rows(&mut copy).await, (2, 2));
+}
+
+/// A document can come behind vectors alone that the replica holds. Behind
+/// rows that it does not hold, the replica is not the one of the cursor.
+#[tokio::test]
+async fn a_replica_without_the_rows_before_a_document_gets_nothing() {
+    let directory = directory("vectors-other-replica");
+    let ([mut source, _copy], cursor) = pair(&directory).await;
+    write_rows(&mut source, 0, &[true]).await;
+    let mut cursor = sync_once(&cursor).await.unwrap();
+    let other = serve_config(keeps_layers(&directory.join("other"), true));
+    let (address, mut other) = other.await;
+    calibrate(&mut other).await;
+    cursor.replica = address;
+    write_rows(&mut source, 1, &[true]).await;
+    let refused = sync_once(&cursor).await.unwrap_err();
+    assert!(refused.contains("replica document gap"), "{refused}");
+    assert_eq!(rows(&mut other).await, (0, 0));
 }
 
 fn tree() -> PlacementTreeConfig {
