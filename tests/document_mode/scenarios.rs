@@ -23,11 +23,14 @@ fn check_documents(
         assert_eq!(group_key(group), *key);
         assert!(group.complete);
         assert!(
-            !group.pool_missed_best_chunk,
+            group.pool_missed_best_chunk == Some(false),
             "an exact selection misses nothing"
         );
         assert_eq!(group.document_chunks as usize, rows.len());
-        assert_eq!(group.best_chunk_score.to_bits(), rep.score.to_bits());
+        assert_eq!(
+            group.best_chunk_score.map(f32::to_bits),
+            Some(rep.score.to_bits())
+        );
         let mut listed: Vec<usize> = group.hits.iter().map(|h| h.doc_id as usize).collect();
         listed.sort_unstable();
         assert_eq!(&listed, rows, "every chunk of document {key}");
