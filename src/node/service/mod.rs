@@ -279,8 +279,10 @@ impl NodeServiceImpl {
         }
     }
 
-    /// Fence ingest on this shard: every later ingest stream is refused
-    /// naming `reason`; queries are unaffected. Idempotent.
+    /// Fence ingest on this shard: every later ingest stream, delete,
+    /// replacement, snapshot install and compaction is refused naming
+    /// `reason`, and so is a first vector backend; queries, flushes and
+    /// exports are unaffected. Idempotent.
     pub fn fence_ingest(&self, reason: String) {
         *self.ingest_fence.lock().expect("ingest fence lock") = Some(reason);
     }
@@ -299,14 +301,27 @@ impl NodeServiceImpl {
         self.ingest_fence.lock().expect("ingest fence lock").clone()
     }
 
+    /// Refuse a write to a fenced shard.
+    ///
+    /// A write first takes what the one who raises the fence looks at
+    /// afterwards, and asks for the fence then: a stream the shard's one place
+    /// for streams, any other write the shard's lock. So a write that finds no
+    /// fence is seen by whoever raises it next.
+    pub(crate) fn check_ingest_fence(&self) -> Result<(), Status> {
+        match self.ingest_fence() {
+            Some(reason) => Err(Status::failed_precondition(format!(
+                "ingest is fenced on this shard: {reason}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Claim the single-writer ingest gate, or refuse the stream.
     pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
         use std::sync::atomic::Ordering;
-        if let Some(reason) = self.ingest_fence() {
-            return Err(Status::failed_precondition(format!(
-                "ingest is fenced on this shard: {reason}"
-            )));
-        }
+        // For the caller that need not claim anything: while it holds the
+        // claim, a split waits for it.
+        self.check_ingest_fence()?;
         validate_column_tables(&self.config).map_err(Status::failed_precondition)?;
         #[cfg(test)]
         if let Some(path) = self.config.index_path.as_deref() {
@@ -322,7 +337,9 @@ impl NodeServiceImpl {
                 "another ingest stream is active on this shard",
             ));
         }
-        Ok(IngestGuard(self.ingest_busy.clone()))
+        let claimed = IngestGuard(self.ingest_busy.clone());
+        self.check_ingest_fence()?;
+        Ok(claimed)
     }
 
     /// The knobs this node reads at request time.

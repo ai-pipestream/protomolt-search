@@ -388,17 +388,19 @@ the same split:
    the tail's clock moves only after each child has acknowledged the
    analysis, vector and index contracts exactly as logged.
 4. Fence and drain: the source's ingest is fenced
-   (`NodeServiceImpl::fence_ingest`; every later ingest stream refuses
-   `FAILED_PRECONDITION` naming the children and the action, queries
-   keep answering), the tail runs once more, and the source's watermark
-   must not move past it. A stream that was open when the fence went up can
-   still write, so the split waits until it has ended. The fence would also
-   hold off the vector of a document that a client has just sent. While the
-   source has such a document it is not fenced, and a fence that went up
-   between the two calls comes off again; the next tick goes on. The fenced
-   source is reported so the plane's
-   record carries its final counts, and the children's rows are checked
-   against them here as well.
+   (`NodeServiceImpl::fence_ingest`), the tail runs once more, and the
+   source's watermark must not move past it. A fenced shard refuses every
+   later ingest stream, delete, replacement, snapshot install, compaction
+   and first vector backend with `FAILED_PRECONDITION`, naming the children
+   and the action; queries, `Flush` and exports keep answering. A stream
+   says that it is open before it asks for the fence, so either it is
+   refused or the split sees it, and the split waits until it has ended. The fence would also hold off the vector of a document that a
+   client has just sent. While the source has such a document it is not
+   fenced, and a fence that went up between the two calls comes off
+   again; the next tick goes on. When no vector is to come, call `Flush`
+   on the source. The fenced source is reported so the plane's record
+   carries its final counts, and the children's rows are checked against
+   them here as well.
 5. Complete: `CompletePlacementAction` with the children as ready
    primaries at the action's target generation. The plane's checks (range
    tiling, row conservation, the scoring and analysis identity) replace
@@ -415,7 +417,8 @@ The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child
 waits on image-aware resharding (`docs/resharding.md`). Ingest routed
 by the old topology between the fence and the publication is refused,
-not lost; the client retries against the new generation.
+not lost; the client retries against the new generation. So is a delete,
+whose row has another id there: resolve it again.
 `tests/split_shard.rs` pins the sequence: the plane plans the split of an
 over-full primary, rows ingested after the plan reach the children
 through the tail, the hook before completion sees the fence refusal by

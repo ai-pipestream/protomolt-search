@@ -231,6 +231,9 @@ impl NodeServiceImpl {
             request.tail_bound
         } as usize;
         let _gate = self.claim_compaction()?;
+        if !request.dry_run {
+            self.check_ingest_fence()?;
+        }
         let preflight = self.preflight_at_row_boundary(request)?;
         let preflight = match preflight {
             PreflightKind::Wal(preflight) => preflight,

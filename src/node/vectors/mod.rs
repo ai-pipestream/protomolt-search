@@ -162,6 +162,7 @@ impl NodeServiceImpl {
                 ))
             }
             None => {
+                self.check_ingest_fence()?;
                 let built = build()?;
                 let adopted = Self::adopt_layout(guard.bm25.as_ref(), built)?;
                 guard.advance_stats_epoch();

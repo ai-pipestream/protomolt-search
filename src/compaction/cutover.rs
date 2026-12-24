@@ -70,6 +70,7 @@ impl NodeServiceImpl {
                 continue;
             }
             shadow_sync?;
+            self.check_ingest_fence()?;
             let previous = self.install(pre, shadow, &mut guard)?;
             let held = started.elapsed().as_millis() as u64;
             drop(guard);

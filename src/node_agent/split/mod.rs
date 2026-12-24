@@ -244,6 +244,7 @@ impl NodeAgent {
     /// The fence also holds off the vector of a document that is there. No
     /// child could get that vector later, so a source with such a row is
     /// not fenced, and gets its ingest back when the fence cut a row in two.
+    /// The same goes for a delete, which no child gets at all.
     async fn fence_and_drain(&self, split: &mut Split<'_>) -> Result<HealthResponse, String> {
         let action = split.action;
         let fence = format!(
@@ -252,16 +253,22 @@ impl NodeAgent {
             split.state.child_names(),
             action.action_id
         );
-        self.refuse_an_open_row(split, &fence)?;
+        self.refuse_what_stays_behind(split, &fence).await?;
+        if let Some(other) = split.source.node.ingest_fence().filter(|up| *up != fence) {
+            return Err(format!(
+                "the source {:?} is closed for another reason ({other}); continuing next tick",
+                action.shard_id
+            ));
+        }
         split.source.node.fence_ingest(fence.clone());
         if !split.state.fenced {
             split.state.fenced = true;
             split.save()?;
         }
-        // A flush refuses a tail that stops inside a row, and the drain with
-        // it, so that is not what the caller has to hear.
+        // A flush refuses a tail that stops inside a row, and the tail refuses
+        // a delete, so that is not what the caller has to hear.
         let live = self.tail_once(split).await;
-        self.refuse_an_open_row(split, &fence)?;
+        self.refuse_what_stays_behind(split, &fence).await?;
         let live = live?;
         let source = node_health(&split.source.addr).await?;
         if source.ingest_active {
@@ -280,22 +287,34 @@ impl NodeAgent {
         Ok(source)
     }
 
-    /// Refuse a source whose last document still waits for its vector, and
-    /// take `fence` off it, from this tick or an earlier one.
-    fn refuse_an_open_row(&self, split: &mut Split<'_>, fence: &str) -> Result<(), String> {
-        if !split.source.node.has_open_row() {
+    /// Refuse a source whose last document still waits for its vector, or
+    /// that has a deleted row, and take `fence` off it, from this tick or an
+    /// earlier one.
+    async fn refuse_what_stays_behind(
+        &self,
+        split: &mut Split<'_>,
+        fence: &str,
+    ) -> Result<(), String> {
+        let shard = &split.action.shard_id;
+        let refusal = if split.source.node.has_open_row() {
+            format!(
+                "a document of the source {shard:?} has no vector yet, so its ingest stays \
+                 open; continuing next tick. If no vector is to come, call Flush on the shard"
+            )
+        } else if node_health(&split.source.addr).await?.deleted_docs != 0 {
+            format!(
+                "rows of the source {shard:?} were deleted since its split began, and the live \
+                 split moves appends only, so its ingest stays open"
+            )
+        } else {
             return Ok(());
-        }
+        };
         split.source.node.lift_ingest_fence(fence);
         if split.state.fenced {
             split.state.fenced = false;
             split.save()?;
         }
-        Err(format!(
-            "a document of the source {:?} has no vector yet, so its ingest stays open; \
-             continuing next tick. If no vector is to come, call Flush on the shard",
-            split.action.shard_id
-        ))
+        Err(refusal)
     }
 
     /// The children as primaries at the target generation, once they are
