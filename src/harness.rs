@@ -331,6 +331,9 @@ async fn start_node_inner(
     if let Err(status) = node.check_declared_vector_width() {
         panic!("the node refuses to start: {}", status.message());
     }
+    if let Err(message) = node.check_slot_limit() {
+        panic!("the node refuses to start: {message}");
+    }
     serve_node(node).await
 }
 

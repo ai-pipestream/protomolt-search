@@ -76,6 +76,7 @@ impl NodeServiceImpl {
         let prepared_vector = self.prepare_mapped_vector(guard, req.vector, vector_tip)?;
         self.ensure_bm25_builder(guard)?;
         let doc_id = assign_doc_id(guard, vector_tip, prepared_vector.is_some())?;
+        self.config.check_slot_room(u64::from(doc_id), 1)?;
         self.validate_and_record_analysis(guard, &req.doc, &req.analyzed)?;
 
         let global_id = self.config.slot_offset + u64::from(doc_id);

@@ -50,6 +50,7 @@ impl DurableControlPlane {
                             target_node_id: left.node_id.clone(),
                             target_generation,
                             reason: "adjacent shards are below the merge threshold",
+                            child_slot_ranges: Vec::new(),
                         },
                     )?;
                 }
@@ -96,6 +97,7 @@ impl DurableControlPlane {
                     target_node_id: low,
                     target_generation: candidate.generation,
                     reason: "capacity rebalance",
+                    child_slot_ranges: Vec::new(),
                 },
             )?;
         }

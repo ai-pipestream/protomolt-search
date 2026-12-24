@@ -122,6 +122,7 @@ pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<
         addr: child.addr.clone(),
         replica: child.replica.clone(),
         slot_offset: child.slot_offset,
+        slot_limit: None,
         hash_lo: Some(child.hash_lo),
         hash_hi: Some(child.hash_hi),
         placement,

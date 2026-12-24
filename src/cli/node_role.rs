@@ -38,6 +38,7 @@ fn shard_node_config(
         vector_field: shard.vector_field.clone(),
         vector_embedding: Some(shard.vector_embedding.clone()),
         slot_offset: shard.slot_offset,
+        slot_limit: shard.slot_limit,
         chunk_blocks: cfg.chunk_blocks,
         share_floors: cfg.share_floors,
         block_max: cfg.block_max,
@@ -103,6 +104,7 @@ fn open_shard_node(
         node = node.with_nlp_columns(nlp_spec.clone());
     }
     node.check_declared_vector_field()?;
+    node.check_slot_limit()?;
     Ok(node)
 }
 

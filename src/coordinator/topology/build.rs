@@ -30,9 +30,11 @@ fn check_hash_tiling(mut ranges: Vec<(u64, u64, usize)>, scope: &str) -> Result<
 }
 
 /// The routes a shard map file names, as a coordinator reads them: one
-/// per entry in map order, addresses normalized.
+/// per entry in map order, addresses normalized. A map whose stated id
+/// ranges overlap is refused.
 pub fn shard_map_routes(map: &crate::config::ShardMap) -> Result<Vec<TopologyRoute>, String> {
     use crate::config::normalize_addr;
+    check_slot_ranges(map)?;
     map.shards
         .iter()
         .enumerate()
@@ -68,6 +70,28 @@ pub fn check_shard_map(map: &crate::config::ShardMap) -> Result<(), String> {
         map.placement.as_ref(),
     )
     .map(|_| ())
+}
+
+/// No two entries' stated id ranges overlap. An entry is named by its
+/// position and address; its replica serves the same range.
+fn check_slot_ranges(map: &crate::config::ShardMap) -> Result<(), String> {
+    let names: Vec<String> = map
+        .shards
+        .iter()
+        .enumerate()
+        .map(|(shard, entry)| format!("shard map entry {shard} ({})", entry.addr))
+        .collect();
+    let ranges: Vec<crate::slot_range::StatedRange<'_>> = map
+        .shards
+        .iter()
+        .zip(&names)
+        .map(|(entry, shard)| crate::slot_range::StatedRange {
+            shard,
+            slot_offset: entry.slot_offset,
+            slot_limit: entry.slot_limit,
+        })
+        .collect();
+    crate::slot_range::check_disjoint(&ranges)
 }
 
 pub(in crate::coordinator) fn build_topology(

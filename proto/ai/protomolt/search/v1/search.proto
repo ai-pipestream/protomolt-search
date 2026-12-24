@@ -1407,6 +1407,11 @@ message HealthResponse {
   // --vector-embedding-*. Unset only when neither states one. A measured
   // dense quality profile names this model.
   VectorEmbedding vector_embedding = 24;
+  // The exclusive upper end of the global ids this shard may hand out:
+  // an append that would reach it is refused by name. Unset
+  // when the shard's configuration states no limit; a split refuses to
+  // plan while any shard it can see has none.
+  optional uint64 slot_limit = 25;
 }
 
 message ClusterHealthRequest {
@@ -7555,6 +7560,9 @@ message ShardReplicaState {
   uint64 tombstones = 15;
   // The collection the shard belongs to (docs/collections.md).
   string collection = 16;
+  // The exclusive upper end of the shard's global ids, as its health
+  // reports it (HealthResponse.slot_limit). Unset when it has none.
+  optional uint64 slot_limit = 17;
 }
 
 message ReportShardRequest {
@@ -7691,6 +7699,27 @@ message PlacementAction {
   uint64 peer_source_generation = 12;
   // The collection the action stays inside (docs/collections.md).
   string collection = 13;
+  // SPLIT_SHARD only: the id range of each child, in child order,
+  // reserved by the control plane when it queued the split. No other
+  // split is given an overlapping range while this action is queued,
+  // and completion fails children on any other range. Empty for every
+  // other kind.
+  repeated SlotRange child_slot_ranges = 14;
+}
+
+// One shard's global ids: slot_offset up to the exclusive slot_limit.
+message SlotRange {
+  uint64 slot_offset = 1;
+  uint64 slot_limit = 2;
+}
+
+// An action the control plane would have queued but could not.
+message RefusedPlacementAction {
+  // The shard the action was for.
+  string shard_id = 1;
+  PlacementActionKind kind = 2;
+  // Why, naming every shard that blocks it.
+  string reason = 3;
 }
 
 message ClusterPlan {
@@ -7707,6 +7736,10 @@ message ClusterPlan {
   // name its shard's hash range finds it here by its listener address
   // (docs/cluster-control.md, "Node lifecycle").
   repeated PublishedTopologyShard topology = 8;
+  // Actions the last reconcile found due but could not queue, such as a
+  // split while a shard states no slot limit. Each is also logged as a
+  // warning.
+  repeated RefusedPlacementAction refused_actions = 9;
 }
 
 // ---------------------------------------------------------------------------

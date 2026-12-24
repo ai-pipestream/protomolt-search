@@ -47,6 +47,7 @@ async fn open_shard(index_path: PathBuf, slot_offset: u64) -> (NodeServiceImpl, 
     let node = NodeServiceImpl::open(
         NodeConfig {
             slot_offset,
+            slot_limit: Some(slot_offset + S1_SLOT_OFFSET),
             ..shard_config(index_path)
         },
         None,
@@ -177,9 +178,8 @@ async fn one_shard_of_two_splits_into_children_that_tile_its_own_range() {
     assert_eq!(children[1].hash_hi, ranges[1].1);
     assert_eq!(children[0].rows + children[1].rows, rows[1]);
     assert!(children.iter().all(|r| r.rows > 0));
-    assert!(children
-        .iter()
-        .all(|r| r.slot_offset >= S1_SLOT_OFFSET + rows[1]));
+    assert!(children.iter().all(|r| r.slot_offset >= 2 * S1_SLOT_OFFSET));
+    assert_eq!(children[0].slot_limit, Some(children[1].slot_offset));
     assert_eq!(fleet.coordinator.current_topology_routes().len(), 3);
     assert_eq!(signature(&fleet.coordinator).await, want);
     let mut served = fleet.agent.shard_ids();

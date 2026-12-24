@@ -25,6 +25,7 @@
 //! listen = "0.0.0.0:50051"
 //! index = "/data/search/shard-0.vector"
 //! slot_offset = 0
+//! slot_limit = 1048576                # exclusive end of this shard's ids
 //! ```
 
 mod args;

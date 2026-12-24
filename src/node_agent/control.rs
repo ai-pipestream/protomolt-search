@@ -224,6 +224,7 @@ impl NodeAgent {
             hash_lo,
             hash_hi,
             slot_offset: health.slot_offset,
+            slot_limit: health.slot_limit,
             rows: rows_of(&health),
             bytes: index_path.as_deref().map_or(0, shard_bytes),
             role,
