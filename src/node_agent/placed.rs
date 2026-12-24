@@ -15,11 +15,13 @@ impl NodeAgent {
     /// directory before (a restart resumes them where they were).
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
         let data_dir = &self.inner.config.data_dir;
-        std::fs::create_dir_all(data_dir)
-            .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
+        refuse_shared_layout(data_dir)?;
+        let shards = self.root()?.join(super::state::SHARDS_DIR);
+        std::fs::create_dir_all(&shards)
+            .map_err(|e| format!("create {}: {e}", shards.display()))?;
         let mut opened = Vec::new();
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(data_dir)
-            .map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&shards)
+            .map_err(|e| format!("read {}: {e}", shards.display()))?
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| PlacedShard::path(path).exists())
@@ -28,7 +30,16 @@ impl NodeAgent {
         for dir in entries {
             let placed = PlacedShard::load(&dir)?.expect("checked above");
             if placed.collection != self.inner.config.collection {
-                continue;
+                return Err(format!(
+                    "{} names collection {:?}, but it is under the root of collection {:?}; \
+                     move it under {}",
+                    PlacedShard::path(&dir).display(),
+                    placed.collection,
+                    self.inner.config.collection,
+                    super::collection_root(data_dir, &placed.collection)?
+                        .join(super::state::SHARDS_DIR)
+                        .display()
+                ));
             }
             self.serve_placed(placed).await?;
             opened.push(
@@ -43,6 +54,12 @@ impl NodeAgent {
     /// Open (or create) the placed shard's files and put them on a
     /// listener of their own; idempotent for a shard already served.
     pub(super) async fn serve_placed(&self, mut placed: PlacedShard) -> Result<String, String> {
+        if placed.collection != self.inner.config.collection {
+            return Err(format!(
+                "shard {:?} of collection {:?} cannot be placed by the agent of collection {:?}",
+                placed.shard_id, placed.collection, self.inner.config.collection
+            ));
+        }
         if let Some(shard) = self.shards().get(&placed.shard_id) {
             if shard.placed.is_none() {
                 return Err(format!(
@@ -53,7 +70,7 @@ impl NodeAgent {
             }
             return Ok(shard.addr.clone());
         }
-        let dir = self.shard_dir(&placed.shard_id);
+        let dir = self.shard_dir(&placed.shard_id)?;
         let node = self.open_placed_node(&placed, &dir)?;
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
@@ -208,10 +225,70 @@ impl NodeAgent {
             let _ = task.await;
         }
         drop(shard.node);
-        let dir = self.shard_dir(shard_id);
+        let dir = self.shard_dir(shard_id)?;
         std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
         Ok(dir)
     }
+}
+
+/// Fail the start of an agent whose data directory still holds the
+/// layout in which every collection's shards sat directly under it
+/// (`<data-dir>/<shard_id>/placed.toml`, `<data-dir>/<shard_id>.split`,
+/// `<data-dir>/retired`): collections that both had a shard of one id
+/// shared its files. Nothing is moved here; the error says where each
+/// directory goes, and the operator moves it.
+fn refuse_shared_layout(data_dir: &std::path::Path) -> Result<(), String> {
+    use super::state::{NAMED_ROOTS, RETIRED_DIR, SHARDS_DIR, SPLITS_DIR, UNNAMED_ROOT};
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read data dir {}: {error}", data_dir.display())),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == UNNAMED_ROOT || name == NAMED_ROOTS {
+            continue;
+        }
+        let is_dir = entry
+            .file_type()
+            .map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?
+            .is_dir();
+        if !is_dir {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(placed) = PlacedShard::load(&path)? {
+            let to = super::collection_root(data_dir, &placed.collection)?
+                .join(SHARDS_DIR)
+                .join(&placed.shard_id);
+            found.push(format!("{} -> {}", path.display(), to.display()));
+        } else if let Some(shard_id) = name.strip_suffix(".split") {
+            found.push(format!(
+                "{} -> <collection root>/{SPLITS_DIR}/{shard_id}",
+                path.display()
+            ));
+        } else if name == RETIRED_DIR {
+            found.push(format!(
+                "{} -> <collection root>/{RETIRED_DIR}",
+                path.display()
+            ));
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort();
+    Err(format!(
+        "data dir {} holds placed shards in the old shared layout; each collection now keeps \
+         its files under {}/<name> ({} for the unnamed collection). Stop the node and move: \
+         {}",
+        data_dir.display(),
+        data_dir.join(NAMED_ROOTS).display(),
+        data_dir.join(UNNAMED_ROOT).display(),
+        found.join("; ")
+    ))
 }
 
 /// The port of a listener address (`http(s)://host:port`).

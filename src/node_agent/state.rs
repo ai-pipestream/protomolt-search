@@ -59,16 +59,21 @@ impl PlacedShard {
 /// Give a placed shard that states no slot limit one: the explicit,
 /// offline step for shards placed before limits existed. Run it with the
 /// node agent stopped; the agent rewrites `placed.toml` while it runs.
-/// Refused, by name, when the shard has no record under `data_dir`, when
+/// Refused, by name, when the shard has no record under the collection's
+/// root of `data_dir` ([`collection_root`]), when
 /// the limit is not above its offset, or when it already states a
 /// different limit (a split is what changes a limit). The next open
 /// refuses a limit below the ids the shard holds.
 pub fn set_placed_slot_limit(
     data_dir: &Path,
+    collection: &str,
     shard_id: &str,
     slot_limit: u64,
 ) -> Result<PlacedShard, String> {
-    let dir = data_dir.join(shard_id);
+    check_path_component("shard id", shard_id)?;
+    let dir = collection_root(data_dir, collection)?
+        .join(SHARDS_DIR)
+        .join(shard_id);
     let mut placed = PlacedShard::load(&dir)?.ok_or_else(|| {
         format!(
             "no placed shard {shard_id:?}: {} does not exist",
@@ -194,6 +199,56 @@ fn publish_toml(dir: &Path, path: &Path, text: &str, sync_file: bool) -> Result<
 }
 
 /// The marker a split leaves for a configured source it retired.
-pub(super) fn retired_marker(data_dir: &Path, shard_id: &str) -> PathBuf {
-    data_dir.join("retired").join(shard_id)
+pub(super) fn retired_marker(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<PathBuf, String> {
+    check_path_component("shard id", shard_id)?;
+    Ok(collection_root(data_dir, collection)?
+        .join(RETIRED_DIR)
+        .join(shard_id))
+}
+
+/// Where one collection's agent keeps its files under the node's data
+/// directory: `unnamed` for the unnamed collection, `collection/<name>`
+/// for a named one. A node runs one agent per collection, all under one
+/// data directory, and shard ids are chosen by each collection's own
+/// control plane, so two collections can both have a shard "s0".
+pub fn collection_root(data_dir: &Path, collection: &str) -> Result<PathBuf, String> {
+    if collection.is_empty() {
+        return Ok(data_dir.join(UNNAMED_ROOT));
+    }
+    check_path_component("collection name", collection)?;
+    Ok(data_dir.join(NAMED_ROOTS).join(collection))
+}
+
+/// The directory of an agent's root that holds its placed shards.
+pub(super) const SHARDS_DIR: &str = "shards";
+/// The directory of an agent's root that holds split staging.
+pub(super) const SPLITS_DIR: &str = "splits";
+/// The directory of an agent's root that holds the markers of configured
+/// shards a split took out of service.
+pub(super) const RETIRED_DIR: &str = "retired";
+/// The unnamed collection's root under the data directory.
+pub(super) const UNNAMED_ROOT: &str = "unnamed";
+/// The directory of the data directory that holds named collections' roots.
+pub(super) const NAMED_ROOTS: &str = "collection";
+
+/// Fail `value` unless it is one plain path component: not empty, not
+/// `.` or `..`, and with no separator or NUL. Shard ids and collection
+/// names become directory names under the data directory.
+pub(super) fn check_path_component(what: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value == "." || value == ".." {
+        return Err(format!(
+            "{what} {value:?} cannot name a directory: it is empty, \".\" or \"..\""
+        ));
+    }
+    if let Some(bad) = value.chars().find(|c| matches!(c, '/' | '\\' | '\0')) {
+        return Err(format!(
+            "{what} {value:?} contains {bad:?}; it names a directory and must be one path \
+             component"
+        ));
+    }
+    Ok(())
 }

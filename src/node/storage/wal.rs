@@ -114,10 +114,10 @@ fn catalog_row_tip(index_path: &Path) -> u64 {
     sealed_row_tip(index_path).unwrap_or_else(|error| panic!("wal reconciliation: {error}"))
 }
 
-/// The WAL-resume table check as a returned error: a log whose
-/// manifest records another derived-column declaration or another
-/// column table refuses the open naming the difference, instead of
-/// reaching `open_wal`'s panic. `NodeServiceImpl::open` runs this
+/// The WAL-resume checks as a returned error, before the open cuts the
+/// log: a log whose manifest names another collection, or records
+/// another derived-column declaration or column table, refuses the open
+/// naming the difference, instead of reaching `open_wal`'s panic. `NodeServiceImpl::open` runs this
 /// before `Self::new`; the panic stays the backstop for the direct
 /// constructor, the same split as `declare_derived_columns`.
 pub(in crate::node) fn check_wal_tables(
@@ -141,6 +141,17 @@ pub(in crate::node) fn check_wal_tables(
     };
     let held = wal::read_manifest(&gen_dir)
         .map_err(|e| format!("read WAL manifest at {}: {e}", gen_dir.display()))?;
+    // Before the open cuts anything: a log of another collection is not
+    // this shard's, and cutting it would drop the other shard's writes.
+    if !held.collection.is_empty() && held.collection != config.collection {
+        return Err(format!(
+            "WAL at {} belongs to collection {:?}, but this node serves {:?}; a shard \
+             belongs to only one collection",
+            dir.display(),
+            held.collection,
+            config.collection
+        ));
+    }
     let vector_tip = index.map_or(0, |i| i.len() as u64);
     let fresh = wal_manifest(index, config, 0, (vector_tip, catalog_row_tip(index_path)));
     wal::check_manifest_tables(&held, &fresh).map_err(|e| format!("WAL at {}: {e}", dir.display()))

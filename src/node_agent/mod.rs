@@ -9,6 +9,8 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+#[cfg(test)]
+mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
@@ -39,8 +41,10 @@ use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
-use self::state::retired_marker;
-pub use self::state::{set_placed_slot_limit, PlacedShard, SplitChild, SplitState};
+use self::state::{check_path_component, retired_marker};
+pub use self::state::{
+    collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
+};
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
 /// `--failure-domain`, `--data-dir`, and the listener knobs).
@@ -278,12 +282,19 @@ impl NodeAgent {
         self.shards().get(shard_id).map(ServedShard::snapshot)
     }
 
-    fn shard_dir(&self, shard_id: &str) -> PathBuf {
-        self.inner.config.data_dir.join(shard_id)
+    /// This agent's root under the data directory ([`collection_root`]).
+    fn root(&self) -> Result<PathBuf, String> {
+        collection_root(&self.inner.config.data_dir, &self.inner.config.collection)
     }
 
-    fn split_dir(&self, shard_id: &str) -> PathBuf {
-        self.inner.config.data_dir.join(format!("{shard_id}.split"))
+    fn shard_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
+        check_path_component("shard id", shard_id)?;
+        Ok(self.root()?.join(state::SHARDS_DIR).join(shard_id))
+    }
+
+    fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
+        check_path_component("shard id", shard_id)?;
+        Ok(self.root()?.join(state::SPLITS_DIR).join(shard_id))
     }
 
     /// Await the test hook installed before completions, if any.
@@ -314,7 +325,7 @@ impl NodeAgent {
             .as_mut()
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
         update(placed);
-        placed.write(&self.inner.config.data_dir.join(shard_id))?;
+        placed.write(&self.shard_dir(shard_id)?)?;
         Ok(placed.clone())
     }
 }
@@ -323,7 +334,11 @@ impl NodeAgent {
 /// its rows live in its children now, and a report of it would
 /// re-register a range the children already tile.
 fn retired_by_split(config: &NodeAgentConfig, shard_id: &str) -> bool {
-    let marker = retired_marker(&config.data_dir, shard_id);
+    // A collection or shard id that cannot name a directory has no
+    // marker: a split writes markers only through the same check.
+    let Ok(marker) = retired_marker(&config.data_dir, &config.collection, shard_id) else {
+        return false;
+    };
     let retired = marker.exists();
     if retired {
         eprintln!(
