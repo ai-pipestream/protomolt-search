@@ -27,6 +27,7 @@
 pub mod analyzer;
 pub mod authorization;
 pub mod bm25;
+pub(crate) mod bm25_start;
 pub mod boolean_bits;
 pub mod capacity_tiers;
 pub mod cel;

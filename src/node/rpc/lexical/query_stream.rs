@@ -1,5 +1,6 @@
 //! Streaming BM25 query: candidate batches, floor exchange, and completion.
 
+use crate::bm25_start::Bm25Start;
 use crate::node::rpc::RequestLeg;
 use crate::node::*;
 use tokio_stream::StreamExt;
@@ -10,26 +11,16 @@ mod tests;
 
 type StreamTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
 
-/// Protocol: the first message must be Start. A violation is answered on
-/// `tx` and yields `None`.
+/// Protocol: the first message must open the scan. A violation is answered
+/// on `tx` and yields `None`.
 async fn await_start(
     inbound: &mut impl RequestLeg<Bm25QueryStreamRequest>,
     tx: &StreamTx,
-) -> Option<Bm25QueryRequest> {
-    match inbound.next().await {
-        Some(Ok(Bm25QueryStreamRequest {
-            payload: Some(bm25_query_stream_request::Payload::Start(req)),
-        })) => Some(req),
-        Some(Ok(_)) | None => {
-            let _ = tx
-                .send(Err(Status::invalid_argument(
-                    "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
-                )))
-                .await;
-            None
-        }
-        Some(Err(e)) => {
-            let _ = tx.send(Err(e)).await;
+) -> Option<Bm25Start> {
+    match inbound.next().await.transpose().and_then(Bm25Start::read) {
+        Ok(start) => Some(start),
+        Err(status) => {
+            let _ = tx.send(Err(status)).await;
             None
         }
     }
@@ -64,7 +55,7 @@ async fn pump_floors(
                 pump_cancelled.store(true, AtomicOrdering::Release);
                 break;
             }
-            // Duplicate Start or empty payload: ignore.
+            // A second start or an empty payload: ignore.
             Some(Ok(_)) => {}
             // Client closed or the stream broke: stop pumping;
             // the scan finishes on its own either way.
@@ -134,7 +125,7 @@ fn send_candidates(candidate_tx: &StreamTx, candidates: Vec<u8>) -> bool {
 /// the client accepted.
 fn scan_candidates(
     service: &NodeServiceImpl,
-    req: Bm25QueryRequest,
+    start: Bm25Start,
     mut hook: impl FnMut(Option<f32>) -> Option<f32>,
     candidate_tx: &StreamTx,
     scan_cancelled: &AtomicBool,
@@ -160,7 +151,7 @@ fn scan_candidates(
                 }
             }
         };
-        service.run_bm25_query_live(req, Some(&mut hook), Some(&mut emit))
+        service.run_bm25_start(start, Some(&mut hook), Some(&mut emit))
     };
     if response.is_ok() && !pending.is_empty() {
         let records = (pending.len() / 12) as u64;
@@ -180,16 +171,16 @@ fn scan_candidates(
 /// that flag concurrently, so a `Stop` the pump reads later changes nothing.
 async fn scan_and_certify(
     service: NodeServiceImpl,
-    req: Bm25QueryRequest,
+    start: Bm25Start,
     tx: StreamTx,
     cancelled: Arc<AtomicBool>,
     floor_rx: watch::Receiver<f32>,
 ) {
     let hook = floor_hook(&service, tx.clone(), Arc::clone(&cancelled), floor_rx);
-    let scoring_fingerprint = bm25_scoring_fingerprint(&req);
+    let scoring_fingerprint = bm25_scoring_fingerprint(&start);
     let candidate_tx = tx.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        scan_candidates(&service, req, hook, &candidate_tx, &cancelled)
+        scan_candidates(&service, start, hook, &candidate_tx, &cancelled)
     })
     .await
     .unwrap_or_else(|e| {
@@ -222,13 +213,13 @@ async fn run_query_stream(
     mut inbound: impl RequestLeg<Bm25QueryStreamRequest> + Send + 'static,
     tx: StreamTx,
 ) {
-    let Some(req) = await_start(&mut inbound, &tx).await else {
+    let Some(start) = await_start(&mut inbound, &tx).await else {
         return;
     };
     let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     let cancelled = Arc::new(AtomicBool::new(false));
     tokio::spawn(pump_floors(inbound, floor_tx, Arc::clone(&cancelled)));
-    scan_and_certify(service, req, tx, cancelled, floor_rx).await;
+    scan_and_certify(service, start, tx, cancelled, floor_rx).await;
 }
 
 impl NodeServiceImpl {

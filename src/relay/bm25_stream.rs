@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::bm25_start::Bm25Start;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::metrics::Route;
 use crate::pb::node_service_server::NodeService;
@@ -31,7 +32,7 @@ pub(super) struct Bm25Args {
     pub(super) frozen: CoordinatorServiceImpl,
     pub(super) pinned: MapSnapshot,
     pub(super) map_changes: watch::Receiver<u64>,
-    pub(super) req: Bm25QueryRequest,
+    pub(super) start: Bm25Start,
     pub(super) claims: Vec<StatsClaim>,
     pub(super) inbound: Streaming<Bm25QueryStreamRequest>,
     pub(super) tx: ParentTx,
@@ -107,7 +108,7 @@ impl RelayService {
             Ok(Some(incomplete)) => incomplete,
             Ok(None) => {
                 self.still_current(&args.pinned, "Bm25QueryStream")?;
-                certify(&args.req, &legs.children, progress)?
+                certify(args.start.query(), &legs.children, progress)?
             }
             Err(status) => {
                 legs.stop().await;
@@ -130,16 +131,8 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
             let mut inbound = request.into_inner();
-            let req = match inbound.message().await? {
-                Some(Bm25QueryStreamRequest {
-                    payload: Some(bm25_query_stream_request::Payload::Start(req)),
-                }) => req,
-                _ => {
-                    return Err(Status::invalid_argument(
-                        "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
-                    ))
-                }
-            };
+            let start = Bm25Start::read(inbound.message().await?)?;
+            let req = start.query();
             refuse_bm25_aggregates(
                 "Bm25QueryStream",
                 &req.stats_fields,
@@ -161,7 +154,7 @@ impl RelayService {
                 frozen,
                 pinned,
                 map_changes: self.inner.map.changes(),
-                req,
+                start,
                 claims,
                 inbound,
                 tx: tx.clone(),

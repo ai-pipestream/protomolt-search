@@ -1,6 +1,7 @@
 //! BM25 candidate streams and certified shard responses.
 
 use super::*;
+use crate::bm25_start::Bm25Start;
 
 /// A process-unique, well-mixed stream token for the UDP signal lane
 /// (0 is reserved for "no UDP"). Tokens route datagrams to in-flight
@@ -39,16 +40,14 @@ pub(super) async fn stream_bm25_shard(
     shard: u32,
     k: usize,
     mut client: crate::link::NodeLink,
-    request: Bm25QueryRequest,
+    start: Bm25Start,
     floor_tx: Arc<watch::Sender<f32>>,
     floor_rx: watch::Receiver<f32>,
     global_heap: Arc<Mutex<Bm25StreamHeap>>,
 ) -> Result<Bm25StreamShardResult, Status> {
     let (out_tx, out_rx) = mpsc::channel::<Bm25QueryStreamRequest>(8);
     out_tx
-        .send(Bm25QueryStreamRequest {
-            payload: Some(bm25_query_stream_request::Payload::Start(request)),
-        })
+        .send(start.into_message())
         .await
         .map_err(|_| Status::internal("bm25 stream request channel closed before start"))?;
     let mut inbound = client

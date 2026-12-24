@@ -5,10 +5,11 @@
 //! the same corpus stats, so nothing here reads shard-local stats: the
 //! caller supplies N, total document length, and per-term df.
 //!
-//! Every top-k scorer takes a [`TopK`] request. The four entry points are
+//! Every top-k scorer takes a [`TopK`] request. The entry points are
 //! [`top_k`] (single-field, block-max pruned), [`top_k_fused`] (multi-field,
-//! block-max pruned), and their exhaustive oracles [`top_k_exhaustive`] and
-//! [`top_k_fused_exhaustive`] (which also scores phrase groups).
+//! block-max pruned), [`top_k_fused_phrase`] (the same with a phrase group),
+//! and their exhaustive oracles [`top_k_exhaustive`] and
+//! [`top_k_fused_exhaustive`] (with or without a phrase group).
 
 use crate::postings::Posting;
 
@@ -24,7 +25,9 @@ pub use candidates::{
     breakdown, score_candidates, score_candidates_plain, score_candidates_plain_walk,
     CandidateWalk, TermPresence,
 };
-pub use request::{top_k, top_k_exhaustive, top_k_fused, top_k_fused_exhaustive, Phrase, TopK};
+pub use request::{
+    top_k, top_k_exhaustive, top_k_fused, top_k_fused_exhaustive, top_k_fused_phrase, Phrase, TopK,
+};
 
 /// A resolved score-function chain plus this shard's numeric-column
 /// read surface; `None` means no chain, and every scorer is then
