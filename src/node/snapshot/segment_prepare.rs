@@ -87,7 +87,7 @@ impl PreparedSegments {
         }
         set.merge_tombstones(&mut live)
             .map_err(Status::invalid_argument)?;
-        let retained = open_retained(config, paths, set, index.as_ref(), &live, rows)?;
+        let retained = open_retained(config, paths, set, &live, rows)?;
         Ok(Self {
             shard,
             index,
@@ -268,7 +268,6 @@ fn open_retained(
     config: &NodeConfig,
     paths: &SegmentPaths,
     set: &OpenedSegmentSet,
-    index: Option<&VectorIndex>,
     live: &LiveDocs,
     rows: u64,
 ) -> Result<crate::multi_res::MultiResVectors, Status> {
@@ -279,19 +278,15 @@ fn open_retained(
         crate::multi_res_storage::open_generation(&paths.retained, rows, live)
             .map_err(|e| Status::invalid_argument(format!("snapshot retained vectors: {e}")))?
     };
-    let ranges: Vec<_> = if sealed {
-        set.manifest()
-            .segments
-            .iter()
-            .filter(|meta| !meta.vector.file.is_empty())
-            .map(|meta| meta.base_label as usize..(meta.base_label + meta.rows) as usize)
-            .collect()
-    } else {
-        std::iter::once(0..index.map_or(0, VectorIndex::len)).collect()
-    };
+    let rows_with_vectors = set
+        .manifest()
+        .segments
+        .iter()
+        .filter(|meta| !meta.vector.file.is_empty())
+        .flat_map(|meta| meta.base_label as usize..(meta.base_label + meta.rows) as usize);
     crate::multi_res_wal::require_coverage(
         &retained,
-        ranges.into_iter().flatten(),
+        rows_with_vectors,
         live,
         &config.matryoshka_prefix_dims,
         config.matryoshka_active_dim,
