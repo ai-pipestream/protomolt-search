@@ -6,8 +6,12 @@
 use super::*;
 
 /// Shard 1 fails over as `StreamRun::fail_over` does, without opening a
-/// real replica: the replica's deliveries are the test's, tagged `2 + 1`.
+/// real replica: the replica's deliveries are the test's, tagged as its
+/// first replica copy's, `1 * 2 + 1`.
 fn fail_over_shard_1(run: &mut StreamRun<'_>) {
+    let (copy, tag) = run.fanout.new_copy(1);
+    assert_eq!(tag, REPLICA_OF_1);
+    run.fanout.answer_with(1, copy);
     run.set_primary_aside(1, &Status::unavailable("primary went away"));
 }
 

@@ -72,6 +72,7 @@ fn two_shard_fanout() -> StreamFanout {
         scope: None,
         failovers: (0..2).map(|_| None).collect(),
         races: (0..2).map(|_| None).collect(),
+        copies: vec![Default::default(); 2],
     }
 }
 

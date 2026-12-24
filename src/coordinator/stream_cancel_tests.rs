@@ -32,6 +32,7 @@ fn fanout_over(
         scope: None,
         failovers: vec![None],
         races: vec![None],
+        copies: vec![Default::default()],
     }
 }
 
@@ -104,6 +105,7 @@ async fn identity_budget_applies_to_the_combined_reply_from_multiple_children() 
     fanout.reader_aborts.push(None);
     fanout.failovers.push(None);
     fanout.races.push(None);
+    fanout.copies.push(Default::default());
     let scan = StreamSearchSummary {
         status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,

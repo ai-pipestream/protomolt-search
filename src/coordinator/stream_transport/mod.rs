@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod copies;
 mod failover;
 mod fanout;
 mod identities;
@@ -12,6 +13,7 @@ mod race;
 mod reader;
 mod signals;
 
+pub(crate) use copies::{CopyRole, ShardCopies};
 #[cfg(feature = "net")]
 pub(crate) use fanout::ShardDeadline;
 pub(crate) use fanout::{closed_after_summary, shard_failure, Inbound, StreamFanout};

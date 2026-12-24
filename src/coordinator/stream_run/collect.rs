@@ -1,7 +1,9 @@
 //! The collection loop of one streaming fan-out and its completion checks.
 
 use super::*;
-use crate::coordinator::stream_transport::{closed_after_summary, shard_failure, Inbound};
+use crate::coordinator::stream_transport::{
+    closed_after_summary, shard_failure, CopyRole, Inbound,
+};
 
 impl StreamRun<'_> {
     /// A stream ends at its summary unless a row stream resolves rerank
@@ -79,27 +81,23 @@ impl StreamRun<'_> {
         }
     }
 
-    /// A delivery told as its shard's, from the copy that answers for it:
-    /// a replica reads under `n + shard`, and once it does, what the primary
-    /// had queued no longer counts. The replica's first delivery ends the
-    /// wait on the primary's rows set aside.
+    /// A delivery told as its shard's, from the copy that answers for it
+    /// or the replica racing it; anything a stopped or replaced copy had
+    /// queued is dropped (`copies.rs`). The replica's first delivery ends
+    /// the wait on the primary's rows set aside.
     fn route(&mut self, inbound: Inbound) -> Option<Inbound> {
-        let n = self.completion.summaries.len();
-        let tag = inbound.shard();
-        let (shard, from_replica) = if tag < n {
-            (tag, false)
-        } else {
-            (tag - n, true)
-        };
-        if self.fanout.racing(shard) {
-            return self.race(shard, from_replica, inbound);
-        }
-        if from_replica != self.completion.by_replica[shard] {
-            return None;
+        let (shard, role) = self.fanout.copy_of(inbound.shard());
+        match role {
+            CopyRole::Stopped => return None,
+            CopyRole::Racing => return self.race(shard, true, inbound),
+            CopyRole::Answering if self.fanout.racing(shard) => {
+                return self.race(shard, false, inbound);
+            }
+            CopyRole::Answering => {}
         }
         if matches!(inbound, Inbound::Message(..)) {
             self.completion.heard[shard] = true;
-            if from_replica {
+            if self.completion.by_replica[shard] {
                 self.completion.stashed[shard] = None;
             }
         }
@@ -124,7 +122,7 @@ impl StreamRun<'_> {
             (false, inbound) => {
                 self.fanout.primary_won(shard);
                 completion.heard[shard] = matches!(inbound, Inbound::Message(..));
-                Some(inbound)
+                Some(inbound.retag(shard))
             }
             (true, inbound @ Inbound::Message(..)) => {
                 self.fanout.replica_won(shard);

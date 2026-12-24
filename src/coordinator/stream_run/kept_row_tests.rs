@@ -16,6 +16,8 @@ mod certificate_tests;
 mod failover_tests;
 #[path = "late_delivery_tests.rs"]
 mod late_delivery_tests;
+#[path = "stale_copy_tests.rs"]
+mod stale_copy_tests;
 
 const SHARD_A: &str = "http://shard-a";
 const SHARD_B: &str = "http://shard-b";
@@ -58,6 +60,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         scope: None,
         failovers: (0..2).map(|_| None).collect(),
         races: (0..2).map(|_| None).collect(),
+        copies: vec![Default::default(); 2],
     };
     let run = StreamRun {
         query,

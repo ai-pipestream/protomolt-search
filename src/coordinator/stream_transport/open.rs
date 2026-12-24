@@ -204,6 +204,7 @@ impl CoordinatorServiceImpl {
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: self.request_scope.clone(),
             races: (0..n_nodes).map(|_| None).collect(),
+            copies: vec![Default::default(); n_nodes],
             failovers,
         })
     }

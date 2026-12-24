@@ -2,12 +2,13 @@
 //!
 //! When a primary has sent nothing by the hedge delay, its replica is opened
 //! beside it with the primary's own Start (`failover.rs`), its deliveries
-//! tagged `n + shard`. The race is decided by the first message either copy
+//! tagged as its own copy's (`copies.rs`). The race is decided by the first message either copy
 //! sends: that copy answers for the shard and the other is stopped. No row
 //! is kept before the race is decided, so a shard's rows come from one copy
 //! only, as after a failover. A copy that fails while racing leaves the
 //! shard to the other. A primary that won and fails later fails over to a
-//! fresh replica stream, as one that was never raced does.
+//! fresh replica stream, as one that was never raced does; that stream is a
+//! new copy, so what the stopped racer had queued is not taken for its.
 
 use super::*;
 
@@ -48,6 +49,7 @@ impl StreamFanout {
             return;
         };
         self.failovers[shard] = None;
+        self.answer_with(shard, replica.copy);
         let requests = self.floor_txs[shard].replace(replica.requests);
         let lane = std::mem::replace(&mut self.udp_lanes[shard], replica.lane);
         let reader = self.reader_aborts[shard].replace(replica.reader);
