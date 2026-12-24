@@ -282,6 +282,7 @@ impl CoordinatorServiceImpl {
         );
         let mut response = stream_search_response(request_id, &run.summaries, run.hits);
         response.shards_floor_pruned = run.shards_floor_pruned;
+        response.seeded_cap_dropped = run.seeded_cap_dropped;
         if collapse {
             response.groups = run.groups;
             response.chunk_floor = run.chunk_floor;

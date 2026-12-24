@@ -65,20 +65,6 @@ fn a_seed_short_of_k_rows_proves_no_cap() {
     assert_eq!(cap_of(&replies, 0), None);
 }
 
-/// Shards 0, 1, .. each answered by the copy named for it.
-fn by(legs: &[Leg]) -> AnsweredBy {
-    (0u32..).zip(legs.iter().copied()).collect()
-}
-
-fn seed_of(replies: Vec<ShardDone>, legs: &[Leg]) -> Seed {
-    Seed {
-        cap: None,
-        answered_by: by(legs),
-        replies,
-        hedges: (0, 0),
-    }
-}
-
 fn ids(reply: &ShardDone) -> Vec<u64> {
     reply.2.hits.iter().map(|hit| hit.vector_id).collect()
 }
@@ -86,43 +72,53 @@ fn ids(reply: &ShardDone) -> Vec<u64> {
 #[test]
 fn fold_adds_only_missing_seed_rows_of_answering_shards() {
     let mut main = vec![done(0, &[(1, 0.9), (3, 0.7)]), done(2, &[(20, 0.6)])];
-    let rows = vec![
+    let seed = vec![
         done(0, &[(1, 0.9), (2, 0.8)]),
         done(1, &[(10, 0.95)]),
         done(2, &[(20, 0.6)]),
     ];
-    let seed = seed_of(rows, &[Leg::Primary; 3]);
-    let mut answered_by = by(&[Leg::Primary; 3]);
-    answered_by.remove(&1);
-    fold_seed(&mut main, &answered_by, &seed);
+    fold_seed(&mut main, seed);
     assert_eq!(ids(&main[0]), vec![1, 3, 2]);
     assert_eq!(ids(&main[1]), vec![20]);
     // Shard 1 did not answer the main pass: its seed row stays out.
     assert!(main.iter().all(|reply| reply.0 != 1));
 }
 
-#[test]
-fn fold_leaves_out_the_seed_rows_of_another_copy() {
-    use Leg::{Primary, Replica};
-    for (seeded, answered) in [(Primary, Replica), (Replica, Primary)] {
-        let mut main = vec![done(0, &[(1, 0.9)]), done(1, &[(10, 0.9)])];
-        let rows = vec![done(0, &[(2, 0.8)]), done(1, &[(11, 0.8)])];
-        let seed = seed_of(rows, &[seeded, seeded]);
-        fold_seed(&mut main, &by(&[seeded, answered]), &seed);
-        assert_eq!(ids(&main[0]), vec![1, 2]);
-        assert_eq!(ids(&main[1]), vec![10]);
+/// A seed whose shards 0, 1, .. gave these versions of their rows.
+fn seed_of(versions: &[&[u8]]) -> Seed {
+    let replies = (0u32..).zip(versions).map(|(shard, version)| {
+        let mut reply = done(shard, &[(u64::from(shard), 0.5)]);
+        reply.2.rows_version = version.to_vec();
+        reply
+    });
+    Seed {
+        cap: Some(0.4),
+        replies: replies.collect(),
+        answered_by: AnsweredBy::new(),
+        hedges: (0, 0),
     }
 }
 
+/// Whether `seed` stands by a main pass whose shards 0, 1, .. gave `versions`.
+fn stood(seed: &Seed, versions: &[&[u8]]) -> bool {
+    seed.stood_by(|shard| versions.get(shard as usize).copied())
+}
+
 #[test]
-fn a_cap_stands_only_by_the_copies_it_was_measured_on() {
-    use Leg::{Primary, Replica};
-    let seed = seed_of(Vec::new(), &[Primary, Replica]);
-    assert!(seed.stood_by(&by(&[Primary, Replica])));
-    assert!(!seed.stood_by(&by(&[Primary, Primary])));
-    assert!(!seed.stood_by(&by(&[Replica, Replica])));
+fn a_seed_stands_only_by_the_very_rows_it_read() {
+    let seed = seed_of(&[b"a", b"b"]);
+    assert!(stood(&seed, &[b"a", b"b"]));
+    assert!(!stood(&seed, &[b"a", b"c"]));
+    assert!(!stood(&seed, &[b"b", b"a"]));
     // Shard 1 is gone.
-    assert!(!seed.stood_by(&by(&[Primary])));
-    // A shard the seed did without backs nothing, whoever answers for it.
-    assert!(seed.stood_by(&by(&[Primary, Replica, Replica])));
+    assert!(!stood(&seed, &[b"a"]));
+    // A shard the seed did without backs nothing, whatever it reads.
+    assert!(stood(&seed, &[b"a", b"b", b"c"]));
+}
+
+#[test]
+fn an_answer_without_a_version_stands_by_nothing() {
+    assert!(!stood(&seed_of(&[b"a", b"b"]), &[b"a", b""]));
+    assert!(!stood(&seed_of(&[b"a", b""]), &[b"a", b"b"]));
+    assert!(!stood(&seed_of(&[b"a", b""]), &[b"a", b""]));
 }

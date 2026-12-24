@@ -1696,6 +1696,13 @@ message SearchShardDone {
   QueryStatus status = 6;
   QueryCoverage coverage = 7;
   repeated QueryIssue issues = 8;
+  // Names the shard copy that answered and the state of its rows, read
+  // under the scan's own lock. Two answers with equal, nonempty values came
+  // from one copy in one lifetime, between which no row was deleted,
+  // replaced or numbered anew; rows may have been appended. Opaque. A relay
+  // combines its children's, and leaves it empty when any child it asked
+  // gave none or was left out. Empty proves nothing.
+  bytes rows_version = 9;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -2102,6 +2109,8 @@ message StreamSearchSummary {
   // Collapse streams only: whether every row this scan could score carries
   // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
   bool parents_colocated = 25;
+  // As `SearchShardDone.rows_version`.
+  bytes rows_version = 29;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2604,9 +2613,11 @@ message SearchResponse {
   // ran, not that it found the `k` rows a cap needs.
   FloorPruneMode floor_prune_mode = 17;
   // True when a SEEDED_CAP request ran its main pass again without the cap.
-  // The cap is measured on the copy of each shard that answered the seed
-  // pass; when another copy of a shard answers the main pass, or none does,
-  // the cap is not proven for the rows of that pass, and it is dropped.
+  // The cap and the seed pass's rows hold for the shard copy and the rows
+  // they were read from (`SearchShardDone.rows_version`). When the main pass
+  // reads another copy of a shard, or a copy on which rows were deleted,
+  // replaced or numbered anew in between, or loses the shard, nothing of
+  // the seed pass is used.
   bool seeded_cap_dropped = 18;
 }
 

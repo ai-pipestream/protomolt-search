@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use super::dispatch::{AnsweredBy, DroppedPasses};
+use super::dispatch::{AnsweredBy, CopiesAsked, DroppedPasses};
 use super::*;
 use crate::pb::{FloorPruneMode, QueryStage};
 
@@ -52,26 +52,21 @@ pub(super) fn cap_of(replies: &[ShardDone], k: u32) -> Option<f32> {
 }
 
 /// Add to each main answer the seed rows of its shard it does not hold.
-/// A shard the main pass went on without contributes nothing: its seed
-/// rows would put rows of a shard reported lost in the answer. Neither does
-/// a shard whose other copy answered the main pass: each copy numbers its
-/// rows on its own, so one document would stand under two ids, or two
-/// documents under one.
-fn fold_seed(replies: &mut [ShardDone], answered_by: &AnsweredBy, seed: &Seed) {
-    let by_shard: HashMap<u32, &[crate::pb::ScoredHit]> = seed
-        .replies
-        .iter()
-        .filter(|(shard, _, _)| answered_by.get(shard) == seed.answered_by.get(shard))
-        .map(|(shard, _, done)| (*shard, done.hits.as_slice()))
+/// Only for a main pass the seed [`Seed::stood_by`]: ids of another copy,
+/// or of rows numbered anew, would name other rows here.
+fn fold_seed(replies: &mut [ShardDone], seed: Vec<ShardDone>) {
+    let mut by_shard: HashMap<u32, Vec<crate::pb::ScoredHit>> = seed
+        .into_iter()
+        .map(|(shard, _, done)| (shard, done.hits))
         .collect();
     for (shard, _, done) in replies.iter_mut() {
-        let Some(seed_hits) = by_shard.get(shard) else {
+        let Some(seed_hits) = by_shard.remove(shard) else {
             continue;
         };
         let held: HashSet<u64> = done.hits.iter().map(|hit| hit.vector_id).collect();
-        let missing = seed_hits.iter();
-        let missing = missing.filter(|hit| !held.contains(&hit.vector_id));
-        done.hits.extend(missing.cloned());
+        let missing = seed_hits.into_iter();
+        done.hits
+            .extend(missing.filter(|hit| !held.contains(&hit.vector_id)));
     }
 }
 
@@ -85,14 +80,20 @@ pub(in crate::coordinator) struct Seed {
 }
 
 impl Seed {
-    /// Whether the copies that gave the seed its rows also gave `answers`,
-    /// the main pass's. The cap is proven for those copies' rows alone: a
-    /// shard's other copy may be behind or ahead of the one it was measured
-    /// on, and a shard that is gone backs nothing.
-    fn stood_by(&self, answers: &AnsweredBy) -> bool {
-        self.answered_by
-            .iter()
-            .all(|(shard, leg)| answers.get(shard) == Some(leg))
+    /// Whether a main pass, whose answers name their rows as `version_of`
+    /// says, read the very rows the seed did in every shard that gave the
+    /// seed its rows. The cap and the row ids hold for those rows alone:
+    /// not for the shard's other copy, which numbers its rows on its own
+    /// and may be behind, nor for the same copy once rows were deleted,
+    /// replaced or numbered anew. A shard that is gone, or an answer that
+    /// names no version, stands by nothing.
+    pub(in crate::coordinator) fn stood_by<'a>(
+        &self,
+        version_of: impl Fn(u32) -> Option<&'a [u8]>,
+    ) -> bool {
+        self.replies.iter().all(|(shard, _, done)| {
+            !done.rows_version.is_empty() && version_of(*shard) == Some(&done.rows_version)
+        })
     }
 }
 
@@ -134,8 +135,8 @@ impl CoordinatorServiceImpl {
 
     /// The unary fan-out under `SEEDED_CAP`: the seed pass, then the main
     /// pass pruning under its cap, then the merge of both passes' rows. A
-    /// main pass whose cap was measured on a copy that did not answer it is
-    /// dropped and runs again as `LOCAL_ONLY` would, within the request's
+    /// main pass the seed does not stand by is dropped and runs again as
+    /// `LOCAL_ONLY` would, with nothing of the seed's, within the request's
     /// one deadline.
     pub(in crate::coordinator) async fn seeded_cap_search(
         &self,
@@ -146,29 +147,33 @@ impl CoordinatorServiceImpl {
         filters.prune_floor = seed.cap;
         let main = VectorAsk {
             filters: &filters,
-            after: Some(&seed.answered_by),
+            copies: CopiesAsked::AfterPass(&seed.answered_by),
             ..*ask
         };
         let (mut scan, mut replies) = self.standing_vector_pass(&main).await?;
-        let dropped = seed.cap.is_some() && !seed.stood_by(&scan.answered_by);
-        if dropped {
-            let mut passes = DroppedPasses::default();
-            passes.note(&scan);
+        let versions: HashMap<u32, &[u8]> = replies
+            .iter()
+            .map(|(shard, _, done)| (*shard, done.rows_version.as_slice()))
+            .collect();
+        let stood = seed.stood_by(|shard| versions.get(&shard).copied());
+        let (hedges, wins) = seed.hedges;
+        if stood {
+            fold_seed(&mut replies, seed.replies);
+        } else {
+            let mut dropped = DroppedPasses::default();
+            dropped.note(&scan);
             let again = VectorAsk {
-                after: Some(&scan.answered_by),
+                copies: CopiesAsked::AfterPass(&scan.answered_by),
                 ..*ask
             };
             (scan, replies) = self.standing_vector_pass(&again).await?;
-            passes.carry_into(&mut scan);
-        } else {
-            fold_seed(&mut replies, &scan.answered_by, &seed);
+            dropped.carry_into(&mut scan);
         }
-        let (hedges, wins) = seed.hedges;
         scan.hedges.fetch_add(hedges, AtomicOrdering::Relaxed);
         scan.hedge_wins.fetch_add(wins, AtomicOrdering::Relaxed);
-        let mut result = best_rows(scan, replies, ask.k, &filters)?;
-        result.seeded_cap = seed.cap.filter(|_| !dropped);
-        result.seeded_cap_dropped = dropped;
+        let mut result = best_rows(scan, replies, ask.k, ask.filters)?;
+        result.seeded_cap = seed.cap.filter(|_| stood);
+        result.seeded_cap_dropped = !stood;
         Ok(result)
     }
 }

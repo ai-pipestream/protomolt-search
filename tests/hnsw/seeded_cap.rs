@@ -304,24 +304,20 @@ async fn the_combinations_a_seeded_cap_cannot_serve_are_refused() {
 /// Rows of each shard whose rows carry document identities.
 pub(super) const IDENTIFIED: usize = 1_200;
 
-/// A node holding `rows` of the identified corpus, in that order, from row
-/// id `slot_offset`; row `gid` is the document `doc-{gid}`. Its calls go
-/// through `faults`.
-pub(super) async fn identified_node(rows: &[usize], slot_offset: usize, faults: Faults) -> String {
-    use pipestream_search::pb::DocumentIdentity;
+/// The vectors of `rows` of the identified corpus.
+pub(super) fn identified_vectors(rows: &[usize]) -> Vec<f32> {
     let dim = fixtures::DIM;
     let corpus = unit_vectors(IDENTIFIED * 2, dim, 0x05EE_D1D0);
-    let node = NodeServiceImpl::new(
-        Some(fixtures::graph_index()),
-        NodeConfig {
-            vector_embedding: pipestream_search::harness::test_embedding(DIM),
-            slot_offset: slot_offset as u64,
-            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            ..Default::default()
-        },
-    );
-    let (addr, _) = serve_faulty(node, faults).await;
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let vectors = rows
+        .iter()
+        .flat_map(|gid| &corpus[gid * dim..(gid + 1) * dim]);
+    vectors.copied().collect()
+}
+
+/// Append the documents `doc-{gid}` of `rows`, at `version`, with `vectors`.
+pub(super) async fn append_identified(addr: &str, rows: &[usize], version: u64, vectors: Vec<f32>) {
+    use pipestream_search::pb::DocumentIdentity;
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let docs = rows.iter().map(|gid| {
         let text = format!("seeded doc {gid}");
         AddDocumentsRequest {
@@ -330,7 +326,7 @@ pub(super) async fn identified_node(rows: &[usize], slot_offset: usize, faults: 
             original_source: Some(common::protobuf_source(&text, "src")),
             identity: Some(DocumentIdentity {
                 document_key: format!("doc-{gid:06}").into_bytes(),
-                version: 1,
+                version,
                 chunk_ordinal: None,
             }),
             ..Default::default()
@@ -341,17 +337,29 @@ pub(super) async fn identified_node(rows: &[usize], slot_offset: usize, faults: 
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let vectors = rows
-        .iter()
-        .flat_map(|gid| &corpus[gid * dim..(gid + 1) * dim]);
+    let vectors = AddVectorsRequest::vectors_only(vectors, fixtures::DIM as u32);
     client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vectors.copied().collect(),
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter([vectors]))
         .await
         .unwrap();
+}
+
+/// A node holding `rows` of the identified corpus, in that order, from row
+/// id `slot_offset`; row `gid` is the document `doc-{gid}`. Its calls go
+/// through `faults`.
+pub(super) async fn identified_node(rows: &[usize], slot_offset: usize, faults: Faults) -> String {
+    let node = NodeServiceImpl::new(
+        Some(fixtures::graph_index()),
+        NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
+            slot_offset: slot_offset as u64,
+            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+            ..Default::default()
+        },
+    );
+    let (addr, _) = serve_faulty(node, faults).await;
+    append_identified(&addr, rows, 1, identified_vectors(rows)).await;
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     addr
 }

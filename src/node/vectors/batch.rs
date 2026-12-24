@@ -330,7 +330,7 @@ impl NodeServiceImpl {
         // Invalidate before the first mutation, including failures after a
         // provider commit. Neither snapshot copy nor admitted physical reads
         // may keep using the pre-append generation claim.
-        guard.advance_stats_epoch();
+        guard.advance_stats_epoch_keeping_rows();
         let dim = prepared.dim;
         let first_id = self.ensure_vector_stores(guard, dim)?;
         let effective_vectors = commit_vectors(guard, prepared)?;

@@ -55,12 +55,15 @@ impl TwoCopies {
     }
 }
 
-async fn search(coordinator: &CoordinatorServiceImpl, ask: SearchRequest) -> SearchResponse {
+pub(super) async fn search(
+    coordinator: &CoordinatorServiceImpl,
+    ask: SearchRequest,
+) -> SearchResponse {
     let answer = coordinator.search(Request::new(ask)).await;
     answer.unwrap().into_inner()
 }
 
-fn local_only(ask: &SearchRequest) -> SearchRequest {
+pub(super) fn local_only(ask: &SearchRequest) -> SearchRequest {
     SearchRequest {
         floor_prune_mode: FloorPruneMode::LocalOnly as i32,
         ..ask.clone()
@@ -69,7 +72,7 @@ fn local_only(ask: &SearchRequest) -> SearchRequest {
 
 /// The answer kept its cap, or says that it was dropped and that the rows
 /// were found without it.
-fn check_cap(name: &str, answer: &SearchResponse, dropped: bool) {
+pub(super) fn check_cap(name: &str, answer: &SearchResponse, dropped: bool) {
     let ran = if dropped {
         FloorPruneMode::LocalOnly
     } else {
@@ -80,7 +83,7 @@ fn check_cap(name: &str, answer: &SearchResponse, dropped: bool) {
 }
 
 /// Every document of the answer, in answer order, with its score's bits.
-fn documents(hits: &[ScoredHit]) -> Vec<(String, u32)> {
+pub(super) fn documents(hits: &[ScoredHit]) -> Vec<(String, u32)> {
     hits.iter()
         .map(|hit| {
             let key = &hit.identity.as_ref().unwrap().document_key;
@@ -90,7 +93,7 @@ fn documents(hits: &[ScoredHit]) -> Vec<(String, u32)> {
 }
 
 /// `K` rows, best first, no document twice.
-fn check_whole(name: &str, answer: &SearchResponse) {
+pub(super) fn check_whole(name: &str, answer: &SearchResponse) {
     let documents = documents(&answer.hits);
     let distinct: std::collections::HashSet<&String> =
         documents.iter().map(|(key, _)| key).collect();
@@ -170,6 +173,66 @@ async fn the_main_pass_stays_with_a_hedge_that_won_the_seed() {
         assert_eq!(answer.status, QueryStatus::Success as i32, "{name}");
         assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
     }
+}
+
+/// The replica answers the seed pass and is gone for the main pass, which
+/// goes back to the primary: the cap and the seed rows were the replica's
+/// and leave, and the answer is the primary's own with no cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_dropped() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let both = shards.both();
+    let only = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()]);
+    for q in 0..6 {
+        let name = format!("q{q}");
+        let ask = seeded_request(&query_vector(q), Some(true));
+        let want = search(&only, local_only(&ask)).await;
+        let primary = &shards.primary_faults;
+        primary.refuse_next("SearchShard", 1, Code::Unavailable);
+        let replica = &shards.replica_faults;
+        replica.refuse_after("SearchShard", 1, Code::Unavailable);
+        let answer = search(&both, ask).await;
+        replica.heal();
+        check_whole(&name, &answer);
+        check_cap(&name, &answer, true);
+        assert_eq!(answer.status, QueryStatus::Warn as i32, "the failover");
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
+    }
+}
+
+/// Streams ask primaries only, and their seed pass must too: a hedge that
+/// would win it against a slow primary is never fired, and a primary that
+/// is away for the seed is a lost shard, not a replica's rows beside its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streams_seed_pass_asks_no_replica() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let limits = FanoutLimits {
+        hedge_delay: Some(Duration::from_millis(5)),
+        ..Default::default()
+    };
+    let streamed = shards.both().with_limits(limits).with_stream_search(true);
+    let only = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
+        .with_stream_search(true);
+    for q in 0..6 {
+        let ask = seeded_request(&query_vector(q), Some(true));
+        let want = search(&only, ask.clone()).await;
+        let slow = Duration::from_millis(60);
+        shards.primary_faults.slow_start("SearchShard", slow);
+        let answer = search(&streamed, ask.clone()).await;
+        shards.primary_faults.heal();
+        check_whole("slow", &answer);
+        check_cap("slow", &answer, false);
+        assert_eq!(answer.status, QueryStatus::Success as i32, "q{q}");
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "q{q}");
+
+        let faults = &shards.primary_faults;
+        faults.refuse_next("SearchShard", 1, Code::Unavailable);
+        let answer = search(&streamed, ask).await;
+        check_whole("away", &answer);
+        assert_eq!(answer.status, QueryStatus::Warn as i32, "q{q}");
+        assert_eq!(answer.issues[0].stage(), QueryStage::DenseSeed);
+    }
+    assert_eq!(shards.replica_faults.calls("SearchShard"), 0);
 }
 
 /// A shard with one copy that is gone after the seed backs no cap either:

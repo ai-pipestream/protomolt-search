@@ -107,8 +107,8 @@ pub struct FanoutResult {
     pub hedge_wins: u64,
     /// Passes this fan-out dropped and ran again because a shard it went
     /// on without, or the copy of a shard whose answer it did not take,
-    /// had raised the floor, or the copy a seeded cap was measured on did
-    /// not answer under it; and how many of them the floors of such
+    /// had raised the floor, or did not read the rows a seeded cap was
+    /// measured on; and how many of them the floors of such
     /// copies would have dropped on their own.
     pub passes_dropped: u64,
     pub passes_dropped_other_copy: u64,
@@ -125,8 +125,8 @@ pub struct FanoutResult {
     /// fewer than k rows and proved no cap.
     pub seeded_cap: Option<f32>,
     /// Whether a main pass that pruned under a seeded cap was dropped, and
-    /// the standing one ran as `LOCAL_ONLY`: the shard copies the cap was
-    /// measured on did not all answer it.
+    /// the standing one ran as `LOCAL_ONLY`: some shard's rows were not the
+    /// ones the cap was measured on any more.
     pub seeded_cap_dropped: bool,
 }
 
@@ -186,6 +186,8 @@ pub struct StreamFanoutResult {
     /// pruned under; `None` for any other mode, or when the seed found
     /// fewer than k rows and proved no cap.
     pub seeded_cap: Option<f32>,
+    /// As [`FanoutResult::seeded_cap_dropped`].
+    pub seeded_cap_dropped: bool,
 }
 
 /// Heap wrapper whose `Ord` IS the merge's total order ([`cmp_hits`]:

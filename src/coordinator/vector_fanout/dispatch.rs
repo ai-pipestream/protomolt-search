@@ -56,9 +56,29 @@ pub(in crate::coordinator) struct VectorAsk<'a> {
     /// The stage the shards' answers report under. A seed pass shares no
     /// floor between its shards, so its answers never depend on timing.
     pub(in crate::coordinator) stage: QueryStage,
-    /// The copies that answered the seed pass this pass takes rows from,
-    /// each asked first here; the primary is first for every other shard.
-    pub(in crate::coordinator) after: Option<&'a AnsweredBy>,
+    pub(in crate::coordinator) copies: CopiesAsked<'a>,
+}
+
+/// Which copies of its shards a pass may ask, and which of two first.
+#[derive(Clone, Copy)]
+pub(in crate::coordinator) enum CopiesAsked<'a> {
+    /// The primary first, and its replica by failover or hedge.
+    Both,
+    /// The copy that answered an earlier pass first, then the other.
+    AfterPass(&'a AnsweredBy),
+    /// The primary alone, for a pass whose rows join those of a streamed
+    /// fan-out, which asks no replica.
+    Primaries,
+}
+
+impl CopiesAsked<'_> {
+    fn first(self, shard: u32) -> Leg {
+        match self {
+            Self::AfterPass(answered_by) => answered_by.get(&shard).copied(),
+            Self::Both | Self::Primaries => None,
+        }
+        .unwrap_or(Leg::Primary)
+    }
 }
 
 /// Per shard, the copy whose answer a pass took.
@@ -342,7 +362,7 @@ impl CoordinatorServiceImpl {
             mask.map(|mask| mask.skipped.as_slice()),
         );
         let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
-        let workers = self.spawn_shard_workers(&ctx, mask, (alone, ask.after), done_tx)?;
+        let workers = self.spawn_shard_workers(&ctx, mask, (alone, ask.copies), done_tx)?;
         let active = workers.len();
 
         // A skipped shard is a shard with no matching row: no hits, no
@@ -380,7 +400,7 @@ impl CoordinatorServiceImpl {
         &self,
         ctx: &ShardQueryCtx,
         mask: Option<&crate::placement::ShardMask>,
-        (alone, after): (&AskedAlone, Option<&AnsweredBy>),
+        (alone, asked): (&AskedAlone, CopiesAsked<'_>),
         done_tx: mpsc::Sender<ShardReply>,
     ) -> Result<tokio::task::JoinSet<()>, Status> {
         let mut workers = tokio::task::JoinSet::new();
@@ -390,11 +410,12 @@ impl CoordinatorServiceImpl {
             }
             let primary = self.node_client(&self.node_addrs[shard])?;
             let replica = match self.replica_addrs.get(shard).and_then(|r| r.as_deref()) {
-                Some(addr) => Some(self.node_client(addr)?),
-                None => None,
+                Some(addr) if !matches!(asked, CopiesAsked::Primaries) => {
+                    Some(self.node_client(addr)?)
+                }
+                _ => None,
             };
-            let first = after.and_then(|after| after.get(&(shard as u32)).copied());
-            let first = first.unwrap_or(Leg::Primary);
+            let first = asked.first(shard as u32);
             let copies = alone.copies((shard as u32, first), primary, replica);
             let ctx = ctx.clone();
             let hedge_delay = self.knobs.hedge_delay();

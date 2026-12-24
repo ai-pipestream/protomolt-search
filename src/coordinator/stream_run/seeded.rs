@@ -1,17 +1,18 @@
 //! `SEEDED_CAP` on a streamed fan-out: the unary seed pass runs first,
 //! its cap becomes every stream's prune floor, and its rows enter the
-//! collector before any stream sends one.
+//! collector before any stream sends one. Streams ask primaries only, and
+//! so does their seed pass. When a shard's rows changed between the two, the
+//! fan-out runs again with a fresh collector and nothing of the seed's.
 
 use super::*;
-use crate::coordinator::vector_fanout::{ShardDone, VectorAsk};
+use crate::coordinator::vector_fanout::{CopiesAsked, Seed, ShardDone, VectorAsk};
 use crate::pb::{FloorPruneMode, QueryStage};
 
 /// The seed pass of a streamed fan-out: the filters the streams run
 /// under and the rows the seed found.
 pub(super) struct SeededStream {
     filters: RequestFilters,
-    pub(super) replies: Vec<ShardDone>,
-    pub(super) cap: Option<f32>,
+    pub(super) seed: Seed,
 }
 
 impl SeededStream {
@@ -27,11 +28,15 @@ impl SeededStream {
     /// rerank candidate of each row the main pass did not send, which a
     /// shard resolves only for the rows its own stream sent.
     pub(super) fn complete(self, result: &mut StreamRunResult) {
-        result.seeded_cap = self.cap;
+        result.seeded_cap = self.seed.cap;
         if !self.filters.include_rerank_candidate {
             return;
         }
-        let rows = self.replies.into_iter().flat_map(|(_, _, done)| done.hits);
+        let rows = self
+            .seed
+            .replies
+            .into_iter()
+            .flat_map(|(_, _, done)| done.hits);
         let mut candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = rows
             .filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate?)))
             .collect();
@@ -40,6 +45,26 @@ impl SeededStream {
                 hit.rerank_candidate = candidates.remove(&hit.vector_id);
             }
         }
+    }
+}
+
+impl StreamRun<'_> {
+    /// Whether every shard read the rows the seed did ([`Seed::stood_by`]).
+    pub(super) fn stood_by(&self, seeded: &SeededStream) -> bool {
+        let scans = &self.completion.summaries;
+        seeded.seed.stood_by(|shard| {
+            let scan = scans[shard as usize].as_ref();
+            scan.map(|scan| scan.rows_version.as_slice())
+        })
+    }
+
+    /// Drop a collected run whose rows the answer cannot use, and close its
+    /// streams. The request is told of the shards that answered it, and
+    /// goes on without the ones it lost, none of whose rows are kept.
+    pub(super) fn drop_answer(self, coordinator: &CoordinatorServiceImpl) {
+        let kept = self.completion.lost.iter().map(|_| Vec::new()).collect();
+        self.completion
+            .report(coordinator, kept, self.started.elapsed());
     }
 }
 
@@ -60,16 +85,12 @@ impl CoordinatorServiceImpl {
             collapse: query.collapse,
             filters: query.filters,
             stage: QueryStage::Dense,
-            after: None,
+            copies: CopiesAsked::Primaries,
         };
         let seed = self.seed_pass(&ask).await?;
         let mut filters = query.filters.clone();
         filters.prune_floor = seed.cap;
-        Ok(Some(SeededStream {
-            filters,
-            replies: seed.replies,
-            cap: seed.cap,
-        }))
+        Ok(Some(SeededStream { filters, seed }))
     }
 }
 

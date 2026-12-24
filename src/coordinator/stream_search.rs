@@ -32,6 +32,7 @@ impl CoordinatorServiceImpl {
             floors_sent: result.floors_sent,
             shards_floor_pruned: result.shards_floor_pruned,
             seeded_cap: result.seeded_cap,
+            seeded_cap_dropped: result.seeded_cap_dropped,
         })
     }
 }
