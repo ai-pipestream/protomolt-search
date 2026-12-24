@@ -12,8 +12,8 @@
 //! path outside itself. Everything else (split staging, the markers of
 //! split-out configured shards, links, a shard named like a new root)
 //! is listed with the reason its place cannot be told from its files,
-//! and docs/cluster-control.md ("Moving from the shared layout") says
-//! how to decide by hand or rebuild the shard.
+//! and the error points to the operator docs on deciding by hand or
+//! rebuilding the shard.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
