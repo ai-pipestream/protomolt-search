@@ -22,7 +22,7 @@ use pipestream_search::pb::{
 use std::path::Path;
 
 #[path = "../common/dir.rs"]
-mod dir;
+pub(super) mod dir;
 use dir::{tempdir, TestDir};
 
 /// Rows deleted before any request, so a compaction numbers the rest anew.
@@ -56,7 +56,7 @@ const ROUTES: [Route; 4] = [
     Route::RelayedStreamed,
 ];
 
-fn config(dir: &Path) -> NodeConfig {
+pub(super) fn config(dir: &Path) -> NodeConfig {
     NodeConfig {
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: IDENTIFIED as u64,
@@ -147,7 +147,7 @@ impl Shards {
 
 /// State the shard's graph provider before its first row, so that its log
 /// can be compacted.
-async fn configure(addr: &str) {
+pub(super) async fn configure(addr: &str) {
     let config = graph_index().backend_config().unwrap();
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     client

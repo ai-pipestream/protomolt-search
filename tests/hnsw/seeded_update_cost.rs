@@ -1,32 +1,41 @@
 //! Not a test of behavior: how often a `SEEDED_CAP` request runs its main
 //! pass a second time while rows are being written, and what that costs
 //! beside `LOCAL_ONLY` under the same writes. A writer goes round the shards
-//! at a steady rate and appends rows, replaces them (one appended vector and
+//! at a steady rate and appends rows, replaces them (one appended row and
 //! one commit that retires an old row), or appends, replaces and deletes in
 //! turn; the two modes take turns, query by query. Each `k` gets a new fleet.
+//! The shards are on disk, so what is appended goes to a tail beside the
+//! sealed graph; a shard in memory would drop its graph at the first append.
 //! Prints, per rate, the updates that landed per second, the share of
-//! requests that ran again, and how long a streamed fan-out took. The last
-//! line of each `k` is measured with the writer still, over the rows it left.
-//! A same-machine comparison, not a fleet measurement.
+//! requests that ran again, how long a streamed fan-out took, and the shard
+//! parts a request's last pass walked and scanned: a tail is always scanned,
+//! and a graph is where rows were deleted and `k` is large for its size. The
+//! last line of each `k` is measured with the writer still, over the rows it
+//! left. A same-machine comparison, not a fleet measurement.
 //! `cargo test --release --test hnsw seeded_update_cost -- --ignored --nocapture --test-threads=1`
 
 use super::*;
 use pipestream_search::coordinator::RequestFilters;
+use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
     CommitReplacementsRequest, DeleteDocumentsRequest, FloorPruneMode, Replacement,
 };
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const N_SHARDS: usize = 8;
-const ROWS: usize = 25_000;
+const ROWS: usize = 100_000;
 /// Row ids each shard has to itself; appended rows stay inside them.
 const SLOTS: usize = 2 * ROWS;
-/// `k`, and the queries each mode runs per rate.
-const CASES: [(u32, usize); 2] = [(1_000, 150), (10_000, 50)];
+/// `k`, the queries each mode runs per rate, and whether the shards are told
+/// to walk. Left to itself a shard scans once a row is deleted, unless it
+/// holds more than `k * 32` rows.
+const CASES: [(u32, usize, bool); 3] =
+    [(1_000, 150, false), (10_000, 50, false), (10_000, 50, true)];
 /// Updates asked for per second, over the whole fleet.
-const RATES: [u32; 7] = [0, 10, 50, 100, 200, 400, 0];
+const RATES: [u32; 5] = [0, 10, 100, 400, 0];
 
 #[derive(Clone, Copy, Debug)]
 enum Write {
@@ -35,26 +44,46 @@ enum Write {
     Delete,
 }
 
-/// Graph shards that took their rows as a writer sends them.
-async fn fleet(corpus: &[f32]) -> Vec<String> {
+/// Graph shards on disk under `dir`, their rows sealed.
+async fn fleet(corpus: &[f32], dir: &Path) -> Vec<String> {
     let mut addrs = Vec::new();
     for (shard, rows) in corpus.chunks(ROWS * fixtures::DIM).enumerate() {
+        let home = dir.join(format!("shard-{shard}"));
+        std::fs::create_dir_all(&home).unwrap();
         let config = NodeConfig {
-            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: (shard * SLOTS) as u64,
-            ..Default::default()
+            ..seeded_changes::config(&home)
         };
-        let (addr, _) = start_node(fixtures::graph_index(), config).await;
+        let node = NodeServiceImpl::open(config, None).unwrap();
+        let (addr, _) = pipestream_search::harness::serve_node(node).await;
+        seeded_changes::configure(&addr).await;
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        let rows = AddVectorsRequest::vectors_only(rows.to_vec(), fixtures::DIM as u32);
-        client
-            .add_vectors(tokio_stream::iter([rows]))
-            .await
-            .unwrap();
+        for rows in rows.chunks(5_000 * fixtures::DIM) {
+            append(&mut client, rows).await;
+        }
         client.flush(FlushRequest {}).await.unwrap();
         addrs.push(addr);
     }
     addrs
+}
+
+/// Append a short document with its vector for each row of `rows`.
+async fn append(client: &mut NodeServiceClient<tonic::transport::Channel>, rows: &[f32]) {
+    let document = AddDocumentsRequest {
+        text: "row".to_string(),
+        analysis: Some(body_spec()),
+        ..Default::default()
+    };
+    let documents = vec![document; rows.len() / fixtures::DIM];
+    client
+        .add_documents(tokio_stream::iter(documents))
+        .await
+        .unwrap();
+    let vectors = AddVectorsRequest::vectors_only(rows.to_vec(), fixtures::DIM as u32);
+    client
+        .add_vectors(tokio_stream::iter([vectors]))
+        .await
+        .unwrap();
 }
 
 /// What it writes, turn by turn, and the rows it has written and retired.
@@ -120,12 +149,7 @@ impl Writer {
     /// Append a row to `shard` and return its id.
     async fn append(&mut self, shard: usize) -> u64 {
         let vector = unit_vectors(1, fixtures::DIM, 0x5EED_AAAA + self.updates);
-        let vector = AddVectorsRequest::vectors_only(vector, fixtures::DIM as u32);
-        let client = &mut self.clients[shard];
-        client
-            .add_vectors(tokio_stream::iter([vector]))
-            .await
-            .unwrap();
+        append(&mut self.clients[shard], &vector).await;
         self.appended[shard] += 1;
         (shard * SLOTS + ROWS) as u64 + self.appended[shard] - 1
     }
@@ -152,11 +176,13 @@ impl Writer {
     }
 }
 
-fn filters(k: u32, mode: FloorPruneMode) -> RequestFilters {
+fn filters((k, _, walk): (u32, usize, bool), mode: FloorPruneMode) -> RequestFilters {
     RequestFilters {
         floor_prune: Some(true),
         floor_k: Some(k),
         floor_prune_mode: mode,
+        // Scan at most one row before walking.
+        enumerate_max_rows: walk.then_some(1),
         ..Default::default()
     }
 }
@@ -169,16 +195,18 @@ fn spread(mut millis: Vec<f64>) -> String {
     format!("{mean:>6.1} / {:>6.1} / {:>6.1}", at(0.5), at(0.95))
 }
 
-async fn compare(coordinator: &CoordinatorServiceImpl, k: u32, queries: usize) -> String {
+async fn compare(coordinator: &CoordinatorServiceImpl, case: (u32, usize, bool)) -> String {
+    let (k, queries, _) = case;
     let modes = [FloorPruneMode::LocalOnly, FloorPruneMode::SeededCap];
     let mut millis = [Vec::new(), Vec::new()];
     let mut again = 0;
+    let mut parts = [(0, 0); 2];
     for q in 0..queries {
         let query = unit_vectors(1, fixtures::DIM, 0x5EED_D00D + q as u64);
         for turn in 0..2 {
             // Each mode goes first every other time.
             let which = (q + turn) % 2;
-            let filters = filters(k, modes[which]);
+            let filters = filters(case, modes[which]);
             let started = Instant::now();
             let result = coordinator
                 .fanout_stream_search("updates", &query, k, None, &filters)
@@ -186,20 +214,32 @@ async fn compare(coordinator: &CoordinatorServiceImpl, k: u32, queries: usize) -
                 .unwrap();
             millis[which].push(started.elapsed().as_secs_f64() * 1e3);
             again += u32::from(result.seeded_cap_dropped);
+            for scan in &result.summaries {
+                parts[which].0 += scan.parts_walked;
+                parts[which].1 += scan.parts_enumerated;
+            }
         }
     }
     let [local, seeded] = millis.map(spread);
+    let per_query = |parts: u32| f64::from(parts) / queries as f64;
+    let [local_parts, seeded_parts] = parts
+        .map(|(walked, scanned)| format!("{:.1}+{:.1}", per_query(walked), per_query(scanned)));
     let share = 100.0 * f64::from(again) / queries as f64;
-    format!("ran again {share:>5.1}%  LOCAL_ONLY {local} ms  SEEDED_CAP {seeded} ms")
+    format!(
+        "ran again {share:>5.1}%  LOCAL_ONLY {local} ms, {local_parts} parts  \
+         SEEDED_CAP {seeded} ms, {seeded_parts} parts"
+    )
 }
 
 async fn measure(writes: &'static [Write]) {
     let corpus = unit_vectors(N_SHARDS * ROWS, fixtures::DIM, 0x5EED_C0DE);
-    println!("{N_SHARDS} graph shards of {ROWS} rows; times are mean / p50 / p95");
-    for (k, queries) in CASES {
-        let addrs = fleet(&corpus).await;
+    println!("{N_SHARDS} graph shards of {ROWS} rows; mean / p50 / p95, walked+scanned parts");
+    for case in CASES {
+        let (k, queries, walk) = case;
+        let dir = seeded_changes::dir::tempdir("seeded_update_cost");
+        let addrs = fleet(&corpus, &dir).await;
         let mut writer = Writer::connect(&addrs, writes).await;
-        println!("-- {writes:?}, k {k}, {queries} streamed queries a mode");
+        println!("-- {writes:?}, k {k}, told to walk: {walk}, {queries} streamed queries a mode");
         for rate in RATES {
             // New connections for each rate: a shard closes one that brought
             // it some thousands of floors for scans it had finished.
@@ -212,7 +252,7 @@ async fn measure(writes: &'static [Write]) {
                 let landed = writer.run(rate, stopped).await;
                 (writer, landed)
             });
-            let line = compare(&coordinator, k, queries).await;
+            let line = compare(&coordinator, case).await;
             stop.store(true, Ordering::Relaxed);
             let (back, landed) = writing.await.unwrap();
             writer = back;
