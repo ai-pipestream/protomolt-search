@@ -225,3 +225,16 @@ async fn a_flush_refused_for_its_vector_index_seals_nothing() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// Rows that are sealed without vectors hold every later vector off, so a
+/// split has none to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_wait_for_no_vector_once_one_is_sealed_alone() {
+    let fixture = Fixture::new();
+    fixture.append("sealed alone", None).await;
+    assert!(fixture.node.has_open_row());
+    fixture.node.flush_index().unwrap();
+    assert!(!fixture.node.has_open_row());
+    fixture.append("the next", None).await;
+    assert!(!fixture.node.has_open_row());
+}
