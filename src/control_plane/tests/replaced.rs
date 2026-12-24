@@ -152,7 +152,13 @@ fn a_split_shard_whose_name_a_child_has_does_not_come_back() {
     let split = action_of(&plane, PlacementActionKind::SplitShard);
     let children = children(["parent", "right"]);
     complete(&plane, &a, split, children.to_vec(), 100).unwrap();
-    assert_refused(&plane, &a, parent);
+    assert_refused(&plane, &a, parent.clone());
+    // Its log can have been rewritten since the plane planned the split.
+    let rewritten = ShardReplicaState {
+        generation: 9,
+        ..parent
+    };
+    assert_refused(&plane, &a, rewritten);
     for child in children {
         report_replica(&plane, &a, child, 100);
     }

@@ -53,13 +53,15 @@ fn the_copy_of_a_split_shard_is_dropped() {
     assert!(drops_of(&plane, "parent").is_empty());
 }
 
-/// Such a copy is on no record, and no later step can finish it.
+/// No node has reported such a copy, and no later step can finish it.
 #[test]
 fn a_copy_that_was_on_its_way_is_dropped() {
     let (plane, [a, b]) = planning(splitting());
     report_replica(&plane, &a, parent(ShardReplicaRole::Primary), 100);
     report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
     let split = action_of(&plane, PlacementActionKind::SplitShard);
+    // The plane has the lost copy made on a third node, the first by name.
+    let third = register(&plane, "a third", "http://third", "third", 100);
     let behind = ShardReplicaState {
         ready: false,
         ..parent(ShardReplicaRole::Replica)
@@ -68,10 +70,12 @@ fn a_copy_that_was_on_its_way_is_dropped() {
     let copy = action_of(&plane, PlacementActionKind::CopyReplica);
     let outputs = children(["left", "right"]).to_vec();
     complete(&plane, &a, split, outputs, 100).unwrap();
-    the_drop(&plane, "parent", &b);
+    let drops = drops_of(&plane, "parent");
+    let nodes: Vec<_> = drops.iter().map(|drop| &drop.target_node_id).collect();
+    assert_eq!(nodes, [&third.node_id, &b.node_id]);
     // The node can have been done with it at that moment.
     let copied = vec![parent(ShardReplicaRole::Replica)];
-    let late = complete(&plane, &b, copy, copied, 100).unwrap_err();
+    let late = complete(&plane, &third, copy, copied, 100).unwrap_err();
     assert_eq!(late.code(), tonic::Code::NotFound);
     assert_eq!(shards_and_routes(&plane).0, ["left", "right"]);
 }
