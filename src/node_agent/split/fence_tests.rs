@@ -1,7 +1,7 @@
 //! What the fence of a split holds off, and how a write and the drain see
 //! each other.
 
-use super::open_row::{add_vector, assert_drains, tailed};
+use super::open_row::{add_document, add_vector, assert_drains, tailed, OpenStream};
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::pb::install_snapshot_from_request::Source;
@@ -31,6 +31,38 @@ async fn a_stream_does_not_get_past_a_fence_that_it_has_not_seen() {
     assert_fenced(add_vector(&mut client, ROWS).await, "a late stream");
     let source = node_health(&addr).await.unwrap();
     assert_eq!((source.num_vectors, source.ingest_active), (ROWS, false));
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Without its vector the document would stay open, and a client that goes on
+/// with the next row would give each later document the vector after its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_document_that_got_past_the_fence_gets_its_vector() {
+    let dir = directory("awaited-vector");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    // The drain flushes only when there is something to read.
+    add_document(&mut client, ROWS).await;
+    add_vector(&mut client, ROWS).await.unwrap();
+    let stream = OpenStream::to(&split, ROWS + 1).await;
+    let (tell, during) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let mut writer = client.clone();
+    install_at(Point::FlushSynced, dir.join("source"), move |_| {
+        runtime.block_on(stream.send())?;
+        let awaited = runtime.block_on(add_vector(&mut writer, ROWS + 1));
+        let next = runtime.block_on(add_vector(&mut writer, ROWS + 2));
+        let answers = [awaited, next];
+        tell.send(answers).map_err(|error| error.to_string())
+    });
+    let drained = agent.fence_and_drain(&mut split).await;
+    let [awaited, next] = during.recv().unwrap();
+    awaited.unwrap();
+    assert_fenced(next, "a vector without a document");
+    drained.unwrap();
+    assert_drains(&agent, &mut split, ROWS + 2).await;
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

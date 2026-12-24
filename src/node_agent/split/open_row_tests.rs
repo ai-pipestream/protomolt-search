@@ -103,6 +103,38 @@ async fn a_source_with_an_open_row_is_not_fenced() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A flush would seal a document without its vector, and the shard would take
+/// no vector any more. The message names what is missing and asks for nothing
+/// else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_names_what_the_open_row_waits_for() {
+    let dir = directory("open-row-words");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    add_document(&mut client, ROWS).await;
+    let no_vector = agent.fence_and_drain(&mut split).await.unwrap_err();
+    for row in [ROWS, ROWS + 1] {
+        add_vector(&mut client, row).await.unwrap();
+    }
+    let no_document = agent.fence_and_drain(&mut split).await.unwrap_err();
+    for (refused, waits) in [
+        (
+            no_vector,
+            "a document of the source \"s0\" has no vector yet",
+        ),
+        (
+            no_document,
+            "a vector of the source \"s0\" has no document yet",
+        ),
+    ] {
+        assert!(refused.contains(waits), "{refused}");
+        assert!(!refused.contains("Flush"), "{refused}");
+    }
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A stream that is open when the fence goes up still ends. Its document
 /// lands while the split drains the source: before the flush of the drain
 /// seals the whole row ahead of it, or after.
