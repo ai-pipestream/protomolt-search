@@ -217,6 +217,7 @@ impl RelayService {
             let args = StreamArgs {
                 coordinator: frozen
                     .relaying(partial)
+                    .leaving_out(&start.left_out)
                     .for_vector_field(&start.vector_field, &start.embedding_model)?,
                 pinned,
                 map_changes: self.inner.map.changes(),

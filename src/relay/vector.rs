@@ -4,7 +4,7 @@ use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
 
-use super::fanout::{fan_out, fan_out_claimed, same_requests, shares_only};
+use super::fanout::{fan_out, fan_out_claimed};
 use super::merge_util::{by_score_then_id, merge_known, route_ids};
 use super::{grpc_timeout, RelayService};
 
@@ -255,22 +255,30 @@ impl RelayService {
         let timeout = grpc_timeout(request.metadata());
         let (pinned, frozen) = self.pin();
         let children = frozen.node_addresses().to_vec();
-        let requests = same_requests(&crate::pb::GetVectorBackendRequest {}, children.len());
-        let reports = shares_only(
-            fan_out(
-                &frozen,
-                &children,
-                requests,
-                timeout,
-                "vector backend",
-                |mut link, request| async move { link.get_vector_backend(request).await },
-            )
-            .await?,
-        );
-        let merged = merge_vector_backend(&children, &reports)?;
-        for (child, report) in reports.iter().enumerate() {
-            frozen.note_leaf_shards(child, report)?;
+        let req = request.into_inner();
+        let asked: Vec<bool> = children.iter().map(|c| !req.left_out.contains(c)).collect();
+        let requests = asked
+            .iter()
+            .map(|asked| asked.then(|| req.clone()))
+            .collect();
+        let shares = fan_out(
+            &frozen,
+            &children,
+            requests,
+            timeout,
+            "vector backend",
+            |mut link, request| async move { link.get_vector_backend(request).await },
+        )
+        .await?;
+        let (named, reports): (Vec<String>, Vec<_>) = shares
+            .iter()
+            .map(|(child, report)| (children[*child].clone(), report.clone()))
+            .unzip();
+        let mut merged = merge_vector_backend(&named, &reports)?;
+        for (child, report) in &shares {
+            frozen.note_leaf_shards(*child, report)?;
         }
+        merged.leaf_shards = frozen.leaf_shards_below();
         self.still_current(&pinned, "GetVectorBackend")?;
         Ok(Response::new(merged))
     }

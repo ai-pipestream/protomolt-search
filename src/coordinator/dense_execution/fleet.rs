@@ -22,9 +22,9 @@ async fn read_backend(
     (shard, failed): (usize, &FailedCopy),
     mut primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
+    request: crate::pb::GetVectorBackendRequest,
 ) -> Result<BackendAnswer, Status> {
-    let request = crate::pb::GetVectorBackendRequest {};
-    let error = match primary.get_vector_backend(request).await {
+    let error = match primary.get_vector_backend(request.clone()).await {
         Ok(backend) => return Ok((backend.into_inner(), None)),
         Err(error) => error,
     };
@@ -168,10 +168,7 @@ impl CoordinatorServiceImpl {
                 }
                 continue;
             };
-            self.shard_vector_rows
-                .lock()
-                .expect("shard vector row cache poisoned")
-                .insert(addr.clone(), backend.num_vectors);
+            self.note_vector_rows(shard, backend.num_vectors);
             let seen = FleetVectorIdentity {
                 provider: descriptor.backend_kind,
                 scoring_fingerprint: descriptor.scoring_fingerprint,
@@ -201,10 +198,11 @@ impl CoordinatorServiceImpl {
                 .filter(|_| replicas)
                 .map(|replica| self.node_client(replica))
                 .transpose()?;
+            let request = self.backend_request_of(shard);
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 let failed = FailedCopy::default();
-                let read = read_backend((shard, &failed), primary, replica);
+                let read = read_backend((shard, &failed), primary, replica, request);
                 let late = || failed.timed_out(shard as u32, backend_read_timed_out());
                 let read = match deadline {
                     Some(deadline) => by_deadline(deadline, read, late).await,
@@ -229,7 +227,7 @@ impl CoordinatorServiceImpl {
             let mut client = self.node_client(addr)?;
             let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
-                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest {});
+                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest::default());
                 asked.answer("embedding preflight", call).await
             }));
         }

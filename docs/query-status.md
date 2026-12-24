@@ -337,9 +337,10 @@ the response keeps.
 A query that runs its selection again at a greater depth drops the first
 run's rows, those kept from such a shard among them. The shard is not asked
 again: it counts as `shards_missing`, its issue's `rows_retained` is zero,
-and each of its `shard_stats` entries is `FAILED`. The shards the next run
-asks again report anew, so each is listed once: their statistics, and what
-a relay says of the shards below it, are those of the run that stands.
+and each of its `shard_stats` entries is `FAILED`. A node a relay went on
+without is not asked again either, and its issue stands the same way. The
+shards the next run asks again report anew, so each is listed once: their
+statistics, and a relay's coverage, are those of the run that stands.
 
 A shard whose stream goes away after it certified its scan, on a stream
 that asks it nothing more, has answered in full: a failure that says only
@@ -621,11 +622,10 @@ counts a child relay it loses the same way, in the coverage it sends up.
 A relay answers without a child only on `SearchShard`, and on a
 `StreamSearch` that asks for no identities: a relay asked for identities
 holds its children to the exchange, so in a streamed row search with rerank
-candidates one failed leaf costs its parent the whole relay. Its metadata
-routes (vector backend, statistics, health) have no partial
-form. A child that is already down when a query starts therefore takes its
-whole relay out at admission, and coverage counts that relay's leaves as
-missing, as above. A child that fails or times out during the search
+candidates one failed leaf costs its parent the whole relay. Its other
+routes go on without a child only when the request names it, as below. A child
+that is already down when a query starts therefore takes its whole relay out at
+admission, and coverage counts that relay's leaves as missing, as above. A child that fails or times out during the search
 itself is left out alone on such a `StreamSearch`, and on `SearchShard`
 unless its floor had counted (see the unary vector route above).
 
@@ -643,12 +643,23 @@ shorter than its parent's. Otherwise the parent times the whole relay out
 first. A relay reads its children's deliveries before it checks that
 timeout, so a child that keeps sending can hold it past it.
 
-A boost or signal stage that follows an answer a relay gave without one of
-its children still asks that relay. The relay's statistics and rescore
-routes have no partial form: while the child is down the boost fails the
-query, and once it is back its statistics count although its rows are not
-in the answer. Document mode's reads after the selection behave the same way
-([document mode](query-api.md#document-mode)).
+A child a relay left out of a search stays out for the rest of the query, as
+a shard the coordinator asks itself does. Every later request of the query to
+that relay names the child in `left_out`, by the address its issue gave: a
+second scan, the vector backend, the statistics, a value or lineage read, a
+rescore, a document's chunks, and the version check that closes the query. The
+relay asks the other children, hands the list on to the relays below it, and
+answers over the rest, so the child's statistics and rows are in no part of
+the answer, also when it is back before the query ends. The rest of the answer
+is still held to one version: the relay reads the version of every child it
+asks, keeps the one the query pinned for the child left out, and its own
+version stays the same only when none of the others moved.
+
+A read of rows, statistics or versions fails the query when a child fails in
+it for the first time, as it does for a shard the coordinator asks itself once
+the rows are merged. A child whose rows the answer keeps (`rows_retained`) is
+not named in `left_out`, since those rows still need it: a read after the
+search asks it, and fails while it is down.
 
 ## Console
 
@@ -744,6 +755,15 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   relay, and with the shard lost at the backend read before any search
   asks it.
 - `src/relay/floors_seen.rs`: which child floors count against a relay.
+- `tests/document_mode/relay_loss.rs`: a node that dies in the vector scan
+  below one and two relay levels, on both search routes, for rows with a
+  projection, a lexical boost, a collapse and document mode: the answer of a
+  coordinator that asks the nodes itself, the strict request that fails, and
+  the whole answer of the next query; a change on a node still asked that
+  fails the partial query; a relay's version, lineage, values, rescoring and
+  chunks without a child it is told to leave out.
+  `src/coordinator/request_scope/left_out.rs`: which lost nodes a relay is
+  told to leave out.
 - `src/coordinator/stream_run/kept_row_tests.rs`: a row that raised the
   floor is kept after its shard times out, a shard that keeps sending rows
   past the shard timeout has timed out, and a certificate delivered before

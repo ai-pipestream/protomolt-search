@@ -83,6 +83,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                left_out: self.left_out(shard),
             };
             let mut client = self.node_client(node)?;
             let requested: std::collections::HashSet<u64> = requested.iter().copied().collect();

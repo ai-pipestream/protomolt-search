@@ -32,6 +32,7 @@ pub(crate) fn stats_request() -> TermStatsRequest {
             field: "body".into(),
             terms: vec!["court".into(), "absent".into()],
         }],
+        ..Default::default()
     }
 }
 

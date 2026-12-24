@@ -149,9 +149,25 @@ same set it is over leaves. A child error, a child closing before
 `Done`, the parent's deadline, or a map move fails the attempt by name.
 As on `StreamSearch`, a parent that sets `allow_partial_results` gets the
 other children's lists with a WARN status, the leaf coverage and one issue
-per child left out. The relay's metadata routes have no such form, so a
+per child left out. No other route leaves a child out by itself, so a
 child that is already down when a query starts takes the whole relay out
 at the parent's admission ([query status](query-status.md#relays)).
+
+Children left out. Once a scan of a query went on without a child, every
+later request of that query names the child in `left_out`: the Start of a
+search, `GetVectorBackend`, `TermStats`, `ResolveParents`, `ExpandParents`,
+`FetchValues` and the three rescore routes. The relay asks no child named
+there and hands the list on, so a relay below finds its own children in it.
+The unary routes keep one version: the request carries the token the parent
+holds, the relay reads the named child's version out of it, holds the other
+children to theirs, and answers with the same token while none of them
+moved. A list without a token is refused, since nothing would stand for the
+child. Ids are then not routed by slot range, because a relay among the
+children cannot report its range without the node it lost: each child asked
+is sent every id and drops those of another shard. `ExpandParents` allows a
+gap between its children's slots in that case, and still refuses an overlap.
+`GetVectorBackend` sums the rows of the children asked and counts the leaf
+shards of all.
 
 `VectorRescore` and `ExactVectorRescore`. Each candidate id is routed to
 the child whose slot range holds it; an id in no child's range is
@@ -215,9 +231,9 @@ children's health reports, as the rescore routes read them), and the
 answers come back in the caller's order: an id the caller repeats is
 answered once per occurrence, and an id in no child's range is left out,
 which is what a node does with an id outside its own range.
-`ResolveParents` and `FetchValues` ask every child, an empty id list
-included, because the known flags the root's typo rule runs on come from
-every shard and the read receipt needs every child's version;
+`ResolveParents` and `FetchValues` ask every child not left out, an empty
+id list included, because the known flags the root's typo rule runs on come from
+every shard and the read receipt needs each one's version;
 `GetDocuments` carries no receipt and asks only the children with ids.
 `RescoreMatryoshka` routes its ids the same way and carries no receipt;
 the children hold disjoint rows, so their tier scores merge into one list
@@ -357,10 +373,10 @@ folds in the root's shard order and a union of values is not a sum of
 counts; the fold-state approach of `AggregateShard` would serve them and
 has not been applied), bitmap routes over children whose slot ranges are
 not contiguous (the contiguity rule stands), recursive ingest, a
-wider statistics contract past `u32`, and a partial form of the metadata
-routes (vector backend, statistics, health), without which a child that is
-down when a query starts takes its whole relay out of the answer. Each is
-a separate gate with its own equivalence test.
+wider statistics contract past `u32`, and leaving out a child the parent
+did not name on the metadata routes (vector backend, statistics, health),
+without which a child that is down when a query starts takes its whole relay
+out of the answer. Each is a separate gate with its own equivalence test.
 
 Reference: `tests/relay.rs` (flat, one-level, and two-level execution
 bit for bit, ties across relays, an initial floor, the token and the

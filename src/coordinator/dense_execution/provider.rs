@@ -299,10 +299,9 @@ impl CoordinatorServiceImpl {
                 crate::pb::QueryStage::Admission,
                 "dense execution preflight",
                 0..self.node_addrs.len(),
-                |_, mut client| async move {
-                    client
-                        .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                        .await
+                |shard, mut client| {
+                    let request = self.backend_request_of(shard);
+                    async move { client.get_vector_backend(request).await }
                 },
             )
             .await?;
@@ -331,10 +330,7 @@ impl CoordinatorServiceImpl {
                     "dense execution preflight found an unconfigured vector shard",
                 )
             })?;
-            self.shard_vector_rows
-                .lock()
-                .expect("shard vector row cache poisoned")
-                .insert(addr.clone(), backend.num_vectors);
+            self.note_vector_rows(shard, backend.num_vectors);
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }

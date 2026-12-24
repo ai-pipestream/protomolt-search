@@ -182,6 +182,7 @@ impl CoordinatorServiceImpl {
                 expected_stats_incarnation: claim.incarnation(),
                 vector: vector.to_vec(),
                 candidate_ids: ids,
+                left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
             let asked = self.shard_call(shard as usize, deadline);
@@ -226,6 +227,7 @@ impl CoordinatorServiceImpl {
                 expected_stats_incarnation: claims[shard as usize].incarnation(),
                 score_stages: score_stages.to_vec(),
                 visibility: self.document_visibility.clone(),
+                left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(node)?;
             let asked = self.shard_call(shard as usize, deadline);

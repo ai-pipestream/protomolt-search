@@ -88,13 +88,12 @@ impl<'a> StreamOpen<'a> {
         target: ReadTarget<'_>,
         read_context: Option<crate::pb::VectorReadContext>,
         floor_token: u64,
-        filter: Option<crate::pb::FilterExpr>,
-        floor_share_ppm: Option<u32>,
-        allow_partial_results: bool,
+        part: ShardPart,
     ) -> StreamSearchRequest {
         let filters = self.filters;
         StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+                left_out: part.left_out,
                 vector_field: target.field.to_string(),
                 embedding_model: target.model.to_string(),
                 read_context,
@@ -111,21 +110,30 @@ impl<'a> StreamOpen<'a> {
                 floor_token,
                 collapse_parents: self.collapse_parents,
                 geo_filters: filters.geo.clone(),
-                filter,
+                filter: part.filter,
                 identity_limits: self.identity_limits,
                 floor_prune: filters.floor_prune,
                 floor_k: filters.floor_k.or(self.candidate_depth),
-                floor_share_ppm,
+                floor_share_ppm: part.floor_share_ppm,
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
                 prune_floor: filters.prune_floor,
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
-                allow_partial_results,
+                allow_partial_results: part.allow_partial_results,
                 exact_fp32_scan: filters.exact_fp32_scan,
             })),
         }
     }
+}
+
+/// What one shard's Start says that another's does not.
+struct ShardPart {
+    filter: Option<crate::pb::FilterExpr>,
+    floor_share_ppm: Option<u32>,
+    allow_partial_results: bool,
+    /// The nodes below the shard the request already goes on without.
+    left_out: Vec<String>,
 }
 
 /// The vector field every shard's Start names, and the model the query
@@ -264,9 +272,12 @@ impl CoordinatorServiceImpl {
                 self.read_target()?,
                 read_context.clone(),
                 token,
-                Self::shard_filter_tree(query.filters, open.mask, shard),
-                open.floor_shares.get(shard).copied().flatten(),
-                open.terms.allows_partial(),
+                ShardPart {
+                    filter: Self::shard_filter_tree(query.filters, open.mask, shard),
+                    floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
+                    allow_partial_results: open.terms.allows_partial(),
+                    left_out: self.left_out(shard),
+                },
             ))
         };
         let primary = (

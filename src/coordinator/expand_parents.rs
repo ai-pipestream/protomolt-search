@@ -239,6 +239,7 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask, shard),
                 geo_filters: filters.geo.clone(),
                 max_rows_per_parent: max_chunks,
+                left_out: self.left_out(shard),
             };
             let client = self.node_client(node);
             let asked = self.shard_call(shard, deadline);

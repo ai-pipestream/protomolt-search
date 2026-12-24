@@ -2,7 +2,7 @@
 
 use super::{Coverage, RequestScope};
 use crate::pb::{QueryIssue, QueryIssueReason, QueryStage, QueryStatus};
-use crate::query_status::may_degrade;
+use crate::query_status::{is_shard_loss, may_degrade};
 
 impl RequestScope {
     /// Record that an optional stage did not run, or left rows as the stage
@@ -37,9 +37,10 @@ impl RequestScope {
     /// route that needs every shard says so again when it starts. What the
     /// run found out about the shards stands: a shard it went on without
     /// is not asked again, and is missing from the answer, since the rows
-    /// kept from it went with the run. What the shards still asked
-    /// reported (their statistics, and what a relay said of the shards
-    /// below it) goes too: the next run asks them again.
+    /// kept from it went with the run. The same goes for a node below a
+    /// relay that the relay went on without. What the shards still asked
+    /// reported (their statistics, and a relay's coverage) goes too: the
+    /// next run asks them again.
     pub(crate) fn forget_dropped_run(&self) {
         let mut state = self.state();
         let state = &mut *state;
@@ -62,8 +63,12 @@ impl RequestScope {
             stats.status = QueryStatus::Failed as i32;
         }
         state.below.fill(None);
-        state.relayed.iter_mut().for_each(Vec::clear);
-        state.relay_timed_out.fill(false);
+        for (relayed, timed_out) in state.relayed.iter_mut().zip(&mut state.relay_timed_out) {
+            relayed.retain(|issue| is_shard_loss(issue) && !issue.target.is_empty());
+            relayed.iter_mut().for_each(|issue| issue.rows_retained = 0);
+            let timeout = QueryIssueReason::ShardTimeout as i32;
+            *timed_out = relayed.iter().any(|issue| issue.reason == timeout);
+        }
     }
 }
 
@@ -238,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_run_takes_its_kept_rows_statistics_and_relayed_issues_with_it() {
+    fn a_dropped_run_takes_its_kept_rows_and_statistics_with_it() {
         let scope = scope(RequestAsks {
             include_shard_stats: true,
             ..Default::default()
@@ -249,9 +254,9 @@ mod tests {
 
         scope.forget_dropped_run();
         let outcome = scope.outcome();
-        assert_eq!(outcome.issues.len(), 1, "{:?}", outcome.issues);
+        assert_eq!(outcome.issues.len(), 2, "{:?}", outcome.issues);
         assert_eq!(
-            (outcome.issues[0].shard, outcome.issues[0].rows_retained),
+            (outcome.issues[1].shard, outcome.issues[1].rows_retained),
             (Some(1), 0),
             "the lost shard's kept rows went with the run"
         );
@@ -274,7 +279,8 @@ mod tests {
             "a shard the run went on without stays out"
         );
 
-        // The next run asks the relay again; what it says is counted once.
+        // The next run asks the relay again, without the node it lost; what it
+        // says of that node is counted once.
         run_with_relay_and_kept_rows(&scope, false);
         let outcome = scope.outcome();
         let shards: Vec<_> = outcome.issues.iter().map(|issue| issue.shard).collect();
@@ -285,18 +291,19 @@ mod tests {
         assert_eq!(outcome.coverage.shards_missing, 2);
     }
 
-    /// A relay still asked takes its report of a timeout below it with the
-    /// dropped run; one the request lost keeps what it said before, so the
-    /// timeout it reported stays explained.
+    /// The node a relay went on without stays out of the next run, so the
+    /// timeout reported for it stays explained, whether the relay is asked
+    /// again or was lost itself.
     #[test]
-    fn a_relays_report_goes_with_the_run_unless_the_relay_was_lost() {
+    fn a_node_lost_below_a_relay_stays_out_after_the_run_is_dropped() {
         let asked_again = scope(RequestAsks::default());
         relay_reports_a_child_timeout(&asked_again);
-        assert!(asked_again.outcome().coverage.timed_out);
         asked_again.forget_dropped_run();
         let outcome = asked_again.outcome();
-        assert!(!outcome.coverage.timed_out, "the relay is asked again");
-        assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+        assert!(outcome.coverage.timed_out);
+        assert_eq!(outcome.issues.len(), 1, "{:?}", outcome.issues);
+        assert_eq!(asked_again.state().left_out(0), ["http://child-1"]);
+        assert!(asked_again.state().left_out(1).is_empty());
 
         let lost = scope(RequestAsks::default());
         relay_reports_a_child_timeout(&lost);

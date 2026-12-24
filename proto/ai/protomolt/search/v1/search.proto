@@ -1640,6 +1640,11 @@ message StartShardSearch {
   bool exact_fp32_scan = 21;
   // As `StartStreamSearch.allow_partial_results`.
   bool allow_partial_results = 22;
+  // The nodes below a relay that this request already goes on without, by
+  // the address an issue of an earlier scan named (`QueryIssue.target`). A
+  // relay asks no child named here, counts it as missing, and hands the list
+  // on to the relays below it. A node ignores the list.
+  repeated string left_out = 26;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1909,6 +1914,11 @@ message StartStreamSearch {
   // rows, read from the same snapshot the scan scores (see
   // `StreamSearchBatch.identities`). Not served with `collapse_parents`.
   bool inline_identities = 24;
+  // The nodes below a relay that this request already goes on without, by
+  // the address an issue of an earlier scan named (`QueryIssue.target`). A
+  // relay asks no child named here, counts it as missing, and hands the list
+  // on to the relays below it. A node ignores the list.
+  repeated string left_out = 30;
   // Set by a parent that accepts a partial answer. A relay then leaves a
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
@@ -2205,7 +2215,12 @@ message VectorBackendDescriptor {
   repeated string capabilities = 9;
 }
 
-message GetVectorBackendRequest {}
+message GetVectorBackendRequest {
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`. The relay reports the vector state of
+  // the rest, and still counts the leaf shards of all.
+  repeated string left_out = 1;
+}
 
 message GetVectorBackendResponse {
   VectorBackendDescriptor descriptor = 1;
@@ -3170,6 +3185,14 @@ message TermStatsRequest {
   // fields must be empty. No corpus counts, lengths or posting scans are done;
   // the response must echo this mode and must never populate a stats cache.
   bool version_only = 4;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 5;
+  // The version the caller holds of the relay: the children left out keep
+  // their part of it in the answer's version. Set exactly when `left_out`
+  // is; the children asked answer at their current version.
+  uint64 expected_stats_epoch = 6;
+  bytes expected_stats_incarnation = 7;
 }
 
 // A typed document membership restriction supplied by a trusted planner.
@@ -4293,6 +4316,14 @@ message ResolveParentsRequest {
   uint64 expected_stats_epoch = 3;
   bytes expected_stats_incarnation = 4;
   repeated LineageField fields = 5;
+  // The nodes below a relay that the caller's request already goes on
+  // without, by the address an issue of an earlier scan named
+  // (`QueryIssue.target`). A relay asks no child named here, hands the list on
+  // to the relays below it, and answers over the rest: a row of a child left
+  // out is absent, as a row of another shard is. In the answer's version such
+  // a child keeps the version claimed for it, so naming any needs the
+  // expected version. A node has no shard below it and ignores the list.
+  repeated string left_out = 6;
 }
 
 enum LineageField {
@@ -4341,6 +4372,9 @@ message ExpandParentsRequest {
   // more admitted rows on this shard reports its exact count and no rows,
   // so the caller can refuse without receiving them.
   uint32 max_rows_per_parent = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // One parent's admitted rows on one shard.
@@ -5504,6 +5538,9 @@ message Bm25RescoreRequest {
   bytes expected_stats_incarnation = 11;
   // Mandatory trusted-planner view, applied before candidate scoring.
   DocumentVisibility visibility = 12;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 13;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -5546,6 +5583,9 @@ message FetchValuesRequest {
   // explicit absence for live vector-only rows. Limited to 1,000,000 input IDs
   // and 32 MiB of encoded identity records per node and combined at the root.
   bool include_identities = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // One candidate's evaluated values.
@@ -5620,6 +5660,9 @@ message VectorRescoreRequest {
   // The node checks the claim under the scoring guard, even for empty results.
   uint64 expected_stats_epoch = 5;
   bytes expected_stats_incarnation = 6;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // Scores for the requested candidates present on this shard, score
@@ -5654,6 +5697,9 @@ message ExactVectorRescoreRequest {
   DocumentVisibility visibility = 5;
   uint64 expected_stats_epoch = 6;
   bytes expected_stats_incarnation = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 9;
 }
 
 message ExactVectorRescoreResponse {

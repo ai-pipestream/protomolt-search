@@ -75,6 +75,7 @@ enum AfterFloor {
 #[derive(Default)]
 struct Plan {
     every_call: Option<Fault>,
+    down_at: Option<(&'static str, Code)>,
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
     windows: Vec<Option<u32>>,
@@ -144,6 +145,13 @@ impl Faults {
     /// Refuse every call with `code` until [`Faults::heal`].
     pub fn take_down(&self, code: Code) {
         self.plan().every_call = Some(Fault::Refuse(code));
+    }
+
+    /// Refuse the first call of the RPC named `rpc` and every call of any
+    /// RPC after it with `code`, until [`Faults::heal`]: a node that dies in
+    /// the middle of a query and stays away.
+    pub fn go_down_at(&self, rpc: &'static str, code: Code) {
+        self.plan().down_at = Some((rpc, code));
     }
 
     /// Refuse every call of the RPC named `rpc` with `code` until
@@ -290,6 +298,7 @@ impl Faults {
     pub fn heal(&self) {
         let mut plan = self.plan();
         plan.every_call = None;
+        plan.down_at = None;
         plan.by_rpc.clear();
         drop(plan);
         self.healed.notify_waiters();
@@ -331,6 +340,9 @@ impl Faults {
         let calls = plan.calls.entry(rpc.to_string()).or_default();
         *calls += 1;
         let calls = *calls;
+        if let Some((_, code)) = plan.down_at.filter(|(at, _)| *at == rpc) {
+            plan.every_call = Some(Fault::Refuse(code));
+        }
         let fault = plan.by_rpc.get(rpc).or(plan.every_call.as_ref()).cloned();
         drop(plan);
         self.arrived.notify_waiters();

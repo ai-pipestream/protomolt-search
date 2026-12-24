@@ -139,6 +139,7 @@ async fn a_moved_child_refuses_the_relayed_claim_and_a_refetch_restores_it() {
         visibility: None,
         terms: vec!["court".into()],
         fields: Vec::new(),
+        ..Default::default()
     };
     let stats = relay
         .term_stats(request.clone())
@@ -228,6 +229,7 @@ async fn a_parent_stop_mid_stream_yields_an_incomplete_bm25_certificate() {
             visibility: None,
             terms: vec!["court".into()],
             fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -288,6 +290,7 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
             visibility: None,
             terms: vec!["court".into()],
             fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -312,6 +315,7 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
             stats.stats_incarnation.clone()
         },
         score_stages: Vec::new(),
+        ..Default::default()
     };
     let through = relay
         .bm25_rescore(rescore(ids.clone(), claims))
