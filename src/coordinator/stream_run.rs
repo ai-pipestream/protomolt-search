@@ -4,8 +4,6 @@ mod collect;
 mod finish;
 mod seeded;
 
-use seeded::SeededStream;
-
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
 use super::*;
@@ -39,6 +37,8 @@ pub(super) struct StreamRunResult {
     /// Whether the fan-out that pruned under it was dropped and this one
     /// ran as `LOCAL_ONLY`.
     pub seeded_cap_dropped: bool,
+    /// Whether the rows stand on a second run, under a lower cap.
+    pub seeded_cap_lowered: bool,
 }
 
 impl StreamRunResult {
@@ -54,6 +54,7 @@ impl StreamRunResult {
             skipped: None,
             seeded_cap: None,
             seeded_cap_dropped: false,
+            seeded_cap_lowered: false,
         }
     }
 }
@@ -365,34 +366,19 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
-        let Some(seeded) = self.stream_seed(query).await? else {
-            let mut run = self.start_stream_run(query, None, &[])?;
+        let Some(seed) = self.stream_seed(query).await? else {
+            let mut run = self.start_stream_run(query, &[])?;
             run.collect(self).await?;
             return run.finish(self).await;
         };
-        let on_replica = seeded.on_replica();
-        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &on_replica)?;
-        run.collect(self).await?;
-        if run.stood_by(&seeded) {
-            let mut result = run.finish(self).await?;
-            seeded.complete(&mut result);
-            return Ok(result);
-        }
-        let on_replica = run.drop_answer(self);
-        let mut again = self.start_stream_run(query, None, &on_replica)?;
-        again.collect(self).await?;
-        let mut result = again.finish(self).await?;
-        result.seeded_cap_dropped = true;
-        Ok(result)
+        self.run_seeded(query, seed).await
     }
 
-    /// Open the streams of one run of `query`, whose collector starts with
-    /// the rows of its seed pass when it had one. The shards `on_replica`
-    /// are asked through their replica first.
+    /// Open the streams of one run of `query`. The shards `on_replica` are
+    /// asked through their replica first.
     fn start_stream_run<'q>(
         &self,
         query: StreamQuery<'q>,
-        seeded: Option<&SeededStream>,
         on_replica: &[u32],
     ) -> Result<StreamRun<'q>, Status> {
         let timeout_ms = self.identity_window_ms();
@@ -425,15 +411,11 @@ impl CoordinatorServiceImpl {
         )
         .on_replicas_of(on_replica)
         .opened_by(mask.as_ref());
-        let mut collector = StreamCollector::new(query.k, query.collapse);
-        if let Some(seeded) = seeded {
-            collector.seed(&seeded.seed.replies, query.k)?;
-        }
         let fanout = self.open_stream_context(open, mask.as_ref())?;
         Ok(StreamRun {
             query,
             fanout,
-            collector,
+            collector: StreamCollector::new(query.k, query.collapse),
             completion,
             known,
             identity_limits: query.identity_limits(timeout_ms),

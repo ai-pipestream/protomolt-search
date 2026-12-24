@@ -20,6 +20,7 @@ pub(crate) struct RawDenseControls {
     pub(crate) floor_clamp_min: Option<u32>,
     /// `FloorPruneMode` as sent; `0` (unspecified) reads as `LOCAL_ONLY`.
     pub(crate) floor_prune_mode: i32,
+    pub(crate) seed_depth_percent: Option<u32>,
 }
 
 impl RawDenseControls {
@@ -34,6 +35,7 @@ impl RawDenseControls {
             || self.floor_greediness_ppm.is_some()
             || self.floor_clamp_min.is_some()
             || self.floor_prune_mode != 0
+            || self.seed_depth_percent.is_some()
     }
 }
 
@@ -93,8 +95,8 @@ pub(crate) fn validate_raw_controls(
     Ok(())
 }
 
-/// A known mode, and `SEEDED_CAP` only where a cap means something: on a
-/// floor-pruning walk over rows, not parents.
+/// A known mode, `SEEDED_CAP` only where a cap means something (on a
+/// floor-pruning walk over rows, not parents), and a seed depth only for it.
 fn check_floor_prune_mode(raw: &RawDenseControls) -> Result<(), DenseExecutionError> {
     let mode = FloorPruneMode::try_from(raw.floor_prune_mode).map_err(|_| {
         DenseExecutionError::InvalidRequest(format!(
@@ -102,6 +104,18 @@ fn check_floor_prune_mode(raw: &RawDenseControls) -> Result<(), DenseExecutionEr
             raw.floor_prune_mode
         ))
     })?;
+    if let Some(percent) = raw.seed_depth_percent {
+        if mode != FloorPruneMode::SeededCap {
+            return Err(DenseExecutionError::InvalidRequest(
+                "seed_depth_percent requires floor_prune_mode SEEDED_CAP".to_string(),
+            ));
+        }
+        if percent < 100 {
+            return Err(DenseExecutionError::InvalidRequest(format!(
+                "seed_depth_percent {percent} must be at least 100"
+            )));
+        }
+    }
     if mode != FloorPruneMode::SeededCap {
         return Ok(());
     }

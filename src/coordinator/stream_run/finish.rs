@@ -8,19 +8,13 @@ use crate::coordinator::stream_search::RowIdentities;
 use crate::pb::QueryStage;
 
 impl StreamRun<'_> {
-    /// The floor the shards pruned under at the end: the last one shared,
-    /// or the seeded cap when that is higher.
-    fn shared_floor(&self) -> f32 {
-        let cap = self.seeded_cap().unwrap_or(f32::NEG_INFINITY);
-        self.completion.last_floor.max(cap)
-    }
-
     pub(super) async fn finish(
         mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<StreamRunResult, Status> {
         self.known.refuse_unknown(self.query.filters)?;
-        let shared_floor = self.shared_floor();
+        // A seeded cap is proven before the run gets here.
+        let shared_floor = self.completion.last_floor;
         self.collector.publish(
             coordinator,
             self.scoring_fingerprint.as_deref().unwrap_or_default(),
@@ -128,12 +122,12 @@ impl RowExchange<'_> {
 impl StreamCompletion {
     /// Tell the request what each asked shard did: answered its scan in
     /// full, or was left out with `kept` of its rows still in the answer.
-    /// A shared floor or a seeded cap proves that k rows score above it, so
-    /// an answer `short` of k such rows after rows that raised it were set
-    /// aside is short because of them: a graph walk of the replica may miss
-    /// a row its primary had found. The place may stay empty, or go to a row
-    /// below the floor that a shard had sent before the floor reached it,
-    /// while the floor pruned better ones.
+    /// A shared floor proves that k rows score above it, so an answer `short`
+    /// of k such rows after rows that raised it were set aside is short
+    /// because of them: a graph walk of the replica may miss a row its
+    /// primary had found. The place may stay empty, or go to a row below the
+    /// floor that a shard had sent before the floor reached it, while the
+    /// floor pruned better ones.
     pub(super) fn report(
         &self,
         coordinator: &CoordinatorServiceImpl,

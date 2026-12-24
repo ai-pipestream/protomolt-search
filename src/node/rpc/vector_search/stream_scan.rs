@@ -301,6 +301,7 @@ fn build_stream_summary(
         fp32_tasks: 0,
         parents_colocated: false,
         rows_version: Vec::new(),
+        rows_retired: None,
     }
 }
 
@@ -391,6 +392,8 @@ fn execute_stream_scan(
     );
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
-    terminal.rows_version = guard.rows_version()?;
+    let rows = guard.rows_read(&ctx.start.rows_since)?;
+    terminal.rows_version = rows.version;
+    terminal.rows_retired = rows.retired;
     Ok((terminal, identities))
 }

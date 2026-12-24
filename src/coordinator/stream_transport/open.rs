@@ -88,8 +88,7 @@ impl<'a> StreamOpen<'a> {
         target: ReadTarget<'_>,
         read_context: Option<crate::pb::VectorReadContext>,
         floor_token: u64,
-        filter: Option<crate::pb::FilterExpr>,
-        floor_share_ppm: Option<u32>,
+        asked: ShardAsk,
         allow_partial_results: bool,
     ) -> StreamSearchRequest {
         let filters = self.filters;
@@ -111,11 +110,12 @@ impl<'a> StreamOpen<'a> {
                 floor_token,
                 collapse_parents: self.collapse_parents,
                 geo_filters: filters.geo.clone(),
-                filter,
+                filter: asked.filter,
                 identity_limits: self.identity_limits,
                 floor_prune: filters.floor_prune,
                 floor_k: filters.floor_k.or(self.candidate_depth),
-                floor_share_ppm,
+                floor_share_ppm: asked.floor_share_ppm,
+                rows_since: asked.rows_since,
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
                 prune_floor: filters.prune_floor,
@@ -126,6 +126,13 @@ impl<'a> StreamOpen<'a> {
             })),
         }
     }
+}
+
+/// The parts of a Start that differ from shard to shard.
+struct ShardAsk {
+    filter: Option<crate::pb::FilterExpr>,
+    floor_share_ppm: Option<u32>,
+    rows_since: Vec<u8>,
 }
 
 /// The vector field every shard's Start names, and the model the query
@@ -264,8 +271,11 @@ impl CoordinatorServiceImpl {
                 self.read_target()?,
                 read_context.clone(),
                 token,
-                Self::shard_filter_tree(query.filters, open.mask, shard),
-                open.floor_shares.get(shard).copied().flatten(),
+                ShardAsk {
+                    filter: Self::shard_filter_tree(query.filters, open.mask, shard),
+                    floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
+                    rows_since: query.filters.rows_since_of(shard),
+                },
                 open.terms.allows_partial(),
             ))
         };

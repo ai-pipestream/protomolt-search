@@ -111,15 +111,13 @@ impl StreamRun<'_> {
     }
 
     /// `shard`'s other copy answers for it from now on: the rows held from
-    /// the copy that failed are set aside, with whether they had raised a
-    /// floor the other shards pruned under: one already shared, or a seeded
-    /// cap, which the seed rows held here (among them this shard's) set
-    /// before any stream opened.
+    /// the copy that failed are set aside, with whether they may have raised
+    /// a floor that was shared and that the other shards pruned under.
     pub(super) fn set_rows_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
         self.completion.by_replica[shard] = !self.completion.by_replica[shard];
         let stash = self.collector.take_shard(shard);
-        let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
+        let pruned_others = self.completion.floors_sent > 0;
         self.completion.pruned_with[shard] = !stash.is_empty() && pruned_others;
         self.completion.stashed[shard] = Some(stash);
     }

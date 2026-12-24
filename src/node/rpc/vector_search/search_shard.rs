@@ -207,7 +207,7 @@ fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Stat
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
         parents_colocated: guard.parents_colocated(),
-        rows_version: guard.rows_version()?,
+        rows: guard.rows_read(&exec.start.rows_since)?,
     })
 }
 
@@ -279,7 +279,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
         stats,
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
-        rows_version: guard.rows_version()?,
+        rows: guard.rows_read(&exec.start.rows_since)?,
     })
 }
 
@@ -319,6 +319,7 @@ async fn enqueue_coalesced_scan(
         floor_greediness_ppm: exec.start.floor_greediness_ppm,
         floor_clamp_min: exec.start.floor_clamp_min,
         prune_floor: exec.start.prune_floor,
+        rows_since: exec.start.rows_since,
         external: exec.external,
         publish: exec.publish,
         done: done_tx,

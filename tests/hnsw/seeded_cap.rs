@@ -288,6 +288,21 @@ async fn the_combinations_a_seeded_cap_cannot_serve_are_refused() {
                 ..base.clone()
             },
         ),
+        (
+            "a seed shallower than its gate",
+            SearchRequest {
+                seed_depth_percent: Some(99),
+                ..base.clone()
+            },
+        ),
+        (
+            "a seed depth without a seed",
+            SearchRequest {
+                floor_prune_mode: FloorPruneMode::LocalOnly as i32,
+                seed_depth_percent: Some(200),
+                ..base.clone()
+            },
+        ),
     ];
     for (name, request) in cases {
         assert_eq!(refused(request).await, Code::InvalidArgument, "{name}");

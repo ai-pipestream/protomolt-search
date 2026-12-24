@@ -716,34 +716,66 @@ deterministic answer can always be recovered from a response.
   the cap was measured from. A seed with fewer than `k` rows proves no cap
   and the main pass runs as `LOCAL_ONLY`. The seed reports under
   `QUERY_STAGE_DENSE_SEED`, so a shard lost during it is named with that
-  stage. The seed's rows and its cap hold for the shard copies and the rows
-  they were read from. Every shard answer names both in `rows_version`, read
+  stage. A seed's rows are numbered as the shard copy that gave them numbers
+  them, and some may go away before the main pass. Every shard answer
+  therefore names the copy and the state of its rows in `rows_version`, read
   under the scan's own lock: the copy's lifetime, whose identity is random,
-  and a count of the changes to its rows other than appends. A relay combines
-  its children's, and names none when a child gave none or was left out. The
-  main pass, unary or streamed, asks the copy that answered the seed first,
-  since each copy numbers its rows on its own and may be behind or ahead of
-  the other. When a
-  shard's `rows_version` in the main pass is not the seed's (another copy
-  answered after a failover or a hedge, or rows were deleted, replaced or
-  compacted in between, or the shard restarted), or a shard is lost between
-  the passes, nothing of the seed is used: the main pass runs again as
-  `LOCAL_ONLY`, a stream with a fresh collector, within the request's one
-  deadline, and the response says so (`SearchResponse.seeded_cap_dropped`,
-  with `floor_prune_mode = LOCAL_ONLY`). Appended rows do not end the seed:
-  the rows it found still stand, so its cap does too. The answer is the same
-  on every run only while every shard answers both passes over the same rows:
-  a cap measured without a lost shard's rows can differ, and the request then
-  answers with a WARN status (or fails when partial results are not allowed)
-  rather than claiming the same answer. The cap is a row
-  floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
-  `collapse_parents` and an exact fp32 scan. The cap costs a little recall:
-  on the four-shard, 3,000-rows-per-shard test fleet at `k = 200`, forty
-  queries held 7,992 of the 8,000 true top rows with the cap against 7,999
-  without it, and eight 25,000-row shards at `k = 1000` measured recall
-  0.9946 against 0.9999.
-  A second run costs the time of both passes, which matters where rows
-  change often.
+  and a count of the changes to its rows other than appends. The main pass,
+  unary or streamed, asks the copy that answered the seed first, and sends it
+  the seed's version as `rows_since`. A copy remembers the last 4,096 rows
+  that were deleted or replaced, and answers which went since that version
+  (`rows_retired`). Those leave the seed; the rest are rows the main pass read
+  too, under the same ids. A relay's version holds its children's, so that it
+  can ask each about its own; it accounts for its rows when the same children
+  answer both passes and each does.
+
+  When `k` rows of the main pass and the seed score at or over the cap, ties
+  included, a row the cap filtered out scores under all `k` and cannot be in
+  the answer, whatever rows the cap was first measured on. A stream also needs
+  them at or over the highest floor its run shared. What a walk that ended at
+  the cap did not reach is a matter of recall, as under any floor. With fewer
+  than `k` such rows the main pass runs a second time under a cap measured on
+  the seed rows that are left (`SearchResponse.seeded_cap_lowered`). The main
+  pass runs without a cap, as `LOCAL_ONLY` with nothing of the seed
+  (`seeded_cap_dropped`), when the second cap does not hold either, or when a
+  shard cannot account for its rows: another copy answered after a failover
+  or a hedge, the shard restarted, was compacted, lost more rows than it
+  remembers, or is gone. Every pass runs within the request's one deadline.
+  Appended rows change nothing: the seed's rows still stand.
+
+  The answer is the same on every run only while every shard answers both
+  passes over the same rows: a cap measured without a lost shard's rows can
+  differ, and the request then answers with a WARN status (or fails when
+  partial results are not allowed) rather than claiming the same answer. The
+  cap is a row floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
+  `collapse_parents` and an exact fp32 scan.
+
+  **The seed's depth decides the recall.** The cap lies above most of what
+  the seed looked at, so the main pass adds few rows where the shards hold
+  similar shares of the answer, and the seed finds what a graph walk of its
+  width finds. `SearchRequest.seed_depth_percent` multiplies the depth, up to
+  `k`, where the seed is as deep as `LOCAL_ONLY` and finds what it finds.
+
+  Best rows found, and mean time, on eight shards in one process on four
+  cores, three sets of queries, streamed unless it says unary
+  (`LOCAL_ONLY` finds the same on both routes; full depth finds what it finds):
+
+  | rows per shard, data | `k` | `LOCAL_ONLY`, unary | streamed | full depth | 2x | 1x |
+  |---|---|---|---|---|---|---|
+  | 1,000,000 evenly spread, 32 dims | 1,000 | 99.2%, 10 ms | 32 ms | 15 ms | 97.4%, 12 ms | 91.3%, 9 ms |
+  | | 10,000 | 99.97%, 60 ms | 191 ms | 94 ms | 99.6%, 53 ms | 97.7%, 42 ms |
+  | the same, one shard 8 times slower | 10,000 | 99.97%, 335 ms | 820 ms | 488 ms | 99.6%, 280 ms | 97.7%, 232 ms |
+  | 1,000,000 clustered, 32 dims | 1,000 | 99.94%, 8 ms | 17 ms | 12 ms | 99.8%, 10 ms | 99.6%, 8 ms |
+  | | 10,000 | 100%, 47 ms | 107 ms | 72 ms | 99.92%, 34 ms | 99.5%, 27 ms |
+  | 100,000 evenly spread, 256 dims | 10,000 | 95.6%, 72 ms | 182 ms | 113 ms | 87.4%, 67 ms | 77.9%, 55 ms |
+  | 100,000 clustered, 256 dims | 10,000 | 99.8%, 68 ms | 134 ms | 99 ms | 97.6%, 52 ms | 92.6%, 39 ms |
+
+  So `SEEDED_CAP` saves time for a caller who can do with fewer of the best
+  rows, most on clustered data. For the same rows the unary `LOCAL_ONLY` route
+  is the faster one nearly always. The same depth finds fewer rows the more a
+  shard holds and the larger `k` is: on shards of 25,000 rows 1x found 99.5% at
+  `k = 1,000`. Every value and the cases left out here are in the measurement
+  on `#251`.
 - **Opportunistic rows past the deterministic end
   (`VectorSearchOptions::opportunistic_hops`).** A pruning walk normally
   stops where its prune floor leaves nothing to expand. With a bound of
