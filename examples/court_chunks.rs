@@ -54,47 +54,80 @@ fn whitespace_analyzer() -> LexicalAnalyzer {
     })
 }
 
-fn embed_or_unit(embedder: &StaticEmbedder, text: &str) -> Vec<f32> {
-    embedder.embed(text).unwrap_or_else(|| {
-        let mut fallback = vec![0.0f32; embedder.dim()];
-        if let Some(first) = fallback.first_mut() {
-            *first = 1.0;
-        }
-        fallback
-    })
+/// The embedder as the chunking sees it: text in, a vector or `None` out.
+type Embed<'a> = &'a (dyn Fn(&str) -> Option<Vec<f32>> + Sync);
+
+/// The model a chunk is embedded with: the embed call, its dimension, and
+/// the name its errors give (the model directory).
+struct Model<'a> {
+    embed: Embed<'a>,
+    dim: usize,
+    name: &'a str,
 }
 
+/// The model directory, read from the same flag and default `main` loads
+/// the embedder from, so a chunk's error names the model that embedded it.
+static MODEL_NAME: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| arg("model-dir", MODEL_DIR));
+
+/// The embedding of a chunk: its blocks' vectors pooled, or its one
+/// piece embedded. A block or piece the embedder gives no vector for, or
+/// a result that is not a usable vector, is an error; no vector is made
+/// up in its place.
 fn chunk_vector(
-    embedder: &StaticEmbedder,
+    model: &Model<'_>,
     text: &str,
     plan: &court::ChunkPlan,
-    block_vectors: &[(court::Span, Vec<f32>)],
+    block_vectors: &[(court::Span, Option<Vec<f32>>)],
     tokens: &[court::Span],
-) -> Vec<f32> {
-    match plan.source {
+) -> Result<Vec<f32>, String> {
+    let vector = match plan.source {
         ChunkSource::Blocks { first, last } => {
-            let weighted: Vec<(&[f32], u32)> = block_vectors[first..=last]
-                .iter()
-                .map(|(span, vector)| {
-                    let weight = tokens
-                        .iter()
-                        .filter(|t| t.start >= span.start && t.start < span.end)
-                        .count() as u32;
-                    (vector.as_slice(), weight.max(1))
-                })
-                .collect();
-            court::pool_block_vectors(&weighted, embedder.dim())
+            let mut weighted: Vec<(&[f32], u32)> = Vec::with_capacity(last + 1 - first);
+            for (span, vector) in &block_vectors[first..=last] {
+                let Some(vector) = vector else {
+                    return Err(format!(
+                        "the embedder gave no vector for its sentence at bytes {}..{}",
+                        span.start, span.end
+                    ));
+                };
+                let weight = tokens
+                    .iter()
+                    .filter(|t| t.start >= span.start && t.start < span.end)
+                    .count() as u32;
+                weighted.push((vector.as_slice(), weight.max(1)));
+            }
+            court::pool_block_vectors(&weighted, model.dim)
         }
         ChunkSource::SoloPiece => {
             let piece_text = court::slice_text(text, plan.span.start, plan.span.end);
-            embed_or_unit(embedder, &piece_text)
+            (model.embed)(&piece_text).ok_or("the embedder gave no vector for it")?
         }
-    }
+    };
+    court::check_vector(&vector, model.dim)?;
+    Ok(vector)
 }
 
 fn analyze_opinion(
     analyzer: &LexicalAnalyzer,
     embedder: &StaticEmbedder,
+    src_line: u64,
+    line: &str,
+    target_tokens: usize,
+    hard_cap: usize,
+) -> Result<ChunkedOpinion, String> {
+    let model = Model {
+        embed: &|text: &str| embedder.embed(text),
+        dim: embedder.dim(),
+        name: &MODEL_NAME,
+    };
+    chunk_opinion(analyzer, &model, src_line, line, target_tokens, hard_cap)
+}
+
+/// Chunk one opinion line and embed each chunk with `model`.
+fn chunk_opinion(
+    analyzer: &LexicalAnalyzer,
+    model: &Model<'_>,
     src_line: u64,
     line: &str,
     target_tokens: usize,
@@ -120,10 +153,11 @@ fn analyze_opinion(
             end: t.spans.utf8.1,
         })
         .collect();
-    let mut block_vectors: Vec<(court::Span, Vec<f32>)> = Vec::with_capacity(sentences.len());
+    let mut block_vectors: Vec<(court::Span, Option<Vec<f32>>)> =
+        Vec::with_capacity(sentences.len());
     for (sent, span) in field.sentences.iter().zip(sentences.iter().copied()) {
         let slice = &text[sent.spans.utf8.0 as usize..sent.spans.utf8.1 as usize];
-        block_vectors.push((span, embed_or_unit(embedder, slice)));
+        block_vectors.push((span, (model.embed)(slice)));
     }
 
     let plans = court::plan_chunks(&text, &sentences, &tokens, target_tokens, hard_cap);
@@ -131,13 +165,16 @@ fn analyze_opinion(
     if !court::is_contiguous(&text, &spans) {
         return Err("CONTIGUITY VIOLATION".to_string());
     }
-    let chunks = plans
-        .iter()
-        .map(|plan| {
-            let vector = chunk_vector(embedder, &text, plan, &block_vectors, &tokens);
-            (plan.span, vector)
-        })
-        .collect();
+    let mut chunks = Vec::with_capacity(plans.len());
+    for (ordinal, plan) in plans.iter().enumerate() {
+        let vector = chunk_vector(model, &text, plan, &block_vectors, &tokens).map_err(|e| {
+            format!(
+                "opinion {opinion_id} chunk {ordinal} (bytes {}..{}), model {}: {e}",
+                plan.span.start, plan.span.end, model.name
+            )
+        })?;
+        chunks.push((plan.span, vector));
+    }
     Ok(ChunkedOpinion {
         src_line,
         opinion_id,
@@ -403,4 +440,102 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "The court heard the appeal. The agency order was reviewed. \
+                        The petition was denied in full.";
+
+    fn line(text: &str) -> String {
+        serde_json::json!({"id": "7", "cluster_id": "97", "plain_text": text}).to_string()
+    }
+
+    /// A fake embedder at four dimensions: a vector from the text's
+    /// length, `None` for text with `missing` in it, all zeros for text
+    /// with `zero` in it.
+    fn fake(missing: &'static str, zero: &'static str) -> impl Fn(&str) -> Option<Vec<f32>> + Sync {
+        move |text: &str| {
+            if !missing.is_empty() && text.contains(missing) {
+                return None;
+            }
+            if !zero.is_empty() && text.contains(zero) {
+                return Some(vec![0.0; 4]);
+            }
+            Some(vec![1.0, text.len() as f32, 0.5, 2.0])
+        }
+    }
+
+    fn run_on(text: &str, embed: Embed<'_>) -> Result<ChunkedOpinion, String> {
+        let model = Model {
+            embed,
+            dim: 4,
+            name: "fake-model",
+        };
+        chunk_opinion(&whitespace_analyzer(), &model, 0, &line(text), 6, 64)
+    }
+
+    fn run(embed: Embed<'_>) -> Result<ChunkedOpinion, String> {
+        run_on(TEXT, embed)
+    }
+
+    fn error_of(embed: Embed<'_>) -> String {
+        match run(embed) {
+            Ok(opinion) => panic!("{} chunks, no error", opinion.chunks.len()),
+            Err(err) => err,
+        }
+    }
+
+    #[test]
+    fn every_chunk_gets_a_checked_vector() {
+        let opinion = run(&fake("", "")).unwrap();
+        assert!(opinion.chunks.len() > 1, "{} chunks", opinion.chunks.len());
+        for (_, vector) in &opinion.chunks {
+            court::check_vector(vector, 4).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_sentence_without_a_vector_fails_its_chunk_by_name() {
+        let err = error_of(&fake("agency", ""));
+        let start = TEXT.find("The agency").unwrap();
+        assert!(err.starts_with("opinion 7 chunk "), "{err}");
+        assert!(err.contains(", model fake-model: "), "{err}");
+        assert!(
+            err.contains(&format!("no vector for its sentence at bytes {start}..")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_zero_vector_fails_its_chunk_by_name() {
+        let err = error_of(&fake("", "petition"));
+        assert!(err.starts_with("opinion 7 chunk "), "{err}");
+        assert!(
+            err.ends_with("every component of the vector is zero"),
+            "{err}"
+        );
+    }
+
+    /// A sentence longer than the 64-token cap is cut into solo pieces,
+    /// each embedded on its own text. A piece the embedder gives no
+    /// vector for fails its chunk by name; it gets no stand-in vector.
+    #[test]
+    fn a_solo_piece_without_a_vector_fails_its_chunk_by_name() {
+        let long: Vec<String> = (0..100).map(|i| format!("word{i}")).collect();
+        let text = format!("{} ends here.", long.join(" "));
+        run_on(&text, &fake("", "")).unwrap();
+        // The marker word sits in the first piece of the long sentence.
+        let err = match run_on(&text, &fake("word10 ", "")) {
+            Ok(opinion) => panic!("{} chunks, no error", opinion.chunks.len()),
+            Err(err) => err,
+        };
+        assert!(err.starts_with("opinion 7 chunk "), "{err}");
+        assert!(
+            err.ends_with(", model fake-model: the embedder gave no vector for it"),
+            "{err}"
+        );
+    }
 }
