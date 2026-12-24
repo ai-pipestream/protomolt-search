@@ -3,6 +3,7 @@
 mod analysis;
 mod balance;
 mod reconcile;
+mod replaced;
 mod slot_limits;
 mod topology;
 
