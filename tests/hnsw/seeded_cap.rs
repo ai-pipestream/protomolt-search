@@ -44,10 +44,21 @@ async fn fleet(
     Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
 ) {
     let corpus = unit_vectors(N_SHARDS * ROWS, fixtures::DIM, 0x05EE_DCA9);
+    fleet_of(&corpus, faults).await
+}
+
+/// Four graph shards over `corpus`; shard 1 answers through `faults`.
+async fn fleet_of(
+    corpus: &[f32],
+    faults: &Faults,
+) -> (
+    Vec<String>,
+    Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
+) {
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
     for shard in 0..N_SHARDS {
-        let index = shard_index(&corpus, shard);
+        let index = shard_index(corpus, shard);
         let (addr, handle) = if shard == 1 {
             let node = NodeServiceImpl::new(Some(index), at(shard));
             serve_faulty(node, faults.clone()).await
@@ -400,4 +411,128 @@ async fn seeded_rows_keep_the_identities_a_local_only_answer_carries() {
             assert_eq!(key, want, "{route}: row {id}");
         }
     }
+}
+
+/// The cap an independent seed proves: each shard asked alone, so no shard
+/// can see another's scores, for its best `SEED_DEPTH` rows unpruned; just
+/// under the `K`-th best of their merge.
+async fn independent_cap(addrs: &[String], q: &[f32]) -> f32 {
+    let unpruned = RequestFilters {
+        floor_prune: Some(false),
+        ..Default::default()
+    };
+    let mut all: Vec<f32> = Vec::new();
+    for addr in addrs {
+        let alone = coordinator(std::slice::from_ref(addr));
+        let seed = alone
+            .fanout_search("seed-alone", q, SEED_DEPTH, false, &unpruned)
+            .await
+            .unwrap();
+        assert_eq!(seed.hits.len(), SEED_DEPTH as usize);
+        all.extend(seed.hits.iter().map(|hit| hit.score));
+    }
+    all.sort_by(|a, b| b.total_cmp(a));
+    all[K as usize - 1].next_down()
+}
+
+/// A fleet whose shard 0 holds only rows close to `query`, so its
+/// `SEED_DEPTH`-th best beats the `K`-th best of the merged seed: a floor
+/// it published would cut rows the cap is measured from out of a slower
+/// shard's answer.
+async fn skewed_fleet(
+    faults: &Faults,
+    query: &[f32],
+) -> (
+    Vec<String>,
+    Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
+) {
+    let dim = fixtures::DIM;
+    let mut corpus = unit_vectors(N_SHARDS * ROWS, dim, 0x05EE_5CE0);
+    for row in corpus[..ROWS * dim].chunks_exact_mut(dim) {
+        for (x, q) in row.iter_mut().zip(query) {
+            *x = 0.25 * *x + q;
+        }
+        let norm = row.iter().map(|x| x * x).sum::<f32>().sqrt();
+        row.iter_mut().for_each(|x| *x /= norm);
+    }
+    fleet_of(&corpus, faults).await
+}
+
+/// The seed pass shares no score between its shards, so the cap is the
+/// same whichever shard answers first or how late, and it is the cap of
+/// shards asked one at a time, even where one shard's floor would cut
+/// another's rows. With floors shared in the seed this fails on most runs
+/// of a single timing; three rounds of every timing make a pass mean it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_seed_cap_does_not_depend_on_shard_timing() {
+    let query = query_vector(7);
+    let faults = Faults::default();
+    let (addrs, _handles) = skewed_fleet(&faults, &query).await;
+    let unary = coordinator(&addrs);
+    let streamed = coordinator(&addrs).with_stream_search(true);
+    let cap = independent_cap(&addrs, &query).await;
+    // A race the cap must not depend on is lost only now and then: run
+    // every timing more than once.
+    for (round, (name, timing)) in (0..3).flat_map(|r| timings().into_iter().map(move |t| (r, t))) {
+        let name = format!("round {round}, {name}");
+        apply(&faults, timing);
+        let one = unary
+            .fanout_search("seeded-cap", &query, K, false, &seeded())
+            .await
+            .unwrap();
+        let stream = streamed
+            .fanout_stream_search("seeded-cap-stream", &query, K, None, &seeded())
+            .await
+            .unwrap();
+        for (route, measured) in [("unary", one.seeded_cap), ("stream", stream.seeded_cap)] {
+            assert_eq!(
+                measured.map(f32::to_bits),
+                Some(cap.to_bits()),
+                "{name} {route}: the cap of shards asked alone"
+            );
+        }
+    }
+    faults.heal();
+}
+
+/// A streamed `SEEDED_CAP` query measures the same cap as the unary one
+/// and its shards' walks prune under it; a `LOCAL_ONLY` stream over the
+/// same single-image shards has no floor to prune under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streamed_shards_prune_under_the_seed_cap() {
+    let faults = Faults::default();
+    let (addrs, _handles) = fleet(&faults).await;
+    let unary = coordinator(&addrs);
+    let streamed = coordinator(&addrs).with_stream_search(true);
+    let local_only = RequestFilters {
+        floor_prune: Some(true),
+        floor_k: Some(K),
+        ..Default::default()
+    };
+    let mut pruned = 0;
+    for q in 0..4 {
+        let query = query_vector(q);
+        let plain = streamed
+            .fanout_stream_search("local-stream", &query, K, None, &local_only)
+            .await
+            .unwrap();
+        assert_eq!(plain.seeded_cap, None, "q{q}: LOCAL_ONLY measures no cap");
+        assert_eq!(plain.shards_floor_pruned, 0, "q{q}: nothing to prune under");
+        let one = unary
+            .fanout_search("seeded-cap", &query, K, false, &seeded())
+            .await
+            .unwrap();
+        let stream = streamed
+            .fanout_stream_search("seeded-cap-stream", &query, K, None, &seeded())
+            .await
+            .unwrap();
+        assert!(one.seeded_cap.is_some(), "q{q}: the seed proves a cap");
+        assert_eq!(
+            stream.seeded_cap.map(f32::to_bits),
+            one.seeded_cap.map(f32::to_bits),
+            "q{q}"
+        );
+        pruned += stream.shards_floor_pruned;
+    }
+    assert!(pruned > 0, "no streamed shard pruned under the cap");
 }

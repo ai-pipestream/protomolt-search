@@ -720,7 +720,12 @@ deterministic answer can always be recovered from a response.
   both passes: a cap measured without a lost shard's rows can differ, and the
   request then answers with a WARN status (or fails when partial results are
   not allowed) rather than claiming the same answer. The cap is a row
-  floor: `SEEDED_CAP` needs `floor_prune = true` and refuses `collapse_parents` and an exact fp32 scan.
+  floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
+  `collapse_parents` and an exact fp32 scan. The cap costs a little recall:
+  on the four-shard, 3,000-rows-per-shard test fleet at `k = 200`, forty
+  queries held 7,992 of the 8,000 true top rows with the cap against 7,999
+  without it, and eight 25,000-row shards at `k = 1000` measured recall
+  0.9946 against 0.9999.
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays

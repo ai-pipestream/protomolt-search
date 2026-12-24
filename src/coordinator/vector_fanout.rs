@@ -435,5 +435,6 @@ pub(super) fn best_rows(
         rerank_candidates,
         shards_skipped: scan.skipped,
         parents_colocated: false,
+        seeded_cap: None,
     })
 }

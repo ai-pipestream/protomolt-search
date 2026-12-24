@@ -11,6 +11,7 @@ use crate::pb::{FloorPruneMode, QueryStage};
 pub(super) struct SeededStream {
     filters: RequestFilters,
     pub(super) replies: Vec<ShardDone>,
+    pub(super) cap: Option<f32>,
 }
 
 impl SeededStream {
@@ -47,6 +48,7 @@ impl CoordinatorServiceImpl {
         Ok(Some(SeededStream {
             filters,
             replies: seed.replies,
+            cap: seed.cap,
         }))
     }
 }

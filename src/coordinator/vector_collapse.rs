@@ -97,5 +97,6 @@ fn best_parents(
         rerank_candidates: HashMap::new(),
         shards_skipped: scan.skipped,
         parents_colocated: scan.colocation.proven(),
+        seeded_cap: None,
     })
 }

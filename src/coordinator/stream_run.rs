@@ -32,6 +32,8 @@ pub(super) struct StreamRunResult {
     /// opened and the completion state waited by them; `None` when nothing
     /// was masked.
     pub skipped: Option<Vec<bool>>,
+    /// The cap of a `SEEDED_CAP` seed pass.
+    pub seeded_cap: Option<f32>,
 }
 
 impl StreamRunResult {
@@ -45,6 +47,7 @@ impl StreamRunResult {
             shards_floor_pruned: 0,
             parents_colocated: false,
             skipped: None,
+            seeded_cap: None,
         }
     }
 }
@@ -338,7 +341,9 @@ impl CoordinatorServiceImpl {
             started: std::time::Instant::now(),
         };
         run.collect(self).await?;
-        run.finish(self).await
+        let mut result = run.finish(self).await?;
+        result.seeded_cap = seeded.and_then(|seeded| seeded.cap);
+        Ok(result)
     }
 
     fn validate_stream_query(&self, query: StreamQuery<'_>) -> Result<(), Status> {

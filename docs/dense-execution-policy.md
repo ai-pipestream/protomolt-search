@@ -147,7 +147,9 @@ whose merged `k`-th best becomes every shard's deterministic floor, so a
 shard whose rows cannot reach the answer stops early without reading a live
 floor (`docs/hnsw.md`, "Shared floor pruning"). That answer is the same on
 every run only while every shard answers; a shard lost during the seed pass
-is reported as a WARN under `QUERY_STAGE_DENSE_SEED`. No point sets it; a request
+is reported as a WARN under `QUERY_STAGE_DENSE_SEED`. The cap costs a little
+recall (7,992 of the 8,000 true top rows against 7,999 without it on the
+four-shard test fleet at `k = 200`; `docs/hnsw.md`). No point sets it; a request
 asks for it alongside `floor_prune = true`.
 
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,

@@ -119,6 +119,10 @@ pub struct FanoutResult {
     /// `SearchShardDone.parents_colocated`. False proves nothing, and a
     /// plain fan-out always answers false.
     pub parents_colocated: bool,
+    /// The floor a `SEEDED_CAP` seed pass measured and the main pass
+    /// pruned under; `None` for any other mode, or when the seed found
+    /// fewer than k rows and proved no cap.
+    pub seeded_cap: Option<f32>,
 }
 
 impl FanoutResult {
@@ -173,6 +177,10 @@ pub struct StreamFanoutResult {
     /// Shards where at least one segment's walk pruned candidates against the
     /// shared score floor.
     pub shards_floor_pruned: u32,
+    /// The floor a `SEEDED_CAP` seed pass measured and the main pass
+    /// pruned under; `None` for any other mode, or when the seed found
+    /// fewer than k rows and proved no cap.
+    pub seeded_cap: Option<f32>,
 }
 
 /// Heap wrapper whose `Ord` IS the merge's total order ([`cmp_hits`]:

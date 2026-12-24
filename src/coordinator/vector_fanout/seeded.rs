@@ -128,7 +128,9 @@ impl CoordinatorServiceImpl {
         scan.hedges.fetch_add(hedges, AtomicOrdering::Relaxed);
         scan.hedge_wins.fetch_add(wins, AtomicOrdering::Relaxed);
         fold_seed(&mut replies, seed.replies);
-        best_rows(scan, replies, ask.k, &filters)
+        let mut result = best_rows(scan, replies, ask.k, &filters)?;
+        result.seeded_cap = seed.cap;
+        Ok(result)
     }
 }
 
