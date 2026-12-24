@@ -4,9 +4,9 @@
 use super::*;
 
 const MEBI: u64 = 1 << 20;
-const HALF: u64 = u64::MAX / 2;
+pub(super) const HALF: u64 = u64::MAX / 2;
 
-fn planning(policy: ControlPolicy) -> (DurableControlPlane, [NodeLease; 2]) {
+pub(super) fn planning(policy: ControlPolicy) -> (DurableControlPlane, [NodeLease; 2]) {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         compact_segments: u32::MAX,
         ..policy
@@ -15,13 +15,17 @@ fn planning(policy: ControlPolicy) -> (DurableControlPlane, [NodeLease; 2]) {
     (plane, nodes)
 }
 
-fn action_of(plane: &DurableControlPlane, kind: PlacementActionKind) -> u64 {
+pub(super) fn action_of(plane: &DurableControlPlane, kind: PlacementActionKind) -> u64 {
     let (plan, _) = plane.reconcile(false, 100).unwrap();
     let action = plan.actions.iter().find(|a| a.kind == kind as i32);
     action.expect("the plane plans it").action_id
 }
 
-fn assert_refused(plane: &DurableControlPlane, node: &NodeLease, late: ShardReplicaState) {
+pub(super) fn assert_refused(
+    plane: &DurableControlPlane,
+    node: &NodeLease,
+    late: ShardReplicaState,
+) {
     let request = ReportShardRequest {
         collection: String::new(),
         node_id: node.node_id.clone(),
@@ -35,8 +39,30 @@ fn assert_refused(plane: &DurableControlPlane, node: &NodeLease, late: ShardRepl
     assert!(!refused.message().contains("lease"), "{refused}");
 }
 
+/// A shard that a policy with `split_rows` of 100 splits.
+pub(super) fn parent(role: ShardReplicaRole) -> ShardReplicaState {
+    ShardReplicaState {
+        slot_limit: Some(MEBI),
+        ..replica_state("parent", role, 101, 1, 0..=u64::MAX)
+    }
+}
+
+/// Its children, on the ids that the plane reserves for them.
+pub(super) fn children(names: [&str; 2]) -> [ShardReplicaState; 2] {
+    let [left, right] = names;
+    let child = |id, lo, hi, rows, at| ShardReplicaState {
+        slot_offset: at * MEBI,
+        slot_limit: Some((at + 1) * MEBI),
+        ..action_output(id, 8, lo, hi, rows)
+    };
+    [
+        child(left, 0, HALF, 50, 1),
+        child(right, HALF + 1, u64::MAX, 51, 2),
+    ]
+}
+
 /// The shards on record, and how many routes are published over them.
-fn shards_and_routes(plane: &DurableControlPlane) -> (Vec<String>, usize) {
+pub(super) fn shards_and_routes(plane: &DurableControlPlane) -> (Vec<String>, usize) {
     let (plan, _) = plane.reconcile(false, 100).unwrap();
     let mut shards: Vec<_> = plan.replicas.into_iter().map(|r| r.shard_id).collect();
     shards.sort();
@@ -50,23 +76,11 @@ fn a_shard_that_was_split_does_not_come_back_by_a_late_report() {
         split_rows: 100,
         ..Default::default()
     });
-    let parent = |role| ShardReplicaState {
-        slot_limit: Some(MEBI),
-        ..replica_state("parent", role, 101, 1, 0..=u64::MAX)
-    };
     report_replica(&plane, &a, parent(ShardReplicaRole::Primary), 100);
     report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
     let split = action_of(&plane, PlacementActionKind::SplitShard);
-    let children = [("left", 0, HALF, 50), ("right", HALF + 1, u64::MAX, 51)];
-    let children = children.into_iter().zip(1..).map(|(child, at)| {
-        let (id, lo, hi, rows) = child;
-        ShardReplicaState {
-            slot_offset: at * MEBI,
-            slot_limit: Some((at + 1) * MEBI),
-            ..action_output(id, 8, lo, hi, rows)
-        }
-    });
-    complete(&plane, &a, split, children.collect(), 100).unwrap();
+    let children = children(["left", "right"]).to_vec();
+    complete(&plane, &a, split, children, 100).unwrap();
     let after = (vec!["left".to_string(), "right".to_string()], 2);
     assert_eq!(shards_and_routes(&plane), after);
 
@@ -95,6 +109,113 @@ fn a_shard_that_was_merged_does_not_come_back_by_a_late_report() {
         assert_refused(&plane, &a, source);
     }
     assert_eq!(shards_and_routes(&plane), (vec!["merged".to_string()], 1));
+}
+
+/// The outputs take the name of a source, and its place on record. The late
+/// report would put the small shard back over them.
+#[test]
+fn a_replaced_shard_whose_name_lives_on_does_not_come_back_either() {
+    let (low, high) = (0..=HALF, HALF + 1..=u64::MAX);
+    let halves = [("left", low), ("right", high)]
+        .map(|(id, range)| replica_state(id, ShardReplicaRole::Primary, 10, 1, range));
+    for name in ["left", "right"] {
+        let (plane, [a, _]) = planning(ControlPolicy {
+            replication_factor: 1,
+            merge_rows: 100,
+            ..Default::default()
+        });
+        for half in &halves {
+            report_replica(&plane, &a, half.clone(), 100);
+        }
+        let merge = action_of(&plane, PlacementActionKind::MergeShards);
+        let merged = action_output(name, 8, 0, u64::MAX, 20);
+        complete(&plane, &a, merge, vec![merged.clone()], 100).unwrap();
+        for late in halves.clone() {
+            assert_refused(&plane, &a, late);
+        }
+        // Its own reports are taken.
+        report_replica(&plane, &a, merged, 100);
+        assert_eq!(shards_and_routes(&plane), (vec![name.to_string()], 1));
+    }
+}
+
+#[test]
+fn a_split_shard_whose_name_a_child_has_does_not_come_back() {
+    let (plane, [a, _]) = planning(ControlPolicy {
+        replication_factor: 1,
+        split_rows: 100,
+        ..Default::default()
+    });
+    let parent = parent(ShardReplicaRole::Primary);
+    report_replica(&plane, &a, parent.clone(), 100);
+    let split = action_of(&plane, PlacementActionKind::SplitShard);
+    let children = children(["parent", "right"]);
+    complete(&plane, &a, split, children.to_vec(), 100).unwrap();
+    assert_refused(&plane, &a, parent);
+    for child in children {
+        report_replica(&plane, &a, child, 100);
+    }
+    let after = (vec!["parent".to_string(), "right".to_string()], 2);
+    assert_eq!(shards_and_routes(&plane), after);
+}
+
+/// A new shard starts at generation 0. No split and no merge has replaced the
+/// lost one, so nothing else can hold its rows.
+#[test]
+fn a_shard_that_was_lost_is_built_again_under_another_name() {
+    let whole = vec![("again", 0..=u64::MAX)];
+    let halves = vec![("again-0", 0..=HALF), ("again-1", HALF + 1..=u64::MAX)];
+    for built in [whole, halves] {
+        let (plane, [a, _]) = planning(ControlPolicy::default());
+        report(&plane, &a, "lost", ShardReplicaRole::Primary, 10, 1, 100);
+        plane.reconcile(false, 100).unwrap();
+        // The lease of the first node is over by then.
+        let later = 1_000_000;
+        let c = register(&plane, "c", "http://c", "c", later);
+        for (id, range) in &built {
+            let again = ShardReplicaState {
+                generation: 0,
+                slot_offset: MEBI + *range.start() / HALF * MEBI,
+                ..replica_state(id, ShardReplicaRole::Primary, 10, 1, range.clone())
+            };
+            report_replica(&plane, &c, again, later);
+        }
+        let (plan, _) = plane.reconcile(false, later).unwrap();
+        assert_eq!(plan.topology.len(), built.len());
+        assert!(plan.topology.iter().all(|route| route.addr == "http://c"));
+    }
+}
+
+/// Its children were lost, and it is built again from its source. Only a
+/// report that could be one of the old shard is refused.
+#[test]
+fn a_shard_that_was_split_is_built_again_on_other_ids_or_for_another_range() {
+    let old = parent(ShardReplicaRole::Primary);
+    let other_ids = ShardReplicaState {
+        slot_offset: 8 * MEBI,
+        slot_limit: Some(9 * MEBI),
+        generation: 0,
+        ..old.clone()
+    };
+    for (hash_lo, hash_hi) in [(0, HALF), (HALF + 1, u64::MAX)] {
+        let (plane, [a, _]) = planning(ControlPolicy {
+            replication_factor: 1,
+            split_rows: 100,
+            ..Default::default()
+        });
+        report_replica(&plane, &a, old.clone(), 100);
+        let split = action_of(&plane, PlacementActionKind::SplitShard);
+        let outputs = children(["left", "right"]).to_vec();
+        complete(&plane, &a, split, outputs, 100).unwrap();
+        assert_refused(&plane, &a, old.clone());
+        let half = ShardReplicaState {
+            hash_lo,
+            hash_hi,
+            ..old.clone()
+        };
+        report_replica(&plane, &a, half, 100);
+        report_replica(&plane, &a, other_ids.clone(), 100);
+    }
 }
 
 /// Each of the two covers the whole space, and a coordinator refuses a

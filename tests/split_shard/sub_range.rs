@@ -38,7 +38,7 @@ fn shard_of(i: usize) -> usize {
 pub(super) struct Fleet {
     nodes: Vec<NodeServiceImpl>,
     pub(super) addrs: Vec<String>,
-    coordinator: CoordinatorServiceImpl,
+    pub(super) coordinator: CoordinatorServiceImpl,
     pub(super) control_addr: String,
     pub(super) agent: NodeAgent,
 }
@@ -89,15 +89,6 @@ pub(super) async fn fleet_of(
     ranges: &[(u64, u64)],
     split_rows: u64,
 ) -> Fleet {
-    let (nodes, addrs): (Vec<_>, Vec<_>) = shards.into_iter().unzip();
-    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
-        .with_bm25(
-            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            Default::default(),
-        )
-        .with_topology_generation(1)
-        .with_hot_topology(ranges.iter().copied().map(Some).collect())
-        .unwrap();
     let policy = ControlPolicy {
         lease_ms: 60_000,
         replication_factor: 1,
@@ -107,6 +98,24 @@ pub(super) async fn fleet_of(
         compact_tombstone_ppm: 1_000_000,
         history_limit: 8,
     };
+    fleet_under(dir, shards, ranges, policy).await
+}
+
+pub(super) async fn fleet_under(
+    dir: &std::path::Path,
+    shards: Vec<(NodeServiceImpl, String)>,
+    ranges: &[(u64, u64)],
+    policy: ControlPolicy,
+) -> Fleet {
+    let (nodes, addrs): (Vec<_>, Vec<_>) = shards.into_iter().unzip();
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(
+            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+            Default::default(),
+        )
+        .with_topology_generation(1)
+        .with_hot_topology(ranges.iter().copied().map(Some).collect())
+        .unwrap();
     let plane = DurableControlPlane::open(dir.join("control.json"), policy).unwrap();
     plane
         .bootstrap_topology(1, &coordinator.current_topology_routes())

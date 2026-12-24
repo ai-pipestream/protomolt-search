@@ -2,6 +2,7 @@
 
 mod analysis;
 mod balance;
+mod leftover_copies;
 mod reconcile;
 mod replaced;
 mod slot_limits;
