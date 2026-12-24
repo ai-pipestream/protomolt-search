@@ -100,7 +100,7 @@ fn the_old_layout_ends_the_process_before_it_listens_or_registers() {
     assert!(said.contains("old shared layout"), "{status}: {said}");
     for moved in ["s0-0", "s0-1"] {
         let to = data_dir.join("unnamed").join("shards").join(moved);
-        let line = format!("{} -> {}", data_dir.join(moved).display(), to.display());
+        let line = format!("mv '{}' '{}'", data_dir.join(moved).display(), to.display());
         assert!(said.contains(&line), "{line:?} in {said}");
     }
     assert!(!said.contains("listening on"), "a listener started: {said}");

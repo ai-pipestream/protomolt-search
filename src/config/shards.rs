@@ -309,13 +309,16 @@ pub(super) fn parse_shards(
 
 /// Two configured shards on one index path would open one set of files
 /// and one log twice, under two collections when their names differ.
+/// Paths are compared as the file system resolves them, so one index
+/// reached by two spellings (`./x.tv` and `x.tv`, or through a link)
+/// is one index.
 fn refuse_shared_index(shards: &[ShardConfig]) -> Result<(), String> {
     let mut seen = std::collections::BTreeMap::new();
     for (i, shard) in shards.iter().enumerate() {
         let Some(path) = shard.index_path.as_ref() else {
             continue;
         };
-        if let Some(first) = seen.insert(path, i) {
+        if let Some(first) = seen.insert(resolved_index(path), i) {
             return Err(format!(
                 "shards[{first}] and shards[{i}] both use index {}; each shard has files of \
                  its own",
@@ -324,4 +327,22 @@ fn refuse_shared_index(shards: &[ShardConfig]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `path` with its links and relative parts resolved: the whole path
+/// when it exists, else its directory joined with its file name, else
+/// as written (a directory that does not exist yet has no other
+/// spelling to resolve).
+fn resolved_index(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(full) = std::fs::canonicalize(path) {
+        return full;
+    }
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    match (std::fs::canonicalize(parent), path.file_name()) {
+        (Ok(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
 }

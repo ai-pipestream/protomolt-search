@@ -159,56 +159,70 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The `cargo build` and `cargo install` commands in `text`, with their
-/// backslash continuations joined, and the line each starts on. A line
-/// that is a comment, or that only names the command in a quoted
-/// message, is passed over: the command must start a shell word.
+/// The `cargo build`, `cargo install` and `cargo run` commands in
+/// `text` (also with a `+toolchain` and after `VAR=value` words), with
+/// their backslash continuations joined, and the line each starts on.
+/// A comment line, and a command named inside a quoted message, are
+/// passed over.
 fn cargo_commands(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    let lines: Vec<&str> = text.lines().collect();
-    let mut i = 0;
-    while i < lines.len() {
-        let start = i;
-        let mut joined = String::new();
-        loop {
-            let line = lines[i].trim_end();
-            match line.strip_suffix('\\') {
-                Some(head) if i + 1 < lines.len() => {
-                    joined.push_str(head);
-                    joined.push(' ');
-                    i += 1;
-                }
-                _ => {
-                    joined.push_str(line);
-                    break;
-                }
-            }
-        }
-        i += 1;
-        let code = joined.trim_start();
+    for (start, code) in joined_lines(text) {
         if code.starts_with('#') || code.starts_with("//") {
             continue;
         }
-        for verb in ["cargo build", "cargo install"] {
-            if let Some(at) = code.find(verb) {
-                let before = code[..at].trim_end();
-                // Inside a quoted string the command is a message.
-                let quoted = before.matches('"').count() % 2 == 1;
-                let starts_word = !quoted
-                    && (before.is_empty()
-                        || before.ends_with("&&")
-                        || before.ends_with('(')
-                        || before.ends_with("RUN")
-                        || before.ends_with("run:")
-                        || before.ends_with(';'));
-                if starts_word {
-                    let end = code[at..]
-                        .find(['"', ')', ';'])
-                        .map_or(code.len(), |e| at + e);
-                    out.push((start + 1, code[at..end].to_string()));
-                }
+        let mut from = 0;
+        while let Some(found) = code[from..].find("cargo") {
+            let at = from + found;
+            from = at + "cargo".len();
+            let before = &code[..at];
+            let word_start = before
+                .chars()
+                .last()
+                .is_none_or(|c| c.is_whitespace() || "(;&|".contains(c));
+            // Inside a quoted string the command is a message.
+            if !word_start || before.matches('"').count() % 2 == 1 {
+                continue;
+            }
+            let end = code[at..]
+                .find(['"', ')', ';', '|'])
+                .map_or(code.len(), |e| at + e);
+            let command = &code[at..end];
+            let mut words = command.split_whitespace().skip(1);
+            let verb = match words.next() {
+                Some(toolchain) if toolchain.starts_with('+') => words.next(),
+                other => other,
+            };
+            if matches!(verb, Some("build" | "install" | "run")) {
+                out.push((start, command.trim_end().to_string()));
             }
         }
+    }
+    out
+}
+
+/// The lines of `text` with backslash continuations joined, each with
+/// the number of the line it starts on, leading space trimmed.
+fn joined_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut joined = String::new();
+    let mut start = None;
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        start.get_or_insert(i + 1);
+        match line.strip_suffix('\\') {
+            Some(head) => {
+                joined.push_str(head);
+                joined.push(' ');
+            }
+            None => {
+                joined.push_str(line);
+                let first = start.take().unwrap_or(i + 1);
+                out.push((first, std::mem::take(&mut joined).trim_start().to_string()));
+            }
+        }
+    }
+    if let Some(first) = start {
+        out.push((first, joined.trim_start().to_string()));
     }
     out
 }
@@ -218,7 +232,11 @@ fn cargo_commands_join_continuations_and_skip_messages() {
     let text = "RUN cargo build --release --bin x \\\n      --example y\n\
                 # cargo build --release --examples\n\
                 die \"no tool (cargo build --release --examples)\"\n\
-                (cd \"$R\" && cargo build --release --locked --bin x)\n";
+                (cd \"$R\" && cargo build --release --locked --bin x)\n\
+                cargo +1.98.0 build --examples\n\
+                RUSTFLAGS=-Cx cargo build --release\n\
+                cargo run --release --example y -- --flag\n\
+                echo \"cargo build\"; cargo tree -e features\n";
     assert_eq!(
         cargo_commands(text),
         [
@@ -227,6 +245,9 @@ fn cargo_commands_join_continuations_and_skip_messages() {
                 "cargo build --release --bin x        --example y".to_string()
             ),
             (5, "cargo build --release --locked --bin x".to_string()),
+            (6, "cargo +1.98.0 build --examples".to_string()),
+            (7, "cargo build --release".to_string()),
+            (8, "cargo run --release --example y -- --flag".to_string()),
         ]
     );
 }

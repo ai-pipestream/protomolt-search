@@ -224,22 +224,30 @@ pub fn collection_root(data_dir: &Path, collection: &str) -> Result<PathBuf, Str
     Ok(data_dir.join(NAMED_ROOTS).join(collection))
 }
 
-/// Fail when `parent` has an entry that differs from `name` only by
-/// letter case. On a disk that folds case (the default on macOS and
-/// Windows) the two would be one directory, so a new shard or
-/// collection root of that name would open the other one's files. An
-/// entry of exactly `name` is not a twin.
+/// Fail a new directory `name` under `parent` when another entry
+/// differs from it only by letter case. On a disk that folds case (the
+/// default on macOS and Windows) the two would be one directory, so the
+/// new shard or collection root would open the other one's files. When
+/// an entry of exactly `name` is already there, the directory is not
+/// new and passes: a node on a disk that keeps case may hold `S0` and
+/// `s0` from before this check, and each opens its own files.
 pub(super) fn refuse_case_twin(parent: &Path, name: &str, what: &str) -> Result<(), String> {
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("read {}: {error}", parent.display())),
     };
-    let folded = name.to_lowercase();
+    let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("read {}: {e}", parent.display()))?;
-        let other = entry.file_name().to_string_lossy().into_owned();
-        if other != name && other.to_lowercase() == folded {
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    if names.iter().any(|other| other == name) {
+        return Ok(());
+    }
+    let folded = name.to_lowercase();
+    for other in names {
+        if other.to_lowercase() == folded {
             return Err(format!(
                 "{what} {name:?} differs from {other:?} at {} only by letter case; on a disk \
                  that ignores case the two would share one directory",

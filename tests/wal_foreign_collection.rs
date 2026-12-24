@@ -179,3 +179,67 @@ fn an_unnamed_log_fails_a_node_of_several_collections() {
     assert_eq!(manifest.unwrap().collection, "", "the check wrote the log");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The serving binary runs the same check before it opens a shard or
+/// listens: a node of collections a and b, whose shard of a has a log
+/// that names none, ends with the error, and the log keeps no name.
+#[cfg(unix)]
+#[test]
+fn the_binary_refuses_an_unnamed_log_on_a_node_of_several_collections() {
+    use pipestream_search::test_support::{without_core_files, ForkGuarded as _};
+    let dir = tempdir("unnamed-wal-binary");
+    let legacy = dir.join("a.tv");
+    drop(wal::open_or_create(&wal::wal_dir(&legacy), 0, manifest("")).unwrap());
+    let port = |_| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let ports: Vec<u16> = (0..2).map(port).collect();
+    let mut body = String::from("role = \"node\"\nallow_plaintext = true\n");
+    for (i, (collection, index)) in [("a", legacy.clone()), ("b", dir.join("b.tv"))]
+        .into_iter()
+        .enumerate()
+    {
+        body.push_str(&format!(
+            "[[shards]]\ncollection = \"{collection}\"\nlisten = \"127.0.0.1:{}\"\n\
+             index = \"{}\"\nwal = true\nvector_field = \"body\"\n\
+             [shards.vector_embedding]\nmodel = \"m\"\ndims = 8\n\
+             similarity = \"dot_product\"\nnormalize = false\n",
+            ports[i],
+            index.display()
+        ));
+    }
+    let config = dir.join("node.toml");
+    std::fs::write(&config, body).unwrap();
+    let log = dir.join("node.log");
+    let mut process = without_core_files(env!("CARGO_BIN_EXE_pipestream-search"))
+        .arg(format!("--config={}", config.display()))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn_guarded()
+        .expect("spawn pipestream-search");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!(
+                "the node kept running: {}",
+                std::fs::read_to_string(&log).unwrap()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(!status.success(), "the node exited cleanly: {said}");
+    assert!(said.contains("names no collection"), "{said}");
+    assert!(!said.contains("listening on"), "a listener started: {said}");
+    let manifest = wal::read_manifest(&wal::latest_gen(&wal::wal_dir(&legacy)).unwrap().unwrap().1);
+    assert_eq!(manifest.unwrap().collection, "", "the start wrote the log");
+    assert!(!dir.join("b.tv.wal").exists(), "shard b was opened");
+    let _ = std::fs::remove_dir_all(&dir);
+}

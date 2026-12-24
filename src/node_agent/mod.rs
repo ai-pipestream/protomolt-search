@@ -16,6 +16,8 @@ mod control;
 mod copy;
 mod host;
 mod layout;
+#[cfg(test)]
+mod layout_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;

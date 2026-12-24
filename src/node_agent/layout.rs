@@ -5,128 +5,148 @@
 //! that both had a shard of one id shared its files. A node that finds
 //! that layout does not start: the serving binary checks before it
 //! serves a configured shard or registers, and [`super::NodeAgent::start`]
-//! before the agent registers. The error lists each move; nothing is
-//! moved.
+//! before the agent registers. Nothing is moved.
+//!
+//! The error gives shell commands only for a move that is certain: a
+//! real directory whose `placed.toml` names its collection, going to a
+//! path outside itself. Everything else (split staging, the markers of
+//! split-out configured shards, links, a shard named like a new root)
+//! is listed with the reason its place cannot be told from its files,
+//! and docs/cluster-control.md ("Moving from the shared layout") says
+//! how to decide by hand or rebuild the shard.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::state::{NAMED_ROOTS, RETIRED_DIR, SHARDS_DIR, SPLITS_DIR, UNNAMED_ROOT};
-use super::{PlacedShard, SplitState};
+use super::state::{NAMED_ROOTS, RETIRED_DIR, SHARDS_DIR, UNNAMED_ROOT};
+use super::PlacedShard;
 
-/// Where one old directory goes: a path, or, when the old files do not
-/// say which collection they are of, how the operator finds it.
-enum Target {
-    Path(PathBuf),
-    Unknown(String),
+/// What the check found at one path of the old layout.
+enum Found {
+    /// A placed shard whose record names its collection.
+    Move { from: PathBuf, to: PathBuf },
+    /// An entry whose place the files do not tell.
+    Unknown { path: PathBuf, why: String },
 }
 
-/// Fail when `data_dir` holds anything of the old shared layout, naming
-/// each move and the directories to create for them first.
+/// The docs section an operator reads for the entries with no command.
+const DOCS: &str = "docs/cluster-control.md, \"Moving from the shared layout\"";
+
+/// Fail when `data_dir` holds anything of the old shared layout,
+/// listing all of it: shell commands for the certain moves, and the
+/// paths whose place cannot be told.
 pub fn check_data_dir_layout(data_dir: &Path) -> Result<(), String> {
     let entries = match std::fs::read_dir(data_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("read data dir {}: {error}", data_dir.display())),
     };
-    let mut moves = Vec::new();
+    let mut found = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        // Followed through a link: a linked shard directory is a shard.
-        if !entry.path().is_dir() {
-            continue;
-        }
-        moves.extend(old_layout_moves(data_dir, &name)?);
+        found.extend(inspect(data_dir, &name)?);
     }
-    if moves.is_empty() {
+    if found.is_empty() {
         return Ok(());
     }
-    moves.sort_by(|a, b| a.0.cmp(&b.0));
-    Err(describe(data_dir, &moves))
+    Err(describe(data_dir, &found))
 }
 
-/// The error text for `moves`.
-fn describe(data_dir: &Path, moves: &[(PathBuf, Target)]) -> String {
-    let parents: BTreeSet<&Path> = moves
-        .iter()
-        .filter_map(|(_, to)| match to {
-            Target::Path(path) => path.parent(),
-            Target::Unknown(_) => None,
-        })
-        .collect();
-    let listed: Vec<String> = moves
-        .iter()
-        .map(|(from, to)| match to {
-            Target::Path(path) => format!("{} -> {}", from.display(), path.display()),
-            Target::Unknown(text) => format!("{} -> {text}", from.display()),
-        })
-        .collect();
-    let mkdir: Vec<String> = parents.iter().map(|p| p.display().to_string()).collect();
-    format!(
-        "data dir {} holds placed shards in the old shared layout; each collection now keeps \
-         its files under {}/<name> ({} for the unnamed collection). Stop the node, create the \
-         parent directories (mkdir -p {}), and move: {}",
-        data_dir.display(),
-        data_dir.join(NAMED_ROOTS).display(),
-        data_dir.join(UNNAMED_ROOT).display(),
-        mkdir.join(" "),
-        listed.join("; ")
-    )
-}
-
-/// The moves for one directory `name` of the data directory: a placed
-/// shard, a split's staging (`<id>.split`), or the markers of configured
-/// shards a split took out of service, each marker on its own. A new
-/// root (`unnamed`, `collection`) is a move only when it is itself an old
-/// shard of that id, which has a `placed.toml` of its own.
-fn old_layout_moves(data_dir: &Path, name: &str) -> Result<Vec<(PathBuf, Target)>, String> {
+/// What the old layout left at `<data_dir>/<name>`, if anything.
+fn inspect(data_dir: &Path, name: &str) -> Result<Vec<Found>, String> {
     let path = data_dir.join(name);
+    let meta =
+        std::fs::symlink_metadata(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        // A link in the data directory is not of the new layout either.
+        return Ok(vec![Found::Unknown {
+            why: "a link; the program does not follow it to decide where it goes".to_string(),
+            path,
+        }]);
+    }
+    if !meta.is_dir() {
+        return Ok(Vec::new());
+    }
     if let Some(placed) = PlacedShard::load(&path)? {
         let to = super::collection_root(data_dir, &placed.collection)?
             .join(SHARDS_DIR)
             .join(&placed.shard_id);
-        return Ok(vec![(path, Target::Path(to))]);
+        if to.starts_with(&path) {
+            return Ok(vec![Found::Unknown {
+                why: format!(
+                    "placed shard {:?} of collection {:?}, whose new place {} is inside it",
+                    placed.shard_id,
+                    placed.collection,
+                    to.display()
+                ),
+                path,
+            }]);
+        }
+        return Ok(vec![Found::Move { from: path, to }]);
     }
     if name == UNNAMED_ROOT || name == NAMED_ROOTS {
         return Ok(Vec::new());
     }
     if let Some(shard_id) = name.strip_suffix(".split") {
-        return Ok(vec![(path, target(data_dir, shard_id, SPLITS_DIR)?)]);
+        return Ok(vec![Found::Unknown {
+            why: format!("staging of a split of shard {shard_id:?}; it does not name a collection"),
+            path,
+        }]);
     }
     if name != RETIRED_DIR {
         return Ok(Vec::new());
     }
-    let mut moves = Vec::new();
-    for marker in std::fs::read_dir(&path).map_err(|e| format!("read {}: {e}", path.display()))? {
-        let marker = marker.map_err(|e| format!("read {}: {e}", path.display()))?;
-        let shard_id = marker.file_name().to_string_lossy().into_owned();
-        moves.push((marker.path(), target(data_dir, &shard_id, RETIRED_DIR)?));
-    }
-    Ok(moves)
+    Ok(vec![Found::Unknown {
+        why: "markers of configured shards a split took out of service; they do not name a \
+              collection"
+            .to_string(),
+        path,
+    }])
 }
 
-/// Where the split staging or the marker of `shard_id` goes, under
-/// `kind` of its collection's root. The old files do not name a
-/// collection, so it is read from the split's shards: the source when
-/// it was placed here, else a child the split placed here.
-fn target(data_dir: &Path, shard_id: &str, kind: &str) -> Result<Target, String> {
-    let mut candidates = vec![shard_id.to_string()];
-    if let Some(split) = SplitState::load(&data_dir.join(format!("{shard_id}.split")))? {
-        candidates.extend(split.children.into_iter().map(|child| child.shard_id));
-    }
-    for candidate in candidates {
-        if super::state::check_path_component("shard id", &candidate).is_err() {
-            continue;
-        }
-        if let Some(placed) = PlacedShard::load(&data_dir.join(&candidate))? {
-            let root = super::collection_root(data_dir, &placed.collection)?;
-            return Ok(Target::Path(root.join(kind).join(shard_id)));
+/// The error text for `found`.
+fn describe(data_dir: &Path, found: &[Found]) -> String {
+    let mut moves: Vec<(&PathBuf, &PathBuf)> = Vec::new();
+    let mut unknown: Vec<(&PathBuf, &str)> = Vec::new();
+    for item in found {
+        match item {
+            Found::Move { from, to } => moves.push((from, to)),
+            Found::Unknown { path, why } => unknown.push((path, why)),
         }
     }
-    Ok(Target::Unknown(format!(
-        "<root of the collection of shard {shard_id:?}>/{kind}/{shard_id} (no placed shard \
-         here names it: it is the collection this node's configuration gives shard \
-         {shard_id:?}, or the control plane's map shows)"
-    )))
+    moves.sort();
+    unknown.sort();
+    let mut text = format!(
+        "data dir {} holds files in the old shared layout; each collection now keeps its files \
+         under {}/<name> ({} for the unnamed collection). The node does not start until \
+         every entry below is moved or removed.",
+        data_dir.display(),
+        data_dir.join(NAMED_ROOTS).display(),
+        data_dir.join(UNNAMED_ROOT).display(),
+    );
+    if !moves.is_empty() {
+        let parents: BTreeSet<&Path> = moves.iter().filter_map(|(_, to)| to.parent()).collect();
+        text.push_str("\nWith the node stopped, run:\n");
+        let quoted: Vec<String> = parents.iter().map(|p| shell_quote(p)).collect();
+        text.push_str(&format!("mkdir -p {}\n", quoted.join(" ")));
+        for (from, to) in &moves {
+            text.push_str(&format!("mv {} {}\n", shell_quote(from), shell_quote(to)));
+        }
+    }
+    if !unknown.is_empty() {
+        text.push_str(&format!(
+            "\nThe place of these cannot be told from their files; decide by hand or rebuild \
+             the shard ({DOCS}):\n"
+        ));
+        for (path, why) in &unknown {
+            text.push_str(&format!("{}: {why}\n", path.display()));
+        }
+    }
+    text
+}
+
+/// `path` as one single-quoted shell word.
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
