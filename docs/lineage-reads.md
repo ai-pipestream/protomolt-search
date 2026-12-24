@@ -124,6 +124,15 @@ shard, so the same request is refused or served identically on any shard
 layout; a refusal is `FAILED_PRECONDITION` naming the parent and
 `max_chunks_per_document`. Relays refuse `ExpandParents` (`UNIMPLEMENTED`).
 
+Inside a query the coordinator is pinned to the copy of each shard whose
+version it admitted, so expansion reads the copy the selection read: a
+primary that was down at admission is read through its replica. A shard
+the request already goes on without is not asked. A shard that fails
+expansion is left out under the request's lost-shard policy, at stage
+`QUERY_STAGE_DOCUMENT_EXPANSION`: when the request accepts a partial answer
+the loss is recorded and the expansion is not whole; otherwise the shard's
+error fails the request.
+
 `tests/expand_parents.rs` covers request order, self-parented rows, the
 view, filters with known and unknown columns, deletes, the per-shard cap,
 malformed requests, a stale version, vector-only rows (admitted only when

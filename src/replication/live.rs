@@ -1,17 +1,20 @@
 //! The live tail of a split: the source's durable prefix applied to the
 //! already-installed child images, routed by stable key.
+//!
+//! A child gets whole rows only (`child_tail`), and the recorded state never
+//! stands inside one.
 
 use prost::Message;
-use tonic::transport::Channel;
 
-use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding, WalRecord};
-use crate::pb::{FlushRequest, HealthRequest, HealthResponse, ReadWalRequest, ReadWalResponse};
+use crate::pb::{ReadWalRequest, ReadWalResponse};
 
-use super::binding::apply_logged_binding;
-use super::{
-    client, keyed_request, require_fresh_ingest_replay, vector_row, LiveChild, LiveReshardState,
-};
+use super::child_tail::ChildTail;
+use super::{client, health_of, vector_row, LiveChild, LiveReshardState};
+
+#[cfg(test)]
+#[path = "live_tests.rs"]
+mod tests;
 
 /// The source of a live reshard: where it serves, the hash range it
 /// covers in the old topology, and the cutoff its baseline was built at.
@@ -20,14 +23,6 @@ pub struct LiveSource {
     pub hash_lo: u64,
     pub hash_hi: u64,
     pub cutoff: crate::reshard::WalCutoff,
-}
-
-async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
-    Ok(client(addr)?
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("{what} health {addr}: {error}"))?
-        .into_inner())
 }
 
 /// Capture the installed child-image tips before any live tail is applied.
@@ -80,42 +75,6 @@ pub async fn initialize_live_reshard(
     Ok(state)
 }
 
-/// One child's connection and what the retry must skip: rows a previous
-/// attempt appended past the durable checkpoint.
-struct ChildTail {
-    client: NodeServiceClient<Channel>,
-    skip_vectors: u64,
-    skip_documents: u64,
-    document_version: u32,
-    vector_version: u32,
-}
-
-impl ChildTail {
-    async fn open(child: &LiveChild) -> Result<Self, String> {
-        let mut client = client(&child.addr)?;
-        let health = client
-            .health(HealthRequest {})
-            .await
-            .map_err(|error| format!("child health {}: {error}", child.addr))?
-            .into_inner();
-        let expected_vectors = child.base_vectors + child.applied_vectors;
-        let expected_documents = child.base_document_slots + child.applied_documents;
-        if health.num_vectors < expected_vectors || health.document_slots < expected_documents {
-            return Err(format!(
-                "child {} is behind its durable live-reshard checkpoint",
-                child.addr
-            ));
-        }
-        Ok(Self {
-            client,
-            skip_vectors: health.num_vectors - expected_vectors,
-            skip_documents: health.document_slots - expected_documents,
-            document_version: health.document_contract_version,
-            vector_version: health.multi_res_vector_version,
-        })
-    }
-}
-
 /// The source's counts at the end of the exported prefix.
 struct LivePrefix {
     vectors: u64,
@@ -124,8 +83,8 @@ struct LivePrefix {
     slot_offset: u64,
 }
 
-/// A live tail in progress: the state it advances and the children's
-/// connections.
+/// A live tail in progress: the children's connections, and the state at
+/// the last point of the log where no row lacked a part it still gets.
 struct LiveTail {
     updated: LiveReshardState,
     children: Vec<ChildTail>,
@@ -134,14 +93,13 @@ struct LiveTail {
 /// Apply the next durable source prefix to already-installed child images.
 /// The state is retry-safe across the flush/cursor-write crash window by
 /// reconciling each child's actual append tips with the checkpointed tips.
+///
+/// The returned state stands at the end of the prefix, or before the first
+/// row there whose vector had not been logged. The next round goes on from
+/// that point.
 pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveReshardState, String> {
     state.validate_child_ranges()?;
-    let mut source = client(&state.source)?;
-    let source_health = source
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("source health {}: {error}", state.source))?
-        .into_inner();
+    let source_health = health_of(&state.source, "source").await?;
     if source_health.wal_generation != state.source_wal_generation {
         return Err(format!(
             "source WAL rotated from generation {} to {}; install a new baseline",
@@ -154,15 +112,8 @@ pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveResh
                 .to_string(),
         );
     }
-    let mut children = Vec::with_capacity(state.children.len());
-    for child in &state.children {
-        children.push(ChildTail::open(child).await?);
-    }
-    let mut tail = LiveTail {
-        updated: state.clone(),
-        children,
-    };
-    let stream = source
+    let mut tail = LiveTail::open(state).await?;
+    let stream = client(&state.source)?
         .read_wal(ReadWalRequest {
             generation: state.source_wal_generation,
             after_clock: state.source_clock,
@@ -174,12 +125,40 @@ pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveResh
     if prefix.slot_offset != source_health.slot_offset {
         return Err("live WAL prefix slot offset differs from source health".to_string());
     }
-    tail.flush_and_verify(&prefix).await?;
-    tail.updated.source_clock = high_watermark;
+    let documents = tail.finish(high_watermark, &prefix).await?;
+    verify_documents(&tail.updated, documents).await?;
     Ok(tail.updated)
 }
 
+/// Hold the children's `documents` to the source's. The slot counts agree
+/// also when a row's document is missing on its child, because the slot is
+/// there without it. The source reports its documents only as of now, so
+/// this compares them when nothing was written after `state`, as after the
+/// last round before a cutover.
+async fn verify_documents(state: &LiveReshardState, documents: u64) -> Result<(), String> {
+    let source = health_of(&state.source, "source").await?;
+    if state.covers(&source) && source.bm25_docs != documents {
+        return Err(format!(
+            "the live children hold {documents} documents, and the source {}; install a new \
+             baseline",
+            source.bm25_docs
+        ));
+    }
+    Ok(())
+}
+
 impl LiveTail {
+    async fn open(state: &LiveReshardState) -> Result<Self, String> {
+        let mut children = Vec::with_capacity(state.children.len());
+        for child in &state.children {
+            children.push(ChildTail::open(child).await?);
+        }
+        Ok(Self {
+            updated: state.clone(),
+            children,
+        })
+    }
+
     async fn apply_stream(
         &mut self,
         mut stream: tonic::Streaming<ReadWalResponse>,
@@ -205,38 +184,52 @@ impl LiveTail {
                 .map_err(|error| format!("decode live source WAL: {error}"))?;
             self.apply(record).await?;
         }
-        let reconciled = self
-            .children
-            .iter()
-            .all(|child| child.skip_vectors == 0 && child.skip_documents == 0);
-        match prefix {
-            Some(prefix) if reconciled => Ok((high_watermark, prefix)),
-            _ => Err("live child catch-up ended without a complete, reconciled prefix".to_string()),
-        }
+        let prefix = prefix
+            .ok_or_else(|| "live child catch-up ended without a complete prefix".to_string())?;
+        Ok((high_watermark, prefix))
     }
 
     async fn apply(&mut self, record: WalRecord) -> Result<(), String> {
         match record.op {
-            Some(wal_record::Op::AddVectors(add)) => self.apply_vectors(add).await,
-            Some(wal_record::Op::AddDocuments(add)) => self.apply_documents(add).await,
+            Some(wal_record::Op::AddVectors(add)) => self.apply_vectors(add).await?,
+            Some(wal_record::Op::AddDocuments(add)) => self.apply_documents(add).await?,
             Some(wal_record::Op::DeleteDocument(_)) | Some(wal_record::Op::Replacement(_)) => {
-                Err("live child catch-up refuses delete/replacement records".to_string())
+                return Err("live child catch-up refuses delete/replacement records".to_string());
             }
-            Some(wal_record::Op::Snapshot(snapshot)) => Err(format!(
-                "source rotated from snapshot generation {}; rebuild the child baseline",
-                snapshot.source_generation
-            )),
-            Some(wal_record::Op::Bind(binding)) => self.apply_binding(&binding).await,
-            Some(wal_record::Op::Flush(_)) | None => Ok(()),
+            Some(wal_record::Op::Snapshot(snapshot)) => {
+                return Err(format!(
+                    "source rotated from snapshot generation {}; rebuild the child baseline",
+                    snapshot.source_generation
+                ));
+            }
+            Some(wal_record::Op::Bind(binding)) => self.apply_binding(&binding).await?,
+            Some(wal_record::Op::Flush(_)) => {
+                for child in &mut self.children {
+                    child.send_waiting().await?;
+                }
+            }
+            None => {}
         }
+        self.record(record.clock);
+        Ok(())
+    }
+
+    /// Move the state to `clock` if every row up to it is whole.
+    fn record(&mut self, clock: u64) {
+        if !self.children.iter().all(ChildTail::is_whole) {
+            return;
+        }
+        for (child, tail) in self.updated.children.iter_mut().zip(&self.children) {
+            tail.record(child);
+        }
+        self.updated.source_clock = clock;
     }
 
     /// Every child becomes a primary of the source's collection, so each
     /// one takes the source's mapped binding, rows routed to it or not.
     async fn apply_binding(&mut self, binding: &LoggedBinding) -> Result<(), String> {
-        for (child, tail) in self.updated.children.iter().zip(&mut self.children) {
-            let receiver = format!("live child {}", child.addr);
-            apply_logged_binding(&mut tail.client, binding, &receiver).await?;
+        for child in &mut self.children {
+            child.bind(binding).await?;
         }
         Ok(())
     }
@@ -260,20 +253,11 @@ impl LiveTail {
             .zip(&add.stable_routing_keys)
             .enumerate()
         {
-            let index = self.updated.route(key)?;
-            let child = &mut self.children[index];
-            crate::multi_res_wal::require_supported(child.vector_version, &batch)?;
-            if child.skip_vectors > 0 {
-                child.skip_vectors -= 1;
-            } else {
-                let request = keyed_request(vector_row(&batch, offset, vector), key)?;
-                child
-                    .client
-                    .add_vectors(request)
-                    .await
-                    .map_err(|error| format!("append child vector: {error}"))?;
-            }
-            self.updated.children[index].applied_vectors += 1;
+            let child = &mut self.children[self.updated.route(key)?];
+            let row = vector_row(&batch, offset, vector);
+            child
+                .take_vector(add.first_id + offset as u64, row, key)
+                .await?;
         }
         Ok(())
     }
@@ -282,64 +266,38 @@ impl LiveTail {
         if add.stable_routing_keys.len() != add.documents.len() {
             return Err("live child catch-up requires one stable key per document".to_string());
         }
-        for (document, key) in add.documents.into_iter().zip(&add.stable_routing_keys) {
-            let index = self.updated.route(key)?;
-            let child = &mut self.children[index];
-            let required = crate::document_contract::required_version(&document);
-            crate::document_contract::require_supported(child.document_version, required)?;
-            require_fresh_ingest_replay(&document)?;
-            if child.skip_documents > 0 {
-                child.skip_documents -= 1;
-            } else {
-                let response = child
-                    .client
-                    .add_documents(keyed_request(document, key)?)
-                    .await
-                    .map_err(|error| format!("append child document: {error}"))?
-                    .into_inner();
-                crate::document_contract::require_supported(
-                    response.document_contract_version,
-                    required,
-                )?;
-            }
-            self.updated.children[index].applied_documents += 1;
+        let keyed = add.documents.into_iter().zip(&add.stable_routing_keys);
+        for (id, (document, key)) in (add.first_id..).zip(keyed) {
+            let child = &mut self.children[self.updated.route(key)?];
+            child.take_document(id, document, key)?;
         }
         Ok(())
     }
 
-    /// Flush every child, then hold their summed counts and each scoring
-    /// fingerprint to the source's prefix.
-    async fn flush_and_verify(&mut self, prefix: &LivePrefix) -> Result<(), String> {
+    /// End a round whose prefix ends at `high_watermark`: flush every child,
+    /// and hold them to the rows they were sent, to the source's prefix and
+    /// to its scoring fingerprint. Returns how many documents they hold.
+    async fn finish(&mut self, high_watermark: u64, prefix: &LivePrefix) -> Result<u64, String> {
+        self.record(high_watermark);
+        let mut documents = 0u64;
         for child in &mut self.children {
-            child
-                .client
-                .flush(FlushRequest {})
-                .await
-                .map_err(|error| format!("flush live child: {error}"))?;
-        }
-        let (mut vectors, mut documents) = (0u64, 0u64);
-        for (child, tail) in self.updated.children.iter().zip(&mut self.children) {
-            let health = tail
-                .client
-                .health(HealthRequest {})
-                .await
-                .map_err(|error| format!("verify live child {}: {error}", child.addr))?
-                .into_inner();
-            vectors += health.num_vectors;
-            documents += health.document_slots;
+            child.flush_every_row().await?;
+            let health = child.verified_health().await?;
+            documents += health.bm25_docs;
             if health.scoring_fingerprint != prefix.scoring {
                 return Err(format!(
                     "child {} scoring fingerprint differs from source",
-                    child.addr
+                    child.addr()
                 ));
             }
         }
-        if vectors != prefix.vectors || documents != prefix.documents {
+        let rows: u64 = self.updated.children.iter().map(LiveChild::rows).sum();
+        let source_rows = prefix.vectors.max(prefix.documents);
+        if self.updated.source_clock == high_watermark && rows != source_rows {
             return Err(format!(
-                "live child verification count mismatch: source {}/{} vectors/documents, children {vectors}/{documents}",
-                prefix.vectors, prefix.documents
+                "live child verification count mismatch: source {source_rows} rows, children {rows}"
             ));
         }
-        Ok(())
+        Ok(documents)
     }
 }
