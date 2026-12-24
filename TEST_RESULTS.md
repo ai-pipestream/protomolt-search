@@ -4,6 +4,52 @@ First full-scale measurement round of pipestream-search: correctness,
 latency scaling, collaborative pruning, and quantization recall over the
 complete CourtListener opinion corpus. 2026-07-29/30.
 
+> **Read this first: the limits of these numbers.**
+> - Where the queries came from. Round 1's recall and pruning probes are
+>   vectors taken from the indexed corpus itself (`examples/fp32_recall.rs`
+>   takes every 4,000,037th record of the ingested embeddings file;
+>   `examples/cluster_sweep.rs` reads its probes from the same file), and
+>   Round 2 reuses them. Each such probe's own row is in the index, so it
+>   is the top-1 hit of the FP32 ground truth, and the 4-bit cluster almost
+>   always finds it too (its quantized score is near the maximum, though
+>   that is not guaranteed). That raises recall: at k=10, one hit in ten is
+>   close to free. It also sets a near-maximal floor at once, which
+>   probably raises the floor-sharing reductions; that second effect has
+>   not been measured. Rounds 3 to 5 do not say where their probes came
+>   from. Round 6's 2-bit test used 64 held-out query embeddings. Round 7
+>   used legal query texts, and its 500-query rerun added span samples
+>   drawn from corpus chunks.
+> - Small query counts, per round:
+>   - Round 1: 20 recall probes, 40 latency queries per configuration, and
+>     64 queries per cell in the concurrency grid.
+>   - Rounds 2 to 4: not recorded.
+>   - Round 5: 200 probes per cell in the hedging grid.
+>   - Round 6: 8 queries per client on the 32-core rows and 4 on the
+>     taskset rows of the coalescing table; 64 held-out queries in the
+>     2-bit test.
+>   - Round 7: **5 query texts** in the headline table, 15 in the falloff
+>     sweep, and 500 in the rerun that overturned the 15-query result.
+>
+>   Most of these are too few for stable tails, and 5 is too few for any
+>   conclusion on its own.
+> - Where each round ran. Round 1: one host (Setup below). Round 2: one
+>   machine. Round 3: two hosts. Round 4: five machines.
+>   Round 5: the five-machine fleet. Round 6: one box, with an in-process
+>   node. Round 7: the full 86.6M-chunk live cluster; its hosts are not
+>   recorded.
+> - The engine was the July 2026 one, before sealed segments, mmap vector
+>   images and HNSW. Today's engine has not been re-measured this way.
+> - The raw run records (`sweep-*.jsonl`, the example outputs) are not in
+>   this repository, so the tables cannot be checked against them here.
+>   Round 7's falloff and regret files under `docs/benchmarks/`
+>   (`tei-falloff*.csv`, `tei-regret-500.csv`) are in the repository, but
+>   they are summary data (mean, minimum and maximum per pool size and k),
+>   not per-query records.
+>
+> Treat every number on this page as a run note, not a benchmark. A
+> held-out-query measurement on the current engine is tracked in issue
+> #483; `benchmarks/ann` already uses held-out queries.
+
 ## Setup
 
 **Machine** (single host; every cluster layout ran on it):
@@ -467,6 +513,10 @@ over the 89.75 GB embeddings file (the no-quantization counterfactual;
 shards, re-embedded through TEI, reranked by cosine; (d) recall@k =
 overlap of the two TEI-reranked top-k lists. Five legal query texts.
 
+**This table rests on five queries and has no data file.** Read it as an
+anecdote: the 500-query rerun further down shows how far a small query
+set misled this test.
+
 | pool k' | pool overlap | TEI recall@10 | TEI recall@100 |
 |---------|-------------|---------------|----------------|
 | 1,000   | 0.9186      | 0.9000        | 0.9420         |
@@ -493,7 +543,7 @@ regardless, so scores are unchanged).
 
 **Round 7 addendum, the falloff sweep** (15 queries, pools to 20k, one
 run: smaller pools are prefixes of the largest, so the whole matrix
-costs one measurement; raw data `docs/benchmarks/tei-falloff.csv`).
+costs one measurement; summary data `docs/benchmarks/tei-falloff.csv`).
 Instead of spot recalls, measure recall@k for a dense k grid per pool
 k', and derive TRUSTED DEPTH per quality bar tau: how deep the
 reranked list stays >= tau, contiguous from the top.
@@ -520,7 +570,7 @@ TOP-1 vs lossless and pool depth barely moves that (0.856 at k'=1000
 -> 0.888 at 20000), p10@1 = 0 for every pool, one query has ZERO
 top-100 overlap at a 20k pool, and the 0.98 bar is unreachable at any
 depth. Pool-overlap floors drop to 0.86-0.89; "full pool" now starts
-at tau ~0.84-0.86. Raw data docs/benchmarks/tei-falloff-500.csv.
+at tau ~0.84-0.86. Summary data: docs/benchmarks/tei-falloff-500.csv.
 
 Interpretation, not yet proven: depth-insensitive top-1 flips are the
 signature of exact ties being reshuffled, and corpus-drawn span
@@ -546,7 +596,7 @@ pool's (quantization noise promotes different but equally good
 near-duplicates). Verdict: the 0.87-0.91 id agreement is tie-shuffling
 among interchangeable results, NOT quality loss. After the TEI rerank,
 the 4-bit quantized model2vec index delivers results score-equivalent
-to a lossless index. Raw: docs/benchmarks/tei-regret-500.csv.
+to a lossless index. Summary data: docs/benchmarks/tei-regret-500.csv.
 
 Consequences: (1) re-embedding the corpus is NOT justified by
 quantization loss; the TEI corpus embedding still gets built as the
