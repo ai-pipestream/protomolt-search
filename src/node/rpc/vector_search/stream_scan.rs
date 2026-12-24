@@ -331,6 +331,14 @@ pub(super) fn emit_stream_batch(
     }
 }
 
+/// The best rows a full scan cuts its batches by. A walk has rules of its
+/// own for the rows it finds and when it ends.
+fn own_top(index: &VectorIndex, start: &StartStreamSearch) -> Option<OwnTop> {
+    let contract = index.descriptor().quality_contract;
+    let exhaustive = contract == crate::vector::QualityContract::ExhaustiveQuantized;
+    OwnTop::of(start).filter(|_| exhaustive)
+}
+
 /// Send the rows of a batch that may be in an answer, and raise the scan's
 /// floor to the shard's own.
 fn emit_own_top(
@@ -384,10 +392,7 @@ fn execute_stream_scan(
         identities: inline_identities.as_ref(),
         include_rerank_candidate: ctx.start.include_rerank_candidate,
     };
-    // A walk has rules of its own for the rows it finds and when it ends.
-    let exhaustive =
-        index.descriptor().quality_contract == crate::vector::QualityContract::ExhaustiveQuantized;
-    let mut own = OwnTop::of(&ctx.start).filter(|_| exhaustive);
+    let mut own = own_top(index, &ctx.start);
     let summary = index
         .try_search_streaming_controlled(
             &ctx.start.vector,
