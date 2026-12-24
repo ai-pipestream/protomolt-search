@@ -132,14 +132,25 @@ one.
    `CANDIDATE_SET`; recall evidence applies to dense candidates at `k`, never
    to a document aggregate.
 
-The floor the shards share (`share_floors`, on by default) does not steer a
-qualified walk without patience: pruning inside the walk runs only when a
-request asks for it (`floor_prune`), and no point can. A point with patience
-on more than one shard keeps one dependence on timing. Once a shared floor is
-live, patience starts counting only after the walk has scored its ascent gate
-of rows, so the hop at which the walk stops can follow when the first floor
-arrived, and `measured_recall_ppm` is then the recall of the measurement run
-rather than of every run.
+The floor the shards share (`share_floors`, on by default) never steers a
+walk: it only filters which rows a shard sends back. Pruning inside the walk
+runs only when a request asks for it (`floor_prune`), and no point can; even
+then it reads only the shard's own deterministic floor (`docs/hnsw.md`,
+"Shared floor pruning"). Patience's ascent gate reads no floor at all: it
+holds on every walk that has one (`docs/hnsw.md`, "Patience"), so a point
+with patience stops each walk at the same hop on every run, however the
+shared floor's arrival is timed. Before, the gate held only once a floor was
+active, which in a fan-out meant only when the shared floor arrived early.
+
+`floor_prune_mode = SEEDED_CAP` on `SearchRequest` adds a shallow seed pass
+whose merged `k`-th best becomes every shard's deterministic floor, so a
+shard whose rows cannot reach the answer stops early without reading a live
+floor (`docs/hnsw.md`, "Shared floor pruning"). That answer is the same on
+every run only while every shard answers; a shard lost during the seed pass
+is reported as a WARN under `QUERY_STAGE_DENSE_SEED`. The cap costs a little
+recall (7,992 of the 8,000 true top rows against 7,999 without it on the
+four-shard test fleet at `k = 200`; `docs/hnsw.md`). No point sets it; a request
+asks for it alongside `floor_prune = true`.
 
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,
 `staged = false`); `AUTO` there serves single-leaf `FP32` exhaustively from

@@ -158,11 +158,9 @@ async fn seed_aligned_parent_gen(dir: &std::path::Path) -> PathBuf {
     let corpus = common::unit_vectors(rows, 8, 0xC0_10CA7E);
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     tokio::spawn(async move {
-        tx.send(pipestream_search::pb::AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus,
-            dim: 8,
-        })
+        tx.send(pipestream_search::pb::AddVectorsRequest::vectors_only(
+            corpus, 8,
+        ))
         .await
         .unwrap();
     });

@@ -79,11 +79,10 @@ async fn seed(cfg: &NodeConfig) -> Arc<NodeServiceImpl> {
     })))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-        vectors: (0..3).flat_map(raw).collect(),
-        dim: 16,
-        ..Default::default()
-    }]))
+    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        (0..3).flat_map(raw).collect(),
+        16,
+    )]))
     .await
     .unwrap();
     node
@@ -165,11 +164,10 @@ async fn repository_install_replaces_retained_rows_instead_of_reusing_old_slots(
     let target = seed(&cfg).await;
     let mut target_link = NodeLink::local(Arc::clone(&target));
     target_link
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            vectors: raw(3),
-            dim: 16,
-            ..Default::default()
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            raw(3),
+            16,
+        )]))
         .await
         .unwrap();
     assert!(target.multi_res_row(3).is_some());
@@ -227,11 +225,10 @@ async fn prefix_only_configuration_reopens_the_full_active_dimension() {
     let index = pipestream_search::harness::seeded_index(16, 4, &[0.0; 16], &[1.0; 16]);
     let node = Arc::new(NodeServiceImpl::new(Some(index), cfg.clone()));
     let mut link = NodeLink::local(Arc::clone(&node));
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-        vectors: raw(0),
-        dim: 16,
-        ..Default::default()
-    }]))
+    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        raw(0),
+        16,
+    )]))
     .await
     .unwrap();
     let before = node.multi_res_row(0).unwrap();

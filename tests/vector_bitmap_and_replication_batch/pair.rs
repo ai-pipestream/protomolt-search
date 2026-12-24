@@ -154,11 +154,8 @@ impl Pair {
     /// Append one logged record of `rows` vectors to the primary, under
     /// `key` when one is given.
     pub(crate) async fn vectors(&mut self, rows: usize, seed: u64, key: Option<&[u8]>) {
-        let batch = pb::AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: common::unit_vectors(rows, DIM, seed),
-            dim: DIM as u32,
-        };
+        let batch =
+            pb::AddVectorsRequest::vectors_only(common::unit_vectors(rows, DIM, seed), DIM as u32);
         let mut request = tonic::Request::new(tokio_stream::iter([batch]));
         if let Some(key) = key {
             request.metadata_mut().insert_bin(

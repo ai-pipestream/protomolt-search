@@ -1,5 +1,6 @@
 //! The open stream fan-out: signal lanes, cancellation and inbound messages.
 
+use super::CopyRole;
 use super::*;
 
 /// One open `StreamSearch` fan-out: a merged inbound lane plus the
@@ -16,8 +17,7 @@ pub(crate) struct StreamFanout {
     // completion all release the underlying RPC streams.
     pub(in crate::coordinator) readers: tokio::task::JoinSet<()>,
     pub(in crate::coordinator) reader_aborts: Vec<Option<tokio::task::AbortHandle>>,
-    pub(in crate::coordinator) merged_rx:
-        mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>,
+    pub(in crate::coordinator) merged_rx: mpsc::Receiver<super::CopyDelivery>,
     pub(in crate::coordinator) floor_txs: Vec<Option<mpsc::Sender<StreamSearchRequest>>>,
     pub(in crate::coordinator) udp_lanes: Vec<Option<(u64, std::net::SocketAddr)>>,
     pub(in crate::coordinator) udp_socket: Option<Arc<std::net::UdpSocket>>,
@@ -33,7 +33,7 @@ pub(crate) struct StreamFanout {
     pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
     /// Per shard, its replica while it races the primary (`race.rs`).
     pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,
-    /// Per shard, the copies it opened and the one answering (`copies.rs`).
+    /// Per shard, the copies it opened and the one answering (`copy_tag.rs`).
     pub(in crate::coordinator) copies: Vec<super::ShardCopies>,
 }
 
@@ -65,20 +65,11 @@ pub(crate) enum Inbound {
 }
 
 impl Inbound {
-    fn of((shard, item): (usize, Result<Option<StreamSearchResponse>, Status>)) -> Self {
+    pub(super) fn of(shard: usize, item: Result<Option<StreamSearchResponse>, Status>) -> Self {
         match item {
             Ok(Some(message)) => Self::Message(shard, Box::new(message)),
             Ok(None) => Self::Closed(shard),
             Err(error) => Self::Failed(shard, error),
-        }
-    }
-
-    /// The same delivery, told as `shard`'s.
-    pub(crate) fn retag(self, shard: usize) -> Self {
-        match self {
-            Self::Message(_, message) => Self::Message(shard, message),
-            Self::Closed(_) => Self::Closed(shard),
-            Self::Failed(_, error) => Self::Failed(shard, error),
         }
     }
 
@@ -193,12 +184,27 @@ impl StreamFanout {
         self.primary_won(shard);
     }
 
-    /// The next delivery of the merged lane, with a shard's failure as it
-    /// was received.
+    /// The next delivery of the merged lane from a copy that answers for
+    /// its shard or races for it, with what that copy is to the shard and
+    /// a shard's failure as it was received (`copy_tag.rs`).
+    pub(crate) async fn next_delivery(&mut self) -> Result<(CopyRole, Inbound), Status> {
+        loop {
+            let Some(delivery) = self.merged_rx.recv().await else {
+                return Err(Status::internal("stream fan-out ended without all shards"));
+            };
+            if let Some(admitted) = self.admit(delivery) {
+                return Ok(admitted);
+            }
+        }
+    }
+
+    /// The next delivery from a copy that answers for its shard, for a
+    /// consumer that races no copies.
     pub(crate) async fn next_inbound(&mut self) -> Result<Inbound, Status> {
-        match self.merged_rx.recv().await {
-            Some(delivery) => Ok(Inbound::of(delivery)),
-            None => Err(Status::internal("stream fan-out ended without all shards")),
+        loop {
+            if let (CopyRole::Answering, inbound) = self.next_delivery().await? {
+                return Ok(inbound);
+            }
         }
     }
 
@@ -207,9 +213,24 @@ impl StreamFanout {
         self.merged_rx.len()
     }
 
-    /// The next delivery, when one already waits on the merged lane.
+    /// [`Self::next_delivery`], when one already waits on the merged lane.
+    pub(crate) fn queued_delivery(&mut self) -> Option<(CopyRole, Inbound)> {
+        while let Ok(delivery) = self.merged_rx.try_recv() {
+            if let Some(admitted) = self.admit(delivery) {
+                return Some(admitted);
+            }
+        }
+        None
+    }
+
+    /// [`Self::next_inbound`], when one already waits on the merged lane.
     pub(crate) fn queued_inbound(&mut self) -> Option<Inbound> {
-        self.merged_rx.try_recv().ok().map(Inbound::of)
+        while let Some((role, inbound)) = self.queued_delivery() {
+            if role == CopyRole::Answering {
+                return Some(inbound);
+            }
+        }
+        None
     }
 
     /// The next inbound message: `Ok(Some((shard, msg)))` for a payload,

@@ -82,6 +82,9 @@ enum QueryStage {
   // The vector and BM25 legs of a hybrid search, which one call per shard
   // serves together: a shard that fails it is missing from both legs.
   QUERY_STAGE_HYBRID = 5;
+  // The seed pass of a `FLOOR_PRUNE_MODE_SEEDED_CAP` vector search, which
+  // seals the floor the vector search then prunes against.
+  QUERY_STAGE_DENSE_SEED = 6;
 }
 
 // One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.

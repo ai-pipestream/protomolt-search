@@ -131,11 +131,10 @@ async fn load_shard(addr: &str) {
         let start = block * PER_YEAR * DIM;
         let end = (start + chunk.len() * DIM).min(vectors.len());
         let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vectors[start..end].to_vec(),
-            dim: DIM as u32,
-        })
+        tx.send(AddVectorsRequest::vectors_only(
+            vectors[start..end].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(tx);

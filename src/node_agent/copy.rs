@@ -74,6 +74,26 @@ impl NodeAgent {
         ))
     }
 
+    /// A copy of `source` as this node places it: the source's id range,
+    /// limit included, so a copy promoted after a failover cannot take
+    /// ids past the source's limit.
+    pub(super) fn copy_placement(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+    ) -> PlacedShard {
+        PlacedShard {
+            shard_id: action.shard_id.clone(),
+            collection: self.inner.config.collection.clone(),
+            slot_offset: source.slot_offset,
+            slot_limit: source.slot_limit,
+            hash_lo: source.hash_lo,
+            hash_hi: source.hash_hi,
+            source_generation: action.target_generation,
+            ..Default::default()
+        }
+    }
+
     /// Place the copy if it is new, and install the source's image when
     /// it has none for the action's generation. Returns the copy's node.
     async fn install_copy(
@@ -84,15 +104,7 @@ impl NodeAgent {
         let placed = match self.placed(&action.shard_id) {
             Some(placed) => placed,
             None => {
-                let placed = PlacedShard {
-                    shard_id: action.shard_id.clone(),
-                    collection: self.inner.config.collection.clone(),
-                    slot_offset: source.slot_offset,
-                    hash_lo: source.hash_lo,
-                    hash_hi: source.hash_hi,
-                    source_generation: action.target_generation,
-                    ..Default::default()
-                };
+                let placed = self.copy_placement(action, source);
                 self.serve_placed(placed).await?;
                 self.placed(&action.shard_id).expect("served above")
             }

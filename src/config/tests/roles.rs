@@ -14,6 +14,7 @@ fn parses_node_role_flags() {
         "--demo-vectors=1000",
         "--node-listen=127.0.0.1:9001",
         "--slot-offset=20000",
+        "--slot-limit=30000",
         "--chunk-blocks=8",
     ]))
     .unwrap();
@@ -21,6 +22,7 @@ fn parses_node_role_flags() {
     assert_eq!(cfg.shards.len(), 1);
     assert_eq!(cfg.shards[0].listen.port(), 9001);
     assert_eq!(cfg.shards[0].slot_offset, 20000);
+    assert_eq!(cfg.shards[0].slot_limit, Some(30000));
     assert_eq!(cfg.chunk_blocks, 8);
     assert_eq!(cfg.shards[0].demo.unwrap().vectors, 1000);
     assert_eq!(

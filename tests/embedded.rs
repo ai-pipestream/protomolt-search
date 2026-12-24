@@ -272,11 +272,10 @@ async fn populate_embedded(runtime: &EmbeddedSearch, corpus: &[f32]) {
         runtime
             .add_vectors(
                 shard,
-                vec![AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    vectors: corpus[start..end].to_vec(),
-                    dim: DIM as u32,
-                }],
+                vec![AddVectorsRequest::vectors_only(
+                    corpus[start..end].to_vec(),
+                    DIM as u32,
+                )],
             )
             .await
             .unwrap();
@@ -315,11 +314,10 @@ async fn populate_network(addrs: &[String], corpus: &[f32], shift: &[f32], scale
         let start = shard * SHARD_ROWS * DIM;
         let end = start + SHARD_ROWS * DIM;
         client
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: corpus[start..end].to_vec(),
-                dim: DIM as u32,
-            }]))
+            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                corpus[start..end].to_vec(),
+                DIM as u32,
+            )]))
             .await
             .unwrap();
     }
@@ -438,25 +436,9 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
     }
 }
 
-#[tokio::test]
-async fn local_mutations_and_persistence_survive_reopen() {
-    let root = unique_temp_dir("persistence");
-    std::fs::create_dir(&root).unwrap();
-    let index = root.join("private-shard.index");
-    let corpus = unit_vectors(4, DIM, 0xF105_0001);
-    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
-    let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
-    ))
-    .await
-    .unwrap();
-    runtime
-        .configure_vector_backend(
-            0,
-            pipestream_search::harness::embedded_backend_request(DIM, 4, &shift, &scale),
-        )
-        .await
-        .unwrap();
+/// Write four private documents with their vectors, delete the second and
+/// replace the third with the fourth.
+async fn write_keep_delete_and_replace(runtime: &EmbeddedSearch, corpus: Vec<f32>) {
     runtime
         .add_documents(
             0,
@@ -477,14 +459,7 @@ async fn local_mutations_and_persistence_survive_reopen() {
         .await
         .unwrap();
     runtime
-        .add_vectors(
-            0,
-            vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: corpus,
-                dim: DIM as u32,
-            }],
-        )
+        .add_vectors(0, vec![AddVectorsRequest::vectors_only(corpus, DIM as u32)])
         .await
         .unwrap();
     runtime
@@ -510,6 +485,28 @@ async fn local_mutations_and_persistence_survive_reopen() {
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn local_mutations_and_persistence_survive_reopen() {
+    let root = unique_temp_dir("persistence");
+    std::fs::create_dir(&root).unwrap();
+    let index = root.join("private-shard.index");
+    let corpus = unit_vectors(4, DIM, 0xF105_0001);
+    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
+    let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
+        EmbeddedShardConfig::persistent(&index, 0),
+    ))
+    .await
+    .unwrap();
+    runtime
+        .configure_vector_backend(
+            0,
+            pipestream_search::harness::embedded_backend_request(DIM, 4, &shift, &scale),
+        )
+        .await
+        .unwrap();
+    write_keep_delete_and_replace(&runtime, corpus).await;
     let flushed = runtime.flush_all().await.unwrap();
     assert_eq!(flushed.len(), 1);
     assert!(flushed[0].written);

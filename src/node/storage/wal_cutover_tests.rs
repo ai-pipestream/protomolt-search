@@ -195,11 +195,8 @@ async fn a_flush_completes_the_pending_cutover_once_its_tail_seals() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = cut_over_behind_a_flushed_row_and_delete("cutover-completed");
         node.flush_index().unwrap_err();
-        let vector = AddVectorsRequest {
-            vectors: crate::harness::unit_vectors(1, DIM, 99),
-            dim: DIM as u32,
-            materialized_rows: Vec::new(),
-        };
+        let vector =
+            AddVectorsRequest::vectors_only(crate::harness::unit_vectors(1, DIM, 99), DIM as u32);
         node.apply_batch_locked(&mut write_shard(&node.state), vector, None)
             .unwrap();
         node.flush_index().unwrap();

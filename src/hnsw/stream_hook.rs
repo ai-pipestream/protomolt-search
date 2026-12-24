@@ -1,5 +1,8 @@
 //! Batching, exact scalar rescoring, and mid-stream control hook for HNSW streaming search.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use crate::vector::{VectorStreamBatch, VectorStreamControl};
 
 use super::graph::Hook;
@@ -13,15 +16,71 @@ const STREAM_FIRST_FLUSH_HOPS: usize = 2;
 /// [`STREAM_FIRST_FLUSH_HOPS`] layer-0 hops.
 const STREAM_FIRST_FLUSH_ROWS: usize = 8;
 
+/// An exact score ordered by `f32::total_cmp`, for the local top heap.
+#[derive(Clone, Copy, PartialEq)]
+struct Exact(f32);
+
+impl Eq for Exact {}
+
+impl PartialOrd for Exact {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Exact {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// The best `k` exact scores a stream scored at or above its prune floor,
+/// whatever the live floor let out: the local `k`-th that may steer the
+/// shard's later segments, which must not depend on floor timing.
+pub(super) struct LocalTop {
+    k: usize,
+    best: BinaryHeap<Reverse<Exact>>,
+}
+
+impl LocalTop {
+    pub(super) fn new(k: usize) -> Self {
+        Self {
+            k,
+            best: BinaryHeap::with_capacity(k + 1),
+        }
+    }
+
+    fn offer(&mut self, score: f32) {
+        self.best.push(Reverse(Exact(score)));
+        if self.best.len() > self.k {
+            self.best.pop();
+        }
+    }
+
+    /// The `k`-th best score, once `k` rows were offered.
+    pub(super) fn kth(&self) -> Option<f32> {
+        (self.k > 0 && self.best.len() == self.k)
+            .then(|| self.best.peek().map(|Reverse(Exact(s))| *s))
+            .flatten()
+    }
+}
+
 /// Streaming walk hook: rescores every allowed row with the scalar scorer,
 /// buffers hits at or above the floor, emits batches ordered score descending
 /// then row ascending, polls `control` after each expansion, and applies
 /// raised floors or stop decisions.
+///
+/// Two floors: `prune` is fixed for the stream and is the only floor the
+/// walk and its patience read, so the rows a walk reaches never depend on
+/// when a live floor arrived; `floor` is the live emission floor that
+/// `RaiseFloor` raises, which only filters what leaves.
 pub(super) struct StreamHook<'a> {
     pub(super) query_index: usize,
     pub(super) query: &'a [f32],
     pub(super) node_to_row: Option<&'a [u32]>,
+    pub(super) prune: f32,
     pub(super) floor: &'a mut f32,
+    pub(super) local: Option<LocalTop>,
     pub(super) hops: usize,
     pub(super) flushed_once: bool,
     pub(super) scores: Vec<f32>,
@@ -35,10 +94,10 @@ pub(super) struct StreamHook<'a> {
 impl<'a> StreamHook<'a> {
     /// The hook of query `query_index` of a stream, with nothing buffered.
     pub(super) fn new(
-        query_index: usize,
-        query: &'a [f32],
+        (query_index, query): (usize, &'a [f32]),
         node_to_row: Option<&'a [u32]>,
-        floor: &'a mut f32,
+        (prune, floor): (f32, &'a mut f32),
+        local: Option<LocalTop>,
         sink: &'a mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &'a mut dyn FnMut() -> VectorStreamControl,
     ) -> Self {
@@ -46,7 +105,9 @@ impl<'a> StreamHook<'a> {
             query_index,
             query,
             node_to_row,
+            prune,
             floor,
+            local,
             hops: 0,
             flushed_once: false,
             scores: Vec::with_capacity(STREAM_BATCH_ROWS),
@@ -55,6 +116,23 @@ impl<'a> StreamHook<'a> {
             control,
             stopped: false,
             emitted: 0,
+        }
+    }
+
+    /// The floor a row must meet to leave: the live floor or the prune
+    /// floor, whichever is higher.
+    pub(super) fn emit_floor(&self) -> f32 {
+        self.floor.max(self.prune)
+    }
+
+    /// The floor an enumerate pass may skip rows below without scoring
+    /// them exactly: the emission floor, unless the local top is tracked,
+    /// which needs every row at or above the prune floor.
+    pub(super) fn prefilter_floor(&self) -> f32 {
+        if self.local.is_some() {
+            self.prune
+        } else {
+            self.emit_floor()
         }
     }
 
@@ -76,7 +154,7 @@ impl<'a> StreamHook<'a> {
             self.slots.clear();
             return;
         }
-        let floor = *self.floor;
+        let floor = self.emit_floor();
         let mut kept = 0;
         for i in 0..self.scores.len() {
             if self.scores[i] >= floor {
@@ -119,6 +197,12 @@ impl Hook for StreamHook<'_> {
             return;
         }
         let score = crate::exact_vectors::dot(row, self.query);
+        if score < self.prune {
+            return;
+        }
+        if let Some(local) = &mut self.local {
+            local.offer(score);
+        }
         if score >= *self.floor {
             let ext_row = self.node_to_row.map_or(node, |m| m[node as usize]);
             self.scores.push(score);
@@ -147,6 +231,6 @@ impl Hook for StreamHook<'_> {
 
     #[inline]
     fn current_floor(&self) -> f32 {
-        *self.floor
+        self.prune
     }
 }

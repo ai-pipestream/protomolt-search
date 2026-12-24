@@ -262,6 +262,7 @@ impl NodeLink {
         bm25_phrase_query: Bm25PhraseQueryRequest => Bm25QueryResponse,
         get_documents: GetDocumentsRequest => GetDocumentsResponse,
         resolve_parents: ResolveParentsRequest => ResolveParentsResponse,
+        expand_parents: ExpandParentsRequest => ExpandParentsResponse,
         bm25_rescore: Bm25RescoreRequest => Bm25RescoreResponse,
         fetch_values: FetchValuesRequest => FetchValuesResponse,
         aggregate_shard: AggregateShardRequest => AggregateShardResponse,

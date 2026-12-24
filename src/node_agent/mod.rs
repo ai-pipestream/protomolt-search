@@ -39,7 +39,7 @@ use crate::pb::NodeLease;
 
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 use self::state::retired_marker;
-pub use self::state::{PlacedShard, SplitChild, SplitState};
+pub use self::state::{set_placed_slot_limit, PlacedShard, SplitChild, SplitState};
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
 /// `--failure-domain`, `--data-dir`, and the listener knobs).

@@ -9,7 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7335c7a4540b85af62e15de89a5f3418dda7c70f" }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
 pipestream-search = { path = "../..", default-features = false }
 serde_json = "1"
 hnsw_rs = { version = "0.3.5", features = ["simdeez_f"] }

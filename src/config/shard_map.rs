@@ -11,12 +11,17 @@ pub struct ShardMapShard {
     /// Node address (`host:port` or `http://host:port`).
     pub addr: String,
     /// Optional replica serving the same data — the target for the
-    /// coordinator's hedged retries and failover. Exact search over
-    /// identical data returns identical results from either copy.
+    /// coordinator's hedged retries and failover. Search is
+    /// deterministic, so identical data returns identical results from
+    /// either copy.
     pub replica: Option<String>,
     /// The shard's global id base.
     #[serde(default)]
     pub slot_offset: u64,
+    /// The exclusive upper end of the shard's ids, when stated. A map
+    /// whose stated ranges overlap is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_limit: Option<u64>,
     /// Inclusive hash-range bounds (`fnv1a64(vector_id)` space).
     pub hash_lo: Option<u64>,
     pub hash_hi: Option<u64>,

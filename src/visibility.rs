@@ -247,6 +247,7 @@ scoped_read_responses!(
     AggregateShardResponse,
     QuantileCountsResponse,
     ResolveParentsResponse,
+    ExpandParentsResponse,
     FetchValuesResponse,
     ScoreSpladeResponse,
     GetDocumentsResponse

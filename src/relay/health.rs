@@ -89,6 +89,13 @@ pub fn merge_health(
     let mut merged = HealthResponse {
         collection: collection.to_string(),
         slot_offset: first.slot_offset,
+        // The children are contiguous, so the relay's range ends where the
+        // last child's does; it has a limit only when every child has one.
+        slot_limit: reports
+            .iter()
+            .all(|report| report.slot_limit.is_some())
+            .then_some(last.slot_limit)
+            .flatten(),
         dim: first.dim,
         bits_per_dimension: first.bits_per_dimension,
         vector_backend: first.vector_backend.clone(),

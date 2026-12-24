@@ -68,11 +68,7 @@ fn a_manifest_without_provider_state_has_no_backend_config() {
 fn add_op(id: u64) -> wal_record::Op {
     wal_record::Op::AddVectors(LoggedAddVectors {
         first_id: id,
-        batch: Some(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vec![1.0; 8],
-            dim: 8,
-        }),
+        batch: Some(AddVectorsRequest::vectors_only(vec![1.0; 8], 8)),
         stable_routing_keys: Vec::new(),
     })
 }

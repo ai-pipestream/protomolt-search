@@ -235,6 +235,42 @@ async fn verify(coordinator: &CoordinatorServiceImpl) {
     }
 }
 
+/// Write row `row`: its key, its value when it has one, its lineage and its
+/// vector.
+async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, row: usize) {
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            facets: vec![pb::FacetValue {
+                field: "key".into(),
+                value: row.to_string(),
+            }],
+            unsigned_integers: VALUES[row]
+                .map(|value| pb::UnsignedIntegerValue {
+                    field: "value".into(),
+                    value,
+                })
+                .into_iter()
+                .collect(),
+            lineage: Some(pb::DocLineage {
+                parent_id: VALUES[row].unwrap_or(42),
+                group_id: VALUES[row].unwrap_or(42),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 57890 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn unsigned_sort_collapse_and_cursors_survive_reopen_and_compaction() {
     let (shift, scale) = common::fit_calibration(8, 4, &common::unit_vectors(64, 8, 37195));
@@ -265,38 +301,7 @@ async fn unsigned_sort_collapse_and_cursors_survive_reopen_and_compaction() {
             .await
             .unwrap();
         for row in range {
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    facets: vec![pb::FacetValue {
-                        field: "key".into(),
-                        value: row.to_string(),
-                    }],
-                    unsigned_integers: VALUES[row]
-                        .map(|value| pb::UnsignedIntegerValue {
-                            field: "value".into(),
-                            value,
-                        })
-                        .into_iter()
-                        .collect(),
-                    lineage: Some(pb::DocLineage {
-                        parent_id: VALUES[row].unwrap_or(42),
-                        group_id: VALUES[row].unwrap_or(42),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 57890 + row as u64),
-                }]))
-                .await
-                .unwrap();
+            write_row(&mut client, row).await;
         }
         client.flush(pb::FlushRequest {}).await.unwrap();
         configs.push(config);

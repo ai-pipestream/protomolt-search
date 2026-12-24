@@ -324,11 +324,10 @@ async fn seed_map_presence_shard(
         .into_inner();
     assert_eq!(documents.first_id, config.slot_offset);
     let vectors = client
-        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: common::unit_vectors(rows, 16, 135),
-            dim: 16,
-        }]))
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(rows, 16, 135),
+            16,
+        )]))
         .await
         .unwrap()
         .into_inner();

@@ -28,33 +28,35 @@ async fn primary_won_then_failed_over(
     run: &mut StreamRun<'_>,
     shards: &Shards,
     coordinator: &CoordinatorServiceImpl,
-) -> (usize, usize) {
-    let racer = run.fanout.race_stand_in(1);
+) -> (CopyTag, CopyTag) {
+    let (racer, _asked) = run.fanout.race_stand_in(1);
     shards
         .replies
-        .send((1, Ok(Some(one_row(7, 0.90, b"doc-a")))))
+        .send((CopyTag::primary(1), Ok(Some(one_row(7, 0.90, b"doc-a")))))
         .await
         .unwrap();
-    let inbound = run.fanout.next_inbound().await.unwrap();
-    run.inbound(coordinator, inbound).unwrap();
+    let delivery = run.fanout.next_delivery().await.unwrap();
+    run.inbound(coordinator, delivery).unwrap();
     assert!(!run.fanout.racing(1), "the primary's row decided the race");
-    let (copy, fresh) = run.fanout.new_copy(1);
-    run.fanout.answer_with(1, copy);
+    let fresh = run.fanout.answer_with_replica(1);
     run.set_primary_aside(1, &Status::unavailable("primary went away"));
     assert_ne!(racer, fresh);
     (racer, fresh)
 }
 
-async fn deliver(
+/// The stopped racer's leftover reaches the lane, and the fan-out drops it
+/// there: the collector is handed nothing.
+async fn leave_over(
     run: &mut StreamRun<'_>,
     shards: &Shards,
-    coordinator: &CoordinatorServiceImpl,
-    tag: usize,
+    racer: CopyTag,
     message: StreamSearchResponse,
 ) {
-    shards.replies.send((tag, Ok(Some(message)))).await.unwrap();
-    let inbound = run.fanout.next_inbound().await.unwrap();
-    run.inbound(coordinator, inbound).unwrap();
+    let leftover = (racer, Ok(Some(message)));
+    shards.replies.send(leftover).await.unwrap();
+    assert_eq!(run.fanout.queued(), 1);
+    assert!(run.fanout.queued_delivery().is_none());
+    assert_eq!(run.fanout.queued(), 0);
 }
 
 fn ids(result: &StreamRunResult) -> Vec<(u64, Vec<u8>)> {
@@ -71,14 +73,7 @@ async fn a_stopped_racers_leftover_row_is_not_taken_for_the_fresh_replicas() {
     let filters = RequestFilters::default();
     let (mut run, shards) = two_shard_run(query(&filters));
     let (racer, fresh) = primary_won_then_failed_over(&mut run, &shards, &coordinator).await;
-    deliver(
-        &mut run,
-        &shards,
-        &coordinator,
-        racer,
-        one_row(70, 0.90, b"doc-a"),
-    )
-    .await;
+    leave_over(&mut run, &shards, racer, one_row(70, 0.90, b"doc-a")).await;
     assert!(
         run.completion.stashed[1].is_some(),
         "a leftover does not end the wait on the primary's rows"
@@ -86,8 +81,8 @@ async fn a_stopped_racers_leftover_row_is_not_taken_for_the_fresh_replicas() {
     for (tag, reply) in [
         (fresh, one_row(71, 0.90, b"doc-a")),
         (fresh, certified_scan(1)),
-        (0, one_row(1, 0.85, b"doc-0")),
-        (0, certified_scan(1)),
+        (CopyTag::primary(0), one_row(1, 0.85, b"doc-0")),
+        (CopyTag::primary(0), certified_scan(1)),
     ] {
         shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
     }
@@ -107,7 +102,7 @@ async fn a_stopped_racers_leftover_summary_certifies_nothing() {
     let (mut run, shards) = two_shard_run(query(&filters));
     let (racer, fresh) = primary_won_then_failed_over(&mut run, &shards, &coordinator).await;
     let remaining = run.completion.remaining;
-    deliver(&mut run, &shards, &coordinator, racer, certified_scan(1)).await;
+    leave_over(&mut run, &shards, racer, certified_scan(1)).await;
     assert!(run.completion.summaries[1].is_none(), "nothing certified");
     assert_eq!(run.completion.remaining, remaining);
     assert!(run.completion.stashed[1].is_some());
@@ -115,7 +110,7 @@ async fn a_stopped_racers_leftover_summary_certifies_nothing() {
     // and the shard is reported lost, not certified.
     for (tag, reply) in [
         (fresh, Err(Status::unavailable("replica went away"))),
-        (0, Ok(Some(certified_scan(0)))),
+        (CopyTag::primary(0), Ok(Some(certified_scan(0)))),
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }

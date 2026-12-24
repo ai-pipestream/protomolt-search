@@ -84,7 +84,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                     break;
                 }
             }
-            beam.begin_hop(scratch, hook);
+            beam.begin_hop(scratch);
             stats.hops += 1;
             self.copy_links(c.node, search.layer, search.locks, &mut nbrs);
             nbrs.retain(|&v| scratch.visit(v));
@@ -148,7 +148,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                 outcome = Walk::Budget;
                 break;
             }
-            beam.begin_hop(scratch, hook);
+            beam.begin_hop(scratch);
             stats.hops += 1;
             self.gather_allowed(c.node, search.allow, &mut buffers, scratch, stats);
             stats.scored += buffers.fresh.len() as u64;

@@ -28,11 +28,40 @@ async fn push_batches(
 }
 
 fn batch(vectors: Vec<f32>) -> AddVectorsRequest {
-    AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors,
-        dim: 0,
-    }
+    AddVectorsRequest::vectors_only(vectors, 0)
+}
+
+/// Seed the calibration, seed it again idempotently, then send another one.
+async fn seed_then_reseed_then_disagree(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    shift: &[f32],
+    scale: &[f32],
+) {
+    let first = client
+        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            DIM, 4, shift, scale,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!first.already_configured);
+    let second = client
+        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            DIM, 4, shift, scale,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(second.already_configured);
+    let conflicting = client
+        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            DIM,
+            4,
+            &shift.iter().map(|x| x + 1.0).collect::<Vec<_>>(),
+            scale,
+        ))
+        .await;
+    assert_eq!(conflicting.unwrap_err().code(), tonic::Code::AlreadyExists);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -63,32 +92,7 @@ async fn calibration_lifecycle_and_ingest_rules() {
         .await;
     assert_eq!(bad.unwrap_err().code(), tonic::Code::InvalidArgument);
 
-    // Happy path: seed, then re-seed idempotently, then disagree.
-    let first = client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, 4, &shift, &scale,
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!first.already_configured);
-    let second = client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, 4, &shift, &scale,
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(second.already_configured);
-    let conflicting = client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM,
-            4,
-            &shift.iter().map(|x| x + 1.0).collect::<Vec<_>>(),
-            &scale,
-        ))
-        .await;
-    assert_eq!(conflicting.unwrap_err().code(), tonic::Code::AlreadyExists);
+    seed_then_reseed_then_disagree(&mut client, &shift, &scale).await;
 
     // Ingest two batches: counts and first_id are exact.
     let resp = push_batches(
@@ -115,11 +119,10 @@ async fn calibration_lifecycle_and_ingest_rules() {
     // Wrong-dim batch and wrong-dim query are INVALID_ARGUMENT.
     let wrong_dim = push_batches(
         &mut client,
-        vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: unit_vectors(10, 64, 0xA000_0003),
-            dim: 64,
-        }],
+        vec![AddVectorsRequest::vectors_only(
+            unit_vectors(10, 64, 0xA000_0003),
+            64,
+        )],
     )
     .await;
     assert_eq!(wrong_dim.unwrap_err().code(), tonic::Code::InvalidArgument);
@@ -135,11 +138,10 @@ async fn unseeded_from_scratch_add_constructs_index() {
     // No dim known and none supplied: FAILED_PRECONDITION.
     let no_dim = push_batches(
         &mut client,
-        vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: unit_vectors(10, DIM, 0xB0B0_0001),
-            dim: 0,
-        }],
+        vec![AddVectorsRequest::vectors_only(
+            unit_vectors(10, DIM, 0xB0B0_0001),
+            0,
+        )],
     )
     .await;
     assert_eq!(no_dim.unwrap_err().code(), tonic::Code::FailedPrecondition);
@@ -152,11 +154,10 @@ async fn unseeded_from_scratch_add_constructs_index() {
     // comparable on purpose instead of by first-batch accident.
     let resp = push_batches(
         &mut client,
-        vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: unit_vectors(2_000, DIM, 0xB0B0_0002),
-            dim: DIM as u32,
-        }],
+        vec![AddVectorsRequest::vectors_only(
+            unit_vectors(2_000, DIM, 0xB0B0_0002),
+            DIM as u32,
+        )],
     )
     .await
     .unwrap();

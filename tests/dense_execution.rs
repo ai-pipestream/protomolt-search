@@ -108,11 +108,10 @@ async fn start_fixture(shards: usize, fake: bool) -> Fixture {
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
         let start = shard * per_shard;
         let (vtx, vrx) = mpsc::channel(4);
-        vtx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        vtx.send(AddVectorsRequest::vectors_only(
+            corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(vtx);

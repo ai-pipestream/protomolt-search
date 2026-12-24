@@ -60,6 +60,7 @@ impl DurableControlPlane {
             hash_lo: output.hash_lo,
             hash_hi: output.hash_hi,
             slot_offset: output.slot_offset,
+            slot_limit: output.slot_limit,
             rows: output.rows,
             bytes: output.bytes,
             role,

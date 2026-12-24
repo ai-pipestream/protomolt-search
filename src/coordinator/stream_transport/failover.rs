@@ -3,10 +3,11 @@
 //! The unary fan-out asks a shard's replica once its primary fails; the
 //! streamed one does the same here. The replica is opened with the primary's
 //! own Start, its floor raised to the one the fan-out has shared by then, and
-//! reads into the same merged lane under its own copy's tag (`copies.rs`),
-//! so that the primary's deliveries, still queued there, can be told apart. A row id is a physical locator of one copy: compaction
-//! renumbers each copy's rows on its own, so the answer takes a shard's rows
-//! from one copy only. The collector sets the primary's aside when it fails
+//! reads into the same merged lane under its own copy's tag (`copy_tag.rs`):
+//! once it answers, what the primary had queued there no longer counts. A
+//! row id is a physical locator of one copy: compaction renumbers each
+//! copy's rows on its own, so the answer takes a shard's rows from one copy
+//! only. The collector sets the primary's aside when it fails
 //! over and keeps them only if the replica fails before sending anything.
 //! Every row the primary sent that the answer held scores above the floor
 //! the replica opens at, so the replica sends each of them again. The two
@@ -19,7 +20,7 @@ use super::reader::StreamReader;
 use super::*;
 use crate::coordinator::request_entry::FanoutTerms;
 
-type StreamInboundSender = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
 /// What it takes to open a shard's replica stream later.
 #[derive(Clone)]
@@ -71,7 +72,7 @@ impl StreamFanout {
             primary.abort();
         }
         let replica = self.open_replica(shard, failover, floor);
-        self.answer_with(shard, replica.copy);
+        self.answer_with(replica.tag);
         self.floor_txs[shard] = Some(replica.requests);
         self.udp_lanes[shard] = replica.lane;
         self.reader_aborts[shard] = Some(replica.reader);
@@ -79,7 +80,7 @@ impl StreamFanout {
     }
 
     /// Open a new copy of `shard` on its replica, its scan starting at
-    /// `floor`, its deliveries tagged as that copy's (`copies.rs`).
+    /// `floor`, its deliveries tagged as that copy's (`copy_tag.rs`).
     pub(super) fn open_replica(
         &mut self,
         shard: usize,
@@ -94,9 +95,9 @@ impl StreamFanout {
         requests_tx
             .try_send(start)
             .expect("fresh channel accepts the Start message");
-        let (copy, tag) = self.new_copy(shard);
+        let tag = self.new_copy(shard);
         let reader = StreamReader {
-            shard: tag,
+            tag,
             client: failover.client,
             requests,
             merged: failover.merged,
@@ -105,7 +106,7 @@ impl StreamFanout {
             receipt_by: failover.receipt_by,
         };
         OpenCopy {
-            copy,
+            tag,
             requests: requests_tx,
             lane: failover.lane,
             reader: self.readers.spawn(reader.run()),
@@ -115,8 +116,8 @@ impl StreamFanout {
 
 /// The lanes of one copy's open stream.
 pub(crate) struct OpenCopy {
-    /// Which copy of its shard it is (`copies.rs`).
-    pub(super) copy: usize,
+    /// Which copy of its shard it is (`copy_tag.rs`).
+    pub(super) tag: super::CopyTag,
     pub(super) requests: mpsc::Sender<StreamSearchRequest>,
     pub(super) lane: Option<(u64, std::net::SocketAddr)>,
     pub(super) reader: tokio::task::AbortHandle,

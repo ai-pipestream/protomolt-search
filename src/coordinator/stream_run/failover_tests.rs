@@ -6,16 +6,15 @@
 use super::*;
 
 /// Shard 1 fails over as `StreamRun::fail_over` does, without opening a
-/// real replica: the replica's deliveries are the test's, tagged as its
-/// first replica copy's, `1 * 2 + 1`.
+/// real replica: the replica's deliveries are the test's.
 fn fail_over_shard_1(run: &mut StreamRun<'_>) {
-    let (copy, tag) = run.fanout.new_copy(1);
-    assert_eq!(tag, REPLICA_OF_1);
-    run.fanout.answer_with(1, copy);
+    run.fanout.answer_with_replica(1);
     run.set_primary_aside(1, &Status::unavailable("primary went away"));
 }
 
-const REPLICA_OF_1: usize = 3;
+const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn query(filters: &RequestFilters) -> StreamQuery<'_> {
     StreamQuery {
@@ -35,13 +34,13 @@ async fn primary_sent_two_rows(
     coordinator: &CoordinatorServiceImpl,
 ) {
     for (tag, row) in [
-        (1, one_row(7, 0.90, b"doc-a")),
-        (1, one_row(8, 0.80, b"doc-b")),
-        (0, one_row(1, 0.85, b"doc-0")),
+        (PRIMARY_OF_1, one_row(7, 0.90, b"doc-a")),
+        (PRIMARY_OF_1, one_row(8, 0.80, b"doc-b")),
+        (PRIMARY_OF_0, one_row(1, 0.85, b"doc-0")),
     ] {
         shards.replies.send((tag, Ok(Some(row)))).await.unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
-        run.inbound(coordinator, inbound).unwrap();
+        let delivery = run.fanout.next_delivery().await.unwrap();
+        run.inbound(coordinator, delivery).unwrap();
     }
     fail_over_shard_1(run);
 }
@@ -62,11 +61,11 @@ async fn a_replica_that_numbers_rows_otherwise_answers_for_the_whole_shard() {
     primary_sent_two_rows(&mut run, &shards, &coordinator).await;
     for (tag, reply) in [
         // A row the primary had queued before it failed no longer counts.
-        (1, Ok(Some(one_row(9, 0.99, b"doc-late")))),
+        (PRIMARY_OF_1, Ok(Some(one_row(9, 0.99, b"doc-late")))),
         (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
         (REPLICA_OF_1, Ok(Some(one_row(80, 0.80, b"doc-b")))),
         (REPLICA_OF_1, Ok(Some(certified_scan(2)))),
-        (0, Ok(Some(certified_scan(1)))),
+        (PRIMARY_OF_0, Ok(Some(certified_scan(1)))),
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }
@@ -91,7 +90,7 @@ async fn a_replica_that_fails_before_sending_anything_leaves_the_primarys_rows()
     primary_sent_two_rows(&mut run, &shards, &coordinator).await;
     for (tag, reply) in [
         (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
-        (0, Ok(Some(certified_scan(1)))),
+        (PRIMARY_OF_0, Ok(Some(certified_scan(1)))),
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }
@@ -130,7 +129,7 @@ async fn replica_fails_after_one_row(
     for (tag, reply) in [
         (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
         (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
-        (0, Ok(Some(certified_scan(1)))),
+        (PRIMARY_OF_0, Ok(Some(certified_scan(1)))),
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }
@@ -182,7 +181,7 @@ async fn dropped_rows_that_raised_no_floor_leave_no_short_answer_warning() {
     for (tag, reply) in [
         (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
         (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
-        (0, Ok(Some(certified_scan(1)))),
+        (PRIMARY_OF_0, Ok(Some(certified_scan(1)))),
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }

@@ -199,6 +199,8 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) floor_share_ppm: Option<u32>,
     pub(in crate::node) floor_greediness_ppm: Option<u32>,
     pub(in crate::node) floor_clamp_min: Option<u32>,
+    /// The deterministic floor a walk may prune against (`StartShardSearch`).
+    pub(in crate::node) prune_floor: Option<f32>,
     /// Polled between chunks for the best coordinator-pushed floor
     /// (returns `None` when floor sharing is off or no floor arrived).
     pub(in crate::node) external: Box<dyn FnMut() -> Option<f32> + Send>,
@@ -359,6 +361,11 @@ impl NodeServiceImpl {
             start.floor_share_ppm,
             start.floor_greediness_ppm,
             start.floor_clamp_min,
+        )?;
+        check_prune_floor(
+            start.prune_floor,
+            start.floor_prune,
+            (start.collapse_parents, start.exact_fp32_scan),
         )?;
         Ok(())
     }

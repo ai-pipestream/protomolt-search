@@ -298,6 +298,7 @@ impl NodeServiceImpl {
         service
             .check_declared_vector_width()
             .map_err(|status| status.message().to_string())?;
+        service.check_slot_limit()?;
         // Copies a finished cutover left go last, so a refused open leaves
         // them for the next one.
         if let Some(path) = &service.config.index_path {

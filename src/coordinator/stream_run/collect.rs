@@ -30,8 +30,8 @@ impl StreamRun<'_> {
             let result = tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(deadline) => self.time_out(coordinator),
-                inbound = self.fanout.next_inbound() => {
-                    inbound.and_then(|inbound| self.inbound(coordinator, inbound))
+                delivery = self.fanout.next_delivery() => {
+                    delivery.and_then(|delivery| self.inbound(coordinator, delivery))
                 }
                 _ = tokio::time::sleep_until(hedge_at.unwrap_or(deadline)), if hedge_at.is_some() => {
                     hedge_at = None;
@@ -49,9 +49,9 @@ impl StreamRun<'_> {
     pub(super) fn inbound(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
-        inbound: Inbound,
+        (role, inbound): (CopyRole, Inbound),
     ) -> Result<(), Status> {
-        let Some(inbound) = self.route(inbound) else {
+        let Some(inbound) = self.route(role, inbound) else {
             return Ok(());
         };
         match inbound {
@@ -81,12 +81,12 @@ impl StreamRun<'_> {
         }
     }
 
-    /// A delivery told as its shard's, from the copy that answers for it
-    /// or the replica racing it; anything a stopped or replaced copy had
-    /// queued is dropped (`copies.rs`). The replica's first delivery ends
-    /// the wait on the primary's rows set aside.
-    fn route(&mut self, inbound: Inbound) -> Option<Inbound> {
-        let (shard, role) = self.fanout.copy_of(inbound.shard());
+    /// A delivery from the copy that answers for its shard or the replica
+    /// racing it; the fan-out dropped what a stopped or replaced copy had
+    /// queued (`copy_tag.rs`). The replica's first delivery ends the wait
+    /// on the primary's rows set aside.
+    fn route(&mut self, role: CopyRole, inbound: Inbound) -> Option<Inbound> {
+        let shard = inbound.shard();
         match role {
             CopyRole::Stopped => return None,
             CopyRole::Racing => return self.race(shard, true, inbound),
@@ -101,7 +101,7 @@ impl StreamRun<'_> {
                 self.completion.stashed[shard] = None;
             }
         }
-        Some(inbound.retag(shard))
+        Some(inbound)
     }
 
     /// A delivery while `shard`'s replica races its primary. A message
@@ -122,13 +122,13 @@ impl StreamRun<'_> {
             (false, inbound) => {
                 self.fanout.primary_won(shard);
                 completion.heard[shard] = matches!(inbound, Inbound::Message(..));
-                Some(inbound.retag(shard))
+                Some(inbound)
             }
             (true, inbound @ Inbound::Message(..)) => {
                 self.fanout.replica_won(shard);
                 completion.by_replica[shard] = true;
                 completion.heard[shard] = true;
-                Some(inbound.retag(shard))
+                Some(inbound)
             }
             (true, Inbound::Failed(_, error)) => {
                 self.fanout.primary_won(shard);
@@ -190,12 +190,16 @@ impl StreamRun<'_> {
     }
 
     /// The replica answers for `shard` from now on: the primary's rows are
-    /// set aside, with whether they had raised a floor already shared.
+    /// set aside, with whether they had raised a floor the other shards
+    /// pruned under: one already shared, or a seeded cap, which the seed
+    /// rows held here (among them this shard's) set before any stream
+    /// opened.
     pub(super) fn set_primary_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
         self.completion.by_replica[shard] = true;
         let stash = self.collector.take_shard(shard);
-        self.completion.pruned_with[shard] = !stash.is_empty() && self.completion.floors_sent > 0;
+        let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
+        self.completion.pruned_with[shard] = !stash.is_empty() && pruned_others;
         self.completion.stashed[shard] = Some(stash);
     }
 
@@ -247,11 +251,11 @@ impl StreamRun<'_> {
             if self.completion.remaining == 0 {
                 return Ok(());
             }
-            let Some(inbound) = self.fanout.queued_inbound() else {
+            let Some(delivery) = self.fanout.queued_delivery() else {
                 break;
             };
-            let from = inbound.shard();
-            if let Err(status) = self.inbound(coordinator, inbound) {
+            let from = delivery.1.shard();
+            if let Err(status) = self.inbound(coordinator, delivery) {
                 self.mark_late(coordinator, &error, Some(from));
                 return Err(status);
             }
