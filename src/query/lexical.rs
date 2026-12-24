@@ -24,7 +24,9 @@ pub(super) async fn execute_lexical(
     let mut hits = lexical_hits(&run, id, &response)?;
     let mut route = "bm25_search".to_string();
     if run.filters_alone(query) && hits.len() < run.depths.fetch_k as usize {
-        append_unscored(&run, &run.filter, &mut hits).await?;
+        if !append_unscored(&run, &run.filter, &mut hits).await? {
+            return Ok(Routed::Again);
+        }
         run.projections = crate::coordinator::compile_projections(&base.req.projections)?;
         route.push_str("+browse");
     }

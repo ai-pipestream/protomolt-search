@@ -5,6 +5,7 @@ use pipestream_search::pb::QuerySort;
 
 mod filters_alone;
 mod filters_and_words;
+mod listing_loss;
 
 /// Two words and three filters.
 pub(super) const FILTERED_TEXT: &str = "lithium batteries $5000 25 kg in 2024";

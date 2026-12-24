@@ -709,6 +709,11 @@ required: missing type metadata refuses instead of implying a compatible type.
 Sorted lexical selections also fetch requested projections after selecting the
 page, exactly like filter-only browse.
 
+A browse that loses a shard follows the request's lost-shard policy
+(`allow_partial_results`), sorted or not. A partial answer lists the rows of the
+other shards in the same order, names the shard under `QUERY_STAGE_BROWSE` and
+mints no cursor. A sort column that only the lost shard declares refuses by name.
+
 ## Filters read from the query text
 
 With `--turbo-one-pass-query` the coordinator reads filters in the text of a
@@ -726,8 +731,9 @@ document the filters keep is an answer:
 - A lexical leaf in relevance order ranks the documents that contain words of
   the text first, by BM25 over the whole text. The others follow by id with
   `score = 0`, no signal and no leaf id in `matched`, and `executed` is
-  `bm25_search+browse`. They come from a browse, which needs every shard: with
-  one lost the query fails.
+  `bm25_search+browse`. Pages cross from the one to the other in that order. A
+  shard lost while the others are listed takes its scored documents along: the
+  query runs again without it.
 - A sorted lexical leaf is the browse of its filters, `executed = browse`.
 - A composite takes every document that has a vector from its dense leaf; its
   lexical leaf searches the whole text.

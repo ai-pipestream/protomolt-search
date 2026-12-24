@@ -11,7 +11,7 @@ const DAY: i64 = 86_400;
 
 /// Document 0 to 5: its text, the second of its date, and whether it is in
 /// Berlin and costs $5000. Only 1 and 2 hold the words of the filters.
-const DOCS: [(&str, i64, bool); 6] = [
+pub(super) const DOCS: [(&str, i64, bool); 6] = [
     ("product recalls", JANUARY_2024 + 60 * DAY, true),
     (
         "recalls in 2024 from Berlin for the $5000",
@@ -37,17 +37,16 @@ fn place_key(place: &str) -> String {
     quoted.expect("a key of the place column").to_string()
 }
 
-/// One shard over [`DOCS`] with a vector each, behind the one-pass
-/// analyzer, and the vectors.
-async fn coordinator() -> (CoordinatorServiceImpl, Vec<f32>) {
+/// A node over [`DOCS`] with a vector each, its slots starting at
+/// `slot_offset`.
+pub(super) async fn loaded_node(slot_offset: u64, vectors: &[f32]) -> NodeServiceImpl {
     let config = NodeConfig {
         position_fields: vec!["body".into()],
-        ..nlp_node_config(0)
+        ..nlp_node_config(slot_offset)
     };
-    let node = Arc::new(NodeServiceImpl::new(None, config));
-    let mut link = NodeLink::local(Arc::clone(&node));
-    let vectors = unit_vectors(DOCS.len(), DIM, 11);
-    let (shift, scale) = fit_calibration(DIM, 4, &vectors);
+    let node = NodeServiceImpl::new(None, config);
+    let mut link = NodeLink::local(Arc::new(node.clone()));
+    let (shift, scale) = fit_calibration(DIM, 4, vectors);
     link.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
         DIM, 4, &shift, &scale,
     ))
@@ -81,23 +80,35 @@ async fn coordinator() -> (CoordinatorServiceImpl, Vec<f32>) {
         doc
     });
     link.add_documents(tokio_stream::iter(docs)).await.unwrap();
-    let vectors_request = AddVectorsRequest::vectors_only(vectors.clone(), DIM as u32);
+    let vectors_request = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
     link.add_vectors(tokio_stream::iter(vec![vectors_request]))
         .await
         .unwrap();
+    node
+}
+
+/// `coordinator` reading filters from the text of a query.
+pub(super) fn reading_filters(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
     let analyzer = OnePassQueryBuilder::new().build().unwrap();
-    let coordinator = CoordinatorServiceImpl::with_local_nodes(vec![node])
+    coordinator
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
-        .with_one_pass_query(analyzer, full_nlp_spec());
+        .with_one_pass_query(analyzer, full_nlp_spec())
+}
+
+/// One shard over [`DOCS`] behind the one-pass analyzer, and its vectors.
+async fn coordinator() -> (CoordinatorServiceImpl, Vec<f32>) {
+    let vectors = unit_vectors(DOCS.len(), DIM, 11);
+    let node = Arc::new(loaded_node(0, &vectors).await);
+    let coordinator = reading_filters(CoordinatorServiceImpl::with_local_nodes(vec![node]));
     (coordinator, vectors)
 }
 
-fn ids(response: &QueryResponse) -> Vec<u64> {
+pub(super) fn ids(response: &QueryResponse) -> Vec<u64> {
     response.hits.iter().map(|hit| hit.doc_id).collect()
 }
 
 /// A lexical leaf over `text`, `k` at a time.
-fn lexical(text: &str, k: u32) -> QueryRequest {
+pub(super) fn lexical(text: &str, k: u32) -> QueryRequest {
     QueryRequest {
         k,
         selection: Some(SelectionQuery {

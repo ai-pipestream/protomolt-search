@@ -61,6 +61,8 @@ mod health_marks;
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
 mod leaves_and_dense_modes;
+#[path = "query_api/listing_loss.rs"]
+mod listing_loss;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
 #[path = "query_api/query_streaming.rs"]

@@ -25,7 +25,8 @@ struct BrowseWalk<'a> {
 /// A filter-only browse. A pool aggregation folds over the filter's
 /// exact match set, which the aggregation fan-out evaluates on the
 /// shards directly; `matched` is that set's size, whatever page was
-/// asked for.
+/// asked for. A count needs every shard, so a page that went on without
+/// one has no aggregation to carry and the query fails.
 pub(super) async fn execute_filter_browse(mut run: Run<'_>) -> Result<QueryResponse, Status> {
     let walk = BrowseWalk {
         terms: Vec::new(),
@@ -35,6 +36,9 @@ pub(super) async fn execute_filter_browse(mut run: Run<'_>) -> Result<QueryRespo
     };
     let mut response = execute_browse(&mut run, walk).await?;
     if let Some(compiled) = &run.pool_aggregate {
+        run.base
+            .coordinator
+            .require_every_shard("an aggregation over a browse")?;
         let filters = RequestFilters::compile(&run.base.plan.geo_filters, &run.filter)?;
         response.aggregate = Some(
             run.base
@@ -48,12 +52,14 @@ pub(super) async fn execute_filter_browse(mut run: Run<'_>) -> Result<QueryRespo
 
 /// The documents the filters keep that `hits` does not hold, by id, until
 /// `hits` is as deep as the route was asked to answer. Nothing scored them,
-/// so they follow every hit with a score of 0 and no signal.
+/// so they follow every hit with a score of 0 and no signal. False when a
+/// shard was lost here after `hits` came from the shards: rows of it may be
+/// among them, so the route must run again without that shard.
 pub(super) async fn append_unscored(
     run: &Run<'_>,
     filter: &str,
     hits: &mut Vec<QueryHit>,
-) -> Result<(), Status> {
+) -> Result<bool, Status> {
     let base = run.base;
     let depth = run.depths.fetch_k;
     let filters = RequestFilters::compile(&base.plan.geo_filters, filter)?;
@@ -62,6 +68,9 @@ pub(super) async fn append_unscored(
         .coordinator
         .fanout_browse(depth, None, &[], &[], 0, &filters)
         .await?;
+    if rows.lost_a_shard && !hits.is_empty() {
+        return Ok(false);
+    }
     let held: std::collections::HashSet<u64> = hits.iter().map(|hit| hit.doc_id).collect();
     let matched = matched(Vec::new(), &base.plan.filter_ids);
     let missing = (depth as usize).saturating_sub(hits.len());
@@ -70,7 +79,7 @@ pub(super) async fn append_unscored(
         explain: base.req.explain.then(crate::explain::filters_alone),
         ..scored_hit(doc_id, 0.0, Vec::new(), matched.clone())
     }));
-    Ok(())
+    Ok(true)
 }
 
 /// A sorted lexical leaf: its exact term membership, walked in column
