@@ -3,9 +3,11 @@
 //! tonic serves each accepted connection in a task of its own, so ending
 //! the server task closes only the listener: an established HTTP/2
 //! connection would keep calling the dropped shard. Each accepted stream
-//! here watches one shared signal. Once it is raised (or its sender is
-//! dropped), every read and write on the stream fails, so the connection
-//! ends and a request on it gets a transport error, not an answer.
+//! here watches one shared signal. Once it is raised, every read and
+//! write on the stream fails, so the connection ends and a request on it
+//! gets a transport error, not an answer. Only [`ConnectionCloser::close`]
+//! raises it: a closer dropped without it (the agent itself dropped at
+//! shutdown) leaves its connections to finish their calls.
 
 use std::io;
 use std::pin::Pin;
@@ -19,7 +21,7 @@ use tokio_stream::{Stream, StreamExt};
 use tonic::transport::server::{Connected, TcpConnectInfo};
 
 /// The owner's side: [`Self::close`] ends every connection accepted
-/// under it, and dropping it does the same.
+/// under it. Dropping it closes none.
 pub(super) struct ConnectionCloser(watch::Sender<bool>);
 
 impl ConnectionCloser {
@@ -43,7 +45,7 @@ impl ConnectionCloser {
                 let _ = stream.set_nodelay(true);
                 ClosableStream {
                     inner: stream,
-                    signal: WatchStream::new(closed.clone()),
+                    signal: Some(WatchStream::new(closed.clone())),
                     closed: false,
                 }
             })
@@ -55,7 +57,8 @@ impl ConnectionCloser {
 /// is raised.
 pub(super) struct ClosableStream {
     inner: TcpStream,
-    signal: WatchStream<bool>,
+    /// None once the closer is gone: nothing can close the stream then.
+    signal: Option<WatchStream<bool>>,
     closed: bool,
 }
 
@@ -65,9 +68,12 @@ impl ClosableStream {
     /// read is woken when the shard is dropped.
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         while !self.closed {
-            match Pin::new(&mut self.signal).poll_next(cx) {
-                Poll::Ready(Some(false)) => continue,
-                Poll::Ready(Some(true) | None) => self.closed = true,
+            let Some(signal) = self.signal.as_mut() else {
+                return Ok(());
+            };
+            match Pin::new(signal).poll_next(cx) {
+                Poll::Ready(Some(closed)) => self.closed = closed,
+                Poll::Ready(None) => self.signal = None,
                 Poll::Pending => return Ok(()),
             }
         }
@@ -97,6 +103,19 @@ impl AsyncWrite for ClosableStream {
     ) -> Poll<io::Result<usize>> {
         self.check(cx)?;
         Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

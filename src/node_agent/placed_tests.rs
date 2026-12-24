@@ -364,7 +364,8 @@ async fn dropping_one_placed_shard_leaves_another_shards_connections_open() {
 }
 
 /// An ordinary shutdown lets a call in flight on a placed shard finish:
-/// `stop` ends the listener, not the accepted connections.
+/// `stop` ends the listener, not the accepted connections, and neither
+/// does dropping the agent afterwards.
 #[tokio::test]
 async fn a_call_in_flight_at_shutdown_finishes() {
     use crate::pb::node_service_client::NodeServiceClient;
@@ -399,7 +400,10 @@ async fn a_call_in_flight_at_shutdown_finishes() {
     });
     tx.send(document()).await.unwrap();
 
+    // As the binary does: `NodeAgent::run` stops the agent and returns,
+    // and with it goes the last copy of the agent and of its closers.
     agent.stop();
+    drop(agent);
     drop(tx);
     let added = in_flight
         .await
