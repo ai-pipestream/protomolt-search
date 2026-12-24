@@ -239,3 +239,92 @@ fn a_parent_collector_gives_back_one_shards_chunks() {
     assert_eq!(chunks, vec![70, 1]);
     assert!(!seen.contains(&(1, 7)) && seen.contains(&(1, 70)));
 }
+
+/// Shard 0's row at 0.50 was on its way when the floor (just under 0.80)
+/// was shared; shard 0 then leaves out its row at 0.70, which that floor
+/// pruned. The replica's walk misses doc-b. The answer holds k rows, but
+/// the last one scores below the shared floor, so a better one is missing.
+#[tokio::test]
+async fn a_full_answer_with_a_row_below_the_shared_floor_is_told() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    assert_eq!(run.completion.floors_sent, 1);
+    for (tag, reply) in [
+        (PRIMARY_OF_0, one_row(2, 0.50, b"doc-on-its-way")),
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(2)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(result.hits.len(), 3);
+    assert_eq!(
+        reasons(&coordinator),
+        vec![
+            (QueryIssueReason::ReplicaFailover as i32, Some(1)),
+            (QueryIssueReason::PrunedByDroppedRows as i32, Some(1)),
+        ]
+    );
+}
+
+/// The floor came from shard 0's own rows: shard 1's primary had sent
+/// nothing, so nothing was dropped and the loss alone is told.
+#[tokio::test]
+async fn a_primary_that_sent_nothing_leaves_no_dropped_rows_to_tell_of() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    for (row, score) in [(1, 0.9), (2, 0.8), (3, 0.7)] {
+        let batch = one_row(row, score, format!("doc-{row}").as_bytes());
+        shards
+            .replies
+            .send((PRIMARY_OF_0, Ok(Some(batch))))
+            .await
+            .unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
+        run.inbound(&coordinator, inbound).unwrap();
+    }
+    assert_eq!(run.completion.floors_sent, 1);
+    fail_over_shard_1(&mut run);
+    for (tag, reply) in [
+        (REPLICA_OF_1, Ok(Some(one_row(70, 0.95, b"doc-a")))),
+        (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
+        (PRIMARY_OF_0, Ok(Some(certified_scan(3)))),
+    ] {
+        shards.replies.send((tag, reply)).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        reasons(&coordinator),
+        vec![(QueryIssueReason::ShardUnavailable as i32, Some(1))]
+    );
+}
+
+/// A scan under a principal's grants reads the copies its barrier
+/// admitted, so it holds no replica ready.
+#[tokio::test]
+async fn a_scoped_scan_holds_no_replica_ready() {
+    let claim = crate::stats_identity::StatsClaim::required(4, &[1; 32]).unwrap();
+    let filters = RequestFilters::default();
+    for scoped_scan in [false, true] {
+        let mut coordinator = CoordinatorServiceImpl::new(vec![SHARD_A.into(), SHARD_B.into()])
+            .with_vector_field("vector", crate::harness::TEST_MODEL)
+            .with_replicas(vec![None, Some("http://shard-b-replica".into())]);
+        if scoped_scan {
+            coordinator.document_visibility = Some(crate::pb::DocumentVisibility {
+                filter: crate::cel::compile_filter("audience == 'public'").unwrap(),
+            });
+            coordinator.query_read_versions = Some(Arc::new(vec![claim, claim]));
+        }
+        let query = query(&filters);
+        let open = query.open_context(1_000).unwrap();
+        let fanout = coordinator.open_stream_context(open, None).unwrap();
+        let ready: Vec<bool> = fanout.failovers.iter().map(Option::is_some).collect();
+        assert_eq!(ready, vec![false, !scoped_scan]);
+    }
+}

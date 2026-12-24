@@ -78,6 +78,12 @@ impl CoordinatorServiceImpl {
                 "explain is served on the unary Query route: a stream's revisions carry                      candidate hits without their trees, and a tree over a revision that a                      later one replaces would explain a score that was never served",
             ));
         }
+        if query.document.is_some() {
+            return Err(Status::invalid_argument(
+                "document mode is served on the unary Query route: a stream's revisions \
+                 carry pool hits, and only the final answer is expanded to whole documents",
+            ));
+        }
         Ok(())
     }
 }

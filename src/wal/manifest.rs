@@ -72,6 +72,11 @@ pub struct WalManifest {
     /// manifest from before the table was recorded.
     #[serde(default)]
     pub columns: Option<ColumnTable>,
+    /// The vector field the log's vector source spans belong to: a
+    /// rebuilt child records the spans under this name. Empty in a log
+    /// that names none; a replay that meets a logged span then refuses.
+    #[serde(default)]
+    pub vector_field: String,
 }
 
 /// The complete column table of one shard, in table order
