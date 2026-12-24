@@ -139,6 +139,8 @@ mod leaf_count;
 mod lexical_and_hybrid_fanout;
 #[path = "relay/map_moves_and_route_health.rs"]
 mod map_moves_and_route_health;
+#[path = "relay/rows_without_certificate.rs"]
+mod rows_without_certificate;
 #[path = "relay/unary_cascade_and_boolean.rs"]
 mod unary_cascade_and_boolean;
 #[path = "relay/vector_streaming_and_stats.rs"]
