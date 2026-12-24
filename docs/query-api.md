@@ -768,16 +768,18 @@ best chunk in the selection's order, and paging counts documents. The
 coordinator then expands the page's documents through `ExpandParents`
 ([lineage reads](lineage-reads.md#parent-expansion)) on every shard, under
 the selection's admitted read versions, and scores the chunks outside the
-pool with the leaf's own candidate seam (`VectorRescore` for a dense leaf,
+pool with each leaf's own candidate seam (`VectorRescore` for a dense leaf,
 `Bm25Rescore` with global statistics for a lexical one). Every pool chunk is
-rescored too and must come back bitwise equal to its pool score, and must be
-among its document's admitted chunks; otherwise the request fails rather
-than mix two readings of the corpus. A selected document with no admitted
-chunk fails the same way.
+rescored too and must come back bitwise equal to its pool score (on a fused
+selection, each leg signal the selection reported), and must be among its
+document's admitted chunks; otherwise the request fails rather than mix two
+readings of the corpus. A selected document with no admitted chunk fails
+the same way.
 
 Each group reports `document_chunks` (equal to the hits listed),
-`complete` = true when every shard answered, and `pool_missed_best_chunk`: whether a chunk outside the
-pool outscores the representative. An exhaustive scan or a lexical leaf
+`complete` = true when every shard answered, and, on a single leaf,
+`pool_missed_best_chunk`: whether a chunk outside the pool outscores the
+representative. An exhaustive scan or a lexical leaf
 never misses one; an approximate walk (HNSW `BALANCED`) can, and the
 document then keeps the rank its representative earned, so pages stay
 consistent. `best_chunk_score` carries the document's best score over all
@@ -786,14 +788,24 @@ of its chunks, for a caller that prefers to re-sort documents by it. Hits carry
 or score 0 and no signal when the leaf cannot score it (no vector, or no
 matching term).
 
+On a fused hybrid selection (RRF, score blend or decomposed), fusion
+defines a score only inside the pool: RRF needs a leg rank and a blend
+normalizes over the retained set. A chunk added by expansion therefore
+carries one signal per leg that can score it (the dense leg's native score,
+the lexical leg's BM25) and score 0, and the group leaves
+`pool_missed_best_chunk` and `best_chunk_score` unset. In `SCORE` order the
+pool chunks lead in fused order and the added chunks follow by doc id; a
+caller that wants them ranked can combine the leg signals itself. A
+cascade is refused, because a chunk outside its pool never passed the gate.
+
 A document whose admitted chunks, counted over every shard, exceed
 `max_chunks_per_document` refuses the request with `FAILED_PRECONDITION`
 naming it, and so does a page whose documents hold more than `max_k` chunks
 in total; nothing is ever cut short. Document mode is served on a single
-dense leaf at native precision (exhaustive or graph) and on a plain lexical
-leaf, with filters around the leaf. It refuses by name an FP32 dense leaf, a
-lexical leaf with a phrase, prefixes, score stages or synonym rules, a
-hybrid composite, a boost, the composite scorer, explain, highlighting and
+dense leaf at native precision (exhaustive or graph), on a plain lexical
+leaf, and on a fused composite of the two, with filters around them. It
+refuses by name an FP32 dense leaf, a lexical leaf with a phrase, prefixes,
+score stages or synonym rules, a cascade, a boost, the composite scorer, explain, highlighting and
 a pool aggregation. `QueryStream` and coordinators whose shards are relays
 refuse it too, until #515.
 
@@ -806,13 +818,14 @@ documents, and every remaining group reports `complete` = false with
 naming the shard (stage `QUERY_STAGE_DOCUMENT_EXPANSION` when expansion lost
 it) and mints no cursor. The selection is not run again, so a page that
 loses a shard in expansion can hold fewer than `k` documents, or none, while
-the other shards hold more that match. Chunks added to a lexical page are
-scored under the term statistics its selection used, the lost shard's
+the other shards hold more that match. Chunks added to a lexical or fused page
+are scored under the term statistics its selection used, the lost shard's
 included. Three reads after the selection still need every shard that is
 left, and fail the request with the shard's error whatever it accepts: the
 lineage read, the scoring of the added chunks, and the reads that close the
 query (identities and projections). A request that refuses a partial answer fails with
-the shard's error. A primary that is down when the query admits its
+the shard's error, and so does a decomposed hybrid, which
+[needs every shard](query-status.md#routes-that-need-every-shard). A primary that is down when the query admits its
 versions is read through its replica for both phases.
 
 Expansion cost: each shard part keeps the rows of every lineage parent,

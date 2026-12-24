@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use tonic::Status;
 
-use super::document::expanded_hit;
+use super::document_scorer::ChunkScores;
 use crate::pb::{DocumentChunkOrder, QueryGroup, QueryHit};
 
-/// A listed chunk: its hit, lineage span start, and whether the leaf
-/// scored it.
+/// A listed chunk: its hit, lineage span start, and whether it has a
+/// score comparable to the pool's.
 struct Listed {
     hit: QueryHit,
     span_start: u32,
@@ -33,17 +33,18 @@ fn by_score(a: &QueryHit, b: &QueryHit) -> Ordering {
 }
 
 /// Rewrites `group` to list every chunk of document `parent`. `chunks` is
-/// the expansion (doc id, span start) and `scores` the leaf's scores.
-/// Refuses when the expansion misses a pool chunk, or when the leaf scores
+/// the expansion (doc id, span start) and `scores` the leaves' scores.
+/// Refuses when the expansion misses a pool chunk, or when a leaf scores
 /// a pool chunk differently from the selection: either would mean the two
-/// phases did not read the same document.
+/// phases did not read the same document. Under a fused selection the
+/// chunks outside the pool have no comparable score, so the group reports
+/// neither a missed best chunk nor a best chunk score.
 pub(super) fn complete(
     group: &mut QueryGroup,
     parent: u64,
     expanded: Expanded<'_>,
-    scores: &HashMap<u64, f32>,
+    scores: &ChunkScores,
     chunk_order: DocumentChunkOrder,
-    leaf: &str,
 ) -> Result<(), Status> {
     let chunks = expanded.chunks;
     if chunks.is_empty() {
@@ -66,13 +67,7 @@ pub(super) fn complete(
                 hit.doc_id
             )));
         };
-        if scores.get(&hit.doc_id).map(|s| s.to_bits()) != Some(hit.score.to_bits()) {
-            return Err(Status::failed_precondition(format!(
-                "document mode: the chunk scorer gives chunk {} a different score than the \
-                 selection did; the chunks outside the pool cannot be scored comparably",
-                hit.doc_id
-            )));
-        }
+        scores.check_pool(&hit)?;
         hit.in_pool = true;
         listed.push(Listed {
             hit,
@@ -87,8 +82,7 @@ pub(super) fn complete(
         if in_pool.contains(&doc_id) {
             continue;
         }
-        let score = scores.get(&doc_id).copied();
-        let hit = expanded_hit(doc_id, score, leaf);
+        let (hit, score) = scores.outside_hit(doc_id);
         missed |= score.is_some() && by_score(&hit, &representative) == Ordering::Less;
         best = score.map_or(best, |score| best.max(score));
         listed.push(Listed {
@@ -108,8 +102,10 @@ pub(super) fn complete(
         .collect();
     group.document_chunks = group.hits.len() as u32;
     group.complete = expanded.whole;
-    group.pool_missed_best_chunk = missed;
-    group.best_chunk_score = best;
+    if !scores.fused() {
+        group.pool_missed_best_chunk = Some(missed);
+        group.best_chunk_score = Some(best);
+    }
     Ok(())
 }
 
