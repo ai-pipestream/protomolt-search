@@ -30,7 +30,7 @@ impl DurableControlPlane {
                         && Self::active_node(state, &replica.node_id)
                         && replica.generation == primary.generation
                         && replica.scoring_fingerprint == primary.scoring_fingerprint
-                        && replica.analysis_fingerprint == primary.analysis_fingerprint
+                        && replica.analyzes_like(primary)
                 })
                 .map(|replica| replica.addr.clone());
             routes.push(StoredRoute {

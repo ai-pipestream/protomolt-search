@@ -79,7 +79,7 @@ impl DurableControlPlane {
     ) -> Result<(), Status> {
         if output.generation != generation
             || output.scoring_fingerprint != source.scoring_fingerprint
-            || output.analysis_fingerprint != source.analysis_fingerprint
+            || !output.analyzes_like(source)
         {
             return Err(Status::failed_precondition(
                 "action output generation or scoring/analysis fingerprint differs from the plan",

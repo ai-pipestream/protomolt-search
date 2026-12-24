@@ -311,7 +311,8 @@ impl DurableControlPlane {
         }
         Self::require_same_contract(output, source, completion.action.target_generation)?;
         if peer.scoring_fingerprint != source.scoring_fingerprint
-            || peer.analysis_fingerprint != source.analysis_fingerprint
+            || !peer.analyzes_like(source)
+            || !output.analyzes_like(&peer)
             || source.hash_hi.checked_add(1) != Some(peer.hash_lo)
             || output.role != StoredRole::Primary
             || output.hash_lo != source.hash_lo
