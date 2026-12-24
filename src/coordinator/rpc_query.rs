@@ -283,6 +283,7 @@ impl CoordinatorServiceImpl {
         let mut response = stream_search_response(request_id, &run.summaries, run.hits);
         response.shards_floor_pruned = run.shards_floor_pruned;
         response.seeded_cap_dropped = run.seeded_cap_dropped;
+        response.seeded_cap_lowered = run.seeded_cap_lowered;
         if collapse {
             response.groups = run.groups;
             response.chunk_floor = run.chunk_floor;
@@ -321,6 +322,7 @@ fn raw_search_controls(req: &SearchRequest) -> crate::dense_execution::RawDenseC
         floor_greediness_ppm: req.floor_greediness_ppm,
         floor_clamp_min: req.floor_clamp_min,
         floor_prune_mode: req.floor_prune_mode,
+        seed_depth_percent: req.seed_depth_percent,
     }
 }
 
@@ -340,6 +342,7 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.floor_clamp_min = req.floor_clamp_min;
     filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
         .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
+    filters.seed_depth_percent = req.seed_depth_percent;
     filters.include_rerank_candidate = req.include_rerank_candidate;
     Ok(filters)
 }
@@ -392,6 +395,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         chunk_floor: 0.0,
         parents_colocated: result.parents_colocated,
         seeded_cap_dropped: result.seeded_cap_dropped,
+        seeded_cap_lowered: result.seeded_cap_lowered,
         ..Default::default()
     }
 }

@@ -69,8 +69,8 @@ pub(crate) use self::rpc::{check_top_rows, collapse_conflict};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
-    validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
-    ShardState,
+    validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, RowsRead,
+    ScoreStageSpec, ShardState,
 };
 pub(crate) use self::storage::{
     generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest,

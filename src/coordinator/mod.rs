@@ -174,7 +174,7 @@ pub(crate) use filters::BooleanFanoutPlan;
 use filters::FilterKnown;
 pub use filters::MembershipSet;
 pub(crate) use filters::PercentileScope;
-pub use filters::RequestFilters;
+pub use filters::{RequestFilters, RowsSince};
 pub use fleet_readiness::FleetReadiness;
 pub use hybrid_context::{CascadeQuery, HybridQuery};
 use lexical_context::LexicalExpansions;

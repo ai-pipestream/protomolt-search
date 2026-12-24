@@ -166,8 +166,8 @@ pub(in crate::node) struct ScanOutcome {
     pub(in crate::node) stats: ScanStats,
     pub(in crate::node) geo_columns_known: Vec<bool>,
     pub(in crate::node) filter_columns_known: Vec<bool>,
-    /// The scan's own guard's `ShardState::rows_version`.
-    pub(in crate::node) rows_version: Vec<u8>,
+    /// The scan's own guard's `ShardState::rows_read`.
+    pub(in crate::node) rows: crate::node::RowsRead,
 }
 
 /// One shard scan queued for a batched kernel pass.
@@ -203,6 +203,8 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) floor_clamp_min: Option<u32>,
     /// The deterministic floor a walk may prune against (`StartShardSearch`).
     pub(in crate::node) prune_floor: Option<f32>,
+    /// The version whose rows the answer accounts for (`StartShardSearch`).
+    pub(in crate::node) rows_since: Vec<u8>,
     /// Polled between chunks for the best coordinator-pushed floor
     /// (returns `None` when floor sharing is off or no floor arrived).
     pub(in crate::node) external: Box<dyn FnMut() -> Option<f32> + Send>,

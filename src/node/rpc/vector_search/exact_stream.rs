@@ -173,6 +173,7 @@ fn build_exact_stream_summary(
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
         rows_version: Vec::new(),
+        rows_retired: None,
     }
 }
 
@@ -183,6 +184,16 @@ fn scoring_fingerprint_for(guard: &ShardState, dim: usize) -> String {
         .map(|i| i.descriptor().scoring_fingerprint)
         .filter(|fp| !fp.is_empty())
         .unwrap_or_else(|| format!("exact-fp32:dim={dim}"))
+}
+
+/// A completed exact scan scored every admitted row, or its answer is wrong.
+fn check_rows_scored(scored: u64, admitted: u64) -> Result<(), Status> {
+    if scored == admitted {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "exact FP32 stream scan scored {scored} rows, expected {admitted} admitted live vector rows"
+    )))
 }
 
 pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) -> StreamScanResult {
@@ -239,11 +250,8 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         parallel,
     })?;
     let certified = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
-    if certified && totals.fp32_rows != admitted {
-        return Err(Status::internal(format!(
-            "exact FP32 stream scan scored {} rows, expected {admitted} admitted live vector rows",
-            totals.fp32_rows
-        )));
+    if certified {
+        check_rows_scored(totals.fp32_rows, admitted)?;
     }
     let identities = ctx
         .identity_enabled
@@ -262,6 +270,8 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
-    terminal.rows_version = guard.rows_version()?;
+    let rows = guard.rows_read(&ctx.start.rows_since)?;
+    terminal.rows_version = rows.version;
+    terminal.rows_retired = rows.retired;
     Ok((terminal, identities))
 }

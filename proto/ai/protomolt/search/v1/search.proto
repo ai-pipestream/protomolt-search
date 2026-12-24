@@ -1640,6 +1640,9 @@ message StartShardSearch {
   bool exact_fp32_scan = 21;
   // As `StartStreamSearch.allow_partial_results`.
   bool allow_partial_results = 22;
+  // A `SearchShardDone.rows_version` this shard gave before. The answer then
+  // names the rows that have gone since (`rows_retired`). Empty asks nothing.
+  bytes rows_since = 26;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1699,10 +1702,35 @@ message SearchShardDone {
   // Names the shard copy that answered and the state of its rows, read
   // under the scan's own lock. Two answers with equal, nonempty values came
   // from one copy in one lifetime, between which no row was deleted,
-  // replaced or numbered anew; rows may have been appended. Opaque. A relay
-  // combines its children's, and leaves it empty when any child it asked
-  // gave none or was left out. Empty proves nothing.
+  // replaced or numbered anew; rows may have been appended. Opaque: a node's
+  // own encoding, or a relay's `RelayRowsVersion`. Empty proves nothing.
   bytes rows_version = 9;
+  // Present when the start's `rows_since` is a version of this very copy and
+  // the copy remembers every change to its rows since then. Every row it
+  // held at `rows_since` and does not name here is still live, under the
+  // same id. Absent proves nothing.
+  RowsRetired rows_retired = 10;
+}
+
+// The rows of one shard that were deleted or replaced between two reads.
+message RowsRetired {
+  // Global vector ids, as in `ScoredHit.vector_id`.
+  repeated uint64 vector_ids = 1;
+}
+
+// A relay's `rows_version`: that of each child that answered it. Empty when
+// one of them gave none.
+message RelayRowsVersion {
+  message Child {
+    // The child's place in the relay's shard map.
+    uint32 child = 1;
+    bytes rows_version = 2;
+  }
+  // In order of `child`, each once. A child the filter rules out, or that
+  // the relay went on without, is not among them.
+  repeated Child children = 1;
+  // How many children the relay has.
+  uint32 children_total = 2;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -1914,6 +1942,8 @@ message StartStreamSearch {
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
   bool allow_partial_results = 25;
+  // As `StartShardSearch.rows_since`.
+  bytes rows_since = 29;
   // The caller keeps at most this many of the best rows. A shard may leave
   // out a row that scores under this many others it has scored itself, since
   // it can no longer be one of them; a row that ties is sent. Absent sends
@@ -2118,8 +2148,9 @@ message StreamSearchSummary {
   // Collapse streams only: whether every row this scan could score carries
   // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
   bool parents_colocated = 25;
-  // As `SearchShardDone.rows_version`.
+  // As `SearchShardDone.rows_version` and `rows_retired`.
   bytes rows_version = 29;
+  RowsRetired rows_retired = 30;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2532,6 +2563,12 @@ message SearchRequest {
   // Which deterministic floor a pruning walk may cut against. Requires
   // `floor_prune = true` unless it is UNSPECIFIED.
   FloorPruneMode floor_prune_mode = 26;
+  // How deep the SEEDED_CAP seed pass looks in each shard, in percent of the
+  // rows a shard is expected to give the answer with a wide margin (`gateK`),
+  // and never past `k`. Deeper finds more of the best rows and takes longer;
+  // at `k` a shard is searched as deep as LOCAL_ONLY searches it. At least
+  // 100, which absent means. Requires `floor_prune_mode = SEEDED_CAP`.
+  optional uint32 seed_depth_percent = 27;
   // Requests inline Stage-1 `RerankCandidatePayload` on each returned `ScoredHit`
   // so coordinator Stage-2 reranking and highlighting run in a single pass (#105).
   bool include_rerank_candidate = 17;
@@ -2629,13 +2666,20 @@ message SearchResponse {
   // a SEEDED_CAP request was dropped (below). SEEDED_CAP says the seed pass
   // ran, not that it found the `k` rows a cap needs.
   FloorPruneMode floor_prune_mode = 17;
-  // True when a SEEDED_CAP request ran its main pass again without the cap.
-  // The cap and the seed pass's rows hold for the shard copy and the rows
-  // they were read from (`SearchShardDone.rows_version`). When the main pass
-  // reads another copy of a shard, or a copy on which rows were deleted,
-  // replaced or numbered anew in between, or loses the shard, nothing of
-  // the seed pass is used.
+  // True when a SEEDED_CAP request ran its main pass again without a cap.
+  // The seed pass's rows hold for the shard copy and the rows they were read
+  // from (`SearchShardDone.rows_version`). Rows that were deleted or replaced
+  // since are set aside. The cap is dropped when a shard cannot account for
+  // its rows: another copy answered, the shard was restarted or compacted, or
+  // it was lost. It is also dropped when `k` rows at or over it cannot be
+  // shown twice (below).
   bool seeded_cap_dropped = 18;
+  // True when a SEEDED_CAP request ran its main pass a second time under a
+  // lower cap: rows went away between the passes, and fewer than `k` of the
+  // others scored at or over the first cap, so a row it pruned could have
+  // belonged in the answer. The second cap was measured on the seed rows that
+  // were left.
+  bool seeded_cap_lowered = 19;
 }
 
 // One parent document's chunks in a document-mode search response.

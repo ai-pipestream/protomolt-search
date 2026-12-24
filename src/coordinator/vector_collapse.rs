@@ -101,5 +101,6 @@ fn best_parents(
         parents_colocated: scan.colocation.proven(),
         seeded_cap: None,
         seeded_cap_dropped: false,
+        seeded_cap_lowered: false,
     })
 }

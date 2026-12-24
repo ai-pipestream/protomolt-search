@@ -182,7 +182,7 @@ impl ForwardState {
             left_out,
             forwarded: vec![0; n],
             started: std::time::Instant::now(),
-            rows_versions: Default::default(),
+            rows_versions: super::rows_versions::RowsVersions::new(n, &args.start.rows_since),
             // A child the relay goes on without answers nothing, so the
             // fold stays unproven for it.
             colocation: crate::colocation::FleetColocation::new(
@@ -278,7 +278,8 @@ impl ForwardState {
             fp32_pages_touched: t.fp32_pages_touched,
             fp32_tasks: t.fp32_tasks,
             parents_colocated: self.colocation.proven(),
-            rows_version: self.rows_versions.combined(&self.left_out),
+            rows_version: self.rows_versions.version(&self.left_out),
+            rows_retired: self.rows_versions.retired(&self.left_out),
         }
     }
 
@@ -352,8 +353,11 @@ impl ForwardState {
             elapsed: self.started.elapsed(),
         });
         self.colocation.answer(shard, summary.parents_colocated);
-        self.rows_versions
-            .answer(shard, summary.rows_version.clone());
+        self.rows_versions.answer(
+            shard,
+            summary.rows_version.clone(),
+            summary.rows_retired.clone(),
+        );
         Ok(())
     }
 

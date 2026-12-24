@@ -269,7 +269,8 @@ impl ShardScan {
             &share.filter_columns_known,
         )?;
         self.colocation.answer(child, share.parents_colocated);
-        self.rows_versions.answer(child, share.rows_version);
+        self.rows_versions
+            .answer(child, share.rows_version, share.rows_retired);
         let nonempty = self.child_nonempty[child]
             || !share.hits.is_empty()
             || share.stats.as_ref().is_some_and(|s| {

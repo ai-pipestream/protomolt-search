@@ -13,6 +13,8 @@ struct QueuedQuerySpec {
     patience: Option<crate::vector::PatienceSpec>,
     floor_prune: Option<crate::vector::FloorPruneSpec>,
     prune_floor: Option<f32>,
+    /// What the answer says of the rows it was read from.
+    rows: crate::node::RowsRead,
 }
 
 /// The shard snapshot one batch scans.
@@ -29,6 +31,7 @@ struct AdmittedJob {
     floor_prune: Option<crate::vector::FloorPruneSpec>,
     allow: Option<crate::boolean_bits::Bits>,
     prune: crate::segment_prune::PruneStats,
+    rows: crate::node::RowsRead,
 }
 
 impl BatchContext<'_> {
@@ -90,6 +93,7 @@ impl BatchContext<'_> {
             floor_prune,
             allow,
             prune,
+            rows: self.guard.rows_read(&job.rows_since)?,
         })
     }
 }
@@ -144,6 +148,7 @@ impl AdmittedBatch {
             patience: admitted.patience,
             floor_prune: admitted.floor_prune,
             prune_floor: job.prune_floor,
+            rows: admitted.rows,
         });
         self.externals.push(job.external);
         self.publishers.push(job.publish);
@@ -197,7 +202,6 @@ impl AdmittedBatch {
         guard: &ShardState,
         results: Vec<(Vec<ChunkHit>, ScanStats)>,
         identities: crate::source_archive::IdentitySnapshot,
-        rows_version: Vec<u8>,
     ) {
         for (
             (((done, (hits, mut stats)), (geo_columns_known, filter_columns_known)), prune),
@@ -228,7 +232,7 @@ impl AdmittedBatch {
                 stats,
                 geo_columns_known,
                 filter_columns_known,
-                rows_version: rows_version.clone(),
+                rows: spec.rows,
             }));
         }
     }
@@ -267,12 +271,8 @@ pub(in crate::node) fn run_scan_batch(
         return;
     }
     let identities = guard.bm25.as_ref().map(Bm25Shard::identity_snapshot);
-    let read = identities
-        .transpose()
-        .map_err(Status::internal)
-        .and_then(|identities| Ok((identities.unwrap_or_default(), guard.rows_version()?)));
-    let (identities, rows_version) = match read {
-        Ok(read) => read,
+    let identities = match identities.transpose().map_err(Status::internal) {
+        Ok(identities) => identities.unwrap_or_default(),
         Err(error) => {
             for done in admitted.dones {
                 let _ = done.send(Err(error.clone()));
@@ -281,5 +281,5 @@ pub(in crate::node) fn run_scan_batch(
         }
     };
     let results = admitted.scan(index, chunk_blocks);
-    admitted.deliver(&guard, results, identities, rows_version);
+    admitted.deliver(&guard, results, identities);
 }

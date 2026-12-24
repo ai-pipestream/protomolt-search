@@ -230,6 +230,6 @@ pub(super) fn run_exact_fp32_shard_scan(
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
         parents_colocated: false,
-        rows_version: guard.rows_version()?,
+        rows: guard.rows_read(&exec.start.rows_since)?,
     })
 }
