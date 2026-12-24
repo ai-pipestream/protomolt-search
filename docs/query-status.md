@@ -479,11 +479,18 @@ is fitted to a fleet that changed under it.
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
 decomposed hybrid, cascade, the boolean fan-out, browse, aggregations and
-percentiles, suggest, rescore, candidate fetch for reranking, lineage reads,
+percentiles, suggest, rescore, candidate fetch for reranking,
 membership reads, the clustered vector backend, the quality-profile
 preflight of a dense query, and each arm of a `VariantSearch`. An arm is
 held to every shard whatever it asks: the comparison carries no status, and
 a ranking over part of the fleet would read as a difference between arms.
+
+A lineage read, as a collapse by `parent_id` or `group_id` makes, does not
+ask a shard the request already went on without: the rows left to collapse
+are on the other shards, as for a collapse by a value column. A row kept
+from such a shard fails the read, since only that shard knows its lineage,
+and so does a shard that fails the read itself. Document expansion has its
+own [rule](query-api.md#document-mode).
 
 Browse, the boolean fan-out, decomposed hybrid and cascade hold the whole
 request to this from their first step. A shard that fails any call of

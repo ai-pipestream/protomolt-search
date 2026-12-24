@@ -24,7 +24,8 @@ use tonic::{Code, Status};
 
 mod answers;
 use answers::{
-    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opened_window, slow_answer,
+    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opened_window,
+    rows_then_failed, slow_answer,
 };
 
 #[derive(Clone)]
@@ -35,11 +36,15 @@ enum Fault {
     /// Refuse every call until this many of its RPC arrived.
     RefuseUntil(usize, Code),
     Hang,
+    /// Pass the call to the node once the test heals it.
+    Hold,
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
     /// Pass the node's answer up to its first row batch, then fail.
     FailAfterRows(Code),
+    /// Pass a `StreamSearch` call's rows on and fail it at its summary.
+    RowsThenFail(Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -88,6 +93,7 @@ struct Change {
 pub struct Faults {
     plan: Arc<Mutex<Plan>>,
     arrived: Arc<tokio::sync::Notify>,
+    healed: Arc<tokio::sync::Notify>,
 }
 
 impl Faults {
@@ -122,7 +128,8 @@ impl Faults {
             .insert("SearchShard", Fault::FloorFirst(fault));
     }
 
-    async fn wait_for_calls(&self, rpc: &str, calls: usize) {
+    /// Wait until `calls` calls of the RPC named `rpc` have arrived.
+    pub async fn wait_for_calls(&self, rpc: &str, calls: usize) {
         loop {
             let arrival = self.arrived.notified();
             if self.calls(rpc) >= calls {
@@ -204,6 +211,22 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::Hang);
     }
 
+    /// Hold every call of the RPC named `rpc` back from the node until
+    /// [`Faults::heal`], which lets the held ones go on.
+    pub fn hold(&self, rpc: &'static str) {
+        self.plan().by_rpc.insert(rpc, Fault::Hold);
+    }
+
+    async fn let_go(&self, rpc: &str) {
+        loop {
+            let healed = self.healed.notified();
+            if !matches!(self.plan().by_rpc.get(rpc), Some(Fault::Hold)) {
+                return;
+            }
+            healed.await;
+        }
+    }
+
     /// Break every call of the RPC named `rpc` in transit until
     /// [`Faults::heal`]: the answer starts and its stream is then reset, as
     /// when a node dies in the middle of a call. The caller gets no status
@@ -230,6 +253,14 @@ impl Faults {
             .insert("StreamSearch", Fault::FailAfterRows(code));
     }
 
+    /// Pass the rows of every `StreamSearch` call on and fail the call with
+    /// `code` in place of its first summary, until [`Faults::heal`]: a node
+    /// that stops before it certifies the scan its rows came from.
+    pub fn rows_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(code);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
     /// arrives, until [`Faults::heal`]: a node that is slow before its work.
     pub fn slow_start(&self, rpc: &'static str, delay: std::time::Duration) {
@@ -249,6 +280,8 @@ impl Faults {
         let mut plan = self.plan();
         plan.every_call = None;
         plan.by_rpc.clear();
+        drop(plan);
+        self.healed.notify_waiters();
     }
 
     /// The identity window each `StreamSearch` call the node read opened
@@ -340,8 +373,9 @@ pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 /// The error text of a call [`Faults::fail_at_end`] failed.
 pub const FAILED_AT_END: &str = "failed-after-its-answer-by-the-test";
 
-/// The error text of a call [`Faults::fail_after_rows`] failed.
-pub const FAILED_AFTER_ROWS: &str = "failed-after-its-first-rows-by-the-test";
+/// The error text of a call [`Faults::fail_after_rows`] or
+/// [`Faults::rows_then_fail`] failed.
+pub const FAILED_AFTER_ROWS: &str = "failed-after-its-rows-by-the-test";
 
 #[derive(Clone)]
 struct Faulty<S> {
@@ -385,6 +419,13 @@ where
                 Box::pin(async move { Ok(refused.into_http()) })
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
+            Some(Fault::Hold) => {
+                let (faults, answer) = (self.faults.clone(), self.node.call(request));
+                Box::pin(async move {
+                    faults.let_go(&rpc).await;
+                    answer.await
+                })
+            }
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
@@ -394,6 +435,10 @@ where
             Some(Fault::FailAfterRows(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
+            }
+            Some(Fault::RowsThenFail(code)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(rows_then_failed(answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);
