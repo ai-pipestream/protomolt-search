@@ -249,3 +249,38 @@ async fn a_replica_scanned_first_and_its_primary_are_told_of_by_their_own_errors
     assert!(primary.contains("the primary is away"), "{}", issue.detail);
     assert!(replica.contains("the replica is away"), "{}", issue.detail);
 }
+
+/// A row of the answer that no stream sent takes its rerank candidate from
+/// the seed; a row a stream resolved keeps the stream's.
+#[test]
+fn a_seed_completes_the_rerank_candidates_of_its_rows() {
+    use crate::coordinator::vector_fanout::Seed;
+    let row = |vector_id, text: Option<&str>| ScoredHit {
+        vector_id,
+        rerank_candidate: text.map(|text| crate::pb::RerankCandidatePayload {
+            text: text.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let done = SearchShardDone {
+        hits: vec![row(1, Some("seed 1")), row(2, Some("seed 2"))],
+        ..Default::default()
+    };
+    let mut filters = seeded_filters(0.5);
+    filters.include_rerank_candidate = true;
+    let seeded = super::super::seeded::SeededStream {
+        seed: Seed::of_replies(Some(0.5), vec![(0, 0.0, done)]),
+        filters,
+    };
+    let mut result = StreamRunResult::empty();
+    result.hits = vec![row(1, Some("stream 1")), row(2, None), row(3, None)];
+    seeded.complete(&mut result);
+    let text = |hit: &ScoredHit| hit.rerank_candidate.as_ref().map(|row| row.text.clone());
+    let texts: Vec<_> = result.hits.iter().map(text).collect();
+    assert_eq!(
+        texts,
+        [Some("stream 1".into()), Some("seed 2".into()), None]
+    );
+    assert_eq!(result.seeded_cap, Some(0.5));
+}

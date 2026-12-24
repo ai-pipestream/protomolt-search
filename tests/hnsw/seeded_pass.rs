@@ -382,3 +382,48 @@ async fn rows_only_the_seed_found_keep_their_rerank_candidates() {
         }
     }
 }
+
+/// The primary answers the seed and is gone for the stream, which the
+/// replica answers: the run without the cap asks the replica alone, and the
+/// answer still says that the primary failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_that_loses_the_copy_of_its_seed_still_tells_of_the_failover() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let both = shards.both().with_stream_search(true);
+    let replica = shards.replica_only().with_stream_search(true);
+    let ask = seeded_request(&query_vector(4), Some(true));
+    let want = search(&replica, local_only(&ask)).await;
+    shards
+        .primary_faults
+        .refuse("StreamSearch", Code::Unavailable);
+    let answer = search(&both, ask).await;
+    check_whole("stream", &answer);
+    check_cap("stream", &answer, true);
+    assert_eq!(answer.status, QueryStatus::Warn as i32, "the failover");
+    let reasons: Vec<_> = answer.issues.iter().map(|i| i.reason()).collect();
+    assert_eq!(reasons, [QueryIssueReason::ReplicaFailover]);
+    assert_eq!(documents(&answer.hits), documents(&want.hits));
+}
+
+/// Both copies fail in the stream under the cap, each after part of its
+/// scan. The run without the cap prunes under none of their rows, so the
+/// answer names the lost shard and no row pruned by a dropped one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_a_dropped_stream_pruned_with_are_not_told_of() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let both = shards.both().with_stream_search(true);
+    let left = identified_coordinator(vec![shards.first.clone()]).with_stream_search(true);
+    let ask = seeded_request(&query_vector(5), Some(true));
+    let want = search(&left, local_only(&ask)).await;
+    shards.primary_faults.fail_after_rows(Code::Unavailable);
+    shards.replica_faults.fail_after_rows(Code::Unavailable);
+    let answer = search(&both, ask).await;
+    check_whole("stream", &answer);
+    check_cap("stream", &answer, true);
+    let reasons: Vec<_> = answer.issues.iter().map(|i| i.reason()).collect();
+    assert!(
+        !reasons.contains(&QueryIssueReason::PrunedByDroppedRows),
+        "{reasons:?}"
+    );
+    assert_eq!(documents(&answer.hits), documents(&want.hits));
+}

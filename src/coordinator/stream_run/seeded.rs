@@ -12,7 +12,7 @@ use crate::pb::{FloorPruneMode, QueryStage};
 /// The seed pass of a streamed fan-out: the filters the streams run
 /// under and the rows the seed found.
 pub(super) struct SeededStream {
-    filters: RequestFilters,
+    pub(super) filters: RequestFilters,
     pub(super) seed: Seed,
 }
 
