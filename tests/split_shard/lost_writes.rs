@@ -155,7 +155,10 @@ async fn restarted(before: Splitting) -> (dir::TestDir, NodeServiceImpl, NodeAge
             break;
         }
         for shard in closed.values() {
-            assert!(shard.reason.contains("Address already in use"), "{closed:?}");
+            assert!(
+                shard.reason.contains("Address already in use"),
+                "{closed:?}"
+            );
         }
         assert!(tokio::time::Instant::now() < limit, "{closed:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
