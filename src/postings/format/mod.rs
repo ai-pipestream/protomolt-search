@@ -174,6 +174,14 @@ pub(super) const POS_LENGTHS_ENTRY_PREFIX: &str = "pos_lengths:";
 pub(super) const COLUMN_KIND_SPLADE: u8 = 19;
 pub(super) const SPLADE_ENTRY_PREFIX: &str = "splade:";
 
+/// Kind 20: per-row source spans of one vector field
+/// (`vector-span:<field>`, `u64 vals_off` → one `n_slots x (u32 start,
+/// u32 end)` section). A span is a UTF-8 byte range of the row's stored
+/// text, the text the row's vector was computed from; `(0, 0)` means the
+/// row has no span. At open every present span must be non-empty and end
+/// within the row's stored text.
+pub(super) const COLUMN_KIND_VECTOR_SPAN: u8 = 20;
+
 /// v8 layout: a v6 or v7 payload, byte-identical, wearing integrity.
 /// The leading magic becomes `TVBM2508`; after the last payload byte
 /// sits an integrity section (u32 n_entries, then per entry u16

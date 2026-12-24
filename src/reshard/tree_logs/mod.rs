@@ -156,10 +156,14 @@ fn spill_log_row(
     };
     let key = replay.stable_keys.get(&id);
     let (index, document) = spill.route_row(id, document.clone(), key)?;
-    let vector = replay
-        .vectors
-        .get(&id)
-        .map(|vector| (vector.clone(), dim, replay.retained.get(&id).cloned()));
+    let vector = replay.vectors.get(&id).map(|vector| {
+        (
+            vector.clone(),
+            dim,
+            replay.retained.get(&id).cloned(),
+            replay.spans.get(&id).copied(),
+        )
+    });
     spill.file_row(RoutedRow {
         index,
         id,
@@ -178,11 +182,31 @@ fn spill_segments(spill: &mut TreeSpill<'_>) -> Result<(), String> {
     let plan = spill.plan;
     let (shards, _) = plan.sources.as_ref().expect("segment sources");
     for shard in shards {
-        let dim = read_gen_manifest(&shard.gen)?.dim;
+        let manifest = read_gen_manifest(&shard.gen)?;
+        let dim = manifest.dim;
+        if manifest.vector_field != plan.manifest.vector_field {
+            return Err(format!(
+                "{}: the log names vector field {:?}, the first input {:?}; one split \
+                 records source spans under one name",
+                shard.gen.display(),
+                manifest.vector_field,
+                plan.manifest.vector_field
+            ));
+        }
         for i in 0..shard.set.len() {
             let meta = shard.set.metadata(i);
             let context = || format!("{} segment {}", shard.root.display(), meta.segment_id);
             let bm25 = shard.set.bm25(i);
+            if let Some(other) = bm25
+                .vector_span_fields()
+                .find(|name| *name != manifest.vector_field)
+            {
+                return Err(format!(
+                    "{}: source spans for vector field {other:?}, but the log names {:?}",
+                    context(),
+                    manifest.vector_field
+                ));
+            }
             let exact = open_segment_exact(shard, i)?;
             if exact.is_none() && !shard.set.retained_segment(i).is_empty() {
                 return Err(format!(
@@ -208,6 +232,7 @@ fn spill_segments(spill: &mut TreeSpill<'_>) -> Result<(), String> {
                 exact: exact.as_ref(),
                 transposes: &transposes,
                 dim,
+                vector_field: &manifest.vector_field,
             };
             for row in 0..rows {
                 spill_segment_row(spill, &segment, row)?;

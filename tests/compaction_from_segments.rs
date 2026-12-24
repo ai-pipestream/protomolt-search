@@ -60,6 +60,8 @@ use dir::tempdir;
 mod online;
 #[path = "common/scratch.rs"]
 mod scratch;
+#[path = "compaction_from_segments/spans.rs"]
+mod spans;
 use scratch::scratch_path;
 
 const SEED: u64 = 0x5E61_7A11;
@@ -224,14 +226,8 @@ async fn seed(addr: &str, rows: usize) {
         }
         drop(tx);
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
-        let mut vectors = Vec::with_capacity((end - start) * DIM);
-        for i in start..end {
-            vectors.extend_from_slice(&row(i).vector);
-        }
         let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
-            .await
-            .unwrap();
+        tx.send(spans::vector_batch(start..end)).await.unwrap();
         drop(tx);
         client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
     }

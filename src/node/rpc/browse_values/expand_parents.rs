@@ -102,26 +102,31 @@ impl ExpandWalk<'_> {
             .is_none_or(|allow| allow.test(local as usize))
     }
 
-    /// One pass over the stored rows for lineage parents, plus a direct
-    /// lookup for each self-parented row.
-    fn gather(&self, order: &HashMap<u64, usize>) -> Gathered {
+    /// Each lineage parent's rows from the shard's parent index, plus a
+    /// direct lookup for each self-parented row: the cost follows the
+    /// rows returned, not the rows stored.
+    fn gather(&self, order: &HashMap<u64, usize>) -> Result<Gathered, Status> {
         let mut gathered = Gathered::new(order.len());
-        let store = self.guard.bm25.as_ref().map(Bm25Shard::as_index);
-        let wants_lineage = order.keys().any(|parent| parent & SELF_PARENT_TAG == 0);
-        if let (true, Some(store)) = (wants_lineage, store) {
-            let stored = self
-                .guard
-                .bm25
-                .as_ref()
-                .map_or(0, |shard| shard.next_doc_id());
-            for local in 0..stored {
-                let Some(lineage) = store.lineage(local) else {
-                    continue;
-                };
-                if let Some(&position) = order.get(&lineage.parent_id) {
-                    if self.admits(u64::from(local)) {
-                        gathered.push(position, self.offset + u64::from(local), lineage.span_start);
-                    }
+        let store = self.guard.bm25.as_ref();
+        let index = store.map(Bm25Shard::as_index);
+        for (&parent, &position) in order {
+            let Some(store) = store.filter(|_| parent & SELF_PARENT_TAG == 0) else {
+                continue;
+            };
+            let mut rows = Vec::new();
+            store.visit_parent_rows(parent, &mut |local| rows.push(local));
+            for local in rows {
+                let lineage = index
+                    .and_then(|index| index.lineage(local))
+                    .filter(|lineage| lineage.parent_id == parent)
+                    .ok_or_else(|| {
+                        Status::internal(format!(
+                            "ExpandParents: the parent index lists row {local} under parent \
+                             {parent}, but the row's lineage disagrees"
+                        ))
+                    })?;
+                if self.admits(u64::from(local)) {
+                    gathered.push(position, self.offset + u64::from(local), lineage.span_start);
                 }
             }
         }
@@ -135,13 +140,13 @@ impl ExpandWalk<'_> {
             };
             let has_lineage = u32::try_from(local)
                 .ok()
-                .and_then(|local| store.and_then(|store| store.lineage(local)))
+                .and_then(|local| index.and_then(|index| index.lineage(local)))
                 .is_some();
             if !has_lineage && self.admits(local) {
                 gathered.push(position, doc_id, 0);
             }
         }
-        gathered
+        Ok(gathered)
     }
 }
 
@@ -200,7 +205,7 @@ impl NodeServiceImpl {
             rows: document_slots,
         };
         let parents = walk
-            .gather(&order)
+            .gather(&order)?
             .finish(&req.parent_ids, req.max_rows_per_parent)?;
         Ok(Response::new(ExpandParentsResponse {
             parents,

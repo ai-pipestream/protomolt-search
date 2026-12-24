@@ -52,7 +52,7 @@ BM25 rounds fail.
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
-| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the answer holds fewer than `k` rows because the second copy's graph walk missed a row the first copy's had found. |
+| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -123,7 +123,11 @@ the answer held. They come back only if the replica fails before sending
 anything, since floors they raised have already pruned other shards. A
 replica that fails after sending leaves its own rows, and when a floor had
 already been shared, the loss of the shard comes with a
-`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. On either route the
+`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. A replica that
+answers in full opens at the shared floor and sends again every row that can
+still enter the answer; a graph walk may still miss one, and an answer left
+with fewer than `k` rows above the floor for it carries the same issue, also
+when a row from below the floor took the free place. On either route the
 main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
 its seed pass first, primary or replica, so the seed's rows and the scanned
 rows carry one copy's ids. If the other copy answers after all, the pass
