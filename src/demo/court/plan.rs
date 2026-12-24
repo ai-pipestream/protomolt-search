@@ -199,6 +199,25 @@ pub fn pool_block_vectors(weighted: &[(&[f32], u32)], dim: usize) -> Vec<f32> {
     out.iter().map(|&v| v as f32).collect()
 }
 
+/// Check that `vector` is usable as a stored embedding: `dim` components,
+/// all finite, not all zero (a zero vector has no direction, so cosine
+/// similarity is undefined for it).
+pub fn check_vector(vector: &[f32], dim: usize) -> Result<(), String> {
+    if vector.len() != dim {
+        return Err(format!(
+            "the vector has {} components, not {dim}",
+            vector.len()
+        ));
+    }
+    if let Some((i, v)) = vector.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(format!("component {i} of the vector is {v}"));
+    }
+    if vector.iter().all(|&v| v == 0.0) {
+        return Err("every component of the vector is zero".to_string());
+    }
+    Ok(())
+}
+
 /// Cosine similarity (pooling-agreement checks).
 pub fn cosine(a: &[f32], b: &[f32]) -> f64 {
     let mut dot = 0.0f64;
