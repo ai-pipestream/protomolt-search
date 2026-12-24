@@ -1,14 +1,14 @@
 //! Stream cancellation, topology, and identity exchange checks.
 
 use super::*;
-use crate::coordinator::stream_transport::ShardDeadline;
+use crate::coordinator::stream_transport::{CopyDelivery, CopyTag, ShardDeadline};
 
 mod topology;
 mod withheld_freeze;
 
-type ShardReplies = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type ShardReplies = mpsc::Sender<CopyDelivery>;
 
-type MergedLane = mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type MergedLane = mpsc::Receiver<CopyDelivery>;
 type UdpLane = ((u64, std::net::SocketAddr), Arc<std::net::UdpSocket>);
 
 /// A one-shard fan-out with no read barrier and no response reader.
@@ -30,6 +30,8 @@ fn fanout_over(
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
+        failovers: vec![None],
+        by_replica: vec![false],
     }
 }
 
@@ -71,9 +73,11 @@ fn spawn_identity_children(
                 )),
             };
             assert!(prost::Message::encoded_len(&response) < 64);
-            tx.send((shard, Ok(Some(response)))).await.unwrap();
+            tx.send((CopyTag::primary(shard), Ok(Some(response))))
+                .await
+                .unwrap();
             tx.send((
-                shard,
+                CopyTag::primary(shard),
                 Ok(Some(StreamSearchResponse {
                     payload: Some(stream_search_response::Payload::Summary(scan)),
                 })),
@@ -100,6 +104,8 @@ async fn identity_budget_applies_to_the_combined_reply_from_multiple_children() 
     fanout.floor_txs.push(Some(second_tx));
     fanout.udp_lanes.push(None);
     fanout.reader_aborts.push(None);
+    fanout.failovers.push(None);
+    fanout.by_replica.push(false);
     let scan = StreamSearchSummary {
         status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,
@@ -236,7 +242,7 @@ async fn identity_exchange_rejects_wrong_ids_missing_or_changed_certificates_and
                 Some(stream_search_request::Payload::ResolveIdentities(_))
             ));
             for message in messages {
-                tx.send((0, Ok(message))).await.unwrap();
+                tx.send((CopyTag::primary(0), Ok(message))).await.unwrap();
             }
             assert!(matches!(
                 requests.recv().await.unwrap().payload,
@@ -368,6 +374,7 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
         fanout.floor_txs.push(Some(second_tx));
         fanout.udp_lanes.push(None);
         fanout.reader_aborts.push(None);
+        fanout.by_replica.push(false);
         fanout.scope = request.request_scope.clone();
         (fanout, tx, [first, second])
     };
@@ -377,7 +384,7 @@ async fn a_shard_that_fails_or_stays_silent_on_a_fan_out_is_marked_in_the_health
     };
 
     let (mut fanout, tx, _lanes) = two_shards();
-    tx.send((1, Err(Status::unavailable("away"))))
+    tx.send((CopyTag::primary(1), Err(Status::unavailable("away"))))
         .await
         .unwrap();
     let error = fanout.next_message(&[None, None], true).await.unwrap_err();
@@ -446,10 +453,14 @@ async fn a_failure_queued_at_the_shard_timeout_marks_only_its_own_shard() {
     fanout.floor_txs.push(Some(second_tx));
     fanout.udp_lanes.push(None);
     fanout.reader_aborts.push(None);
+    fanout.by_replica.push(false);
     fanout.scope = request.request_scope.clone();
-    tx.send((1, Err(Status::unavailable("queued at the deadline"))))
-        .await
-        .unwrap();
+    tx.send((
+        CopyTag::primary(1),
+        Err(Status::unavailable("queued at the deadline")),
+    ))
+    .await
+    .unwrap();
     let passed = &mut ShardDeadline::new(tokio::time::Instant::now());
     let error = fanout
         .next_message_by(passed, &[None, None], true)
@@ -466,7 +477,12 @@ async fn a_failure_queued_at_the_shard_timeout_marks_only_its_own_shard() {
 #[tokio::test(start_paused = true)]
 async fn at_the_shard_timeout_only_the_deliveries_already_queued_count() {
     let now = tokio::time::Instant::now();
-    let row = || (0, Ok(Some(StreamSearchResponse::default())));
+    let row = || {
+        (
+            CopyTag::primary(0),
+            Ok(Some(StreamSearchResponse::default())),
+        )
+    };
     let (mut fanout, tx, _lane) = identity_fanout();
     let deadline = &mut ShardDeadline::new(now);
     for _ in 0..2 {
@@ -482,7 +498,7 @@ async fn at_the_shard_timeout_only_the_deliveries_already_queued_count() {
 
     let (mut fanout, tx, _lane) = identity_fanout();
     let failed = Status::unavailable("a failure already queued");
-    tx.send((0, Err(failed))).await.unwrap();
+    tx.send((CopyTag::primary(0), Err(failed))).await.unwrap();
     let deadline = &mut ShardDeadline::new(now);
     let read = fanout.next_message_by(deadline, &[None], true).await;
     assert_eq!(read.unwrap_err().code(), tonic::Code::Unavailable);
@@ -493,7 +509,7 @@ async fn a_close_after_the_certificate_ends_only_a_stream_that_ends_at_its_summa
     let scanned = [Some(StreamSearchSummary::default())];
     for (ends_at_summary, whole) in [(true, true), (false, false)] {
         let (mut fanout, tx, _lane) = identity_fanout();
-        tx.send((0, Ok(None))).await.unwrap();
+        tx.send((CopyTag::primary(0), Ok(None))).await.unwrap();
         let read = fanout.next_message(&scanned, ends_at_summary).await;
         assert_eq!(read.is_ok(), whole, "{read:?}");
     }

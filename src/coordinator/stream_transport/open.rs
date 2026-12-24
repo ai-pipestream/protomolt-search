@@ -2,6 +2,9 @@
 
 use super::reader::StreamReader;
 use super::*;
+use crate::coordinator::request_entry::FanoutTerms;
+
+type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
 /// Validated inputs for opening a shard stream fan-out.
 pub(crate) struct StreamOpen<'a> {
@@ -13,6 +16,9 @@ pub(crate) struct StreamOpen<'a> {
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     inline_identities: bool,
+    replica_failover: bool,
+    /// Shards scanned on their replica from the start.
+    on_replica: &'a [u32],
 }
 
 impl<'a> StreamOpen<'a> {
@@ -45,6 +51,8 @@ impl<'a> StreamOpen<'a> {
             filters,
             identity_limits,
             inline_identities: false,
+            replica_failover: false,
+            on_replica: &[],
         })
     }
 
@@ -58,6 +66,21 @@ impl<'a> StreamOpen<'a> {
         }
         self.inline_identities = true;
         Ok(self)
+    }
+
+    /// Hold each shard's replica ready to answer for a primary that fails
+    /// (`failover.rs`), for a consumer that asks for it on a failure.
+    pub(crate) fn with_replica_failover(mut self) -> Self {
+        self.replica_failover = true;
+        self
+    }
+
+    /// Scan `shards` on their replica, their primary held ready in its
+    /// place: the replica answered an earlier pass whose rows the fan-out
+    /// keeps, and a row id means the same row on one copy only.
+    pub(crate) fn on_replicas_of(mut self, shards: &'a [u32]) -> Self {
+        self.on_replica = shards;
+        self
     }
 
     fn start(
@@ -151,46 +174,29 @@ impl CoordinatorServiceImpl {
         let mut udp_lanes = Vec::with_capacity(n_nodes);
         let mut readers = tokio::task::JoinSet::new();
         let mut reader_aborts = Vec::with_capacity(n_nodes);
-        let floor_shares = self.shard_floor_share_ppms(query.filters, mask);
+        let mut failovers = Vec::with_capacity(n_nodes);
+        let shards = ShardOpen {
+            query: &query,
+            mask,
+            admission: admission.as_ref(),
+            floor_shares: self.shard_floor_share_ppms(query.filters, mask),
+            merged: &merged_tx,
+            terms: &terms,
+            receipt_by,
+        };
         for shard in 0..n_nodes {
             if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
                 floor_txs.push(None);
                 udp_lanes.push(None);
                 reader_aborts.push(None);
+                failovers.push(None);
                 continue;
             }
-            let client = self.node_client(&self.node_addrs[shard])?;
-            let lane = self
-                .floor_target(&self.node_addrs[shard])
-                .map(|target| (floor_token(), target));
-            let (req_tx, req_rx) = mpsc::channel(64);
-            req_tx
-                .try_send(
-                    query.start(
-                        self.read_target()?,
-                        admission
-                            .as_ref()
-                            .map(|barrier| barrier.context(shard))
-                            .transpose()?,
-                        lane.map_or(0, |(token, _)| token),
-                        Self::shard_filter_tree(query.filters, mask, shard),
-                        floor_shares.get(shard).copied().flatten(),
-                        terms.allows_partial(),
-                    ),
-                )
-                .expect("fresh channel accepts the Start message");
-            floor_txs.push(Some(req_tx));
-            udp_lanes.push(lane);
-            let reader = StreamReader {
-                shard,
-                client,
-                requests: req_rx,
-                merged: merged_tx.clone(),
-                admission: admission.clone(),
-                terms: terms.clone(),
-                receipt_by,
-            };
-            reader_aborts.push(Some(readers.spawn(reader.run())));
+            let opened = self.open_shard(shard, &shards)?;
+            floor_txs.push(Some(opened.requests));
+            udp_lanes.push(opened.lane);
+            failovers.push(opened.failover);
+            reader_aborts.push(Some(readers.spawn(opened.reader.run())));
         }
         #[cfg(test)]
         super::open_hooks::record_opened(
@@ -209,8 +215,106 @@ impl CoordinatorServiceImpl {
             udp_key: self.udp_hmac_key.clone(),
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: self.request_scope.clone(),
+            by_replica: (0..n_nodes as u32)
+                .map(|shard| query.on_replica.contains(&shard))
+                .collect(),
+            failovers,
         })
     }
+}
+
+/// What every shard's stream of one fan-out opens with.
+struct ShardOpen<'a, 'q> {
+    query: &'a StreamOpen<'q>,
+    mask: Option<&'a crate::placement::ShardMask>,
+    admission: Option<&'a Arc<crate::vector_read::VectorReadBarrier>>,
+    floor_shares: Vec<Option<u32>>,
+    merged: &'a StreamInboundSender,
+    terms: &'a FanoutTerms,
+    receipt_by: tokio::time::Instant,
+}
+
+/// One shard's opened stream, before its reader runs.
+struct OpenedShard {
+    requests: mpsc::Sender<StreamSearchRequest>,
+    lane: Option<(u64, std::net::SocketAddr)>,
+    reader: StreamReader,
+    failover: Option<super::failover::StreamFailover>,
+}
+
+impl CoordinatorServiceImpl {
+    /// A floor lane to the node at `addr`, under a fresh token.
+    pub(super) fn stream_lane(&self, addr: &str) -> Option<(u64, std::net::SocketAddr)> {
+        self.floor_target(addr)
+            .map(|target| (floor_token(), target))
+    }
+
+    /// Open `shard`'s stream at its primary, its Start queued, and hold its
+    /// replica ready when the open asks for one; the other way round for a
+    /// shard scanned on its replica. A scoped scan stays with the copies
+    /// its barrier admitted.
+    fn open_shard(&self, shard: usize, open: &ShardOpen<'_, '_>) -> Result<OpenedShard, Status> {
+        let query = open.query;
+        let read_context = open
+            .admission
+            .map(|barrier| barrier.context(shard))
+            .transpose()?;
+        let start = |token: u64| {
+            Ok::<_, Status>(query.start(
+                self.read_target()?,
+                read_context.clone(),
+                token,
+                Self::shard_filter_tree(query.filters, open.mask, shard),
+                open.floor_shares.get(shard).copied().flatten(),
+                open.terms.allows_partial(),
+            ))
+        };
+        let primary = (
+            super::CopyTag::primary(shard),
+            self.node_addrs[shard].as_str(),
+        );
+        let replica = (self.replica_addrs.get(shard).and_then(Option::as_deref))
+            .filter(|_| query.replica_failover && open.admission.is_none())
+            .map(|addr| (super::CopyTag::replica(shard), addr));
+        let ((tag, addr), other) = match replica {
+            Some(replica) if query.on_replica.contains(&(shard as u32)) => (replica, Some(primary)),
+            None if query.on_replica.contains(&(shard as u32)) => {
+                return Err(Status::internal(format!(
+                    "shard {shard} has no replica to scan, though one answered an earlier pass"
+                )));
+            }
+            replica => (primary, replica),
+        };
+        let reads = (open.merged, open.terms, open.receipt_by);
+        let failover = other
+            .map(|other| self.stream_failover(other, &start, reads))
+            .transpose()?;
+        let lane = self.stream_lane(addr);
+        let (requests, requests_rx) = mpsc::channel(64);
+        requests
+            .try_send(start(lane_token(lane))?)
+            .expect("fresh channel accepts the Start message");
+        let reader = StreamReader {
+            tag,
+            client: self.node_client(addr)?,
+            requests: requests_rx,
+            merged: open.merged.clone(),
+            admission: open.admission.cloned(),
+            terms: open.terms.clone(),
+            receipt_by: open.receipt_by,
+        };
+        Ok(OpenedShard {
+            requests,
+            lane,
+            reader,
+            failover,
+        })
+    }
+}
+
+/// The token a Start names for its floor lane; 0 without one.
+pub(super) fn lane_token(lane: Option<(u64, std::net::SocketAddr)>) -> u64 {
+    lane.map_or(0, |(token, _)| token)
 }
 
 /// Refuse a skip mask the open cannot follow: any mask on a scoped scan,
