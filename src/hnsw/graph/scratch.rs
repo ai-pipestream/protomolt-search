@@ -3,8 +3,19 @@
 use std::cell::RefCell;
 
 use super::ranked::{Frontier, Results};
-use super::visited::Visited;
+use super::visited::{Marks, Visited};
 use super::Scored;
+
+/// An opportunistic walk stopped where its deterministic walk ended: the
+/// candidates it kept, the expansions it may still take, the rows it
+/// reached, and which layer search ran it, for a later resume.
+pub(in crate::hnsw) struct Suspended {
+    pub(super) deferred: Vec<Scored>,
+    pub(super) hops_left: usize,
+    pub(super) visited: Marks,
+    /// The filter-aware beam ran the walk.
+    pub(super) aware: bool,
+}
 
 /// Per-thread working memory: the visited set (one bit per row), the
 /// candidate and result heaps, and the buffers insertion and the heuristic
@@ -35,6 +46,8 @@ pub struct Scratch {
     pub(in crate::hnsw) late: Option<Vec<Scored>>,
     /// The spare allocation of `late`.
     pub(super) late_buffer: Vec<Scored>,
+    /// The opportunistic phase a walk that defers it left for a resume.
+    pub(in crate::hnsw) suspended: Option<Suspended>,
     /// The candidates an opportunistic walk's deterministic walk pruned.
     pub(super) deferred: Vec<Scored>,
 }
@@ -50,6 +63,7 @@ impl Scratch {
         if let Some(late) = self.late.take() {
             self.late_buffer = late;
         }
+        self.suspended = None;
         self.deferred.clear();
     }
 
@@ -57,6 +71,16 @@ impl Scratch {
     #[inline]
     pub(in crate::hnsw) fn visit(&mut self, node: u32) -> bool {
         self.visited.insert(node)
+    }
+
+    /// The rows the current walk reached.
+    pub(super) fn visited_marks(&self) -> Marks {
+        self.visited.marks()
+    }
+
+    /// Mark the rows a suspended walk reached, right after [`Self::begin`].
+    pub(super) fn restore_visited(&mut self, marks: &Marks) {
+        self.visited.restore(marks);
     }
 
     /// Whether the last walk's far probe routed it plain.

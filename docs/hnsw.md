@@ -791,13 +791,14 @@ deterministic answer can always be recovered from a response.
   exactly the deterministic answer, whatever the live floor did. Neither a full beam nor patience ends this
   phase, since the beam is the deterministic answer and every candidate in it
   is one the deterministic walk would not expand; `h`, a candidate below the
-  candidate floor, or a stop does. Every deterministic row is sent before
-  the phase starts, and a stop past the last walk's deterministic end leaves
-  the stream completed. The bound needs enabled floor pruning, `0` is
-  refused, and `search_with_stats`, which has no place for the extra rows,
-  refuses it. A segmented index refuses it too: one segment's phase would
-  run before the later segments' deterministic walks, so a stop during it
-  could cost their deterministic rows. No request field sets the bound yet.
+  candidate floor, or a stop does. A stream runs every deterministic walk
+  first, of every query and every segment, each suspending its phase where
+  it ends (the candidates it kept and the rows it reached); the phases
+  resume once every deterministic row is out, so a stop during them leaves
+  the stream completed and costs no deterministic row. The bound needs
+  enabled floor pruning, `0` is refused, `search_with_stats`, which has no
+  place for the extra rows, refuses it, and so does `embedded-turbovec`,
+  whose full scan has no walk to go on past its end.
   On one 25,000-row shard of eight under the fleet's cap, a bound of 8 adds
   8 expansions per walk: at most 0.1 ms, for 0.4 opportunistic rows per
   query at `k = 10` (where the cap leaves the shard nothing to walk, so the

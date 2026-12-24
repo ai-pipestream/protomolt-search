@@ -58,6 +58,18 @@ struct StreamTotals {
 }
 
 impl StreamTotals {
+    /// Count one query's outcome and the rows its hook emitted.
+    fn absorb(&mut self, outcome: &QueryOutcome, emitted: usize) {
+        self.enumerated_part |= outcome.enumerated_part;
+        if outcome.budget_handoff {
+            self.regimes.count_budget_handoff();
+        } else if let Some(regime) = outcome.answered {
+            self.regimes.count(regime);
+        }
+        self.units += outcome.scored;
+        self.emitted += emitted;
+    }
+
     fn into_summary(
         self,
         query_count: usize,
@@ -315,6 +327,9 @@ impl HnswIndex {
     }
 
     /// The streaming search of [`VectorProvider::search_streaming_controlled`].
+    /// With an opportunistic bound every query's deterministic walk runs
+    /// first and suspends its opportunistic phase; the phases follow once
+    /// every deterministic row is out, so a stop during them costs none.
     pub(super) fn stream_search(
         &self,
         queries: &[f32],
@@ -322,7 +337,18 @@ impl HnswIndex {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<VectorStreamSummary, VectorError> {
-        let query_count = self.check_queries(queries)?;
+        let (mut summary, deferred) = self.stream_deferred(queries, options, sink, control)?;
+        if summary.completed && !deferred.is_empty() {
+            let (emitted, scored) =
+                self.stream_resume(queries, options, deferred, sink, control)?;
+            summary.emitted += emitted;
+            summary.units_scanned += scored;
+        }
+        Ok(summary)
+    }
+
+    /// The beam of a stream at the request's candidate depth.
+    fn stream_ef(options: &VectorSearchOptions<'_>) -> Result<usize, VectorError> {
         let depth = options.candidate_depth.ok_or_else(|| {
             VectorError::new(format!(
                 "{HNSW} streaming search needs the request's candidate depth; the beam is not \
@@ -334,7 +360,21 @@ impl HnswIndex {
                 "{HNSW} streaming search was given candidate depth 0"
             )));
         }
-        let ef = depth.max(EF_FLOOR);
+        Ok(depth.max(EF_FLOOR))
+    }
+
+    /// Stream every query's deterministic walk, suspending each walk's
+    /// opportunistic phase at its deterministic end: the summary, and the
+    /// suspended phases for [`Self::stream_resume`].
+    pub(crate) fn stream_deferred(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<(VectorStreamSummary, DeferredWalks), VectorError> {
+        let query_count = self.check_queries(queries)?;
+        let ef = Self::stream_ef(&options)?;
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -343,7 +383,10 @@ impl HnswIndex {
             },
             None => options,
         };
-        let plan = self.plan(ef, &effective_options)?;
+        let plan = Plan {
+            defer_opportunistic: true,
+            ..self.plan(ef, &effective_options)?
+        };
         let n2r = self.node_to_row_slice();
         let prune = effective_options.prune_floor.unwrap_or(f32::NEG_INFINITY);
         let mut floor = effective_options.minimum_score.unwrap_or(f32::NEG_INFINITY);
@@ -351,6 +394,7 @@ impl HnswIndex {
         let mut totals = StreamTotals::default();
         let mut stopped = false;
         let mut end_reason = VectorStreamEndReason::Unspecified;
+        let mut deferred = DeferredWalks::default();
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
                 let local = local_top_k(&effective_options, query_count).map(LocalTop::new);
@@ -363,20 +407,11 @@ impl HnswIndex {
                     control,
                 );
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
+                deferred.walks.push(scratch.suspended.take());
                 hook.flush();
                 local_kth = hook.local.as_ref().and_then(LocalTop::kth);
-                totals.enumerated_part |= outcome.enumerated_part;
-                if outcome.budget_handoff {
-                    totals.regimes.count_budget_handoff();
-                } else if let Some(regime) = outcome.answered {
-                    totals.regimes.count(regime);
-                }
-                totals.units += outcome.scored;
-                totals.emitted += hook.emitted;
-                // A stop past the last query's deterministic end cut only
-                // opportunistic rows: every deterministic row was sent.
-                let late_stop = hook.opportunistic && index + 1 == query_count;
-                if !outcome.completed || (hook.stopped && !late_stop) {
+                totals.absorb(&outcome, hook.emitted);
+                if !outcome.completed || hook.stopped {
                     stopped = true;
                     end_reason = VectorStreamEndReason::Abandoned;
                     break;
@@ -388,7 +423,74 @@ impl HnswIndex {
             end_reason = VectorStreamEndReason::Exhausted;
         }
         let parts = self.part_summary(query_count, !stopped, &plan, totals.enumerated_part);
-        Ok(totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth))
+        let summary = totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth);
+        Ok((summary, deferred))
+    }
+
+    /// Stream the opportunistic phases [`Self::stream_deferred`] suspended,
+    /// under the same `options`: every row is tagged opportunistic, none is
+    /// tracked for a local floor, and a stop ends only these phases. The
+    /// rows emitted and scored.
+    pub(crate) fn stream_resume(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        deferred: DeferredWalks,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<(usize, usize), VectorError> {
+        let ef = Self::stream_ef(&options)?;
+        let node_bits = self.node_allow_bits(options.allow)?;
+        let effective_options = match &node_bits {
+            Some(bits) => VectorSearchOptions {
+                allow: Some(Mask::Bits(bits)),
+                ..options
+            },
+            None => options,
+        };
+        let plan = self.plan(ef, &effective_options)?;
+        let n2r = self.node_to_row_slice();
+        let prune = effective_options.prune_floor.unwrap_or(f32::NEG_INFINITY);
+        let mut floor = effective_options.minimum_score.unwrap_or(f32::NEG_INFINITY);
+        let (mut emitted, mut scored) = (0, 0);
+        with_scratch(|scratch| {
+            let walks = queries.chunks_exact(self.dim).zip(deferred.walks);
+            for (index, (query, walk)) in walks.enumerate() {
+                let Some(suspended) = walk else {
+                    continue;
+                };
+                let mut hook = StreamHook::new(
+                    (index, query),
+                    n2r,
+                    (prune, &mut floor),
+                    None,
+                    sink,
+                    control,
+                );
+                let stats = self.resume_plan(query, ef, &plan, suspended, scratch, &mut hook);
+                hook.flush();
+                emitted += hook.emitted;
+                scored += stats.scored as usize;
+                if hook.stopped {
+                    break;
+                }
+            }
+        });
+        Ok((emitted, scored))
+    }
+}
+
+/// The opportunistic phases a deferred stream suspended, one entry per
+/// query: `None` where the walk kept nothing past its deterministic end.
+#[derive(Default)]
+pub(crate) struct DeferredWalks {
+    walks: Vec<Option<graph::Suspended>>,
+}
+
+impl DeferredWalks {
+    /// No walk left an opportunistic phase.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.walks.iter().all(Option::is_none)
     }
 }
 

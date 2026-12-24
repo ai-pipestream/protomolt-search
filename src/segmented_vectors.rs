@@ -11,6 +11,7 @@
 //! each batch's slots. Nothing is approximated: every part is scanned
 //! exhaustively under the same options.
 
+mod opportunistic;
 mod search;
 
 use std::path::Path;
@@ -22,9 +23,7 @@ use crate::vector::{
     VectorSearchOptions, VectorSearchResults, VectorStreamBatch, VectorStreamControl,
     VectorStreamSummary,
 };
-use search::{
-    collect_part_hits, refuse_opportunistic, segment_options, stream_segmented_parts, UnaryAccum,
-};
+use search::{collect_part_hits, segment_options, stream_segmented_parts, UnaryAccum};
 
 /// One sealed part's rows, with its image when it has vectors.
 struct Part {
@@ -321,7 +320,6 @@ impl VectorProvider for SegmentedProvider {
         k: usize,
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
-        refuse_opportunistic(&options)?;
         let dim = self
             .dimension()
             .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
@@ -361,6 +359,7 @@ impl VectorProvider for SegmentedProvider {
             );
             let results = image.try_search(queries, k.min(rows), part_options)?;
             acc.absorb(&results);
+            acc.absorb_opportunistic(&results, base);
             collect_part_hits(&results, base, k, &mut running_floor, &mut per_query);
         }
         Ok(acc.finish(per_query, k, options.minimum_score))

@@ -4,7 +4,7 @@
 use crate::vector::Mask;
 
 use super::ranked::{Kept, Results};
-use super::{FloorPrune, Hook, LinkCells, Locks, Patience, Scored, Scratch, View, Walk};
+use super::{FloorPrune, Hook, LinkCells, Locks, Patience, Scored, Scratch, Suspended, View, Walk};
 
 /// One layer search: the query, the beam, and what steers it.
 #[derive(Clone, Copy)]
@@ -191,6 +191,27 @@ impl Beam {
         }
     }
 
+    /// Take up a suspended walk's opportunistic phase in a scratch
+    /// [`Scratch::begin`] has just reset: mark the rows it reached and go
+    /// on past its deterministic end. False when it kept nothing to walk.
+    pub(super) fn resume<H: Hook>(
+        &mut self,
+        suspended: Suspended,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> bool {
+        scratch.restore_visited(&suspended.visited);
+        let mut deferred = std::mem::take(&mut scratch.deferred);
+        deferred.clear();
+        deferred.extend(suspended.deferred);
+        self.opportunistic = Some(Opportunistic {
+            hops_left: suspended.hops_left,
+            deferred,
+            switched: false,
+        });
+        self.switch(scratch, hook)
+    }
+
     /// The deterministic walk has ended and the walk goes on past it.
     #[inline]
     fn switched(&self) -> bool {
@@ -200,12 +221,22 @@ impl Beam {
     /// Go on past the end of the deterministic walk: its results stay the
     /// deterministic answer, `hook` is told, and the candidates it pruned
     /// are queued. False when the walk is not opportunistic, has already
-    /// gone past it, or pruned nothing worth walking.
+    /// gone past it, or pruned nothing worth walking, and when it defers
+    /// the phase: then the phase is left in `Scratch::suspended`.
     pub(super) fn switch<H: Hook>(&mut self, scratch: &mut Scratch, hook: &mut H) -> bool {
         let Some(phase) = self.opportunistic.as_mut() else {
             return false;
         };
         if phase.switched || phase.deferred.is_empty() {
+            return false;
+        }
+        if self.prune.defer_opportunistic {
+            scratch.suspended = Some(Suspended {
+                deferred: std::mem::take(&mut phase.deferred),
+                hops_left: phase.hops_left,
+                visited: scratch.visited_marks(),
+                aware: self.record,
+            });
             return false;
         }
         phase.switched = true;

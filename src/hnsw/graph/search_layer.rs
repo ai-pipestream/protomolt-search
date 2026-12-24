@@ -4,7 +4,9 @@
 use crate::vector::Mask;
 
 use super::beam::{Beam, Gate, LayerSearch};
-use super::{FloorPrune, Hook, LinkCells, Patience, Scored, Scratch, SearchStats, View, Walk};
+use super::{
+    FloorPrune, Hook, LinkCells, Patience, Scored, Scratch, SearchStats, Suspended, View, Walk,
+};
 
 /// One filter-aware search at layer 0.
 #[derive(Clone, Copy)]
@@ -68,6 +70,38 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         };
         let mut beam = Beam::new(ef, search.patience, prune, false, scratch);
         self.seed_beam(&mut beam, entries, search.allow, scratch, hook);
+        self.run_layer(search, beam, scratch, hook, stats)
+    }
+
+    /// Take up the opportunistic phase of a layer-0 walk `search` suspended
+    /// at its deterministic end, on the plain beam.
+    pub(super) fn resume_layer<H: Hook>(
+        &self,
+        search: &LayerSearch<'_>,
+        suspended: Suspended,
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> Walk {
+        scratch.begin(self.n());
+        let prune = FloorPrune {
+            defer_opportunistic: false,
+            ..search.floor_prune
+        };
+        let mut beam = Beam::new(search.ef.max(1), search.patience, prune, false, scratch);
+        beam.resume(suspended, scratch, hook);
+        self.run_layer(search, beam, scratch, hook, stats)
+    }
+
+    /// The loop of the plain beam, from a seeded or resumed `beam`.
+    fn run_layer<H: Hook>(
+        &self,
+        search: &LayerSearch<'_>,
+        mut beam: Beam,
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> Walk {
         let mut nbrs = std::mem::take(&mut scratch.nbrs);
         let mut outcome = Walk::Completed;
         loop {
@@ -135,6 +169,38 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         scratch.begin(self.n());
         let mut beam = Beam::new(ef, search.patience, search.floor_prune, true, scratch);
         self.seed_beam(&mut beam, entries, Some(search.allow), scratch, hook);
+        self.run_layer_aware(search, beam, scratch, hook, stats)
+    }
+
+    /// Take up the opportunistic phase of a walk `search` suspended at its
+    /// deterministic end, on the filter-aware beam.
+    pub(super) fn resume_layer_aware<H: Hook>(
+        &self,
+        search: &AwareSearch<'_>,
+        suspended: Suspended,
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> Walk {
+        scratch.begin(self.n());
+        let prune = FloorPrune {
+            defer_opportunistic: false,
+            ..search.floor_prune
+        };
+        let mut beam = Beam::new(search.ef.max(1), search.patience, prune, true, scratch);
+        beam.resume(suspended, scratch, hook);
+        self.run_layer_aware(search, beam, scratch, hook, stats)
+    }
+
+    /// The loop of the filter-aware beam, from a seeded or resumed `beam`.
+    fn run_layer_aware<H: Hook>(
+        &self,
+        search: &AwareSearch<'_>,
+        mut beam: Beam,
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> Walk {
         let mut buffers = AwareBuffers::take(scratch);
         let base_scored = stats.scored;
         let mut outcome = Walk::Completed;

@@ -1,8 +1,9 @@
 //! A walk that goes on past its deterministic end: set its opportunistic
 //! rows aside and what is left is exactly the deterministic walk's answer,
-//! under any live floor, with patience and filtered; the opportunistic rows
-//! are new rows at the same floor and come back tagged; a stop during them
-//! costs no deterministic row; and a segmented index refuses the bound.
+//! under any live floor, with patience, filtered and across segments; the
+//! opportunistic rows are new rows at the same floor, never steer a later
+//! segment, and come back tagged; and since every deterministic walk
+//! streams first, a stop during them costs no deterministic row.
 
 use std::collections::BTreeSet;
 
@@ -182,30 +183,32 @@ fn setting_opportunistic_rows_aside_gives_back_the_deterministic_answer() {
     assert_eq!(checked, 3);
 }
 
-/// A segment's opportunistic phase would run before the later segments'
-/// deterministic walks, so a segmented index refuses the bound, unary and
-/// streamed, and says why.
 #[test]
-fn a_segmented_index_refuses_an_opportunistic_bound() {
+fn segments_keep_opportunistic_rows_out_of_the_floor_they_hand_on() {
     let (provider, queries, dir) = segmented_shard("opportunistic-segments");
-    let query = &queries[..DIM];
-    let options = || pruning().with_opportunistic_hops(HOPS);
-    let unary = provider.search(query, K, options()).unwrap_err();
-    let streamed = provider
-        .search_streaming_controlled(
-            query,
-            options(),
-            &mut |_| VectorStreamControl::Continue,
-            &mut || VectorStreamControl::Continue,
-        )
-        .unwrap_err();
-    for err in [unary, streamed] {
-        assert!(
-            err.to_string()
-                .contains("a segmented index refuses opportunistic_hops"),
-            "{err}"
-        );
+    let mut rng = Rng(0x2522);
+    let mut found = 0;
+    for query in queries.as_chunks::<DIM>().0 {
+        let prune = prune_floor(&provider, query);
+        // Score each slot from the baseline's own exact scores: the provider
+        // reports exact scores, so a row it reports twice must agree.
+        let deep = provider
+            .search(
+                query,
+                ROWS,
+                VectorSearchOptions::new().with_candidate_depth(ROWS),
+            )
+            .unwrap();
+        let known: std::collections::BTreeMap<i64, f32> = hits(&deep)
+            .into_iter()
+            .map(|(slot, bits)| (slot, f32::from_bits(bits)))
+            .collect();
+        let score = |slot: i64| known.get(&slot).copied().unwrap_or(f32::NAN);
+        found += recovers_the_baseline(&provider, query, &pruning, (prune, None), &score);
+        let live = prune + 0.02 * rng.unit() as f32;
+        recovers_the_baseline(&provider, query, &pruning, (prune, Some(live)), &score);
     }
+    assert!(found > 0, "no segment found an opportunistic row");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -223,7 +226,16 @@ fn streams_recover_the_baseline(
     let baseline = stream(provider, query, options(), None);
     assert!(baseline.opportunistic.is_empty());
     let floors = top_scores(&baseline);
-    let mut found = 0;
+    // With no floor raised, the tagged rows are counted; a schedule may
+    // raise the floor past every one of them before the phases run.
+    let unraised = stream(
+        provider,
+        query,
+        options().with_opportunistic_hops(HOPS),
+        None,
+    );
+    assert_eq!(unraised.emitted, baseline.emitted);
+    let found = unraised.opportunistic.len();
     for schedule in 0..SCHEDULES {
         let walked = options().with_opportunistic_hops(HOPS);
         let run = stream(provider, query, walked, Some((&floors, rng)));
@@ -250,7 +262,6 @@ fn streams_recover_the_baseline(
             assert!(!baseline.emitted.contains_key(slot), "{at}: row {slot}");
             assert!(f32::from_bits(bits) >= prune, "{at}: row {slot}");
         }
-        found += run.opportunistic.len();
     }
     found
 }
@@ -259,13 +270,20 @@ fn streams_recover_the_baseline(
 fn streams_tag_opportunistic_rows_and_keep_the_deterministic_ones() {
     let (vectors, queries) = corpus_with_queries(ROWS, 6, DIM, 0x2523);
     let index = built(&vectors, DIM, BuildMode::FixedOrder);
+    let (segmented, seg_queries, dir) = segmented_shard("opportunistic-streams");
     let mut rng = Rng(0x2524);
-    let mut tagged = 0;
+    let (mut single, mut parts) = (0, 0);
     for query in queries.as_chunks::<DIM>().0 {
         let prune = prune_floor(&index, query);
-        tagged += streams_recover_the_baseline(&index, query, prune, &mut rng);
+        single += streams_recover_the_baseline(&index, query, prune, &mut rng);
     }
-    assert!(tagged > 0, "no stream tagged a row");
+    for query in seg_queries.as_chunks::<DIM>().0 {
+        let prune = prune_floor(&segmented, query);
+        parts += streams_recover_the_baseline(&segmented, query, prune, &mut rng);
+    }
+    assert!(single > 0, "no single-image stream tagged a row");
+    assert!(parts > 0, "no segmented stream tagged a row");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -359,11 +377,12 @@ fn assert_late_stop_kept(late: &Stopped, baseline: &Stopped, full: &Stopped) {
     assert!(late.opportunistic <= full.opportunistic);
 }
 
-/// One walk: a stop on the first poll past its deterministic end keeps the
-/// deterministic answer, and a stop on its last deterministic poll
-/// abandons the scan. Returns whether the walk went past its end.
+/// Every deterministic walk streams before any opportunistic phase: a stop
+/// on the first poll after the last deterministic walk keeps the whole
+/// deterministic answer, and a stop on that walk's last poll abandons the
+/// scan. Returns whether any walk went past its end.
 fn a_late_stop_keeps_the_deterministic_answer(
-    index: &HnswIndex,
+    index: &impl VectorProvider,
     query: &[f32],
     prune: f32,
 ) -> bool {

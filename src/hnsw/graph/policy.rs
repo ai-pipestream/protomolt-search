@@ -108,6 +108,10 @@ pub struct FloorPrune {
     /// Expansions the walk may take past the point where its deterministic
     /// walk stops at the floor; `None` stops there.
     pub opportunistic_hops: Option<usize>,
+    /// Stop where the deterministic walk ends and leave the opportunistic
+    /// phase in `Scratch::suspended`, for a resume after other walks'
+    /// deterministic rows are out.
+    pub defer_opportunistic: bool,
 }
 
 impl Default for FloorPrune {
@@ -122,6 +126,7 @@ impl FloorPrune {
         gate: 0,
         slack_per_norm: 0.0,
         opportunistic_hops: None,
+        defer_opportunistic: false,
     };
 }
 
