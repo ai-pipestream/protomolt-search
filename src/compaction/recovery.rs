@@ -182,6 +182,17 @@ pub(super) struct StagedMarker {
     tmp: PathBuf,
     path: PathBuf,
     landed: bool,
+    /// Open, and locked, while the run is at work: see
+    /// [`retire_staged_markers`].
+    file: std::fs::File,
+}
+
+/// What the name of every staged marker beside `marker` begins with. The id
+/// of the process that wrote it follows.
+pub(super) fn staged_prefix(marker: &Path) -> std::ffi::OsString {
+    let mut prefix = marker.file_name().unwrap_or_default().to_owned();
+    prefix.push(".tmp-");
+    prefix
 }
 
 /// Write and sync `marker` beside its final name, without putting it there.
@@ -193,19 +204,76 @@ pub(super) fn stage_marker(
     let path = marker_path(index_path);
     let bytes = serde_json::to_vec_pretty(marker)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let mut file = std::fs::File::create(&tmp)?;
+    let mut name = staged_prefix(&path);
+    name.push(std::process::id().to_string());
+    let tmp = path.with_file_name(name);
+    let file = std::fs::File::create(&tmp)?;
     // The file is this call's own from here on, also when a write fails.
     let staged = StagedMarker {
         tmp,
         path,
         landed: false,
+        file,
     };
+    let mut file = &staged.file;
+    // On a file system without locks an open can't tell this file from a
+    // stale one, and its own lock attempt fails too, so it leaves the file.
+    let _ = file.try_lock();
     file.write_all(&bytes)?;
     file.sync_all()?;
     Ok(staged)
+}
+
+/// Remove the staged markers of runs that crashed before theirs landed.
+/// Nothing reads such a file: without a marker under its final name the
+/// shard opens at the generation the run would have replaced. A run at work
+/// holds the lock on its own file, and that one stays, whatever process it
+/// belongs to. The ids in the names can't tell: a restarted container has
+/// the same ones. Only logged on failure, as for the copies: the next open
+/// tries again.
+pub(crate) fn retire_staged_markers(index_path: &Path) {
+    let marker = marker_path(index_path);
+    let dir = match marker.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let prefix = staged_prefix(&marker);
+    let report = |path: &Path, error: std::io::Error| {
+        eprintln!(
+            "compaction: removing stale staged markers: {}: {error}; remove them by hand",
+            path.display()
+        );
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return report(dir, error),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return report(dir, error),
+        };
+        let name = path.file_name().unwrap_or_default();
+        if !name
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+        {
+            continue;
+        }
+        if let Err(error) = remove_unless_locked(&path) {
+            report(&path, error);
+        }
+    }
+}
+
+/// Remove the file at `path`, unless another open file has its lock.
+fn remove_unless_locked(path: &Path) -> std::io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    match file.try_lock() {
+        Ok(()) => std::fs::remove_file(path),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 impl StagedMarker {

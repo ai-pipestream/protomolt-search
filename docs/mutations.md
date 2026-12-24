@@ -309,6 +309,13 @@ ignores a leftover one), and the copy's temporary file
 `segments.json.pre-compact.tmp-<pid>` after a write that failed, which
 nothing reads and a run under another process id leaves alone.
 
+A crash can also leave the marker's own bytes beside its final name, as
+`<index>.compact-commit.tmp-<pid>`: a cutover writes them there before it takes
+the shard's write lock, and renames them under it. Without a marker under the
+final name nothing reads them, and the next open serves the generation the run
+would have replaced, with every row and delete a Flush acked. That open removes
+the file, unless a run at work holds the file's lock.
+
 On both paths, a marker whose rename landed before its directory sync failed
 counts as written and is rolled back at once, while the cutover still holds
 its fences; left for the next open, it would make every Flush and seal

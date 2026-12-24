@@ -17,6 +17,7 @@ mod staged_commit;
 #[cfg(all(test, feature = "net"))]
 mod tests;
 
+pub(crate) use self::recovery::retire_staged_markers;
 pub(crate) use self::recovery::PendingCommit;
 #[cfg(test)]
 pub(crate) use self::recovery::{CommitFault, FAIL_COMMIT};

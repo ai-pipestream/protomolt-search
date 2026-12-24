@@ -309,6 +309,9 @@ impl NodeServiceImpl {
         };
         service.settle_catalog_binding(bound_by_log)?;
         crate::compaction::retire_copies(&copies);
+        if let Some(path) = &service.config.index_path {
+            crate::compaction::retire_staged_markers(path);
+        }
         Ok(service)
     }
 }

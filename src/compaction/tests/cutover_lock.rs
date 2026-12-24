@@ -19,18 +19,18 @@ fn check_readable(node: &NodeServiceImpl) -> Result<(), String> {
 }
 
 /// The markers staged beside their final name.
-fn staged_markers(index_path: &Path) -> Vec<String> {
-    let marker = marker_path(index_path);
-    let prefix = format!("{}.tmp-", marker.file_name().unwrap().to_string_lossy());
+pub(super) fn staged_markers(index_path: &Path) -> Vec<String> {
+    let prefix = crate::compaction::recovery::staged_prefix(&marker_path(index_path));
+    let prefix = prefix.to_str().unwrap();
     std::fs::read_dir(index_path.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(&prefix))
+        .filter(|name| name.starts_with(prefix))
         .collect()
 }
 
 /// Compact on this thread, by the column the shard without a log needs.
-fn compact(node: &NodeServiceImpl) -> Result<CompactShardResponse, Status> {
+pub(super) fn compact(node: &NodeServiceImpl) -> Result<CompactShardResponse, Status> {
     let partition_column = match node.config.wal {
         true => String::new(),
         false => "num".into(),
