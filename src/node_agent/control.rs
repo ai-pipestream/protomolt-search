@@ -15,7 +15,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
-use super::{NodeAgent, ServedShard};
+use super::{NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
     pub(super) async fn control(&self) -> Result<ClusterControlClient<Channel>, String> {
@@ -299,16 +299,40 @@ impl NodeAgent {
         Ok(true)
     }
 
-    /// Report every served shard.
+    /// Report every served shard but the children of a split that the plane
+    /// has not taken: it holds their ids for that split and takes no report
+    /// of them. A report that fails does not keep the others from the plane,
+    /// and the error names every one that did.
     pub async fn report_all(&self) -> Result<usize, String> {
         let plan = self.plan().await?;
         let mut reported = 0;
+        let mut failed = Vec::new();
         for shard_id in self.shard_ids() {
-            if self.report_shard_with(&shard_id, &plan).await? {
-                reported += 1;
+            if self.awaits_its_split(&shard_id, &plan) {
+                continue;
+            }
+            match self.report_shard_with(&shard_id, &plan).await {
+                Ok(true) => reported += 1,
+                Ok(false) => {}
+                Err(error) => failed.push(error),
             }
         }
-        Ok(reported)
+        if failed.is_empty() {
+            Ok(reported)
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
+    /// Whether a split placed the shard here as a child and is not finished,
+    /// as far as this node and `plan` know. A node can stop after the plane
+    /// took the children and before it wrote that down.
+    pub(super) fn awaits_its_split(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
+        let is_child = |placed: PlacedShard| placed.split_action != 0;
+        let node_id = &self.inner.config.node_id;
+        let mut records = plan.replicas.iter();
+        self.placed(shard_id).is_some_and(is_child)
+            && !records.any(|record| record.shard_id == shard_id && &record.node_id == node_id)
     }
 }
 

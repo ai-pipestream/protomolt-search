@@ -35,6 +35,10 @@ async fn a_shard_with_both_kinds_of_partial_rows_splits() {
     let children = primaries(&reconcile(&fleet.control_addr).await, "s0-");
     let rows: Vec<u64> = children.iter().map(|child| child.rows).collect();
     assert_eq!(rows, [3, 2]);
+    for child in &children {
+        let placed = fleet.agent.placed(&child.shard_id).unwrap();
+        assert!(placed.ready && placed.split_action == 0, "{placed:?}");
+    }
     for (child, documents) in children.iter().zip([2, 2]) {
         let mut child = client(&child.addr).await;
         let health = child.health(HealthRequest {}).await.unwrap().into_inner();

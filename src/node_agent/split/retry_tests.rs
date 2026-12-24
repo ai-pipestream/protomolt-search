@@ -30,15 +30,15 @@ use super::Split;
 mod open_row;
 
 const DIM: usize = 8;
-const MEBI: u64 = 1 << 20;
-const ROWS: u64 = 8;
-const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
+pub(super) const MEBI: u64 = 1 << 20;
+pub(super) const ROWS: u64 = 8;
+pub(super) const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
 /// The preface of an HTTP/2 client and its empty SETTINGS frame.
 const HTTP2_CLIENT_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
 /// Far above the time a closed connection takes to end.
 const HANG: std::time::Duration = std::time::Duration::from_secs(20);
 
-fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
+pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
     NodeConfig {
         index_path,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
@@ -60,7 +60,7 @@ fn keyed<T>(messages: Vec<T>, keys: &[Vec<u8>]) -> Request<Iter<std::vec::IntoIt
 }
 
 /// The logged primary `s0` with its keyed rows, all on disk.
-async fn source(dir: &Path) -> ServedShard {
+pub(super) async fn source(dir: &Path) -> ServedShard {
     let config = shard_config(Some(dir.join("source")));
     let node = NodeServiceImpl::open(config, None).unwrap();
     let (addr, _server) = serve_node(node.clone()).await;
@@ -87,17 +87,27 @@ async fn source(dir: &Path) -> ServedShard {
     client.add_documents(keyed(documents, &keys)).await.unwrap();
     client.add_vectors(keyed(vectors, &keys)).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
-    ServedShard::configured("s0", node, addr, None)
+    ServedShard::configured("s0", node, addr, Some((0, u64::MAX)))
 }
 
 fn agent_over(dir: &Path, source: ServedShard) -> NodeAgent {
+    agent_under(dir, "a", "http://127.0.0.1:1", source)
+}
+
+/// The agent of node `node_id` under the control plane at `control_addr`.
+pub(super) fn agent_under(
+    dir: &Path,
+    node_id: &str,
+    control_addr: &str,
+    source: ServedShard,
+) -> NodeAgent {
     let config = NodeAgentConfig {
-        node_id: "a".to_string(),
-        control_addr: "http://127.0.0.1:1".to_string(),
+        node_id: node_id.to_string(),
+        control_addr: control_addr.to_string(),
         collection: String::new(),
         failure_domain: "rack-a".to_string(),
         data_dir: dir.join("data"),
-        node_addr: "http://127.0.0.1:1".to_string(),
+        node_addr: format!("http://{node_id}.invalid:1"),
         advertise_host: "127.0.0.1".to_string(),
         replica_listen: "127.0.0.1:0".parse().unwrap(),
         lease_ms: 60_000,
@@ -113,8 +123,9 @@ fn agent_over(dir: &Path, source: ServedShard) -> NodeAgent {
     NodeAgent::new(config, vec![source])
 }
 
-/// The split of `s0` as the plane plans it: the action and the plan.
-fn planned() -> (PlacementAction, ClusterPlan) {
+/// The split of `s0` on `node_id` as the plane plans it, with the children
+/// on the ids from `first` mebi on: the action and the plan.
+pub(super) fn planned(node_id: &str, first: u64) -> (PlacementAction, ClusterPlan) {
     let range = |part: u64| SlotRange {
         slot_offset: part * MEBI,
         slot_limit: (part + 1) * MEBI,
@@ -125,12 +136,12 @@ fn planned() -> (PlacementAction, ClusterPlan) {
         target_generation: 1,
         hash_lo: 0,
         hash_hi: u64::MAX,
-        child_slot_ranges: vec![range(1), range(2)],
+        child_slot_ranges: vec![range(first), range(first + 1)],
         ..Default::default()
     };
     let source = ShardReplicaState {
         shard_id: "s0".to_string(),
-        node_id: "a".to_string(),
+        node_id: node_id.to_string(),
         role: ShardReplicaRole::Primary as i32,
         rows: ROWS,
         ..Default::default()
@@ -160,9 +171,13 @@ async fn opened<'a>(
     })
 }
 
-/// One worker tick of the split up to the live tail.
 async fn tick(agent: &NodeAgent) -> Result<(), String> {
-    let planned = planned();
+    tick_at(agent, 1).await
+}
+
+/// One worker tick of the split up to the live tail.
+pub(super) async fn tick_at(agent: &NodeAgent, first: u64) -> Result<(), String> {
+    let planned = planned(agent.node_id(), first);
     let mut split = opened(agent, &planned).await?;
     assert!(!split.state.built, "this tick has the children to build");
     agent.build_split_children(&mut split).await?;
@@ -172,28 +187,38 @@ async fn tick(agent: &NodeAgent) -> Result<(), String> {
 /// An agent that has planned the children and built nothing.
 async fn agent_with_a_plan(dir: &Path) -> NodeAgent {
     let agent = agent_over(dir, source(dir).await);
-    let (action, plan) = planned();
+    plan_the_children(&agent).await;
+    agent
+}
+
+async fn plan_the_children(agent: &NodeAgent) {
+    let (action, plan) = planned(agent.node_id(), 1);
     let source = agent.split_source(&action, &plan).unwrap();
     let split_dir = agent.split_dir("s0");
     let started = agent.load_or_start_split(&action, &plan, &source, &split_dir);
     started.await.unwrap();
-    agent
 }
 
 /// An agent whose first tick placed both children and could not write that
 /// down.
 async fn agent_with_a_lagging_record(dir: &Path) -> NodeAgent {
-    let agent = agent_with_a_plan(dir).await;
+    let agent = agent_over(dir, source(dir).await);
+    place_without_a_record(&agent).await;
+    agent
+}
+
+/// Place both children of the split of `s0` and fail to write that down.
+pub(super) async fn place_without_a_record(agent: &NodeAgent) {
+    plan_the_children(agent).await;
     // A directory in the way of the record's next version makes that write
     // fail.
     let mut next_version = SplitState::path(&agent.split_dir("s0")).into_os_string();
     next_version.push(".tmp");
     std::fs::create_dir(&next_version).unwrap();
-    let unwritten = tick(&agent).await.unwrap_err();
+    let unwritten = tick(agent).await.unwrap_err();
     assert!(unwritten.contains("split.toml.tmp"), "{unwritten}");
     assert!(CHILDREN.iter().all(|id| agent.shard_addr(id).is_some()));
     std::fs::remove_dir(&next_version).unwrap();
-    agent
 }
 
 /// The agent is gone, and its listeners are closed when this returns.
@@ -222,7 +247,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     assert_eq!(rows, ROWS, "stopped {stopped}");
 }
 
-fn directory(test: &str) -> PathBuf {
+pub(super) fn directory(test: &str) -> PathBuf {
     let name = format!("node-agent-split-{test}-{}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     std::fs::create_dir(&dir).unwrap();
@@ -234,6 +259,23 @@ async fn a_split_whose_record_lags_its_placed_children_goes_on() {
     let dir = directory("lagging-record");
     let agent = agent_with_a_lagging_record(&dir).await;
     assert_goes_on(&agent, "before the record").await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An earlier build did not write down which split placed a child.
+#[tokio::test]
+async fn a_split_replaces_the_children_that_an_earlier_build_placed() {
+    let dir = directory("earlier-build");
+    let agent = agent_with_a_lagging_record(&dir).await;
+    for id in CHILDREN {
+        let path = PlacedShard::path(&agent.shard_dir(id));
+        let record = std::fs::read_to_string(&path).unwrap();
+        let (earlier, split) = record.split_once("split_action = ").unwrap();
+        assert_eq!(split, "1\n", "the last field of the record");
+        std::fs::write(&path, earlier).unwrap();
+    }
+    assert_goes_on(&agent, "before the update").await;
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

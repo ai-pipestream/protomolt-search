@@ -64,7 +64,7 @@ fn assert_open(refused: &str, split: &Split<'_>) {
 async fn a_source_with_an_open_row_is_not_fenced() {
     let dir = directory("open-row");
     let agent = agent_over(&dir, source(&dir).await);
-    let planned = planned();
+    let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
     add_document(&mut client, ROWS).await;
     let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
@@ -89,7 +89,7 @@ async fn a_source_with_an_open_row_is_not_fenced() {
 async fn a_fence_that_cuts_a_row_in_two_is_taken_off() {
     let dir = directory("cut-row");
     let agent = agent_over(&dir, source(&dir).await);
-    let planned = planned();
+    let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
     add_document(&mut client, ROWS).await;
     add_vector(&mut client, ROWS).await.unwrap();
