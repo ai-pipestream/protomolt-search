@@ -114,6 +114,8 @@ layout; a refusal is `FAILED_PRECONDITION` naming the parent and
 
 `tests/expand_parents.rs` covers request order, self-parented rows, the
 view, filters with known and unknown columns, deletes, the per-shard cap,
-malformed requests, a stale version, a parent split across two shards, and
+malformed requests, a stale version, vector-only rows (admitted only when
+nothing restricts membership, and never once deleted), a shard that cannot
+answer failing the whole call, a parent split across two shards, and
 agreement with a `ResolveParents` oracle through seal, compaction and
 reopen; `src/coordinator/expand_parents_tests.rs` covers every reply check.

@@ -410,3 +410,82 @@ async fn expansion_matches_the_lineage_oracle_through_seal_compaction_and_reopen
     let _ = server.await;
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Adds one vector with no document: slot 6, which is its own parent.
+async fn add_vector_only_row(client: &mut NodeServiceClient<Channel>, seed: u64) {
+    client
+        .add_vectors(tokio_stream::iter([AddVectorsRequest {
+            materialized_rows: Vec::new(),
+            dim: 16,
+            vectors: common::unit_vectors(1, 16, seed),
+        }]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_vector_only_row_is_admitted_only_when_nothing_restricts_membership() {
+    let (address, server) = common::start_empty_node(config(0)).await;
+    let mut client = NodeServiceClient::connect(address).await.unwrap();
+    seed(&mut client, &corpus(), 7009).await;
+    add_vector_only_row(&mut client, 7010).await;
+    let plain = client
+        .expand_parents(request(vec![SELF_PARENT | 6]))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed(&plain), vec![(SELF_PARENT | 6, 1, vec![(6, 0)])]);
+    assert_eq!(plain.document_slots, 7);
+    let mut filtered = request(vec![SELF_PARENT | 6]);
+    filtered.filter = Some(filter("audience == 'public'"));
+    let reply = client.expand_parents(filtered).await.unwrap().into_inner();
+    assert!(reply.parents.is_empty(), "{:?}", listed(&reply));
+    let mut viewed = request(vec![SELF_PARENT | 6]);
+    viewed.visibility = Some(DocumentVisibility {
+        filter: Some(filter("audience == 'public'")),
+    });
+    let reply = client.expand_parents(viewed).await.unwrap().into_inner();
+    assert!(reply.parents.is_empty(), "{:?}", listed(&reply));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_deleted_vector_only_row_is_not_listed() {
+    let (address, server) = common::start_empty_node(config(0)).await;
+    let mut client = NodeServiceClient::connect(address).await.unwrap();
+    seed(&mut client, &corpus(), 7011).await;
+    add_vector_only_row(&mut client, 7012).await;
+    client
+        .delete_documents(DeleteDocumentsRequest {
+            doc_ids: vec![6],
+            expected_wal_generation: None,
+        })
+        .await
+        .unwrap();
+    let reply = client
+        .expand_parents(request(vec![SELF_PARENT | 6]))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(reply.parents.is_empty(), "{:?}", listed(&reply));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_shard_that_cannot_answer_fails_the_whole_expansion() {
+    let (first, first_server) = common::start_empty_node(config(0)).await;
+    seed(
+        &mut NodeServiceClient::connect(first.clone()).await.unwrap(),
+        &corpus(),
+        7013,
+    )
+    .await;
+    // Port 9 (discard) has no gRPC server: the second shard never answers.
+    let coordinator = CoordinatorServiceImpl::new(vec![first, "http://127.0.0.1:9".into()]);
+    let status = coordinator
+        .expand_parents(&[10], &RequestFilters::default(), 8)
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+    first_server.abort();
+}
