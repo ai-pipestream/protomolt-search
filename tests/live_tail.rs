@@ -56,6 +56,28 @@ async fn a_document_after_a_row_without_one_reaches_the_child() {
     reshard.assert_holds(&source, "the row after it").await;
 }
 
+/// A segment of vectors alone names no analysis for the documents that a
+/// child gets later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_that_name_their_analysis_come_after_vectors_alone() {
+    let root = test_root("named-analysis");
+    let mut source = Source::start_naming_the_analysis(&root).await;
+    source.write(&[Vector, Vector]).await;
+    let mut reshard = Reshard::start(&source, &root, 2).await;
+    let rounds: [&[Row]; 4] = [
+        &[Vector; 3],
+        &[Full; 4],
+        &[Vector; 2],
+        &[Full, Vector, Full],
+    ];
+    for (number, rows) in rounds.into_iter().enumerate() {
+        source.write(rows).await;
+        let when = format!("round {number}");
+        reshard.round(&when).await;
+        reshard.assert_holds(&source, &when).await;
+    }
+}
+
 /// Every segment a source can write, in rounds of one segment and in one
 /// round of many. A shard that sealed a documents-only segment takes no more
 /// vectors, so these come last. Each round is repeated from its older

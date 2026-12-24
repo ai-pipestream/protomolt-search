@@ -107,6 +107,8 @@ mod live_reshard_empty_child;
 mod live_reshard_late_bind;
 #[path = "mapped_ingest/live_reshard_sub_range.rs"]
 mod live_reshard_sub_range;
+#[path = "mapped_ingest/live_reshard_vectors_only_child.rs"]
+mod live_reshard_vectors_only_child;
 #[path = "mapped_ingest/planes_and_refusals.rs"]
 mod planes_and_refusals;
 #[path = "mapped_ingest/replication_and_routing.rs"]
