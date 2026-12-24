@@ -42,12 +42,7 @@ impl Bm25Store {
         doc_id: u32,
         (start, end): (u32, u32),
     ) -> Result<(), String> {
-        check_vector_span(field, doc_id, self.text(doc_id), (start, end))?;
-        if self.vector_span(field, doc_id).is_some() {
-            return Err(format!(
-                "vector field {field:?}: row {doc_id} already has a source span"
-            ));
-        }
+        self.check_vector_span_target(field, doc_id, (start, end))?;
         let vi = match self.columns.index(ColumnKind::VectorSpan, field) {
             Some(vi) => vi,
             None => {
@@ -56,6 +51,23 @@ impl Bm25Store {
             }
         };
         self.columns.set_vector_span(vi, doc_id, start, end);
+        Ok(())
+    }
+
+    /// Every check [`Self::set_vector_span`] makes, without recording:
+    /// a batch checks all its spans before anything changes.
+    pub fn check_vector_span_target(
+        &self,
+        field: &str,
+        doc_id: u32,
+        span: (u32, u32),
+    ) -> Result<(), String> {
+        check_vector_span(field, doc_id, self.text(doc_id), span)?;
+        if self.vector_span(field, doc_id).is_some() {
+            return Err(format!(
+                "vector field {field:?}: row {doc_id} already has a source span"
+            ));
+        }
         Ok(())
     }
 

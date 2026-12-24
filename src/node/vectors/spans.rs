@@ -8,7 +8,9 @@ use crate::pb::OffsetSpan;
 /// (spans are not yet required). With spans, there must be one per
 /// vector, the shard must store documents, and each span must be a
 /// non-empty character range of the stored text of the row its vector
-/// lands on: local rows `first_row..first_row + count`.
+/// lands on (local rows `first_row..first_row + count`), a row still in
+/// the open tail with no span yet: every check that recording makes, so
+/// a refused batch changes nothing.
 pub(super) fn check_batch_spans(
     guard: &ShardState,
     spans: &[OffsetSpan],
@@ -30,17 +32,10 @@ pub(super) fn check_batch_spans(
              send the batch without source spans",
         ));
     };
-    let index = bm25.as_index();
     for (i, span) in spans.iter().enumerate() {
         let row = row_id(first_row + i)?;
-        let text = index.text(row);
-        crate::postings::check_vector_span(
-            &guard.vector_field,
-            row,
-            text.as_deref(),
-            (span.start, span.end),
-        )
-        .map_err(Status::invalid_argument)?;
+        bm25.check_vector_span_target(&guard.vector_field, row, (span.start, span.end))
+            .map_err(Status::invalid_argument)?;
     }
     Ok(())
 }
