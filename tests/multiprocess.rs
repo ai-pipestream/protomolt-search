@@ -299,7 +299,8 @@ fn test_dir(name: &str) -> PathBuf {
 
 /// Write a document to the shard at `addr`, which is served by the process
 /// that `args` start, and its vector after a stop and a start of it. The next
-/// process has the document back on its own.
+/// process has the document back on its own, and the one after that has no
+/// more to say about it.
 async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
     let node = format!("http://{addr}");
     let reports = dir.join("reports.txt");
@@ -350,7 +351,14 @@ async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
     let read = client.get_documents(request).await.unwrap().into_inner();
     assert_eq!(read.documents[0].text, "one row in two calls");
     drop(client);
-    drop(second);
+    second.terminate();
+
+    let third = Proc::spawn_reporting(args, std::fs::File::create(&reports).unwrap());
+    wait_ready(addr).await;
+    drop(third);
+    let report = std::fs::read_to_string(&reports).unwrap();
+    assert!(report.contains("wal: logging to "), "{report}");
+    assert!(!report.contains("kept-rows"), "{report}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
