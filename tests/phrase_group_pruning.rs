@@ -7,10 +7,11 @@
 //! differs.
 
 use pipestream_search::bm25::{
-    top_k_fused_exhaustive, top_k_fused_phrase, Bm25Params, CorpusStats, FieldQuery, FusedDoc,
-    Phrase, PruneStats, TopK,
+    top_k_fused, top_k_fused_exhaustive, top_k_fused_phrase, Bm25Params, CorpusStats, FieldQuery,
+    FusedDoc, Phrase, PruneStats, TopK,
 };
 use pipestream_search::postings::{AnalyzedDoc, AnalyzedField, Bm25Index, Bm25Reader, Bm25Store};
+use pipestream_search::scorefn::{ColumnRef, NumericRead, ScoreChain, Stage, StageOp};
 
 #[path = "common/scratch.rs"]
 mod scratch;
@@ -142,6 +143,104 @@ fn floors(oracle: &[FusedDoc]) -> Vec<f64> {
         floors.extend(hit.map(|hit| hit.score.next_up()));
     }
     floors
+}
+
+/// One number per row, over `0..1000`; every seventh row has none.
+struct Years;
+
+impl NumericRead for Years {
+    fn value(&self, _: usize, row: u32) -> Option<f64> {
+        (row % 7 != 0).then(|| f64::from(row.wrapping_mul(389) % 1000))
+    }
+    fn map_value(&self, _: usize, _: u32, _: u32) -> Option<f64> {
+        None
+    }
+    fn map_int_value(&self, _: usize, _: u32, _: u32) -> Option<i64> {
+        None
+    }
+    fn map_uint_value(&self, _: usize, _: u32, _: u32) -> Option<u64> {
+        None
+    }
+    fn int_value(&self, _: usize, _: u32) -> Option<i64> {
+        None
+    }
+    fn uint_value(&self, _: usize, _: u32) -> Option<u64> {
+        None
+    }
+    fn geo_value(&self, _: usize, _: u32) -> Option<(f64, f64)> {
+        None
+    }
+    fn facet_ord(&self, _: usize, _: u32) -> Option<u32> {
+        None
+    }
+    fn map_facet_value_ord(&self, _: usize, _: u32, _: u32) -> Option<u32> {
+        None
+    }
+}
+
+fn chain(ops: Vec<StageOp>) -> ScoreChain {
+    let stage = |op| Stage {
+        op,
+        column: Some(ColumnRef::Numeric(0)),
+        min_max: (0.0, 999.0),
+    };
+    ScoreChain {
+        stages: ops.into_iter().map(stage).collect(),
+    }
+}
+
+/// A chain moves the score of a whole document, so the pruned scorer has to
+/// bound blocks by what the chain can make of them: over several fields,
+/// with a phrase group and without, scores raised, damped and sent negative.
+#[test]
+fn a_score_chain_prunes_several_fields_to_the_exhaustive_answer() {
+    let (origin, scale) = (500.0, 250.0);
+    let chains = [
+        chain(vec![StageOp::AddLinear { weight: 0.01 }]),
+        chain(vec![StageOp::MultExpDecay { origin, scale }]),
+        chain(vec![
+            StageOp::AddLinear { weight: -0.002 },
+            StageOp::MultExpDecay { origin, scale },
+            StageOp::MultLog { weight: 0.4 },
+        ]),
+    ];
+    let mut rng = Rng(0x5092);
+    let mut skipped = [0; 2];
+    for round in 0..30 {
+        let chain = Some((&chains[round % 3], &Years as &dyn NumericRead));
+        let (body, concepts) = (terms("w", 5), terms("$phrase:", 3));
+        let shard = Shard::random(&mut rng, "chained.bm25", 900, [&body, &concepts]);
+        let weights = [rng.pick([0.0, 0.5, 1.0, 3.0]), 1.0, 2.0];
+        let legs = [(0, &body[..], 1.0), (1, &concepts[..], 1.5)];
+        let reader = [shard.reader.field(0), shard.reader.field(1)];
+        let fields = queries(&shard, &legs, &[&reader[0], &reader[1]]);
+        let group = Phrase {
+            field: 1,
+            weights: &weights,
+        };
+        let k = rng.within(1, 30);
+        for (at, phrase) in [None, Some(group)].into_iter().enumerate() {
+            let all = top_k_fused_exhaustive(&fields, TopK::new(k).chain(chain), phrase);
+            assert_eq!(all.len(), k);
+            for floor in floors(&all) {
+                let request = || TopK::new(k).floor(floor).chain(chain);
+                let want = top_k_fused_exhaustive(&fields, request(), phrase);
+                let mut prune = PruneStats::default();
+                let request = request().prune_stats(&mut prune);
+                let got = match phrase {
+                    Some(phrase) => top_k_fused_phrase(&fields, request, phrase),
+                    None => top_k_fused(&fields, request),
+                };
+                assert_eq!(
+                    rows(&got),
+                    rows(&want),
+                    "round {round} group {at} k {k} floor {floor:e}"
+                );
+                skipped[at] += prune.blocks_skipped;
+            }
+        }
+    }
+    assert!(skipped.iter().all(|&blocks| blocks > 0), "{skipped:?}");
 }
 
 #[test]
