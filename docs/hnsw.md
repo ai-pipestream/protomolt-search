@@ -716,8 +716,11 @@ deterministic answer can always be recovered from a response.
   the cap was measured from. A seed with fewer than `k` rows proves no cap
   and the main pass runs as `LOCAL_ONLY`. The seed reports under
   `QUERY_STAGE_DENSE_SEED`, so a shard lost during it is named with that
-  stage. The cap is a row floor: `SEEDED_CAP` needs `floor_prune = true` and
-  refuses `collapse_parents` and an exact fp32 scan.
+  stage. The answer is the same on every run only while every shard answers
+  both passes: a cap measured without a lost shard's rows can differ, and the
+  request then answers with a WARN status (or fails when partial results are
+  not allowed) rather than claiming the same answer. The cap is a row
+  floor: `SEEDED_CAP` needs `floor_prune = true` and refuses `collapse_parents` and an exact fp32 scan.
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays

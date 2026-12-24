@@ -289,3 +289,115 @@ async fn the_combinations_a_seeded_cap_cannot_serve_are_refused() {
     assert_eq!(served.hits.len(), K as usize);
     assert_eq!(served.status, QueryStatus::Success as i32);
 }
+
+/// Two graph shards whose rows carry document identities, behind a
+/// coordinator that resolves them.
+async fn identity_fleet() -> (CoordinatorServiceImpl, Vec<String>) {
+    use pipestream_search::harness::serve_node;
+    use pipestream_search::pb::DocumentIdentity;
+    const PER_SHARD: usize = 1_200;
+    let corpus = unit_vectors(PER_SHARD * 2, fixtures::DIM, 0x05EE_D1D0);
+    let mut addrs = Vec::new();
+    for shard in 0..2usize {
+        let node = NodeServiceImpl::new(
+            Some(fixtures::graph_index()),
+            NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
+                slot_offset: (shard * PER_SHARD) as u64,
+                analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+                ..Default::default()
+            },
+        );
+        let (addr, _) = serve_node(node).await;
+        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        let docs: Vec<AddDocumentsRequest> = (0..PER_SHARD)
+            .map(|i| {
+                let gid = shard * PER_SHARD + i;
+                let text = format!("seeded doc {gid}");
+                AddDocumentsRequest {
+                    text: text.clone(),
+                    analysis: Some(body_spec()),
+                    original_source: Some(common::protobuf_source(&text, "src")),
+                    identity: Some(DocumentIdentity {
+                        document_key: format!("doc-{gid:06}").into_bytes(),
+                        version: 1,
+                        chunk_ordinal: None,
+                    }),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        client
+            .add_documents(tokio_stream::iter(docs))
+            .await
+            .unwrap();
+        let dim = fixtures::DIM;
+        let rows = &corpus[shard * PER_SHARD * dim..(shard + 1) * PER_SHARD * dim];
+        client
+            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
+                materialized_rows: Vec::new(),
+                vectors: rows.to_vec(),
+                dim: DIM as u32,
+            }]))
+            .await
+            .unwrap();
+        client.flush(FlushRequest {}).await.unwrap();
+        addrs.push(addr);
+    }
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(
+            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+            Default::default(),
+        )
+        .with_topology_generation(fixtures::GENERATION)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+    (coordinator, addrs)
+}
+
+/// Every row's identity, by row id.
+fn identities(hits: &[ScoredHit]) -> std::collections::BTreeMap<u64, Vec<u8>> {
+    hits.iter()
+        .map(|hit| {
+            let key = hit.identity.as_ref().map(|id| id.document_key.clone());
+            (hit.vector_id, key.unwrap_or_default())
+        })
+        .collect()
+}
+
+/// A seed row enters the streamed collector before any stream sends it,
+/// so it must arrive with the identity the stream would have given it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeded_rows_keep_the_identities_a_local_only_answer_carries() {
+    let (unary, _addrs) = identity_fleet().await;
+    let streamed = unary.clone().with_stream_search(true);
+    let query = query_vector(21);
+    let local = RequestFilters {
+        floor_prune: Some(true),
+        floor_k: Some(K),
+        ..Default::default()
+    };
+    let baseline = streamed
+        .fanout_stream_search("local-ids", &query, K, None, &local)
+        .await
+        .unwrap();
+    let expected = identities(&baseline.hits);
+    assert_eq!(expected.len(), K as usize);
+    assert!(
+        expected.values().all(|key| key.starts_with(b"doc-")),
+        "a LOCAL_ONLY stream resolves every row's identity"
+    );
+    let stream = streamed
+        .fanout_stream_search("seeded-ids", &query, K, None, &seeded())
+        .await
+        .unwrap();
+    let one = unary
+        .fanout_search("seeded-ids-unary", &query, K, false, &seeded())
+        .await
+        .unwrap();
+    for (route, hits) in [("stream", &stream.hits), ("unary", &one.hits)] {
+        for (id, key) in identities(hits) {
+            let want = format!("doc-{id:06}").into_bytes();
+            assert_eq!(key, want, "{route}: row {id}");
+        }
+    }
+}
