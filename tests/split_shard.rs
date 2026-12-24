@@ -37,6 +37,9 @@ mod sub_range;
 #[path = "split_shard/collections.rs"]
 mod collections;
 
+#[path = "split_shard/fence_writes.rs"]
+mod fence_writes;
+
 const DOCS: usize = 40;
 const COURTS: [&str; 4] = ["scotus", "ca9", "ca5", "nysd"];
 const WORDS: [&str; 8] = [

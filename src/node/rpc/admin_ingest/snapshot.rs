@@ -87,6 +87,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         crate::metrics::timed(Route::InstallSnapshotFrom, request, |request| async move {
             use crate::pb::install_snapshot_from_request::Source;
+            self.refuse_fenced()?;
             let path = self.config.index_path.clone().ok_or_else(|| {
                 Status::failed_precondition(
                     "shard has no persistence path (index_path); a snapshot install IS persistence",

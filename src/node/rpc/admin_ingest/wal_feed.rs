@@ -179,6 +179,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
         let req = request.into_inner();
         self.admit_collection(&req.collection)?;
+        self.refuse_fenced()?;
         if req.plan_fingerprint.is_empty() || req.body_path.is_empty() {
             return Err(Status::invalid_argument(
                 "WAL binding requires plan_fingerprint and body_path",

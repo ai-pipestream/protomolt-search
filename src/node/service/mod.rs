@@ -291,14 +291,25 @@ impl NodeServiceImpl {
         self.ingest_fence.lock().expect("ingest fence lock").clone()
     }
 
+    /// Refuse a write while the shard is fenced. Every call that changes
+    /// the shard's rows or their binding checks this first: an ingest
+    /// stream, a delete, a replacement commit, a WAL binding and a
+    /// snapshot install. A write a fenced shard took would be lost (a
+    /// split-out source is in no route) or would land in the middle of a
+    /// publication's recovery.
+    pub(in crate::node) fn refuse_fenced(&self) -> Result<(), Status> {
+        match self.ingest_fence() {
+            Some(reason) => Err(Status::failed_precondition(format!(
+                "ingest is fenced on this shard: {reason}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Claim the single-writer ingest gate, or refuse the stream.
     pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
         use std::sync::atomic::Ordering;
-        if let Some(reason) = self.ingest_fence() {
-            return Err(Status::failed_precondition(format!(
-                "ingest is fenced on this shard: {reason}"
-            )));
-        }
+        self.refuse_fenced()?;
         validate_column_tables(&self.config).map_err(Status::failed_precondition)?;
         if self
             .ingest_busy

@@ -143,6 +143,7 @@ impl NodeServiceImpl {
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         crate::metrics::timed(Route::DeleteDocuments, request, |request| async move {
+            self.refuse_fenced()?;
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = write_shard(&self.state);
@@ -157,6 +158,7 @@ impl NodeServiceImpl {
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         crate::metrics::timed(Route::CommitReplacements, request, |request| async move {
+            self.refuse_fenced()?;
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = write_shard(&self.state);
