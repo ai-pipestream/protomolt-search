@@ -1,0 +1,169 @@
+//! How a node's own answer is cut short, failed or held back on its way
+//! out, and what its frames are read for.
+
+use pipestream_search::pb::{
+    search_shard_response, stream_search_request, SearchShardResponse, StreamSearchRequest,
+};
+use prost::Message;
+use tonic::body::Body;
+use tonic::codegen::http;
+use tonic::{Code, Status};
+
+use super::{FAILED_AFTER_ROWS, FAILED_AT_END};
+
+/// The trailers of a call failed with `code` and `message`.
+pub(super) fn failed_trailers(code: Code, message: &'static str) -> http_body::Frame<bytes::Bytes> {
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("grpc-status", (code as i32).into());
+    trailers.insert("grpc-message", http::HeaderValue::from_static(message));
+    http_body::Frame::trailers(trailers)
+}
+
+/// `answer` with its trailers replaced by those of a call failed with
+/// `code`.
+pub(super) fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    answer.map(|body| {
+        let failed = body.map_frame(move |frame| match frame.into_trailers() {
+            Ok(_) => failed_trailers(code, FAILED_AT_END),
+            Err(frame) => frame,
+        });
+        Body::new(failed)
+    })
+}
+
+/// `answer` with everything after its leading floor updates held back by
+/// `delay`: the floors go out as the node sends them, and the rest of the
+/// answer waits, though the node sent it in the same frame.
+pub(super) fn slow_answer(
+    answer: http::Response<Body>,
+    delay: std::time::Duration,
+) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut held = false;
+            while let Some(frame) = body.frame().await {
+                let frame = match frame.map(http_body::Frame::into_data) {
+                    Ok(Ok(data)) if !held && leading_floors(&data) < data.len() => {
+                        held = true;
+                        let floors = leading_floors(&data);
+                        let sent = Ok(http_body::Frame::data(data.slice(..floors)));
+                        if floors > 0 && tx.send(sent).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(delay).await;
+                        Ok(http_body::Frame::data(data.slice(floors..)))
+                    }
+                    Ok(Ok(data)) => Ok(http_body::Frame::data(data)),
+                    Ok(Err(frame)) => Ok(frame),
+                    Err(error) => Err(error),
+                };
+                if tx.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
+
+/// How many bytes of whole `SearchShard` floor updates `frame` opens with.
+fn leading_floors(frame: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(prefix) = frame.get(at + 1..at + 5) {
+        let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
+        let message = frame.get(at + 5..end);
+        let floor = message
+            .and_then(|message| SearchShardResponse::decode(message).ok())
+            .is_some_and(|answer| {
+                matches!(
+                    answer.payload,
+                    Some(search_shard_response::Payload::FloorUpdate(_))
+                )
+            });
+        if !floor {
+            break;
+        }
+        at = end;
+    }
+    at
+}
+
+/// The identity window of the `Start` that `frame`, the first frame of a
+/// `StreamSearch` call, carries whole, whatever follows it in the frame.
+pub(super) fn opened_window(frame: &[u8]) -> Option<u32> {
+    let prefix: [u8; 4] = frame[1..5].try_into().expect("a 5-byte prefix");
+    let end = 5 + u32::from_be_bytes(prefix) as usize;
+    let message = frame
+        .get(5..end)
+        .expect("the whole Start in the first frame");
+    let request = StreamSearchRequest::decode(message).expect("a Start");
+    let Some(stream_search_request::Payload::Start(start)) = request.payload else {
+        panic!("a StreamSearch call opens with its Start");
+    };
+    start.identity_limits.map(|limits| limits.timeout_ms)
+}
+
+/// The start of an answer whose body fails before any message or trailer,
+/// which makes the server reset the call's stream.
+pub(super) fn broken_answer() -> http::Response<Body> {
+    let broken = Status::internal("the answer broke in transit");
+    let frames = [Err::<http_body::Frame<bytes::Bytes>, Status>(broken)];
+    let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
+    http::Response::builder()
+        .header("content-type", "application/grpc")
+        .body(Body::new(body))
+        .expect("a static header is valid")
+}
+
+/// `answer`, a `StreamSearch` answer, cut after its first row batch and
+/// failed with `code`. Messages are forwarded whole however the node's
+/// frames split them.
+pub(super) fn failed_after_rows(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    use pipestream_search::pb::{stream_search_response, StreamSearchResponse};
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut pending = bytes::BytesMut::new();
+            while let Some(frame) = body.frame().await {
+                let data = match frame.map(http_body::Frame::into_data) {
+                    Ok(Ok(data)) => data,
+                    // The node's own trailers: it ended before any row.
+                    Ok(Err(_)) => break,
+                    Err(error) => {
+                        let _ = tx.send(Err(error)).await;
+                        return;
+                    }
+                };
+                pending.extend_from_slice(&data);
+                while let Some(prefix) = pending.get(1..5) {
+                    let len = u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
+                    if pending.len() < 5 + len {
+                        break;
+                    }
+                    let message = pending.split_to(5 + len).freeze();
+                    let rows = StreamSearchResponse::decode(&message[5..]).is_ok_and(|answer| {
+                        matches!(
+                            answer.payload,
+                            Some(stream_search_response::Payload::Batch(_))
+                        )
+                    });
+                    if tx.send(Ok(http_body::Frame::data(message))).await.is_err() {
+                        return;
+                    }
+                    if rows {
+                        let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
