@@ -8,7 +8,7 @@ use super::*;
 use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
 
 /// No control plane answers there.
-const NOWHERE: &str = "http://127.0.0.1:1";
+pub(super) const NOWHERE: &str = "http://127.0.0.1:1";
 
 fn fence_on_record(agent: &NodeAgent) -> bool {
     let state = SplitState::load(&agent.split_dir("s0")).unwrap();

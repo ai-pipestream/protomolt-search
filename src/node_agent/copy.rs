@@ -277,8 +277,9 @@ impl NodeAgent {
         };
         match removed {
             Some(shard) => {
+                let dir = self.remove_placed(shard, shard_id).await?;
                 self.forget_split(shard_id)?;
-                self.remove_placed(shard, shard_id).await.map(Some)
+                Ok(Some(dir))
             }
             None => Ok(None),
         }

@@ -307,8 +307,9 @@ impl NodeAgent {
 
     /// Report every served shard but the children of a split that the plane
     /// has not taken, and the source of one that it has: it holds the ids of
-    /// the first for that split, and the second is out of use. A report that fails does not keep the others from the plane,
-    /// and the error names every one that did.
+    /// the first for that split, and the second is out of use. A report that
+    /// fails does not keep the others from the plane, and the error names
+    /// every one that did.
     pub async fn report_all(&self) -> Result<usize, String> {
         self.report_all_with(&self.plan().await?).await
     }

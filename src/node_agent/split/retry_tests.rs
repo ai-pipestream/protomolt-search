@@ -31,10 +31,14 @@ use super::Split;
 mod fence;
 #[path = "open_row_tests.rs"]
 mod open_row;
+#[path = "place_tests.rs"]
+mod place;
 #[path = "reopened_tests.rs"]
 mod reopened;
 #[path = "restart_tests.rs"]
 mod restart;
+#[path = "settle_tests.rs"]
+mod settle;
 
 const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
@@ -254,7 +258,10 @@ async fn end(agent: NodeAgent) {
         .flat_map(|shard| [shard.server, shard.signal_lane]);
     for task in tasks.flatten() {
         task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
+        // A signal lane that found its port taken has ended before.
+        if let Err(error) = task.await {
+            assert!(error.is_cancelled(), "{error}");
+        }
     }
 }
 

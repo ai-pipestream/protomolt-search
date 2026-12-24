@@ -135,8 +135,13 @@ async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
     if removed.is_err() {
         permit(&dir.join("r0.removed").join("shard").join("locked"), 0o700);
     }
+    // Somebody moved this one away and may want it back.
+    let by_hand = dir.join("r1.removed");
+    std::fs::create_dir(&by_hand).unwrap();
+    std::fs::write(by_hand.join("shard.docs"), "their rows").unwrap();
     assert_eq!(next.open_placed().await, Ok(Vec::new()));
     assert!(!dir.join("r0.removed").exists());
+    assert!(by_hand.join("shard.docs").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
