@@ -2,6 +2,7 @@
 
 use tonic::Status;
 
+use super::browse::append_unscored;
 use super::pool::{answer_pool, Answer, Routed};
 use super::rerank::{runs_stage2_rerank, turbo_rerank, RerankSources};
 use super::response::{leaf_signal, matched, ms, scored_hit};
@@ -15,11 +16,18 @@ pub(super) async fn execute_lexical(
 ) -> Result<Routed, Status> {
     let base = run.base;
     let t_sel = std::time::Instant::now();
-    let request = bm25_request(&mut run, query)?;
+    let request = bm25_request(&run, query)?;
     let (response, shards_skipped) = base
         .coordinator
         .bm25_search_with_shards(request, None)
         .await?;
+    let mut hits = lexical_hits(&run, id, &response)?;
+    let mut route = "bm25_search".to_string();
+    if run.filters_alone(query) && hits.len() < run.depths.fetch_k as usize {
+        append_unscored(&run, &run.filter, &mut hits).await?;
+        run.projections = crate::coordinator::compile_projections(&base.req.projections)?;
+        route.push_str("+browse");
+    }
     if let Some(p) = run.prof.as_mut() {
         p.selection_ms = ms(t_sel);
         p.segments_total = response.segments_total;
@@ -30,9 +38,8 @@ pub(super) async fn execute_lexical(
     if let Some(bound) = &run.one_pass {
         synonym_expansions.extend(bound.synonym_expansions.iter().cloned());
     }
-    let mut hits = lexical_hits(&run, id, &response)?;
-    let reranked = if runs_stage2_rerank(base.coordinator, &base.plan.shape) {
-        turbo_rerank(
+    if runs_stage2_rerank(base.coordinator, &base.plan.shape)
+        && turbo_rerank(
             &base,
             &query.text,
             &RerankSources::disabled(),
@@ -40,16 +47,11 @@ pub(super) async fn execute_lexical(
             &mut hits,
         )
         .await?
-    } else {
-        false
-    };
-    let route = if reranked {
-        "bm25_search:turbo_rerank"
-    } else {
-        "bm25_search"
-    };
+    {
+        route.push_str(":turbo_rerank");
+    }
     let request_id = base.req.request_id.clone();
-    let mut answer = match answer_pool(&mut run, hits, route, request_id).await? {
+    let mut answer = match answer_pool(&mut run, hits, &route, request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
         Answer::Paged(response) => *response,
     };
@@ -60,7 +62,7 @@ pub(super) async fn execute_lexical(
 
 /// The route request. The lexical route carries projections and
 /// highlighting natively, so both ride along.
-fn bm25_request(run: &mut Run<'_>, query: &LexicalQuery) -> Result<Bm25SearchRequest, Status> {
+fn bm25_request(run: &Run<'_>, query: &LexicalQuery) -> Result<Bm25SearchRequest, Status> {
     let req = run.base.req;
     Ok(Bm25SearchRequest {
         text: run.effective_text(query),
@@ -70,7 +72,7 @@ fn bm25_request(run: &mut Run<'_>, query: &LexicalQuery) -> Result<Bm25SearchReq
         phrase: query.phrase,
         prefixes: query.prefixes.clone(),
         geo_filters: run.base.plan.geo_filters.clone(),
-        filter: std::mem::take(&mut run.filter),
+        filter: run.filter.clone(),
         projections: req.projections.clone(),
         highlight: req.highlight.clone(),
         synonyms: query.synonyms.clone(),
