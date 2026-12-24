@@ -16,6 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::frames::RecordReader;
+use super::layout::markers_path;
 use super::manifest::WalManifest;
 use super::tail::generation_files;
 use crate::pb::wal::{wal_record, WalRecord};
@@ -144,12 +145,30 @@ fn seals(record: &WalRecord, sealed_rows: Option<u64>, rows_before: bool) -> boo
     }
 }
 
+/// The clock of the last record in the marker file that can be a durable
+/// point for `sealed_rows`; 0 without one. Rows are in the other files, so
+/// this reads none of them.
+fn last_seal(cursors: &[Cursor], gen_dir: &Path, sealed_rows: Option<u64>) -> io::Result<u64> {
+    let markers = markers_path(gen_dir);
+    let mut last = 0;
+    if cursors.iter().any(|cursor| cursor.path == markers) {
+        let mut reader = RecordReader::open(&markers)?;
+        while let Some(record) = reader.next_record()? {
+            if seals(&record, sealed_rows, false) {
+                last = record.clock;
+            }
+        }
+    }
+    Ok(last)
+}
+
 /// Read every file in clock order for as long as the clocks run without
-/// a gap, and return the last durable point for `sealed_rows` on the way.
-/// A marker past a gap does not count: the records it claims to follow
-/// are not all on disk.
+/// a gap, up to `last_seal`, and return the last durable point for
+/// `sealed_rows` on the way. A marker past a gap does not count: the
+/// records it claims to follow are not all on disk.
 fn last_durable_point(
     cursors: &mut [Cursor],
+    last_seal: u64,
     sealed_rows: Option<u64>,
     tombstones: &mut Vec<u64>,
 ) -> io::Result<Option<Fence>> {
@@ -162,7 +181,7 @@ fn last_durable_point(
     let mut expected = 1u64;
     let mut rows_before = false;
     while let Some(Reverse((clock, file))) = order.pop() {
-        if clock != expected {
+        if clock != expected || clock > last_seal {
             break;
         }
         let record = cursors[file].take()?;
@@ -213,7 +232,8 @@ fn read_to_durable_point(
         .map(Cursor::open)
         .collect::<io::Result<Vec<_>>>()?;
     let started_over = manifest.started_over();
-    let fence = match last_durable_point(&mut cursors, sealed_rows, tombstones)? {
+    let last_seal = last_seal(&cursors, gen_dir, sealed_rows)?;
+    let fence = match last_durable_point(&mut cursors, last_seal, sealed_rows, tombstones)? {
         Some(fence) => fence,
         None => match sealed_rows.filter(|&sealed| sealed != started_over) {
             None => Fence::before_every_record(cursors.len()),
