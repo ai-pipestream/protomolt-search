@@ -47,6 +47,11 @@ Useful settings:
   delayed or skipped raise only defers pruning.
 - `--block-max` (default true) enables lexical pruning; `false` forces the
   exhaustive scorer for an A/B. Results are identical either way.
+- `--stream-search` (default true) has shards stream the rows above a shared
+  cutoff for single vector searches; `false` asks each shard for one answer.
+  Results are identical.
+- `--stream-hnsw` (default false) does the same for searches that walk an HNSW
+  graph, where streaming measured slower. It needs `--stream-search`.
 - `--bm25-stream` (default true) uses the coordinator-owned lexical candidate
   stream; `false` is the exact unary A/B route.
 - `--max-message-mib` (default 256) caps gRPC messages in both directions.

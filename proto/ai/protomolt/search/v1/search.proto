@@ -6712,6 +6712,9 @@ enum DenseUnaryReason {
   // The measured policy point that qualified the request was measured on
   // the unary route, and no streaming point qualified it.
   DENSE_UNARY_REASON_UNARY_POLICY_POINT = 4;
+  // The plan walks an HNSW graph, and the coordinator streams no walks
+  // (`--stream-hnsw=false`).
+  DENSE_UNARY_REASON_HNSW_WALK = 5;
 }
 
 // One measured point of a dense execution policy

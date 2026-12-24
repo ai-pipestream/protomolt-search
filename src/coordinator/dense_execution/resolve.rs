@@ -190,7 +190,10 @@ impl CoordinatorServiceImpl {
         &self,
         raw: &RawDenseControls,
     ) -> Result<u64, Status> {
-        let streaming = self.raw_search_transport(raw.staged_selection).streams();
+        // Only a staged selection's capability depends on the transport.
+        let streaming = self
+            .raw_search_transport(raw.staged_selection, false)
+            .streams();
         self.validate_raw_controls_for_route(raw, streaming).await
     }
 

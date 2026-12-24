@@ -45,6 +45,7 @@ pub(super) struct Limits {
 /// The streaming protocols and the relay surface.
 pub(super) struct Stream {
     pub(super) stream_search: bool,
+    pub(super) stream_hnsw: bool,
     pub(super) relay: bool,
     pub(super) bm25_stream: bool,
 }
@@ -182,6 +183,11 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
 pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Stream {
     Stream {
         stream_search: o.switch_or_bare("stream-search", file.stream_search, true),
+        stream_hnsw: o.switch_or_bare(
+            "stream-hnsw",
+            file.stream_hnsw,
+            crate::coordinator::STREAM_HNSW_BY_DEFAULT,
+        ),
         relay: o.switch_or_bare("relay", file.relay, false),
         bm25_stream: o.switch_or_bare("bm25-stream", file.bm25_stream, true),
     }

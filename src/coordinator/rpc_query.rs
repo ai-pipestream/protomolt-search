@@ -91,8 +91,6 @@ impl CoordinatorServiceImpl {
             pinned.validate_read_versions(&reads).await?;
             return result;
         }
-        let transport =
-            transport.unwrap_or_else(|| self.raw_search_transport(req.staged_selection));
         self.search_vectors(req, exact_fp32_scan, transport).await
     }
 
@@ -101,7 +99,7 @@ impl CoordinatorServiceImpl {
         &self,
         req: SearchRequest,
         exact_fp32_scan: bool,
-        transport: DenseTransport,
+        planned: Option<DenseTransport>,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         self.vector_field()?;
         let k = self.resolve_k(req.k)?;
@@ -133,8 +131,11 @@ impl CoordinatorServiceImpl {
         }
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
+        let mut walks = false;
         let rows = if !self.has_clustered_vectors() {
-            self.search_vector_identity().await?.rows
+            let fleet = self.search_vector_identity().await?;
+            walks = fleet.walks && !req.enumerate_all && !exact_fp32_scan;
+            fleet.rows
         } else if exact_fp32_scan {
             self.ensure_shard_vector_rows().await?;
             self.clustered_quality_identity()
@@ -143,6 +144,8 @@ impl CoordinatorServiceImpl {
         } else {
             0
         };
+        let transport =
+            planned.unwrap_or_else(|| self.raw_search_transport(req.staged_selection, walks));
 
         #[cfg(feature = "net")]
         let (mut response, exec) = if self.clustered_vectors.is_some() && !exact_fp32_scan {

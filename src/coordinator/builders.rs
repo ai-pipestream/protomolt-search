@@ -39,6 +39,7 @@ impl CoordinatorServiceImpl {
             request_scope: None,
             health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: false,
+            stream_hnsw: true,
             bm25_stream: false,
             knobs: Arc::new(crate::diagnostics::Knobs::coordinator(
                 "coordinator",
@@ -126,6 +127,15 @@ impl CoordinatorServiceImpl {
     /// on by default (`--stream-search`); the builder leaves it off.
     pub fn with_stream_search(mut self, on: bool) -> Self {
         self.stream_search = on;
+        self
+    }
+
+    /// Whether `with_stream_search` covers searches that walk an HNSW graph.
+    /// Off, they get one answer per shard and say why
+    /// (`DENSE_UNARY_REASON_HNSW_WALK`). The builder leaves it on; the serving
+    /// binary and the embedded engine start from [`STREAM_HNSW_BY_DEFAULT`].
+    pub fn with_stream_hnsw(mut self, on: bool) -> Self {
+        self.stream_hnsw = on;
         self
     }
 

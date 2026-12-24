@@ -59,6 +59,12 @@ impl CoordinatorServiceImpl {
                 description: "Vector legs over the streaming shard search (--stream-search).",
             },
             FixedKnob {
+                name: "stream_hnsw",
+                kind: KnobKind::Bool,
+                value: self.stream_hnsw.to_string(),
+                description: "HNSW walks over the streaming shard search too (--stream-hnsw).",
+            },
+            FixedKnob {
                 name: "bm25_stream",
                 kind: KnobKind::Bool,
                 value: self.bm25_stream.to_string(),

@@ -68,6 +68,8 @@ pub struct EmbeddedSearchConfig {
     pub document_catalog: Option<EmbeddedDocumentCatalogConfig>,
     pub bm25_params: Bm25Params,
     pub stream_search: bool,
+    /// Under `stream_search`, stream searches that walk an HNSW graph too.
+    pub stream_hnsw: bool,
     pub bm25_stream: bool,
     pub max_k: u32,
     pub max_rerank_bytes: u64,
@@ -87,6 +89,7 @@ impl EmbeddedSearchConfig {
             document_catalog: None,
             bm25_params: Bm25Params::default(),
             stream_search: true,
+            stream_hnsw: crate::coordinator::STREAM_HNSW_BY_DEFAULT,
             bm25_stream: true,
             max_k: DEFAULT_MAX_K,
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,

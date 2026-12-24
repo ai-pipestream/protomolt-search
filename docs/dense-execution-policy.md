@@ -185,6 +185,7 @@ has; that request runs unary and returns what a unary coordinator returns:
 | anything else | `STREAMING` | `UNSPECIFIED` |
 | `BALANCED` (or a raw `staged_selection`) served by staged top-k | `UNARY` | `STAGED_SELECTION` |
 | `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
+| an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`, the default) | `UNARY` | `HNSW_WALK` |
 | any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
 | the dense leg of an `RRF`, `SCORE_BLEND` or `CASCADE` composite | `UNARY` | `COMPOSITE_LEG` |
 
@@ -192,7 +193,14 @@ The planner asks the streaming route first. Only when it qualifies no point
 (and the policy did not drift) does it ask the unary route, so a point
 measured on either route keeps serving after the default changed, and a
 drift is counted once. `DenseExecutionOutcome.shape` names the transport
-that ran. `tests/stream_search_default.rs` holds the streamed and unary
+that ran.
+
+A walk gets one answer per shard by default because streaming made it slower:
+1.7 to 3.2 times as long for the same rows (#251). `--stream-hnsw` streams it.
+`optimize()` measures the transport the fleet's searches run over. `QueryStream`
+always streams, because its progress comes from the stream.
+
+`tests/stream_search_default.rs` holds the streamed and unary
 answers to each other and to an exhaustive monolithic reference on shards
 past the 32,768-row bit-plane threshold.
 

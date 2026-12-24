@@ -102,6 +102,7 @@ pub(super) struct FileConfig {
     pub(super) max_concurrent_streams: Option<u32>,
     pub(super) demo_query: Option<bool>,
     pub(super) stream_search: Option<bool>,
+    pub(super) stream_hnsw: Option<bool>,
     pub(super) relay: Option<bool>,
     pub(super) bm25_stream: Option<bool>,
     pub(super) max_k: Option<u32>,

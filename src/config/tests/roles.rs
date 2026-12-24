@@ -112,6 +112,14 @@ fn switches_default_and_turn_off() {
     );
     assert!(parse(&args(&COORDINATOR)).unwrap().bm25_stream);
     assert!(parse(&args(&COORDINATOR)).unwrap().stream_search);
+    assert_eq!(
+        parse(&args(&COORDINATOR)).unwrap().stream_hnsw,
+        crate::coordinator::STREAM_HNSW_BY_DEFAULT
+    );
+    for (flag, on) in [("--stream-hnsw=true", true), ("--stream-hnsw=false", false)] {
+        let parsed = parse(&with(&COORDINATOR, &[flag])).unwrap();
+        assert_eq!(parsed.stream_hnsw, on);
+    }
     assert!(
         !parse(&with(&COORDINATOR, &["--stream-search=false"]))
             .unwrap()

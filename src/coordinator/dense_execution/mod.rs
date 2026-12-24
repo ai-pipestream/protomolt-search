@@ -9,6 +9,7 @@ mod quality;
 mod resolve;
 mod transport;
 
+pub use transport::STREAM_HNSW_BY_DEFAULT;
 pub(crate) use transport::{plan_is_staged, DenseTransport};
 
 pub(crate) struct ExactRerankScores {
@@ -265,6 +266,8 @@ pub struct FleetVectorIdentity {
     pub scoring_fingerprint: String,
     pub dimensions: u32,
     pub rows: u64,
+    /// Whether the provider answers a plain search by walking a graph.
+    pub walks: bool,
 }
 
 /// Execution transport of the query route resolving a dense leaf.

@@ -173,8 +173,11 @@ pub struct Config {
     /// Coordinator: serve plain vector Search over the streaming
     /// protocol (shards emit above the relayed floor; the coordinator
     /// holds the only top-k). Identical results, different pruning
-    /// locus. Off by default.
+    /// locus. On by default.
     pub stream_search: bool,
+    /// Coordinator: under `stream_search`, stream searches that walk an HNSW
+    /// graph too, instead of asking each shard for one answer.
+    pub stream_hnsw: bool,
     /// Coordinator: serve as a RELAY: the
     /// node-facing surface over this coordinator's shard set, presented
     /// to a parent coordinator as one shard. StreamSearch, TermStats,

@@ -10,6 +10,11 @@ use super::*;
 use crate::dense_execution::{ResolvedDensePlan, Route};
 use crate::pb::{DenseExecutionShape, DenseTechnique, DenseUnaryReason};
 
+/// Whether a streaming coordinator streams HNSW walks too (`--stream-hnsw`).
+/// Off: on the same rows a streamed walk took 1.7 to 3.2 times as long as one
+/// answer per shard. The server and the embedded engine both start from it.
+pub const STREAM_HNSW_BY_DEFAULT: bool = false;
+
 /// The transport a dense selection runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DenseTransport {
@@ -45,15 +50,28 @@ pub(crate) fn plan_is_staged(plan: &ResolvedDensePlan) -> bool {
         || (plan.route == Route::Fp32Pool && plan.pool_selection == DenseTechnique::BitplaneStaged)
 }
 
+/// Whether a plan selects by a graph walk, directly or for the candidate pool
+/// an FP32 rescore reads.
+fn plan_walks(plan: &ResolvedDensePlan) -> bool {
+    plan.route == Route::Walk
+        || (plan.route == Route::Fp32Pool && plan.pool_selection == DenseTechnique::HnswWalk)
+}
+
 impl CoordinatorServiceImpl {
     /// The transport of a plain vector `Search`, whose raw controls name its
     /// technique: it streams on a streaming coordinator unless it asks for
-    /// staged selection.
-    pub(crate) fn raw_search_transport(&self, staged_selection: bool) -> DenseTransport {
+    /// staged selection, or walks a graph (`walks`) where walks do not stream.
+    pub(crate) fn raw_search_transport(
+        &self,
+        staged_selection: bool,
+        walks: bool,
+    ) -> DenseTransport {
         if !self.stream_search {
             DenseTransport::Unary(DenseUnaryReason::StreamingDisabled)
         } else if staged_selection {
             DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        } else if walks && !self.stream_hnsw {
+            DenseTransport::Unary(DenseUnaryReason::HnswWalk)
         } else {
             DenseTransport::Streaming
         }
@@ -78,7 +96,8 @@ impl CoordinatorServiceImpl {
     /// unless the unary route would have served it with a technique that
     /// route alone has: a staged selection, or a policy point measured
     /// unary when no streaming point qualifies. Those run unary, so turning
-    /// streaming on changes no request's plan or results.
+    /// streaming on changes no request's plan or results. A walk runs unary
+    /// too, unless walks stream or only a streaming point qualified it.
     pub(super) async fn decide_single_leaf(
         &self,
         request: crate::dense_execution::DenseRequest,
@@ -90,7 +109,8 @@ impl CoordinatorServiceImpl {
         let streamed = self
             .decide(request, facts, key, true, &mut selectivity)
             .await?;
-        if streamed.qualified.is_some() || streamed.drifted {
+        let unary_walk = plan_walks(&streamed.plan) && !self.stream_hnsw;
+        if streamed.drifted || (streamed.qualified.is_some() && !unary_walk) {
             // A drifted policy qualifies nothing on either route; asking
             // the unary route too would count the drift twice.
             return Ok((streamed, DenseTransport::Streaming));
@@ -98,10 +118,18 @@ impl CoordinatorServiceImpl {
         let unary = self
             .decide(request, facts, key, false, &mut selectivity)
             .await?;
-        let transport = if unary.qualified.is_some() {
+        let transport = if streamed.qualified.is_some() {
+            if unary.qualified.is_none() {
+                // Only the streaming point was measured, so it serves.
+                return Ok((streamed, DenseTransport::Streaming));
+            }
+            DenseTransport::Unary(DenseUnaryReason::HnswWalk)
+        } else if unary.qualified.is_some() {
             DenseTransport::Unary(DenseUnaryReason::UnaryPolicyPoint)
         } else if plan_is_staged(&unary.plan) {
             DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        } else if plan_walks(&unary.plan) && !self.stream_hnsw {
+            DenseTransport::Unary(DenseUnaryReason::HnswWalk)
         } else if unary.drifted {
             // The unary point qualified but its technique is gone from the
             // fleet: the receipt carries that drift, which was counted, and
@@ -143,16 +171,29 @@ mod tests {
         let unary = CoordinatorServiceImpl::new(Vec::new());
         let streaming = unary.clone().with_stream_search(true);
         assert_eq!(
-            streaming.raw_search_transport(false),
+            streaming.raw_search_transport(false, false),
             DenseTransport::Streaming
         );
         assert_eq!(
-            streaming.raw_search_transport(true),
+            streaming.raw_search_transport(true, false),
             DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        );
+        assert_eq!(
+            streaming.raw_search_transport(false, true),
+            DenseTransport::Streaming
+        );
+        let unary_walks = streaming.with_stream_hnsw(false);
+        assert_eq!(
+            unary_walks.raw_search_transport(false, true),
+            DenseTransport::Unary(DenseUnaryReason::HnswWalk)
+        );
+        assert_eq!(
+            unary_walks.raw_search_transport(false, false),
+            DenseTransport::Streaming
         );
         for staged in [false, true] {
             assert_eq!(
-                unary.raw_search_transport(staged),
+                unary.raw_search_transport(staged, staged),
                 DenseTransport::Unary(DenseUnaryReason::StreamingDisabled)
             );
         }

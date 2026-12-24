@@ -163,11 +163,11 @@ pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
 pub(crate) use dense_execution::ExactRerankScores;
-pub use dense_execution::FleetVectorIdentity;
 pub(crate) use dense_execution::{
     clustered_scan_execution, dense_status, plan_is_staged, DenseRequestKey, DenseRouteMode,
     DenseScanExecution, DenseTransport,
 };
+pub use dense_execution::{FleetVectorIdentity, STREAM_HNSW_BY_DEFAULT};
 pub use expand_parents::{ExpandedDocument, ExpandedPage};
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
@@ -321,6 +321,8 @@ pub struct CoordinatorServiceImpl {
     /// Serve `SearchService.Search` over the streaming protocol
     /// (`fanout_stream_search`) instead of the per-shard top-k fan-out.
     stream_search: bool,
+    /// Under `stream_search`, stream searches that walk an HNSW graph too.
+    stream_hnsw: bool,
     /// Run `Bm25Search` over the exact `Bm25QueryStream` candidate protocol
     /// instead of unary per-shard top-k rounds, verifying score-space
     /// fingerprints and completion certificates across all shards.
