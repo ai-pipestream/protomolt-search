@@ -163,6 +163,14 @@ struct StreamCompletion {
     /// already raised a floor the fan-out shared: if the replica then fails
     /// after sending, the answer keeps only its rows and may be short.
     pruned_with: Vec<bool>,
+    /// Shards the replica answers for: after a failover, or after it won a
+    /// hedge race.
+    by_replica: Vec<bool>,
+    /// Per shard, the error of a replica that failed while racing its
+    /// primary, weighed with the primary's own failure, should it fail.
+    replica_error: Vec<Option<Status>>,
+    /// Shards whose answering copy has sent a message.
+    heard: Vec<bool>,
     /// Shards the fan-out asked.
     asked: Vec<bool>,
     remaining: usize,
@@ -199,6 +207,9 @@ impl StreamCompletion {
             failed_over: vec![None; n_nodes],
             stashed: (0..n_nodes).map(|_| None).collect(),
             pruned_with: vec![false; n_nodes],
+            by_replica: vec![false; n_nodes],
+            replica_error: vec![None; n_nodes],
+            heard: vec![false; n_nodes],
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),

@@ -23,6 +23,7 @@ use crate::coordinator::request_entry::FanoutTerms;
 type StreamInboundSender = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
 
 /// What it takes to open a shard's replica stream later.
+#[derive(Clone)]
 pub(crate) struct StreamFailover {
     pub(super) client: crate::link::NodeLink,
     /// The primary's Start, with the replica's own floor token.
@@ -70,6 +71,21 @@ impl StreamFanout {
         if let Some(primary) = self.reader_aborts[shard].take() {
             primary.abort();
         }
+        let replica = self.open_replica(shard, failover, floor);
+        self.floor_txs[shard] = Some(replica.requests);
+        self.udp_lanes[shard] = replica.lane;
+        self.reader_aborts[shard] = Some(replica.reader);
+        true
+    }
+
+    /// Open `shard`'s replica stream, its scan starting at `floor`, its
+    /// deliveries tagged `n + shard`.
+    pub(super) fn open_replica(
+        &mut self,
+        shard: usize,
+        failover: StreamFailover,
+        floor: f32,
+    ) -> OpenCopy {
         let mut start = failover.start;
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
@@ -78,8 +94,6 @@ impl StreamFanout {
         requests_tx
             .try_send(start)
             .expect("fresh channel accepts the Start message");
-        self.floor_txs[shard] = Some(requests_tx);
-        self.udp_lanes[shard] = failover.lane;
         let reader = StreamReader {
             shard: self.floor_txs.len() + shard,
             client: failover.client,
@@ -89,9 +103,19 @@ impl StreamFanout {
             terms: failover.terms,
             receipt_by: failover.receipt_by,
         };
-        self.reader_aborts[shard] = Some(self.readers.spawn(reader.run()));
-        true
+        OpenCopy {
+            requests: requests_tx,
+            lane: failover.lane,
+            reader: self.readers.spawn(reader.run()),
+        }
     }
+}
+
+/// The lanes of one copy's open stream.
+pub(crate) struct OpenCopy {
+    pub(super) requests: mpsc::Sender<StreamSearchRequest>,
+    pub(super) lane: Option<(u64, std::net::SocketAddr)>,
+    pub(super) reader: tokio::task::AbortHandle,
 }
 
 /// The floor a replica opens at: the higher of the request's own and the

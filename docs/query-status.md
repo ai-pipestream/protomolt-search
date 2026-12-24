@@ -124,8 +124,16 @@ anything, since floors they raised have already pruned other shards. A
 replica that fails after sending leaves its own rows, and when a floor had
 already been shared the loss of the shard comes with a
 `PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. A request that
-refuses a partial answer fails. The streamed route has no hedge yet: a slow
-primary is waited for until the shard timeout, and then the shard is lost.
+refuses a partial answer fails. With a hedge delay, a streamed shard whose
+primary has sent nothing when the delay passes gets its replica opened
+beside it, and the first copy to send anything answers for the shard; the
+other is stopped, and nothing it sends counts. No row is kept before the
+race is decided, so the shard's rows still come from one copy. A replica
+that fails in the race leaves the shard to its primary, its error weighed
+with the primary's should that fail too; a primary that fails in the race
+is a failover. A primary that won and fails later fails over to a fresh
+replica stream. A primary that has sent something and then slows is not
+raced.
 The backend read that opens a `Search` asks the replica of a primary that
 fails on its own too, without a hedge, and reports the failover under
 `QUERY_STAGE_ADMISSION`. A cascade has no backend read.

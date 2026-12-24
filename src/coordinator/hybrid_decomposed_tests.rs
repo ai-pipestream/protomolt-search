@@ -71,6 +71,7 @@ fn two_shard_fanout() -> StreamFanout {
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
         failovers: (0..2).map(|_| None).collect(),
+        races: (0..2).map(|_| None).collect(),
     }
 }
 

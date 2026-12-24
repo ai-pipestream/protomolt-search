@@ -8,6 +8,7 @@ mod identities;
 mod open;
 #[cfg(test)]
 pub(crate) mod open_hooks;
+mod race;
 mod reader;
 mod signals;
 

@@ -57,6 +57,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
         failovers: (0..2).map(|_| None).collect(),
+        races: (0..2).map(|_| None).collect(),
     };
     let run = StreamRun {
         query,

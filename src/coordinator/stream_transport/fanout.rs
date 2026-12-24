@@ -31,6 +31,8 @@ pub(crate) struct StreamFanout {
     /// Per shard, its replica, until the fan-out asks it or no longer needs
     /// it (`failover.rs`).
     pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
+    /// Per shard, its replica while it races the primary (`race.rs`).
+    pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
@@ -129,8 +131,9 @@ impl StreamFanout {
     /// RPC instead of waiting forever. Neither path certifies completion.
     pub(crate) async fn cancel(&mut self) {
         self.send_udp_cancel();
-        let senders: Vec<mpsc::Sender<StreamSearchRequest>> =
+        let mut senders: Vec<mpsc::Sender<StreamSearchRequest>> =
             self.floor_txs.iter_mut().filter_map(Option::take).collect();
+        senders.extend(self.racing_senders());
         send_stream_stops(senders).await;
         self.readers.abort_all();
     }
@@ -138,6 +141,18 @@ impl StreamFanout {
     pub(crate) async fn cancel_with<T>(&mut self, status: Status) -> Result<T, Status> {
         self.cancel().await;
         Err(status)
+    }
+
+    /// Take the request lanes of every racing replica, cancelling each on
+    /// its signal lane.
+    fn racing_senders(&mut self) -> Vec<mpsc::Sender<StreamSearchRequest>> {
+        let races: Vec<_> = self.races.iter_mut().filter_map(Option::take).collect();
+        if let Some(socket) = self.udp_socket.as_deref() {
+            for (token, target) in races.iter().filter_map(|race| race.lane) {
+                self.send_signal(socket, target, crate::stream_signal::encode_cancel(token));
+            }
+        }
+        races.into_iter().map(|race| race.requests).collect()
     }
 
     pub(crate) fn mark_completed(&mut self, shard: usize) {
@@ -173,6 +188,7 @@ impl StreamFanout {
         if let Some(reader) = self.reader_aborts[shard].take() {
             reader.abort();
         }
+        self.primary_won(shard);
     }
 
     /// The next delivery of the merged lane, with a shard's failure as it
@@ -334,12 +350,13 @@ pub(crate) fn closed_after_summary(
 
 impl Drop for StreamFanout {
     fn drop(&mut self) {
-        if self.floor_txs.iter().all(Option::is_none) {
+        if self.floor_txs.iter().all(Option::is_none) && self.races.iter().all(Option::is_none) {
             return;
         }
         self.send_udp_cancel();
-        let senders: Vec<mpsc::Sender<StreamSearchRequest>> =
+        let mut senders: Vec<mpsc::Sender<StreamSearchRequest>> =
             self.floor_txs.iter_mut().filter_map(Option::take).collect();
+        senders.extend(self.racing_senders());
         let readers = std::mem::take(&mut self.readers);
         let send_stops = async move {
             send_stream_stops(senders).await;

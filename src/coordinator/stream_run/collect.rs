@@ -20,12 +20,21 @@ impl StreamRun<'_> {
     ) -> Result<(), Status> {
         self.fanout.admitted().await;
         let deadline = coordinator.fanout_deadline();
+        let mut hedge_at = coordinator
+            .knobs
+            .hedge_delay()
+            .map(|delay| tokio::time::Instant::now() + delay);
         while self.completion.remaining > 0 {
             let result = tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(deadline) => self.time_out(coordinator),
                 inbound = self.fanout.next_inbound() => {
                     inbound.and_then(|inbound| self.inbound(coordinator, inbound))
+                }
+                _ = tokio::time::sleep_until(hedge_at.unwrap_or(deadline)), if hedge_at.is_some() => {
+                    hedge_at = None;
+                    self.hedge_silent_shards();
+                    Ok(())
                 }
             };
             if let Err(status) = result {
@@ -77,17 +86,77 @@ impl StreamRun<'_> {
     fn route(&mut self, inbound: Inbound) -> Option<Inbound> {
         let n = self.completion.summaries.len();
         let tag = inbound.shard();
-        if tag < n {
-            return self.completion.failed_over[tag]
-                .is_none()
-                .then_some(inbound);
+        let (shard, from_replica) = if tag < n {
+            (tag, false)
+        } else {
+            (tag - n, true)
+        };
+        if self.fanout.racing(shard) {
+            return self.race(shard, from_replica, inbound);
         }
-        let shard = tag - n;
-        self.completion.failed_over[shard].as_ref()?;
+        if from_replica != self.completion.by_replica[shard] {
+            return None;
+        }
         if matches!(inbound, Inbound::Message(..)) {
-            self.completion.stashed[shard] = None;
+            self.completion.heard[shard] = true;
+            if from_replica {
+                self.completion.stashed[shard] = None;
+            }
         }
         Some(inbound.retag(shard))
+    }
+
+    /// A delivery while `shard`'s replica races its primary. A message
+    /// decides the race for the copy that sent it. A copy that fails leaves
+    /// the shard to the other: the primary's failure is then a failover, as
+    /// on the unary route, unless it refused the request itself.
+    fn race(&mut self, shard: usize, from_replica: bool, inbound: Inbound) -> Option<Inbound> {
+        let completion = &mut self.completion;
+        match (from_replica, inbound) {
+            (false, Inbound::Failed(_, error))
+                if crate::query_status::replica_may_answer(&error) =>
+            {
+                self.fanout.replica_won(shard);
+                completion.by_replica[shard] = true;
+                completion.failed_over[shard] = Some(error);
+                None
+            }
+            (false, inbound) => {
+                self.fanout.primary_won(shard);
+                completion.heard[shard] = matches!(inbound, Inbound::Message(..));
+                Some(inbound)
+            }
+            (true, inbound @ Inbound::Message(..)) => {
+                self.fanout.replica_won(shard);
+                completion.by_replica[shard] = true;
+                completion.heard[shard] = true;
+                Some(inbound.retag(shard))
+            }
+            (true, Inbound::Failed(_, error)) => {
+                self.fanout.primary_won(shard);
+                completion.replica_error[shard] = Some(error);
+                None
+            }
+            (true, Inbound::Closed(_)) => {
+                self.fanout.primary_won(shard);
+                let closed = Status::internal("the replica closed its stream before answering");
+                completion.replica_error[shard] = Some(closed);
+                None
+            }
+        }
+    }
+
+    /// The hedge delay passed: race the replica of every shard still
+    /// scanning whose primary has sent nothing yet.
+    fn hedge_silent_shards(&mut self) {
+        for shard in 0..self.completion.summaries.len() {
+            let silent = self.completion.scanning(shard)
+                && !self.completion.heard[shard]
+                && !self.completion.by_replica[shard];
+            if silent {
+                self.fanout.hedge(shard, self.completion.last_floor);
+            }
+        }
     }
 
     /// A shard failed. It is marked here, whatever the request then does
@@ -113,6 +182,7 @@ impl StreamRun<'_> {
     fn fail_over(&mut self, shard: usize, error: &Status) -> bool {
         let asked = self.completion.scanning(shard)
             && self.completion.failed_over[shard].is_none()
+            && self.completion.replica_error[shard].is_none()
             && crate::query_status::replica_may_answer(error)
             && self.fanout.fail_over(shard, self.completion.last_floor);
         if asked {
@@ -125,6 +195,7 @@ impl StreamRun<'_> {
     /// set aside, with whether they had raised a floor already shared.
     pub(super) fn set_primary_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
+        self.completion.by_replica[shard] = true;
         let stash = self.collector.take_shard(shard);
         self.completion.pruned_with[shard] = !stash.is_empty() && self.completion.floors_sent > 0;
         self.completion.stashed[shard] = Some(stash);
@@ -133,9 +204,14 @@ impl StreamRun<'_> {
     /// The error a shard ends with: a replica's failure, or its timeout,
     /// is weighed with the primary's failure that sent the fan-out to it.
     fn copy_error(&self, shard: usize, error: &Status) -> Status {
-        match &self.completion.failed_over[shard] {
-            Some(primary) => crate::query_status::both_failed(shard as u32, primary, error),
-            None => error.clone(),
+        let shard_id = shard as u32;
+        match (
+            &self.completion.failed_over[shard],
+            &self.completion.replica_error[shard],
+        ) {
+            (Some(primary), _) => crate::query_status::both_failed(shard_id, primary, error),
+            (None, Some(replica)) => crate::query_status::both_failed(shard_id, error, replica),
+            (None, None) => error.clone(),
         }
     }
 

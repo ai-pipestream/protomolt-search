@@ -149,7 +149,7 @@ impl StreamCompletion {
                     coordinator.shard_answered(ShardReport {
                         shard,
                         stage: QueryStage::Dense,
-                        by_replica: primary_error.is_some(),
+                        by_replica: self.by_replica[shard],
                         rows: summary.emitted,
                         elapsed,
                     });
