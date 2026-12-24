@@ -11,6 +11,7 @@ use crate::pb::{ClusterPlan, HealthRequest, PlacementAction};
 use crate::replication::{LiveChild, LiveReshardState};
 use crate::reshard::{ChildImage, StableReshardOutput};
 
+use super::super::host::node_health;
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild, SplitState};
 use super::{Split, SplitSource};
 
@@ -251,14 +252,17 @@ impl NodeAgent {
             ..Default::default()
         };
         let addr = self.serve_placed(placed).await?;
+        // The image counts the vectors and the documents it holds. The tail
+        // goes by the slots of the child, which a row that lacks one takes too.
+        let health = node_health(&addr).await?;
         Ok(LiveChild {
             addr,
             replica: None,
             hash_lo: child.hash_lo,
             hash_hi: child.hash_hi,
             slot_offset: child.slot_offset,
-            base_vectors: image.num_vectors,
-            base_document_slots: image.num_documents,
+            base_vectors: health.num_vectors,
+            base_document_slots: health.document_slots,
             applied_vectors: 0,
             applied_documents: 0,
         })
