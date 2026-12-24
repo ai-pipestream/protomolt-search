@@ -6,6 +6,7 @@ use tonic::Status;
 
 use super::boosts::{apply_boosts, window_boosts};
 use super::collapse::{fill_projected_groups, page_or_collapse, PageStep, Paged};
+use super::document::expand_groups;
 use super::response::{aggregate_pool, apply_scorer, done, fill_projected, finish_prof};
 use super::run::Run;
 use crate::pb::{QueryHit, QueryResponse};
@@ -62,6 +63,9 @@ pub(super) async fn answer_pool(
             Paged::Deepen(depth) => return Ok(Answer::Deepen(depth)),
             Paged::Done(hits, groups, next, executed) => (hits, groups, next, executed),
         };
+    if let Some(document) = &run.document {
+        expand_groups(coordinator, document, &mut groups).await?;
+    }
     fill_projected(coordinator, &run.projections, &mut hits, &mut run.prof).await?;
     fill_projected_groups(coordinator, &run.projections, &mut groups, &mut run.prof).await?;
     let mut response = done(
