@@ -390,6 +390,14 @@ ranges, or mismatched scoring fingerprints fail loudly.
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
 
+   Call `Flush` on the source directly before this step. Each file of the
+   log has its own write buffer, so the files on disk end at different
+   clocks, and without the flush most baselines of a busy source are refused
+   with `WAL generation clock gap`. The flush is enough while clients write
+   small rows. A document larger than the buffer (8 KiB) goes to disk at
+   once, so stop clients that write many of those until the baseline is
+   built. A refusal changes nothing at the source: flush and build it again.
+
    `--split=N` divides the whole hash space, so this baseline fits a source
    that covers `0..=u64::MAX` (the only shard of its map, or of its
    placement leaf). The live map must still state that range on the
