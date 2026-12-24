@@ -79,6 +79,7 @@ async fn a_date_phrase_returns_the_documents_of_its_interval() {
         ("not later than 2024-03-01", 0..6),
         ("before March 2024", 0..3),
         ("until March 2024", 0..8),
+        ("til March 2024", 0..8),
         ("before 2024", 0..1),
         ("before 3pm on 2024-03-01", 0..4),
         ("2024-03-01T15:00:00Z or earlier", 0..5),
