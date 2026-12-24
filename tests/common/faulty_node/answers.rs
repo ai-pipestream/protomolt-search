@@ -199,3 +199,35 @@ pub(super) fn failed_after_rows(answer: http::Response<Body>, code: Code) -> htt
         Body::new(http_body_util::StreamBody::new(frames))
     })
 }
+
+/// `answer`, a `StreamSearch` answer, up to and with its first batch of
+/// rows, and then nothing more, not even its end. Messages are forwarded
+/// whole however the node's frames split them.
+pub(super) fn stalled_after_rows(answer: http::Response<Body>) -> http::Response<Body> {
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut pending = bytes::BytesMut::new();
+            while let Some(Ok(frame)) = body.frame().await {
+                pending.extend_from_slice(&frame.into_data().expect("rows before the end"));
+                while let Some(prefix) = pending.get(1..5) {
+                    let len = u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
+                    if pending.len() < 5 + len {
+                        break;
+                    }
+                    let message = pending.split_to(5 + len).freeze();
+                    let answer = StreamSearchResponse::decode(&message[5..]).expect("an answer");
+                    let _ = tx
+                        .send(Ok::<_, Status>(http_body::Frame::data(message)))
+                        .await;
+                    if let Some(stream_search_response::Payload::Batch(_)) = answer.payload {
+                        // Holds the call open until the caller drops it.
+                        return tx.closed().await;
+                    }
+                }
+            }
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
