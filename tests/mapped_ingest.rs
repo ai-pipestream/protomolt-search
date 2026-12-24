@@ -101,6 +101,8 @@ mod embedding_binding;
 mod live_and_replay_reshard;
 #[path = "mapped_ingest/live_reshard_late_bind.rs"]
 mod live_reshard_late_bind;
+#[path = "mapped_ingest/live_reshard_vectors_only_child.rs"]
+mod live_reshard_vectors_only_child;
 #[path = "mapped_ingest/live_reshard_sub_range.rs"]
 mod live_reshard_sub_range;
 #[path = "mapped_ingest/planes_and_refusals.rs"]
