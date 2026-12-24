@@ -199,6 +199,7 @@ pub(super) fn validate_tail_sections(
             .get(i + 1)
             .map(|p| p.1)
             .or_else(|| cols.splades.first().map(|s| s.1))
+            .or_else(|| cols.vector_spans.first().map(|s| s.1))
             .unwrap_or(file_len);
         expected_start = validate_term_base_section(
             view,
@@ -217,7 +218,12 @@ pub(super) fn validate_tail_sections(
         let end = off
             .checked_add(*len)
             .ok_or_else(|| invalid("splade section overflow"))?;
-        let expected_end = cols.splades.get(i + 1).map_or(file_len, |s| s.1);
+        let expected_end = cols
+            .splades
+            .get(i + 1)
+            .map(|s| s.1)
+            .or_else(|| cols.vector_spans.first().map(|s| s.1))
+            .unwrap_or(file_len);
         if *off != expected_start || end != expected_end {
             return Err(invalid(format!(
                 "splade {i}: section does not tile the file"
@@ -226,7 +232,57 @@ pub(super) fn validate_tail_sections(
         crate::turbo_bridge::splade::SpladeSectionReader::open(view.bytes_at(*off, *len)?)?;
         expected_start = end;
     }
+    validate_vector_span_sections(ctx, expected_start)
+}
+
+/// Each vector field's span section: 8 bytes per slot, tiling to EOF;
+/// a span is absent `(0, 0)` or a non-empty range that ends inside the
+/// slot's stored text, on UTF-8 character boundaries.
+fn validate_vector_span_sections(
+    ctx: &SectionValidateCtx<'_>,
+    mut expected_start: u64,
+) -> io::Result<u64> {
+    let (view, cols, n_slots) = (ctx.view, ctx.cols, ctx.n_slots);
+    for (i, (field, off)) in cols.vector_spans.iter().enumerate() {
+        let field = String::from_utf8_lossy(field);
+        let end = off + 8 * n_slots;
+        let expected_end = cols.vector_spans.get(i + 1).map_or(view.len(), |s| s.1);
+        if *off != expected_start || end != expected_end {
+            return Err(invalid(format!(
+                "vector field {field:?}: span section does not tile the file"
+            )));
+        }
+        for slot in 0..n_slots {
+            let start = view.u32_at(off + 8 * slot)?;
+            let stop = view.u32_at(off + 8 * slot + 4)?;
+            if (start, stop) == crate::postings::columns::VECTOR_SPAN_ABSENT {
+                continue;
+            }
+            let text = ctx.slot_text(slot)?.ok_or_else(|| {
+                invalid(format!(
+                    "vector field {field:?}: slot {slot} has a span but no stored text"
+                ))
+            })?;
+            let in_text = start < stop
+                && (stop as usize) <= text.len()
+                && is_boundary(text, start as usize)
+                && is_boundary(text, stop as usize);
+            if !in_text {
+                return Err(invalid(format!(
+                    "vector field {field:?}: slot {slot} span [{start}, {stop}) is not a \
+                     character range of its {}-byte stored text",
+                    text.len()
+                )));
+            }
+        }
+        expected_start = end;
+    }
     Ok(expected_start)
+}
+
+/// Whether byte `at` of `text` starts a UTF-8 character or is its end.
+fn is_boundary(text: &[u8], at: usize) -> bool {
+    text.get(at).is_none_or(|&b| (b as i8) >= -0x40)
 }
 
 fn validate_term_base_section(view: &MapView<'_>, check: TermSectionCheck<'_>) -> io::Result<u64> {

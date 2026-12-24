@@ -17,6 +17,47 @@ pub(super) struct Bm25Build<'a> {
     pub(super) vector_path: &'a Path,
     pub(super) schema: &'a ChildSchema<'a>,
     pub(super) transplanted: Option<BTreeMap<u64, Vec<AnalyzedField>>>,
+    /// Source spans by parent id, recorded under `vector_field`.
+    pub(super) spans: SourceSpans<'a>,
+}
+
+/// The source spans a child records: by parent id, under one vector field.
+pub(super) struct SourceSpans<'a> {
+    pub(super) vector_field: &'a str,
+    pub(super) by_parent: BTreeMap<u64, crate::pb::OffsetSpan>,
+}
+
+impl SourceSpans<'_> {
+    /// Record each child row's span: a row takes its parent's.
+    fn record(&self, builder: &mut SpillBuilder, row_parent_ids: &[u64]) -> Result<(), String> {
+        if self.by_parent.is_empty() {
+            return Ok(());
+        }
+        if self.vector_field.is_empty() {
+            return Err(format!(
+                "{} rows carry source spans but the source names no vector field to record \
+                 them under",
+                self.by_parent.len()
+            ));
+        }
+        let mut recorded = 0usize;
+        for (local, parent) in row_parent_ids.iter().enumerate() {
+            let Some(span) = self.by_parent.get(parent) else {
+                continue;
+            };
+            let local =
+                u32::try_from(local).map_err(|_| "a child's rows exceed u32".to_string())?;
+            builder.set_vector_span(self.vector_field, local, (span.start, span.end))?;
+            recorded += 1;
+        }
+        if recorded != self.by_parent.len() {
+            return Err(format!(
+                "{} source spans have no row in the child",
+                self.by_parent.len() - recorded
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Bm25Build<'_> {
@@ -60,6 +101,7 @@ impl Bm25Build<'_> {
             }
             i = end;
         }
+        self.spans.record(&mut builder, &mapped.row_parent_ids)?;
         // The children stay bound to the plan the parents were written
         // under, and to the derived-column declaration (the kind-15
         // entry); replay must not launder either away.
@@ -244,6 +286,14 @@ pub(in crate::reshard) fn write_store_range(
     let transposes = super::super::reconstruct::transpose_segment(reader, &context)?;
     let mut rows = Vec::new();
     let mut parent_of_local = BTreeMap::new();
+    let span_fields: Vec<&str> = reader.vector_span_fields().collect();
+    if span_fields.len() > 1 {
+        return Err(format!(
+            "split child store: source spans for vector fields {span_fields:?}; a shard has one"
+        ));
+    }
+    let vector_field = span_fields.first().copied().unwrap_or("");
+    let mut spans = BTreeMap::new();
     let mut transplanted: BTreeMap<u64, Vec<AnalyzedField>> = BTreeMap::new();
     for row in lo..hi {
         if Bm25Index::text(reader, row).is_none() {
@@ -257,6 +307,9 @@ pub(in crate::reshard) fn write_store_range(
             super::super::reconstruct::transposed_fields(&transposes, row, &context)?,
         );
         parent_of_local.insert(local, parent);
+        if let Some((start, end)) = reader.vector_span(vector_field, row) {
+            spans.insert(parent, crate::pb::OffsetSpan { start, end });
+        }
         rows.push((local, doc));
     }
     let mapped = MappedDocuments {
@@ -279,6 +332,10 @@ pub(in crate::reshard) fn write_store_range(
         vector_path: stem,
         schema: &schema,
         transplanted: Some(transplanted),
+        spans: SourceSpans {
+            vector_field,
+            by_parent: spans,
+        },
     }
     .write(mapped, &mut no_analyze)
 }
