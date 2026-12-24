@@ -176,4 +176,17 @@ mod tests {
         let none = of(&version(&[]), &[]);
         assert_eq!(none.retired(&ALL), gone(&[]));
     }
+
+    /// Children are known by their place. After one came or went, a place can
+    /// be another child's, also when as many answer as before.
+    #[test]
+    fn a_relay_with_other_children_accounts_for_no_rows() {
+        let since = version(&[(0, b"a"), (1, b"b")]);
+        for children in [2, 4] {
+            let mut versions = RowsVersions::new(children, &since);
+            versions.answer(0, b"a".to_vec(), gone(&[]));
+            versions.answer(1, b"b".to_vec(), gone(&[]));
+            assert_eq!(versions.retired(&[false; 4]), None, "{children} children");
+        }
+    }
 }
