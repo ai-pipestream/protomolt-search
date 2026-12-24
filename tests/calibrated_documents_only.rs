@@ -2,20 +2,25 @@
 //! itself before and after a restart: it keeps the vector calibration it
 //! got, and it refuses vectors for the documents it has sealed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use pipestream_search::analyzer::{analyze_batch_streams, body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::harness::{
     embedded_backend_request, fit_calibration, serve_node, test_embedding, unit_vectors,
 };
+use pipestream_search::hnsw::{HnswConfig, HNSW};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::install_snapshot_from_request::Source;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
-    AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, DeleteDocumentsRequest,
-    FlushRequest, HealthRequest, InstallSnapshotFromRequest,
+    AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, ConfigureVectorBackendRequest,
+    DeleteDocumentsRequest, FlushRequest, HealthRequest, InstallSnapshotFromRequest,
+    VectorBackendConfig,
 };
 use pipestream_search::reshard::{resolve_gen, split_logs_with, SplitRequest};
+use pipestream_search::vector::EMBEDDED_TURBOVEC;
+use pipestream_search::wal;
 use tonic::transport::Channel;
 
 #[path = "common/scratch.rs"]
@@ -42,6 +47,11 @@ fn config(index: &Path) -> NodeConfig {
     }
 }
 
+fn calibration() -> ConfigureVectorBackendRequest {
+    let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
+    embedded_backend_request(DIM, 4, &shift, &scale)
+}
+
 /// The shard at `directory`, opened and served.
 struct Shard {
     addr: String,
@@ -62,10 +72,22 @@ impl Shard {
     }
 
     async fn calibrate(&mut self) {
-        let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
-        let backend = embedded_backend_request(DIM, 4, &shift, &scale);
-        let configured = self.client.configure_vector_backend(backend).await;
-        configured.unwrap();
+        self.try_calibrate().await.unwrap();
+    }
+
+    async fn try_calibrate(&mut self) -> Result<(), tonic::Status> {
+        let configured = self.client.configure_vector_backend(calibration());
+        configured.await.map(|_| ())
+    }
+
+    async fn compact_without_the_first_row(&mut self) {
+        let delete = DeleteDocumentsRequest {
+            doc_ids: vec![0],
+            ..Default::default()
+        };
+        self.client.delete_documents(delete).await.unwrap();
+        let compact = CompactShardRequest::default();
+        self.client.compact_shard(compact).await.unwrap();
     }
 
     async fn add_documents(&mut self, count: usize) {
@@ -106,7 +128,7 @@ impl Shard {
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{when}");
         let refused = refused.message();
         assert!(
-            refused.contains("sealed in segments without vectors"),
+            refused.contains("sealed in segments without vectors, so this shard takes no vector"),
             "{when}: {refused}"
         );
         assert_eq!(self.says().await, before, "{when}, after the refusal");
@@ -132,6 +154,7 @@ enum Calibrated {
     First,
     /// After its documents were sealed.
     Last,
+    LastAndFlushed,
 }
 
 /// A shard with two sealed documents and no vector.
@@ -145,19 +168,33 @@ async fn documents_alone(directory: &Path, calibrated: Calibrated) -> Shard {
     }
     shard.add_documents(2).await;
     shard.flush().await;
-    if calibrated == Calibrated::Last {
+    if matches!(calibrated, Calibrated::Last | Calibrated::LastAndFlushed) {
         shard.calibrate().await;
+    }
+    if calibrated == Calibrated::LastAndFlushed {
         shard.flush().await;
     }
     shard
 }
 
-const EVERY_ORDER: [Calibrated; 4] = [
+const EVERY_ORDER: [Calibrated; 5] = [
     Calibrated::Never,
     Calibrated::FirstAndFlushed,
     Calibrated::First,
     Calibrated::Last,
+    Calibrated::LastAndFlushed,
 ];
+
+const EITHER_SIDE: [Calibrated; 3] = [
+    Calibrated::First,
+    Calibrated::Last,
+    Calibrated::LastAndFlushed,
+];
+
+/// The generation of the log of the shard in `directory`.
+fn generation(directory: &Path) -> PathBuf {
+    resolve_gen(&wal::wal_dir(&directory.join("shard"))).unwrap()
+}
 
 #[tokio::test]
 async fn a_shard_of_documents_alone_is_the_same_after_a_restart() {
@@ -200,18 +237,48 @@ async fn a_calibration_after_the_documents_counts_their_places_at_once() {
 
 #[tokio::test]
 async fn a_compaction_of_documents_alone_keeps_the_calibration() {
-    let directory = directory("compaction");
-    let mut shard = documents_alone(&directory, Calibrated::First).await;
-    let before = shard.says().await;
-    let delete = DeleteDocumentsRequest {
-        doc_ids: vec![0],
-        ..Default::default()
-    };
-    shard.client.delete_documents(delete).await.unwrap();
-    let compact = CompactShardRequest::default();
-    shard.client.compact_shard(compact).await.unwrap();
+    for calibrated in EITHER_SIDE {
+        let directory = directory("compaction");
+        let mut shard = documents_alone(&directory, calibrated).await;
+        let before = shard.says().await;
+        shard.compact_without_the_first_row().await;
 
-    let compacted = shard.says().await;
+        let compacted = shard.says().await;
+        let expected = Says {
+            vectors: 1,
+            exact: (true, 1),
+            documents: 1,
+            live: 1,
+            ..before
+        };
+        assert_eq!(compacted, expected, "{calibrated:?}");
+        shard.add_documents(1).await;
+        shard.flush().await;
+        let grown = shard.says().await;
+        assert_eq!((grown.vectors, grown.exact), (2, (true, 2)));
+        let mut reopened = Shard::open(&directory).await.unwrap();
+        assert_eq!(reopened.says().await, grown, "{calibrated:?}");
+    }
+}
+
+/// The first vector sets up the vectors of a shard whose provider needs no
+/// calibration, and it comes after its document. A compaction builds from
+/// the log, so the log has to say how they are stored.
+#[tokio::test]
+async fn a_shard_whose_first_vector_follows_its_document_compacts() {
+    let directory = directory("first-vector");
+    let config = NodeConfig {
+        vector_backend: HNSW.to_string(),
+        ..config(&directory.join("shard"))
+    };
+    let mut shard = Shard::serve(config).await.unwrap();
+    shard.add_documents(2).await;
+    let vectors = AddVectorsRequest::vectors_only(unit_vectors(2, DIM, 3), DIM as u32);
+    let vectors = tokio_stream::iter([vectors]);
+    shard.client.add_vectors(vectors).await.unwrap();
+    shard.flush().await;
+    let before = shard.says().await;
+    shard.compact_without_the_first_row().await;
     let expected = Says {
         vectors: 1,
         exact: (true, 1),
@@ -219,13 +286,105 @@ async fn a_compaction_of_documents_alone_keeps_the_calibration() {
         live: 1,
         ..before
     };
-    assert_eq!(compacted, expected);
-    shard.add_documents(1).await;
-    shard.flush().await;
-    let grown = shard.says().await;
-    assert_eq!((grown.vectors, grown.exact), (2, (true, 2)));
-    let mut reopened = Shard::open(&directory).await.unwrap();
-    assert_eq!(reopened.says().await, grown);
+    assert_eq!(shard.says().await, expected);
+}
+
+/// An earlier build left the calibration out of a log that held documents.
+#[tokio::test]
+async fn a_start_completes_the_log_of_an_earlier_build() {
+    let directory = directory("earlier-build");
+    let mut shard = documents_alone(&directory, Calibrated::LastAndFlushed).await;
+    let before = shard.says().await;
+    let generation = generation(&directory);
+    let mut manifest = wal::read_manifest(&generation).unwrap();
+    manifest.dim = 0;
+    manifest.vector_config_format = String::new();
+    manifest.vector_config_payload = Vec::new();
+    wal::write_manifest(&generation, &manifest).unwrap();
+
+    let mut shard = Shard::open(&directory).await.unwrap();
+    assert_eq!(shard.says().await, before);
+    shard.compact_without_the_first_row().await;
+    assert_eq!(shard.says().await.fingerprint, before.fingerprint);
+}
+
+/// The two files that hold a calibration: the manifest of the log and,
+/// written after it, the vector index without a row.
+#[tokio::test]
+async fn a_calibration_that_is_not_on_disk_is_refused() {
+    for sealed in [0, 2] {
+        let directory = directory("no-disk");
+        let mut shard = Shard::open(&directory).await.unwrap();
+        if sealed > 0 {
+            shard.add_documents(sealed).await;
+            shard.flush().await;
+        }
+        let before = shard.says().await;
+        for file in [
+            wal::manifest_path(&generation(&directory)),
+            directory.join("shard"),
+        ] {
+            let away = directory.join("away");
+            let held = file.exists();
+            if held {
+                std::fs::rename(&file, &away).unwrap();
+            }
+            // No file can take the place of a directory.
+            std::fs::create_dir(&file).unwrap();
+            let refused = shard.try_calibrate().await.unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::Internal, "{refused}");
+            let name = file.file_name().unwrap().to_str().unwrap();
+            assert!(refused.message().contains(name), "{refused}");
+            assert_eq!(shard.says().await, before, "{name}, {sealed} documents");
+            std::fs::remove_dir(&file).unwrap();
+            if held {
+                std::fs::rename(&away, &file).unwrap();
+            }
+        }
+        shard.calibrate().await;
+        let calibrated = shard.says().await;
+        assert_eq!(calibrated.dim as usize, DIM);
+        let mut reopened = Shard::open(&directory).await.unwrap();
+        assert_eq!(reopened.says().await, calibrated, "{sealed} documents");
+    }
+}
+
+/// The file grows with the dimension, and a shard of documents alone
+/// flushes as often as any other.
+#[tokio::test]
+async fn a_flush_leaves_the_calibration_on_disk_as_it_is() {
+    let hnsw = HnswConfig::default().backend_config().unwrap();
+    let hnsw = ConfigureVectorBackendRequest {
+        dim: DIM as u32,
+        config: Some(VectorBackendConfig {
+            backend_kind: hnsw.backend_kind,
+            config_format: hnsw.config_format,
+            payload: hnsw.payload,
+        }),
+    };
+    for (name, configuration) in [(HNSW, hnsw), (EMBEDDED_TURBOVEC, calibration())] {
+        let directory = directory("rewrite");
+        let mut settings = config(&directory.join("shard"));
+        settings.vector_backend = name.to_string();
+        let mut shard = Shard::serve(settings).await.unwrap();
+        let configured = shard.client.configure_vector_backend(configuration).await;
+        configured.unwrap();
+        shard.add_documents(1).await;
+        shard.flush().await;
+        let image = directory.join("shard");
+        let long_ago = SystemTime::UNIX_EPOCH;
+        let file = std::fs::File::options().write(true).open(&image).unwrap();
+        file.set_modified(long_ago).unwrap();
+        for _ in 0..2 {
+            shard.add_documents(1).await;
+            shard.flush().await;
+            let modified = image.metadata().unwrap().modified().unwrap();
+            assert_eq!(modified, long_ago, "{name}");
+        }
+        std::fs::remove_file(&image).unwrap();
+        shard.flush().await;
+        assert!(image.exists(), "{name}: a lost file is written again");
+    }
 }
 
 /// With retained prefixes too: only a row with a vector has any to retain.
@@ -258,31 +417,32 @@ async fn a_snapshot_of_documents_alone_installs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_children_of_documents_alone_keep_the_calibration() {
-    let directory = directory("split");
-    let mut source = documents_alone(&directory, Calibrated::First).await;
-    let parent = source.says().await;
-    let log = pipestream_search::wal::wal_dir(&directory.join("shard"));
-    let (gens, out) = ([resolve_gen(&log).unwrap()], directory.join("children"));
     let runtime = tokio::runtime::Handle::current();
-    let split = split_logs_with(&SplitRequest::new(&gens, 2, &out), &mut |documents| {
-        let analyzed = analyze_batch_streams(NATIVE_ANALYSIS_BACKEND, documents, 1);
-        tokio::task::block_in_place(|| runtime.block_on(analyzed)).map_err(|e| e.to_string())
-    });
+    for calibrated in EITHER_SIDE {
+        let directory = directory("split");
+        let mut source = documents_alone(&directory, calibrated).await;
+        let parent = source.says().await;
+        let (gens, out) = ([generation(&directory)], directory.join("children"));
+        let split = split_logs_with(&SplitRequest::new(&gens, 2, &out), &mut |documents| {
+            let analyzed = analyze_batch_streams(NATIVE_ANALYSIS_BACKEND, documents, 1);
+            tokio::task::block_in_place(|| runtime.block_on(analyzed)).map_err(|e| e.to_string())
+        });
 
-    let mut documents = 0;
-    for image in split.unwrap().children {
-        let mut child = Shard::serve(config(&image.vector_path)).await.unwrap();
-        let says = child.says().await;
-        let rows = says.documents;
-        documents += rows;
-        let expected = Says {
-            vectors: rows,
-            exact: (true, rows),
-            documents: rows,
-            live: rows,
-            ..parent.clone()
-        };
-        assert_eq!(says, expected);
+        let mut documents = 0;
+        for image in split.unwrap().children {
+            let mut child = Shard::serve(config(&image.vector_path)).await.unwrap();
+            let says = child.says().await;
+            let rows = says.documents;
+            documents += rows;
+            let expected = Says {
+                vectors: rows,
+                exact: (true, rows),
+                documents: rows,
+                live: rows,
+                ..parent.clone()
+            };
+            assert_eq!(says, expected, "{calibrated:?}");
+        }
+        assert_eq!(documents, parent.documents, "{calibrated:?}");
     }
-    assert_eq!(documents, parent.documents);
 }
