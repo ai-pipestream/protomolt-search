@@ -54,6 +54,9 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut known = vec![false; scope.column_count()];
+        // A row kept from a shard that stopped answering has lineage only
+        // that shard knows; without it the row would leave its group.
+        self.refuse_kept_rows(ids, "lineage")?;
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
@@ -62,6 +65,11 @@ impl CoordinatorServiceImpl {
                 Some(owners) => owners.get(&shard).map_or(&[][..], Vec::as_slice),
             };
             if by_shard.is_some() && requested.is_empty() && self.document_visibility.is_none() {
+                continue;
+            }
+            // Every row left is on a shard the request still asks, unless
+            // the caller named this shard as an owner.
+            if self.shard_lost(shard) && (by_shard.is_none() || requested.is_empty()) {
                 continue;
             }
             let claim = self
@@ -95,24 +103,36 @@ impl CoordinatorServiceImpl {
                 .map_err(|e| Status::internal(format!("lineage task failed: {e}")))??;
             self.check_read_view(shard, &scope, &response, &mut known)?;
             selection.validate_echo(&response.fields)?;
-            for resolved in response.parents {
-                selection.validate_row(&resolved)?;
-                if !requested.contains(&resolved.doc_id) {
-                    return Err(Status::failed_precondition(
-                        "lineage response returned an unrequested row",
-                    ));
-                }
-                if out
-                    .insert(resolved.doc_id, (resolved.parent_id, resolved.group_id))
-                    .is_some()
-                {
-                    return Err(Status::failed_precondition(
-                        "lineage response returned duplicate row ownership",
-                    ));
-                }
-            }
+            take_rows(response.parents, selection, &requested, &mut out)?;
         }
         self.check_visibility_columns(&known)?;
         Ok(out)
     }
+}
+
+/// Add one shard's rows to `out`: each asked of that shard, and none
+/// another shard already answered for.
+fn take_rows(
+    rows: Vec<crate::pb::ResolvedParent>,
+    selection: &crate::lineage::LineageSelection,
+    requested: &std::collections::HashSet<u64>,
+    out: &mut HashMap<u64, (u64, u64)>,
+) -> Result<(), Status> {
+    for resolved in rows {
+        selection.validate_row(&resolved)?;
+        if !requested.contains(&resolved.doc_id) {
+            return Err(Status::failed_precondition(
+                "lineage response returned an unrequested row",
+            ));
+        }
+        if out
+            .insert(resolved.doc_id, (resolved.parent_id, resolved.group_id))
+            .is_some()
+        {
+            return Err(Status::failed_precondition(
+                "lineage response returned duplicate row ownership",
+            ));
+        }
+    }
+    Ok(())
 }

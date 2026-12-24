@@ -13,8 +13,8 @@ use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
-    search_shard_response, stream_search_request, FloorUpdate, SearchShardResponse,
-    StreamSearchRequest,
+    search_shard_response, stream_search_request, stream_search_response, FloorUpdate,
+    SearchShardResponse, StreamSearchRequest, StreamSearchResponse,
 };
 use pipestream_search::MAX_MESSAGE_BYTES;
 use prost::Message;
@@ -29,11 +29,15 @@ enum Fault {
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
     Hang,
+    /// Pass the call to the node once the test heals it.
+    Hold,
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
     /// Pass the node's answer up to its first row batch, then say nothing.
     StallAfterRows,
+    /// Pass a `StreamSearch` call's rows on and fail it at its summary.
+    RowsThenFail(Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -72,6 +76,7 @@ struct Plan {
 pub struct Faults {
     plan: Arc<Mutex<Plan>>,
     arrived: Arc<tokio::sync::Notify>,
+    healed: Arc<tokio::sync::Notify>,
 }
 
 impl Faults {
@@ -106,7 +111,8 @@ impl Faults {
             .insert("SearchShard", Fault::FloorFirst(fault));
     }
 
-    async fn wait_for_calls(&self, rpc: &str, calls: usize) {
+    /// Wait until `calls` calls of the RPC named `rpc` have arrived.
+    pub async fn wait_for_calls(&self, rpc: &str, calls: usize) {
         loop {
             let arrival = self.arrived.notified();
             if self.calls(rpc) >= calls {
@@ -142,6 +148,22 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::Hang);
     }
 
+    /// Hold every call of the RPC named `rpc` back from the node until
+    /// [`Faults::heal`], which lets the held ones go on.
+    pub fn hold(&self, rpc: &'static str) {
+        self.plan().by_rpc.insert(rpc, Fault::Hold);
+    }
+
+    async fn let_go(&self, rpc: &str) {
+        loop {
+            let healed = self.healed.notified();
+            if !matches!(self.plan().by_rpc.get(rpc), Some(Fault::Hold)) {
+                return;
+            }
+            healed.await;
+        }
+    }
+
     /// Break every call of the RPC named `rpc` in transit until
     /// [`Faults::heal`]: the answer starts and its stream is then reset, as
     /// when a node dies in the middle of a call. The caller gets no status
@@ -167,6 +189,14 @@ impl Faults {
             .insert("StreamSearch", Fault::StallAfterRows);
     }
 
+    /// Pass the rows of every `StreamSearch` call on and fail the call with
+    /// `code` in place of its first summary, until [`Faults::heal`]: a node
+    /// that stops before it certifies the scan its rows came from.
+    pub fn rows_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(code);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
     /// arrives, until [`Faults::heal`]: a node that is slow before its work.
     pub fn slow_start(&self, rpc: &'static str, delay: std::time::Duration) {
@@ -186,6 +216,8 @@ impl Faults {
         let mut plan = self.plan();
         plan.every_call = None;
         plan.by_rpc.clear();
+        drop(plan);
+        self.healed.notify_waiters();
     }
 
     /// The identity window each `StreamSearch` call the node read opened
@@ -289,6 +321,39 @@ fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Bod
     })
 }
 
+/// A `StreamSearch` answer cut before its first summary and failed there
+/// with `code`.
+fn rows_then_failed(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = body.frame().await {
+                let Ok(data) = frame.into_data() else { break };
+                let rows = leading_messages(&data, |message| {
+                    StreamSearchResponse::decode(message).is_ok_and(|answer| {
+                        !matches!(
+                            answer.payload,
+                            Some(stream_search_response::Payload::Summary(_))
+                        )
+                    })
+                });
+                let cut = rows < data.len();
+                let sent = Ok::<_, Status>(http_body::Frame::data(data.slice(..rows)));
+                if tx.send(sent).await.is_err() {
+                    return;
+                }
+                if cut {
+                    break;
+                }
+            }
+            let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
+
 /// `answer` with everything after its leading floor updates held back by
 /// `delay`: the floors go out as the node sends them, and the rest of the
 /// answer waits, though the node sent it in the same frame.
@@ -326,19 +391,22 @@ fn slow_answer(answer: http::Response<Body>, delay: std::time::Duration) -> http
 
 /// How many bytes of whole `SearchShard` floor updates `frame` opens with.
 fn leading_floors(frame: &[u8]) -> usize {
+    leading_messages(frame, |message| {
+        SearchShardResponse::decode(message).is_ok_and(|answer| {
+            matches!(
+                answer.payload,
+                Some(search_shard_response::Payload::FloorUpdate(_))
+            )
+        })
+    })
+}
+
+/// How many bytes of whole messages that `wanted` accepts `frame` opens with.
+fn leading_messages(frame: &[u8], wanted: impl Fn(&[u8]) -> bool) -> usize {
     let mut at = 0;
     while let Some(prefix) = frame.get(at + 1..at + 5) {
         let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
-        let message = frame.get(at + 5..end);
-        let floor = message
-            .and_then(|message| SearchShardResponse::decode(message).ok())
-            .is_some_and(|answer| {
-                matches!(
-                    answer.payload,
-                    Some(search_shard_response::Payload::FloorUpdate(_))
-                )
-            });
-        if !floor {
+        if !frame.get(at + 5..end).is_some_and(&wanted) {
             break;
         }
         at = end;
@@ -413,6 +481,9 @@ fn stalled_after_rows(answer: http::Response<Body>) -> http::Response<Body> {
     })
 }
 
+/// The error text of a call [`Faults::rows_then_fail`] failed.
+pub const FAILED_AFTER_ROWS: &str = "failed-after-its-rows-by-the-test";
+
 #[derive(Clone)]
 struct Faulty<S> {
     node: S,
@@ -453,6 +524,13 @@ where
                 Box::pin(async move { Ok(refused.into_http()) })
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
+            Some(Fault::Hold) => {
+                let (faults, answer) = (self.faults.clone(), self.node.call(request));
+                Box::pin(async move {
+                    faults.let_go(&rpc).await;
+                    answer.await
+                })
+            }
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
@@ -462,6 +540,10 @@ where
             Some(Fault::StallAfterRows) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
+            }
+            Some(Fault::RowsThenFail(code)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(rows_then_failed(answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);

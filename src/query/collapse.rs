@@ -182,6 +182,8 @@ pub(super) async fn page_or_collapse(
     } else {
         collapse.inner_hits.max(1) as usize
     };
+    // A shard the request went on without may hold more of any group.
+    let whole = step.base.coordinator.answer_is_whole();
     let mut out_groups = Vec::with_capacity(page_reps.len());
     for rep in &page_reps {
         let g = grouped.index[keys.get(&rep.doc_id).expect("a representative has a key")];
@@ -194,7 +196,7 @@ pub(super) async fn page_or_collapse(
         out_groups.push(crate::pb::QueryGroup {
             key: Some(key.to_value()),
             hits: listed_hits,
-            complete: pool_hits >= listed || !pool_full,
+            complete: whole && (pool_hits >= listed || !pool_full),
             pool_hits: pool_hits as u32,
             document_chunks: 0,
             pool_missed_best_chunk: false,
