@@ -274,7 +274,13 @@ fn a_group_bounds_its_should_count_on_both_sides() {
     const SLOTS: usize = 130;
     let matches = |slot: usize| (slot % 8).count_ones() as usize;
     let clauses: Vec<Bits> = (0..3)
-        .map(|c| Bits::from_bools(&(0..SLOTS).map(|s| s % 8 >> c & 1 == 1).collect::<Vec<_>>()))
+        .map(|c| {
+            Bits::from_bools(
+                &(0..SLOTS)
+                    .map(|s| ((s % 8) >> c) & 1 == 1)
+                    .collect::<Vec<_>>(),
+            )
+        })
         .collect();
     let live = Bits::from_bools(&(0..SLOTS).map(|slot| slot != 9).collect::<Vec<_>>());
     let must = Bits::from_bools(&(0..SLOTS).map(|slot| slot % 3 == 0).collect::<Vec<_>>());
