@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::split_inputs::{replay_clocked, SplitInputs, BEFORE_CUTOFF};
+use super::split_inputs::{replay_clocked, SplitInputs, AFTER_CUTOFF, BEFORE_CUTOFF};
 use super::*;
 use crate::pb::wal::wal_record::Op;
 use crate::pb::wal::{LoggedAddVectors, LoggedBinding};
@@ -236,4 +236,29 @@ fn a_bind_logged_before_the_last_cutoff_is_in_the_baseline() {
     let clocks: Vec<u64> = cutoffs.iter().map(|cut| cut.high_watermark).collect();
     assert_eq!(clocks, [0, 1], "the Bind is below the last cutoff");
     assert_eq!(inputs.binding, Some(binding()));
+}
+
+/// Each of several inputs can take a row after its own cutoff and before it
+/// is read. The live tail brings that row, so the baseline is without it.
+#[test]
+fn a_row_logged_after_the_cutoff_of_any_input_is_not_in_the_baseline() {
+    let dir = Directory::new();
+    let logs = [0, 1].map(|shard| dir.log(shard, Vec::new()));
+    let gens = logs.each_ref().map(|log| log.dir().to_path_buf());
+    let mut inputs = SplitInputs::check(&gens, "stable split", false).unwrap();
+    let [mut write_first, write_last] = logs.map(|mut log| {
+        move || {
+            log.append(vector()).unwrap();
+            log.flush().unwrap();
+        }
+    });
+    AFTER_CUTOFF.set(Some(Box::new(move || {
+        write_first();
+        AFTER_CUTOFF.set(Some(Box::new(write_last)));
+    })));
+
+    let (replay, cutoffs) = replay_clocked(&mut inputs, &gens, false).unwrap();
+    assert!(AFTER_CUTOFF.take().is_none(), "both inputs took a row");
+    let clocks: Vec<u64> = cutoffs.iter().map(|cut| cut.high_watermark).collect();
+    assert_eq!((clocks, replay.vectors.len()), (vec![0, 0], 0));
 }

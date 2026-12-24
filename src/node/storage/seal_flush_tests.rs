@@ -70,12 +70,15 @@ impl Fixture {
             .unwrap();
     }
 
-    fn sealed_rows(&self) -> u64 {
+    fn catalog(&self) -> crate::segments::SegmentSetManifest {
         let root = segments_root(self.config.index_path.as_ref().unwrap());
-        let manifest = crate::segments::SegmentCatalog::read_manifest(&root)
+        crate::segments::SegmentCatalog::read_manifest(&root)
             .unwrap()
-            .expect("a flushed shard has a catalog");
-        manifest.segments.iter().map(|s| s.rows).sum()
+            .expect("a flushed shard has a catalog")
+    }
+
+    fn sealed_rows(&self) -> u64 {
+        self.catalog().segments.iter().map(|s| s.rows).sum()
     }
 
     /// Drop the node without removing its directory: a crash, after
@@ -176,13 +179,18 @@ async fn a_flush_refused_for_its_vector_index_seals_nothing() {
         let mut guard = write_shard(&fixture.node.state);
         let backend = guard.index.as_ref().unwrap().backend_config().unwrap();
         guard.index = Some(VectorIndex::from_backend_config(DIM, &backend).unwrap());
+        guard.mapped_binding = Some(crate::postings::StoredBinding {
+            plan_fingerprint: "plan".into(),
+            ..Default::default()
+        });
     }
 
     let refused = [
         fixture.node.flush_index().map(|_| ()),
         fixture.node.seal_tail().map(|_| ()),
     ];
-    assert_eq!(fixture.sealed_rows(), 1, "the catalog is as it was");
+    let catalog = fixture.catalog();
+    assert_eq!((catalog.segments.len(), catalog.binding), (1, None));
     for refused in refused {
         let refused = refused.unwrap_err();
         assert!(
