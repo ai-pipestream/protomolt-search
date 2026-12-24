@@ -30,6 +30,12 @@ heap tail adopts the generation binding. Removing the final deleted segment
 preserves the binding by publishing format 2; removing live rows without
 replacement outputs refuses.
 
+A split or merge publishes its inputs' binding in every child's catalog, a
+child without rows included. A node that opens a bound catalog without rows
+over a log that holds no `Bind` record appends one: that log counts as the
+shard's whole history, so a later split or a replica replays the binding ahead
+of the rows.
+
 Node compaction retains the binding in the rewritten WAL and resulting image
 or catalog even when every row is deleted. The closing flush replaces the
 retired FP32 sidecar with an empty one and saves the empty provider image, so

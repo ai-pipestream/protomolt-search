@@ -323,7 +323,10 @@ the same split:
    row without a stable key refuses by name (legacy rows are rebuilt
    before a live split). The images move into the children's placed
    directories and each child opens on a fresh listener with
-   `installed = true`, exactly as a placed replica does.
+   `installed = true`, exactly as a placed replica does. A source bound
+   to a mapping before the cutoff gives every child its binding here, a
+   child without rows included, and that child logs the binding when it
+   opens: its log then holds everything a later split or replica needs.
 3. Tail: `replication::catch_up_children_once` streams the source's log
    after the baseline cutoff and applies each record to the child its
    key routes to, until the children are within `--replica-lag-bound`.

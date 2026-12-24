@@ -236,7 +236,7 @@ pub fn split_placement_logs_with(
         }
     }
     Ok(PlacementReshardOutput {
-        images: super::child_catalog::sealed(&inputs.manifest, inputs.next_generation()?, out)?,
+        images: inputs.seal(out)?,
         source_cutoffs,
         ranges: request.children.to_vec(),
         default_child: request.default_child,

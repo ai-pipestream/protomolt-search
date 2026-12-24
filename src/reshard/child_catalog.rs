@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::live_docs::LiveDocs;
-use crate::postings::{Bm25Reader, Bm25Store, ColumnKind};
+use crate::postings::{Bm25Reader, Bm25Store, ColumnKind, StoredBinding};
 use crate::segments::{SegmentCatalog, SegmentSource};
 
 use super::{ChildImage, ReshardOutput};
@@ -13,14 +13,16 @@ use super::{ChildImage, ReshardOutput};
 /// segment; the image then names the catalog the way a tree split's
 /// segmented child does: `vector_path` is the child's index path,
 /// `exact_vector_path` its catalog root, and no loose sidecar remains.
+/// `binding` is the inputs' mapped-plan binding.
 pub(super) fn sealed(
     manifest: &crate::wal::WalManifest,
+    binding: Option<&StoredBinding>,
     generation: u64,
     mut children: Vec<ChildImage>,
 ) -> Result<ReshardOutput, String> {
     let layers = sibling_layers(&children)?;
     for image in &mut children {
-        seal_child_catalog(image, generation, manifest, &layers)?;
+        seal_child_catalog(image, generation, manifest, binding, &layers)?;
     }
     Ok(ReshardOutput {
         generation,
@@ -65,6 +67,7 @@ fn seal_child_catalog(
     image: &mut ChildImage,
     generation: u64,
     manifest: &crate::wal::WalManifest,
+    binding: Option<&StoredBinding>,
     layers: &FieldLayers,
 ) -> Result<(), String> {
     let root = crate::node::segments_root(&image.vector_path);
@@ -111,6 +114,11 @@ fn seal_child_catalog(
             .flatten()
         {
             remove_if_present(path)?;
+        }
+        // The live tail starts past the source's Bind record, and a shard
+        // that takes rows unbound can never be bound.
+        if let Some(binding) = binding {
+            catalog.publish_binding(binding)?;
         }
     }
     image.exact_vector_path = root;

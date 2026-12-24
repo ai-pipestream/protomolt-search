@@ -68,8 +68,12 @@ impl NodeServiceImpl {
                     }
                 }
             }
+            let logged = guard.mapped_binding.is_some();
             guard.mapped_binding = persisted.or_else(|| guard.mapped_binding.clone());
             guard.bm25 = store;
+            if !logged {
+                Self::log_catalog_binding(&mut guard);
+            }
             guard.advance_stats_epoch();
         }
         self

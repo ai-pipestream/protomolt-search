@@ -2,6 +2,21 @@
 
 use crate::node::*;
 
+fn log_binding(wal: &mut Option<WalWriter>, binding: &crate::postings::StoredBinding) {
+    wal_append_or_degrade(
+        wal,
+        wal_record::Op::Bind(crate::pb::wal::LoggedBinding {
+            plan_fingerprint: binding.plan_fingerprint.clone(),
+            body_path: binding.body_path.clone(),
+            materialize_sha: binding.materialize_sha.clone(),
+            analysis_sha: binding.analysis_sha.clone(),
+            analysis_contract: binding.analysis_contract.clone(),
+            vector_binding: binding.vector_binding.clone(),
+            index_contract: binding.index_contract.clone(),
+        }),
+    );
+}
+
 impl NodeServiceImpl {
     /// Validate one mapped bind against this shard: derive the plan
     /// (derivation is deterministic, so both sides compute it
@@ -317,21 +332,24 @@ impl NodeServiceImpl {
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));
         }
-        wal_append_or_degrade(
-            &mut guard.wal,
-            wal_record::Op::Bind(crate::pb::wal::LoggedBinding {
-                plan_fingerprint: incoming.plan_fingerprint.clone(),
-                body_path: incoming.body_path.clone(),
-                materialize_sha: incoming.materialize_sha.clone(),
-                analysis_sha: incoming.analysis_sha.clone(),
-                analysis_contract: incoming.analysis_contract.clone(),
-                vector_binding: incoming.vector_binding.clone(),
-                index_contract: incoming.index_contract.clone(),
-            }),
-        );
+        log_binding(&mut guard.wal, &incoming);
         guard.mapped_binding = Some(incoming);
         guard.advance_stats_epoch();
         Ok(())
+    }
+
+    /// Log the binding a shard without rows took from its catalog. The log
+    /// of such a shard counts as its whole history: a split or a replica
+    /// that replays it must find the binding ahead of the rows. A log
+    /// opened over rows records that it lacks them, and no replay starts
+    /// from it.
+    pub(in crate::node) fn log_catalog_binding(guard: &mut ShardState) {
+        if physical_rows(guard) != 0 {
+            return;
+        }
+        if let Some(binding) = &guard.mapped_binding {
+            log_binding(&mut guard.wal, binding);
+        }
     }
 
     /// Establish or verify the mapped-plan binding on a state the caller

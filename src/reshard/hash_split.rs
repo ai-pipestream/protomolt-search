@@ -134,7 +134,7 @@ pub fn split_logs_with(
             child.parents_colocated = false;
         }
     }
-    sealed(&inputs.manifest, inputs.next_generation()?, children)
+    inputs.seal(children)
 }
 
 /// The cheap path: whole bucket ranges, no re-hashing. Memory is bounded
@@ -298,7 +298,7 @@ pub fn split_stable_logs_with(
         analyze,
     )?;
     Ok(StableReshardOutput {
-        images: sealed(&inputs.manifest, inputs.next_generation()?, children)?,
+        images: inputs.seal(children)?,
         source_cutoffs,
     })
 }
@@ -363,7 +363,7 @@ pub fn split_stable_logs_ranged(
         }
     }
     Ok(StableReshardOutput {
-        images: sealed(&inputs.manifest, inputs.next_generation()?, children)?,
+        images: inputs.seal(children)?,
         source_cutoffs,
     })
 }
@@ -462,5 +462,10 @@ pub fn merge(
     if vectors_only {
         child.parents_colocated = false;
     }
-    sealed(&manifests[0], max_generation + 1, vec![child])
+    sealed(
+        &manifests[0],
+        binding.as_ref(),
+        max_generation + 1,
+        vec![child],
+    )
 }

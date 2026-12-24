@@ -8,11 +8,12 @@ use crate::postings::{StoredBinding, StoredDerived};
 use crate::wal::{self, WalManifest};
 
 use super::child_build::{manifest_derived, ChildSchema};
+use super::child_catalog::sealed;
 use super::replay::{
     read_gen_manifest, read_gens_binding, replay_buckets, require_backend_config,
     require_complete_history, same_backend_config, Replay,
 };
-use super::{ColumnTables, WalCutoff};
+use super::{ChildImage, ColumnTables, ReshardOutput, WalCutoff};
 
 /// The checked inputs of a split: the first input's manifest (the
 /// children's provider state), the highest input generation, and the
@@ -57,6 +58,12 @@ impl SplitInputs {
             columns: self.tables.as_ref().map(|(_, columns)| columns),
             ..ChildSchema::default()
         }
+    }
+
+    /// The built children as sealed catalogs, bound like the inputs.
+    pub(super) fn seal(&self, children: Vec<ChildImage>) -> Result<ReshardOutput, String> {
+        let binding = self.binding.as_ref();
+        sealed(&self.manifest, binding, self.next_generation()?, children)
     }
 
     /// One past the highest input generation.
