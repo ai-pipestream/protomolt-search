@@ -1,0 +1,122 @@
+//! A streamed shard's replica, held ready to answer for its primary.
+//!
+//! The unary fan-out asks a shard's replica once its primary fails; the
+//! streamed one does the same here. The replica is opened with the primary's
+//! own Start, its floor raised to the one the fan-out has shared by then, and
+//! reads into the same merged lane under its own copy's tag (`copy_tag.rs`):
+//! once it answers, what the primary had queued there no longer counts. A row
+//! id is a physical locator of one copy: compaction renumbers each copy's
+//! rows on its own, so the answer takes a shard's rows from one copy only.
+//! The collector sets the primary's aside when it fails over and keeps them
+//! only if the replica fails before sending anything. Every row the primary
+//! sent that the answer held scores above the floor the replica opens at, so
+//! the replica sends each of them again. The two copies share the shard
+//! timeout of the fan-out, as unary ones do.
+//!
+//! A shard whose replica answered the seed pass of a `SEEDED_CAP` search is
+//! scanned on that replica, and its primary is the copy held ready: the
+//! roles below are then swapped.
+//!
+//! A scoped scan is pinned to the copies its read barrier admitted and gets
+//! no replica here, as on the unary route.
+
+use super::reader::StreamReader;
+use super::*;
+use crate::coordinator::request_entry::FanoutTerms;
+
+type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
+
+/// What it takes to open the stream of a shard's other copy later.
+pub(crate) struct StreamFailover {
+    pub(super) tag: super::CopyTag,
+    pub(super) client: crate::link::NodeLink,
+    /// The first copy's Start, with this copy's own floor token.
+    pub(super) start: StreamSearchRequest,
+    pub(super) lane: Option<(u64, std::net::SocketAddr)>,
+    pub(super) merged: StreamInboundSender,
+    pub(super) terms: FanoutTerms,
+    pub(super) receipt_by: tokio::time::Instant,
+}
+
+impl CoordinatorServiceImpl {
+    /// A shard's other copy, `tag` at `addr`, held ready to open with
+    /// `start`. `reads` are what its reader feeds: the merged lane, the
+    /// fan-out's terms and its receipt deadline.
+    pub(super) fn stream_failover(
+        &self,
+        (tag, addr): (super::CopyTag, &str),
+        start: &dyn Fn(u64) -> Result<StreamSearchRequest, Status>,
+        reads: (&StreamInboundSender, &FanoutTerms, tokio::time::Instant),
+    ) -> Result<StreamFailover, Status> {
+        let lane = self.stream_lane(addr);
+        let (merged, terms, receipt_by) = reads;
+        Ok(StreamFailover {
+            tag,
+            client: self.node_client(addr)?,
+            start: start(super::open::lane_token(lane))?,
+            lane,
+            merged: merged.clone(),
+            terms: terms.clone(),
+            receipt_by,
+        })
+    }
+}
+
+impl StreamFanout {
+    /// Ask `shard`'s other copy for the shard, its scan starting at `floor`
+    /// (the floor the fan-out has shared, `-inf` before any). Returns false
+    /// when the shard has no other copy to ask, or already asked it.
+    pub(crate) fn fail_over(&mut self, shard: usize, floor: f32) -> bool {
+        let Some(failover) = self.failovers[shard].take() else {
+            return false;
+        };
+        if let Some(failed) = self.reader_aborts[shard].take() {
+            failed.abort();
+        }
+        self.answer_with(shard, failover.tag);
+        let mut start = failover.start;
+        if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
+            open.initial_floor = raised_floor(open.initial_floor, floor);
+        }
+        let (requests_tx, requests) = mpsc::channel(64);
+        requests_tx
+            .try_send(start)
+            .expect("fresh channel accepts the Start message");
+        self.floor_txs[shard] = Some(requests_tx);
+        self.udp_lanes[shard] = failover.lane;
+        let reader = StreamReader {
+            tag: failover.tag,
+            client: failover.client,
+            requests,
+            merged: failover.merged,
+            admission: None,
+            terms: failover.terms,
+            receipt_by: failover.receipt_by,
+        };
+        self.reader_aborts[shard] = Some(self.readers.spawn(reader.run()));
+        true
+    }
+}
+
+/// The floor a replica opens at: the higher of the request's own and the
+/// one shared so far. Rows below either cannot enter the answer.
+fn raised_floor(requested: Option<f32>, shared: f32) -> Option<f32> {
+    if shared == f32::NEG_INFINITY {
+        return requested;
+    }
+    Some(requested.map_or(shared, |requested| requested.max(shared)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::raised_floor;
+
+    #[test]
+    fn a_replica_opens_at_the_higher_of_the_requested_and_shared_floor() {
+        assert_eq!(raised_floor(None, f32::NEG_INFINITY), None);
+        assert_eq!(raised_floor(Some(0.2), f32::NEG_INFINITY), Some(0.2));
+        assert_eq!(raised_floor(None, -0.5), Some(-0.5));
+        assert_eq!(raised_floor(Some(0.2), 0.7), Some(0.7));
+        assert_eq!(raised_floor(Some(0.9), 0.7), Some(0.9));
+    }
+}
