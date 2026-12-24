@@ -530,3 +530,7 @@ impl CoordinatorServiceImpl {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "rpc_query_tests.rs"]
+mod tests;

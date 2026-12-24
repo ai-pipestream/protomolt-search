@@ -206,3 +206,7 @@ fn check_raw_caps(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "raw_tests.rs"]
+mod tests;

@@ -3,11 +3,15 @@
 //! adds are tagged and would have had a place in the top k; and a request
 //! that cannot carry the tag is refused.
 
-use super::seeded_cap::{apply, coordinator, fleet, query_vector, seeded_request, timings};
+use super::seeded_cap::{apply, coordinator, fleet, query_vector, seeded_request, timings, K};
 use super::*;
 use common::faulty_node::Faults;
 use pipestream_search::harness::start_relay;
-use pipestream_search::pb::{FloorPruneMode, QueryStatus, ScoredHit, SearchRequest};
+use pipestream_search::pb::node_service_client::NodeServiceClient;
+use pipestream_search::pb::{
+    search_shard_request, search_shard_response, FloorPruneMode, QueryStatus, ScoredHit,
+    SearchRequest, SearchShardRequest, StartShardSearch, StartStreamSearch,
+};
 use std::collections::HashSet;
 use tonic::Code;
 
@@ -237,4 +241,98 @@ async fn the_tagged_rows_are_the_ones_the_pruned_walks_missed() {
         }
     }
     assert!(missed > 0, "the pruned walks missed nothing");
+}
+
+/// A relay answers for its children as one shard: their tagged rows in one
+/// list, best first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_hands_on_the_tagged_rows_of_every_child_in_one_order() {
+    let (addrs, _handles) = fleet(&Faults::default()).await;
+    // A little under the last row of the answer, as a seed's cap is.
+    let answer = hits(&coordinator(&addrs), eager(&query_vector(0))).await;
+    let cap = answer.last().unwrap().score.next_down();
+    let (relay, _service, _task) = start_relay(addrs).await;
+    let mut client = NodeServiceClient::connect(relay).await.unwrap();
+    let start = StartShardSearch {
+        vector: query_vector(0),
+        vector_field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        k: K,
+        floor_prune: Some(true),
+        floor_greediness_ppm: Some(1_000_000),
+        floor_clamp_min: Some(1),
+        prune_floor: Some(cap),
+        max_opportunistic_hops: Some(HOPS),
+        ..Default::default()
+    };
+    let start = SearchShardRequest {
+        payload: Some(search_shard_request::Payload::Start(start)),
+    };
+    let answer = client.search_shard(tokio_stream::iter([start])).await;
+    let mut answer = answer.unwrap().into_inner();
+    let done = loop {
+        let reply = answer.message().await.unwrap().expect("a last message");
+        if let Some(search_shard_response::Payload::Done(done)) = reply.payload {
+            break done;
+        }
+    };
+    let rows = done.opportunistic_hits;
+    let children: HashSet<u64> = rows.iter().map(|hit| hit.vector_id / 3_000).collect();
+    assert!(children.len() > 1, "one child cannot be out of order");
+    assert!(rows.iter().all(|hit| hit.opportunistic));
+    let key = |hit: &ScoredHit| (-hit.score, hit.vector_id);
+    assert!(rows.is_sorted_by_key(key));
+}
+
+/// A node checks the bound itself: whoever calls it may not be a
+/// coordinator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_refuses_a_bound_its_scan_cannot_keep() {
+    let (addrs, _handles) = fleet(&Faults::default()).await;
+    let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
+    for (hops, floor_prune, include_rerank_candidate) in [
+        (0, Some(true), false),
+        (4, None, false),
+        (4, Some(true), true),
+    ] {
+        let unary = StartShardSearch {
+            vector: query_vector(0),
+            vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            k: FEW,
+            floor_prune,
+            max_opportunistic_hops: Some(hops),
+            include_rerank_candidate,
+            ..Default::default()
+        };
+        let streamed = StartStreamSearch {
+            vector: query_vector(0),
+            vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            candidate_depth: Some(FEW),
+            floor_prune,
+            max_opportunistic_hops: Some(hops),
+            include_rerank_candidate,
+            ..Default::default()
+        };
+        let unary = SearchShardRequest {
+            payload: Some(search_shard_request::Payload::Start(unary)),
+        };
+        let streamed = StreamSearchRequest {
+            payload: Some(stream_search_request::Payload::Start(streamed)),
+        };
+        let unary = match client.search_shard(tokio_stream::iter([unary])).await {
+            Err(status) => status,
+            Ok(answer) => answer.into_inner().message().await.unwrap_err(),
+        };
+        let streamed = match client.stream_search(tokio_stream::iter([streamed])).await {
+            Err(status) => status,
+            Ok(answer) => answer.into_inner().message().await.unwrap_err(),
+        };
+        for status in [unary, streamed] {
+            assert_eq!(status.code(), Code::InvalidArgument, "{status}");
+            let named = status.message().contains("max_opportunistic_hops");
+            assert!(named, "{status}");
+        }
+    }
 }
