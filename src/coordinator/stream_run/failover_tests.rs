@@ -165,6 +165,38 @@ async fn a_replica_that_fails_after_sending_keeps_only_its_own_rows_and_says_it_
 }
 
 #[tokio::test]
+async fn dropped_rows_that_raised_no_floor_leave_no_short_answer_warning() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    // Room for five rows: the three sent fill no page, so no floor is shared.
+    let (mut run, shards) = two_shard_run(StreamQuery {
+        k: 5,
+        ..query(&filters)
+    });
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    assert_eq!(run.completion.floors_sent, 0, "no floor was shared");
+    for (tag, reply) in [
+        (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
+        (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
+        (0, Ok(Some(certified_scan(1)))),
+    ] {
+        shards.replies.send((tag, reply)).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        ids(&result),
+        vec![(70, b"doc-a".to_vec()), (1, b"doc-0".to_vec())],
+        "only the replica's rows, as when a floor was shared"
+    );
+    assert_eq!(
+        reasons(&coordinator),
+        vec![(QueryIssueReason::ShardUnavailable as i32, Some(1))],
+        "no floor pruned another shard: the loss alone says what is missing"
+    );
+}
+
+#[tokio::test]
 async fn a_request_that_refuses_a_partial_answer_fails_when_the_replica_fails_after_sending() {
     let coordinator = scoped(false);
     let error = replica_fails_after_one_row(&coordinator)
