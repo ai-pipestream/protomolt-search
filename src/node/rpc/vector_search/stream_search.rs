@@ -3,6 +3,7 @@
 use crate::node::rpc::RequestLeg;
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamIdentityLimits};
+use crate::read_to_end::ReadToEnd;
 use tokio_stream::StreamExt;
 
 use super::exact_stream::run_exact_fp32_stream_scan;
@@ -314,7 +315,7 @@ impl NodeServiceImpl {
         request: Request<Streaming<StreamSearchRequest>>,
     ) -> Result<Response<<Self as NodeService>::StreamSearchStream>, Status> {
         crate::metrics::timed_stream(Route::StreamSearch, request, |request| async move {
-            let inbound = request.into_inner();
+            let inbound = ReadToEnd::new(request);
             let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
             tokio::spawn(drive_stream_search(inbound, tx, self.stream_driver()));
             Ok(Response::new(ReceiverStream::new(rx)))

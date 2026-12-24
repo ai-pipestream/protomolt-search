@@ -1,6 +1,7 @@
 //! Bidirectional chunked `SearchShard` RPC handler.
 
 use crate::node::*;
+use crate::read_to_end::ReadToEnd;
 
 use super::exact_scan::run_exact_fp32_shard_scan;
 use super::{
@@ -19,11 +20,16 @@ pub(super) struct SearchShardExec {
     pub(super) segment_pruning: bool,
 }
 
-fn spawn_floor_pump(mut inbound: Streaming<SearchShardRequest>) -> watch::Receiver<f32> {
+/// The parent's floors, until it ends them or the scan is over.
+fn spawn_floor_pump(mut inbound: ReadToEnd<Streaming<SearchShardRequest>>) -> watch::Receiver<f32> {
     let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     tokio::spawn(async move {
         loop {
-            match inbound.message().await {
+            let message = tokio::select! {
+                message = inbound.message() => message,
+                () = floor_tx.closed() => break,
+            };
+            match message {
                 Ok(Some(SearchShardRequest {
                     payload: Some(search_shard_request::Payload::FloorUpdate(u)),
                 })) => {
@@ -371,7 +377,7 @@ async fn run_exact_fp32_driver(
 }
 
 async fn recv_start_shard_search(
-    inbound: &mut Streaming<SearchShardRequest>,
+    inbound: &mut ReadToEnd<Streaming<SearchShardRequest>>,
 ) -> Result<StartShardSearch, Status> {
     match inbound.message().await? {
         Some(SearchShardRequest {
@@ -398,7 +404,7 @@ pub(crate) fn collapse_conflict(start: &StartShardSearch) -> Option<&'static str
 }
 
 async fn drive_search_shard(
-    mut inbound: Streaming<SearchShardRequest>,
+    mut inbound: ReadToEnd<Streaming<SearchShardRequest>>,
     tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
     drv: ShardDriver,
 ) {
@@ -465,7 +471,7 @@ impl NodeServiceImpl {
         request: Request<Streaming<SearchShardRequest>>,
     ) -> Result<Response<<Self as NodeService>::SearchShardStream>, Status> {
         crate::metrics::timed_stream(Route::SearchShard, request, |request| async move {
-            let inbound = request.into_inner();
+            let inbound = ReadToEnd::new(request);
             let (tx, rx) = mpsc::channel::<Result<SearchShardResponse, Status>>(64);
             let drv = ShardDriver {
                 state: self.state.clone(),
