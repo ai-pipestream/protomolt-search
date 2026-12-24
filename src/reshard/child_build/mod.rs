@@ -64,6 +64,7 @@ impl<'a> ChildSlot<'a> {
 struct ChildRows {
     vectors: Vec<(u64, Vec<f32>)>,
     retained: BTreeMap<u64, Vec<u8>>,
+    spans: BTreeMap<u64, crate::pb::OffsetSpan>,
     documents: Vec<(u64, AddDocumentsRequest)>,
     /// Fields carried over from sealed segments, keyed by source id; the
     /// analyzer is not called when present.
@@ -104,6 +105,10 @@ fn build_child(
             vector_path,
             schema,
             transplanted: rows.transplanted,
+            spans: bm25::SourceSpans {
+                vector_field: &manifest.vector_field,
+                by_parent: rows.spans,
+            },
         };
         Some(build.write(mapped, analyze)?)
     };
@@ -216,6 +221,7 @@ fn take_in_order(replay: &mut Replay, order: &[u64], ordinal: usize) -> Result<C
     Ok(ChildRows {
         vectors,
         retained: std::mem::take(&mut replay.retained),
+        spans: std::mem::take(&mut replay.spans),
         documents,
         transplanted,
     })

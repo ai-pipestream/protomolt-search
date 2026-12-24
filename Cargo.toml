@@ -143,6 +143,11 @@ path = "src/bin/console.rs"
 required-features = ["net"]
 
 [[test]]
+name = "exact_vectors_alloc_bounds"
+path = "tests/exact_vectors_alloc_bounds.rs"
+harness = false
+
+[[test]]
 name = "dense_optimize_turbovec_staged"
 path = "tests/dense_optimize_turbovec_staged.rs"
 harness = false
