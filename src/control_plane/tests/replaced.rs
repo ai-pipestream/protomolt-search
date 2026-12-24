@@ -108,3 +108,22 @@ fn shards_that_overlap_are_not_published() {
     let (then, changed) = plane.reconcile(false, 100).unwrap();
     assert_eq!((then.topology, changed), (first.topology, false));
 }
+
+/// A copy may lag behind its shard, such as a replica that has not followed
+/// a compaction yet, and so may a shard whose neighbor was compacted.
+#[test]
+fn an_older_copy_or_neighbor_is_not_a_replaced_shard() {
+    let (low, high) = (0..=HALF, HALF + 1..=u64::MAX);
+    for (newer, older) in [(low.clone(), high.clone()), (high, low)] {
+        let (plane, [a, b]) = planning(ControlPolicy::default());
+        let newer = |generation, role| ShardReplicaState {
+            generation,
+            ..replica_state("newer", role, 10, 1, newer.clone())
+        };
+        report_replica(&plane, &a, newer(8, ShardReplicaRole::Primary), 100);
+        report_replica(&plane, &b, newer(7, ShardReplicaRole::Replica), 100);
+        let older = replica_state("older", ShardReplicaRole::Primary, 10, 1, older);
+        report_replica(&plane, &b, older, 100);
+        assert_eq!(shards_and_routes(&plane).0, ["newer", "newer", "older"]);
+    }
+}
