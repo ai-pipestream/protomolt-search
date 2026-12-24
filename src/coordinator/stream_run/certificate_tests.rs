@@ -63,7 +63,7 @@ async fn collect(
     for (shard, message) in messages {
         shards
             .replies
-            .send((CopyTag::primary(shard), Ok(Some(message))))
+            .send((CopyTag::first(shard), Ok(Some(message))))
             .await
             .unwrap();
     }

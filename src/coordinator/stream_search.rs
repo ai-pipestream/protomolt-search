@@ -186,6 +186,12 @@ impl RowCollector {
         self.identity_bytes -= bytes.sum::<usize>();
     }
 
+    /// How many held rows score at least `floor`.
+    pub(super) fn hits_from(&self, floor: f32) -> usize {
+        let from = (self.best.rows().iter()).filter(|row| row.hit.score >= floor);
+        from.count()
+    }
+
     /// Put back rows [`Self::take_shard`] took.
     pub(super) fn restore(&mut self, rows: Vec<HeldRow>) -> Result<(), Status> {
         for row in rows {
@@ -203,4 +209,84 @@ impl RowCollector {
 
 fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
     identity.map_or(0, prost::Message::encoded_len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However rows arrive, and with one shard's rows taken out for its
+    /// other copy and put back or left out on the way, the collector holds
+    /// the best `k` of the rows it was left with, each with its identity,
+    /// and counts the bytes of just those identities.
+    #[test]
+    fn a_shards_rows_come_out_and_go_back_whole() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        let identity = |id: u64| crate::pb::DocumentIdentity {
+            version: 1,
+            document_key: format!("doc-{id}").into_bytes(),
+            ..Default::default()
+        };
+        for round in 0..200 {
+            // Above 64 a selection waits for more than one new row.
+            let k = 1 + next(400) as usize;
+            let mut rows = RowCollector::new(k as u32, true);
+            let mut want: Vec<MergedHit> = Vec::new();
+            for id in 0..next(80) {
+                let shard = next(3) as u32;
+                let batch: Vec<MergedHit> = (0..next(40))
+                    .map(|row| MergedHit {
+                        vector_id: id * 100 + row,
+                        shard,
+                        score: next(500) as f32,
+                    })
+                    .collect();
+                let sent = crate::pb::StreamSearchBatch {
+                    hits: batch
+                        .iter()
+                        .flat_map(|hit| {
+                            let id = hit.vector_id.to_le_bytes();
+                            id.into_iter().chain(hit.score.to_le_bytes())
+                        })
+                        .collect(),
+                    identities: batch.iter().map(|hit| identity(hit.vector_id)).collect(),
+                };
+                let update = rows.batch(shard as usize, sent).unwrap();
+                want.extend(batch);
+                want.sort_by(cmp_hits);
+                want.truncate(k);
+                let kth = (want.len() == k).then(|| want[k - 1].score);
+                assert!(update.kth <= kth, "a floor above the k-th row");
+                match next(8) {
+                    0 => {
+                        let taken = rows.take_shard(shard as usize);
+                        rows.restore(taken).unwrap();
+                    }
+                    1 => {
+                        let taken = rows.take_shard(shard as usize);
+                        let held = want.iter().filter(|hit| hit.shard == shard);
+                        assert_eq!(taken.len(), held.count(), "round {round}");
+                        want.retain(|hit| hit.shard != shard);
+                    }
+                    _ => {}
+                }
+            }
+            rows.settle();
+            let bytes = want.iter().map(|hit| identity(hit.vector_id));
+            let bytes = bytes.map(|identity| identity_bytes(Some(&identity)));
+            assert_eq!(rows.identity_bytes, bytes.sum::<usize>(), "round {round}");
+            let got = rows.finish();
+            assert_eq!(got.len(), want.len(), "round {round}, k {k}");
+            for (got, want) in got.iter().zip(&want) {
+                assert_eq!(cmp_hits(&got.hit, want), std::cmp::Ordering::Equal);
+                assert_eq!(got.identity.as_deref(), Some(&identity(want.vector_id)));
+            }
+        }
+    }
 }

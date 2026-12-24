@@ -226,9 +226,8 @@ impl CoordinatorServiceImpl {
             udp_key: self.udp_hmac_key.clone(),
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: self.request_scope.clone(),
-            by_replica: (0..n_nodes as u32)
-                .map(|shard| query.on_replica.contains(&shard))
-                .collect(),
+            races: (0..n_nodes).map(|_| None).collect(),
+            copies: vec![Default::default(); n_nodes],
             failovers,
         })
     }
@@ -254,12 +253,6 @@ struct OpenedShard {
 }
 
 impl CoordinatorServiceImpl {
-    /// A floor lane to the node at `addr`, under a fresh token.
-    pub(super) fn stream_lane(&self, addr: &str) -> Option<(u64, std::net::SocketAddr)> {
-        self.floor_target(addr)
-            .map(|target| (floor_token(), target))
-    }
-
     /// Open `shard`'s stream at its primary, its Start queued, and hold its
     /// replica ready when the open asks for one; the other way round for a
     /// shard scanned on its replica. A scoped scan stays with the copies
@@ -280,14 +273,10 @@ impl CoordinatorServiceImpl {
                 open.terms.allows_partial(),
             ))
         };
-        let primary = (
-            super::CopyTag::primary(shard),
-            self.node_addrs[shard].as_str(),
-        );
+        let primary = self.node_addrs[shard].as_str();
         let replica = (self.replica_addrs.get(shard).and_then(Option::as_deref))
-            .filter(|_| query.replica_failover && open.admission.is_none())
-            .map(|addr| (super::CopyTag::replica(shard), addr));
-        let ((tag, addr), other) = match replica {
+            .filter(|_| query.replica_failover && open.admission.is_none());
+        let (addr, other) = match replica {
             Some(replica) if query.on_replica.contains(&(shard as u32)) => (replica, Some(primary)),
             None if query.on_replica.contains(&(shard as u32)) => {
                 return Err(Status::internal(format!(
@@ -298,15 +287,15 @@ impl CoordinatorServiceImpl {
         };
         let reads = (open.merged, open.terms, open.receipt_by);
         let failover = other
-            .map(|other| self.stream_failover(other, &start, reads))
+            .map(|other| self.stream_failover((addr, other), start(0)?, reads))
             .transpose()?;
-        let lane = self.stream_lane(addr);
+        let lane = self.floor_target(addr).map(fresh_lane);
         let (requests, requests_rx) = mpsc::channel(64);
         requests
             .try_send(start(lane_token(lane))?)
             .expect("fresh channel accepts the Start message");
         let reader = StreamReader {
-            tag,
+            tag: super::CopyTag::first(shard),
             client: self.node_client(addr)?,
             requests: requests_rx,
             merged: open.merged.clone(),
@@ -321,6 +310,11 @@ impl CoordinatorServiceImpl {
             failover,
         })
     }
+}
+
+/// A stream's own floor lane to `target`, under a token no other has.
+pub(super) fn fresh_lane(target: std::net::SocketAddr) -> (u64, std::net::SocketAddr) {
+    (floor_token(), target)
 }
 
 /// The token a Start names for its floor lane; 0 without one.
