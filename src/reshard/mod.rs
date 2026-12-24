@@ -377,5 +377,7 @@ pub fn raise_open_files_limit() -> Option<u64> {
     None
 }
 
+#[cfg(all(test, feature = "net"))]
+mod baseline_tail_tests;
 #[cfg(test)]
 mod retained_vector_tests;

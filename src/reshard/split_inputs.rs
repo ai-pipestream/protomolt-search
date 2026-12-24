@@ -110,6 +110,14 @@ pub(super) fn create_out_dir(out_dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("mkdir {}: {error}", out_dir.display()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once on this thread, when its next clocked replay has the
+    /// cutoff of an input and is about to read that input's rows.
+    pub(super) static AFTER_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Every input replayed whole into one replay, with the clock each
 /// input's log had reached: a live catch-up resumes strictly after it.
 pub(super) fn replay_clocked(
@@ -126,6 +134,10 @@ pub(super) fn replay_clocked(
             generation: current.generation,
             high_watermark: clocked.last().map_or(0, |record| record.clock),
         });
+        #[cfg(test)]
+        if let Some(step) = AFTER_CUTOFF.take() {
+            step();
+        }
         replay_buckets(
             gen,
             0..current.bucket_count,
