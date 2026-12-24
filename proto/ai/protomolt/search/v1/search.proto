@@ -382,10 +382,8 @@ service NodeService {
   rpc EvaluateBoolean(BooleanShardRequest) returns (BooleanShardResponse);
 
   // Export one durable WAL generation in generation-clock order for replica
-  // or child catch-up. The node flushes first and exports the log up to that
-  // durability point, so the shard cannot lose an exported record. A document
-  // whose vector may still come is not part of it, nor are the unsealed rows
-  // beside it. They follow in a later call.
+  // or child catch-up, up to the flush that the call begins with. A document
+  // whose vector may still come waits for a later call, as do rows beside it.
   rpc ReadWal(ReadWalRequest) returns (stream ReadWalResponse);
 
   // Replica-only replay of the durable mapped-plan identity carried by a WAL
