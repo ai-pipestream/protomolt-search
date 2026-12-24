@@ -242,3 +242,20 @@ fn chunk_spans_are_utf8_bytes_of_multibyte_text() {
     let assembled = assemble_chunks(text, &sentences, &tokens, 3);
     assert!(is_contiguous(text, &assembled));
 }
+
+#[test]
+fn the_vector_check_names_what_is_wrong() {
+    assert!(check_vector(&[1.0, 0.0], 2).is_ok());
+    assert_eq!(
+        check_vector(&[0.0, 0.0], 2).unwrap_err(),
+        "every component of the vector is zero"
+    );
+    assert_eq!(
+        check_vector(&[1.0, f32::NAN], 2).unwrap_err(),
+        "component 1 of the vector is NaN"
+    );
+    assert_eq!(
+        check_vector(&[1.0], 2).unwrap_err(),
+        "the vector has 1 components, not 2"
+    );
+}

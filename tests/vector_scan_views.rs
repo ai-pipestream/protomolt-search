@@ -12,6 +12,10 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{transport::Channel, Code, Status};
 
+#[path = "vector_scan_views/rows.rs"]
+mod rows;
+use rows::*;
+
 struct Fixture {
     address: String,
     root: std::path::PathBuf,
@@ -30,20 +34,7 @@ impl Drop for Fixture {
 }
 
 async fn fixture(coalesce: bool) -> Fixture {
-    let binding = pipestream_search::mapped_vector::bind(
-        &pipestream_search::mapping::derive_plan(
-            include_bytes!("fixtures/vector-binding/descriptor.bin"),
-            "vector_binding.Named",
-        )
-        .unwrap()
-        .vector_binding
-        .unwrap(),
-        Some(&pipestream_search::pb::VectorEmbedding::dot_product(
-            "test-model",
-            16,
-        )),
-    )
-    .unwrap();
+    let binding = named_binding();
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "vector-scan-view-{}-{}",
@@ -83,49 +74,7 @@ async fn fixture(coalesce: bool) -> Fixture {
         })
         .await
         .unwrap();
-    for (row, audience) in ["public", "private", "public"].into_iter().enumerate() {
-        client
-            .add_documents(tokio_stream::iter([AddDocumentsRequest {
-                text: "word".into(),
-                analysis: Some(body_spec()),
-                lineage: Some(DocLineage {
-                    parent_id: 42,
-                    ..Default::default()
-                }),
-                facets: vec![FacetValue {
-                    field: "audience".into(),
-                    value: audience.into(),
-                }],
-                ..Default::default()
-            }]))
-            .await
-            .unwrap();
-        if row == 1 {
-            client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 16,
-                    vectors: vectors[..32].to_vec(),
-                }]))
-                .await
-                .unwrap();
-        }
-    }
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            dim: 16,
-            vectors: vectors[32..].to_vec(),
-        }]))
-        .await
-        .unwrap();
-    client
-        .delete_documents(DeleteDocumentsRequest {
-            doc_ids: vec![102],
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    write_rows(&mut client, &vectors).await;
     let visibility = DocumentVisibility {
         filter: pipestream_search::cel::compile_filter("audience == 'public'").unwrap(),
     };

@@ -17,9 +17,102 @@ use tonic::Request;
 
 const DIM: usize = 64;
 
+/// Rows of the descending-deletes test.
+const ROWS: usize = 131;
+
+/// Every read path of the node at `addr` hides rows 0, 1, 64 and 129 and
+/// shows the other 127.
+async fn assert_visible(addr: &str, vector: &[f32]) {
+    let expected = (0..ROWS as u64)
+        .filter(|id| ![0, 1, 64, 129].contains(id))
+        .collect::<Vec<_>>();
+    let mut node = NodeServiceClient::connect(addr.to_owned()).await.unwrap();
+    let health = node.health(HealthRequest {}).await.unwrap().into_inner();
+    assert_eq!((health.live_docs, health.deleted_docs), (127, 4));
+    let stats = node
+        .term_stats(TermStatsRequest {
+            version_only: false,
+            visibility: None,
+            terms: vec!["common".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stats.doc_count, 127);
+    assert_eq!(stats.doc_frequencies, vec![127]);
+    let browse = node
+        .browse_shard(BrowseShardRequest {
+            k: ROWS as u32,
+            first_page: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(browse.doc_ids, expected);
+    let fetched = node
+        .get_documents(GetDocumentsRequest {
+            doc_ids: (0..ROWS as u64).collect(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        fetched
+            .documents
+            .iter()
+            .map(|doc| doc.doc_id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let rescored = node
+        .exact_vector_rescore(ExactVectorRescoreRequest {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            vector: vector.to_vec(),
+            candidate_ids: (0..ROWS as u64).collect(),
+            max_logical_bytes: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut ids = rescored
+        .hits
+        .iter()
+        .map(|hit| hit.doc_id)
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, expected);
+    let coordinator = CoordinatorServiceImpl::new(vec![addr.to_owned()]).with_bm25(
+        Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+        Default::default(),
+    );
+    let lexical = SearchService::bm25_search(
+        &coordinator,
+        Request::new(Bm25SearchRequest {
+            text: "common".into(),
+            k: ROWS as u32,
+            analysis: Some(pipestream_search::analyzer::body_spec()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    let mut ids = lexical
+        .hits
+        .iter()
+        .map(|hit| hit.doc_id)
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, expected);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
-    const ROWS: usize = 131;
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "protomolt_descending_mutations_{}",
         std::process::id()
@@ -50,11 +143,10 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
     })))
     .await
     .unwrap();
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus.clone(),
-        dim: DIM as u32,
-    }]))
+    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        corpus.clone(),
+        DIM as u32,
+    )]))
     .await
     .unwrap();
     let deleted = node
@@ -85,95 +177,6 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
         .into_inner();
     assert_eq!((retried.deleted, retried.already_deleted), (0, 4));
     assert_eq!(retried.live_revision, deleted.live_revision + 1);
-
-    async fn assert_visible(addr: &str, vector: &[f32]) {
-        let expected = (0..ROWS as u64)
-            .filter(|id| ![0, 1, 64, 129].contains(id))
-            .collect::<Vec<_>>();
-        let mut node = NodeServiceClient::connect(addr.to_owned()).await.unwrap();
-        let health = node.health(HealthRequest {}).await.unwrap().into_inner();
-        assert_eq!((health.live_docs, health.deleted_docs), (127, 4));
-        let stats = node
-            .term_stats(TermStatsRequest {
-                version_only: false,
-                visibility: None,
-                terms: vec!["common".into()],
-                ..Default::default()
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(stats.doc_count, 127);
-        assert_eq!(stats.doc_frequencies, vec![127]);
-        let browse = node
-            .browse_shard(BrowseShardRequest {
-                k: ROWS as u32,
-                first_page: true,
-                ..Default::default()
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(browse.doc_ids, expected);
-        let fetched = node
-            .get_documents(GetDocumentsRequest {
-                doc_ids: (0..ROWS as u64).collect(),
-                ..Default::default()
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(
-            fetched
-                .documents
-                .iter()
-                .map(|doc| doc.doc_id)
-                .collect::<Vec<_>>(),
-            expected
-        );
-        let rescored = node
-            .exact_vector_rescore(ExactVectorRescoreRequest {
-                field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-                vector: vector.to_vec(),
-                candidate_ids: (0..ROWS as u64).collect(),
-                max_logical_bytes: 0,
-                ..Default::default()
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        let mut ids = rescored
-            .hits
-            .iter()
-            .map(|hit| hit.doc_id)
-            .collect::<Vec<_>>();
-        ids.sort_unstable();
-        assert_eq!(ids, expected);
-        let coordinator = CoordinatorServiceImpl::new(vec![addr.to_owned()]).with_bm25(
-            Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
-            Default::default(),
-        );
-        let lexical = SearchService::bm25_search(
-            &coordinator,
-            Request::new(Bm25SearchRequest {
-                text: "common".into(),
-                k: ROWS as u32,
-                analysis: Some(pipestream_search::analyzer::body_spec()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap()
-        .into_inner();
-        let mut ids = lexical
-            .hits
-            .iter()
-            .map(|hit| hit.doc_id)
-            .collect::<Vec<_>>();
-        ids.sort_unstable();
-        assert_eq!(ids, expected);
-    }
 
     assert_visible(&addr, &corpus[..DIM]).await;
     node.flush(FlushRequest {}).await.unwrap();
@@ -208,64 +211,12 @@ fn fp32_balanced_query(vector: &[f32], k: u32) -> QueryRequest {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
-    let (analysis, analysis_handle) = common::mock::start_mock_analysis().await;
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("protomolt_mutations_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let index_path = dir.join("shard.vector");
-    let corpus = common::unit_vectors(5, DIM, 0xD311_7001);
-    let (shift, scale) = common::fit_calibration(DIM, 4, &corpus);
-    let (addr, node_handle) = common::start_empty_node(NodeConfig {
-        vector_embedding: pipestream_search::harness::test_embedding(DIM),
-        index_path: Some(index_path.clone()),
-        analysis_addr: Some(analysis.clone()),
-        ..Default::default()
-    })
-    .await;
-    let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    node.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-        DIM, 4, &shift, &scale,
-    ))
-    .await
-    .unwrap();
-    node.add_documents(tokio_stream::iter((0..4).map(|id| AddDocumentsRequest {
-        text: format!("common row {id}"),
-        ..Default::default()
-    })))
-    .await
-    .unwrap();
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus[..4 * DIM].to_vec(),
-        dim: DIM as u32,
-    }]))
-    .await
-    .unwrap();
-    node.flush(FlushRequest {}).await.unwrap();
-
-    let deleted = node
-        .delete_documents(DeleteDocumentsRequest {
-            expected_wal_generation: None,
-            doc_ids: vec![0],
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!((deleted.deleted, deleted.already_deleted), (1, 0));
-    let idempotent = node
-        .delete_documents(DeleteDocumentsRequest {
-            expected_wal_generation: None,
-            doc_ids: vec![0],
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!((idempotent.deleted, idempotent.already_deleted), (0, 1));
-    assert_eq!(idempotent.live_revision, deleted.live_revision);
-
+/// Health, term statistics, browse, documents, values and exact rescoring
+/// on the node all hide deleted row 0.
+async fn check_node_reads_hide_row_0(
+    node: &mut NodeServiceClient<tonic::transport::Channel>,
+    corpus: &[f32],
+) {
     let health = node.health(HealthRequest {}).await.unwrap().into_inner();
     assert_eq!((health.live_docs, health.deleted_docs), (3, 1));
     let stats = node
@@ -325,11 +276,13 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
         .into_inner()
         .hits
         .is_empty());
+}
 
-    let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
-        .with_bm25(Some(analysis), Default::default());
+/// Lexical search and the exact dense query through the coordinator both
+/// hide deleted row 0.
+async fn check_searches_hide_row_0(coordinator: &CoordinatorServiceImpl, corpus: &[f32]) {
     let lexical = SearchService::bm25_search(
-        &coordinator,
+        coordinator,
         Request::new(Bm25SearchRequest {
             text: "common".into(),
             k: 10,
@@ -349,7 +302,7 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     );
 
     let exact = SearchService::query(
-        &coordinator,
+        coordinator,
         Request::new(fp32_balanced_query(&corpus[..DIM], 4)),
     )
     .await
@@ -357,7 +310,14 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     .into_inner();
     assert_eq!(exact.hits.len(), 3);
     assert!(exact.hits.iter().all(|hit| hit.doc_id != 0));
+}
 
+/// Append a replacement document: committing it over row 1 is refused until
+/// its vector lands, then commits once, and a retry is already committed.
+async fn replace_row_1_once_its_vector_lands(
+    node: &mut NodeServiceClient<tonic::transport::Channel>,
+    corpus: &[f32],
+) {
     node.add_documents(tokio_stream::iter(vec![AddDocumentsRequest {
         text: "common replacement".into(),
         ..Default::default()
@@ -376,11 +336,10 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
         .unwrap_err();
     assert_eq!(incomplete.code(), tonic::Code::FailedPrecondition);
     assert!(incomplete.message().contains("every active"));
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus[4 * DIM..].to_vec(),
-        dim: DIM as u32,
-    }]))
+    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        corpus[4 * DIM..].to_vec(),
+        DIM as u32,
+    )]))
     .await
     .unwrap();
     let replacement = node
@@ -416,7 +375,14 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
         ),
         (0, 1)
     );
+}
 
+/// After the replacement, browse shows rows 2, 3 and 4, and the flushed
+/// live-docs sidecar marks rows 0 and 1 deleted.
+async fn check_rows_0_and_1_stay_deleted(
+    node: &mut NodeServiceClient<tonic::transport::Channel>,
+    index_path: &std::path::Path,
+) {
     let browse = node
         .browse_shard(BrowseShardRequest {
             k: 10,
@@ -429,12 +395,80 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     assert_eq!(browse.doc_ids, vec![2, 3, 4]);
     node.flush(FlushRequest {}).await.unwrap();
     let persisted = pipestream_search::live_docs::LiveDocs::open(
-        &pipestream_search::node::live_docs_sidecar_path(&index_path),
+        &pipestream_search::node::live_docs_sidecar_path(index_path),
     )
     .unwrap();
     assert!(persisted.is_deleted(0));
     assert!(persisted.is_deleted(1));
     assert_eq!(persisted.deleted_count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
+    let (analysis, analysis_handle) = common::mock::start_mock_analysis().await;
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("protomolt_mutations_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let index_path = dir.join("shard.vector");
+    let corpus = common::unit_vectors(5, DIM, 0xD311_7001);
+    let (shift, scale) = common::fit_calibration(DIM, 4, &corpus);
+    let (addr, node_handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        index_path: Some(index_path.clone()),
+        analysis_addr: Some(analysis.clone()),
+        ..Default::default()
+    })
+    .await;
+    let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    node.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+        DIM, 4, &shift, &scale,
+    ))
+    .await
+    .unwrap();
+    node.add_documents(tokio_stream::iter((0..4).map(|id| AddDocumentsRequest {
+        text: format!("common row {id}"),
+        ..Default::default()
+    })))
+    .await
+    .unwrap();
+    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        corpus[..4 * DIM].to_vec(),
+        DIM as u32,
+    )]))
+    .await
+    .unwrap();
+    node.flush(FlushRequest {}).await.unwrap();
+
+    let deleted = node
+        .delete_documents(DeleteDocumentsRequest {
+            expected_wal_generation: None,
+            doc_ids: vec![0],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((deleted.deleted, deleted.already_deleted), (1, 0));
+    let idempotent = node
+        .delete_documents(DeleteDocumentsRequest {
+            expected_wal_generation: None,
+            doc_ids: vec![0],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((idempotent.deleted, idempotent.already_deleted), (0, 1));
+    assert_eq!(idempotent.live_revision, deleted.live_revision);
+
+    check_node_reads_hide_row_0(&mut node, &corpus).await;
+
+    let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
+        .with_bm25(Some(analysis), Default::default());
+    check_searches_hide_row_0(&coordinator, &corpus).await;
+
+    replace_row_1_once_its_vector_lands(&mut node, &corpus).await;
+
+    check_rows_0_and_1_stay_deleted(&mut node, &index_path).await;
 
     node_handle.abort();
     analysis_handle.abort();

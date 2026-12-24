@@ -26,7 +26,7 @@ flowchart TB
     coord["Protomolt<br/>coordinator: moves work between<br/>services, tracks every document"]
     files["Your files<br/>PDF, Office, email,<br/>HTML, scans"] --> parse["gRParse<br/>document processor:<br/>files become protobuf documents<br/>(text, structure, layout, metadata)"]
     parse -->|pushes protobuf documents| embed["turboembed<br/>language services:<br/>text analysis, embeddings,<br/>learned sparse search, reranking"]
-    embed --> search["Protomolt Search (this project)<br/>search engine for protobufs:<br/>indexes text, metadata, embeddings;<br/>searches them together, exactly"]
+    embed --> search["Protomolt Search (this project)<br/>search engine for protobufs:<br/>indexes text, metadata, embeddings;<br/>searches them together; a sharded<br/>answer equals the one-machine answer"]
     yours["Your own protobufs<br/>(sent directly, no parser needed)"] --> search
     search --> answer["Answers<br/>ranked, filtered,<br/>counted, explained"]
     coord -.-> parse
@@ -36,7 +36,7 @@ flowchart TB
 
 That combination is the point. A document that arrives through the parser
 can be found with the strongest technique from each world at the same
-time: classic keyword relevance, exact vector (meaning) search, learned
+time: classic keyword relevance, exhaustive vector (meaning) search, learned
 sparse search, second-stage reranking, and hybrid combinations of all of
 them, finished with metadata filters, exact counts, and an explanation
 for every score. Every box is also optional. **Protomolt Search stands
@@ -110,10 +110,22 @@ autocomplete, synonyms, and "did you mean?" suggestions.
 produced by a machine-learning model, that captures what the text is
 about, so documents about the same idea land near each other even when
 they share no words. Protomolt Search stores these compactly (4 bits per
-number) and compares your query against every document, so you get the
-true closest matches instead of an approximation with a recall caveat
-attached. If you want approximation for speed, an optional graph index
-(HNSW) is there too, and the response tells you which one answered.
+number). An `EXHAUSTIVE` request at the default (`AUTO`) precision
+compares your query against every stored vector at 4 bits. That scan
+skips nothing, but it ranks by the compressed 4-bit scores, so
+its top results are close to the true nearest neighbours under the
+original vectors, not the same list: on the synthetic benchmark fixture
+in [deploy/opensearch-challenge](deploy/opensearch-challenge/README.md)
+(100,000 vectors, 64 dimensions) the plain scan's recall@10 against a
+full-precision search was 0.544
+([docs/dense-quality-profile.md](docs/dense-quality-profile.md)). For the
+true top matches, ask for full precision: `FP32` with `EXHAUSTIVE`
+rescores every original vector, and `BALANCED` `FP32` with a measured
+dense quality profile reranks a deeper candidate pool to the recall
+target you set (on that fixture at k = 10,000, twice the candidates
+reached at least 99% on every query). If you want
+approximation for speed, an optional graph index (HNSW) is there too, and
+the response tells you which technique answered.
 
 **Both at once.** Hybrid search runs the keyword side and the meaning
 side together and merges them into one ranked list: documents that are
@@ -124,7 +136,8 @@ plain terms.
 **Streaming answers.** A query can stream its results: you see the
 current best results as soon as they are known, revisions replace them
 as better ones arrive, and a final message certifies that the answer is
-complete and exact. Good for interfaces that should feel instant without
+complete: every shard finished, so it is the answer one machine would give
+for the same query. Good for interfaces that should feel instant without
 ever showing a wrong final answer.
 
 **An explanation for every hit.** Turn on `explain` and each result
@@ -304,7 +317,11 @@ what makes "the distributed answer is the single-machine answer" true
 instead of aspirational. The full design, proof sketch, and measurements
 are in [Design](#design) below and [docs/optimizations.md](docs/optimizations.md).
 The measured headline there is an 86.6-million-passage corpus served
-exactly from 8 shards on one machine.
+from 8 shards on one machine. At that scale the run measured latency and
+compared scores, not ids: floor sharing on and off returned identical
+hits, and over 20 probes the 8-shard top-100 scores matched the
+single-shard layout's bit for bit. The id-level equality with a
+single-machine index is what the test suite checks, on smaller corpora.
 
 ## Also: search inside your app, and on phones
 
@@ -345,7 +362,7 @@ its own: every companion below is an option, not a requirement.
 | [Protomolt](https://github.com/ai-pipestream/protomolt) | The gRPC integration platform and coordinator: moves work between services and tracks every document as it flows. |
 | [gRParse](https://github.com/ai-pipestream/gRParse) | The document processor: turns PDF, Office, email, HTML, and scanned files into structured protobuf documents and pushes them onward. |
 | [turboembed](https://github.com/ai-pipestream/turboembed) | The language services: text analysis, embeddings, learned sparse search (SPLADE), and reranking. |
-| [turbovec](https://github.com/RyanCodrai/turbovec) (upstream) and the [ai-pipestream fork](https://github.com/ai-pipestream/turbovec) | The vector library underneath the shipped vector engine: stores embeddings at 4 bits per number (TurboQuant) and finds exact nearest neighbours fast. Our fork adds the live floor described above. |
+| [turbovec](https://github.com/RyanCodrai/turbovec) (upstream) and the [ai-pipestream fork](https://github.com/ai-pipestream/turbovec) | The vector library underneath the shipped vector engine: stores embeddings at 4 bits per number (TurboQuant) and scans all of them fast, ranking by the compressed scores. Our fork adds the live floor described above. |
 | [turbovec-grpc](https://github.com/ai-pipestream/turbovec-grpc) | That vector library as a network service, for deployments that shard vectors separately. |
 | **This repository (Protomolt Search)** | The search engine itself: keyword index, ranking, filters, hybrid merging, distributed coordination, security, storage, operations, console, and the embedded library. Vector engines plug in behind a small contract; turbovec is the one that ships in the box. |
 
@@ -404,6 +421,12 @@ about results.
 
 **Claim.** Pruning candidates that score below the max published floor can
 never drop a true global top-k hit.
+
+"True global top-k" means the top-k under the score the scan computes: the
+4-bit quantized score on the default dense path, the original FP32 score on
+an FP32 scan. The invariant makes the sharded answer equal the single-machine
+answer for that score. It does not make a quantized ranking equal the FP32
+nearest neighbours; see the recall numbers under "Meaning" above.
 
 **Why.** A floor published by a shard is that shard's current k-th best,
 emitted only once the shard holds k candidates. The k-th best of any subset
@@ -503,7 +526,7 @@ candidate-scoped rescoring sets use explicit labels.
 `ClusterHealth` reports the selected transport, reachability, servable state,
 row count, and topology generation.
 
-This increment serves exact vector `Search`, dense public selections, and
+This increment serves vector `Search`, dense public selections, and
 candidate-scoped dense boosts. Parent collapse and every hybrid mode also use
 the provider stream while keeping lineage, product-shard ownership, fusion,
 and public ordering in Pipestream Search. The vector collection is built and
@@ -566,12 +589,13 @@ the file's `[[shards]]` entirely.
   `replica` serving the same data. On a primary error the coordinator
   fails over to it; with `hedge_delay_ms` set, a shard still running
   when the delay expires gets a second identical search on its replica
-  and the first success wins. Search is exact, so either copy returns
-  identical results. Hedging is stall insurance, not a latency
+  and the first success wins. Search is deterministic over the same shard
+  data, so either copy returns identical results. Hedging is stall insurance, not a latency
   optimization: set the delay ABOVE the healthy p99, or the timer fires
   on ordinary bottleneck shards and the duplicate scan compounds the
   saturation it was meant to escape. Measured both ways in Round 5 of
-  TEST_RESULTS.md — a 26–37% p99 improvement against a stalled node, a
+  TEST_RESULTS.md (a July run note; read the limits at the top of that
+  page) — a 26–37% p99 improvement against a stalled node, a
   25–40% throughput loss when hedging a healthy bandwidth-bound fleet.
 - **Replica catch-up.** With a shard map containing replicas,
   `replica_sync_ms` defaults to 1000 and tails each primary's fully clocked WAL
@@ -752,8 +776,14 @@ query so scoring is uniform.
 **Block-max pruning** (see `docs/block-max.md`): the v5 `.bm25` format
 stores per-term doc/occurrence/skip runs with two-level impact blocks
 (Lucene-style block-max), and scoring skips postings that provably
-cannot reach the running floor — bit-identical results, measured up to
-~70x on high-df terms at k=10. `Bm25SearchRequest.min_score` seeds the
+cannot reach the running floor, with bit-identical results. The timings
+for each stage are in [docs/block-max.md](docs/block-max.md), "Staging",
+and each comes from its own setup. Stage 1 cut the high-df `court` query
+on a 1M-document court-shaped corpus at k=10 from 162 to 40 ms. Stage 2
+cut a mixed-shape query from 184 to 3.8 ms; the corpus for that run was
+not recorded. The doc links no run records, so treat both as run notes. (An earlier
+version of this line quoted a ~70x speed-up on high-df terms; no record
+for it exists in the repository, so it is removed.) `Bm25SearchRequest.min_score` seeds the
 whole fleet with a floor the client already holds (e.g. a previous
 query's `kth_best`, re-issued after appends); `min_score` and `kth_best`
 are additive, optional, and 0 means unseeded. `--block-max=false`
@@ -858,14 +888,18 @@ paragraph-ish blocks with exact original-text offsets.
    re-Analyze — never dropping text, so the CONTIGUITY INVARIANT holds
    and is asserted per opinion (concatenated chunk texts reproduce
    `plain_text` byte-for-byte). Packed-chunk vectors are the
-   token-weighted pool of the block vectors, L2-normalized: EXACT for a
-   mean-pooled static table (mean of concatenation = weighted mean of
-   block means) when weights are the analyzer's token counts, and
-   normalization matches the model's own `Normalize` stage (turbovec
-   scores true dot products, so vectors must be unit-length).
+   token-weighted pool of the block vectors, L2-normalized (turbovec
+   scores true dot products, so vectors must be unit-length). A pooled
+   vector is NOT the model's embedding of the chunk text: see the
+   pooling note below.
    Outputs `chunks.ndjson` + `embeddings-static.bin`, both resumable.
-   Measured ~860 opinions/s (~9,000 chunks+vectors/s) — about 27x the
-   TEI embedding stage's ~326 chunks/s end-to-end.
+   On the build machine it ran at about 860 opinions/s (about 9,000
+   chunks and vectors per second). docs/optimizations.md gives about
+   3,500 opinions/s for the same stage from another run; the two run
+   notes conflict, and no settings were kept for either. No run record is
+   in the repository, and the TEI path it was once compared with runs a
+   different, larger model (bge-m3), so the two speeds say nothing about
+   equal-quality embedding.
 2. **Ingest** (`court_ingest`): unchanged mechanics — joins chunks and
    embeddings on `(opinion_id, ordinal)`, contiguous blocks to N shards,
    provider fit + BroadcastVectorBackend, AddDocuments with `DocLineage`
@@ -873,12 +907,22 @@ paragraph-ish blocks with exact original-text offsets.
    `/work/court-corpus/shards-static/`). dim comes from the embeddings
    file header (256 here, 1024 for TEI).
 
-Pooling honesty note: block embeddings are normalized WordPiece-subtoken
-means, while chunk weights are whitespace token counts, so pooled vs a
-direct whole-chunk embedding agrees at ~0.95 median cosine (measured
-min 0.86 / median 0.95 over 500 chunks) — not the theoretical 1.0,
-because subtoken counts are not exposed by the analysis API. All chunks
-share the same weighting, so scores stay mutually comparable.
+Pooling note: a pooled chunk vector differs from a direct embedding of
+the chunk text. Block embeddings are already L2-normalized, and chunk
+weights are whitespace token counts while the table averages WordPiece
+pieces, which the analysis API does not expose. Two measurements of the
+gap:
+
+- 2026-07-27 run note, `court_chunks --verify-pooling` over 500 chunks:
+  min cosine 0.86, median 0.95. Only this README records it.
+- 2026-12-23, recorded with hashes on issue 392: the first 200 chunks of
+  `chunks-full.ndjson` re-embedded whole through model2vec give a median
+  cosine of 0.941 to the stored rows; single-sentence chunks match at
+  1.0000.
+
+All chunks share the same weighting, so scores stay mutually
+comparable, but the vectors must not be described as the model run on
+each chunk.
 
 ### TEI/bge-m3 path (quality runs)
 
@@ -886,8 +930,8 @@ share the same weighting, so scores stay mutually comparable.
 gRPC `localhost:8095`, bge-m3 fp16, 1024d; vendored proto at
 `proto/tei/v1/tei.proto` from huggingface/text-embeddings-inference
 v1.9.3). `normalize=true`, `truncate=false` (the chunker bounds inputs
-well under TEI's 8192-token cap). Measured ~300 chunks/s (GPU-bound) —
-use it when bge-m3 quality matters more than ingest speed; the two
+well under TEI's 8192-token cap). It ran at about 300 chunks/s, GPU-bound
+(a run note; no record is in the repository), so use it when bge-m3 quality matters more than ingest speed; the two
 vector families produce separate shard sets, never mixed.
 
 Court/date metadata join from the CSVs is out of scope (second pass);
@@ -899,8 +943,8 @@ stage skips work already present (`--limit` everywhere for slices).
 `examples/wiki_shakedown.rs` ingests a full corpus end-to-end: the
 bge-m3 embeddings + Simple English Wikipedia sentence pairs from the
 earlier Lucene/OpenSearch distributed testing
-(`/work/opensearch-grpc-knn/distributed_test_data/wikipedia/`, not
-copied into this repo). Format: per part, a `.bin` of big-endian
+(a local copy of the data from that earlier testing; it is not published
+with this repository, so this run cannot be repeated from public sources). Format: per part, a `.bin` of big-endian
 `i32 count | i32 dim | count × dim f32` (61077 x 1024 per part, 4
 parts) plus a one-sentence-per-line text file. The text files have no
 trailing newline, so `wc -l` says 61076; the final newline-less segment
@@ -1375,7 +1419,8 @@ runs shard 1. Static membership — both configs list the same node set.
    builds linked system OpenBLAS and needed `libopenblas.so.0` +
    `libgfortran.so.5` under `LD_LIBRARY_PATH` on bare hosts.)
 
-   Executed 2026-07-27 on the wiki shards (4 x 61077 bge-m3 1024d docs;
+   Run note (no record in the repository; the wiki data is not published):
+   executed 2026-07-27 on the wiki shards (4 x 61077 bge-m3 1024d docs;
    shards 0+1 on host-a, 2+3 on host-b): correctness gate green at every
    k; candidate reduction from sharing fell from ~7% at k=10 to ~3% at
    k=10000 (the leg approaches a full scan), with wall medians ~20-24ms
@@ -1474,6 +1519,10 @@ segment images are mmap-backed by default and populate a bounded blocked-layout
 cache as searches touch them; writable tails remain heap-owned. See [Mapped vector images](docs/mmap-vectors.md).
 
 ## TODO
+
+The dated entries below are a work log. The timings and counts in them are
+run notes from the project's own machines unless an entry links a record
+under `docs/benchmarks/`; they are not reproducible benchmarks.
 
 - **2026-11-20 — Dense execution policy v2, staged bit-plane selection, and
   `OptimizeDensePolicy`.** `DenseExecutionPolicy` loads version-3 binary
@@ -2960,8 +3009,10 @@ cache as searches touch them; writable tails remain heap-owned. See [Mapped vect
   bearer principals; measured over TLS at k=10: vector 287 ms p50 (an
   exhaustive scan of every row), BM25 265 ms, hybrid 842 ms, and the dense
   quality profile exact at 5x expansion for k=10 through k=10,000 with the
-  selection flat near 300 ms through 10,000 candidates. Numbers, traps, and
-  the run history: `sea-of-slop-search-parity/design-notes/fleet-4-machine-plan-2026-09.md`.
+  selection flat near 300 ms through 10,000 candidates. These are run notes
+  from the project's private four-machine fleet: the run records are kept in
+  a notes repository that is not public, so the numbers cannot be checked
+  from this repository.
 - **Landed 2026-09-04: the tools dial a TLS fleet.** The verifier, the
   ingest driver, the console, and the measurement tools take `--tls-ca`,
   `--tls-client-cert`, `--tls-client-key`, `--tls-domain`, and

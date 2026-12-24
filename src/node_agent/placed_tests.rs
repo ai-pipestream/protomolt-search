@@ -178,3 +178,93 @@ async fn a_restart_keeps_each_shards_port_and_places_around_them() {
     after.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A copy keeps its source's slot limit when placed and after a restart,
+/// whatever the node's template says.
+#[tokio::test]
+async fn a_copy_keeps_its_sources_slot_limit() {
+    let dir = data_dir("copy-limit");
+    let base = free_port_run();
+    let action = crate::pb::PlacementAction {
+        shard_id: "r0".to_string(),
+        target_generation: 1,
+        ..Default::default()
+    };
+    let source = crate::pb::ShardReplicaState {
+        shard_id: "r0".to_string(),
+        slot_offset: 4096,
+        slot_limit: Some(8192),
+        ..Default::default()
+    };
+    let limit_of = |agent: &NodeAgent| {
+        let node = agent.served("r0").expect("served").node;
+        async move {
+            crate::pb::node_service_server::NodeService::health(
+                &node,
+                tonic::Request::new(crate::pb::HealthRequest {}),
+            )
+            .await
+            .unwrap()
+            .into_inner()
+            .slot_limit
+        }
+    };
+    let before = agent(&dir, base, Vec::new());
+    let placed = before.copy_placement(&action, &source);
+    assert_eq!(placed.slot_limit, Some(8192));
+    before.serve_placed(placed).await.unwrap();
+    assert_eq!(limit_of(&before).await, Some(8192));
+    before.stop();
+    eventually("the stopped agent's listener closes", || tcp_free(base)).await;
+
+    let after = agent(&dir, base, Vec::new());
+    assert_eq!(after.open_placed().await.unwrap(), ["r0"]);
+    assert_eq!(limit_of(&after).await, Some(8192));
+    after.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The offline step gives a placed shard without a limit one, which it
+/// serves after a restart; it refuses a missing shard, a limit at its
+/// offset, and a change to a limit already stated.
+#[tokio::test]
+async fn an_unlimited_placed_shard_gets_a_limit_from_the_offline_step() {
+    let dir = data_dir("set-limit");
+    let base = free_port_run();
+    let before = agent(&dir, base, Vec::new());
+    let placed = PlacedShard {
+        shard_id: "old".to_string(),
+        slot_offset: 4096,
+        ..Default::default()
+    };
+    before.serve_placed(placed).await.unwrap();
+    before.stop();
+    eventually("the stopped agent's listener closes", || tcp_free(base)).await;
+
+    let set = super::set_placed_slot_limit;
+    let err = set(&dir, "missing", 8192).unwrap_err();
+    assert!(err.contains("no placed shard \"missing\""), "{err}");
+    let err = set(&dir, "old", 4096).unwrap_err();
+    assert!(
+        err.contains("slot limit 4096 is not above its slot offset 4096"),
+        "{err}"
+    );
+    assert_eq!(set(&dir, "old", 8192).unwrap().slot_limit, Some(8192));
+    assert_eq!(set(&dir, "old", 8192).unwrap().slot_limit, Some(8192));
+    let err = set(&dir, "old", 9000).unwrap_err();
+    assert!(err.contains("already states slot limit 8192"), "{err}");
+
+    let after = agent(&dir, base, Vec::new());
+    assert_eq!(after.open_placed().await.unwrap(), ["old"]);
+    let node = after.served("old").expect("served").node;
+    let health = crate::pb::node_service_server::NodeService::health(
+        &node,
+        tonic::Request::new(crate::pb::HealthRequest {}),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert_eq!(health.slot_limit, Some(8192));
+    after.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

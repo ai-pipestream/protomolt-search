@@ -117,7 +117,7 @@ impl NodeServiceImpl {
     /// Verify a staged repository against its manifest and install its
     /// segment catalog. Refuses, by name and before touching the live
     /// shard: a size or digest mismatch, another shard's slot offset or
-    /// collection.
+    /// collection, or more rows than the shard's slot limit leaves room for.
     pub fn install_staged_repository(
         &self,
         tmp_dir: &Path,
@@ -160,6 +160,13 @@ impl NodeServiceImpl {
         let staged = SegmentPaths::staged(tmp_dir);
         let prepared = PreparedSegments::open(&self.config, &staged)?;
         prepared.check_claims(manifest)?;
+        // The claims match the catalog, so its rows are the image's: an
+        // image holding ids past this shard's slot limit is not installed.
+        self.config
+            .check_slot_limit(manifest.vector_rows.max(manifest.document_rows))
+            .map_err(|error| {
+                Status::failed_precondition(format!("the snapshot does not fit: {error}"))
+            })?;
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
         check_pending_compaction(&guard)?;

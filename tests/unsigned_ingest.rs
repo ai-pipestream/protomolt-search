@@ -316,11 +316,10 @@ async fn ingest_unsigned_batches(
             .unwrap()
             .into_inner();
         assert!(resp.document_contract_version >= 1);
-        let vec_req = pb::AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vectors[range.start * 8..range.end * 8].to_vec(),
-            dim: 8,
-        };
+        let vec_req = pb::AddVectorsRequest::vectors_only(
+            vectors[range.start * 8..range.end * 8].to_vec(),
+            8,
+        );
         client
             .add_vectors(tokio_stream::iter([vec_req]))
             .await

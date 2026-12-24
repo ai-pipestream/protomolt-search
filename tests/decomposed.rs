@@ -60,6 +60,42 @@ struct Fixture {
     corpus: Vec<f32>,
 }
 
+/// A document request with its text and every other field empty.
+fn text_only(text: String) -> AddDocumentsRequest {
+    AddDocumentsRequest {
+        nlp_materialization: String::new(),
+        unsigned_integers: Vec::new(),
+        map_integers: Vec::new(),
+        map_unsigned_integers: Vec::new(),
+        derived_fingerprint: String::new(),
+        original_source: None,
+        source_chunk_ordinal: None,
+        identity: None,
+        collection: String::new(),
+        cased_field: String::new(),
+        sentence_fields: Vec::new(),
+        materialize: None,
+        map_numerics: Vec::new(),
+        map_facets: Vec::new(),
+        numerics: Vec::new(),
+        facets: Vec::new(),
+        text,
+        analysis: None,
+        lineage: None,
+        fields: Vec::new(),
+        integers: Vec::new(),
+        timestamps: Vec::new(),
+        geo_points: Vec::new(),
+        quality: None,
+        geography: None,
+        phrases: Vec::new(),
+        phrase_fingerprint: 0,
+        phrase_field: String::new(),
+        position_fields: Vec::new(),
+        bigram_fields: Vec::new(),
+    }
+}
+
 async fn start_fixture() -> Fixture {
     let (analysis, mock) = start_mock_analysis().await;
     let corpus = unit_vectors(N_DOCS, DIM, 0xDEC0_0001);
@@ -87,50 +123,16 @@ async fn start_fixture() -> Fixture {
         let shard_texts = texts[start..start + SHARD_DOCS].to_vec();
         let feeder = tokio::spawn(async move {
             for text in shard_texts {
-                tx.send(AddDocumentsRequest {
-                    nlp_materialization: String::new(),
-                    unsigned_integers: Vec::new(),
-                    map_integers: Vec::new(),
-                    map_unsigned_integers: Vec::new(),
-                    derived_fingerprint: String::new(),
-                    original_source: None,
-                    source_chunk_ordinal: None,
-                    identity: None,
-                    collection: String::new(),
-                    cased_field: String::new(),
-                    sentence_fields: Vec::new(),
-                    materialize: None,
-                    map_numerics: Vec::new(),
-                    map_facets: Vec::new(),
-                    numerics: Vec::new(),
-                    facets: Vec::new(),
-                    text,
-                    analysis: None,
-                    lineage: None,
-                    fields: Vec::new(),
-                    integers: Vec::new(),
-                    timestamps: Vec::new(),
-                    geo_points: Vec::new(),
-                    quality: None,
-                    geography: None,
-                    phrases: Vec::new(),
-                    phrase_fingerprint: 0,
-                    phrase_field: String::new(),
-                    position_fields: Vec::new(),
-                    bigram_fields: Vec::new(),
-                })
-                .await
-                .unwrap();
+                tx.send(text_only(text)).await.unwrap();
             }
         });
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
         feeder.await.unwrap();
         let (tx, rx) = mpsc::channel(4);
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        tx.send(AddVectorsRequest::vectors_only(
+            corpus[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(tx);

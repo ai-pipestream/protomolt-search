@@ -30,11 +30,7 @@ async fn shard(config: NodeConfig) -> (CoordinatorServiceImpl, Node) {
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (addr, handle) = start_node(seeded_index(DIM, 4, &shift, &scale), config).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    let batch = AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus,
-        dim: DIM as u32,
-    };
+    let batch = AddVectorsRequest::vectors_only(corpus, DIM as u32);
     client
         .add_vectors(tokio_stream::iter([batch]))
         .await
@@ -241,11 +237,10 @@ async fn matryoshka_node(
     ))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: unit_vectors(2, 16, 0x392B_0003),
-        dim: 16,
-    }]))
+    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        unit_vectors(2, 16, 0x392B_0003),
+        16,
+    )]))
     .await
     .unwrap();
     node

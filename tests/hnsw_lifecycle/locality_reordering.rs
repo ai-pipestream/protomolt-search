@@ -72,11 +72,9 @@ async fn seed_locality_segments(addr: &str) -> BTreeMap<u64, RichRow> {
             .unwrap()
             .into_inner();
         let v_res = cli
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vecs,
-                dim: DIM as u32,
-            }]))
+            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                vecs, DIM as u32,
+            )]))
             .await
             .unwrap()
             .into_inner();
@@ -121,11 +119,10 @@ async fn mutate_locality_rows(addr: &str, live: &mut BTreeMap<u64, RichRow>) {
             .unwrap()
             .into_inner();
         let v_res = cli
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: replacement.vector.clone(),
-                dim: DIM as u32,
-            }]))
+            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                replacement.vector.clone(),
+                DIM as u32,
+            )]))
             .await
             .unwrap()
             .into_inner();

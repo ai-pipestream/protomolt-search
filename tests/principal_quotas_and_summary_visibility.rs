@@ -125,11 +125,7 @@ async fn build_cluster(col: &str, mixed: bool) -> (Vec<Arc<NodeServiceImpl>>, Ve
         let docs = (0..4).map(move |i| make_doc(s * 4 + i, years[s * 4 + i], auds[s * 4 + i]));
         link.add_documents(tokio_stream::iter(docs)).await.unwrap();
         let vectors = corpus[s * 4 * DIM..(s + 1) * 4 * DIM].to_vec();
-        let vreq = AddVectorsRequest {
-            vectors,
-            dim: DIM as u32,
-            ..Default::default()
-        };
+        let vreq = AddVectorsRequest::vectors_only(vectors, DIM as u32);
         link.add_vectors(tokio_stream::iter([vreq])).await.unwrap();
         nodes.push(node);
     }

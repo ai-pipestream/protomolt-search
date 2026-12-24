@@ -44,11 +44,10 @@ async fn shard(slot_offset: usize, rows: usize) -> Arc<NodeServiceImpl> {
     ))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus()[slot_offset * FULL_DIM..(slot_offset + rows) * FULL_DIM].to_vec(),
-        dim: FULL_DIM as u32,
-    }]))
+    link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        corpus()[slot_offset * FULL_DIM..(slot_offset + rows) * FULL_DIM].to_vec(),
+        FULL_DIM as u32,
+    )]))
     .await
     .unwrap();
     node

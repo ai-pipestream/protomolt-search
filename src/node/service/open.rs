@@ -300,6 +300,7 @@ impl NodeServiceImpl {
         service
             .check_declared_vector_width()
             .map_err(|status| status.message().to_string())?;
+        service.check_slot_limit()?;
         // Past every check, so a refused open leaves the log as it was and
         // the copies a finished cutover left for the next one.
         let copies = match &service.config.index_path {

@@ -52,10 +52,10 @@ def chart_scaling():
     data = [(1, 6592.2), (2, 1942.9), (4, 625.9), (8, 313.4)]
     speedups = ["baseline", "3.4x", "10.5x", "21x"]
     p = svg_open(
-        "Exact search latency vs shard count",
+        "Exhaustive (quantized) search latency vs shard count",
         [
             "86.6M chunks (dim 256, 4-bit TQ+), one machine, k=10, p50 of 40 single-client queries, floor sharing on.",
-            "Same corpus at every width; the correctness gate proves results bitwise-identical across layouts.",
+            "Same corpus at every width; 8-shard and 1-shard top-100 scores matched bitwise over 20 probes.",
         ],
     )
     left, right, top, bottom = 84, 860, 96, 396
@@ -261,7 +261,7 @@ def chart_concurrency():
 
 import os
 
-out = "/work/worktrees/turbovec-workspace/protomolt-search/docs/benchmarks"
+out = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(out, exist_ok=True)
 for name, svg in [
     ("scaling_ladder.svg", chart_scaling()),

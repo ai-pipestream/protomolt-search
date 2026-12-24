@@ -60,18 +60,16 @@ pub(crate) async fn start_fixture() -> Fixture {
         // Two batches: a bulk build, then tail insertion into the live graph.
         let split = start + per_shard / 2;
         let (vtx, vrx) = mpsc::channel(4);
-        vtx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus[start * DIM..split * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        vtx.send(AddVectorsRequest::vectors_only(
+            corpus[start * DIM..split * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
-        vtx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus[split * DIM..(start + per_shard) * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        vtx.send(AddVectorsRequest::vectors_only(
+            corpus[split * DIM..(start + per_shard) * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(vtx);
@@ -212,11 +210,10 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
         feeder.await.unwrap();
         let (vtx, vrx) = mpsc::channel(1);
-        vtx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus[start * DIM..(start + FILTERED_SHARD_DOCS) * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        vtx.send(AddVectorsRequest::vectors_only(
+            corpus[start * DIM..(start + FILTERED_SHARD_DOCS) * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(vtx);

@@ -195,6 +195,18 @@ impl NodeServiceImpl {
         self.check_declared_vector_width()
     }
 
+    /// Refuse a shard whose configured slot limit is at or below its
+    /// offset, or below the ids it already holds.
+    pub fn check_slot_limit(&self) -> Result<(), String> {
+        let guard = crate::node::read_shard(&self.state);
+        let vectors = guard.index.as_ref().map_or(0, |index| index.len() as u64);
+        let documents = guard
+            .bm25
+            .as_ref()
+            .map_or(0, |shard| u64::from(shard.next_doc_id()));
+        self.config.check_slot_limit(vectors.max(documents))
+    }
+
     /// Refuse a shard whose vector stores are not the width at which this
     /// node stores the embedding it declares (a stored binding's, else the
     /// node's own): an embedding stated at another width than the vectors

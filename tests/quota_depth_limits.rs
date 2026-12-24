@@ -68,11 +68,7 @@ async fn setup_fixture() -> Fixture {
         .unwrap();
     let (vec_tx, vec_rx) = mpsc::channel(2);
     vec_tx
-        .send(AddVectorsRequest {
-            vectors: corpus.clone(),
-            dim: DIM as u32,
-            ..Default::default()
-        })
+        .send(AddVectorsRequest::vectors_only(corpus.clone(), DIM as u32))
         .await
         .unwrap();
     drop(vec_tx);

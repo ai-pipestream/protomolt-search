@@ -166,13 +166,9 @@ async fn add_vector_rows(client: &mut NodeServiceClient<tonic::transport::Channe
     let count = rows.len() / DIM;
     tokio::spawn(async move {
         for chunk in rows.chunks(500 * DIM) {
-            tx.send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: chunk.to_vec(),
-                dim: 0,
-            })
-            .await
-            .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
+                .await
+                .unwrap();
         }
     });
     let resp = client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
@@ -703,11 +699,10 @@ fn segmented_replay_refuses_a_foreign_batch_that_straddles_buckets() {
         .append(pipestream_search::pb::wal::wal_record::Op::AddVectors(
             LoggedAddVectors {
                 first_id: first,
-                batch: Some(AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    vectors: unit_vectors(2, DIM, 0xBAD0_0001),
-                    dim: DIM as u32,
-                }),
+                batch: Some(AddVectorsRequest::vectors_only(
+                    unit_vectors(2, DIM, 0xBAD0_0001),
+                    DIM as u32,
+                )),
                 stable_routing_keys: Vec::new(),
             },
         ))
@@ -1076,11 +1071,7 @@ async fn ingest_multifield_parent(
     let flat = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in flat.chunks(500 * DIM) {
-            let req = AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: chunk.to_vec(),
-                dim: 0,
-            };
+            let req = AddVectorsRequest::vectors_only(chunk.to_vec(), 0);
             tx.send(req).await.unwrap();
         }
     });

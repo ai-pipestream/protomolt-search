@@ -1,13 +1,29 @@
 # Engine optimizations
 
 How pipestream-search keeps memory bounded and latency low, organized by
-pipeline stage. Numbers cited were measured on the CourtListener corpus:
-9,740,254 opinions chunked into 86,633,399 passages (dim-256 vectors,
-8 shards of 10,829,174 chunks each) on one 121 GB build machine.
+pipeline stage. The figures come from the CourtListener corpus: 9,740,254
+opinions chunked into 86,633,399 passages (dim-256 vectors, 8 shards of
+10,829,174 chunks each). They come from different setups, so each one
+below says where it was measured:
+
+- A figure with no other label is a run note from building and serving
+  that corpus on the build machine (16 cores and 32 threads, 121 GiB usable). No record of it is
+  in this repository.
+- Figures marked with a round are from [TEST_RESULTS.md](../TEST_RESULTS.md):
+  Round 1 on the build machine, Round 3 on two hosts, Round 5 on the
+  five-machine fleet. That page's battery is from July 2026 and shares
+  its limits: Round 1's probes were taken from the indexed corpus (each
+  probe's own row is the FP32 top-1 and is almost always found by the
+  4-bit cluster too, which raises recall and probably the pruning gains),
+  query counts are small (20 recall probes and 40 latency queries per
+  configuration in Round 1, 64 per cell in its concurrency grid, 200 per
+  cell in Round 5's hedging grid), and the engine predates sealed
+  segments, mmap and HNSW. Read that page's opening note before quoting
+  any of them.
 
 ## Measured results
 
-![Exact search latency vs shard count](benchmarks/scaling_ladder.svg)
+![Exhaustive (quantized) search latency vs shard count](benchmarks/scaling_ladder.svg)
 
 ![Recall vs exact fp32 search](benchmarks/recall_rerank.svg)
 
@@ -15,9 +31,22 @@ pipeline stage. Numbers cited were measured on the CourtListener corpus:
 
 ![Hedged replicas by failure mode](benchmarks/hedging_by_failure_mode.svg)
 
-Raw records: `sweep-8x-cb8192.jsonl`, `sweep-ladder.jsonl` (cluster_sweep),
-plus the `layout_equivalence` and `fp32_recall` example outputs. Charts
-regenerate from `benchmarks/make_charts.py`.
+The numbers behind the charts are written inline in
+`benchmarks/make_charts.py`, which regenerates them (it also draws a fifth
+chart, throughput against concurrent clients, which is on the
+TEST_RESULTS page). Their sources:
+
+- Latency against shard count, recall, and floor-sharing pruning: Round 1
+  on the build machine, from `sweep-8x-cb8192.jsonl` and
+  `sweep-ladder.jsonl` (cluster_sweep, as Round 1 lists them) and the
+  `layout_equivalence` and `fp32_recall` example outputs.
+- Throughput against concurrent clients: Round 1's concurrency grid,
+  recorded as `sweep-concurrency.jsonl`.
+- Hedged replicas: Round 5 on the five-machine fleet; the page names no
+  record file for it.
+
+None of those records is in this repository, so the inline numbers cannot
+be checked against them here.
 
 ## Indexing
 
@@ -27,9 +56,11 @@ per-sentence embeddings together. Chunk boundaries are planned client-side
 from the spans. Because the embedding model is linear (a static table
 lookup with mean pooling), a chunk's vector is the token-weighted mean of
 its sentences' vectors — computed exactly, with no second embedding call,
-when sentences are packed into chunks. Measured throughput: ~3,500
-opinions/s (~31,000 chunks/s) through one JVM sidecar at 24 concurrent
-streams.
+when sentences are packed into chunks. Measured throughput (run
+note): ~3,500 opinions/s (~31,000 chunks/s) through one JVM sidecar at 24
+concurrent streams. The README's court pipeline section gives about 860
+opinions/s for the same chunking stage from another run; neither run's
+settings were recorded, so the two cannot be reconciled here.
 
 **Resumable, fail-fast chunking.** The chunker writes chunks and
 embeddings through an ordered writer that only ever appends a contiguous
@@ -112,8 +143,8 @@ latest value matters. The coordinator folds every raise into one watch
 cell per query; a per-stream forwarder relays whatever is newest when it
 wakes, collapsing a burst of raises into one message per stream. Nodes
 add a configurable delta gate (`floor_delta`): a raise smaller than the
-delta stays local. Both trim exactly the overhead the two-machine
-experiments measured, and neither can change results — a delayed or
+delta stays local. Both trim exactly the overhead the two-host
+experiments measured (Round 3), and neither can change results — a delayed or
 skipped floor only defers pruning.
 
 **Pooled channels, deadlines, hedged retries.** One lazily-established
@@ -125,10 +156,10 @@ search after `hedge_delay_ms` — first success wins, and exactness makes
 the two answers interchangeable, so a hedge can never cost correctness.
 It can cost throughput: a latency-triggered hedge selects for the
 bottleneck shard by construction, so on a healthy bandwidth-bound fleet
-it duplicates work exactly where the query is already waiting (measured:
-25–40% throughput lost, no tail to recover). Against a stalled process
-it does what it is for, cutting fleet p99 by 26–37% with the hedge legs
-winning most of their races. The rule the measurements give is to set
+it duplicates work exactly where the query is already waiting (Round 5,
+five-machine fleet: 25–40% throughput lost, no tail to recover). Against
+a stalled process it does what it is for, cutting fleet p99 by 26–37% in
+the same round, with the hedge legs winning most of their races. The rule the measurements give is to set
 the delay above the healthy p99, and to keep it off otherwise.
 
 **Global ids without coordination.** Shards are assigned disjoint slot
@@ -155,9 +186,12 @@ minimum.
 
 **Chunked scans with mid-scan floor injection.** Nodes scan in chunks of
 SIMD blocks and re-read the shared floor between chunks, so coordinator
-updates take effect mid-query. In the 100k-opinion canary sweep, floor
-sharing reduced vector candidates collected per query by roughly 6x, with
-a hit-signature gate confirming identical results with sharing on and off.
+updates take effect mid-query. In Round 1, over the full corpus on 8
+shards, floor sharing cut the vector candidates collected per query by
+31 to 62% across k = 10 to 10,000, with a hit-signature gate confirming
+identical results with sharing on and off. (An earlier version of this
+paragraph quoted a roughly 6x cut on a 100k-opinion canary; no record of
+that run exists in the repository, so it is removed.)
 
 **BM25 over the map.** Term lookup binary-searches a fixed-stride
 directory (18-byte entries plus a term blob); postings decode lazily from

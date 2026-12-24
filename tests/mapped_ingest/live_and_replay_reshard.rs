@@ -62,6 +62,7 @@ pub(crate) fn map_shard(addr: &str, slot_offset: u64, range: (u64, u64)) -> Shar
         addr: addr.to_string(),
         replica: None,
         slot_offset,
+        slot_limit: None,
         hash_lo: Some(range.0),
         hash_hi: Some(range.1),
         placement: None,

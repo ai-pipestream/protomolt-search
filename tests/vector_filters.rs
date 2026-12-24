@@ -100,13 +100,9 @@ async fn seed_shard(
     feeder.await.unwrap();
 
     let (tx, rx) = mpsc::channel(4);
-    tx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors,
-        dim: DIM as u32,
-    })
-    .await
-    .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
+        .await
+        .unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
     (addr, handle)

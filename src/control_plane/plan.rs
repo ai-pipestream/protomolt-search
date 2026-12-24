@@ -4,8 +4,8 @@ use tonic::Status;
 
 use crate::coordinator::TopologyRoute;
 use crate::pb::{
-    ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction, ShardReplicaRole,
-    ShardReplicaState,
+    ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction, RefusedPlacementAction,
+    ShardReplicaRole, ShardReplicaState, SlotRange,
 };
 
 use super::state::{StoredNodeState, StoredRole, StoredState};
@@ -48,6 +48,15 @@ impl DurableControlPlane {
             nodes: Self::plan_nodes(state),
             replicas: Self::plan_replicas(state),
             actions: Self::plan_actions(state),
+            refused_actions: state
+                .refused
+                .iter()
+                .map(|refusal| RefusedPlacementAction {
+                    shard_id: refusal.shard_id.clone(),
+                    kind: refusal.kind,
+                    reason: refusal.reason.clone(),
+                })
+                .collect(),
             topology_history: state
                 .history
                 .iter()
@@ -101,6 +110,7 @@ impl DurableControlPlane {
                 hash_lo: replica.hash_lo,
                 hash_hi: replica.hash_hi,
                 slot_offset: replica.slot_offset,
+                slot_limit: replica.slot_limit,
                 rows: replica.rows,
                 bytes: replica.bytes,
                 role: match replica.role {
@@ -134,6 +144,14 @@ impl DurableControlPlane {
                 hash_lo: action.hash_lo,
                 hash_hi: action.hash_hi,
                 reason: action.reason.clone(),
+                child_slot_ranges: action
+                    .child_slot_ranges
+                    .iter()
+                    .map(|&(slot_offset, slot_limit)| SlotRange {
+                        slot_offset,
+                        slot_limit,
+                    })
+                    .collect(),
             })
             .collect()
     }

@@ -345,6 +345,38 @@ async fn empty_and_malformed_views_cannot_become_an_unrestricted_request() {
     handle.abort();
 }
 
+type Server = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
+
+/// Start a node on `cfg`, write the visibility rows two at a time with
+/// their `dim`-dimension vectors, and flush.
+async fn seed_two_row_segments(
+    cfg: &NodeConfig,
+    dim: usize,
+) -> (String, Server, NodeServiceClient<tonic::transport::Channel>) {
+    let vectors = common::unit_vectors(ROWS.len(), dim, 9026);
+    let (shift, scale) = common::fit_calibration(dim, 4, &vectors);
+    let (addr, handle) = common::start_empty_node(cfg.clone()).await;
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    client
+        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            dim, 4, &shift, &scale,
+        ))
+        .await
+        .unwrap();
+    for (i, rows) in ROWS.chunks(2).enumerate() {
+        ingest_rows(&addr, rows).await;
+        client
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                vectors[i * 2 * dim..(i + 1) * 2 * dim].to_vec(),
+                dim as u32,
+            )]))
+            .await
+            .unwrap();
+    }
+    client.flush(FlushRequest {}).await.unwrap();
+    (addr, handle, client)
+}
+
 #[tokio::test]
 async fn visibility_survives_tombstones_flush_compaction_and_reopen() {
     const DIM: usize = 16;
@@ -358,28 +390,7 @@ async fn visibility_survives_tombstones_flush_compaction_and_reopen() {
         wal: true,
         ..config()
     };
-    let vectors = common::unit_vectors(ROWS.len(), DIM, 9026);
-    let (shift, scale) = common::fit_calibration(DIM, 4, &vectors);
-    let (addr, handle) = common::start_empty_node(cfg.clone()).await;
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, 4, &shift, &scale,
-        ))
-        .await
-        .unwrap();
-    for (i, rows) in ROWS.chunks(2).enumerate() {
-        ingest_rows(&addr, rows).await;
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vectors[i * 2 * DIM..(i + 1) * 2 * DIM].to_vec(),
-                dim: DIM as u32,
-            }]))
-            .await
-            .unwrap();
-    }
-    client.flush(FlushRequest {}).await.unwrap();
+    let (addr, handle, mut client) = seed_two_row_segments(&cfg, DIM).await;
     let initial = stats(&addr, Some(visibility("public"))).await;
     assert_eq!(initial.doc_count, 2);
     client

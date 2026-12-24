@@ -24,6 +24,40 @@ pub(crate) use backend::configure_backend;
 pub(crate) use raft_ops::{raft_operator_cli, raft_prepare};
 pub(crate) use run::run;
 
+/// `set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N`: give a
+/// placed shard that states no slot limit one, with the node agent
+/// stopped.
+pub(crate) fn set_slot_limit(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut data_dir, mut shard, mut limit) = (None, None, None);
+    for arg in args {
+        let (key, value) = arg
+            .split_once('=')
+            .ok_or_else(|| format!("set-slot-limit takes --key=value arguments, not {arg:?}"))?;
+        match key {
+            "--data-dir" => data_dir = Some(std::path::PathBuf::from(value)),
+            "--shard" => shard = Some(value.to_string()),
+            "--slot-limit" => {
+                limit = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|e| format!("--slot-limit={value}: {e}"))?,
+                )
+            }
+            other => return Err(format!("set-slot-limit has no argument {other}").into()),
+        }
+    }
+    let usage = "usage: set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N";
+    let (Some(data_dir), Some(shard), Some(limit)) = (data_dir, shard, limit) else {
+        return Err(usage.into());
+    };
+    let placed = pipestream_search::node_agent::set_placed_slot_limit(&data_dir, &shard, limit)?;
+    println!(
+        "placed shard {:?}: ids {}..{limit}; the next start checks the ids it holds",
+        placed.shard_id, placed.slot_offset
+    );
+    Ok(())
+}
+
 /// A background task of the process; `run` joins every one before exit.
 type TaskHandle = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 

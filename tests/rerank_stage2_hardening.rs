@@ -97,11 +97,9 @@ async fn build_cluster(extra_textless: usize) -> Cluster {
             .await
             .unwrap();
         let vslice = vectors[span.start * DIM..span.end * DIM].to_vec();
-        link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-            vectors: vslice,
-            dim: DIM as u32,
-            ..Default::default()
-        }]))
+        link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            vslice, DIM as u32,
+        )]))
         .await
         .unwrap();
         nodes.push(node);

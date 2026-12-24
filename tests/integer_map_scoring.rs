@@ -240,11 +240,10 @@ async fn ingest_map_score_fixture(
             .await
             .unwrap();
         client
-            .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                dim: 8,
-                vectors: common::unit_vectors(1, 8, 511 + row as u64),
-            }]))
+            .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+                common::unit_vectors(1, 8, 511 + row as u64),
+                8,
+            )]))
             .await
             .unwrap();
         if row == 7 {

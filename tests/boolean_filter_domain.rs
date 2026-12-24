@@ -166,11 +166,10 @@ async fn load_shard(addr: &str, shard: usize, vectors: &[f32]) {
         let docs = (start..end).map(document).collect();
         ingest(addr, docs).await.unwrap();
         let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vectors[start * DIM..end * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        tx.send(AddVectorsRequest::vectors_only(
+            vectors[start * DIM..end * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(tx);
@@ -268,11 +267,8 @@ async fn uneven_fleet(tag: &str) -> Fleet {
             .unwrap();
         if rows.start == 0 {
             let (tx, rx) = mpsc::channel(2);
-            let batch = AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vectors[..with_vectors * DIM].to_vec(),
-                dim: DIM as u32,
-            };
+            let batch =
+                AddVectorsRequest::vectors_only(vectors[..with_vectors * DIM].to_vec(), DIM as u32);
             tx.send(batch).await.unwrap();
             drop(tx);
             client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
@@ -295,11 +291,10 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client.configure_vector_backend(calibration).await.unwrap();
     let (tx, rx) = mpsc::channel(2);
-    tx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
-        dim: DIM as u32,
-    })
+    tx.send(AddVectorsRequest::vectors_only(
+        vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
+        DIM as u32,
+    ))
     .await
     .unwrap();
     drop(tx);

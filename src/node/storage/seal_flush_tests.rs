@@ -147,11 +147,7 @@ async fn vectors_can_follow_a_deferred_tail_and_then_seal() {
     let (added, _) = fixture
         .node
         .apply_batch(
-            AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: fixture.vector.clone(),
-                dim: DIM as u32,
-            },
+            AddVectorsRequest::vectors_only(fixture.vector.clone(), DIM as u32),
             None,
         )
         .unwrap();

@@ -1,8 +1,8 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
 
 use super::state::{
-    now_ms, StoredAction, StoredCapacity, StoredNode, StoredNodeState, StoredReplica, StoredRole,
-    StoredRoute, StoredState, StoredTopology,
+    now_ms, StoredAction, StoredCapacity, StoredNode, StoredNodeState, StoredRefusal,
+    StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
 };
 
 use super::*;
@@ -51,6 +51,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         hash_lo: 0,
         hash_hi: 99,
         slot_offset: (1u64 << 53) + 11,
+        slot_limit: None,
         rows: (1u64 << 53) + 101,
         bytes: (1u64 << 53) + 2_020,
         role: StoredRole::Primary,
@@ -68,6 +69,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         hash_lo: 0,
         hash_hi: 99,
         slot_offset: (1u64 << 53) + 12,
+        slot_limit: None,
         rows: (1u64 << 53) + 100,
         bytes: (1u64 << 53) + 2_000,
         role: StoredRole::Replica,
@@ -94,6 +96,7 @@ fn complete_action() -> StoredAction {
         hash_lo: 0,
         hash_hi: 99,
         reason: "rebalance exactly".into(),
+        child_slot_ranges: vec![(1 << 20, 2 << 20), (2 << 20, 3 << 20)],
     }
 }
 
@@ -150,6 +153,11 @@ fn complete_state() -> StoredState {
         .collect(),
         actions: vec![complete_action()],
         completed_actions: [3, 9].into_iter().collect(),
+        refused: vec![StoredRefusal {
+            shard_id: "shard-b".into(),
+            kind: PlacementActionKind::SplitShard as i32,
+            reason: "shard \"shard-c\" states no slot limit".into(),
+        }],
     }
 }
 
@@ -160,6 +168,7 @@ fn assert_absent_fields_default_and_round_trip() {
         .as_object_mut()
         .unwrap()
         .remove("completed_actions");
+    old_value.as_object_mut().unwrap().remove("refused");
     for node in old_value["nodes"].as_object_mut().unwrap().values_mut() {
         let capacity = node["capacity"].as_object_mut().unwrap();
         for field in [
@@ -176,6 +185,10 @@ fn assert_absent_fields_default_and_round_trip() {
         .as_object_mut()
         .unwrap()
         .remove("peer_source_generation");
+    old_value["actions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("child_slot_ranges");
     let old: StoredState = serde_json::from_value(old_value).unwrap();
     assert_eq!(old.collection, "");
     assert!(old.completed_actions.is_empty());
@@ -187,6 +200,8 @@ fn assert_absent_fields_default_and_round_trip() {
             && node.capacity.residency == 0
     }));
     assert_eq!(old.actions[0].peer_source_generation, 0);
+    assert!(old.actions[0].child_slot_ranges.is_empty());
+    assert!(old.refused.is_empty());
     let restored: StoredState = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
     assert_eq!(
         serde_json::to_vec(&restored).unwrap(),

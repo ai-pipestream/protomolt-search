@@ -83,6 +83,194 @@ async fn visible_values(
     }
 }
 
+/// Write `rows` two at a time, each document with a title field and its
+/// audience facet, each pair followed by its `dim`-dimension vectors.
+async fn write_rows(
+    client: &mut NodeServiceClient<Channel>,
+    rows: &[(&str, &str)],
+    vectors: &[f32],
+    dim: usize,
+) {
+    for (i, batch) in rows.chunks(2).enumerate() {
+        client
+            .add_documents(tokio_stream::iter(
+                batch
+                    .iter()
+                    .map(|(text, audience)| AddDocumentsRequest {
+                        text: (*text).into(),
+                        analysis: Some(body_spec()),
+                        fields: vec![DocumentField {
+                            field: "title".into(),
+                            text: (*text).into(),
+                            analysis: Some(body_spec()),
+                        }],
+                        facets: vec![FacetValue {
+                            field: "audience".into(),
+                            value: (*audience).into(),
+                        }],
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+            .await
+            .unwrap();
+        client
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                vectors[i * 2 * dim..(i * 2 + batch.len()) * dim].to_vec(),
+                dim as u32,
+            )]))
+            .await
+            .unwrap();
+    }
+}
+
+/// Over sealed parts and the live tail, both fields list only the terms
+/// of visible documents, and a cap below the visible count lists none.
+async fn check_visible_dictionaries(client: &mut NodeServiceClient<Channel>) {
+    for field in ["body", "title"] {
+        let full = scan(client, field, 3).await;
+        assert_eq!(
+            full.entries
+                .iter()
+                .map(|e| (e.term.as_str(), e.df))
+                .collect::<Vec<_>>(),
+            vec![("alpha", 4), ("amber", 1), ("azur", 1)]
+        );
+        let over = scan(client, field, 2).await;
+        assert_eq!(over.count, 3);
+        assert!(over.entries.is_empty());
+        let prefix = client
+            .expand_term_prefix(ExpandTermPrefixRequest {
+                field: field.into(),
+                prefix: "a".into(),
+                cap: 2,
+                visibility: Some(visibility("audience")),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(prefix.count, 3);
+        assert!(prefix.terms.is_empty());
+        VisibilityScope::new(Some(&visibility("audience")))
+            .unwrap()
+            .validate_echo(
+                &prefix.visibility_fingerprint,
+                &prefix.visibility_columns_known,
+            )
+            .unwrap();
+    }
+}
+
+/// Compact away the two tombstones: a cursor and a values request taken
+/// before the compaction both refuse after it.
+async fn compact_and_check_stale_reads(
+    client: &mut NodeServiceClient<Channel>,
+    coordinator: &CoordinatorServiceImpl,
+    before_compaction: FetchValuesRequest,
+) {
+    let mut cursor_query = QueryRequest {
+        k: 1,
+        selection: Some(SelectionQuery {
+            node: Some(selection_query::Node::Filter(FilterQuery {
+                id: "visible".into(),
+                predicate: Some(filter_query::Predicate::Cel("audience == 'public'".into())),
+            })),
+        }),
+        ..Default::default()
+    };
+    let page = SearchService::query(coordinator, tonic::Request::new(cursor_query.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!page.next_cursor.is_empty());
+    cursor_query.cursor = page.next_cursor;
+    let compacted = client
+        .compact_shard(CompactShardRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(compacted.tombstones_reclaimed, 2);
+    let stale_cursor = SearchService::query(coordinator, tonic::Request::new(cursor_query))
+        .await
+        .unwrap_err();
+    assert!(stale_cursor
+        .message()
+        .contains("cursor data context changed"));
+    assert_eq!(
+        client
+            .fetch_values(before_compaction)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+}
+
+/// An unindexed field is unknown and empty, an empty grant is malformed,
+/// and a grant naming an absent column matches no document.
+async fn check_unknown_and_malformed_scans(client: &mut NodeServiceClient<Channel>) {
+    let unknown = scan(client, "not_indexed", 3).await;
+    assert!(!unknown.known);
+    assert!(unknown.entries.is_empty());
+    let malformed = client
+        .suggest_terms(SuggestTermsRequest {
+            field: "body".into(),
+            prefix: "a".into(),
+            max_scan: 3,
+            visibility: Some(DocumentVisibility::default()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(malformed.code(), tonic::Code::InvalidArgument);
+    let missing = client
+        .suggest_terms(SuggestTermsRequest {
+            field: "body".into(),
+            prefix: "a".into(),
+            max_scan: 3,
+            visibility: Some(visibility("absent_grant_column")),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(missing.visibility_columns_known, vec![false]);
+    assert!(missing.entries.is_empty());
+}
+
+/// Delete the first two documents: the body dictionary drops the first's
+/// terms, the second's (never visible) change nothing, and a flush keeps
+/// the result. Returns that dictionary.
+async fn delete_two_and_check_the_body_dictionary(
+    client: &mut NodeServiceClient<Channel>,
+) -> SuggestTermsResponse {
+    client
+        .delete_documents(DeleteDocumentsRequest {
+            doc_ids: vec![0],
+            expected_wal_generation: None,
+        })
+        .await
+        .unwrap();
+    let after = scan(client, "body", 3).await;
+    assert_eq!(
+        after
+            .entries
+            .iter()
+            .map(|e| (e.term.as_str(), e.df))
+            .collect::<Vec<_>>(),
+        vec![("alpha", 3), ("azur", 1)]
+    );
+    client
+        .delete_documents(DeleteDocumentsRequest {
+            doc_ids: vec![1],
+            expected_wal_generation: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(scan(client, "body", 3).await, after);
+    client.flush(FlushRequest {}).await.unwrap();
+    assert_eq!(scan(client, "body", 3).await, after);
+    after
+}
+
 #[tokio::test]
 async fn visible_dictionaries_survive_segments_deletes_compaction_and_reopen() {
     let rows = [
@@ -119,136 +307,14 @@ async fn visible_dictionaries_survive_segments_deletes_compaction_and_reopen() {
         ))
         .await
         .unwrap();
-    for (i, batch) in rows.chunks(2).enumerate() {
-        client
-            .add_documents(tokio_stream::iter(
-                batch
-                    .iter()
-                    .map(|(text, audience)| AddDocumentsRequest {
-                        text: (*text).into(),
-                        analysis: Some(body_spec()),
-                        fields: vec![DocumentField {
-                            field: "title".into(),
-                            text: (*text).into(),
-                            analysis: Some(body_spec()),
-                        }],
-                        facets: vec![FacetValue {
-                            field: "audience".into(),
-                            value: (*audience).into(),
-                        }],
-                        ..Default::default()
-                    })
-                    .collect::<Vec<_>>(),
-            ))
-            .await
-            .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vectors[i * 2 * DIM..(i * 2 + batch.len()) * DIM].to_vec(),
-                dim: DIM as u32,
-            }]))
-            .await
-            .unwrap();
-    }
+    write_rows(&mut client, &rows, &vectors, DIM).await;
     // The segmented case still includes sealed parts and a live tail.
     visible_values(&mut client, 4).await;
-    for field in ["body", "title"] {
-        let full = scan(&mut client, field, 3).await;
-        assert_eq!(
-            full.entries
-                .iter()
-                .map(|e| (e.term.as_str(), e.df))
-                .collect::<Vec<_>>(),
-            vec![("alpha", 4), ("amber", 1), ("azur", 1)]
-        );
-        let over = scan(&mut client, field, 2).await;
-        assert_eq!(over.count, 3);
-        assert!(over.entries.is_empty());
-        let prefix = client
-            .expand_term_prefix(ExpandTermPrefixRequest {
-                field: field.into(),
-                prefix: "a".into(),
-                cap: 2,
-                visibility: Some(visibility("audience")),
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(prefix.count, 3);
-        assert!(prefix.terms.is_empty());
-        VisibilityScope::new(Some(&visibility("audience")))
-            .unwrap()
-            .validate_echo(
-                &prefix.visibility_fingerprint,
-                &prefix.visibility_columns_known,
-            )
-            .unwrap();
-    }
+    check_visible_dictionaries(&mut client).await;
     client.flush(FlushRequest {}).await.unwrap();
-    client
-        .delete_documents(DeleteDocumentsRequest {
-            doc_ids: vec![0],
-            expected_wal_generation: None,
-        })
-        .await
-        .unwrap();
-    let after = scan(&mut client, "body", 3).await;
-    assert_eq!(
-        after
-            .entries
-            .iter()
-            .map(|e| (e.term.as_str(), e.df))
-            .collect::<Vec<_>>(),
-        vec![("alpha", 3), ("azur", 1)]
-    );
-    client
-        .delete_documents(DeleteDocumentsRequest {
-            doc_ids: vec![1],
-            expected_wal_generation: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(scan(&mut client, "body", 3).await, after);
-    client.flush(FlushRequest {}).await.unwrap();
-    assert_eq!(scan(&mut client, "body", 3).await, after);
+    let after = delete_two_and_check_the_body_dictionary(&mut client).await;
     let before_compaction = visible_values(&mut client, 3).await;
-    let mut cursor_query = QueryRequest {
-        k: 1,
-        selection: Some(SelectionQuery {
-            node: Some(selection_query::Node::Filter(FilterQuery {
-                id: "visible".into(),
-                predicate: Some(filter_query::Predicate::Cel("audience == 'public'".into())),
-            })),
-        }),
-        ..Default::default()
-    };
-    let page = SearchService::query(&coordinator, tonic::Request::new(cursor_query.clone()))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!page.next_cursor.is_empty());
-    cursor_query.cursor = page.next_cursor;
-    let compacted = client
-        .compact_shard(CompactShardRequest::default())
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(compacted.tombstones_reclaimed, 2);
-    let stale_cursor = SearchService::query(&coordinator, tonic::Request::new(cursor_query))
-        .await
-        .unwrap_err();
-    assert!(stale_cursor
-        .message()
-        .contains("cursor data context changed"));
-    assert_eq!(
-        client
-            .fetch_values(before_compaction)
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::FailedPrecondition
-    );
+    compact_and_check_stale_reads(&mut client, &coordinator, before_compaction).await;
     let before_restart = visible_values(&mut client, 3).await;
     assert_eq!(scan(&mut client, "body", 3).await, after);
     client.flush(FlushRequest {}).await.unwrap();
@@ -268,31 +334,7 @@ async fn visible_dictionaries_survive_segments_deletes_compaction_and_reopen() {
     visible_values(&mut client, 3).await;
     assert_eq!(scan(&mut client, "body", 3).await, after);
     assert_eq!(scan(&mut client, "title", 3).await, after);
-    let unknown = scan(&mut client, "not_indexed", 3).await;
-    assert!(!unknown.known);
-    assert!(unknown.entries.is_empty());
-    let malformed = client
-        .suggest_terms(SuggestTermsRequest {
-            field: "body".into(),
-            prefix: "a".into(),
-            max_scan: 3,
-            visibility: Some(DocumentVisibility::default()),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(malformed.code(), tonic::Code::InvalidArgument);
-    let missing = client
-        .suggest_terms(SuggestTermsRequest {
-            field: "body".into(),
-            prefix: "a".into(),
-            max_scan: 3,
-            visibility: Some(visibility("absent_grant_column")),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(missing.visibility_columns_known, vec![false]);
-    assert!(missing.entries.is_empty());
+    check_unknown_and_malformed_scans(&mut client).await;
     handle.abort();
     let _ = handle.await;
     std::fs::remove_dir_all(&dir).unwrap();
