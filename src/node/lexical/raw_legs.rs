@@ -31,7 +31,8 @@ pub(super) fn scan_vector_leg(
         return Ok(scan(query));
     };
     // As for the lexical leg: one row more says whether a tie goes on past
-    // the cut, and only then a second scan collects it, up to the limit.
+    // the cut, and only then a second scan collects it, up to the limit. The
+    // caller holds the shard's read lock, so both see the same rows.
     let k = query.k;
     query.k = k + 1;
     let (mut hits, mut stats) = scan(query);
