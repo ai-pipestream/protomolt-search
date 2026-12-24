@@ -323,7 +323,10 @@ async fn a_client_connected_before_the_drop_gets_no_answer_after_it() {
     let started = tx.reserve().await.unwrap();
     drop(started);
 
-    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        agent.drop_placed("r0").await,
+        Ok(Some(agent.shard_dir("r0").unwrap()))
+    );
     let answer = client.health(HealthRequest {}).await;
     assert_transport_error("a new call on the old connection", answer.map(drop));
     drop(tx);
@@ -365,7 +368,10 @@ async fn dropping_one_placed_shard_leaves_another_shards_connections_open() {
     dropped.health(HealthRequest {}).await.unwrap();
     kept.health(HealthRequest {}).await.unwrap();
 
-    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        agent.drop_placed("r0").await,
+        Ok(Some(agent.shard_dir("r0").unwrap()))
+    );
     let answer = dropped.health(HealthRequest {}).await;
     assert_transport_error("the removed shard", answer.map(drop));
     kept.health(HealthRequest {})
