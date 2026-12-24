@@ -98,23 +98,14 @@ fn log_vectors(
     Ok(())
 }
 
-/// Refuse an append whose exact-vector sidecar does not line up with the
-/// provider.
-fn check_exact_shape(guard: &ShardState, dim: usize, index_len: usize) -> Result<(), Status> {
-    // The provider's length counts every catalog row, sealed document-only
-    // rows included: vectors arriving after such a seal have no segment to
-    // join.
-    let sealed_without_vectors: u64 = guard
-        .index
-        .as_ref()
-        .and_then(VectorIndex::as_segmented)
-        .map_or(0, |provider| {
-            let set = provider.snapshot();
-            (0..set.len())
-                .filter(|&i| set.vector(i).is_none())
-                .map(|i| set.metadata(i).rows)
-                .sum()
-        });
+/// Refuse vectors for a shard that sealed documents without theirs. The
+/// index counts every catalog row, those included, so a vector that comes
+/// after such a seal has no segment to join, calibrated shard or not.
+fn check_sealed_rows_have_vectors(guard: &ShardState) -> Result<(), Status> {
+    let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+        return Ok(());
+    };
+    let sealed_without_vectors = shard.snapshot().rows_without_vectors();
     if sealed_without_vectors > 0 {
         return Err(Status::failed_precondition(format!(
             "{sealed_without_vectors} rows are sealed in segments without vectors; \
@@ -122,6 +113,12 @@ fn check_exact_shape(guard: &ShardState, dim: usize, index_len: usize) -> Result
              AddDocuments batch before the next (or ingest through IngestMapped)"
         )));
     }
+    Ok(())
+}
+
+/// Refuse an append whose exact-vector sidecar does not line up with the
+/// provider.
+fn check_exact_shape(guard: &ShardState, dim: usize, index_len: usize) -> Result<(), Status> {
     let exact = guard.exact_vectors.as_ref().expect("ensured above");
     if exact.len() != index_len || exact.dim() != Some(dim) {
         return Err(Status::failed_precondition(format!(
@@ -182,6 +179,7 @@ impl NodeServiceImpl {
                 "invalid input value at vector {vi}, coord {ci}: {v}"
             )));
         }
+        check_sealed_rows_have_vectors(guard)?;
         let start_slot = guard.index.as_ref().map_or(0, VectorIndex::len);
         Ok(BatchShape {
             raw_dim,

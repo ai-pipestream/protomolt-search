@@ -170,11 +170,8 @@ impl NodeServiceImpl {
             }
         };
         if result.is_ok() {
-            if guard.exact_vectors.is_none()
-                && guard.index.as_ref().is_some_and(VectorIndex::is_empty)
-            {
-                let store = self.fresh_exact_store(dim)?;
-                guard.exact_vectors = Some(store);
+            if guard.exact_vectors.is_none() {
+                guard.exact_vectors = Some(self.exact_store_beside(guard.index.as_ref(), dim)?);
             }
             if let Some(wal) = guard.wal.as_mut() {
                 wal.update_manifest(|manifest| {

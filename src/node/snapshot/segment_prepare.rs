@@ -87,7 +87,7 @@ impl PreparedSegments {
         }
         set.merge_tombstones(&mut live)
             .map_err(Status::invalid_argument)?;
-        let retained = open_retained(config, paths, set, index.as_ref(), &live, rows)?;
+        let retained = open_retained(config, paths, set, &live, rows)?;
         Ok(Self {
             shard,
             index,
@@ -201,7 +201,7 @@ fn open_index(
     plain: Option<VectorIndex>,
 ) -> Result<Option<VectorIndex>, Status> {
     let Some(first) = (0..set.len()).find_map(|i| set.vector(i)) else {
-        return Ok(plain);
+        return plain.map(|image| adopt_tail(set, image)).transpose();
     };
     let backend = first
         .backend_config()
@@ -214,6 +214,21 @@ fn open_index(
     let provider = SegmentedProvider::open(set.clone(), tail)
         .map_err(|e| Status::invalid_argument(format!("segment vectors: {e}")))?;
     Ok(Some(VectorIndex::from_provider(provider)))
+}
+
+/// The index of a catalog that has no vector yet, over the empty image that
+/// keeps their dimension and calibration. The next open refuses an image
+/// with rows, so an install must not take one either.
+fn adopt_tail(set: &Arc<OpenedSegmentSet>, image: VectorIndex) -> Result<VectorIndex, Status> {
+    if !image.is_empty() {
+        return Err(Status::invalid_argument(format!(
+            "the snapshot vector image holds {} rows outside the segment catalog",
+            image.len()
+        )));
+    }
+    SegmentedProvider::open(set.clone(), image)
+        .map(VectorIndex::from_provider)
+        .map_err(|e| Status::invalid_argument(format!("segment tail image: {e}")))
 }
 
 fn open_exact(
@@ -253,7 +268,6 @@ fn open_retained(
     config: &NodeConfig,
     paths: &SegmentPaths,
     set: &OpenedSegmentSet,
-    index: Option<&VectorIndex>,
     live: &LiveDocs,
     rows: u64,
 ) -> Result<crate::multi_res::MultiResVectors, Status> {
@@ -264,19 +278,15 @@ fn open_retained(
         crate::multi_res_storage::open_generation(&paths.retained, rows, live)
             .map_err(|e| Status::invalid_argument(format!("snapshot retained vectors: {e}")))?
     };
-    let ranges: Vec<_> = if sealed {
-        set.manifest()
-            .segments
-            .iter()
-            .filter(|meta| !meta.vector.file.is_empty())
-            .map(|meta| meta.base_label as usize..(meta.base_label + meta.rows) as usize)
-            .collect()
-    } else {
-        std::iter::once(0..index.map_or(0, VectorIndex::len)).collect()
-    };
+    let rows_with_vectors = set
+        .manifest()
+        .segments
+        .iter()
+        .filter(|meta| !meta.vector.file.is_empty())
+        .flat_map(|meta| meta.base_label as usize..(meta.base_label + meta.rows) as usize);
     crate::multi_res_wal::require_coverage(
         &retained,
-        ranges.into_iter().flatten(),
+        rows_with_vectors,
         live,
         &config.matryoshka_prefix_dims,
         config.matryoshka_active_dim,

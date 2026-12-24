@@ -125,6 +125,19 @@ pub(in crate::compaction) fn open_segmented_vectors(
     Ok(Some((VectorIndex::from_provider(provider), exact)))
 }
 
+/// The vector side of a set without one vector, over the shard's empty tail
+/// image: its documents keep their places and the calibration.
+fn open_documents_alone(
+    set: &Arc<OpenedSegmentSet>,
+    tail: VectorIndex,
+) -> Result<(VectorIndex, ExactVectorStore), Status> {
+    let exact = ExactVectorStore::beside_index(set, tail.dim_opt())
+        .map_err(|error| Status::internal(format!("compacted exact-vector view: {error}")))?;
+    let provider = crate::segmented_vectors::SegmentedProvider::open(set.clone(), tail)
+        .map_err(|e| Status::internal(format!("segment vectors: {e}")))?;
+    Ok((VectorIndex::from_provider(provider), exact))
+}
+
 /// Close the rewritten rows with their flush marker, synced: once the
 /// cutover publishes the staged segments, the rewritten generation is
 /// durable up to here and the tail records applied after it are not.
@@ -214,14 +227,6 @@ impl NodeServiceImpl {
         let set = shard.snapshot().clone();
         let bm25 = Bm25Shard::Segmented(shard);
         self.check_shadow_fingerprints(pre.fields.as_ref(), &bm25)?;
-        let mut index = None;
-        let mut exact_vectors = None;
-        if let Some(empty) = self.empty_configured_index(pre)? {
-            exact_vectors = Some(ExactVectorStore::empty(empty.dim_opt()));
-            let provider = crate::segmented_vectors::SegmentedProvider::open(set.clone(), empty)
-                .map_err(|e| Status::internal(format!("segment vectors: {e}")))?;
-            index = Some(VectorIndex::from_provider(provider));
-        }
         if let Some(first) = (0..set.len()).find_map(|i| set.vector(i)) {
             verify_compacted_vector_descriptor(
                 first,
@@ -230,10 +235,14 @@ impl NodeServiceImpl {
                 "the WAL manifest's provider state",
             )?;
         }
-        if let Some((vec_index, exact)) = open_segmented_vectors(&set)? {
-            index = Some(vec_index);
-            exact_vectors = Some(exact);
-        }
+        let vectors = match open_segmented_vectors(&set)? {
+            Some(opened) => Some(opened),
+            None => self
+                .empty_configured_index(pre)?
+                .map(|empty| open_documents_alone(&set, empty))
+                .transpose()?,
+        };
+        let (index, exact_vectors) = vectors.unzip();
         let mapped_binding = bm25.binding().cloned();
         let new_wal = mark_staged_rows(new_wal, staged)?;
         Ok(Shadow {

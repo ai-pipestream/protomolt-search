@@ -408,6 +408,22 @@ impl NodeServiceImpl {
         read_shard(&self.state).parents_colocated()
     }
 
+    /// The exact-vector store for an index that was just created: over the
+    /// sealed documents it already counts, else an empty one.
+    pub(in crate::node) fn exact_store_beside(
+        &self,
+        index: Option<&VectorIndex>,
+        dim: usize,
+    ) -> Result<ExactVectorStore, Status> {
+        match index.and_then(VectorIndex::as_segmented) {
+            Some(provider) if !provider.snapshot().is_empty() => {
+                ExactVectorStore::beside_index(provider.snapshot(), Some(dim))
+                    .map_err(|e| Status::internal(format!("sealed exact-vector view: {e}")))
+            }
+            _ => self.fresh_exact_store(dim),
+        }
+    }
+
     /// Create an empty exact-vector store: disk-spilling at the tail's exact
     /// sidecar path on persisted shards, or heap-backed for in-memory shards.
     pub(in crate::node) fn fresh_exact_store(
