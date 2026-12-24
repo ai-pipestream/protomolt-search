@@ -11,6 +11,7 @@
 mod build;
 #[cfg(test)]
 mod build_tests;
+mod place;
 #[cfg(test)]
 mod retry_tests;
 

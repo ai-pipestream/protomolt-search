@@ -359,9 +359,16 @@ the same split:
    sidecar, postings rebuilt through the node's analysis backend),
    partitioned by the stable routing key's hash into the two ranges; a
    row without a stable key refuses by name (legacy rows are rebuilt
-   before a live split). The images move into the children's placed
-   directories and each child opens on a fresh listener with
-   `installed = true`, exactly as a placed replica does. A source bound
+   before a live split). Each image gets its `placed.toml` while it is
+   still under `<shard_id>.split`, moves into the data directory in one
+   rename, and the child opens on a fresh listener with
+   `installed = true`, exactly as a placed replica does. `split.toml`
+   says that the children are built only after both are placed. A node
+   that stops before that, or that cannot write it, builds them again on
+   the next tick and replaces the ones it had placed, which it knows by
+   their `placed.toml`. A directory of a child's name that is not of this
+   split (another collection's shard, or one without a record) is left
+   alone: the split waits, naming it, until it is moved away. A source bound
    to a mapping before the cutoff gives every child its binding here, a
    child without rows included, and that child logs the binding when it
    opens: its log then holds everything a later split or replica needs.

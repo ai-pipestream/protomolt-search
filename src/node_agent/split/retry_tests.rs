@@ -152,18 +152,24 @@ async fn tick(agent: &NodeAgent) -> Result<(), String> {
     agent.tail_children(&mut split).await
 }
 
+/// An agent that has planned the children and built nothing.
+async fn agent_with_a_plan(dir: &Path) -> NodeAgent {
+    let agent = agent_over(dir, source(dir).await);
+    let (action, plan) = planned();
+    let source = agent.split_source(&action, &plan).unwrap();
+    let split_dir = agent.split_dir("s0");
+    let started = agent.load_or_start_split(&action, &plan, &source, &split_dir);
+    started.await.unwrap();
+    agent
+}
+
 /// An agent whose first tick placed both children and could not write that
 /// down.
 async fn agent_with_a_lagging_record(dir: &Path) -> NodeAgent {
-    let agent = agent_over(dir, source(dir).await);
-    let (action, plan) = planned();
-    let split_dir = agent.split_dir("s0");
-    let source = agent.split_source(&action, &plan).unwrap();
-    let started = agent.load_or_start_split(&action, &plan, &source, &split_dir);
-    started.await.unwrap();
+    let agent = agent_with_a_plan(dir).await;
     // A directory in the way of the record's next version makes that write
     // fail.
-    let mut next_version = SplitState::path(&split_dir).into_os_string();
+    let mut next_version = SplitState::path(&agent.split_dir("s0")).into_os_string();
     next_version.push(".tmp");
     std::fs::create_dir(&next_version).unwrap();
     let unwritten = tick(&agent).await.unwrap_err();
@@ -267,4 +273,43 @@ async fn a_directory_that_is_not_of_this_split_is_left_alone() {
         agent.stop();
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The node got a shard of that name in its configuration after the split
+/// had planned its children.
+#[tokio::test]
+async fn a_configured_shard_with_the_name_of_a_child_is_left_alone() {
+    let dir = directory("configured");
+    let agent = agent_with_a_plan(&dir).await;
+    let config = NodeConfig {
+        slot_offset: 3 * MEBI,
+        slot_limit: Some(4 * MEBI),
+        ..shard_config(Some(dir.join("configured")))
+    };
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let (addr, _server) = serve_node(node.clone()).await;
+    let configured = ServedShard::configured(CHILDREN[1], node, addr.clone(), None);
+    agent.shards().insert(CHILDREN[1].to_string(), configured);
+    let refused = tick(&agent).await.unwrap_err();
+    let named = "the configured shard of that name";
+    assert!(refused.contains(named), "{refused}");
+    assert_eq!(agent.shard_addr(CHILDREN[1]), Some(addr));
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A stop inside a build leaves half an image, and a directory can stand
+/// empty at a child's place. Neither holds a row of anyone.
+#[tokio::test]
+async fn a_split_builds_over_half_an_image_and_an_empty_place() {
+    let dir = directory("half-an-image");
+    let agent = agent_over(&dir, source(&dir).await);
+    let placing = agent.split_dir("s0").join("build").join("placing");
+    let half = crate::node::segments_root(&placing.join(CHILDREN[0]).join("shard"));
+    std::fs::create_dir_all(&half).unwrap();
+    std::fs::write(half.join("segments.json"), "half a manifest").unwrap();
+    std::fs::create_dir_all(agent.shard_dir(CHILDREN[1])).unwrap();
+    assert_goes_on(&agent, "inside a build").await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
