@@ -117,10 +117,9 @@ shard. The answer is the one `--bm25-stream=false` gives
 (`tests/phrase_search_streaming.rs`). Every shard scores with the same global
 statistics.
 
-Filters, plain facets, map facets, range facets, and seeded score floors are
-supported. Score-function stages, stats, cardinality, and projections are
-refused on the phrase route until their interaction with max-group scoring is
-certified. An ordinary `Bm25Search` remains available for those combinations.
+Filters, facets of every kind, stats, cardinality, projections, seeded score
+floors, and score-function stages are supported. A stage applies to the whole
+score, the strongest concept's evidence included.
 
 ## Ingest, WAL, and resharding
 

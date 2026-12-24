@@ -3289,8 +3289,8 @@ message Bm25QueryRequest {
   // heap insertion: hits, `min_score`, and `kth_best` are all on the
   // FINAL scale. List order is the pinned evaluation order (IEEE math
   // is not associative), so the coordinator MUST send the same list to
-  // every shard. Currently the flat single-field route only; setting
-  // this with `fields` legs is refused. Empty = identity.
+  // every shard. With `fields` legs the chain applies to the weighted sum
+  // over the legs, a phrase group's maximum included. Empty = identity.
   repeated ScoreStage score_stages = 12;
   // Map-facet keys to count over the match set (as `facet_fields`
   // defines it, filters included; docs/map-columns.md): each entry
@@ -3988,7 +3988,7 @@ message Bm25Explain {
   // The BM25 sum before score stages. With a phrase leg this is the
   // base fields' sum plus the phrase group's maximum.
   double bm25 = 2;
-  // Score stages in evaluation order (flat route only).
+  // Score stages in evaluation order.
   repeated ScoreStageExplain stages = 3;
   // True when a phrase leg contributed by its maximum term rather than
   // a sum (docs/phrase-search.md); the phrase terms carry
@@ -4399,9 +4399,9 @@ message Bm25SearchRequest {
   repeated string facet_fields = 6;
   // Score-function chain (docs/score-functions.md), forwarded verbatim
   // to every shard's Bm25QueryRequest.score_stages: hits, `min_score`,
-  // and `kth_best` are on the FINAL (chained) scale. Flat single-field
-  // route only for now; setting this with `fields` is refused. A stage
-  // column no shard knows is refused (INVALID_ARGUMENT).
+  // and `kth_best` are on the FINAL (chained) scale. With `fields`, the
+  // chain applies to the weighted sum over the fields. A stage column no
+  // shard knows is refused (INVALID_ARGUMENT).
   repeated ScoreStage score_stages = 7;
   // Map-facet keys to count over the full match set
   // (docs/map-columns.md), forwarded to every shard and summed like
@@ -4454,8 +4454,7 @@ message Bm25SearchRequest {
   // hit's own columns — compiled ONCE here at the coordinator into the
   // ValueExpr IR, resolved per shard against local tables, never
   // interpreted per document. Values ride each hit in request order.
-  // A projection never selects and never scores: it annotates. Flat
-  // (non-fused) route only, like stats_fields.
+  // A projection never selects and never scores: it annotates.
   repeated NamedProjection projections = 14;
   // Ordered-window constraint over `text`'s analyzed terms on the body
   // (docs/phrase-proximity.md). Flat route only; on the fused route
@@ -4694,9 +4693,9 @@ message BigramField {
 
 // Client-facing phrase-aware request. `base` supplies all ordinary BM25
 // field legs, filters, and facets. The coordinator appends its configured
-// phrase field and derives concept terms from the raw query text. Score stages,
-// stats, cardinality, and projections are refused until their max-group
-// interaction is certified.
+// phrase field and derives concept terms from the raw query text. A score stage
+// applies to the whole score, the phrase group's maximum included; stats,
+// cardinality, and projections read the matched documents as on Bm25Search.
 message PhraseSearchRequest {
   Bm25SearchRequest base = 1;
   PhraseSearchOptions options = 2;

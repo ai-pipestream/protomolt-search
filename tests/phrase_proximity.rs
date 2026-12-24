@@ -16,7 +16,7 @@ use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, selection_query, AddDocumentsRequest, AnalysisSpec, Bm25Hit, Bm25SearchRequest,
     Bm25SearchResponse, DocumentField, FlushRequest, LexicalQuery, PhraseMatch, QueryField,
-    QueryRequest, ScoreStage, SearchQuery, SelectionQuery,
+    QueryRequest, SearchQuery, SelectionQuery,
 };
 use pipestream_search::postings::{AnalyzedDoc, Bm25Index, Bm25Reader, Bm25Store};
 use pipestream_search::proximity;
@@ -311,18 +311,6 @@ async fn fields_without_a_payload_refuse_by_name() {
     .await;
     assert_eq!(ids(&plain), vec![0, 1, 3]);
 
-    // A phrase with score stages / projections / stats is refused until
-    // certified, never silently run without one of them.
-    let mut staged = phrase_request("new york", 0);
-    staged.score_stages = vec![ScoreStage::default()];
-    let error = SearchService::bm25_search(&fleet.coordinator, Request::new(staged))
-        .await
-        .unwrap_err();
-    assert!(
-        error.message().contains("phrase constraint"),
-        "{}",
-        error.message()
-    );
     // The flat constraint does not silently apply to a fused request.
     let mut fused = phrase_request("new york", 0);
     fused.analysis = None;

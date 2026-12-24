@@ -142,10 +142,11 @@ The cost is those strings on the wire, proportional to per-shard
 distinct counts, and it is the caller's explicit choice per field —
 the same made-visible trade count-then-rank settled.
 
-Both take the flat single-field route only (the fused route refuses
-them by name, like score stages), and both refuse a column no shard
-declares, naming the column and the knob. `tests/aggregations.rs`
-holds all of it, heterogeneous fleet included.
+Both are served on every lexical route (one field, several, a phrase, a
+glossary phrase) over that route's match set, and both refuse a column no
+shard declares, naming the column and the knob. A relay refuses both.
+`tests/aggregations.rs` holds the arithmetic, heterogeneous fleet
+included, and `tests/lexical_outputs.rs` the routes.
 
 ## Typed integer statistics (2026-09-05, feature branch)
 

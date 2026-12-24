@@ -1,5 +1,6 @@
 //! Flat single-field query execution: filters, phrases, and facets.
 
+use super::columns::{asks_aggregates, empty_aggregates, known_columns, resolve_projections};
 use super::{flat_index, FlatRun, FlatView};
 use crate::node::*;
 use crate::scorefn::NumericRead;
@@ -33,8 +34,8 @@ impl FlatRun<'_> {
         };
         let masked = masked.as_ref().map(|index| index as &dyn Bm25Index);
         let mut response = self.facets(store, masked, filter.as_ref())?;
-        self.known_columns(store, &mut response)?;
-        let projections = self.projections(store, &mut response)?;
+        known_columns(self.req, &self.stages, store, &mut response);
+        let projections = resolve_projections(self.req, store, &mut response)?;
         response.hits = match store {
             Some(store) if self.req.k > 0 => self.hits(
                 FlatView {
@@ -114,14 +115,8 @@ impl FlatRun<'_> {
         filter: Option<&crate::filter::DocFilter<'_>>,
     ) -> Result<Bm25QueryResponse, Status> {
         let req = self.req;
-        let Some(store) = store.filter(|_| {
-            !req.facet_fields.is_empty()
-                || !req.map_facet_fields.is_empty()
-                || !req.range_facet_fields.is_empty()
-                || !req.stats_fields.is_empty()
-                || !req.cardinality_fields.is_empty()
-        }) else {
-            return Ok(self.empty_facets());
+        let Some(store) = store.filter(|_| asks_aggregates(req)) else {
+            return Ok(empty_aggregates(req));
         };
         let columns = ShardNumericRead(store);
         let (facets, range_facets, stats, distinct) =
@@ -141,44 +136,5 @@ impl FlatRun<'_> {
             distinct,
             ..Default::default()
         })
-    }
-
-    fn empty_facets(&self) -> Bm25QueryResponse {
-        let req = self.req;
-        Bm25QueryResponse {
-            facets: req
-                .facet_fields
-                .iter()
-                .map(|name| (name.clone(), None))
-                .chain(
-                    req.map_facet_fields
-                        .iter()
-                        .map(|map| (map.column.clone(), Some(map.key.clone()))),
-                )
-                .map(|(field, key)| crate::pb::FacetFieldCounts {
-                    field,
-                    map_key: key,
-                    ..Default::default()
-                })
-                .collect(),
-            range_facets: unknown_range_counts(&req.range_facet_fields),
-            stats: req
-                .stats_fields
-                .iter()
-                .map(|field| crate::pb::ColumnStats {
-                    field: field.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            distinct: req
-                .cardinality_fields
-                .iter()
-                .map(|field| crate::pb::FacetDistinct {
-                    field: field.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        }
     }
 }

@@ -423,15 +423,6 @@ impl CoordinatorServiceImpl {
                 "min_score must be finite (NaN and -inf are not valid floors)",
             ));
         }
-        if !base.score_stages.is_empty()
-            || !base.stats_fields.is_empty()
-            || !base.cardinality_fields.is_empty()
-            || !base.projections.is_empty()
-        {
-            return Err(Status::invalid_argument(
-                "phrase max-group scoring is not yet certified with score stages, stats, cardinality, or projections; use filters and facets, or issue an ordinary Bm25Search",
-            ));
-        }
         let weight_per_token = if options.weight_per_token == 0.0 {
             1.0
         } else {
@@ -443,8 +434,15 @@ impl CoordinatorServiceImpl {
             options.max_weight
         };
         let filter = crate::cel::compile_filter(&base.filter)?;
-        let (hits, facets, range_facets) = self
-            .fanout_phrase(&base, k, weight_per_token, max_weight, filter.as_ref())
+        let projections = compile_projections(&base.projections)?;
+        let (hits, facets, range_facets, stats, cardinality, _) = self
+            .fanout_phrase(
+                &base,
+                k,
+                (weight_per_token, max_weight),
+                &projections,
+                filter.as_ref(),
+            )
             .await?;
         let kth_best = if hits.len() == k as usize {
             hits.last()
@@ -462,8 +460,8 @@ impl CoordinatorServiceImpl {
             kth_best,
             facets,
             range_facets,
-            stats: Vec::new(),
-            cardinality: Vec::new(),
+            stats,
+            cardinality,
             phrase_routing: Vec::new(),
             prefix_expansions: Vec::new(),
             synonym_expansions: Vec::new(),

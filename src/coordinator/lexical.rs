@@ -43,7 +43,7 @@ impl CoordinatorServiceImpl {
             query.options().k()
         };
         let query = query.with_k(k);
-        if flat_round_is_empty(query) {
+        if k == 0 && !query.options().asks_beyond_hits() {
             if self.document_visibility.is_some() {
                 self.body_stats(&[], false).await?;
             }
@@ -128,11 +128,7 @@ impl CoordinatorServiceImpl {
         &self,
         query: FlatLexicalQuery<'_>,
     ) -> Result<FacetedHits, Status> {
-        if !query.input().stats_fields.is_empty() || !query.input().cardinality_fields.is_empty() {
-            return Err(Status::invalid_argument(
-                "faceted lexical context cannot return statistics or cardinality; use Bm25Search",
-            ));
-        }
+        query.options().faceted_only()?;
         self.fanout_bm25_aggregated(
             query,
             LexicalExpansions {
@@ -143,15 +139,4 @@ impl CoordinatorServiceImpl {
         .await
         .map(|result| (result.0, result.1, result.2))
     }
-}
-
-fn flat_round_is_empty(query: FlatLexicalQuery<'_>) -> bool {
-    let input = query.input();
-    query.options().k() == 0
-        && query.projections().is_empty()
-        && input.facet_fields.is_empty()
-        && input.map_facet_fields.is_empty()
-        && input.range_facet_fields.is_empty()
-        && input.stats_fields.is_empty()
-        && input.cardinality_fields.is_empty()
 }

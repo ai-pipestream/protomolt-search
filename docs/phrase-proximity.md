@@ -113,8 +113,8 @@ corpus. A phrase is served on `Bm25Search` (flat body, or per
 `QueryField`), on the single lexical leaf of `Query`, on any lexical
 clause of a `BooleanQuery`, on the lexical leaf of every composite
 strategy, and on `HybridSearch`; a boost refuses it by name. Score stages,
-stats, cardinality, and projections refuse alongside a phrase on
-`Bm25Search` until certified with it.
+stats, cardinality, and projections are served beside a phrase on
+`Bm25Search`, over the documents that hold the window.
 
 A phrase clause of a `BooleanQuery` takes the route above on its own, and
 stands in `must`, `should` or `must_not` at any depth, counted by

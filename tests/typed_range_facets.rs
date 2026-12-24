@@ -153,6 +153,7 @@ async fn verify(addresses: Vec<String>) {
                     let fquery = pipestream_search::coordinator::FusedLexicalQuery::new(
                         &req,
                         1,
+                        &[],
                         filter_expr.as_ref(),
                     )
                     .unwrap();

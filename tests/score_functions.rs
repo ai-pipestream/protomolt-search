@@ -540,48 +540,36 @@ async fn stage_and_ingest_refusals_are_loud() {
         );
     }
 
-    // The fused route refuses stages rather than dropping them.
-    let err = SearchService::bm25_search(
-        &coordinator,
-        Request::new(Bm25SearchRequest {
-            explain: false,
-            collection: String::new(),
-            highlight: None,
-            projections: Vec::new(),
-            filter: String::new(),
-            map_facet_fields: Vec::new(),
-            text: "rust".to_string(),
-            k: 6,
-            analysis: None,
-            min_score: 0.0,
-            fields: vec![QueryField {
-                field: "body".to_string(),
-                analysis: None,
-                weight: 1.0,
-                k1: 0.0,
-                b: 0.0,
-                phrase: None,
-                prefixes: Vec::new(),
-                synonyms: Vec::new(),
-                synonyms_off: false,
-            }],
-            facet_fields: Vec::new(),
-            score_stages: vec![decay_stage(300.0, 100.0)],
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-            prefixes: Vec::new(),
-            synonyms: Vec::new(),
-            synonyms_off: false,
+    // On named fields too: a column no shard knows is refused, and the body
+    // named as a field scores as the body does.
+    let named = |stage| Bm25SearchRequest {
+        text: "rust".to_string(),
+        k: 6,
+        fields: vec![QueryField {
+            field: "body".to_string(),
+            weight: 1.0,
             ..Default::default()
-        }),
-    )
-    .await
-    .unwrap_err();
+        }],
+        score_stages: vec![stage],
+        ..Default::default()
+    };
+    let search = |request| SearchService::bm25_search(&coordinator, Request::new(request));
+    let mut typo = decay_stage(300.0, 100.0);
+    typo.column = "daet".into();
+    let err = search(named(typo)).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(err.message().contains("fused"));
+    assert!(err.message().contains("daet"), "{err}");
+    let fused = search(named(decay_stage(300.0, 100.0))).await.unwrap();
+    let flat = Bm25SearchRequest {
+        fields: Vec::new(),
+        ..named(decay_stage(300.0, 100.0))
+    };
+    let flat = search(flat).await.unwrap();
+    assert!(!flat.get_ref().hits.is_empty());
+    assert_eq!(
+        hit_signature(&fused.get_ref().hits),
+        hit_signature(&flat.get_ref().hits)
+    );
 
     // Ingest: unknown field, repeats, and non-finite values refuse
     // before anything mutates.

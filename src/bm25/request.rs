@@ -27,7 +27,8 @@ pub struct TopK<'a> {
     pub k: usize,
     /// Inclusive raw-score floor.
     pub floor: f64,
-    /// Score-function chain applied before ranking (single-field only).
+    /// Score-function chain applied to a document's whole BM25 score, over
+    /// every field, before ranking.
     pub chain: ChainCtx<'a>,
     /// Document filters gating heap insertion.
     pub filter: FilterCtx<'a>,
@@ -223,11 +224,9 @@ pub fn top_k<'a>(
 
 /// Fused multi-field top-k, block-max pruned over every (field, term)
 /// pair. Bit-identical to [`top_k_fused_exhaustive`] without a phrase
-/// group. Fused scoring takes no chain.
+/// group.
 pub fn top_k_fused<'a>(fields: &[FieldQuery], request: impl Into<TopK<'a>>) -> Vec<FusedDoc> {
-    let request = request.into();
-    assert!(request.chain.is_none(), "fused scoring takes no chain");
-    pruned::fused(fields, request, None)
+    pruned::fused(fields, request.into(), None)
 }
 
 /// [`top_k_fused`] with a phrase group, pruned the same way and
@@ -237,10 +236,8 @@ pub fn top_k_fused_phrase<'a>(
     request: impl Into<TopK<'a>>,
     phrase: Phrase<'_>,
 ) -> Vec<FusedDoc> {
-    let request = request.into();
-    assert!(request.chain.is_none(), "fused scoring takes no chain");
     phrase.check(fields);
-    pruned::fused(fields, request, Some(phrase))
+    pruned::fused(fields, request.into(), Some(phrase))
 }
 
 /// The single-field exhaustive scorer and exactness oracle. Honors `k`, the
@@ -266,14 +263,14 @@ pub fn top_k_exhaustive<'a>(
 /// The fused exhaustive scorer and oracle: weighted per-field sum, each
 /// field saturating independently, accumulated in field-id then
 /// term-index order. With a `phrase` group that field contributes only
-/// its strongest weighted term. Honors `k`, the filter, and the floor.
+/// its strongest weighted term. Honors `k`, the chain, the filter, and the
+/// floor.
 pub fn top_k_fused_exhaustive<'a>(
     fields: &[FieldQuery],
     request: impl Into<TopK<'a>>,
     phrase: Option<Phrase<'_>>,
 ) -> Vec<FusedDoc> {
     let (controls, _, _) = request.into().split();
-    assert!(controls.chain.is_none(), "fused scoring takes no chain");
     if let Some(phrase) = phrase {
         phrase.check(fields);
     }
