@@ -225,7 +225,8 @@ no analyzer, so that text is not taken for an unused field), ready; the
 worker reads the plan every reconcile interval and executes the actions
 whose `target_node_id` is this node, in plan order. A shard report names
 the listener serving that shard; the lease owner vouches for its
-listeners, and another node's registered address is refused.
+listeners, and another node's registered address is refused. A report
+that fails does not keep the node's other shards from the plane.
 
 ### Upgrade order
 
@@ -370,7 +371,14 @@ the same split:
    the next tick and replaces the ones it had placed, which it knows by
    their `placed.toml`. A directory of a child's name that is not of this
    split (another collection's shard, or one without a record) is left
-   alone: the split waits, naming it, until it is moved away. A source bound
+   alone: the split waits, naming it, until it is moved away. The plane
+   keeps the children's ids for the split and takes no report of a child
+   before the split is complete, so the node reports only its other shards
+   until then. `placed.toml` names the split (`split_action`) for as long.
+   If the node loses its lease here, another copy of the source is promoted
+   and split, and its children have the same names and other ids. A
+   `COPY_REPLICA` of such a child to this node then removes the child it
+   had and installs the primary's image. A source bound
    to a mapping before the cutoff gives every child its binding here, a
    child without rows included, and that child logs the binding when it
    opens: its log then holds everything a later split or replica needs.

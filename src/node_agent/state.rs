@@ -37,6 +37,11 @@ pub struct PlacedShard {
     pub ready: bool,
     /// The action whose completion the plane acknowledged, when one did.
     pub completed_action: u64,
+    /// The split that placed the shard here as a child, until the plane has
+    /// taken its children; 0 otherwise. Another node can finish the split of
+    /// the same source, and its children have these names and other ids.
+    #[serde(default)]
+    pub split_action: u64,
 }
 
 impl PlacedShard {

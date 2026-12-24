@@ -83,6 +83,29 @@ async fn a_row_on_disk_before_an_earlier_one_does_not_stop_the_baseline() {
     assert_eq!(tailed(&source, &baseline).await, (written, 5));
 }
 
+/// A busy source can have far more rows behind the cutoff than before it.
+/// The baseline ends there and does not read them: here the last one
+/// cannot be read.
+#[tokio::test]
+async fn a_baseline_leaves_the_rows_behind_its_cutoff_unread() {
+    let scratch = Scratch::new("unread");
+    let mut source = Source::start(&scratch).await;
+    source.write(0..3).await;
+    let bucket = bucket_of(3, 8);
+    let last = (4..).find(|&row| bucket_of(row, 8) == bucket).unwrap();
+    for row in 3..=last {
+        let row = row as usize;
+        source.add_document(row, past_the_buffer(row)).await;
+    }
+    let file = crate::wal::bucket_path(&source.generation, bucket as u32);
+    let mut bytes = std::fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+
+    let baseline = source.baseline(&scratch, || {}).await.unwrap();
+    assert_eq!(rows_in(&baseline), 3);
+}
+
 /// A source that stops before it seals a row cuts the row from its log
 /// and gives its clocks to the next one.
 #[tokio::test]

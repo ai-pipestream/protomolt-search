@@ -14,6 +14,8 @@ mod build_tests;
 mod place;
 #[cfg(test)]
 mod retry_tests;
+#[cfg(test)]
+mod unfinished_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -347,6 +349,7 @@ impl NodeAgent {
             self.update_placed(&child.shard_id, |placed| {
                 placed.ready = true;
                 placed.completed_action = action.action_id;
+                placed.split_action = 0;
             })?;
         }
         let retired = self.shards().remove(&action.shard_id);

@@ -1,0 +1,189 @@
+//! The children of a split that is not finished stand on their node, and no
+//! topology names them: what the control plane hears of them, and what a
+//! copy of a shard with the same name does with them.
+
+use std::path::Path;
+
+use tonic::transport::Channel;
+
+use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
+use crate::harness::{nodelay_incoming, serve_node};
+use crate::node::{NodeConfig, NodeServiceImpl};
+use crate::pb::cluster_control_client::ClusterControlClient;
+use crate::pb::{
+    ClusterPlan, PlacementActionKind, ReconcileClusterRequest, ReportShardRequest, ShardReplicaRole,
+};
+
+use super::super::host::{node_health, rows_of};
+use super::super::{NodeAgent, ServedShard};
+use super::retry_tests::{
+    agent_under, directory, place_without_a_record, planned, shard_config, source, tick_at,
+    CHILDREN, MEBI, ROWS,
+};
+
+/// A control plane without a node yet.
+struct Plane {
+    addr: String,
+    client: ClusterControlClient<Channel>,
+}
+
+impl Plane {
+    async fn start(dir: &Path, replication_factor: usize, split_rows: u64) -> Self {
+        let policy = ControlPolicy {
+            lease_ms: 60_000,
+            replication_factor,
+            split_rows,
+            merge_rows: 0,
+            compact_segments: u32::MAX,
+            compact_tombstone_ppm: 1_000_000,
+            history_limit: 8,
+        };
+        let plane = DurableControlPlane::open(dir.join("control.json"), policy).unwrap();
+        let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let server = tonic::transport::Server::builder().add_service(service);
+        tokio::spawn(server.serve_with_incoming(nodelay_incoming(listener)));
+        let client = ClusterControlClient::connect(addr.clone()).await.unwrap();
+        Self { addr, client }
+    }
+
+    async fn reconcile(&mut self) -> ClusterPlan {
+        let request = ReconcileClusterRequest::default();
+        let plan = self.client.reconcile_cluster(request).await.unwrap();
+        plan.into_inner()
+    }
+}
+
+/// `(shard, node)` of every copy the plan records.
+fn recorded(plan: &ClusterPlan) -> Vec<(&str, &str)> {
+    let replicas = plan.replicas.iter();
+    replicas
+        .map(|record| (record.shard_id.as_str(), record.node_id.as_str()))
+        .collect()
+}
+
+/// An empty configured shard on the ids of the mebi `part`.
+async fn empty_shard(dir: &Path, shard_id: &str, part: u64) -> ServedShard {
+    let config = NodeConfig {
+        slot_offset: part * MEBI,
+        slot_limit: Some((part + 1) * MEBI),
+        ..shard_config(Some(dir.join(shard_id)))
+    };
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let (addr, _server) = serve_node(node.clone()).await;
+    ServedShard::configured(shard_id, node, addr, Some((0, u64::MAX)))
+}
+
+fn serve_also(agent: &NodeAgent, shard: ServedShard) {
+    agent.shards().insert(shard.shard_id.clone(), shard);
+}
+
+/// The plane holds the ids of the children for the split, so it takes no
+/// report of a child before the split is complete.
+#[tokio::test]
+async fn a_split_in_progress_does_not_stop_the_reports_of_the_other_shards() {
+    let dir = directory("reports");
+    let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
+    let agent = agent_under(&dir, "a", &plane.addr, source(&dir).await);
+    agent.register().await.unwrap();
+    assert_eq!(agent.report_all().await, Ok(1));
+    let plan = plane.reconcile().await;
+    let (action, _) = planned("a", 1);
+    assert_eq!(plan.actions.len(), 1);
+    assert_eq!(plan.actions[0].child_slot_ranges, action.child_slot_ranges);
+
+    place_without_a_record(&agent).await;
+    serve_also(&agent, empty_shard(&dir, "s1", 3).await);
+    assert_eq!(agent.report_all().await, Ok(2));
+    let plan = plane.reconcile().await;
+    assert_eq!(recorded(&plan), [("s0", "a"), ("s1", "a")]);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A node can stop after the plane took the children and before their
+/// records say so. They serve from then on, so they are reported.
+#[tokio::test]
+async fn a_child_that_the_plan_names_is_reported() {
+    let dir = directory("named-child");
+    let plane = Plane::start(&dir, 1, u64::MAX).await;
+    let agent = agent_under(&dir, "a", &plane.addr, source(&dir).await);
+    agent.register().await.unwrap();
+    place_without_a_record(&agent).await;
+    assert_eq!(agent.report_all().await, Ok(1));
+    assert_eq!(agent.report_shard(CHILDREN[0]).await, Ok(true));
+    assert_eq!(agent.report_all().await, Ok(2));
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_report_does_not_stop_the_later_ones() {
+    let dir = directory("refused-report");
+    let mut plane = Plane::start(&dir, 1, u64::MAX).await;
+    let first = empty_shard(&dir, "r0", 0).await;
+    let agent = agent_under(&dir, "a", &plane.addr, first);
+    serve_also(&agent, empty_shard(&dir, "r1", 0).await);
+    serve_also(&agent, empty_shard(&dir, "r2", 0).await);
+    serve_also(&agent, empty_shard(&dir, "r3", 3).await);
+    agent.register().await.unwrap();
+    let refused = agent.report_all().await.unwrap_err();
+    for shard in ["\"r1\"", "\"r2\""] {
+        assert!(refused.contains(shard), "{refused}");
+    }
+    let plan = plane.reconcile().await;
+    assert_eq!(recorded(&plan), [("r0", "a"), ("r3", "a")]);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Node a placed the children and lost its lease. Node b had a copy of the
+/// source, split it and serves the children, on ids of their own. Now a is
+/// to hold a copy of b's `s0-0`, and has a shard of that name.
+#[tokio::test]
+async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
+    let dir = directory("two-splits");
+    let mut plane = Plane::start(&dir, 2, u64::MAX).await;
+    let (at_a, at_b) = (dir.join("a"), dir.join("b"));
+    let a = agent_under(&at_a, "a", &plane.addr, source(&at_a).await);
+    tick_at(&a, 1).await.unwrap();
+    let b = agent_under(&at_b, "b", &plane.addr, source(&at_b).await);
+    tick_at(&b, 5).await.unwrap();
+    a.register().await.unwrap();
+    let lease = b.register().await.unwrap();
+    let served = b.served(CHILDREN[0]).unwrap();
+    let mut primary = b
+        .replica_state(&served, &planned("b", 5).1)
+        .await
+        .unwrap()
+        .unwrap();
+    primary.role = ShardReplicaRole::Primary as i32;
+    primary.ready = true;
+    let report = ReportShardRequest {
+        node_id: "b".to_string(),
+        lease_token: lease.lease_token,
+        replica: Some(primary.clone()),
+        ..Default::default()
+    };
+    plane.client.report_shard(report).await.unwrap();
+    let plan = plane.reconcile().await;
+    let [copy] = plan.actions.as_slice() else {
+        panic!("one copy is due: {:?}", plan.actions);
+    };
+    assert_eq!(copy.kind, PlacementActionKind::CopyReplica as i32);
+    assert_eq!(copy.target_node_id, "a");
+
+    a.run_once().await.unwrap();
+    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap()).await;
+    let copied = copied.unwrap();
+    assert_eq!(copied.slot_offset, 5 * MEBI, "the ids of the primary");
+    assert_eq!(rows_of(&copied), primary.rows);
+    let plan = plane.reconcile().await;
+    assert_eq!(recorded(&plan), [(CHILDREN[0], "a"), (CHILDREN[0], "b")]);
+    assert_eq!(plan.replicas[0].slot_offset, plan.replicas[1].slot_offset);
+    for agent in [a, b] {
+        agent.stop();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

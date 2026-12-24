@@ -133,11 +133,8 @@ impl NodeAgent {
             .ok_or_else(|| "the split reported no source cutoff".to_string())?;
         let mut live_children = Vec::with_capacity(split.state.children.len());
         for (child, image) in split.state.children.iter().zip(&built.images.children) {
-            let target_generation = split.action.target_generation;
-            live_children.push(
-                self.place_split_child(child, image, target_generation, &work)
-                    .await?,
-            );
+            let placed = self.place_split_child(child, image, split.action, &work);
+            live_children.push(placed.await?);
         }
         let topology = split.plan.topology_generation;
         split.state.live = Some(LiveReshardState {
