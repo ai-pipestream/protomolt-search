@@ -26,6 +26,8 @@ use pipestream_search::segments::OpenedSegmentSet;
 #[path = "court_ingest_fixture/model_record.rs"]
 mod model_record;
 use model_record::write_record;
+#[path = "court_ingest_fixture/resume.rs"]
+mod resume;
 
 const DIM: usize = 8;
 const MODEL: &str = "fixture-model";

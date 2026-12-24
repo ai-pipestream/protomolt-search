@@ -186,3 +186,17 @@ fn a_chunk_the_model_has_no_vector_for_stops_the_run_by_name() {
     assert!(!Provenance::path_for(&dir.join("embeddings.bin")).exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The record cannot be written: a directory stands where it goes. The run
+/// fails, and no embeddings file is left that names no model.
+#[test]
+fn a_run_that_cannot_write_its_record_leaves_no_output() {
+    let dir = scratch("no-record");
+    write_model(&dir);
+    write_chunks(&dir, &["appeal", "court"]);
+    std::fs::create_dir(dir.join("embeddings.bin.model.partial")).unwrap();
+    let out = run(&dir);
+    assert!(!out.status.success());
+    assert!(!dir.join("embeddings.bin").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

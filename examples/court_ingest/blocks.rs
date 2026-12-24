@@ -108,6 +108,24 @@ struct Feed {
     shard: usize,
 }
 
+/// The two files must hold the same (opinion, ordinal) at file row
+/// `position`: the embedding is not that chunk's otherwise.
+pub(super) fn check_pair(
+    shard: usize,
+    position: usize,
+    chunk: &Chunk,
+    key: (u64, u32),
+) -> Result<(), String> {
+    if key == (chunk.opinion_id, chunk.ordinal) {
+        return Ok(());
+    }
+    Err(format!(
+        "chunk/embedding order mismatch at shard {shard} position {position}: \
+         chunk ({}, {}), embedding ({}, {})",
+        chunk.opinion_id, chunk.ordinal, key.0, key.1
+    ))
+}
+
 /// Walk the chunks file and the embeddings file in lock step from
 /// `first_row` to `end` and send blocks of `block_rows` documents with
 /// their vectors.
@@ -143,13 +161,7 @@ fn feed_blocks(feed: Feed, btx: mpsc::Sender<Block>) -> Result<(), String> {
         let line = line.map_err(|e| e.to_string())?;
         let chunk: Chunk = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let (key, vector) = emb.next_record().map_err(|e| e.to_string())?;
-        if key != (chunk.opinion_id, chunk.ordinal) {
-            return Err(format!(
-                "chunk/embedding order mismatch at shard {shard} position {i}: \
-                 chunk ({}, {}), embedding ({}, {})",
-                chunk.opinion_id, chunk.ordinal, key.0, key.1
-            ));
-        }
+        check_pair(shard, i, &chunk, key)?;
         spans.push(court::whole_body_span(chunk.chunk_id, &chunk.text)?);
         docs.push(document(chunk, &spec, &columns));
         vectors.extend(vector);

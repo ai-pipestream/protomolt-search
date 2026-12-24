@@ -65,6 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let partial = PathBuf::from(partial);
     refuse_existing(&partial)?;
 
+    // Hashed before the run, not after its hours: these are the files the
+    // vectors are made with.
+    let safetensors_sha256 = sha256_of(&model_dir.join("model.safetensors"))?;
+    let tokenizer_sha256 = sha256_of(&model_dir.join("tokenizer.json"))?;
     let embedder = StaticEmbedder::load(&model_dir)?;
     let dim = embedder.dim();
     let embed = |text: &str| embedder.embed(text);
@@ -92,15 +96,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     records += write_batch(&mut writer, &embed, &model, dim, &batch, threads)?;
     writer.finish()?;
-    std::fs::rename(&partial, &output)?;
+    // The record goes first: an output without one would be ingested under
+    // any model name.
     Provenance {
         model,
         dims: dim as u32,
         records,
-        safetensors_sha256: sha256_of(&model_dir.join("model.safetensors"))?,
-        tokenizer_sha256: sha256_of(&model_dir.join("tokenizer.json"))?,
+        safetensors_sha256,
+        tokenizer_sha256,
     }
     .write(&output)?;
+    std::fs::rename(&partial, &output)?;
     eprintln!(
         "{records} chunks embedded into {} in {:?}",
         output.display(),
