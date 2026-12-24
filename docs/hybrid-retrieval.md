@@ -163,6 +163,8 @@ This is the standard, layout-invariant reciprocal rank fusion (RRF) mode.
 2. **Global Merge & Total Order**: The coordinator merges each leg across shards
    into a single ranked sequence sorted deterministically by:
    $$\text{Total Order: } (\text{score } \downarrow, \text{shard\_id } \uparrow, \text{doc\_id } \uparrow)$$
+   Each merged leg is then cut to its best $k_{\text{leg}}$ rows: what the shards
+   sent below that depends on how the rows are split between them.
 3. **Competition Ranking**: Tied raw scores share the exact same rank:
    $$\text{rank}(d) = 1 + \big|\{d' \in \text{leg} : \text{score}(d') > \text{score}(d)\}\big|$$
    Subsequent ranks skip accordingly (e.g., scores $[1.0, 0.8, 0.8, 0.5]$ receive

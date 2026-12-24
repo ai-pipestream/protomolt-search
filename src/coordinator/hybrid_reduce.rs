@@ -47,6 +47,13 @@ impl GlobalHybrid {
         let legs = query.legs();
         let mut vector = fusion::merge_legs_by_score(self.vector);
         let mut bm25 = fusion::merge_legs_by_score(self.bm25);
+        if legs.fusion_mode != FusionMode::ScoreBlend {
+            // Every shard sent its own best `leg_k`, so what ranks below
+            // the fleet's best `leg_k` depends on how the rows are split.
+            // A blend cuts its legs itself, whole ties included.
+            vector.truncate(legs.leg_k as usize);
+            bm25.truncate(legs.leg_k as usize);
+        }
         if legs.min_vector_score > 0.0 {
             vector.retain(|&(_, score, _)| score >= f64::from(legs.min_vector_score));
             let allowed: std::collections::HashSet<u64> =

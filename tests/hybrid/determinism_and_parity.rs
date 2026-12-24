@@ -277,24 +277,27 @@ async fn global_rank_fusion_is_exact_on_adversarial_partition() {
     // legs are all non-positive (the proto documents the skip rule), and
     // ordering INSIDE a fused-score tie group is by layout-dependent doc
     // ids — the same documented caveat as RRF ties, just bigger groups.
-    for legs in [
+    for (legs, k) in [
         legs_default(),
         legs_blend(Normalization::MinMax, Combination::Arithmetic),
         legs_blend(Normalization::ZScore, Combination::Arithmetic),
         legs_blend(Normalization::MinMax, Combination::Geometric),
         legs_blend(Normalization::None, Combination::Harmonic),
-    ] {
-        let got = common::fanout::hybrid(&distributed, "adv", "zebra", &query, N_DOCS as u32, legs)
+    ]
+    .into_iter()
+    // Legs that hold the whole corpus, and legs cut inside each shard.
+    .flat_map(|legs| [(legs, N_DOCS as u32), (HybridLegs { leg_k: 4, ..legs }, 4)])
+    {
+        let got = common::fanout::hybrid(&distributed, "adv", "zebra", &query, k, legs)
             .await
             .unwrap()
             .0;
-        let want =
-            common::fanout::hybrid(&monolithic, "adv-m", "zebra", &query, N_DOCS as u32, legs)
-                .await
-                .unwrap()
-                .0;
+        let want = common::fanout::hybrid(&monolithic, "adv-m", "zebra", &query, k, legs)
+            .await
+            .unwrap()
+            .0;
 
-        let mode = legs.fusion_mode;
+        let mode = (legs.fusion_mode, legs.leg_k);
         assert_eq!(got.len(), want.len(), "{mode:?}");
         for (pos, (g, w)) in got.iter().zip(want.iter()).enumerate() {
             // Original doc w.doc_id sits in the distributed layout at
