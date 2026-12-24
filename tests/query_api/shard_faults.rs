@@ -3,6 +3,7 @@
 //! transit, or to an error no request can accept an answer without.
 
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::pb::{QueryIssue, QueryIssueReason, QueryStage, QueryStatus};
 
 fn lost(
@@ -133,7 +134,7 @@ async fn a_shard_that_fails_the_hybrid_call_is_missing_from_both_legs() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_shard_that_does_not_answer_within_the_shard_timeout_is_left_out_under_a_warning() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
@@ -141,14 +142,15 @@ async fn a_shard_that_does_not_answer_within_the_shard_timeout_is_left_out_under
         k: 8,
         selection: Some(dense_leaf("vec", &fleet.qvec)),
         allow_partial_results,
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
     let whole = query(&coordinator, request(None)).await.unwrap();
     assert_eq!(whole.hits.len(), N_DOCS);
 
     fleet.faults.hang("SearchShard");
-    let partial = query(&coordinator, request(None)).await.unwrap();
+    let partial = after(SHARD_TIMEOUT_MS, query(&coordinator, request(None))).await;
+    let partial = partial.unwrap();
     assert_eq!(partial.status, QueryStatus::Warn as i32);
     assert_eq!(rows(&partial), of_shard_0(rows(&whole)));
     let mut timed_out = coverage(2, 1, 1).unwrap();
@@ -163,14 +165,15 @@ async fn a_shard_that_does_not_answer_within_the_shard_timeout_is_left_out_under
             "shard 1 exceeded the shard timeout"
         )]
     );
-    let error = query(&coordinator, request(Some(false)))
+    let error = after(SHARD_TIMEOUT_MS, query(&coordinator, request(Some(false))))
         .await
         .expect_err("no partial answer was accepted");
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded, "{error}");
 
     // A streamed query searches the shard over its own RPC.
     fleet.faults.hang("StreamSearch");
-    let events = streamed_query(&coordinator, Some(request(None))).await;
+    let events = streamed_query(&coordinator, Some(request(None)));
+    let events = after(SHARD_TIMEOUT_MS, events).await;
     let (_, completion) = stream_parts(&events);
     assert_eq!(completion.status, QueryStatus::Warn as i32);
     let streamed = completion.response.as_ref().expect("a WARN answer");
