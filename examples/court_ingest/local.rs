@@ -50,8 +50,9 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
 }
 
 /// Load the chunks (the first `limit`, when not 0) and join each with its
-/// embedding by (opinion, ordinal). A chunk without an embedding, or
-/// (when every chunk is read) an embedding without a chunk, is an error.
+/// embedding by (opinion, ordinal). A key either file holds twice, a
+/// chunk without an embedding, or (when every chunk is read) an embedding
+/// without a chunk, is an error.
 fn load_joined(
     chunks_path: &str,
     embeddings_path: &str,
@@ -59,8 +60,13 @@ fn load_joined(
 ) -> Result<(Joined, usize), Box<dyn std::error::Error>> {
     let t0 = Instant::now();
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut chunk_keys = std::collections::HashSet::new();
     for chunk in court::read_chunks(std::path::Path::new(chunks_path))? {
-        chunks.push(chunk?);
+        let chunk = chunk?;
+        if !chunk_keys.insert((chunk.opinion_id, chunk.ordinal)) {
+            return Err(repeated_key("chunks", chunk.opinion_id, chunk.ordinal).into());
+        }
+        chunks.push(chunk);
         if limit > 0 && chunks.len() >= limit {
             break;
         }
@@ -70,7 +76,10 @@ fn load_joined(
     let dim = dim as usize;
     for record in reader {
         let record = record?;
-        embeddings.insert((record.opinion_id, record.ordinal), record.vector);
+        let key = (record.opinion_id, record.ordinal);
+        if embeddings.insert(key, record.vector).is_some() {
+            return Err(repeated_key("embeddings", key.0, key.1).into());
+        }
     }
     let mut joined: Joined = Vec::with_capacity(chunks.len());
     let mut missing = Vec::new();
@@ -97,6 +106,12 @@ fn load_joined(
         t0.elapsed()
     );
     Ok((joined, dim))
+}
+
+/// The error for a key (opinion, ordinal) that a file holds twice: the
+/// join would keep only one of the two.
+fn repeated_key(file: &str, opinion: u64, ordinal: u32) -> String {
+    format!("the {file} file holds the key ({opinion}, {ordinal}) more than once")
 }
 
 /// The error for a chunks file and an embeddings file that do not pair

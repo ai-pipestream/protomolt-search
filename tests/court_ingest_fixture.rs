@@ -106,6 +106,29 @@ fn write_fixture_lacking(dir: &Path, chunk: Option<usize>, skip: Option<usize>) 
     writer.finish().unwrap();
 }
 
+/// Write the fixture with row `chunk`'s chunk twice in `chunks.ndjson`
+/// and row `embedding`'s embedding twice in `embeddings.bin`, when given.
+fn write_fixture_repeating(dir: &Path, chunk: Option<usize>, embedding: Option<usize>) {
+    let mut lines = String::new();
+    for (i, row_chunk) in chunks().iter().enumerate() {
+        let line = serde_json::to_string(row_chunk).unwrap() + "\n";
+        lines.push_str(&line);
+        if chunk == Some(i) {
+            lines.push_str(&line);
+        }
+    }
+    std::fs::write(dir.join("chunks.ndjson"), lines).unwrap();
+    let file = std::fs::File::create(dir.join("embeddings.bin")).unwrap();
+    let mut writer = EmbeddingWriter::create(file, DIM as u32).unwrap();
+    for (i, (opinion_id, _, ordinal, _)) in (0..ROWS).map(row).enumerate() {
+        writer.write(opinion_id, ordinal, &vector(i)).unwrap();
+        if embedding == Some(i) {
+            writer.write(opinion_id, ordinal, &vector(i + 1)).unwrap();
+        }
+    }
+    writer.finish().unwrap();
+}
+
 /// A fresh directory under the cargo test temp dir.
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -425,5 +448,41 @@ fn the_local_path_fails_on_an_embedding_without_a_chunk() {
         )),
         "stderr:\n{stderr}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key the embeddings file holds twice fails the local path, naming
+/// it, instead of keeping the last vector.
+#[test]
+fn the_local_path_fails_on_a_repeated_embedding_key() {
+    let dir = scratch("local-repeated-embedding");
+    write_fixture_repeating(&dir, None, Some(120));
+    let stderr = court_ingest_failure(&dir, &local_args(&dir));
+    let (opinion, _, ordinal, _) = row(120);
+    assert!(
+        stderr.contains(&format!(
+            "the embeddings file holds the key ({opinion}, {ordinal}) more than once"
+        )),
+        "stderr:\n{stderr}"
+    );
+    assert!(!dir.join("shards").join("shard-0.tv").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key the chunks file holds twice fails the local path, naming it,
+/// instead of reporting the second copy as a chunk without an embedding.
+#[test]
+fn the_local_path_fails_on_a_repeated_chunk_key() {
+    let dir = scratch("local-repeated-chunk");
+    write_fixture_repeating(&dir, Some(80), None);
+    let stderr = court_ingest_failure(&dir, &local_args(&dir));
+    let (opinion, _, ordinal, _) = row(80);
+    assert!(
+        stderr.contains(&format!(
+            "the chunks file holds the key ({opinion}, {ordinal}) more than once"
+        )),
+        "stderr:\n{stderr}"
+    );
+    assert!(!dir.join("shards").join("shard-0.tv").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
