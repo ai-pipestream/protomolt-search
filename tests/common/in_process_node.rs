@@ -84,10 +84,15 @@ pub async fn timed_out<T: Debug>(
         early = &mut call => panic!("ended before the silent peer was asked: {early:?}"),
         () = asked => tokio::time::pause(),
     }
+    let paused = tokio::time::Instant::now();
     let answer = call.await;
+    let after_pause = paused.elapsed();
     tokio::time::resume();
     let waited = started.elapsed();
-    let once = timeout..2 * timeout;
-    assert!(once.contains(&waited), "waited {waited:?}");
+    // The limit started before the pause, so on the paused clock no more than
+    // `timeout` of it was left (and the millisecond a timer rounds up to).
+    assert!(waited >= timeout, "waited {waited:?}");
+    let most = timeout + Duration::from_millis(1);
+    assert!(after_pause <= most, "waited {after_pause:?} once asked");
     answer
 }
