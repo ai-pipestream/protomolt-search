@@ -18,6 +18,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     search_shard_request, search_shard_response, SearchShardRequest, SearchShardResponse,
 };
+use crate::read_to_end::ReadToEnd;
 
 use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
@@ -38,7 +39,7 @@ struct ShardArgs {
     start: crate::pb::StartShardSearch,
     filters: RequestFilters,
     /// The parent's request leg, taken once its reader is spawned.
-    inbound: Option<Streaming<SearchShardRequest>>,
+    inbound: Option<ReadToEnd<Streaming<SearchShardRequest>>>,
     tx: ParentTx,
     deadline: Option<tokio::time::Instant>,
 }
@@ -147,7 +148,7 @@ fn spawn_child_reader(
 }
 
 fn spawn_parent_reader(
-    mut inbound: Streaming<SearchShardRequest>,
+    mut inbound: ReadToEnd<Streaming<SearchShardRequest>>,
     events: mpsc::Sender<ShardEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -419,7 +420,7 @@ impl RelayService {
         crate::metrics::timed_stream(Route::SearchShard, request, |request| async move {
             let deadline =
                 grpc_timeout(request.metadata()).map(|d| tokio::time::Instant::now() + d);
-            let mut inbound = request.into_inner();
+            let mut inbound = ReadToEnd::new(request);
             let start = read_start(&mut inbound).await?;
             let filters = shard_filters(&start);
             let (tx, rx) = mpsc::channel::<Result<SearchShardResponse, Status>>(64);

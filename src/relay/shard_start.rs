@@ -5,11 +5,12 @@ use tonic::{Status, Streaming};
 
 use crate::coordinator::RequestFilters;
 use crate::pb::{search_shard_request, SearchShardRequest};
+use crate::read_to_end::ReadToEnd;
 
 /// The first frame of a `SearchShard`, validated: it must be the start,
 /// carry no scoped read context, and name valid filters.
 pub(super) async fn read_start(
-    inbound: &mut Streaming<SearchShardRequest>,
+    inbound: &mut ReadToEnd<Streaming<SearchShardRequest>>,
 ) -> Result<crate::pb::StartShardSearch, Status> {
     let start = match inbound.message().await? {
         Some(SearchShardRequest {

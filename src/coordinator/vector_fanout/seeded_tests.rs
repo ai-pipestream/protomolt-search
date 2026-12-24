@@ -103,7 +103,7 @@ fn left_of_a_seed(retired: &[Option<&[u64]>]) -> (bool, Seed) {
         done(0, &[(1, 0.9), (2, 0.5)]),
         done(1, &[(10, 0.8), (11, 0.4)]),
     ];
-    let mut seed = Seed::for_tests(cap_of(&replies, 3), replies);
+    let mut seed = Seed::of_replies(cap_of(&replies, 3), replies);
     let retired: Vec<_> = retired
         .iter()
         .map(|ids| {
@@ -156,7 +156,7 @@ fn a_main_pass_asks_each_shard_about_the_version_its_seed_read() {
     let mut replies = vec![done(0, &[]), done(3, &[(1, 0.9)])];
     replies[0].2.rows_version = b"a".to_vec();
     replies[1].2.rows_version = b"b".to_vec();
-    let seed = Seed::for_tests(Some(0.4), replies);
+    let seed = Seed::of_replies(Some(0.4), replies);
     let filters = seed.filters(&RequestFilters {
         floor_k: Some(7),
         ..Default::default()

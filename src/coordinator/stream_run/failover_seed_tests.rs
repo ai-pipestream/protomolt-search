@@ -3,7 +3,7 @@
 //! The ones a shard says went since stay out. A shard that failed over cannot
 //! say: its seed rows were its primary's, under the primary's own ids.
 
-use super::seeded::Joined;
+use super::seeded::{Joined, SeedPart};
 use super::*;
 use crate::coordinator::vector_fanout::{Seed, ShardDone};
 use crate::pb::{FloorPruneMode, RowsRetired, ScoredHit, SearchShardDone};
@@ -58,7 +58,7 @@ fn seed() -> Seed {
         seed_rows(0, b"rows-0", &[(1, 0.85, b"doc-0")]),
         seed_rows(1, b"rows-1", &[(7, 0.90, b"doc-a"), (8, 0.80, b"doc-b")]),
     ];
-    Seed::for_tests(Some(CAP), replies)
+    Seed::of_replies(Some(CAP), replies)
 }
 
 /// Collect a run under the cap whose shard 1 fails over before its primary
@@ -191,4 +191,35 @@ async fn a_replica_scanned_first_and_its_primary_are_told_of_by_their_own_errors
     assert!(primary.contains("primary failed"), "{}", issue.detail);
     assert!(primary.contains("the primary is away"), "{}", issue.detail);
     assert!(replica.contains("the replica is away"), "{}", issue.detail);
+}
+
+/// A row of the answer that no stream sent takes its rerank candidate from
+/// the seed; a row a stream resolved keeps the stream's.
+#[test]
+fn a_seed_completes_the_rerank_candidates_of_its_rows() {
+    let row = |vector_id, text: Option<&str>| ScoredHit {
+        vector_id,
+        rerank_candidate: text.map(|text| crate::pb::RerankCandidatePayload {
+            text: text.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let done = SearchShardDone {
+        hits: vec![row(1, Some("seed 1")), row(2, Some("seed 2"))],
+        ..Default::default()
+    };
+    let mut filters = seeded_filters(0.5);
+    filters.include_rerank_candidate = true;
+    let seed = Seed::of_replies(Some(0.5), vec![(0, 0.0, done)]);
+    let mut result = StreamRunResult::empty();
+    result.hits = vec![row(1, Some("stream 1")), row(2, None), row(3, None)];
+    SeedPart::of(&seed, &filters).complete(&mut result);
+    let text = |hit: &ScoredHit| hit.rerank_candidate.as_ref().map(|row| row.text.clone());
+    let texts: Vec<_> = result.hits.iter().map(text).collect();
+    assert_eq!(
+        texts,
+        [Some("stream 1".into()), Some("seed 2".into()), None]
+    );
+    assert_eq!(result.seeded_cap, Some(0.5));
 }

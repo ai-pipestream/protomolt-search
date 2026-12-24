@@ -348,7 +348,9 @@ async fn measure(kind: Corpus, writes: &'static [Write]) {
         let mut writer = Writer::connect(&addrs, kind, writes).await;
         for round in 0..ROUNDS {
             let seeds = (round * 1_000..).take(queries);
-            let queries: Vec<_> = seeds.map(|q| kind.rows(1, 0x5EED_D00D + q as u64)).collect();
+            let queries: Vec<_> = seeds
+                .map(|q| kind.rows(1, 0x5EED_D00D + q as u64))
+                .collect();
             for rate in RATES {
                 // New connections for each rate: a shard closes one that
                 // brought it some thousands of floors for finished scans.

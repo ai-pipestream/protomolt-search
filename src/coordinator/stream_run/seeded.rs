@@ -20,6 +20,21 @@ pub(super) struct SeedPart {
 }
 
 impl SeedPart {
+    /// The part of `seed`, of whose rows only the standing ones are left.
+    pub(super) fn of(seed: &Seed, filters: &RequestFilters) -> Self {
+        let mut candidates = HashMap::new();
+        if filters.include_rerank_candidate {
+            let hits = seed.replies.iter().flat_map(|(_, _, done)| &done.hits);
+            candidates.extend(
+                hits.filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate.clone()?))),
+            );
+        }
+        Self {
+            cap: seed.cap,
+            candidates,
+        }
+    }
+
     pub(super) fn complete(mut self, result: &mut StreamRunResult) {
         result.seeded_cap = self.cap;
         for hit in &mut result.hits {
@@ -28,18 +43,6 @@ impl SeedPart {
             }
         }
     }
-}
-
-fn candidates(
-    filters: &RequestFilters,
-    standing: &[ShardDone],
-) -> HashMap<u64, crate::pb::RerankCandidatePayload> {
-    if !filters.include_rerank_candidate {
-        return HashMap::new();
-    }
-    let hits = standing.iter().flat_map(|(_, _, done)| &done.hits);
-    hits.filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate.clone()?)))
-        .collect()
 }
 
 /// What joining a seed to a collected run came to.
@@ -68,10 +71,7 @@ impl StreamRun<'_> {
         if !self.proves(seed.cap) {
             return Ok(Joined::Short);
         }
-        Ok(Joined::Proven(SeedPart {
-            cap: seed.cap,
-            candidates: candidates(self.query.filters, &seed.replies),
-        }))
+        Ok(Joined::Proven(SeedPart::of(seed, self.query.filters)))
     }
 
     /// Whether the collected rows prove that nothing pruned under `cap`, or

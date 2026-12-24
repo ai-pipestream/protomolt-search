@@ -87,9 +87,9 @@ pub(in crate::coordinator) struct Seed {
 }
 
 impl Seed {
-    /// A seed whose rows the primaries gave.
+    /// A seed of these replies, which no known copy gave.
     #[cfg(test)]
-    pub(in crate::coordinator) fn for_tests(cap: Option<f32>, replies: Vec<ShardDone>) -> Self {
+    pub(in crate::coordinator) fn of_replies(cap: Option<f32>, replies: Vec<ShardDone>) -> Self {
         Self {
             cap,
             replies,
