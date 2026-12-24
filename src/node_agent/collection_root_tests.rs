@@ -281,6 +281,16 @@ async fn the_shared_layout_fails_the_start_and_names_the_moves() {
     std::fs::create_dir_all(dir.join("retired")).unwrap();
     std::fs::write(dir.join("retired").join("s1"), "split by action 1\n").unwrap();
     std::fs::write(dir.join("retired").join("s9"), "split by action 2\n").unwrap();
+    // Old shards whose ids are the names of the new roots, and one whose
+    // directory is a link.
+    for id in ["unnamed", "collection"] {
+        std::fs::create_dir_all(dir.join(id)).unwrap();
+        placement(id, "").write(&dir.join(id)).unwrap();
+    }
+    let linked = dir.with_extension("elsewhere").join("s5");
+    std::fs::create_dir_all(&linked).unwrap();
+    placement("s5", "books").write(&linked).unwrap();
+    std::os::unix::fs::symlink(&linked, dir.join("s5")).unwrap();
     let before = file_sizes(&dir);
     let agent = collection_agent(&dir, "films", &NodeConfig::default());
     let error = agent.open_placed().await.unwrap_err();
@@ -293,6 +303,22 @@ async fn the_shared_layout_fails_the_start_and_names_the_moves() {
             dir.join("retired").join("s1"),
             books.join("retired").join("s1"),
         ),
+        at(
+            dir.join("unnamed"),
+            dir.join("unnamed").join("shards").join("unnamed"),
+        ),
+        at(
+            dir.join("collection"),
+            dir.join("unnamed").join("shards").join("collection"),
+        ),
+        at(dir.join("s5"), books.join("shards").join("s5")),
+        format!(
+            "create the parent directories (mkdir -p {} {} {} {})",
+            books.join("retired").display(),
+            books.join("shards").display(),
+            books.join("splits").display(),
+            dir.join("unnamed").join("shards").display()
+        ),
         format!(
             "{} -> <root of the collection of shard \"s9\">/retired/s9 (no placed shard here \
              names it",
@@ -302,8 +328,15 @@ async fn the_shared_layout_fails_the_start_and_names_the_moves() {
         assert!(error.contains(&expected), "{expected:?} in {error}");
     }
     assert_eq!(file_sizes(&dir), before, "the start moved files");
-    assert!(!dir.join("collection").exists());
+    assert!(!dir.join("collection").join("books").exists());
+    // The agent's start fails the same way, before it registers.
+    let (_tx, shutdown) = tokio::sync::watch::channel(false);
+    assert_eq!(agent.start(shutdown).err(), Some(error.clone()));
+    assert!(agent.lease().is_none());
+    let set = super::set_placed_slot_limit(&dir, "books", "s0", 8192).unwrap_err();
+    assert_eq!(set, error);
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir.with_extension("elsewhere"));
 }
 
 /// A new placement fails when its shard id, or its collection's name,

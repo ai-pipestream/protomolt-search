@@ -192,8 +192,15 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   The layout before this put every collection's shards directly under
   `<data-dir>` (`<data-dir>/<shard_id>/`, `<data-dir>/<shard_id>.split/`,
   `<data-dir>/retired/`), where collections with a shard of one id
-  shared its files. An agent that finds that layout does not start: the
-  error lists each directory and the full path it goes to. A split's
+  shared its files. A node that finds that layout ends with an error
+  before any listener of its own accepts a connection, before it
+  registers and before it opens a configured shard (a split's marker in
+  `<data-dir>/retired` decides which configured shards serve, and the
+  old placed shards would stay closed); `NodeAgent::start` and
+  `set-slot-limit` fail the same way. The error lists each directory and
+  marker, the full path it goes to, and the parent directories to create
+  first. An old shard whose id is `unnamed` or `collection`, or whose
+  directory is a link, is listed like the others. A split's
   staging and a retired marker do not record their collection, so the
   error reads it from a placed shard of the split (the source, or a
   child); for one with neither, it says so, and the collection is that

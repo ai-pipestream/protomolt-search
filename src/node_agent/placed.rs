@@ -15,7 +15,7 @@ impl NodeAgent {
     /// directory before (a restart resumes them where they were).
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
         let data_dir = &self.inner.config.data_dir;
-        refuse_shared_layout(data_dir)?;
+        super::layout::check_data_dir_layout(data_dir)?;
         let shards = self.root()?.join(super::state::SHARDS_DIR);
         std::fs::create_dir_all(&shards)
             .map_err(|e| format!("create {}: {e}", shards.display()))?;
@@ -243,108 +243,6 @@ impl NodeAgent {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
         Ok(dir)
     }
-}
-
-/// Fail the start of an agent whose data directory still holds the
-/// layout in which every collection's shards sat directly under it
-/// (`<data-dir>/<shard_id>/placed.toml`, `<data-dir>/<shard_id>.split`,
-/// `<data-dir>/retired`): collections that both had a shard of one id
-/// shared its files. Nothing is moved here; the error says where each
-/// directory goes, and the operator moves it.
-fn refuse_shared_layout(data_dir: &std::path::Path) -> Result<(), String> {
-    use super::state::{NAMED_ROOTS, UNNAMED_ROOT};
-    let entries = match std::fs::read_dir(data_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("read data dir {}: {error}", data_dir.display())),
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = entry
-            .file_type()
-            .map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?
-            .is_dir();
-        if name == UNNAMED_ROOT || name == NAMED_ROOTS || !is_dir {
-            continue;
-        }
-        found.extend(old_layout_moves(data_dir, &name)?);
-    }
-    if found.is_empty() {
-        return Ok(());
-    }
-    found.sort();
-    Err(format!(
-        "data dir {} holds placed shards in the old shared layout; each collection now keeps \
-         its files under {}/<name> ({} for the unnamed collection). Stop the node and move: \
-         {}",
-        data_dir.display(),
-        data_dir.join(NAMED_ROOTS).display(),
-        data_dir.join(UNNAMED_ROOT).display(),
-        found.join("; ")
-    ))
-}
-
-/// The moves for one directory `name` of the old shared layout: a placed
-/// shard, a split's staging (`<id>.split`), or the markers of retired
-/// configured shards, each marker on its own. Empty for a directory of
-/// none of these.
-fn old_layout_moves(data_dir: &std::path::Path, name: &str) -> Result<Vec<String>, String> {
-    use super::state::{RETIRED_DIR, SHARDS_DIR, SPLITS_DIR};
-    let path = data_dir.join(name);
-    if let Some(placed) = PlacedShard::load(&path)? {
-        let to = super::collection_root(data_dir, &placed.collection)?
-            .join(SHARDS_DIR)
-            .join(&placed.shard_id);
-        return Ok(vec![format!("{} -> {}", path.display(), to.display())]);
-    }
-    if let Some(shard_id) = name.strip_suffix(".split") {
-        let to = old_layout_target(data_dir, shard_id, SPLITS_DIR)?;
-        return Ok(vec![format!("{} -> {to}", path.display())]);
-    }
-    if name != RETIRED_DIR {
-        return Ok(Vec::new());
-    }
-    let mut moves = Vec::new();
-    for marker in std::fs::read_dir(&path).map_err(|e| format!("read {}: {e}", path.display()))? {
-        let marker = marker.map_err(|e| format!("read {}: {e}", path.display()))?;
-        let shard_id = marker.file_name().to_string_lossy().into_owned();
-        let to = old_layout_target(data_dir, &shard_id, RETIRED_DIR)?;
-        moves.push(format!("{} -> {to}", marker.path().display()));
-    }
-    Ok(moves)
-}
-
-/// Where the split staging or retired marker of `shard_id` goes, under
-/// `kind` of its collection's root. The old files do not name a
-/// collection, so it is read from the split's shards: the source when it
-/// was placed here, else a child the split placed here. With neither,
-/// the text says how the operator finds it.
-fn old_layout_target(
-    data_dir: &std::path::Path,
-    shard_id: &str,
-    kind: &str,
-) -> Result<String, String> {
-    let mut candidates = vec![shard_id.to_string()];
-    if let Some(split) = super::SplitState::load(&data_dir.join(format!("{shard_id}.split")))? {
-        candidates.extend(split.children.into_iter().map(|child| child.shard_id));
-    }
-    for candidate in candidates {
-        let dir = data_dir.join(&candidate);
-        if dir == data_dir || !dir.starts_with(data_dir) {
-            continue;
-        }
-        if let Some(placed) = PlacedShard::load(&dir)? {
-            let root = super::collection_root(data_dir, &placed.collection)?;
-            return Ok(root.join(kind).join(shard_id).display().to_string());
-        }
-    }
-    Ok(format!(
-        "<root of the collection of shard {shard_id:?}>/{kind}/{shard_id} (no placed shard \
-         here names it: it is the collection this node's configuration gives shard \
-         {shard_id:?}, or the control plane's map shows)"
-    ))
 }
 
 impl NodeAgent {

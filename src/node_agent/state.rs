@@ -70,6 +70,7 @@ pub fn set_placed_slot_limit(
     shard_id: &str,
     slot_limit: u64,
 ) -> Result<PlacedShard, String> {
+    super::check_data_dir_layout(data_dir)?;
     check_path_component("shard id", shard_id)?;
     let dir = collection_root(data_dir, collection)?
         .join(SHARDS_DIR)

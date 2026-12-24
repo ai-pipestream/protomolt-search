@@ -15,6 +15,7 @@ mod connections;
 mod control;
 mod copy;
 mod host;
+mod layout;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -41,6 +42,7 @@ use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+pub use self::layout::check_data_dir_layout;
 use self::state::{check_path_component, retired_marker};
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
