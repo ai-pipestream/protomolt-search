@@ -48,6 +48,16 @@ fn data_dir(name: &str) -> PathBuf {
 }
 
 fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent {
+    agent_with(data_dir, base, configured, NodeConfig::default())
+}
+
+/// [`agent`], placing shards from `template`.
+fn agent_with(
+    data_dir: &Path,
+    base: u16,
+    configured: Vec<ServedShard>,
+    template: NodeConfig,
+) -> NodeAgent {
     let config = NodeAgentConfig {
         node_id: "a".to_string(),
         control_addr: "http://127.0.0.1:1".to_string(),
@@ -62,7 +72,7 @@ fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent 
         reconcile_ms: 10_000,
         lag_bound: 0,
         scan_parallel: 1,
-        template: NodeConfig::default(),
+        template,
         phrase_index: None,
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
@@ -322,4 +332,80 @@ fn assert_transport_error(call: &str, answer: Result<(), tonic::Status>) {
         ),
         "{call}: {status:?}"
     );
+}
+
+/// Dropping one placed shard closes only its own connections: a client
+/// of another placed shard, connected before the drop, still gets
+/// answers over its old connection.
+#[tokio::test]
+async fn dropping_one_placed_shard_leaves_another_shards_connections_open() {
+    use crate::pb::node_service_client::NodeServiceClient;
+    use crate::pb::HealthRequest;
+
+    let dir = data_dir("drop-one-of-two");
+    let base = free_port_run();
+    let agent = agent(&dir, base, Vec::new());
+    assert_eq!(place(&agent, "r0").await, Ok(base));
+    assert_eq!(place(&agent, "r1").await, Ok(base + 1));
+    let connect = |port: u16| NodeServiceClient::connect(format!("http://127.0.0.1:{port}"));
+    let mut dropped = connect(base).await.unwrap();
+    let mut kept = connect(base + 1).await.unwrap();
+    dropped.health(HealthRequest {}).await.unwrap();
+    kept.health(HealthRequest {}).await.unwrap();
+
+    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    let answer = dropped.health(HealthRequest {}).await;
+    assert_transport_error("the removed shard", answer.map(drop));
+    kept.health(HealthRequest {})
+        .await
+        .expect("the other placed shard answers on its old connection");
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ordinary shutdown lets a call in flight on a placed shard finish:
+/// `stop` ends the listener, not the accepted connections.
+#[tokio::test]
+async fn a_call_in_flight_at_shutdown_finishes() {
+    use crate::pb::node_service_client::NodeServiceClient;
+    use crate::pb::{AddDocumentsRequest, HealthRequest};
+
+    let dir = data_dir("stop-drains");
+    let base = free_port_run();
+    let (analysis, _analysis_server) = crate::harness::mock_analysis::start_mock_analysis().await;
+    let template = NodeConfig {
+        analysis_addr: Some(analysis),
+        ..NodeConfig::default()
+    };
+    let agent = agent_with(&dir, base, Vec::new(), template);
+    assert_eq!(place(&agent, "r0").await, Ok(base));
+    let mut client = NodeServiceClient::connect(format!("http://127.0.0.1:{base}"))
+        .await
+        .unwrap();
+    client.health(HealthRequest {}).await.unwrap();
+    // As in the drop test: the second send completes once the call has
+    // taken the first message into its request body.
+    let (tx, rx) = tokio::sync::mpsc::channel::<AddDocumentsRequest>(1);
+    let document = || AddDocumentsRequest {
+        text: "alpha beta".to_string(),
+        ..Default::default()
+    };
+    tx.send(document()).await.unwrap();
+    let mut streaming = client.clone();
+    let in_flight = tokio::spawn(async move {
+        streaming
+            .add_documents(tokio_stream::wrappers::ReceiverStream::new(rx))
+            .await
+    });
+    tx.send(document()).await.unwrap();
+
+    agent.stop();
+    drop(tx);
+    let added = in_flight
+        .await
+        .unwrap()
+        .expect("the call in flight at shutdown finishes")
+        .into_inner();
+    assert_eq!(added.added, 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }

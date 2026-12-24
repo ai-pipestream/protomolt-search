@@ -256,13 +256,13 @@ impl NodeAgent {
         self.shards().keys().cloned().collect()
     }
 
-    /// Stop the listeners, accepted connections and signal lanes of
-    /// placed shards (the configured shards' servers belong to the binary).
+    /// Stop the listeners and signal lanes of placed shards (the
+    /// configured shards' servers belong to the binary). Accepted
+    /// connections are left to finish their calls, as the configured
+    /// shards' are: their closers stay with the shards, since dropping
+    /// one closes its connections.
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
-            if let Some(connections) = shard.connections.take() {
-                connections.close();
-            }
             let tasks = [shard.server.take(), shard.signal_lane.take()];
             for task in tasks.into_iter().flatten() {
                 task.abort();
