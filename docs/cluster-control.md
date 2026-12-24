@@ -194,18 +194,9 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   `<data-dir>/retired/`), where collections with a shard of one id
   shared its files. A node that finds that layout ends with an error
   before any listener of its own accepts a connection, before it
-  registers and before it opens a configured shard (a split's marker in
-  `<data-dir>/retired` decides which configured shards serve, and the
-  old placed shards would stay closed); `NodeAgent::start` and
-  `set-slot-limit` fail the same way. The error lists each directory and
-  marker, the full path it goes to, and the parent directories to create
-  first. An old shard whose id is `unnamed` or `collection`, or whose
-  directory is a link, is listed like the others. A split's
-  staging and a retired marker do not record their collection, so the
-  error reads it from a placed shard of the split (the source, or a
-  child); for one with neither, it says so, and the collection is that
-  of the configured shard of that id. Stop the node, move them, and
-  start it again; the agent moves nothing itself.
+  registers and before it opens a configured shard; `NodeAgent::start`
+  and `set-slot-limit` fail the same way. See "Moving from the shared
+  layout" below.
 - `--advertise-addr=host:port` is the address the node registers and
   the host every one of its listeners is advertised under; it defaults
   to the first shard listener when that binds a concrete interface, and
@@ -277,6 +268,37 @@ leases stated it sends none. Against such a plane:
   follows is granted and not taken: the node keeps a token the plane
   refuses, so its reports and action completions fail, while the plane
   holds it as active.
+
+### Moving from the shared layout
+
+The error lists everything of the old layout in the data directory and
+moves nothing. It prints shell commands (`mkdir -p` for the parents,
+then one `mv` each) only where the move is certain: a real directory
+whose `placed.toml` names its collection, going to
+`<root>/shards/<shard_id>` outside itself. Run them with the node
+stopped.
+
+Everything else is listed with the reason its place cannot be told:
+
+- `<data-dir>/retired/`: the markers of configured shards a split took
+  out of service. A marker names no collection, and two collections can
+  each have a shard of that id, so it cannot be read from a placed
+  shard. Each marker `<data-dir>/retired/<shard_id>` belongs to the
+  collection whose configuration lists that configured shard; move it to
+  `<root>/retired/<shard_id>` of that collection. A marker left out lets
+  the split-out shard serve and report again.
+- `<data-dir>/<shard_id>.split/`: the staging of a split that had not
+  finished. Delete it; the plane plans the split again.
+- A link in the data directory, and a placed shard named `unnamed` or
+  `collection` (its new place is inside it): move the directory the link
+  names, or move the shard aside under another name first, then to its
+  `<root>/shards/<shard_id>`.
+
+When the right place is in doubt, remove the shard's files and rebuild
+it: a reindex after a layout change is acceptable, a shard served under
+the wrong collection is not. An entry under `<root>/shards/` that is not
+a readable directory (a link left dangling by a move, a file) fails the
+open by name.
 
 ## Replica bootstrap
 

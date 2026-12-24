@@ -13,7 +13,21 @@ use super::placed_tests::{data_dir, free_port_run};
 use super::{collection_root, NodeAgent, NodeAgentConfig, PlacedShard};
 
 /// An agent of `collection` under `data_dir`, placing from `template`.
-fn collection_agent(data_dir: &Path, collection: &str, template: &NodeConfig) -> NodeAgent {
+pub(super) fn collection_agent(
+    data_dir: &Path,
+    collection: &str,
+    template: &NodeConfig,
+) -> NodeAgent {
+    agent_over(data_dir, collection, template, Vec::new())
+}
+
+/// [`collection_agent`] over `configured` shards.
+pub(super) fn agent_over(
+    data_dir: &Path,
+    collection: &str,
+    template: &NodeConfig,
+    configured: Vec<super::ServedShard>,
+) -> NodeAgent {
     let config = NodeAgentConfig {
         node_id: "a".to_string(),
         control_addr: "http://127.0.0.1:1".to_string(),
@@ -36,7 +50,7 @@ fn collection_agent(data_dir: &Path, collection: &str, template: &NodeConfig) ->
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
-    NodeAgent::new(config, Vec::new())
+    NodeAgent::new(config, configured)
 }
 
 /// Wait until a stopped agent's listener on `port` is gone.
@@ -50,7 +64,7 @@ async fn listener_closes(port: u16) {
     panic!("the listener on port {port} stays open");
 }
 
-fn placement(shard_id: &str, collection: &str) -> PlacedShard {
+pub(super) fn placement(shard_id: &str, collection: &str) -> PlacedShard {
     PlacedShard {
         shard_id: shard_id.to_string(),
         collection: collection.to_string(),
@@ -75,7 +89,7 @@ fn documents(texts: Vec<String>) -> impl tokio_stream::Stream<Item = AddDocument
 }
 
 /// Every file under `dir` with its length, sorted.
-fn file_sizes(dir: &Path) -> Vec<(PathBuf, u64)> {
+pub(super) fn file_sizes(dir: &Path) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -256,89 +270,6 @@ async fn shard_ids_that_cannot_name_a_directory_fail() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A data directory in the layout where collections shared it fails the
-/// agent's start, naming where each directory goes; nothing is moved. A
-/// split's staging and a retired marker go under the collection a placed
-/// shard of the split names; one with no such shard names how to tell.
-#[tokio::test]
-async fn the_shared_layout_fails_the_start_and_names_the_moves() {
-    let dir = data_dir("old-layout");
-    let old = dir.join("s0");
-    std::fs::create_dir_all(&old).unwrap();
-    placement("s0", "books").write(&old).unwrap();
-    // s1 split into s0 (placed here, of books); s9's split has no shard here.
-    let split = dir.join("s1.split");
-    std::fs::create_dir_all(&split).unwrap();
-    let state = super::SplitState {
-        shard_id: "s1".to_string(),
-        children: vec![super::SplitChild {
-            shard_id: "s0".to_string(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    state.write(&split).unwrap();
-    std::fs::create_dir_all(dir.join("retired")).unwrap();
-    std::fs::write(dir.join("retired").join("s1"), "split by action 1\n").unwrap();
-    std::fs::write(dir.join("retired").join("s9"), "split by action 2\n").unwrap();
-    // Old shards whose ids are the names of the new roots, and one whose
-    // directory is a link.
-    for id in ["unnamed", "collection"] {
-        std::fs::create_dir_all(dir.join(id)).unwrap();
-        placement(id, "").write(&dir.join(id)).unwrap();
-    }
-    let linked = dir.with_extension("elsewhere").join("s5");
-    std::fs::create_dir_all(&linked).unwrap();
-    placement("s5", "books").write(&linked).unwrap();
-    std::os::unix::fs::symlink(&linked, dir.join("s5")).unwrap();
-    let before = file_sizes(&dir);
-    let agent = collection_agent(&dir, "films", &NodeConfig::default());
-    let error = agent.open_placed().await.unwrap_err();
-    let books = dir.join("collection").join("books");
-    let at = |from: PathBuf, to: PathBuf| format!("{} -> {}", from.display(), to.display());
-    for expected in [
-        at(old, books.join("shards").join("s0")),
-        at(split, books.join("splits").join("s1")),
-        at(
-            dir.join("retired").join("s1"),
-            books.join("retired").join("s1"),
-        ),
-        at(
-            dir.join("unnamed"),
-            dir.join("unnamed").join("shards").join("unnamed"),
-        ),
-        at(
-            dir.join("collection"),
-            dir.join("unnamed").join("shards").join("collection"),
-        ),
-        at(dir.join("s5"), books.join("shards").join("s5")),
-        format!(
-            "create the parent directories (mkdir -p {} {} {} {})",
-            books.join("retired").display(),
-            books.join("shards").display(),
-            books.join("splits").display(),
-            dir.join("unnamed").join("shards").display()
-        ),
-        format!(
-            "{} -> <root of the collection of shard \"s9\">/retired/s9 (no placed shard here \
-             names it",
-            dir.join("retired").join("s9").display()
-        ),
-    ] {
-        assert!(error.contains(&expected), "{expected:?} in {error}");
-    }
-    assert_eq!(file_sizes(&dir), before, "the start moved files");
-    assert!(!dir.join("collection").join("books").exists());
-    // The agent's start fails the same way, before it registers.
-    let (_tx, shutdown) = tokio::sync::watch::channel(false);
-    assert_eq!(agent.start(shutdown).err(), Some(error.clone()));
-    assert!(agent.lease().is_none());
-    let set = super::set_placed_slot_limit(&dir, "books", "s0", 8192).unwrap_err();
-    assert_eq!(set, error);
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(dir.with_extension("elsewhere"));
-}
-
 /// A new placement fails when its shard id, or its collection's name,
 /// differs from one already on the node only by letter case: on a disk
 /// that ignores case the two would share one directory.
@@ -396,5 +327,87 @@ async fn an_unnamed_log_under_a_named_root_fails_the_open() {
     );
     let manifest = crate::wal::read_manifest(&gen_dir).unwrap();
     assert_eq!(manifest.collection, "", "the failed open adopted the log");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A split's marker is under its collection's root: books' marker for a
+/// configured s0 takes books' s0 out of service and leaves films' s0
+/// serving.
+#[test]
+fn a_split_marker_takes_out_only_its_collections_shard() {
+    let dir = data_dir("marker-per-collection");
+    let marker = super::state::retired_marker(&dir, "books", "s0").unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "split by action 1\n").unwrap();
+    let served = |collection: &str| {
+        let node = NodeServiceImpl::new(None, NodeConfig::default());
+        let configured = vec![super::ServedShard::configured(
+            "s0",
+            node,
+            "http://127.0.0.1:1",
+            None,
+        )];
+        agent_over(&dir, collection, &NodeConfig::default(), configured).shard_ids()
+    };
+    assert!(served("books").is_empty(), "books' split-out s0 serves");
+    assert_eq!(served("films"), ["s0"]);
+    assert_eq!(served(""), ["s0"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The offline slot-limit step writes the named collection's record
+/// only.
+#[test]
+fn the_slot_limit_step_writes_only_the_named_collections_shard() {
+    let dir = data_dir("slot-limit-per-collection");
+    for collection in ["books", ""] {
+        let shard = collection_root(&dir, collection)
+            .unwrap()
+            .join("shards")
+            .join("s0");
+        std::fs::create_dir_all(&shard).unwrap();
+        placement("s0", collection).write(&shard).unwrap();
+    }
+    let set = super::set_placed_slot_limit(&dir, "books", "s0", 8192).unwrap();
+    assert_eq!(set.slot_limit, Some(8192));
+    let load = |collection: &str| {
+        let shard = collection_root(&dir, collection)
+            .unwrap()
+            .join("shards")
+            .join("s0");
+        PlacedShard::load(&shard).unwrap().unwrap().slot_limit
+    };
+    assert_eq!(load("books"), Some(8192));
+    assert_eq!(load(""), None, "the unnamed collection's s0 was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record of another collection fails both ways in: found under this
+/// collection's root at the open, and handed to this agent to place.
+#[tokio::test]
+async fn a_record_of_another_collection_fails_the_open_and_the_placement() {
+    let dir = data_dir("foreign-record");
+    let books = collection_agent(&dir, "books", &NodeConfig::default());
+    let error = books
+        .serve_placed(placement("s0", "films"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains(
+            "of collection \"films\" cannot be placed by the agent of collection \"books\""
+        ),
+        "{error}"
+    );
+    let shard = books.shard_dir("s1").unwrap();
+    std::fs::create_dir_all(&shard).unwrap();
+    placement("s1", "films").write(&shard).unwrap();
+    let error = books.open_placed().await.unwrap_err();
+    assert!(
+        error.contains(
+            "names collection \"films\", but it is under the root of collection \"books\""
+        ),
+        "{error}"
+    );
+    assert!(books.shard_ids().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

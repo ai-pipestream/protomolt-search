@@ -161,6 +161,37 @@ fn two_shards_on_one_index_fail() {
     );
 }
 
+/// One index reached by two spellings, or through a link, is one index.
+#[cfg(unix)]
+#[test]
+fn two_spellings_of_one_index_fail() {
+    let dir = std::env::temp_dir().join(format!("pipestream_spelling_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let d = dir.display();
+    for second in [
+        format!("{d}/sub/../a.tv"),
+        format!("{d}/./a.tv"),
+        format!("{d}/link/a.tv"),
+    ] {
+        let path = temp_file(
+            "pipestream_search_spelled_index",
+            &format!(
+                "role = \"node\"\n\n[[shards]]\nindex = \"{d}/a.tv\"\ncollection = \"books\"\n\n\
+                 [[shards]]\nindex = \"{second}\"\ncollection = \"films\"\n"
+            ),
+        );
+        let result = parse(&args(&[&config_flag(&path)]));
+        let _ = std::fs::remove_file(&path);
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("shards[0] and shards[1] both use index"),
+            "{second}: {error}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn file_shard_needs_exactly_one_source() {
     let path = temp_file(

@@ -20,12 +20,7 @@ impl NodeAgent {
         std::fs::create_dir_all(&shards)
             .map_err(|e| format!("create {}: {e}", shards.display()))?;
         let mut opened = Vec::new();
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&shards)
-            .map_err(|e| format!("read {}: {e}", shards.display()))?
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| PlacedShard::path(path).exists())
-            .collect();
+        let mut entries = placed_dirs(&shards)?;
         entries.sort();
         for dir in entries {
             let placed = PlacedShard::load(&dir)?.expect("checked above");
@@ -258,6 +253,40 @@ impl NodeAgent {
         let shards = self.root()?.join(super::state::SHARDS_DIR);
         super::state::refuse_case_twin(&shards, shard_id, "shard id")
     }
+}
+
+/// The directories under `shards` that hold a placed record. An entry
+/// that is not a readable directory (a dangling link, a file) fails by
+/// name: a shard there would be left closed without a word. A directory
+/// without a record is a placement that stopped before writing it, and
+/// is passed over as before.
+fn placed_dirs(shards: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(shards).map_err(|e| format!("read {}: {e}", shards.display()))? {
+        let path = entry
+            .map_err(|e| format!("read {}: {e}", shards.display()))?
+            .path();
+        let is_dir = std::fs::metadata(&path)
+            .map_err(|e| format!("placed shard entry {} cannot be read: {e}", path.display()))?
+            .is_dir();
+        if !is_dir {
+            return Err(format!(
+                "placed shard entry {} is not a directory; only shard directories belong \
+                 under {}",
+                path.display(),
+                shards.display()
+            ));
+        }
+        if PlacedShard::path(&path).exists() {
+            dirs.push(path);
+        } else {
+            eprintln!(
+                "{}: no placed record (a placement that stopped before writing it); not opened",
+                path.display()
+            );
+        }
+    }
+    Ok(dirs)
 }
 
 /// The port of a listener address (`http(s)://host:port`).
