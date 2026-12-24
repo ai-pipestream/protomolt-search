@@ -796,6 +796,17 @@ hybrid composite, a boost, the composite scorer, explain, highlighting and
 a pool aggregation. `QueryStream` and coordinators whose shards are relays
 refuse it too, until #515.
 
+A shard lost during the query follows the request's lost-shard policy
+(`allow_partial_results`). Under a partial answer its rows leave the
+answer, as they do when selection loses a shard: a document whose
+representative it held leaves the page, its chunks leave the other
+documents, and every remaining group reports `complete` = false with
+`document_chunks` counting the chunks listed. The answer carries a warning
+naming the shard (stage `QUERY_STAGE_DOCUMENT_EXPANSION` when expansion lost
+it) and mints no cursor. A request that refuses a partial answer fails with
+the shard's error. A primary that is down when the query admits its
+versions is read through its replica for both phases.
+
 Expansion cost: each shard part keeps the rows of every lineage parent,
 so expanding a page costs about the chunks it returns, whatever the shard
 holds: one 10-chunk document in about 0.4 ms on a 2,000,000-row shard in a

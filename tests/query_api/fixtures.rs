@@ -152,13 +152,17 @@ pub(crate) struct FaultyFleet {
 
 impl FaultyFleet {
     pub(crate) async fn start() -> Self {
+        Self::start_with_identities(false).await
+    }
+
+    pub(crate) async fn start_with_identities(identities: bool) -> Self {
         let (analysis, mock) = start_mock_analysis().await;
-        let spec_0 = fleet_shard_spec(0, false, &analysis);
+        let spec_0 = fleet_shard_spec(0, identities, &analysis);
         let node_0 = pipestream_search::node::NodeServiceImpl::new(None, spec_0.config.clone());
         let shard_0_calls = Faults::default();
         let (shard_0, shard_0_task) = serve_faulty(node_0, shard_0_calls.clone()).await;
         load_shard(&shard_0, spec_0).await;
-        let spec = fleet_shard_spec(1, false, &analysis);
+        let spec = fleet_shard_spec(1, identities, &analysis);
         let node = pipestream_search::node::NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
         let (primary, faulty) = serve_faulty(node.clone(), faults.clone()).await;
