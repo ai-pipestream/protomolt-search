@@ -4870,8 +4870,8 @@ enum FusionMode {
   // weighted by vector_weight/bm25_weight. Rank-free: score GAPS
   // survive fusion — a runaway leg leader stays far ahead where RRF
   // compresses every gap to the fixed distance between adjacent ranks.
-  // A shard sends every row of such a tie, and refuses the search when
-  // there are more than ShardLegsRequest.tie_complete allows.
+  // A shard sends every row that ties its leg_k-th, and refuses the search
+  // when more do than ShardLegsRequest.tie_complete allows.
   // Requires globally comparable scores per leg, same as GLOBAL_RANK.
   FUSION_MODE_SCORE_BLEND = 4;
 
