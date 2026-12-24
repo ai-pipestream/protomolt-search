@@ -137,6 +137,7 @@ impl NodeServiceImpl {
         }
         let _ingest = self.claim_ingest()?;
         let _mutation = self.mutation_gate.blocking_write();
+        self.refuse_fenced()?;
         let _seal = self
             .seal_lock
             .lock()

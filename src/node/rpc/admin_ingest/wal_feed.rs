@@ -179,7 +179,6 @@ impl NodeServiceImpl {
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
         let req = request.into_inner();
         self.admit_collection(&req.collection)?;
-        self.refuse_fenced()?;
         if req.plan_fingerprint.is_empty() || req.body_path.is_empty() {
             return Err(Status::invalid_argument(
                 "WAL binding requires plan_fingerprint and body_path",
@@ -194,7 +193,7 @@ impl NodeServiceImpl {
             vector_binding: req.vector_binding,
             index_contract: req.index_contract,
         };
-        let _mutation = self.mutation_gate.read().await;
+        let _mutation = self.write_permit().await?;
         let mut guard = write_shard(&self.state);
         let analysis_sha = incoming.analysis_sha.clone();
         let vector_binding = incoming.vector_binding.clone();

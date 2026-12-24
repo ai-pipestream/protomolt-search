@@ -134,7 +134,15 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             let cleanup = tmp_dir.clone();
+            let permit = match self.write_permit_owned().await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+                    return Err(error);
+                }
+            };
             let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 service.install_staged_repository(&tmp_dir, &manifest)
             })
             .await

@@ -291,13 +291,44 @@ impl NodeServiceImpl {
         self.ingest_fence.lock().expect("ingest fence lock").clone()
     }
 
+    /// Fence the shard and wait for the writes already under way: once
+    /// this returns, every write that passed the fence check before it was
+    /// raised has finished, and every later one is refused. A split calls
+    /// this before its last drain, so no write lands on the source after
+    /// the children copied it.
+    pub async fn fence_writes(&self, reason: String) {
+        self.fence_ingest(reason);
+        // Each write checks the fence while it holds a read guard of the
+        // gate (`write_permit`); the write guard waits for those guards.
+        drop(self.mutation_gate.write().await);
+    }
+
+    /// The gate a write holds while it changes the shard, taken before the
+    /// fence check so that [`Self::fence_writes`] waits for it: a write
+    /// cannot pass the check, pause, and land after the fence went up.
+    pub(in crate::node) async fn write_permit(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Status> {
+        let permit = self.mutation_gate.read().await;
+        self.refuse_fenced()?;
+        Ok(permit)
+    }
+
+    /// [`Self::write_permit`] that a blocking task can hold.
+    pub(in crate::node) async fn write_permit_owned(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, Status> {
+        let permit = self.mutation_gate.clone().read_owned().await;
+        self.refuse_fenced()?;
+        Ok(permit)
+    }
+
     /// Refuse a write while the shard is fenced. Every call that changes
-    /// the shard's rows or their binding checks this first: an ingest
-    /// stream, a delete, a replacement commit, a WAL binding and a
-    /// snapshot install. A write a fenced shard took would be lost (a
-    /// split-out source is in no route) or would land in the middle of a
-    /// publication's recovery.
-    pub(in crate::node) fn refuse_fenced(&self) -> Result<(), Status> {
+    /// the shard's rows, their binding or its vector backend checks this
+    /// while it holds the gate (`write_permit`, or the gate's write guard).
+    /// A write a fenced shard took would be lost (a split-out source is in
+    /// no route) or would land in the middle of a publication's recovery.
+    pub(crate) fn refuse_fenced(&self) -> Result<(), Status> {
         match self.ingest_fence() {
             Some(reason) => Err(Status::failed_precondition(format!(
                 "ingest is fenced on this shard: {reason}"

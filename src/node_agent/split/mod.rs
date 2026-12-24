@@ -237,12 +237,16 @@ impl NodeAgent {
     /// fenced source's health.
     async fn fence_and_drain(&self, split: &mut Split<'_>) -> Result<HealthResponse, String> {
         let action = split.action;
-        split.source.node.fence_ingest(format!(
-            "shard {:?} is splitting into {} (action {}); retry against the new topology",
-            action.shard_id,
-            split.state.child_names(),
-            action.action_id
-        ));
+        split
+            .source
+            .node
+            .fence_writes(format!(
+                "shard {:?} is splitting into {} (action {}); retry against the new topology",
+                action.shard_id,
+                split.state.child_names(),
+                action.action_id
+            ))
+            .await;
         if !split.state.fenced {
             split.state.fenced = true;
             split.save()?;

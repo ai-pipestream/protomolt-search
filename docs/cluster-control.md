@@ -438,10 +438,14 @@ the same split:
    the tail's clock moves only after each child has acknowledged the
    analysis, vector and index contracts exactly as logged.
 4. Fence and drain: the source's ingest is fenced
-   (`NodeServiceImpl::fence_ingest`; every later write refuses
+   (`NodeServiceImpl::fence_writes`; every later write refuses
    `FAILED_PRECONDITION` naming the children and the action: ingest
-   streams, `DeleteDocuments`, `CommitReplacements`, `ApplyWalBinding`
-   and `InstallSnapshotFrom`; queries keep answering), the tail runs once more, and the source's watermark
+   streams, `DeleteDocuments`, `CommitReplacements`, `ApplyWalBinding`,
+   `InstallSnapshotFrom`, `ConfigureVectorBackend` and `CompactShard`;
+   queries keep answering). A write checks the fence while it holds the
+   shard's write gate, and the fence waits for the writes already
+   holding it, so none lands after the drain below. `Flush` adds no row
+   and is not fenced. the tail runs once more, and the source's watermark
    must not move past it. The fenced source is reported so the plane's
    record carries its final counts, and the children's rows are checked
    against them here as well.

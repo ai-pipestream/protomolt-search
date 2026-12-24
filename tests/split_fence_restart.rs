@@ -9,6 +9,8 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/write_calls.rs"]
+mod write_calls;
 
 use std::net::TcpListener;
 use std::path::Path;
@@ -16,12 +18,10 @@ use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use pipestream_search::analyzer::body_spec;
-use pipestream_search::pb::install_snapshot_from_request::Source;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
-    AddDocumentsRequest, AddVectorsRequest, ApplyWalBindingRequest, CommitReplacementsRequest,
-    DeleteDocumentsRequest, ExportSnapshotRequest, FlushRequest, HealthRequest,
-    InstallSnapshotFromRequest, Replacement,
+    AddDocumentsRequest, AddVectorsRequest, DeleteDocumentsRequest, ExportSnapshotRequest,
+    FlushRequest, HealthRequest,
 };
 use pipestream_search::test_support::{without_core_files, ForkGuarded as _};
 use tonic::transport::Channel;
@@ -180,22 +180,8 @@ async fn every_write_into_a_split_source_is_refused_after_a_restart() {
     let mut node = spawn(&scratch, &data_dir, port, free_port());
     wait_listening(&mut node, &log);
     let mut client = connect(port).await;
-    for (call, refused) in writes(&mut client, &scratch).await {
-        let error = refused.expect_err(call);
-        assert_eq!(
-            error.code(),
-            tonic::Code::FailedPrecondition,
-            "{call}: {error:?}"
-        );
-        assert!(
-            error.message().contains("ingest is fenced"),
-            "{call}: {error:?}"
-        );
-        assert!(
-            error.message().contains("split by action 7"),
-            "{call}: {error:?}"
-        );
-    }
+    let results = write_calls::send_every_write(&mut client, &scratch.join("image"), 8).await;
+    write_calls::assert_all_fenced(results, "split by action 7 into s0-0 and s0-1");
     let health = client.health(HealthRequest {}).await.unwrap().into_inner();
     assert_eq!(
         (health.live_docs, health.deleted_docs),
@@ -246,47 +232,66 @@ async fn loaded_with_one_delete(client: &mut NodeServiceClient<Channel>, image: 
     client.flush(FlushRequest {}).await.unwrap();
 }
 
-type Refusal = Result<(), tonic::Status>;
+/// The node service calls that change nothing: reads, searches, health,
+/// exports and the log feed.
+const READS: [&str; 31] = [
+    "AggregateShard",
+    "Bm25PhraseQuery",
+    "Bm25Query",
+    "Bm25QueryStream",
+    "Bm25Rescore",
+    "BrowseShard",
+    "EvaluateBoolean",
+    "ExactVectorRescore",
+    "ExpandParents",
+    "ExpandTermPrefix",
+    "ExportSnapshot",
+    "FetchValues",
+    "GetDocuments",
+    "GetVectorBackend",
+    "Health",
+    "HybridShard",
+    "QuantileCounts",
+    "ReadWal",
+    "RescoreMatryoshka",
+    "ResolveFilterBitmap",
+    "ResolveLexicalBitmap",
+    "ResolveParents",
+    "ResolveVectorBitmap",
+    "ScoreSplade",
+    "SearchShard",
+    "ShardLegs",
+    "StreamSearch",
+    "StreamSnapshot",
+    "SuggestTerms",
+    "TermStats",
+    "VectorRescore",
+];
 
-/// Each write call with a request it would act on, and its result.
-async fn writes(
-    client: &mut NodeServiceClient<Channel>,
-    scratch: &Path,
-) -> Vec<(&'static str, Refusal)> {
-    let delete = client
-        .delete_documents(DeleteDocumentsRequest {
-            doc_ids: vec![0],
-            expected_wal_generation: None,
-        })
-        .await;
-    let replace = client
-        .commit_replacements(CommitReplacementsRequest {
-            replacements: vec![Replacement {
-                old_doc_id: 1,
-                new_doc_id: 2,
-            }],
-            expected_wal_generation: None,
-        })
-        .await;
-    let bind = client
-        .apply_wal_binding(ApplyWalBindingRequest {
-            plan_fingerprint: "plan".into(),
-            body_path: "body".into(),
-            ..Default::default()
-        })
-        .await;
-    let install = client
-        .install_snapshot_from(InstallSnapshotFromRequest {
-            source: Some(Source::Directory(
-                scratch.join("image").display().to_string(),
-            )),
-            ..Default::default()
-        })
-        .await;
-    vec![
-        ("DeleteDocuments", delete.map(drop)),
-        ("CommitReplacements", replace.map(drop)),
-        ("ApplyWalBinding", bind.map(drop)),
-        ("InstallSnapshotFrom", install.map(drop)),
-    ]
+/// Calls that write but need no fence check: `Flush` persists rows the
+/// shard already took and adds none; `InstallSnapshot` is always refused
+/// as unimplemented.
+const NO_FENCE: [&str; 2] = ["Flush", "InstallSnapshot"];
+
+/// Every call of the node service is listed as a write (fenced, and sent
+/// by `every_write_into_a_split_source_is_refused_after_a_restart`), a
+/// call that needs no fence, or a read. A call added to the service
+/// without a place here fails.
+#[test]
+fn every_node_service_call_is_listed_against_the_fence() {
+    let set = include_bytes!(concat!(env!("OUT_DIR"), "/search_descriptor.bin"));
+    let pool = prost_reflect::DescriptorPool::decode(&set[..]).unwrap();
+    let service = pool
+        .get_service_by_name("ai.protomolt.search.v1.NodeService")
+        .expect("the node service");
+    let mut calls: Vec<String> = service.methods().map(|m| m.name().to_string()).collect();
+    calls.sort();
+    let mut listed: Vec<String> = write_calls::WRITES
+        .iter()
+        .chain(&NO_FENCE)
+        .chain(&READS)
+        .map(|name| name.to_string())
+        .collect();
+    listed.sort();
+    assert_eq!(calls, listed);
 }

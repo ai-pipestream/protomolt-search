@@ -39,6 +39,7 @@ impl NodeServiceImpl {
         // order. Writers wait asynchronously while analysis and reads can
         // still run. The state lock is held only for the final fence/swap.
         let _mutation = self.mutation_gate.blocking_write();
+        self.refuse_fenced()?;
         let _seal = self.seal_lock.lock().expect("seal lock poisoned");
         let mut attempt = 0usize;
         loop {

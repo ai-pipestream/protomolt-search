@@ -29,6 +29,8 @@ use tonic::Request;
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/write_calls.rs"]
+mod write_calls;
 use dir::tempdir;
 
 #[path = "split_shard/sub_range.rs"]
