@@ -58,6 +58,16 @@ fn refuse_existing(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Where a file is written until it is complete: `<path>.partial`, which must
+/// not exist yet.
+fn partial_of(path: &Path) -> Result<PathBuf, String> {
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    refuse_existing(&partial)?;
+    Ok(partial)
+}
+
 /// What every run needs: the chunks, the model and the threads.
 struct Run {
     chunks_path: PathBuf,
@@ -98,10 +108,11 @@ fn embed_all(
 ) -> Result<(), Box<dyn std::error::Error>> {
     refuse_existing(&output)?;
     refuse_existing(&Provenance::path_for(&output))?;
-    let mut partial = output.clone().into_os_string();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    refuse_existing(&partial)?;
+    let partial = partial_of(&output)?;
+    // Hashed before the run, not after its hours: these are the files the
+    // vectors are made with.
+    let safetensors_sha256 = sha256_of(&run.model_dir.join("model.safetensors"))?;
+    let tokenizer_sha256 = sha256_of(&run.model_dir.join("tokenizer.json"))?;
     let dim = embedder.dim();
     let embed = |text: &str| embedder.embed(text);
 
@@ -114,15 +125,17 @@ fn embed_all(
         Ok(records)
     })?;
     writer.finish()?;
-    std::fs::rename(&partial, &output)?;
+    // The record goes first: an output without one would be ingested under
+    // any model name.
     Provenance {
         model: run.model.clone(),
         dims: dim as u32,
         records,
-        safetensors_sha256: sha256_of(&run.model_dir.join("model.safetensors"))?,
-        tokenizer_sha256: sha256_of(&run.model_dir.join("tokenizer.json"))?,
+        safetensors_sha256,
+        tokenizer_sha256,
     }
     .write(&output)?;
+    std::fs::rename(&partial, &output)?;
     eprintln!(
         "{records} chunks embedded into {} in {:?}",
         output.display(),
@@ -132,7 +145,8 @@ fn embed_all(
 }
 
 /// Embed every chunk, keep no vector, and list each chunk without a usable
-/// one in `report`.
+/// one in `report`, which appears when every chunk was checked: a list that
+/// stops where a run died would pass for the whole one.
 fn check(
     run: &Run,
     embedder: &StaticEmbedder,
@@ -140,7 +154,8 @@ fn check(
 ) -> Result<(), Box<dyn std::error::Error>> {
     refuse_existing(report)?;
     let embed = |text: &str| embedder.embed(text);
-    let mut out = std::io::BufWriter::new(std::fs::File::create_new(report)?);
+    let partial = partial_of(report)?;
+    let mut out = std::io::BufWriter::new(std::fs::File::create_new(&partial)?);
     let (mut checked, mut unusable) = (0u64, 0u64);
     let t0 = Instant::now();
     for_each_batch(&run.chunks_path, t0, |batch| {
@@ -156,6 +171,7 @@ fn check(
         Ok(checked)
     })?;
     out.flush()?;
+    std::fs::rename(&partial, report)?;
     eprintln!(
         "{unusable} of {checked} chunks have no usable vector under {}; listed in {} ({:?})",
         run.model,

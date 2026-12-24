@@ -8,7 +8,7 @@ use super::*;
 
 #[path = "blocks.rs"]
 mod blocks;
-use blocks::send_blocks;
+use blocks::{check_pair, send_blocks};
 
 /// What one remote driver run needs, from its flags and the files.
 struct Plan {
@@ -134,14 +134,7 @@ fn plan(
     // the open block's fit and as the precondition AddVectors checks.
     let (dim, _) = court::EmbeddingReader::open(std::path::Path::new(&embeddings_path))?;
     let dim = dim as usize;
-    let model_record = court::Provenance::read(std::path::Path::new(&embeddings_path))?;
-    if let Some(record) = model_record.as_ref().filter(|r| r.dims as usize != dim) {
-        return Err(format!(
-            "the model record says {} dims, the file has {dim}",
-            record.dims
-        )
-        .into());
-    }
+    let model_record = checked_record(&embeddings_path, dim, m)?;
     let calibration_path = arg("calibration", "");
     let block_rows: usize = arg("ingest-block", "8192")
         .parse()
@@ -172,6 +165,32 @@ fn plan(
         model_record,
     };
     Ok(Some((plan, shift, scale)))
+}
+
+/// The record of what made the embeddings file, when it has one. A record of
+/// another width or of another number of rows is refused.
+fn checked_record(
+    embeddings_path: &str,
+    dim: usize,
+    rows: usize,
+) -> Result<Option<court::Provenance>, String> {
+    let Some(record) = court::Provenance::read(std::path::Path::new(embeddings_path))? else {
+        return Ok(None);
+    };
+    if record.dims as usize != dim {
+        return Err(format!(
+            "the model record says {} dims, the file has {dim}",
+            record.dims
+        ));
+    }
+    if record.records != rows as u64 {
+        return Err(format!(
+            "the model record says {} embeddings, but the run has {rows} rows: \
+             one of the files is cut short or belongs to another run",
+            record.records
+        ));
+    }
+    Ok(Some(record))
 }
 
 /// The split points (`--split-points`) and this driver's shard range
@@ -345,13 +364,8 @@ async fn resume_shard(
         let cp = plan.chunks_path.clone();
         let from = start + vectors;
         let count = docs - vectors;
-        let vf = tokio::task::spawn_blocking(move || -> Result<_, String> {
-            let mut emb = EmbBlock::open(&ep, from as u64, dim).map_err(|e| e.to_string())?;
-            let mut values = Vec::with_capacity(count * dim);
-            for _ in 0..count {
-                values.extend(emb.next_vector().map_err(|e| e.to_string())?);
-            }
-            Ok((values, chunk_spans(&cp, from, count)?))
+        let vf = tokio::task::spawn_blocking(move || {
+            paired_vectors(&cp, &ep, shard, from..from + count, dim)
         });
         let (values, spans) = vf.await??;
         let batches = court::vector_batches(&values, &spans, dim, 512)?;
@@ -373,20 +387,34 @@ async fn resume_shard(
     Ok(done)
 }
 
-/// The spans of `count` chunks from file row `from`: each vector covers its
-/// chunk's whole text.
-fn chunk_spans(chunks_path: &str, from: usize, count: usize) -> Result<Vec<OffsetSpan>, String> {
-    let chunks =
-        court::read_chunks(std::path::Path::new(chunks_path)).map_err(|e| e.to_string())?;
-    let mut spans = Vec::with_capacity(count);
-    for chunk in chunks.skip(from).take(count) {
-        let chunk = chunk.map_err(|e| e.to_string())?;
+/// The vectors of the file rows `rows` with their spans, each one paired
+/// with its chunk by key: a vector covers its chunk's whole text.
+fn paired_vectors(
+    chunks_path: &str,
+    embeddings_path: &str,
+    shard: usize,
+    rows: std::ops::Range<usize>,
+    dim: usize,
+) -> Result<(Vec<f32>, Vec<OffsetSpan>), String> {
+    use std::io::BufRead;
+    let mut emb =
+        EmbBlock::open(embeddings_path, rows.start as u64, dim).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(chunks_path).map_err(|e| e.to_string())?;
+    let mut lines = std::io::BufReader::new(file).lines().skip(rows.start);
+    let mut values = Vec::with_capacity(rows.len() * dim);
+    let mut spans = Vec::with_capacity(rows.len());
+    for position in rows {
+        let line = lines
+            .next()
+            .ok_or_else(|| format!("the chunks file ends before row {position}"))?
+            .map_err(|e| e.to_string())?;
+        let chunk: Chunk = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let (key, vector) = emb.next_record().map_err(|e| e.to_string())?;
+        check_pair(shard, position, &chunk, key)?;
         spans.push(court::whole_body_span(chunk.chunk_id, &chunk.text)?);
+        values.extend(vector);
     }
-    if spans.len() != count {
-        return Err(format!("the chunks file ends before row {}", from + count));
-    }
-    Ok(spans)
+    Ok((values, spans))
 }
 
 /// Vectors for rows the shard already holds as documents (an image

@@ -243,3 +243,37 @@ fn a_check_lists_every_unusable_chunk_and_writes_no_vectors() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The record cannot be written: a directory stands where it goes. The run
+/// fails, and no embeddings file is left that names no model.
+#[test]
+fn a_run_that_cannot_write_its_record_leaves_no_output() {
+    let dir = scratch("no-record");
+    write_model(&dir);
+    write_chunks(&dir, &["appeal", "court"]);
+    std::fs::create_dir(dir.join("embeddings.bin.model.partial")).unwrap();
+    let out = run(&dir);
+    assert!(!out.status.success());
+    assert!(!dir.join("embeddings.bin").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The chunks file breaks off after a first batch that held an unusable
+/// chunk. The list so far is not left as the report.
+#[test]
+fn a_check_that_stops_leaves_no_report() {
+    let dir = scratch("check-stopped");
+    write_model(&dir);
+    let mut texts = vec!["appeal"; 65_536];
+    texts[1] = "zzz";
+    write_chunks(&dir, &texts);
+    let path = dir.join("chunks.ndjson");
+    let mut chunks = std::fs::read_to_string(&path).unwrap();
+    chunks.push_str("{\"chunk_id\": 65536");
+    std::fs::write(&path, chunks).unwrap();
+    let report = dir.join("unusable.txt");
+    let out = run_with(&dir, &format!("--check-report={}", report.display()));
+    assert!(!out.status.success());
+    assert!(!report.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
