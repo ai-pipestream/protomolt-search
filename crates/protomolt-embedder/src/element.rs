@@ -36,6 +36,25 @@ impl Element {
         }
     }
 
+    /// Adds `weight` times each element of `row` to the cell of `sum` at the
+    /// same place. `row` holds whole, finite, little-endian elements of this
+    /// type, one for each cell. This is the inner loop of every embedding:
+    /// each arm has no branch and no call, so the compiler vectorizes it.
+    pub(crate) fn add_row(self, row: &[u8], weight: f64, sum: &mut [f64]) {
+        match self {
+            Self::F32 => {
+                for (cell, chunk) in sum.iter_mut().zip(row.as_chunks::<4>().0) {
+                    *cell += weight * f64::from(f32::from_le_bytes(*chunk));
+                }
+            }
+            Self::F16 => {
+                for (cell, chunk) in sum.iter_mut().zip(row.as_chunks::<2>().0) {
+                    *cell += weight * finite_f16_to_f64(u16::from_le_bytes(*chunk));
+                }
+            }
+        }
+    }
+
     /// Calls `each` with every element of `bytes`, in order, as `f32`.
     /// `bytes` holds whole elements of this type, little-endian.
     pub(crate) fn for_each(self, bytes: &[u8], mut each: impl FnMut(f32)) {
@@ -71,4 +90,15 @@ pub(crate) fn f16_to_f32(bits: u16) -> f32 {
         _ => ((exponent + 112) << 23) | (mantissa << 13),
     };
     f32::from_bits(sign | magnitude)
+}
+
+/// [`f16_to_f32`] for a finite value, without a branch. The exponent and
+/// mantissa bits, moved to their place in an `f64`, are the value divided by
+/// 2^1008: the difference of the two exponent biases. Zeros and subnormals
+/// become `f64` subnormals there, and the product is exact for them too.
+pub(crate) fn finite_f16_to_f64(bits: u16) -> f64 {
+    let sign = u64::from(bits >> 15) << 63;
+    let magnitude =
+        f64::from_bits(u64::from(bits & 0x7fff) << 42) * f64::from_bits(0x7ef0_0000_0000_0000);
+    f64::from_bits(sign | magnitude.to_bits())
 }

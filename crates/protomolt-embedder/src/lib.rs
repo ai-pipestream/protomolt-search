@@ -146,12 +146,8 @@ impl StaticEmbedder {
                 .as_ref()
                 .map_or(1.0, |ws| f64::from(ws[id as usize]));
             let at = self.data_offset + id as usize * stride;
-            let mut cells = acc.iter_mut();
-            self.element.for_each(&self.table[at..at + stride], |v| {
-                if let Some(a) = cells.next() {
-                    *a += w * f64::from(v);
-                }
-            });
+            self.element
+                .add_row(&self.table[at..at + stride], w, &mut acc);
         }
         let n = ids.len() as f64;
         let norm = acc.iter().map(|v| (v / n).powi(2)).sum::<f64>().sqrt();
