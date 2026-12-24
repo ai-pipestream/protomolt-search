@@ -86,11 +86,16 @@ fn charge(used: &mut usize, bytes: usize, limit: usize) -> Result<(), Status> {
     }
     Ok(())
 }
+/// A vector source span with the vector field it is recorded under.
+type FieldSpan = (String, (u32, u32));
+
 struct Row {
     document: crate::pb::AddDocumentsRequest,
     fields: Vec<AnalyzedField>,
     vector: Option<Vec<f32>>,
     materialized: Option<Vec<u8>>,
+    /// The vector's source span, with the vector field it is recorded under.
+    span: Option<FieldSpan>,
     bytes: usize,
 }
 

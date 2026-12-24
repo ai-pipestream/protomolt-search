@@ -77,6 +77,9 @@ pub struct Bm25Reader {
     unsigned_integers: Vec<UnsignedSlice>,
     /// Per-geo-column state, geo-id order (v7 files; empty otherwise).
     geos: Vec<GeoSlice>,
+    /// Per vector field: its name and the offset of its span section,
+    /// 8 bytes per slot (validated at open).
+    vector_spans: Vec<(String, u64)>,
     /// Documents with postings in any field — the corpus-wide N (a
     /// document is a document; idf never uses a per-field count).
     doc_count: u64,
@@ -130,6 +133,27 @@ fn sorted_column<T: Copy>(
 }
 
 impl Bm25Reader {
+    /// The source span of slot `slot`'s vector in vector field `field`:
+    /// UTF-8 byte offsets into the slot's stored text. `None` when the
+    /// file carries no span section for `field` or the slot has no span.
+    pub fn vector_span(&self, field: &str, slot: u32) -> Option<(u32, u32)> {
+        let &(_, off) = self.vector_spans.iter().find(|(name, _)| name == field)?;
+        let at = off as usize + 8 * slot as usize;
+        let start = u32::from_le_bytes(self.map.get(at..at + 4)?.try_into().ok()?);
+        let end = u32::from_le_bytes(self.map.get(at + 4..at + 8)?.try_into().ok()?);
+        ((start, end) != crate::postings::columns::VECTOR_SPAN_ABSENT).then_some((start, end))
+    }
+
+    /// Whether this file stores source spans for vector field `field`.
+    pub fn has_vector_spans(&self, field: &str) -> bool {
+        self.vector_spans.iter().any(|(name, _)| name == field)
+    }
+
+    /// The vector fields this file records source spans for.
+    pub fn vector_span_fields(&self) -> impl Iterator<Item = &str> {
+        self.vector_spans.iter().map(|(name, _)| name.as_str())
+    }
+
     /// Visit stored rows for an exact key; does not apply visibility or grants.
     pub fn visit_document_rows(
         &self,

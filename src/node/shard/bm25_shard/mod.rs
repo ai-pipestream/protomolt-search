@@ -5,6 +5,7 @@ use crate::node::*;
 mod chain;
 mod map_columns;
 mod scalar_columns;
+mod vector_spans;
 
 /// The BM25 half's two storage shapes: the heap store of a shard with no
 /// index path, and the segment catalog plus heap tail of a persisted shard.

@@ -131,7 +131,13 @@ impl Cut {
                 span_end: l.span_end,
             }),
         );
-        restore_values(&mut self.store, id, &doc, tables)
+        restore_values(&mut self.store, id, &doc, tables)?;
+        if let Some((field, span)) = row.span {
+            self.store
+                .set_vector_span(&field, id, span)
+                .map_err(failure)?;
+        }
+        Ok(())
     }
 
     /// Write the cut's segment files into `directory`. Returns whether a
