@@ -13,6 +13,7 @@ use crate::pb::{
 use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{add_count, add_count32, KnownFlags};
+use super::rows_versions::RowsVersions;
 
 type ParentTx = mpsc::Sender<Result<SearchShardResponse, Status>>;
 
@@ -45,6 +46,7 @@ pub(super) struct ShardScan {
     pub(super) remaining: usize,
     pub(super) known: KnownFlags,
     pub(super) colocation: crate::colocation::FleetColocation,
+    pub(super) rows_versions: RowsVersions,
     pub(super) mask: Option<crate::placement::ShardMask>,
     pub(super) started: std::time::Instant,
 }
@@ -267,6 +269,7 @@ impl ShardScan {
             &share.filter_columns_known,
         )?;
         self.colocation.answer(child, share.parents_colocated);
+        self.rows_versions.answer(child, share.rows_version);
         let nonempty = self.child_nonempty[child]
             || !share.hits.is_empty()
             || share.stats.as_ref().is_some_and(|s| {

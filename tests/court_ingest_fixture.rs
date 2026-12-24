@@ -82,9 +82,17 @@ fn write_fixture(dir: &Path) {
 /// Write the fixture, leaving row `skip`'s embedding out of
 /// `embeddings.bin` when it is given.
 fn write_fixture_without(dir: &Path, skip: Option<usize>) {
+    write_fixture_lacking(dir, None, skip);
+}
+
+/// Write the fixture, leaving row `chunk`'s chunk out of `chunks.ndjson`
+/// and row `skip`'s embedding out of `embeddings.bin` when given.
+fn write_fixture_lacking(dir: &Path, chunk: Option<usize>, skip: Option<usize>) {
     let lines: String = chunks()
         .iter()
-        .map(|chunk| serde_json::to_string(chunk).unwrap() + "\n")
+        .enumerate()
+        .filter(|(i, _)| chunk != Some(*i))
+        .map(|(_, chunk)| serde_json::to_string(chunk).unwrap() + "\n")
         .collect();
     std::fs::write(dir.join("chunks.ndjson"), lines).unwrap();
     let file = std::fs::File::create(dir.join("embeddings.bin")).unwrap();
@@ -94,6 +102,29 @@ fn write_fixture_without(dir: &Path, skip: Option<usize>) {
             continue;
         }
         writer.write(opinion_id, ordinal, &vector(i)).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+/// Write the fixture with row `chunk`'s chunk twice in `chunks.ndjson`
+/// and row `embedding`'s embedding twice in `embeddings.bin`, when given.
+fn write_fixture_repeating(dir: &Path, chunk: Option<usize>, embedding: Option<usize>) {
+    let mut lines = String::new();
+    for (i, row_chunk) in chunks().iter().enumerate() {
+        let line = serde_json::to_string(row_chunk).unwrap() + "\n";
+        lines.push_str(&line);
+        if chunk == Some(i) {
+            lines.push_str(&line);
+        }
+    }
+    std::fs::write(dir.join("chunks.ndjson"), lines).unwrap();
+    let file = std::fs::File::create(dir.join("embeddings.bin")).unwrap();
+    let mut writer = EmbeddingWriter::create(file, DIM as u32).unwrap();
+    for (i, (opinion_id, _, ordinal, _)) in (0..ROWS).map(row).enumerate() {
+        writer.write(opinion_id, ordinal, &vector(i)).unwrap();
+        if embedding == Some(i) {
+            writer.write(opinion_id, ordinal, &vector(i + 1)).unwrap();
+        }
     }
     writer.finish().unwrap();
 }
@@ -270,18 +301,7 @@ async fn the_local_path_persists_the_fixture_rows_with_their_text_and_vectors() 
     let dir = scratch("local");
     write_fixture(&dir);
     let shards = dir.join("shards");
-    run_court_ingest(
-        &dir,
-        &[
-            "--shards=2".into(),
-            format!("--out-dir={}", shards.display()),
-            format!("--sidecar-bin={}", dir.join("no-such-sidecar").display()),
-            "--allow-mock".into(),
-            format!("--embedding-model={MODEL}"),
-            "--embedding-similarity=dot_product".into(),
-            "--embedding-normalize=false".into(),
-        ],
-    );
+    run_court_ingest(&dir, &local_args(&dir));
     let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
     // Two shards over 320 rows: shard 0 holds ids 0 to 159, shard 1 the rest.
     for (shard, ids) in [(0, 0..160u64), (1, 160..320u64)] {
@@ -381,5 +401,88 @@ async fn the_remote_path_fails_when_the_chunk_and_embedding_files_disagree() {
         task.abort();
     }
     analysis_task.abort();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The local path's arguments for a run into `dir/shards`.
+fn local_args(dir: &Path) -> Vec<String> {
+    vec![
+        "--shards=2".into(),
+        format!("--out-dir={}", dir.join("shards").display()),
+        format!("--sidecar-bin={}", dir.join("no-such-sidecar").display()),
+        "--allow-mock".into(),
+        format!("--embedding-model={MODEL}"),
+        "--embedding-similarity=dot_product".into(),
+        "--embedding-normalize=false".into(),
+    ]
+}
+
+/// A chunk with no embedding fails the local path, which names it; it
+/// does not build a short index.
+#[test]
+fn the_local_path_fails_on_a_chunk_without_an_embedding() {
+    let dir = scratch("local-missing-embedding");
+    write_fixture_lacking(&dir, None, Some(50));
+    let stderr = court_ingest_failure(&dir, &local_args(&dir));
+    let (opinion, _, ordinal, _) = row(50);
+    assert!(
+        stderr.contains(&format!(
+            "1 chunks have no embedding [({opinion}, {ordinal})] and 0 embeddings have no chunk []"
+        )),
+        "stderr:\n{stderr}"
+    );
+    assert!(!dir.join("shards").join("shard-0.tv").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An embedding with no chunk fails the local path too, naming it.
+#[test]
+fn the_local_path_fails_on_an_embedding_without_a_chunk() {
+    let dir = scratch("local-missing-chunk");
+    write_fixture_lacking(&dir, Some(200), None);
+    let stderr = court_ingest_failure(&dir, &local_args(&dir));
+    let (opinion, _, ordinal, _) = row(200);
+    assert!(
+        stderr.contains(&format!(
+            "0 chunks have no embedding [] and 1 embeddings have no chunk [({opinion}, {ordinal})]"
+        )),
+        "stderr:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key the embeddings file holds twice fails the local path, naming
+/// it, instead of keeping the last vector.
+#[test]
+fn the_local_path_fails_on_a_repeated_embedding_key() {
+    let dir = scratch("local-repeated-embedding");
+    write_fixture_repeating(&dir, None, Some(120));
+    let stderr = court_ingest_failure(&dir, &local_args(&dir));
+    let (opinion, _, ordinal, _) = row(120);
+    assert!(
+        stderr.contains(&format!(
+            "the embeddings file holds the key ({opinion}, {ordinal}) more than once"
+        )),
+        "stderr:\n{stderr}"
+    );
+    assert!(!dir.join("shards").join("shard-0.tv").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key the chunks file holds twice fails the local path, naming it,
+/// instead of reporting the second copy as a chunk without an embedding.
+#[test]
+fn the_local_path_fails_on_a_repeated_chunk_key() {
+    let dir = scratch("local-repeated-chunk");
+    write_fixture_repeating(&dir, Some(80), None);
+    let stderr = court_ingest_failure(&dir, &local_args(&dir));
+    let (opinion, _, ordinal, _) = row(80);
+    assert!(
+        stderr.contains(&format!(
+            "the chunks file holds the key ({opinion}, {ordinal}) more than once"
+        )),
+        "stderr:\n{stderr}"
+    );
+    assert!(!dir.join("shards").join("shard-0.tv").exists());
     let _ = std::fs::remove_dir_all(dir);
 }

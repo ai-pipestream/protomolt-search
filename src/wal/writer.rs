@@ -77,7 +77,7 @@ pub fn open_or_create(
                 }
                 Err(e) => Err(e),
             },
-            None => WalWriter::create_or_resume(wal_dir, fresh.clone()),
+            None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()),
         };
         match attempt {
             Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
@@ -110,7 +110,7 @@ fn resume_at_durable_point(
 
 /// One open bucket file: buffered appends plus its own seq counter.
 pub(super) struct BucketWriter {
-    file: BufWriter<File>,
+    pub(super) file: BufWriter<File>,
     next_seq: u64,
 }
 
@@ -154,6 +154,19 @@ impl BucketWriter {
     pub(super) fn handle(&mut self) -> io::Result<File> {
         self.file.flush()?;
         self.file.get_ref().try_clone()
+    }
+
+    /// Hand the buffered frames to the kernel and return the file's length.
+    pub(super) fn written_len(&mut self) -> io::Result<u64> {
+        self.file.flush()?;
+        Ok(self.file.get_ref().metadata()?.len())
+    }
+
+    /// Cut the file back to `len` bytes, without the frames still buffered.
+    pub(super) fn cut_back(self, len: u64) -> io::Result<()> {
+        // Dropping the `BufWriter` instead would write them out.
+        let (file, _unwritten) = self.file.into_parts();
+        file.set_len(len)
     }
 }
 
@@ -218,7 +231,15 @@ impl WalWriter {
     /// resumable generation (an abandoned one still errors, just
     /// slower). Rotation keeps [`Self::create`]: there a pre-existing
     /// directory is stale state to truncate, not a peer to join.
-    pub fn create_or_resume(wal_dir: &Path, mut manifest: WalManifest) -> io::Result<Self> {
+    ///
+    /// A resumed generation is cut back to the durable point of a catalog
+    /// that seals `sealed_rows` rows, as [`open_or_create`] resumes one, so
+    /// this writer knows which of its records are durable.
+    pub fn create_or_resume(
+        wal_dir: &Path,
+        sealed_rows: u64,
+        mut manifest: WalManifest,
+    ) -> io::Result<Self> {
         check_geometry(&manifest)?;
         validate_derived(&manifest)?;
         manifest.format_version = FORMAT_VERSION;
@@ -252,7 +273,7 @@ impl WalWriter {
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
-                    Ok(m) => return Self::resume(&dir, m),
+                    Ok(m) => return resume_at_durable_point(&dir, m, sealed_rows),
                     Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                         std::thread::sleep(PEER_CREATE_POLL);
                     }

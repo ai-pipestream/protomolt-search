@@ -17,6 +17,8 @@ mod missing_manifest;
 mod stat_error;
 #[path = "swap_recovery_tests.rs"]
 mod swap_recovery;
+#[path = "wal_bind_tests.rs"]
+mod wal_bind;
 #[path = "wal_clock_tests.rs"]
 mod wal_clock;
 #[path = "wal_cutover_tests.rs"]

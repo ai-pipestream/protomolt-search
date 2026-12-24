@@ -14,7 +14,7 @@ use tonic::Code;
 
 const N_SHARDS: usize = 4;
 const ROWS: usize = 3_000;
-const K: u32 = 200;
+pub(super) const K: u32 = 200;
 /// The seed depth of four equal shards at `K`: `ceil(50 + 16 sqrt(37.5))`.
 const SEED_DEPTH: u32 = 148;
 
@@ -37,7 +37,7 @@ fn at(shard: usize) -> NodeConfig {
 }
 
 /// Four graph shards; shard 1 answers through `faults`.
-async fn fleet(
+pub(super) async fn fleet(
     faults: &Faults,
 ) -> (
     Vec<String>,
@@ -71,12 +71,12 @@ async fn fleet_of(
     (addrs, handles)
 }
 
-fn coordinator(addrs: &[String]) -> CoordinatorServiceImpl {
+pub(super) fn coordinator(addrs: &[String]) -> CoordinatorServiceImpl {
     CoordinatorServiceImpl::new(addrs.to_vec())
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
 }
 
-fn seeded() -> RequestFilters {
+pub(super) fn seeded() -> RequestFilters {
     RequestFilters {
         floor_prune: Some(true),
         floor_k: Some(K),
@@ -94,7 +94,7 @@ fn rows(hits: &[ScoredHit]) -> Rows {
         .collect()
 }
 
-fn query_vector(q: u64) -> Vec<f32> {
+pub(super) fn query_vector(q: u64) -> Vec<f32> {
     unit_vectors(1, fixtures::DIM, 0x5EED_F000 + q)
 }
 
@@ -203,7 +203,7 @@ async fn a_seeded_cap_answer_holds_its_seed_rows_and_does_not_depend_on_timing()
     assert!(pruned > 0, "the cap prunes some shard's walk");
 }
 
-fn seeded_request(q: &[f32], allow_partial_results: Option<bool>) -> SearchRequest {
+pub(super) fn seeded_request(q: &[f32], allow_partial_results: Option<bool>) -> SearchRequest {
     SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -301,68 +301,89 @@ async fn the_combinations_a_seeded_cap_cannot_serve_are_refused() {
     assert_eq!(served.status, QueryStatus::Success as i32);
 }
 
-/// Two graph shards whose rows carry document identities, behind a
-/// coordinator that resolves them.
-async fn identity_fleet() -> (CoordinatorServiceImpl, Vec<String>) {
-    use pipestream_search::harness::serve_node;
+/// Rows of each shard whose rows carry document identities.
+pub(super) const IDENTIFIED: usize = 1_200;
+
+/// The vectors of `rows` of the identified corpus.
+pub(super) fn identified_vectors(rows: &[usize]) -> Vec<f32> {
+    let dim = fixtures::DIM;
+    let corpus = unit_vectors(IDENTIFIED * 2, dim, 0x05EE_D1D0);
+    let vectors = rows
+        .iter()
+        .flat_map(|gid| &corpus[gid * dim..(gid + 1) * dim]);
+    vectors.copied().collect()
+}
+
+/// Append the documents `doc-{gid}` of `rows`, at `version`, with `vectors`.
+pub(super) async fn append_identified(addr: &str, rows: &[usize], version: u64, vectors: Vec<f32>) {
     use pipestream_search::pb::DocumentIdentity;
-    const PER_SHARD: usize = 1_200;
-    let corpus = unit_vectors(PER_SHARD * 2, fixtures::DIM, 0x05EE_D1D0);
-    let mut addrs = Vec::new();
-    for shard in 0..2usize {
-        let node = NodeServiceImpl::new(
-            Some(fixtures::graph_index()),
-            NodeConfig {
-                vector_embedding: pipestream_search::harness::test_embedding(DIM),
-                slot_offset: (shard * PER_SHARD) as u64,
-                analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                ..Default::default()
-            },
-        );
-        let (addr, _) = serve_node(node).await;
-        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        let docs: Vec<AddDocumentsRequest> = (0..PER_SHARD)
-            .map(|i| {
-                let gid = shard * PER_SHARD + i;
-                let text = format!("seeded doc {gid}");
-                AddDocumentsRequest {
-                    text: text.clone(),
-                    analysis: Some(body_spec()),
-                    original_source: Some(common::protobuf_source(&text, "src")),
-                    identity: Some(DocumentIdentity {
-                        document_key: format!("doc-{gid:06}").into_bytes(),
-                        version: 1,
-                        chunk_ordinal: None,
-                    }),
-                    ..Default::default()
-                }
-            })
-            .collect();
-        client
-            .add_documents(tokio_stream::iter(docs))
-            .await
-            .unwrap();
-        let dim = fixtures::DIM;
-        let rows = &corpus[shard * PER_SHARD * dim..(shard + 1) * PER_SHARD * dim];
-        client
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: rows.to_vec(),
-                dim: DIM as u32,
-            }]))
-            .await
-            .unwrap();
-        client.flush(FlushRequest {}).await.unwrap();
-        addrs.push(addr);
-    }
-    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let docs = rows.iter().map(|gid| {
+        let text = format!("seeded doc {gid}");
+        AddDocumentsRequest {
+            text: text.clone(),
+            analysis: Some(body_spec()),
+            original_source: Some(common::protobuf_source(&text, "src")),
+            identity: Some(DocumentIdentity {
+                document_key: format!("doc-{gid:06}").into_bytes(),
+                version,
+                chunk_ordinal: None,
+            }),
+            ..Default::default()
+        }
+    });
+    let docs: Vec<AddDocumentsRequest> = docs.collect();
+    client
+        .add_documents(tokio_stream::iter(docs))
+        .await
+        .unwrap();
+    let vectors = AddVectorsRequest::vectors_only(vectors, fixtures::DIM as u32);
+    client
+        .add_vectors(tokio_stream::iter([vectors]))
+        .await
+        .unwrap();
+}
+
+/// A node holding `rows` of the identified corpus, in that order, from row
+/// id `slot_offset`; row `gid` is the document `doc-{gid}`. Its calls go
+/// through `faults`.
+pub(super) async fn identified_node(rows: &[usize], slot_offset: usize, faults: Faults) -> String {
+    let node = NodeServiceImpl::new(
+        Some(fixtures::graph_index()),
+        NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
+            slot_offset: slot_offset as u64,
+            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+            ..Default::default()
+        },
+    );
+    let (addr, _) = serve_faulty(node, faults).await;
+    append_identified(&addr, rows, 1, identified_vectors(rows)).await;
+    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    addr
+}
+
+/// A coordinator over identified shards that resolves their rows.
+pub(super) fn identified_coordinator(addrs: Vec<String>) -> CoordinatorServiceImpl {
+    CoordinatorServiceImpl::new(addrs)
         .with_bm25(
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
         .with_topology_generation(fixtures::GENERATION)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-    (coordinator, addrs)
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+}
+
+/// Two graph shards whose rows carry document identities, behind a
+/// coordinator that resolves them.
+pub(super) async fn identity_fleet() -> CoordinatorServiceImpl {
+    let mut addrs = Vec::new();
+    for shard in 0..2 {
+        let rows: Vec<usize> = (shard * IDENTIFIED..(shard + 1) * IDENTIFIED).collect();
+        addrs.push(identified_node(&rows, rows[0], Faults::default()).await);
+    }
+    identified_coordinator(addrs)
 }
 
 /// Every row's identity, by row id.
@@ -379,7 +400,7 @@ fn identities(hits: &[ScoredHit]) -> std::collections::BTreeMap<u64, Vec<u8>> {
 /// so it must arrive with the identity the stream would have given it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seeded_rows_keep_the_identities_a_local_only_answer_carries() {
-    let (unary, _addrs) = identity_fleet().await;
+    let unary = identity_fleet().await;
     let streamed = unary.clone().with_stream_search(true);
     let query = query_vector(21);
     let local = RequestFilters {

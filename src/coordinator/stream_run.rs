@@ -4,6 +4,8 @@ mod collect;
 mod finish;
 mod seeded;
 
+use seeded::SeededStream;
+
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
 use super::*;
@@ -34,6 +36,9 @@ pub(super) struct StreamRunResult {
     pub skipped: Option<Vec<bool>>,
     /// The cap of a `SEEDED_CAP` seed pass.
     pub seeded_cap: Option<f32>,
+    /// Whether the fan-out that pruned under it was dropped and this one
+    /// ran as `LOCAL_ONLY`.
+    pub seeded_cap_dropped: bool,
 }
 
 impl StreamRunResult {
@@ -48,6 +53,7 @@ impl StreamRunResult {
             parents_colocated: false,
             skipped: None,
             seeded_cap: None,
+            seeded_cap_dropped: false,
         }
     }
 }
@@ -366,10 +372,37 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
-        let seeded = self.stream_seed(query).await?;
-        let query = seeded.as_ref().map_or(query, |seeded| seeded.query(query));
+        let Some(seeded) = self.stream_seed(query).await? else {
+            let mut run = self.start_stream_run(query, None, &[])?;
+            run.collect(self).await?;
+            return run.finish(self).await;
+        };
+        let on_replica = seeded.on_replica();
+        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &on_replica)?;
+        run.collect(self).await?;
+        if run.stood_by(&seeded) {
+            let mut result = run.finish(self).await?;
+            seeded.complete(&mut result);
+            return Ok(result);
+        }
+        let on_replica = run.drop_answer(self);
+        let mut again = self.start_stream_run(query, None, &on_replica)?;
+        again.collect(self).await?;
+        let mut result = again.finish(self).await?;
+        result.seeded_cap_dropped = true;
+        Ok(result)
+    }
+
+    /// Open the streams of one run of `query`, whose collector starts with
+    /// the rows of its seed pass when it had one. The shards `on_replica`
+    /// are asked through their replica first.
+    fn start_stream_run<'q>(
+        &self,
+        query: StreamQuery<'q>,
+        seeded: Option<&SeededStream>,
+        on_replica: &[u32],
+    ) -> Result<StreamRun<'q>, Status> {
         let timeout_ms = self.identity_window_ms();
-        let on_replica = seeded.as_ref().map_or(&[][..], |seeded| &seeded.by_replica);
         let open = query.open_context(timeout_ms)?.on_replicas_of(on_replica);
         // The request's one reading of `shard_pruning`: the open, the
         // completion state and the evidence all take this mask.
@@ -400,11 +433,11 @@ impl CoordinatorServiceImpl {
         .on_replicas_of(on_replica)
         .opened_by(mask.as_ref());
         let mut collector = StreamCollector::new(query.k, query.collapse);
-        if let Some(seeded) = &seeded {
-            collector.seed(&seeded.replies, query.k)?;
+        if let Some(seeded) = seeded {
+            collector.seed(&seeded.seed.replies, query.k)?;
         }
         let fanout = self.open_stream_context(open, mask.as_ref())?;
-        let mut run = StreamRun {
+        Ok(StreamRun {
             query,
             fanout,
             collector,
@@ -413,11 +446,7 @@ impl CoordinatorServiceImpl {
             identity_limits: query.identity_limits(timeout_ms),
             scoring_fingerprint: None,
             started: std::time::Instant::now(),
-        };
-        run.collect(self).await?;
-        let mut result = run.finish(self).await?;
-        result.seeded_cap = seeded.and_then(|seeded| seeded.cap);
-        Ok(result)
+        })
     }
 
     fn validate_stream_query(&self, query: StreamQuery<'_>) -> Result<(), Status> {

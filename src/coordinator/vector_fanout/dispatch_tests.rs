@@ -93,7 +93,7 @@ fn pass<const N: usize>(replies: Vec<ShardReply>, raised: [Raised; N]) -> ShardD
         skipped: Vec::new(),
         under_other_copy: false,
         dropped: DroppedPasses::default(),
-        by_replica: Vec::new(),
+        answered_by: AnsweredBy::new(),
         stage: QueryStage::Dense,
     }
 }
@@ -156,7 +156,9 @@ async fn a_shard_tied_to_one_copy_is_asked_through_that_copy_alone() {
     // only outrun, and has no error to weigh.
     alone.0.insert(1, (Leg::Primary, None));
     let (first, second) = links();
-    let hedge::Copies::Alone(Leg::Primary, asked, None) = alone.copies(1, first, second) else {
+    let hedge::Copies::Alone(Leg::Primary, asked, None) =
+        alone.copies((1, Leg::Primary), first, second)
+    else {
         panic!("the primary alone, with no error of its replica");
     };
     assert!(is(&asked, &primary));
@@ -164,17 +166,29 @@ async fn a_shard_tied_to_one_copy_is_asked_through_that_copy_alone() {
         .0
         .insert(1, (Leg::Replica, Some(Status::data_loss("torn"))));
     let (first, second) = links();
-    let hedge::Copies::Alone(Leg::Replica, asked, Some(error)) = alone.copies(1, first, second)
+    let hedge::Copies::Alone(Leg::Replica, asked, Some(error)) =
+        alone.copies((1, Leg::Primary), first, second)
     else {
         panic!("the replica alone, with its primary's error");
     };
     assert!(is(&asked, &replica));
     assert_eq!(error.code(), tonic::Code::DataLoss);
     let (first, second) = links();
-    let hedge::Copies::Both(asked, Some(beside)) = alone.copies(0, first, second) else {
+    let copies = alone.copies((0, Leg::Primary), first, second);
+    let hedge::Copies::Both(Leg::Primary, asked, Some(beside)) = copies else {
         panic!("a shard tied to no copy is asked through both");
     };
     assert!(is(&asked, &primary) && is(&beside, &replica));
+    // The copy that answered an earlier pass goes first, and a shard with
+    // one copy has only that one to ask.
+    let (first, second) = links();
+    let copies = alone.copies((0, Leg::Replica), first, second);
+    let hedge::Copies::Both(Leg::Replica, asked, Some(beside)) = copies else {
+        panic!("the replica first");
+    };
+    assert!(is(&asked, &replica) && is(&beside, &primary));
+    let copies = alone.copies((0, Leg::Replica), links().0, None);
+    assert!(matches!(copies, hedge::Copies::Both(Leg::Primary, _, None)));
 }
 
 #[tokio::test]

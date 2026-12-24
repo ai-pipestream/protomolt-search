@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
-    search_shard_response, stream_search_request, FloorUpdate, SearchShardResponse,
-    StreamSearchRequest,
+    node_service_server::NodeServiceServer, search_shard_response, stream_search_request,
+    FloorUpdate, SearchShardResponse, StreamSearchRequest,
 };
 use pipestream_search::MAX_MESSAGE_BYTES;
 use prost::Message;
@@ -26,6 +26,8 @@ enum Fault {
     Refuse(Code),
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
+    /// Refuse every call until this many of its RPC arrived.
+    RefuseUntil(usize, Code),
     Hang,
     Break,
     FloorFirst(FloorFirst),
@@ -63,6 +65,16 @@ struct Plan {
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
     windows: Vec<Option<u32>>,
+    change: Option<Change>,
+    restarted: Option<NodeServiceServer<NodeServiceImpl>>,
+}
+
+/// Work to finish before the call that brings the calls of `rpc` to `calls`
+/// reaches the node.
+struct Change {
+    rpc: &'static str,
+    calls: usize,
+    work: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 /// What a test tells a [`serve_faulty`] node to do with the calls it gets.
@@ -132,6 +144,52 @@ impl Faults {
         let seen = plan.calls.get(rpc).copied().unwrap_or(0);
         let fault = Fault::RefuseAfter(seen + answered, code);
         plan.by_rpc.insert(rpc, fault);
+    }
+
+    /// Refuse the next `refused` calls of the RPC named `rpc` with `code`
+    /// and answer every later one.
+    pub fn refuse_next(&self, rpc: &'static str, refused: usize, code: Code) {
+        let mut plan = self.plan();
+        let seen = plan.calls.get(rpc).copied().unwrap_or(0);
+        let fault = Fault::RefuseUntil(seen + refused, code);
+        plan.by_rpc.insert(rpc, fault);
+    }
+
+    /// Run `change` to its end once `passed` more calls of the RPC named
+    /// `rpc` have gone to the node and before the next one does.
+    pub fn change_after(
+        &self,
+        rpc: &'static str,
+        passed: usize,
+        change: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let mut plan = self.plan();
+        let seen = plan.calls.get(rpc).copied().unwrap_or(0);
+        plan.change = Some(Change {
+            rpc,
+            calls: seen + passed + 1,
+            work: Box::pin(change),
+        });
+    }
+
+    /// Whether every change asked for has been made.
+    pub fn changed(&self) -> bool {
+        self.plan().change.is_none()
+    }
+
+    /// Give every later call to `node`, at the same address: the node that
+    /// answered so far is gone, and another came back in its place.
+    pub fn restart_as(&self, node: NodeServiceImpl) {
+        let server = NodeServiceImpl::into_server(node, MAX_MESSAGE_BYTES);
+        self.plan().restarted = Some(server);
+    }
+
+    /// The change due before the call of `rpc` that just arrived.
+    fn due(&self, rpc: &str) -> Option<Change> {
+        let mut plan = self.plan();
+        let calls = plan.calls.get(rpc).copied().unwrap_or(0);
+        plan.change
+            .take_if(|change| change.rpc == rpc && change.calls == calls)
     }
 
     /// Leave every call of the RPC named `rpc` unanswered until
@@ -229,6 +287,9 @@ impl Faults {
         match fault {
             Some(Fault::RefuseAfter(answered, code)) => {
                 (calls > answered).then_some(Fault::Refuse(code))
+            }
+            Some(Fault::RefuseUntil(refused, code)) => {
+                (calls <= refused).then_some(Fault::Refuse(code))
             }
             fault => fault,
         }
@@ -442,7 +503,7 @@ impl<S: tonic::server::NamedService> tonic::server::NamedService for Faulty<S> {
 
 impl<S> Service<http::Request<Body>> for Faulty<S>
 where
-    S: Service<http::Request<Body>, Response = http::Response<Body>>,
+    S: Service<http::Request<Body>, Response = http::Response<Body>> + Clone + Send + 'static,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
 {
@@ -465,7 +526,9 @@ where
             _ => request,
         };
         match self.faults.arriving(&rpc) {
-            Some(Fault::Refuse(code) | Fault::RefuseAfter(_, code)) => {
+            Some(
+                Fault::Refuse(code) | Fault::RefuseAfter(_, code) | Fault::RefuseUntil(_, code),
+            ) => {
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })
             }
@@ -491,7 +554,23 @@ where
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
-            None => Box::pin(self.node.call(request)),
+            None => {
+                let (faults, mut node) = (self.faults.clone(), self.node.clone());
+                let change = faults.due(&rpc);
+                Box::pin(async move {
+                    if let Some(change) = change {
+                        change.work.await;
+                    }
+                    let restarted = faults.plan().restarted.clone();
+                    match restarted {
+                        Some(mut restarted) => match restarted.call(request).await {
+                            Ok(answer) => Ok(answer),
+                            Err(never) => match never {},
+                        },
+                        None => node.call(request).await,
+                    }
+                })
+            }
         }
     }
 }

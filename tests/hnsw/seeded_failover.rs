@@ -6,12 +6,13 @@
 
 use super::*;
 use common::faulty_node::{serve_faulty, Faults};
-use pipestream_search::coordinator::RequestFilters;
+use pipestream_search::coordinator::{FanoutLimits, RequestFilters};
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
     FloorPruneMode, QueryIssueReason, QueryStage, QueryStatus, SearchRequest, SearchResponse,
 };
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use tonic::Code;
 
 const ROWS: usize = 600;
@@ -87,6 +88,17 @@ async fn start() -> Copies {
 }
 
 impl Copies {
+    /// Race a silent primary's replica after 30 ms. The replica refuses the
+    /// seed pass, so the seed is always the primary's.
+    fn hedged(mut self) -> Self {
+        self.replica.refuse("SearchShard", Code::Unavailable);
+        self.coordinator = self.coordinator.with_limits(FanoutLimits {
+            hedge_delay: Some(Duration::from_millis(30)),
+            ..Default::default()
+        });
+        self
+    }
+
     async fn seeded(&self) -> SearchResponse {
         let request = SearchRequest {
             field: "vector".into(),
@@ -162,7 +174,9 @@ async fn a_replica_that_answered_the_seed_and_then_fails_leaves_no_seed_row_besi
     copies.replica.refuse("StreamSearch", Code::Unavailable);
     let told = copies.seeded().await;
     assert_eq!(copies.replica.calls("StreamSearch"), 1);
-    assert_eq!(copies.primary.calls("StreamSearch"), 1);
+    // Once for the replica that failed, and once more without the seed.
+    assert_eq!(copies.primary.calls("StreamSearch"), 2);
+    assert!(told.seeded_cap_dropped);
     copies.assert_one_copy("primary scanned", &told, false);
     let failover = QueryIssueReason::ReplicaFailover as i32;
     let seed = QueryStage::DenseSeed as i32;
@@ -170,14 +184,55 @@ async fn a_replica_that_answered_the_seed_and_then_fails_leaves_no_seed_row_besi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shard_whose_copies_both_fail_after_the_seed_keeps_its_seed_rows() {
+async fn a_shard_whose_copies_both_fail_after_the_seed_leaves_nothing_of_the_seed() {
     let copies = start().await;
     copies.primary.refuse("SearchShard", Code::Unavailable);
     copies.primary.refuse("StreamSearch", Code::Unavailable);
     copies.replica.refuse("StreamSearch", Code::Unavailable);
     let told = copies.seeded().await;
-    copies.assert_one_copy("seed rows only", &told, true);
+    assert!(told.seeded_cap_dropped);
+    assert_eq!(told.hits.len(), K as usize);
+    let left = |id: u64| id < ROWS as u64;
+    assert!(told.hits.iter().all(|hit| left(hit.vector_id)));
     assert_eq!(told.status, QueryStatus::Warn as i32);
     let coverage = told.coverage.unwrap();
-    assert_eq!((coverage.shards_partial, coverage.shards_missing), (1, 0));
+    assert_eq!((coverage.shards_partial, coverage.shards_missing), (0, 1));
+}
+
+/// The replica that wins a race answers with its own rows' version, which is
+/// not the one the primary gave the seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_wins_ends_the_seed_its_primary_answered() {
+    let copies = start().await.hedged();
+    let (primary, replica) = (&copies.primary, &copies.replica);
+    primary.slow_start("StreamSearch", Duration::from_secs(5));
+    let told = copies.seeded().await;
+    // It won once, and the run without the seed asked it first.
+    assert_eq!(replica.calls("StreamSearch"), 2);
+    assert_eq!(primary.calls("StreamSearch"), 1);
+    assert!(told.seeded_cap_dropped);
+    copies.assert_one_copy("the replica won", &told, true);
+    assert_eq!(
+        (told.status, issues(&told)),
+        (QueryStatus::Success as i32, Vec::new())
+    );
+}
+
+/// A racing replica that loses changes nothing: the primary's version is the
+/// seed's, and the seeded cap stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_loses_leaves_the_seed_standing() {
+    let copies = start().await.hedged();
+    let (primary, replica) = (&copies.primary, &copies.replica);
+    primary.slow_start("StreamSearch", Duration::from_millis(300));
+    replica.slow_start("StreamSearch", Duration::from_secs(10));
+    let told = copies.seeded().await;
+    assert_eq!(replica.calls("StreamSearch"), 1, "the replica raced");
+    assert_eq!(primary.calls("StreamSearch"), 1);
+    assert!(!told.seeded_cap_dropped);
+    copies.assert_one_copy("the primary won", &told, false);
+    assert_eq!(
+        (told.status, issues(&told)),
+        (QueryStatus::Success as i32, Vec::new())
+    );
 }

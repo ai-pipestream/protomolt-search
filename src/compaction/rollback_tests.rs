@@ -229,7 +229,7 @@ fn absent_marker_cleanup_syncs_its_parent_before_removing_either_copy() {
     use crate::compaction::recovery::{CommitFault, FAIL_COMMIT};
     let (index, copies) = shard_with_leftover_copies("absent-sync");
     FAIL_COMMIT.with(|fault| fault.set(Some(CommitFault::SyncIo)));
-    let refusal = retire_leftover_copies(&index).unwrap_err();
+    let refusal = retirable_copies(&index).unwrap_err();
     assert!(refusal.contains("before retiring copies"), "{refusal}");
     assert_copies_kept(&copies);
     std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
@@ -244,14 +244,14 @@ fn a_copy_it_cannot_check_refuses_the_retire_and_removes_neither() {
     let aside = root.with_extension("aside");
     std::fs::rename(&root, &aside).unwrap();
     std::fs::write(&root, b"not a catalog").unwrap();
-    let refusal = retire_leftover_copies(&index).unwrap_err();
+    let refusal = retirable_copies(&index).unwrap_err();
     let named = format!("check for {}", copies[0].display());
     assert!(refusal.contains(&named), "{refusal}");
     std::fs::remove_file(&root).unwrap();
     std::fs::rename(&aside, &root).unwrap();
     assert_copies_kept(&copies);
 
-    retire_leftover_copies(&index).unwrap();
+    retire_copies(&retirable_copies(&index).unwrap());
     assert!(copies.iter().all(|copy| !copy.exists()));
     std::fs::remove_dir_all(index.parent().unwrap()).unwrap();
 }
@@ -262,7 +262,7 @@ fn a_copy_it_cannot_check_refuses_the_retire_and_removes_neither() {
 fn a_marker_on_disk_refuses_the_retire() {
     let (index, copies) = shard_with_leftover_copies("retire-beside-marker");
     super::super::recovery::write_marker(&index, &marker(true)).unwrap();
-    let refusal = retire_leftover_copies(&index).unwrap_err();
+    let refusal = retirable_copies(&index).unwrap_err();
     assert!(
         refusal.contains(&marker_path(&index).display().to_string()),
         "{refusal}"
@@ -277,7 +277,8 @@ fn a_marker_on_disk_refuses_the_retire() {
 fn an_unresolved_settlement_refuses_the_rollback_and_the_retire() {
     let (index, copies) = shard_with_leftover_copies("unsettled");
     std::fs::write(super::super::settlement::settlement_path(&index), b"{}").unwrap();
-    for refused in [recover_interrupted(&index), retire_leftover_copies(&index)] {
+    let retire = retirable_copies(&index).map(|copies| retire_copies(&copies));
+    for refused in [recover_interrupted(&index), retire] {
         let refusal = refused.unwrap_err();
         assert!(refusal.contains("is unresolved"), "{refusal}");
     }
