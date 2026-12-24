@@ -243,9 +243,35 @@ fn compile_filter_leaf(
     Ok(())
 }
 
+/// The bounds on how many SHOULD clauses a document matches: the minimum
+/// resolved (zero is one with only SHOULD clauses, else zero), and the
+/// maximum as stated (zero is no upper limit).
+fn should_bounds(boolean: &BooleanQuery) -> Result<(u32, u32), Status> {
+    let clauses = boolean.should.len();
+    let (minimum, maximum) = (boolean.minimum_should_match, boolean.maximum_should_match);
+    for (name, bound) in [
+        ("minimum_should_match", minimum),
+        ("maximum_should_match", maximum),
+    ] {
+        if bound as usize > clauses {
+            return Err(refuse(format!(
+                "{name} {bound} exceeds {clauses} SHOULD clauses"
+            )));
+        }
+    }
+    let only_should = boolean.must.is_empty() && clauses > 0;
+    let minimum = if only_should { minimum.max(1) } else { minimum };
+    if maximum > 0 && maximum < minimum {
+        return Err(refuse(format!(
+            "maximum_should_match {maximum} is below minimum_should_match {minimum}: no \
+             document can match"
+        )));
+    }
+    Ok((minimum, maximum))
+}
+
 /// Compile one group: its clauses in MUST, SHOULD, MUST_NOT order, the
-/// SHOULD minimum resolved (zero is one with only SHOULD clauses, else
-/// zero). `root` marks the request's root group, whose MUST filter
+/// bounds of its SHOULD count resolved ([`should_bounds`]). `root` marks the request's root group, whose MUST filter
 /// leaves are the spine placement prunes shards by.
 fn compile_boolean_group<'a>(
     coordinator: &'a CoordinatorServiceImpl,
@@ -256,13 +282,7 @@ fn compile_boolean_group<'a>(
     root: bool,
 ) -> Compiling<'a, BooleanPlanGroup> {
     Box::pin(async move {
-        if boolean.minimum_should_match as usize > boolean.should.len() {
-            return Err(refuse(format!(
-                "minimum_should_match {} exceeds {} SHOULD clauses",
-                boolean.minimum_should_match,
-                boolean.should.len()
-            )));
-        }
+        let (minimum_should_match, maximum_should_match) = should_bounds(boolean)?;
         if boolean.must.is_empty() && boolean.should.is_empty() && boolean.must_not.is_empty() {
             return Err(refuse("an empty BooleanQuery has no membership rule"));
         }
@@ -288,19 +308,12 @@ fn compile_boolean_group<'a>(
         for clause in &boolean.must_not {
             must_not.push(compile_boolean_node(coordinator, clause, false, depth, out).await?);
         }
-        let minimum_should_match = if boolean.minimum_should_match == 0
-            && boolean.must.is_empty()
-            && !boolean.should.is_empty()
-        {
-            1
-        } else {
-            boolean.minimum_should_match
-        };
         Ok(BooleanPlanGroup {
             must,
             should,
             must_not,
             minimum_should_match,
+            maximum_should_match,
         })
     })
 }

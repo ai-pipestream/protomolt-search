@@ -295,6 +295,7 @@ pub(crate) fn boolean(
             should,
             must_not,
             minimum_should_match,
+            maximum_should_match: 0,
             aggregate,
         })),
     }

@@ -6021,7 +6021,8 @@ message SelectionQuery {
 // may appear in any clause list. Dense and lexical search clauses provide the
 // hybrid signal set; CompositeSearchStrategy carries the fused RRF, blend,
 // decomposed and cascade scoring strategies. Membership follows
-// must/should/must_not/minimum_should_match; relevance is the sum of matching
+// must/should/must_not and the bounds on how many SHOULD clauses match
+// (minimum_should_match, maximum_should_match); relevance is the sum of matching
 // positive scoring clauses unless QueryRequest.scorer explicitly replaces the
 // combination. Evaluation resolves exact shard membership bitmaps, applies
 // boolean set algebra, then scores only the surviving candidates.
@@ -6035,6 +6036,11 @@ message BooleanQuery {
   // Optional exact aggregation over the final boolean match set. Its own
   // filter/geo fields must be empty because selection already owns membership.
   AggregateRequest aggregate = 5;
+  // The most SHOULD clauses a document may match; zero is no upper limit. A
+  // value above should.size, or below the resolved minimum_should_match, is
+  // refused. Exactly N clauses is minimum N with maximum N, so XOR of two is
+  // 1 and 1. A bound of zero clauses is spelled with must_not.
+  uint32 maximum_should_match = 6;
 }
 
 // A scoring leaf. Its raw relevance is a named signal, reported per
@@ -8880,12 +8886,14 @@ message BooleanPlanNode {
   }
 }
 
-// A group with the resolved minimum_should_match.
+// A group with the resolved minimum_should_match, and maximum_should_match
+// as the query states it (zero is no upper limit).
 message BooleanPlanGroup {
   repeated BooleanPlanNode must = 1;
   repeated BooleanPlanNode should = 2;
   repeated BooleanPlanNode must_not = 3;
   uint32 minimum_should_match = 4;
+  uint32 maximum_should_match = 5;
 }
 
 // The fold a shard runs over its match set (AggregateShardRequest

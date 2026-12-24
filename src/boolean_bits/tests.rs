@@ -193,6 +193,21 @@ fn ranges_mark_the_rows_inside_each_range_within_the_length() {
     assert_eq!(Bits::ranges(10, &[(20, 5)]).count(), 0);
 }
 
+/// The group rule without a SHOULD maximum.
+fn at_least_members(
+    must: &[Bits],
+    should: &[Bits],
+    must_not: &[Bits],
+    minimum: usize,
+    live: &Bits,
+) -> (Bits, bool) {
+    let count = ShouldCount {
+        minimum,
+        maximum: None,
+    };
+    group_members(must, should, must_not, count, live)
+}
+
 #[test]
 fn the_group_rule_follows_the_planner() {
     let live = Bits::live(Some(&[1 << 9]), 12);
@@ -201,27 +216,29 @@ fn the_group_rule_follows_the_planner() {
     // The rows with a vector, as a dense clause resolves.
     let vectors = of(12, &[0, 1, 2, 3, 4, 5]);
     // MUST intersects; a dense clause is one more required set.
-    let (m, seeded) = group_members(&[a.clone(), vectors.clone(), b.clone()], &[], &[], 0, &live);
+    let (m, seeded) =
+        at_least_members(&[a.clone(), vectors.clone(), b.clone()], &[], &[], 0, &live);
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![2, 3]);
     assert!(!seeded);
     // A lone dense MUST: the rows with a vector, deleted rows included
     // only through the live seed, which this shape does not consult.
-    let (m, seeded) = group_members(std::slice::from_ref(&vectors), &[], &[], 0, &live);
+    let (m, seeded) = at_least_members(std::slice::from_ref(&vectors), &[], &[], 0, &live);
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5]);
     assert!(!seeded);
     // Only MUST_NOT: the live seed minus the clause.
-    let (m, seeded) = group_members(&[], &[], std::slice::from_ref(&vectors), 0, &live);
+    let (m, seeded) = at_least_members(&[], &[], std::slice::from_ref(&vectors), 0, &live);
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![6, 7, 8, 10, 11]);
     assert!(seeded);
     // SHOULD count with a dense SHOULD counting for the vector rows.
-    let (m, seeded) = group_members(&[], &[a.clone(), b.clone(), vectors.clone()], &[], 2, &live);
+    let (m, seeded) =
+        at_least_members(&[], &[a.clone(), b.clone(), vectors.clone()], &[], 2, &live);
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
     assert!(!seeded);
-    let (m, _) = group_members(&[], &[a.clone(), b.clone()], &[], 2, &live);
+    let (m, _) = at_least_members(&[], &[a.clone(), b.clone()], &[], 2, &live);
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![2, 3]);
     // A MUST with an optional dense SHOULD keeps the rows without a
     // vector: the minimum is zero, so the SHOULD admits nothing away.
-    let (m, _) = group_members(
+    let (m, _) = at_least_members(
         std::slice::from_ref(&a),
         std::slice::from_ref(&vectors),
         &[],
@@ -230,7 +247,7 @@ fn the_group_rule_follows_the_planner() {
     );
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![1, 2, 3, 9]);
     // MUST plus a SHOULD minimum, then MUST_NOT.
-    let (m, _) = group_members(
+    let (m, _) = at_least_members(
         std::slice::from_ref(&a),
         std::slice::from_ref(&b),
         &[of(12, &[3])],
@@ -239,7 +256,7 @@ fn the_group_rule_follows_the_planner() {
     );
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![2]);
     // MUST_NOT dense: the members without a vector remain.
-    let (m, _) = group_members(
+    let (m, _) = at_least_members(
         std::slice::from_ref(&a),
         &[],
         std::slice::from_ref(&vectors),
@@ -247,4 +264,41 @@ fn the_group_rule_follows_the_planner() {
         &live,
     );
     assert_eq!(m.iter().collect::<Vec<_>>(), vec![9]);
+}
+
+/// Every group of three SHOULD clauses over the eight ways a slot can match
+/// them, with and without a MUST: a member matches at least `minimum` and at
+/// most `maximum` of them.
+#[test]
+fn a_group_bounds_its_should_count_on_both_sides() {
+    const SLOTS: usize = 130;
+    let matches = |slot: usize| (slot % 8).count_ones() as usize;
+    let clauses: Vec<Bits> = (0..3)
+        .map(|c| Bits::from_bools(&(0..SLOTS).map(|s| s % 8 >> c & 1 == 1).collect::<Vec<_>>()))
+        .collect();
+    let live = Bits::from_bools(&(0..SLOTS).map(|slot| slot != 9).collect::<Vec<_>>());
+    let must = Bits::from_bools(&(0..SLOTS).map(|slot| slot % 3 == 0).collect::<Vec<_>>());
+    for required in [&[][..], std::slice::from_ref(&must)] {
+        for minimum in 0..=3 {
+            for maximum in minimum.max(1)..=3 {
+                let count = ShouldCount {
+                    minimum,
+                    maximum: Some(maximum),
+                };
+                let (members, _) = group_members(required, &clauses, &[], count, &live);
+                let seeded = required.is_empty() && minimum == 0;
+                let expected: Vec<usize> = (0..SLOTS)
+                    .filter(|&slot| !seeded || live.test(slot))
+                    .filter(|&slot| required.iter().all(|set| set.test(slot)))
+                    .filter(|&slot| (minimum..=maximum).contains(&matches(slot)))
+                    .collect();
+                assert_eq!(
+                    members.iter().collect::<Vec<_>>(),
+                    expected,
+                    "minimum={minimum} maximum={maximum} must={}",
+                    required.len()
+                );
+            }
+        }
+    }
 }

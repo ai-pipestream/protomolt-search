@@ -179,6 +179,7 @@ impl FieldScope {
                 should,
                 must_not,
                 minimum_should_match: _,
+                maximum_should_match: _,
                 aggregate,
             })) => {
                 for child in must.iter().chain(should).chain(must_not) {
