@@ -2250,6 +2250,14 @@ message AddVectorsRequest {
   // by WAL replay and replication so derived float bits are never recomputed.
   // Writers must negotiate HealthResponse.multi_res_vector_version >= 1.
   repeated bytes materialized_rows = 3;
+  // The source span of each vector, in order: UTF-8 byte offsets into the
+  // stored body text of the row the vector lands on. Not yet required: a
+  // batch without spans is accepted for now, and a later change makes them
+  // required on every shard that stores documents. A batch that sends
+  // spans must send one per vector, and is refused if a span is empty,
+  // reversed, past the row's text, or off a character boundary. A
+  // vector-only shard (no document store) must not receive spans.
+  repeated OffsetSpan source_spans = 4;
 }
 
 // Terminal response of an `AddVectors` stream.
