@@ -242,12 +242,6 @@ struct OpenedShard {
 }
 
 impl CoordinatorServiceImpl {
-    /// A floor lane to the node at `addr`, under a fresh token.
-    pub(super) fn stream_lane(&self, addr: &str) -> Option<(u64, std::net::SocketAddr)> {
-        self.floor_target(addr)
-            .map(|target| (floor_token(), target))
-    }
-
     /// Open `shard`'s stream at its primary, its Start queued, and hold its
     /// replica ready when the open asks for one; the other way round for a
     /// shard scanned on its replica. A scoped scan stays with the copies
@@ -282,9 +276,9 @@ impl CoordinatorServiceImpl {
         };
         let reads = (open.merged, open.terms, open.receipt_by);
         let failover = other
-            .map(|other| self.stream_failover(other, &start, reads))
+            .map(|other| self.stream_failover(other, start(0)?, reads))
             .transpose()?;
-        let lane = self.stream_lane(addr);
+        let lane = self.floor_target(addr).map(fresh_lane);
         let (requests, requests_rx) = mpsc::channel(64);
         requests
             .try_send(start(lane_token(lane))?)
@@ -305,6 +299,11 @@ impl CoordinatorServiceImpl {
             failover,
         })
     }
+}
+
+/// A stream's own floor lane to `target`, under a token no other has.
+pub(super) fn fresh_lane(target: std::net::SocketAddr) -> (u64, std::net::SocketAddr) {
+    (floor_token(), target)
 }
 
 /// The token a Start names for its floor lane; 0 without one.
