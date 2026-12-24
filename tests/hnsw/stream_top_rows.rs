@@ -35,7 +35,11 @@ async fn a_search_for_rows_says_how_many_it_keeps_and_one_for_parents_does_not()
     };
     search(&streamed, rows).await;
     search(&streamed, parents).await;
-    let kept: Vec<_> = faults.starts().iter().map(|start| start.top_rows).collect();
+    let kept: Vec<_> = faults
+        .starts()
+        .iter()
+        .map(|start| start.keep_rows)
+        .collect();
     assert_eq!(kept, [Some(K), None]);
 }
 
@@ -78,14 +82,14 @@ async fn a_replica_that_takes_over_a_stream_gives_the_whole_answer() {
 
 /// The rows one stream of the node or relay at `addr` sends, as ids and
 /// score bits, best first.
-async fn sent(addr: &str, top_rows: Option<u32>) -> Vec<(u64, u32)> {
+async fn sent(addr: &str, keep_rows: Option<u32>) -> Vec<(u64, u32)> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let start = StartStreamSearch {
         vector: query_vector(3),
         vector_field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         candidate_depth: Some(50),
-        top_rows,
+        keep_rows,
         ..Default::default()
     };
     let start = StreamSearchRequest {
@@ -128,13 +132,13 @@ async fn a_shard_and_a_relay_leave_rows_out_when_told_how_many_are_kept() {
 async fn a_row_count_that_means_nothing_is_refused() {
     let (addrs, _handles) = fleet(&Faults::default()).await;
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
-    for (top_rows, collapse_parents) in [(0, false), (10, true)] {
+    for (keep_rows, collapse_parents) in [(0, false), (10, true)] {
         let start = StartStreamSearch {
             vector: query_vector(0),
             vector_field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             candidate_depth: Some(10),
-            top_rows: Some(top_rows),
+            keep_rows: Some(keep_rows),
             collapse_parents,
             ..Default::default()
         };
@@ -147,6 +151,6 @@ async fn a_row_count_that_means_nothing_is_refused() {
             Ok(answer) => answer.into_inner().message().await.unwrap_err(),
         };
         assert_eq!(status.code(), Code::InvalidArgument, "{status}");
-        assert!(status.message().contains("top_rows"), "{status}");
+        assert!(status.message().contains("keep_rows"), "{status}");
     }
 }

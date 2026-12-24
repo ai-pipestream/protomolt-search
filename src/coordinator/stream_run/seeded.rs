@@ -67,7 +67,7 @@ impl StreamRun<'_> {
         if !whole && seed.cap.is_some() {
             return Ok(Joined::Unaccounted);
         }
-        self.collector.seed(&seed.replies, self.query.k)?;
+        self.collector.seed(&seed.replies)?;
         if !self.proves(seed.cap) {
             return Ok(Joined::Short);
         }
@@ -79,16 +79,16 @@ impl StreamRun<'_> {
     /// at or over it, so a pruned row ranks behind them all. Rows that raised
     /// a shared floor may have been set aside since, with the copy of a shard
     /// that failed.
-    fn proves(&self, cap: Option<f32>) -> bool {
+    fn proves(&mut self, cap: Option<f32>) -> bool {
         let Some(cap) = cap else {
             return true;
         };
         let shared = (self.completion.floors_sent > 0).then_some(self.completion.last_floor);
         let floor = shared.map_or(cap, |shared| shared.max(cap));
-        let StreamCollector::Rows(rows) = &self.collector else {
+        let StreamCollector::Rows(rows) = &mut self.collector else {
             return false;
         };
-        let kth = rows.kth(self.query.k);
+        let kth = rows.settled_kth();
         kth.is_some_and(|kth| kth >= floor)
     }
 
@@ -186,12 +186,12 @@ fn seed_batch(hits: &[crate::pb::ScoredHit]) -> crate::pb::StreamSearchBatch {
 impl StreamCollector {
     /// Hold rows of the seed pass. Only a row stream takes a seed: a
     /// request that keeps parents cannot ask for `SEEDED_CAP`.
-    pub(super) fn seed(&mut self, replies: &[ShardDone], k: u32) -> Result<(), Status> {
+    pub(super) fn seed(&mut self, replies: &[ShardDone]) -> Result<(), Status> {
         let Self::Rows(rows) = self else {
             return Err(Status::internal("a parent stream cannot take seed rows"));
         };
         for (shard, _, done) in replies {
-            rows.batch(*shard as usize, &seed_batch(&done.hits), k)?;
+            rows.batch(*shard as usize, seed_batch(&done.hits))?;
         }
         Ok(())
     }

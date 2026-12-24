@@ -147,12 +147,12 @@ async fn read_validated_stream_start(
         start.floor_prune,
         start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
     )?;
+    check_keep_rows(&start)?;
     if start.inline_identities && start.collapse_parents {
         return Err(Status::invalid_argument(
             "collapse streams do not carry inline identities",
         ));
     }
-    check_top_rows(start.top_rows, start.collapse_parents)?;
     let timeout = start
         .identity_limits
         .as_ref()

@@ -101,6 +101,7 @@ fn severed_index(vectors: &[f32], dim: usize, half: usize, cfg: HnswConfig) -> H
         config: cfg,
         kernel: Kernel::detect(),
         backing: super::super::Backing::Heap(store),
+        largest_norm: Default::default(),
     };
     assert!(
         severed.unreachable_from_entry() >= half,
