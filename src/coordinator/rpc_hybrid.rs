@@ -167,6 +167,7 @@ fn raw_hybrid_controls(req: &HybridSearchRequest) -> crate::dense_execution::Raw
         floor_prune: req.floor_prune,
         floor_greediness_ppm: req.floor_greediness_ppm,
         floor_clamp_min: req.floor_clamp_min,
+        floor_prune_mode: 0,
     }
 }
 

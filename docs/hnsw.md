@@ -704,6 +704,28 @@ deterministic answer can always be recovered from a response.
   search computes it from every part's hits before any live floor filters
   them, and a stream from each walk's `local_kth`; the live floor filters
   once, at the shard's edge.
+- **Seeded cap across shards (`floor_prune_mode = SEEDED_CAP`).** By default
+  (`LOCAL_ONLY`) a shard's walk prunes only on what the shard itself found,
+  so a shard whose rows all score below the global `k`-th still walks to its
+  own end. `SEEDED_CAP` first asks every shard for its best `gateK(k, p)` rows
+  (`p` the largest share any shard holds) with floor pruning off and no floor
+  relayed between shards, so each seed answer depends only on that shard's
+  rows. Just under the `k`-th best of the merged seed rows is the cap; the
+  main pass sends it to every shard as `prune_floor`, and the seed rows join
+  the main pass's rows before the final merge, so the answer holds every row
+  the cap was measured from. A seed with fewer than `k` rows proves no cap
+  and the main pass runs as `LOCAL_ONLY`. The seed reports under
+  `QUERY_STAGE_DENSE_SEED`, so a shard lost during it is named with that
+  stage. The answer is the same on every run only while every shard answers
+  both passes: a cap measured without a lost shard's rows can differ, and the
+  request then answers with a WARN status (or fails when partial results are
+  not allowed) rather than claiming the same answer. The cap is a row
+  floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
+  `collapse_parents` and an exact fp32 scan. The cap costs a little recall:
+  on the four-shard, 3,000-rows-per-shard test fleet at `k = 200`, forty
+  queries held 7,992 of the 8,000 true top rows with the cap against 7,999
+  without it, and eight 25,000-row shards at `k = 1000` measured recall
+  0.9946 against 0.9999.
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays

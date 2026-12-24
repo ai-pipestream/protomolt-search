@@ -45,6 +45,7 @@ fn batch_matches_solo_bitwise() {
                 controls: Default::default(),
                 patience: None,
                 floor_prune: None,
+                prune_floor: None,
             })
             .collect();
         let mut published: Vec<Vec<f32>> = vec![Vec::new(); specs.len()];
@@ -227,6 +228,7 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 controls: Default::default(),
                 patience: None,
                 floor_prune: None,
+                prune_floor: None,
             },
             BatchQuery {
                 vector: &q1,
@@ -237,6 +239,7 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 controls: Default::default(),
                 patience: None,
                 floor_prune: None,
+                prune_floor: None,
             },
             BatchQuery {
                 vector: &q2,
@@ -247,6 +250,7 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
                 controls: Default::default(),
                 patience: None,
                 floor_prune: None,
+                prune_floor: None,
             },
         ];
         let batched =
@@ -369,6 +373,7 @@ fn per_query_floor_stays_isolated() {
             controls: Default::default(),
             patience: None,
             floor_prune: None,
+            prune_floor: None,
         },
         BatchQuery {
             vector: &q1,
@@ -379,6 +384,7 @@ fn per_query_floor_stays_isolated() {
             controls: Default::default(),
             patience: None,
             floor_prune: None,
+            prune_floor: None,
         },
     ];
     // The true k-th best floors query 0 from the start; query 1 runs

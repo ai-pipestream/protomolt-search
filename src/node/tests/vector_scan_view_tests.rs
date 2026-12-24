@@ -32,6 +32,7 @@ fn scan_job(
         floor_share_ppm: None,
         floor_greediness_ppm: None,
         floor_clamp_min: None,
+        prune_floor: None,
         include_rerank_candidate: false,
         external: Box::new(|| None),
         publish: Box::new(|_| false),

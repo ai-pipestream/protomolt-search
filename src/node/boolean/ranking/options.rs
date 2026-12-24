@@ -110,6 +110,36 @@ pub(in crate::node) fn check_patience_options(
     Ok(Some(crate::vector::PatienceSpec::from_ppm(ppm, hops)))
 }
 
+/// Validate a start's `prune_floor`: it steers a pruning walk, so it needs
+/// `floor_prune = true`; it is a row-level floor, so a parent-collapsing or
+/// exact FP32 scan, which keeps no such floor, refuses it; and it must be a
+/// finite score.
+pub(in crate::node) fn check_prune_floor(
+    prune_floor: Option<f32>,
+    floor_prune: Option<bool>,
+    (collapse_parents, exact_fp32_scan): (bool, bool),
+) -> Result<Option<f32>, Status> {
+    let Some(floor) = prune_floor else {
+        return Ok(None);
+    };
+    if floor_prune != Some(true) {
+        return Err(Status::invalid_argument(
+            "prune_floor requires floor_prune = true",
+        ));
+    }
+    if collapse_parents || exact_fp32_scan {
+        return Err(Status::invalid_argument(
+            "prune_floor is a row floor; collapse_parents and exact_fp32_scan refuse it",
+        ));
+    }
+    if !floor.is_finite() {
+        return Err(Status::invalid_argument(format!(
+            "prune_floor must be a finite score, got {floor}"
+        )));
+    }
+    Ok(Some(floor))
+}
+
 pub(in crate::node) fn check_floor_prune_options(
     index: &VectorIndex,
     floor_prune: Option<bool>,
@@ -181,4 +211,45 @@ pub(in crate::node) fn check_floor_prune_options(
         greediness_ppm,
         clamp_min,
     }))
+}
+
+#[cfg(test)]
+mod prune_floor_tests {
+    use super::check_prune_floor;
+    use tonic::Code;
+
+    #[test]
+    fn no_prune_floor_is_always_accepted() {
+        assert_eq!(check_prune_floor(None, None, (true, true)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_finite_prune_floor_on_a_floor_pruning_row_walk_is_kept() {
+        let kept = check_prune_floor(Some(-0.25), Some(true), (false, false)).unwrap();
+        assert_eq!(kept, Some(-0.25));
+    }
+
+    #[test]
+    fn a_prune_floor_without_floor_pruning_is_refused() {
+        for floor_prune in [None, Some(false)] {
+            let refused = check_prune_floor(Some(0.5), floor_prune, (false, false)).unwrap_err();
+            assert_eq!(refused.code(), Code::InvalidArgument, "{floor_prune:?}");
+        }
+    }
+
+    #[test]
+    fn a_prune_floor_on_parents_or_an_exact_scan_is_refused() {
+        for modes in [(true, false), (false, true)] {
+            let refused = check_prune_floor(Some(0.5), Some(true), modes).unwrap_err();
+            assert_eq!(refused.code(), Code::InvalidArgument, "{modes:?}");
+        }
+    }
+
+    #[test]
+    fn a_prune_floor_that_is_not_a_finite_score_is_refused() {
+        for floor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let refused = check_prune_floor(Some(floor), Some(true), (false, false)).unwrap_err();
+            assert_eq!(refused.code(), Code::InvalidArgument, "{floor}");
+        }
+    }
 }

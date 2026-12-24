@@ -136,6 +136,11 @@ async fn read_validated_stream_start(
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
+    check_prune_floor(
+        start.prune_floor,
+        start.floor_prune,
+        (start.collapse_parents, start.exact_fp32_scan),
+    )?;
     if start.inline_identities && start.collapse_parents {
         return Err(Status::invalid_argument(
             "collapse streams do not carry inline identities",

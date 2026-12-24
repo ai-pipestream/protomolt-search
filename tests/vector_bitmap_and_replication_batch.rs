@@ -154,6 +154,7 @@ fn a_bitmap_batch_shares_passes_exactly_like_its_flags() {
                 controls: Default::default(),
                 patience: None,
                 floor_prune: None,
+                prune_floor: None,
             })
             .collect();
         let mut passes = Vec::new();
