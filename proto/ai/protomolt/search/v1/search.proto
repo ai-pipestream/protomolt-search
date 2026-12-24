@@ -1602,16 +1602,26 @@ message StartShardSearch {
   // `patience_early_stop` capability refuses them by name.
   optional uint32 patience_saturation_ppm = 10;
   optional uint32 patience_hops = 11;
-  // Shared-floor candidate pruning controls (#72; docs/hnsw.md, "Floor
-  // pruning"): whether monotone floor pruning is active on this scan, the
-  // rank `k` of the broadcast floor, this shard's eligible row share `p` in
-  // parts per million (0..=1,000,000), and the optional clamp parameters
-  // `g` (0..=1,000,000) and `clampMin` in `max(clampMin, ceil((1 - g) * gateK))`.
+  // Floor pruning controls (#72; docs/hnsw.md, "Shared floor pruning"):
+  // whether monotone floor pruning is active on this scan, the rank `k` of
+  // the shard's local floor, this shard's eligible row share `p` in parts per
+  // million (0..=1,000,000), and the optional clamp parameters `g`
+  // (0..=1,000,000) and `clampMin` in `max(clampMin, ceil((1 - g) * gateK))`.
+  // A walk prunes only against the shard's own deterministic floor, the local
+  // `k`-th of the segments it has already searched; a broadcast floor
+  // (`FloorUpdate`) filters what the shard sends and never prunes a walk.
   optional bool floor_prune = 12;
   optional uint32 floor_k = 13;
   optional uint32 floor_share_ppm = 14;
   optional uint32 floor_greediness_ppm = 15;
   optional uint32 floor_clamp_min = 16;
+  // A floor the coordinator vouches for: at or below the request's final
+  // `k`-th best score, and the same on every run of the request, such as
+  // the cap a `FLOOR_PRUNE_MODE_SEEDED_CAP` seed pass sealed. With
+  // `floor_prune = true` a walk may prune against it; it also filters the
+  // returned rows. Absent = none. Requires `floor_prune = true`; a NaN or
+  // infinite value is refused.
+  optional float prune_floor = 25;
   // When true, each returned ScoredHit carries inline stored text, lineage,
   // and stored sentence spans so Stage-2 reranking and highlighting run in a
   // single retrieval pass without a follow-up GetDocuments RPC (#105).
@@ -1875,6 +1885,8 @@ message StartStreamSearch {
   optional uint32 floor_share_ppm = 16;
   optional uint32 floor_greediness_ppm = 17;
   optional uint32 floor_clamp_min = 18;
+  // As `StartShardSearch.prune_floor`.
+  optional float prune_floor = 28;
   // When true, `StreamIdentity` responses also carry `rerank_candidate` for
   // each selected winner (#105).
   bool include_rerank_candidate = 19;
@@ -2411,6 +2423,32 @@ message InstallSnapshotFromRequest {
 }
 
 // Client-facing search request.
+// Which deterministic floor an HNSW walk may prune against when
+// `floor_prune = true` (docs/hnsw.md, "Shared floor pruning"). In every mode
+// the floor other shards raise while the search runs only filters which rows
+// a shard sends back: it never changes which rows a walk reaches, so the same
+// request returns the same rows on every run.
+enum FloorPruneMode {
+  // The same as FLOOR_PRUNE_MODE_LOCAL_ONLY.
+  FLOOR_PRUNE_MODE_UNSPECIFIED = 0;
+  // Each shard prunes against its own floor: the local `k`-th best of the
+  // segments it has already searched. No extra round trip.
+  FLOOR_PRUNE_MODE_LOCAL_ONLY = 1;
+  // A seed pass first asks every shard for its best rows from a short walk
+  // (depth `gateK` of the largest share), with floor pruning off and no
+  // floor relayed between shards; the request's cap is just under the
+  // `k`-th best score of those rows, and every walk of the main pass then
+  // prunes against the higher of its local floor and that cap. The seed
+  // rows join the main pass's rows before the final merge, so the answer
+  // holds every row the cap was measured from. A seed with fewer than `k`
+  // rows proves no cap, and the main pass runs as LOCAL_ONLY. A shard the
+  // request goes on without during the seed pass is reported under
+  // `QUERY_STAGE_DENSE_SEED` and makes the answer WARN, or fails it when
+  // partial results are not allowed. The cap is a row floor: refused with
+  // `collapse_parents` and with an exact fp32 scan.
+  FLOOR_PRUNE_MODE_SEEDED_CAP = 2;
+}
+
 message SearchRequest {
   // Optional caller id for log correlation; the coordinator assigns one
   // when empty and echoes it back.
@@ -2459,12 +2497,15 @@ message SearchRequest {
   optional uint32 patience_hops = 11;
   reserved 12, 13;
   reserved "finish_settle_us", "finish_deadline_us";
-  // Shared-floor candidate pruning controls forwarded to approximate shards
-  // (#72; docs/hnsw.md, "Floor pruning"). Absent uses the node's floor-sharing
-  // setting with full `gateK` (`floor_greediness_ppm = 0`).
+  // Floor pruning controls forwarded to approximate shards (#72;
+  // docs/hnsw.md, "Shared floor pruning"). Absent uses the node's
+  // floor-sharing setting with full `gateK` (`floor_greediness_ppm = 0`).
   optional bool floor_prune = 14;
   optional uint32 floor_greediness_ppm = 15;
   optional uint32 floor_clamp_min = 16;
+  // Which deterministic floor a pruning walk may cut against. Requires
+  // `floor_prune = true` unless it is UNSPECIFIED.
+  FloorPruneMode floor_prune_mode = 26;
   // Requests inline Stage-1 `RerankCandidatePayload` on each returned `ScoredHit`
   // so coordinator Stage-2 reranking and highlighting run in a single pass (#105).
   bool include_rerank_candidate = 17;

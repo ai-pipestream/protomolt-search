@@ -54,6 +54,7 @@ fn a_shared_pass_counts_once() {
             controls: Default::default(),
             patience: None,
             floor_prune: None,
+            prune_floor: None,
         })
         .collect();
     let mut observed_bytes = 0u64;
@@ -366,6 +367,7 @@ fn mixed_staged_and_exhaustive_batch_preserves_tie_completeness_and_indices() {
             controls: staged_ctl,
             patience: None,
             floor_prune: None,
+            prune_floor: None,
         },
         BatchQuery {
             vector: &query,
@@ -376,6 +378,7 @@ fn mixed_staged_and_exhaustive_batch_preserves_tie_completeness_and_indices() {
             controls: Default::default(),
             patience: None,
             floor_prune: None,
+            prune_floor: None,
         },
     ];
     let mut floor_polled = Vec::new();

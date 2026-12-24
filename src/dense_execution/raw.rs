@@ -2,6 +2,7 @@
 
 use super::plan::{DenseExecutionError, ProviderCaps};
 use crate::pb::DenseFilterStrategy as Strategy;
+use crate::pb::FloorPruneMode;
 
 /// Raw dense execution controls carried on internal/direct `Search` and
 /// `HybridSearch` requests.
@@ -17,6 +18,8 @@ pub(crate) struct RawDenseControls {
     pub(crate) floor_prune: Option<bool>,
     pub(crate) floor_greediness_ppm: Option<u32>,
     pub(crate) floor_clamp_min: Option<u32>,
+    /// `FloorPruneMode` as sent; `0` (unspecified) reads as `LOCAL_ONLY`.
+    pub(crate) floor_prune_mode: i32,
 }
 
 impl RawDenseControls {
@@ -30,6 +33,7 @@ impl RawDenseControls {
             || self.floor_prune.is_some()
             || self.floor_greediness_ppm.is_some()
             || self.floor_clamp_min.is_some()
+            || self.floor_prune_mode != 0
     }
 }
 
@@ -57,6 +61,7 @@ pub(crate) fn validate_raw_controls(
             "floor_greediness_ppm and floor_clamp_min require floor_prune = true".to_string(),
         ));
     }
+    check_floor_prune_mode(raw)?;
     if raw.collapse_parents && raw.staged_selection {
         return Err(DenseExecutionError::InvalidRequest(
             "collapse_parents and staged_selection are mutually exclusive".to_string(),
@@ -84,6 +89,32 @@ pub(crate) fn validate_raw_controls(
     }
     if let Some(caps) = caps {
         check_raw_caps(raw, strategy, caps)?;
+    }
+    Ok(())
+}
+
+/// A known mode, and `SEEDED_CAP` only where a cap means something: on a
+/// floor-pruning walk over rows, not parents.
+fn check_floor_prune_mode(raw: &RawDenseControls) -> Result<(), DenseExecutionError> {
+    let mode = FloorPruneMode::try_from(raw.floor_prune_mode).map_err(|_| {
+        DenseExecutionError::InvalidRequest(format!(
+            "unknown floor_prune_mode {}",
+            raw.floor_prune_mode
+        ))
+    })?;
+    if mode != FloorPruneMode::SeededCap {
+        return Ok(());
+    }
+    if raw.floor_prune != Some(true) {
+        return Err(DenseExecutionError::InvalidRequest(
+            "floor_prune_mode SEEDED_CAP requires floor_prune = true".to_string(),
+        ));
+    }
+    if raw.collapse_parents {
+        return Err(DenseExecutionError::InvalidRequest(
+            "floor_prune_mode SEEDED_CAP caps rows and cannot be combined with collapse_parents"
+                .to_string(),
+        ));
     }
     Ok(())
 }

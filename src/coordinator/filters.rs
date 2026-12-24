@@ -25,6 +25,12 @@ pub struct RequestFilters {
     pub parent_floor_share_ppm: Option<u32>,
     pub floor_greediness_ppm: Option<u32>,
     pub floor_clamp_min: Option<u32>,
+    /// Which deterministic floor a pruning walk cuts against; only a
+    /// root coordinator reads it.
+    pub floor_prune_mode: crate::pb::FloorPruneMode,
+    /// A deterministic floor forwarded to the shards
+    /// (`StartShardSearch.prune_floor`): a seeded cap, or a parent's.
+    pub prune_floor: Option<f32>,
     pub include_rerank_candidate: bool,
     /// Filter routing and whole-set enumeration forwarded to the shards
     /// (`StartShardSearch.filter_strategy` / `enumerate_all`).
@@ -107,6 +113,8 @@ impl RequestFilters {
             parent_floor_share_ppm: None,
             floor_greediness_ppm: None,
             floor_clamp_min: None,
+            floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
+            prune_floor: None,
             include_rerank_candidate: false,
             exact_fp32_scan: false,
         })

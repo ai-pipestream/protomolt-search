@@ -116,6 +116,7 @@ impl CoordinatorServiceImpl {
                     rerank_candidates: HashMap::new(),
                     shards_skipped: Vec::new(),
                     parents_colocated: false,
+                    seeded_cap: None,
                 },
                 exec,
             ));

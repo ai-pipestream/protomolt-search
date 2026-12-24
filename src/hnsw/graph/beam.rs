@@ -73,10 +73,10 @@ impl Saturation {
 
     /// Open an expansion and decide whether it counts toward patience.
     #[inline]
-    fn begin_hop(&mut self, beam_full: bool, floor_live: bool, allowed_scored: usize) {
+    fn begin_hop(&mut self, beam_full: bool, allowed_scored: usize) {
         self.counting = self.patience.enabled()
             && beam_full
-            && (!floor_live || allowed_scored >= self.patience.ascent_gate)
+            && allowed_scored >= self.patience.ascent_gate
             && (!self.use_top_k || self.top.len() >= self.window);
         if self.counting {
             self.added.clear();
@@ -169,11 +169,9 @@ impl Beam {
 
     /// Open the expansion of a candidate [`View::gate`] let through.
     #[inline]
-    pub(super) fn begin_hop<H: Hook>(&mut self, scratch: &Scratch, hook: &H) {
-        let floor_live = self.saturation.patience.floor_active || hook.current_floor().is_finite();
+    pub(super) fn begin_hop(&mut self, scratch: &Scratch) {
         let beam_full = scratch.res.len() >= self.ef;
-        self.saturation
-            .begin_hop(beam_full, floor_live, self.allowed_scored);
+        self.saturation.begin_hop(beam_full, self.allowed_scored);
     }
 
     #[inline]

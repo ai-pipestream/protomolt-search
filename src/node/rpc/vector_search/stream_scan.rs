@@ -93,6 +93,9 @@ fn build_stream_options<'a>(
     )? {
         options = options.with_floor_prune(floor_prune);
     }
+    if let Some(floor) = start.prune_floor {
+        options = options.with_prune_floor(floor);
+    }
     let mut floor_now = f32::NEG_INFINITY;
     if share_floors {
         if let Some(f) = start.initial_floor {

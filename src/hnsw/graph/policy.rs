@@ -54,11 +54,9 @@ pub struct Patience {
     pub hops: u32,
     /// Optional `top_k` window size (`0` tracks the full `ef` beam).
     pub top_k: usize,
-    /// Minimum allowed rows scored at layer 0 before patience may count when
-    /// `floor_active` is true (the ascent gate).
+    /// Minimum allowed rows scored at layer 0 before patience may count
+    /// (the ascent gate), whatever floor the search has or lacks.
     pub ascent_gate: usize,
-    /// True when a finite score floor is active on this search.
-    pub floor_active: bool,
 }
 
 impl Default for Patience {
@@ -74,7 +72,6 @@ impl Patience {
         hops: 0,
         top_k: 0,
         ascent_gate: 0,
-        floor_active: false,
     };
 
     #[inline]

@@ -2,7 +2,7 @@ use super::*;
 use crate::pb::{
     DenseCoverage, DenseExecutionMode as Mode, DenseFilterRegimes, DenseFilterStrategy as Strategy,
     DensePrecisionRequest as Request, DenseQuery, DenseScorePrecision as Precision, DenseTechnique,
-    DenseTermination,
+    DenseTermination, FloorPruneMode,
 };
 
 fn turbovec() -> ProviderCaps {
@@ -443,4 +443,51 @@ fn clustered_turbovec_refuses_uncertified_exhaustive_and_stamps_balanced() {
         assert_eq!(out.termination, DenseTermination::Unspecified as i32);
         assert!(out.techniques.is_empty());
     }
+}
+
+#[test]
+fn seeded_cap_requires_a_floor_pruning_walk_over_rows() {
+    let seeded = FloorPruneMode::SeededCap as i32;
+    let refused = |raw: RawDenseControls| {
+        matches!(
+            validate_raw_controls(&raw, None),
+            Err(DenseExecutionError::InvalidRequest(_))
+        )
+    };
+    assert!(refused(RawDenseControls {
+        floor_prune_mode: seeded,
+        ..Default::default()
+    }));
+    assert!(refused(RawDenseControls {
+        floor_prune_mode: seeded,
+        floor_prune: Some(false),
+        ..Default::default()
+    }));
+    assert!(refused(RawDenseControls {
+        floor_prune_mode: seeded,
+        floor_prune: Some(true),
+        collapse_parents: true,
+        ..Default::default()
+    }));
+    assert!(refused(RawDenseControls {
+        floor_prune_mode: 99,
+        ..Default::default()
+    }));
+    let walk = RawDenseControls {
+        floor_prune_mode: seeded,
+        floor_prune: Some(true),
+        ..Default::default()
+    };
+    assert!(walk.has_any());
+    assert!(validate_raw_controls(&walk, Some(&hnsw())).is_ok());
+    // A provider that cannot prune a walk cannot take a cap either.
+    assert!(matches!(
+        validate_raw_controls(&walk, Some(&turbovec())),
+        Err(DenseExecutionError::FailedPrecondition(_))
+    ));
+    let local = RawDenseControls {
+        floor_prune_mode: FloorPruneMode::LocalOnly as i32,
+        ..Default::default()
+    };
+    assert!(validate_raw_controls(&local, Some(&turbovec())).is_ok());
 }

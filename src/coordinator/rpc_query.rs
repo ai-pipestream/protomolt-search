@@ -117,6 +117,12 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let mut filters = search_filters(&req, k)?;
+        if exact_fp32_scan && filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
+            return Err(Status::invalid_argument(
+                "floor_prune_mode SEEDED_CAP prunes a walk and cannot be combined with \
+                 an exact fp32 scan",
+            ));
+        }
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
         let rows = if !self.has_clustered_vectors() {
@@ -308,6 +314,7 @@ fn raw_search_controls(req: &SearchRequest) -> crate::dense_execution::RawDenseC
         floor_prune: req.floor_prune,
         floor_greediness_ppm: req.floor_greediness_ppm,
         floor_clamp_min: req.floor_clamp_min,
+        floor_prune_mode: req.floor_prune_mode,
     }
 }
 
@@ -325,6 +332,8 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.floor_k = Some(k);
     filters.floor_greediness_ppm = req.floor_greediness_ppm;
     filters.floor_clamp_min = req.floor_clamp_min;
+    filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
+        .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
     filters.include_rerank_candidate = req.include_rerank_candidate;
     Ok(filters)
 }
