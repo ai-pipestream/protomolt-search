@@ -800,9 +800,10 @@ Expansion cost: each shard part keeps the rows of every lineage parent,
 so expanding a page costs about the chunks it returns, whatever the shard
 holds: one 10-chunk document in about 0.4 ms on a 2,000,000-row shard in a
 release build, and 10,000 documents (100,000 chunks) in about 37 ms. A
-sealed part builds its index on the first expansion that reaches it (about
-76 ms for 2,000,000 rows, then cached; about 12 bytes per row with
-lineage). `examples/expand_parents_walk.rs` measures both.
+sealed part builds its index on the first expansion that reaches it, and
+that request pays for it: about 76 ms for a 2,000,000-row part, once per
+part (again after a seal, a compaction or a reopen writes or opens the
+part), then cached at about 12 bytes per row with lineage. `examples/expand_parents_walk.rs` measures both.
 
 ## Paging
 

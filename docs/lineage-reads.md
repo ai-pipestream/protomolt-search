@@ -99,7 +99,15 @@ reverse lineage index, so the cost follows the rows returned: a heap store
 (the tail, a frozen part, or a shard with no index path) keeps each
 parent's rows as they arrive, and a sealed part builds a sorted parent
 table from its lineage section on the first request that reaches it and
-keeps it for the part's life. `examples/expand_parents_walk.rs` times both.
+keeps it for the part's life. That first request pays the build: one
+decode of the part's lineage section and a sort, about 76 ms for a
+2,000,000-row part in a release build (roughly 38 ns per row), and about
+12 bytes of memory per row with lineage from then on. A part written by a
+seal or a compaction, and every part after a reopen, starts without a
+table, so the first expansion to reach each one pays again; later requests
+cost about the rows they list (0.4 ms for one 10-chunk document at
+2,000,000 rows). `examples/expand_parents_walk.rs` reports the first
+request apart from the rest.
 
 Each parent reports its exact admitted count. Above the required
 `max_rows_per_parent` it lists no rows, so a caller can refuse an oversized

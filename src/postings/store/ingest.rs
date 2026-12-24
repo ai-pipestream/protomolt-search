@@ -13,7 +13,9 @@ impl Bm25Store {
         self.add_document_with_lineage(doc_id, text, doc, None);
     }
 
-    /// Like [`Self::add_document`], with corpus lineage attached.
+    /// Like [`Self::add_document`], with corpus lineage attached. Panics
+    /// where [`Self::try_add_document_with_lineage`] refuses; for callers
+    /// that assign the ids themselves.
     pub fn add_document_with_lineage(
         &mut self,
         doc_id: u32,
@@ -21,14 +23,44 @@ impl Bm25Store {
         doc: AnalyzedDoc,
         lineage: Option<DocLineage>,
     ) {
+        if let Err(refusal) = self.try_add_document_with_lineage(doc_id, text, doc, lineage) {
+            panic!("{refusal}");
+        }
+    }
+
+    /// Like [`Self::add_document_with_lineage`], but refuses, leaving the
+    /// store unchanged, a used doc id, more fields than the store has, or
+    /// a field that keeps sentence spans arriving without them.
+    pub fn try_add_document_with_lineage(
+        &mut self,
+        doc_id: u32,
+        text: String,
+        doc: AnalyzedDoc,
+        lineage: Option<DocLineage>,
+    ) -> Result<(), String> {
         let slot = doc_id as usize;
-        assert!(slot >= self.texts.len(), "doc id {doc_id} already used");
-        assert!(
-            doc.fields.len() <= self.fields.len(),
-            "document carries {} fields, store has {}",
-            doc.fields.len(),
-            self.fields.len()
-        );
+        if slot < self.texts.len() {
+            return Err(format!("doc id {doc_id} already used"));
+        }
+        if doc.fields.len() > self.fields.len() {
+            return Err(format!(
+                "document carries {} fields, store has {}",
+                doc.fields.len(),
+                self.fields.len()
+            ));
+        }
+        if let Some((field, _)) = self
+            .fields
+            .iter()
+            .zip(&doc.fields)
+            .find(|(field, analyzed)| field.sentences && analyzed.sentences.is_none())
+        {
+            return Err(format!(
+                "field {:?} keeps sentence spans but the document carried none",
+                field.name
+            ));
+        }
+        self.lineages.set(slot, lineage)?;
         for field in &mut self.fields {
             field.doc_lengths.resize(slot + 1, 0);
             if field.sentences {
@@ -37,10 +69,10 @@ impl Bm25Store {
         }
         self.texts.resize_with(slot + 1, || None);
         self.texts[slot] = Some(text);
-        self.lineages.set(slot, lineage);
         for (fi, analyzed) in doc.fields.into_iter().enumerate() {
             self.fields[fi].record_analyzed(doc_id, analyzed);
         }
+        Ok(())
     }
 }
 

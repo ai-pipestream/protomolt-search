@@ -46,8 +46,8 @@ impl Bm25RowSink for Bm25Store {
         analyzed: AnalyzedDoc,
         lineage: Option<DocLineage>,
     ) -> Result<(), Status> {
-        self.add_document_with_lineage(row_id, text, analyzed, lineage);
-        Ok(())
+        self.try_add_document_with_lineage(row_id, text, analyzed, lineage)
+            .map_err(|refusal| Status::internal(format!("ingest row {row_id}: {refusal}")))
     }
 
     fn set_facet(&mut self, fi: usize, row_id: u32, value: &str) {

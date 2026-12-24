@@ -18,18 +18,30 @@ pub(in crate::postings) struct LineageColumn {
 impl LineageColumn {
     /// A column over lineages read back from disk, in slot order.
     pub(in crate::postings) fn from_rows(rows: Vec<Option<DocLineage>>) -> Self {
-        let mut column = Self::default();
-        for (slot, lineage) in rows.into_iter().enumerate() {
-            column.set(slot, lineage);
+        let mut by_parent: HashMap<u64, Vec<u32>> = HashMap::new();
+        for (slot, lineage) in rows.iter().enumerate() {
+            if let Some(lineage) = lineage {
+                by_parent
+                    .entry(lineage.parent_id)
+                    .or_default()
+                    .push(slot as u32);
+            }
         }
-        column
+        Self { rows, by_parent }
     }
 
     /// Record `lineage` at `slot`, which must be past every slot set so
-    /// far; skipped slots hold no lineage.
-    pub(in crate::postings) fn set(&mut self, slot: usize, lineage: Option<DocLineage>) {
-        assert!(slot >= self.rows.len(), "lineage slot {slot} already used");
-        let row = u32::try_from(slot).expect("a store slot fits in u32");
+    /// far; skipped slots hold no lineage. Refuses a used or out-of-range
+    /// slot and leaves the column unchanged.
+    pub(in crate::postings) fn set(
+        &mut self,
+        slot: usize,
+        lineage: Option<DocLineage>,
+    ) -> Result<(), String> {
+        if slot < self.rows.len() {
+            return Err(format!("lineage slot {slot} already used"));
+        }
+        let row = u32::try_from(slot).map_err(|_| format!("lineage slot {slot} is past u32"))?;
         self.rows.resize_with(slot, || None);
         self.rows.push(lineage);
         if let Some(lineage) = lineage {
@@ -38,6 +50,7 @@ impl LineageColumn {
                 .or_default()
                 .push(row);
         }
+        Ok(())
     }
 
     pub(in crate::postings) fn get(&self, slot: usize) -> Option<DocLineage> {

@@ -357,7 +357,7 @@ impl SegmentedShard {
             )
         })?;
         self.tail
-            .add_document_with_lineage(local, text, analyzed, lineage);
+            .try_add_document_with_lineage(local, text, analyzed, lineage)?;
         self.sync_tail();
         Ok(())
     }

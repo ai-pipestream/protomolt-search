@@ -44,19 +44,24 @@ fn heap_column_lists_each_parents_rows_ascending() {
 #[test]
 fn heap_column_skipped_slots_hold_no_lineage() {
     let mut column = LineageColumn::default();
-    column.set(2, lineage(9, 0));
-    column.set(5, lineage(9, 1));
+    column.set(2, lineage(9, 0)).unwrap();
+    column.set(5, lineage(9, 1)).unwrap();
     assert_eq!(column.as_slice().len(), 6);
     assert_eq!(column.as_slice().iter().flatten().count(), 2);
     assert_eq!(column.parent_rows(9), &[2, 5]);
 }
 
 #[test]
-#[should_panic(expected = "lineage slot 1 already used")]
-fn heap_column_refuses_a_used_slot() {
+fn heap_column_refuses_a_used_slot_and_stays_unchanged() {
     let mut column = LineageColumn::default();
-    column.set(1, lineage(9, 0));
-    column.set(1, lineage(9, 1));
+    column.set(1, lineage(9, 0)).unwrap();
+    for slot in [0, 1] {
+        let refusal = column.set(slot, lineage(4, 1)).unwrap_err();
+        assert_eq!(refusal, format!("lineage slot {slot} already used"));
+    }
+    assert_eq!(column.as_slice().len(), 2);
+    assert_eq!(column.parent_rows(9), &[1]);
+    assert!(column.parent_rows(4).is_empty());
 }
 
 #[test]
