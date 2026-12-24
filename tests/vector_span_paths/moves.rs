@@ -31,6 +31,7 @@ async fn ingest_keyed(
                 field: "num".into(),
                 value: i as i64,
             }],
+            lineage: Some(lineage(i)),
             ..Default::default()
         })
         .collect();

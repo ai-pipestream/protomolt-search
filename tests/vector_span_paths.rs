@@ -16,8 +16,8 @@ use pipestream_search::harness::mock_analysis;
 use pipestream_search::node::{segments_root, NodeConfig};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
-    AddDocumentsRequest, AddVectorsRequest, AnalysisSpec, CompactShardRequest, FlushRequest,
-    HealthRequest, IntegerValue, OffsetSpan,
+    AddDocumentsRequest, AddVectorsRequest, AnalysisSpec, CompactShardRequest, DocLineage,
+    FlushRequest, HealthRequest, IntegerValue, OffsetSpan,
 };
 use pipestream_search::postings::{AnalyzedDoc, Bm25Index};
 use pipestream_search::reshard;
@@ -44,6 +44,20 @@ fn span(i: usize) -> OffsetSpan {
         start: 6,
         end: 6 + WORDS[i % WORDS.len()].len() as u32,
     }
+}
+
+/// Row `i`'s lineage: four chunks to a parent.
+fn lineage(i: usize) -> DocLineage {
+    DocLineage {
+        parent_id: parent_of(i),
+        group_id: 3,
+        span_start: 0,
+        span_end: text(i).len() as u32,
+    }
+}
+
+fn parent_of(i: usize) -> u64 {
+    1_000 + (i / 4) as u64
 }
 
 /// The row a stored text names.
@@ -123,6 +137,7 @@ async fn add_documents(client: &mut NodeServiceClient<Channel>, rows: std::ops::
                 field: "num".into(),
                 value: i as i64,
             }],
+            lineage: Some(lineage(i)),
             ..Default::default()
         })
         .collect();
@@ -161,17 +176,37 @@ async fn ingest(fixture: &Fixture, client: &mut NodeServiceClient<Channel>) {
 }
 
 /// Check every row of the segment set at `root`: a row with text has the
-/// span its text names. Returns how many rows were checked.
+/// span its text names, the lineage of that row, and a place in the
+/// segment's rows for that parent; each segment's parent rows list
+/// only such rows. Returns how many rows were checked.
 fn check_spans(root: &Path) -> usize {
     let set = OpenedSegmentSet::open(root).unwrap();
     let mut checked = 0;
     for i in 0..set.len() {
         let reader = set.bm25(i);
+        let mut listed = 0;
+        for parent in parent_of(0)..=parent_of(ROWS - 1) {
+            for &row in reader.parent_rows(parent) {
+                let stored = Bm25Index::text(reader, row).expect("a parent row has text");
+                assert_eq!(parent_of(row_of(&stored)), parent, "segment {i} row {row}");
+                listed += 1;
+            }
+        }
+        let mut with_text = 0;
         for row in 0..reader.next_doc_id() {
             let Some(stored) = Bm25Index::text(reader, row) else {
                 continue;
             };
-            let expected = span(row_of(&stored));
+            with_text += 1;
+            let source = row_of(&stored);
+            let held = Bm25Index::lineage(reader, row).expect("lineage");
+            assert_eq!(
+                (held.parent_id, held.group_id, held.span_end as usize),
+                (parent_of(source), 3, stored.len()),
+                "segment {i} row {row}"
+            );
+            assert!(reader.parent_rows(parent_of(source)).contains(&row));
+            let expected = span(source);
             assert_eq!(
                 reader.vector_span("vector", row),
                 Some((expected.start, expected.end)),
@@ -181,6 +216,10 @@ fn check_spans(root: &Path) -> usize {
             assert_eq!(&stored[start..end], WORDS[row_of(&stored) % WORDS.len()]);
             checked += 1;
         }
+        assert_eq!(
+            listed, with_text,
+            "segment {i}: parent rows vs rows with text"
+        );
     }
     checked
 }
