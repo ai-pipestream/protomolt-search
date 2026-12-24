@@ -12,7 +12,6 @@
 pub(crate) const MODEL_FIELD_RAISES: &[(&str, usize)] = &[
     ("examples/ab.rs", 4),
     ("examples/cluster_sweep.rs", 10),
-    ("examples/court_ingest.rs", 13),
     ("examples/exact_rerank_scale.rs", 1),
     ("examples/hnsw_fleet_bench.rs", 3),
     ("examples/opensearch_challenge.rs", 4),
