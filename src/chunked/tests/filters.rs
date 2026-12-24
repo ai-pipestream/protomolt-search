@@ -222,43 +222,22 @@ fn mixed_allowlists_batch_without_disturbing_each_other() {
         .collect();
 
         let batch = [
-            BatchQuery {
-                vector: &q0,
-                k,
-                keep_ties: false,
-                allow: Some(Mask::Bools(&even)),
-                enumerate_max_rows: None,
-                controls: Default::default(),
-                patience: None,
-                floor_prune: None,
-                prune_floor: None,
-                opportunistic_hops: None,
-            },
-            BatchQuery {
-                vector: &q1,
-                k,
-                keep_ties: false,
-                allow: Some(Mask::Bools(&odd)),
-                enumerate_max_rows: None,
-                controls: Default::default(),
-                patience: None,
-                floor_prune: None,
-                prune_floor: None,
-                opportunistic_hops: None,
-            },
-            BatchQuery {
-                vector: &q2,
-                k,
-                keep_ties: false,
-                allow: None,
-                enumerate_max_rows: None,
-                controls: Default::default(),
-                patience: None,
-                floor_prune: None,
-                prune_floor: None,
-                opportunistic_hops: None,
-            },
-        ];
+            (&q0, Some(Mask::Bools(&even))),
+            (&q1, Some(Mask::Bools(&odd))),
+            (&q2, None),
+        ]
+        .map(|(vector, allow)| BatchQuery {
+            vector,
+            k,
+            keep_ties: false,
+            allow,
+            enumerate_max_rows: None,
+            controls: Default::default(),
+            patience: None,
+            floor_prune: None,
+            prune_floor: None,
+            opportunistic_hops: None,
+        });
         let batched =
             chunked_topk_batch(&index, &batch, chunk_blocks, &mut |_| None, &mut |_, _| {
                 false
