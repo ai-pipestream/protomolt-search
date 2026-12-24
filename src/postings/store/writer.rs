@@ -214,7 +214,7 @@ impl Bm25Store {
         let params = V6PayloadParams {
             n_slots,
             texts_size,
-            lineages: &self.lineages,
+            lineages: self.lineages.as_slice(),
             fields: &field_descs,
             columns: &self.columns,
             sources: &self.sources,

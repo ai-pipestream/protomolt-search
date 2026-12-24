@@ -10,6 +10,8 @@ use crate::source_archive::SourceArchive;
 /// Row sink over [`Bm25Store`]: a path-less heap store or a segmented tail.
 trait Bm25RowSink {
     fn source_archive_mut(&mut self) -> &mut SourceArchive;
+    /// Refuses a row `add_row` would refuse, before anything is written.
+    fn check_row(&self, row_id: u32, analyzed: &AnalyzedDoc) -> Result<(), Status>;
     fn add_row(
         &mut self,
         row_id: u32,
@@ -39,6 +41,11 @@ impl Bm25RowSink for Bm25Store {
         Bm25Store::source_archive_mut(self)
     }
 
+    fn check_row(&self, row_id: u32, analyzed: &AnalyzedDoc) -> Result<(), Status> {
+        self.check_document(row_id, analyzed)
+            .map_err(|refusal| Status::internal(format!("ingest row {row_id}: {refusal}")))
+    }
+
     fn add_row(
         &mut self,
         row_id: u32,
@@ -46,8 +53,8 @@ impl Bm25RowSink for Bm25Store {
         analyzed: AnalyzedDoc,
         lineage: Option<DocLineage>,
     ) -> Result<(), Status> {
-        self.add_document_with_lineage(row_id, text, analyzed, lineage);
-        Ok(())
+        self.try_add_document_with_lineage(row_id, text, analyzed, lineage)
+            .map_err(|refusal| Status::internal(format!("ingest row {row_id}: {refusal}")))
     }
 
     fn set_facet(&mut self, fi: usize, row_id: u32, value: &str) {
@@ -119,6 +126,9 @@ fn write_row_to_sink<S: Bm25RowSink>(
     analyzed: AnalyzedDoc,
     columns: &ValidatedColumns<'_>,
 ) -> Result<(), Status> {
+    // Refuse before the first write, so a refused row leaves no source,
+    // text or column value behind.
+    sink.check_row(row_id, &analyzed)?;
     if let Some(source) = &doc.original_source {
         sink.source_archive_mut()
             .attach_source_with_identity(
@@ -167,3 +177,7 @@ fn write_row_to_sink<S: Bm25RowSink>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

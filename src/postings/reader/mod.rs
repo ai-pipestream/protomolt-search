@@ -90,6 +90,10 @@ pub struct Bm25Reader {
     /// B present), so random access needs this — one O(n_slots) decode
     /// on the first `lineage()` call, ~4 B/slot of heap, cached.
     lineage_index: std::sync::OnceLock<Vec<u32>>,
+    /// Lazily built rows of each lineage parent: one decode of the
+    /// lineage section on the first [`Self::parent_rows`] call, then a
+    /// binary search per parent; about 12 B per row with lineage.
+    parent_index: std::sync::OnceLock<crate::postings::parent_rows::ParentRows>,
     /// The mapped-plan binding read from the kind-6/12/13/14 table entry.
     binding: Option<StoredBinding>,
     /// The derived-column declaration read from the kind-17 entry.

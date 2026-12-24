@@ -752,6 +752,61 @@ collapse picks representatives by relevance and a sorted query computes
 none. `executed` gains a `+collapse` suffix; the profile reports
 `collapse_ms`.
 
+### Document mode
+
+`QueryRequest.document` turns a parent collapse into whole documents, for
+RAG: `k` means `k` documents, and each group lists **every** chunk of its
+document that the document view and the selection's filters admit, not
+only the chunks the candidate pool happened to hold. It requires `collapse`
+on `"parent_id"` with no `map_key` and `inner_hits` = 0, a nonzero
+`max_chunks_per_document` no larger than `max_k`, and a `chunk_order`:
+`SCORE` (the leaf's score descending, ties by doc id, chunks the leaf
+cannot score last by doc id) or `POSITION` (lineage `span_start`, the
+reading order, ties by doc id).
+
+Discovery is the ordinary collapse above, so documents are ranked by their
+best chunk in the selection's order, and paging counts documents. The
+coordinator then expands the page's documents through `ExpandParents`
+([lineage reads](lineage-reads.md#parent-expansion)) on every shard, under
+the selection's admitted read versions, and scores the chunks outside the
+pool with the leaf's own candidate seam (`VectorRescore` for a dense leaf,
+`Bm25Rescore` with global statistics for a lexical one). Every pool chunk is
+rescored too and must come back bitwise equal to its pool score, and must be
+among its document's admitted chunks; otherwise the request fails rather
+than mix two readings of the corpus. A selected document with no admitted
+chunk fails the same way.
+
+Each group reports `document_chunks` (equal to the hits listed),
+`complete` = true, and `pool_missed_best_chunk`: whether a chunk outside the
+pool outscores the representative. An exhaustive scan or a lexical leaf
+never misses one; an approximate walk (HNSW `BALANCED`) can, and the
+document then keeps the rank its representative earned, so pages stay
+consistent. `best_chunk_score` carries the document's best score over all
+of its chunks, for a caller that prefers to re-sort documents by it. Hits carry
+`in_pool`; a chunk added by expansion carries the leaf's score and signal,
+or score 0 and no signal when the leaf cannot score it (no vector, or no
+matching term).
+
+A document whose admitted chunks, counted over every shard, exceed
+`max_chunks_per_document` refuses the request with `FAILED_PRECONDITION`
+naming it, and so does a page whose documents hold more than `max_k` chunks
+in total; nothing is ever cut short. Document mode is served on a single
+dense leaf at native precision (exhaustive or graph) and on a plain lexical
+leaf, with filters around the leaf. It refuses by name an FP32 dense leaf, a
+lexical leaf with a phrase, prefixes, score stages or synonym rules, a
+hybrid composite, a boost, the composite scorer, explain, highlighting and
+a pool aggregation. `QueryStream` and coordinators whose shards are relays
+refuse it too, until #515.
+
+Expansion cost: each shard part keeps the rows of every lineage parent,
+so expanding a page costs about the chunks it returns, whatever the shard
+holds: one 10-chunk document in about 0.4 ms on a 2,000,000-row shard in a
+release build, and 10,000 documents (100,000 chunks) in about 37 ms. A
+sealed part builds its index on the first expansion that reaches it, and
+that request pays for it: about 76 ms for a 2,000,000-row part, once per
+part (again after a seal, a compaction or a reopen writes or opens the
+part), then cached at about 12 bytes per row with lineage. `examples/expand_parents_walk.rs` measures both.
+
 ## Paging
 
 `QueryRequest.cursor` / `QueryResponse.next_cursor` implement search-after

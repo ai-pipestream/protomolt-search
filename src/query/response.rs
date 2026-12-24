@@ -42,6 +42,7 @@ pub(super) fn scored_hit(
         sort_values: Vec::new(),
         dimensions: Vec::new(),
         explain: None,
+        in_pool: false,
     }
 }
 
