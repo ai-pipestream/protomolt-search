@@ -4,6 +4,11 @@
 use super::{tokens_in, Span};
 
 /// Where a chunk's vector comes from in the static-embedding path.
+///
+/// The chunk's span is the text its vector was computed from. For
+/// `Blocks` that vector is pooled from the blocks' vectors, not one model
+/// run over the span text (see [`pool_block_vectors`]); for `SoloPiece` it
+/// is one model run over exactly the span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChunkSource {
     /// Whole blocks (inclusive range of sentence/block indices): the
@@ -161,20 +166,27 @@ fn push_solo_pieces(
 
 /// Token-weighted mean of per-block static embeddings, L2-normalized.
 ///
-/// EXACTNESS: for a mean-pooled static embedding table (Model2Vec
-/// family), a block's embedding is the mean of its token embeddings, so
-/// the embedding of the concatenated blocks — the mean over ALL their
-/// token embeddings — is exactly the token-count-weighted mean of the
-/// block means. The weights MUST be the analyzer's own token counts
-/// (token identity decides what the table averaged); recounting with a
-/// different tokenizer would silently change the weighting. Only float
-/// accumulation order separates this from a direct whole-chunk mean.
+/// NOT the model's embedding of the chunk text. A chunk vector built here
+/// is a pool of its blocks' vectors, and it differs from embedding the
+/// whole chunk for two reasons:
 ///
-/// The result is L2-NORMALIZED: the model pipeline ends in a `Normalize`
-/// stage, and turbovec scores true dot products (not cosines), so an
-/// unnormalized mean would score `||v||^2` against itself instead of ~1
-/// — the model's own output for the same text is unit-length, and ours
-/// must match it. (Cosine-based checks are unaffected either way.)
+/// - each block vector is already L2-normalized (the model pipeline ends
+///   in a `Normalize` stage), so a block's own length no longer weighs in
+///   as its token mean would;
+/// - the weights are the analyzer's token counts (whitespace tokens in
+///   `court_chunks`), while the table averages WordPiece pieces, which
+///   are more numerous and not proportional to them.
+///
+/// On the court corpus a direct whole-chunk embedding agrees with these
+/// pooled vectors at a median cosine of 0.941 over the first 200 chunks
+/// (2026-12-23), and at 0.95 over 500 chunks in an earlier
+/// `--verify-pooling` run (see the README's pooling note). A chunk's span
+/// is therefore the text its vector was computed from, pooled from the
+/// blocks inside it; it is not the input of one model run.
+///
+/// The result is L2-NORMALIZED: turbovec scores true dot products (not
+/// cosines), so an unnormalized mean would score `||v||^2` against
+/// itself instead of ~1.
 pub fn pool_block_vectors(weighted: &[(&[f32], u32)], dim: usize) -> Vec<f32> {
     let mut out = vec![0.0f64; dim];
     let mut total = 0u64;

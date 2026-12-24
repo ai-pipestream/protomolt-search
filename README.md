@@ -888,11 +888,10 @@ paragraph-ish blocks with exact original-text offsets.
    re-Analyze — never dropping text, so the CONTIGUITY INVARIANT holds
    and is asserted per opinion (concatenated chunk texts reproduce
    `plain_text` byte-for-byte). Packed-chunk vectors are the
-   token-weighted pool of the block vectors, L2-normalized: EXACT for a
-   mean-pooled static table (mean of concatenation = weighted mean of
-   block means) when weights are the analyzer's token counts, and
-   normalization matches the model's own `Normalize` stage (turbovec
-   scores true dot products, so vectors must be unit-length).
+   token-weighted pool of the block vectors, L2-normalized (turbovec
+   scores true dot products, so vectors must be unit-length). A pooled
+   vector is NOT the model's embedding of the chunk text: see the
+   pooling note below.
    Outputs `chunks.ndjson` + `embeddings-static.bin`, both resumable.
    On the build machine it ran at about 860 opinions/s (about 9,000
    chunks and vectors per second). docs/optimizations.md gives about
@@ -908,12 +907,22 @@ paragraph-ish blocks with exact original-text offsets.
    `/work/court-corpus/shards-static/`). dim comes from the embeddings
    file header (256 here, 1024 for TEI).
 
-Pooling honesty note: block embeddings are normalized WordPiece-subtoken
-means, while chunk weights are whitespace token counts, so pooled vs a
-direct whole-chunk embedding agrees at ~0.95 median cosine (measured
-min 0.86 / median 0.95 over 500 chunks) — not the theoretical 1.0,
-because subtoken counts are not exposed by the analysis API. All chunks
-share the same weighting, so scores stay mutually comparable.
+Pooling note: a pooled chunk vector differs from a direct embedding of
+the chunk text. Block embeddings are already L2-normalized, and chunk
+weights are whitespace token counts while the table averages WordPiece
+pieces, which the analysis API does not expose. Two measurements of the
+gap:
+
+- 2026-07-27 run note, `court_chunks --verify-pooling` over 500 chunks:
+  min cosine 0.86, median 0.95. Only this README records it.
+- 2026-12-23, recorded with hashes on issue 392: the first 200 chunks of
+  `chunks-full.ndjson` re-embedded whole through model2vec give a median
+  cosine of 0.941 to the stored rows; single-sentence chunks match at
+  1.0000.
+
+All chunks share the same weighting, so scores stay mutually
+comparable, but the vectors must not be described as the model run on
+each chunk.
 
 ### TEI/bge-m3 path (quality runs)
 
