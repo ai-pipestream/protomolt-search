@@ -213,15 +213,6 @@ impl FaultyFleet {
 /// The shard timeout of a request a silent shard holds up.
 pub(crate) const SHARD_TIMEOUT_MS: u32 = 300;
 
-/// What `call` came to, having waited `wait_ms` in all. Only on a paused
-/// clock, where work takes no time and just the waits count.
-pub(crate) async fn after<T>(wait_ms: u32, call: impl std::future::Future<Output = T>) -> T {
-    let asked = tokio::time::Instant::now();
-    let answer = call.await;
-    assert_eq!(asked.elapsed().as_millis(), u128::from(wait_ms));
-    answer
-}
-
 pub(crate) fn rows(response: &QueryResponse) -> Vec<(u64, u32)> {
     response
         .hits

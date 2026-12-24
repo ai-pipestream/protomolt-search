@@ -8,6 +8,7 @@
 //! answered, however slow the machine is.
 
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::pb::{
     ClusterHealthRequest, HealthStatus, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage,
     QueryStatus, ScoredHit, SearchRequest,

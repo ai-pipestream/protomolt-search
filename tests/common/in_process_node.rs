@@ -9,6 +9,7 @@
 //! has answered.
 
 use std::convert::Infallible;
+use std::future::Future;
 
 use hyper_util::rt::TokioIo;
 use pipestream_search::link::NodeLink;
@@ -53,4 +54,13 @@ where
     let channel =
         Endpoint::from_static("http://in-process.invalid").connect_with_connector_lazy(connector);
     (NodeLink::remote(channel), server)
+}
+
+/// What `call` came to, having waited `wait_ms` in all. Only on a paused
+/// clock, where work takes no time and just the waits count.
+pub async fn after<T>(wait_ms: u32, call: impl Future<Output = T>) -> T {
+    let asked = tokio::time::Instant::now();
+    let answer = call.await;
+    assert_eq!(asked.elapsed().as_millis(), u128::from(wait_ms));
+    answer
 }
