@@ -16,8 +16,7 @@ pub(crate) struct StreamFanout {
     // completion all release the underlying RPC streams.
     pub(in crate::coordinator) readers: tokio::task::JoinSet<()>,
     pub(in crate::coordinator) reader_aborts: Vec<Option<tokio::task::AbortHandle>>,
-    pub(in crate::coordinator) merged_rx:
-        mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>,
+    pub(in crate::coordinator) merged_rx: mpsc::Receiver<super::CopyDelivery>,
     pub(in crate::coordinator) floor_txs: Vec<Option<mpsc::Sender<StreamSearchRequest>>>,
     pub(in crate::coordinator) udp_lanes: Vec<Option<(u64, std::net::SocketAddr)>>,
     pub(in crate::coordinator) udp_socket: Option<Arc<std::net::UdpSocket>>,
@@ -31,6 +30,8 @@ pub(crate) struct StreamFanout {
     /// Per shard, its replica, until the fan-out asks it or no longer needs
     /// it (`failover.rs`).
     pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
+    /// Per shard, whether its replica answers for it (`copy_tag.rs`).
+    pub(in crate::coordinator) by_replica: Vec<bool>,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
@@ -61,20 +62,11 @@ pub(crate) enum Inbound {
 }
 
 impl Inbound {
-    fn of((shard, item): (usize, Result<Option<StreamSearchResponse>, Status>)) -> Self {
+    pub(super) fn of(shard: usize, item: Result<Option<StreamSearchResponse>, Status>) -> Self {
         match item {
             Ok(Some(message)) => Self::Message(shard, Box::new(message)),
             Ok(None) => Self::Closed(shard),
             Err(error) => Self::Failed(shard, error),
-        }
-    }
-
-    /// The same delivery, told as `shard`'s.
-    pub(crate) fn retag(self, shard: usize) -> Self {
-        match self {
-            Self::Message(_, message) => Self::Message(shard, message),
-            Self::Closed(_) => Self::Closed(shard),
-            Self::Failed(_, error) => Self::Failed(shard, error),
         }
     }
 
@@ -175,12 +167,16 @@ impl StreamFanout {
         }
     }
 
-    /// The next delivery of the merged lane, with a shard's failure as it
-    /// was received.
+    /// The next delivery of the merged lane from a copy that answers for
+    /// its shard, with a shard's failure as it was received.
     pub(crate) async fn next_inbound(&mut self) -> Result<Inbound, Status> {
-        match self.merged_rx.recv().await {
-            Some(delivery) => Ok(Inbound::of(delivery)),
-            None => Err(Status::internal("stream fan-out ended without all shards")),
+        loop {
+            let Some(delivery) = self.merged_rx.recv().await else {
+                return Err(Status::internal("stream fan-out ended without all shards"));
+            };
+            if let Some(inbound) = self.admit(delivery) {
+                return Ok(inbound);
+            }
         }
     }
 
@@ -189,9 +185,15 @@ impl StreamFanout {
         self.merged_rx.len()
     }
 
-    /// The next delivery, when one already waits on the merged lane.
+    /// The next delivery from a copy that answers for its shard, when one
+    /// already waits on the merged lane.
     pub(crate) fn queued_inbound(&mut self) -> Option<Inbound> {
-        self.merged_rx.try_recv().ok().map(Inbound::of)
+        while let Ok(delivery) = self.merged_rx.try_recv() {
+            if let Some(inbound) = self.admit(delivery) {
+                return Some(inbound);
+            }
+        }
+        None
     }
 
     /// The next inbound message: `Ok(Some((shard, msg)))` for a payload,

@@ -40,9 +40,7 @@ impl StreamRun<'_> {
         coordinator: &CoordinatorServiceImpl,
         inbound: Inbound,
     ) -> Result<(), Status> {
-        let Some(inbound) = self.route(inbound) else {
-            return Ok(());
-        };
+        let inbound = self.route(inbound);
         match inbound {
             // A shard the query went on without may still have messages
             // queued; nothing it says counts any more.
@@ -70,24 +68,15 @@ impl StreamRun<'_> {
         }
     }
 
-    /// A delivery told as its shard's, from the copy that answers for it:
-    /// a replica reads under `n + shard`, and once it does, what the primary
-    /// had queued no longer counts. The replica's first delivery ends the
-    /// wait on the primary's rows set aside.
-    fn route(&mut self, inbound: Inbound) -> Option<Inbound> {
-        let n = self.completion.summaries.len();
-        let tag = inbound.shard();
-        if tag < n {
-            return self.completion.failed_over[tag]
-                .is_none()
-                .then_some(inbound);
-        }
-        let shard = tag - n;
-        self.completion.failed_over[shard].as_ref()?;
-        if matches!(inbound, Inbound::Message(..)) {
+    /// A delivery from the copy that answers for its shard (the fan-out
+    /// drops the rest, `copy_tag.rs`). The replica's first delivery ends
+    /// the wait on the primary's rows set aside.
+    fn route(&mut self, inbound: Inbound) -> Inbound {
+        let shard = inbound.shard();
+        if self.completion.failed_over[shard].is_some() && matches!(inbound, Inbound::Message(..)) {
             self.completion.stashed[shard] = None;
         }
-        Some(inbound.retag(shard))
+        inbound
     }
 
     /// A shard failed. It is marked here, whatever the request then does

@@ -4,7 +4,7 @@ use super::reader::StreamReader;
 use super::*;
 use crate::coordinator::request_entry::FanoutTerms;
 
-type StreamInboundSender = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
 /// Validated inputs for opening a shard stream fan-out.
 pub(crate) struct StreamOpen<'a> {
@@ -203,6 +203,7 @@ impl CoordinatorServiceImpl {
             udp_key: self.udp_hmac_key.clone(),
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: self.request_scope.clone(),
+            by_replica: vec![false; n_nodes],
             failovers,
         })
     }
@@ -264,7 +265,7 @@ impl CoordinatorServiceImpl {
             .try_send(start(lane_token(lane))?)
             .expect("fresh channel accepts the Start message");
         let reader = StreamReader {
-            shard,
+            tag: super::CopyTag::primary(shard),
             client: self.node_client(&self.node_addrs[shard])?,
             requests: requests_rx,
             merged: open.merged.clone(),

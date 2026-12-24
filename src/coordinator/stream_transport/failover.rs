@@ -3,9 +3,8 @@
 //! The unary fan-out asks a shard's replica once its primary fails; the
 //! streamed one does the same here. The replica is opened with the primary's
 //! own Start, its floor raised to the one the fan-out has shared by then, and
-//! reads into the same merged lane, its deliveries tagged `n + shard` for a
-//! fan-out of `n` shards so that the primary's, still queued there, can be
-//! told apart. A row id is a physical locator of one copy: compaction
+//! reads into the same merged lane under its own copy's tag (`copy_tag.rs`):
+//! once it answers, what the primary had queued there no longer counts. A row id is a physical locator of one copy: compaction
 //! renumbers each copy's rows on its own, so the answer takes a shard's rows
 //! from one copy only. The collector sets the primary's aside when it fails
 //! over and keeps them only if the replica fails before sending anything.
@@ -20,7 +19,7 @@ use super::reader::StreamReader;
 use super::*;
 use crate::coordinator::request_entry::FanoutTerms;
 
-type StreamInboundSender = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
 /// What it takes to open a shard's replica stream later.
 pub(crate) struct StreamFailover {
@@ -70,6 +69,7 @@ impl StreamFanout {
         if let Some(primary) = self.reader_aborts[shard].take() {
             primary.abort();
         }
+        self.answer_with_replica(shard);
         let mut start = failover.start;
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
@@ -81,7 +81,7 @@ impl StreamFanout {
         self.floor_txs[shard] = Some(requests_tx);
         self.udp_lanes[shard] = failover.lane;
         let reader = StreamReader {
-            shard: self.floor_txs.len() + shard,
+            tag: super::CopyTag::replica(shard),
             client: failover.client,
             requests,
             merged: failover.merged,
