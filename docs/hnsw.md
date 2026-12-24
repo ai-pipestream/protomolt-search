@@ -721,9 +721,9 @@ deterministic answer can always be recovered from a response.
   under the scan's own lock: the copy's lifetime, whose identity is random,
   and a count of the changes to its rows other than appends. A relay combines
   its children's, and names none when a child gave none or was left out. The
-  main pass asks the copy that answered the seed first, since each copy
-  numbers its rows on its own and may be behind or ahead of the other; a
-  streamed fan-out asks primaries only, and so does its seed pass. When a
+  main pass, unary or streamed, asks the copy that answered the seed first,
+  since each copy numbers its rows on its own and may be behind or ahead of
+  the other. When a
   shard's `rows_version` in the main pass is not the seed's (another copy
   answered after a failover or a hedge, or rows were deleted, replaced or
   compacted in between, or the shard restarted), or a shard is lost between

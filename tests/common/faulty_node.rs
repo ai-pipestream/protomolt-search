@@ -32,6 +32,8 @@ enum Fault {
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
+    /// Pass the node's answer up to its first row batch, then fail.
+    FailAfterRows(Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -210,6 +212,16 @@ impl Faults {
     /// node's connection breaks after its last message.
     pub fn fail_at_end(&self, rpc: &'static str, code: Code) {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
+    }
+
+    /// Pass every `StreamSearch` call to the node and fail it with `code`
+    /// right after the first batch of rows it sends, until
+    /// [`Faults::heal`]: a node that dies in the middle of its scan, once
+    /// some of its rows have been merged and have raised the floor.
+    pub fn fail_after_rows(&self, code: Code) {
+        self.plan()
+            .by_rpc
+            .insert("StreamSearch", Fault::FailAfterRows(code));
     }
 
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
@@ -427,6 +439,58 @@ pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 /// The error text of a call [`Faults::fail_at_end`] failed.
 pub const FAILED_AT_END: &str = "failed-after-its-answer-by-the-test";
 
+/// The error text of a call [`Faults::fail_after_rows`] failed.
+pub const FAILED_AFTER_ROWS: &str = "failed-after-its-first-rows-by-the-test";
+
+/// `answer`, a `StreamSearch` answer, cut after its first row batch and
+/// failed with `code`. Messages are forwarded whole however the node's
+/// frames split them.
+fn failed_after_rows(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    use pipestream_search::pb::{stream_search_response, StreamSearchResponse};
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut pending = bytes::BytesMut::new();
+            while let Some(frame) = body.frame().await {
+                let data = match frame.map(http_body::Frame::into_data) {
+                    Ok(Ok(data)) => data,
+                    // The node's own trailers: it ended before any row.
+                    Ok(Err(_)) => break,
+                    Err(error) => {
+                        let _ = tx.send(Err(error)).await;
+                        return;
+                    }
+                };
+                pending.extend_from_slice(&data);
+                while let Some(prefix) = pending.get(1..5) {
+                    let len = u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
+                    if pending.len() < 5 + len {
+                        break;
+                    }
+                    let message = pending.split_to(5 + len).freeze();
+                    let rows = StreamSearchResponse::decode(&message[5..]).is_ok_and(|answer| {
+                        matches!(
+                            answer.payload,
+                            Some(stream_search_response::Payload::Batch(_))
+                        )
+                    });
+                    if tx.send(Ok(http_body::Frame::data(message))).await.is_err() {
+                        return;
+                    }
+                    if rows {
+                        let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
+
 #[derive(Clone)]
 struct Faulty<S> {
     node: S,
@@ -474,6 +538,10 @@ where
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
+            }
+            Some(Fault::FailAfterRows(code)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);

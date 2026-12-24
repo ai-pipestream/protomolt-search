@@ -75,7 +75,7 @@ pub(in crate::coordinator) struct Seed {
     pub(in crate::coordinator) cap: Option<f32>,
     pub(in crate::coordinator) replies: Vec<ShardDone>,
     /// The copy of each shard that gave its rows.
-    answered_by: AnsweredBy,
+    pub(in crate::coordinator) answered_by: AnsweredBy,
     hedges: (u64, u64),
 }
 

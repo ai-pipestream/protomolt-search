@@ -44,6 +44,9 @@ const MAX_HELD_IDENTITY_BYTES: usize = 32 * 1024 * 1024;
 /// A row without an imported identity maps to `None`.
 pub(super) type RowIdentities = HashMap<(u32, u64), Option<crate::pb::DocumentIdentity>>;
 
+/// A row taken out of a collection, with the identity it arrived with.
+pub(super) type HeldRow = (MergedHit, Option<Option<crate::pb::DocumentIdentity>>);
+
 pub(super) struct RowCollector {
     heap: std::collections::BinaryHeap<StreamHeapEntry>,
     seen: std::collections::HashSet<(u32, u64)>,
@@ -101,26 +104,15 @@ impl RowCollector {
             )));
         }
         for (row, rec) in bytes.as_chunks::<12>().0.iter().enumerate() {
-            let vector_id = u64::from_le_bytes(rec[..8].try_into().expect("8-byte id"));
-            if !self.seen.insert((shard as u32, vector_id)) {
-                continue;
-            }
-            let entry = StreamHeapEntry(MergedHit {
-                vector_id,
+            let hit = MergedHit {
+                vector_id: u64::from_le_bytes(rec[..8].try_into().expect("8-byte id")),
                 shard: shard as u32,
                 score: f32::from_le_bytes(rec[8..12].try_into().expect("4-byte score")),
-            });
-            if self.heap.len() == k as usize {
-                if cmp_hits(&entry.0, &self.heap.peek().expect("heap is full").0)
-                    != std::cmp::Ordering::Less
-                {
-                    continue;
-                }
-                let dropped = self.heap.pop().expect("heap is full").0;
-                self.release(dropped);
-            }
-            self.hold(&entry.0, batch.identities.get(row))?;
-            self.heap.push(entry);
+            };
+            let identity = batch.identities.get(row);
+            let identity =
+                identity.map(|identity| (!identity.document_key.is_empty()).then_some(identity));
+            self.offer(hit, identity, k)?;
         }
         let full = self.is_full(k);
         Ok(super::stream_run::BatchUpdate {
@@ -129,17 +121,40 @@ impl RowCollector {
         })
     }
 
+    /// Hold `hit` when it is new and ranks inside the top `k`. `identity`
+    /// is the one it arrived with, `Some(None)` for a row with no imported
+    /// identity, and `None` on a stream without inline identities.
+    fn offer(
+        &mut self,
+        hit: MergedHit,
+        identity: Option<Option<&crate::pb::DocumentIdentity>>,
+        k: u32,
+    ) -> Result<(), Status> {
+        if !self.seen.insert((hit.shard, hit.vector_id)) {
+            return Ok(());
+        }
+        if self.heap.len() == k as usize {
+            if cmp_hits(&hit, &self.heap.peek().expect("heap is full").0)
+                != std::cmp::Ordering::Less
+            {
+                return Ok(());
+            }
+            let dropped = self.heap.pop().expect("heap is full").0;
+            self.release(dropped);
+        }
+        if let Some(identity) = identity {
+            self.hold(&hit, identity.cloned())?;
+        }
+        self.heap.push(StreamHeapEntry(hit));
+        Ok(())
+    }
+
     /// Keep the identity a row arrived with for as long as the row is held.
-    /// An empty document key says the row has no imported identity.
     fn hold(
         &mut self,
         hit: &MergedHit,
-        identity: Option<&crate::pb::DocumentIdentity>,
+        identity: Option<crate::pb::DocumentIdentity>,
     ) -> Result<(), Status> {
-        let Some(identity) = identity else {
-            return Ok(());
-        };
-        let identity = (!identity.document_key.is_empty()).then(|| identity.clone());
         if let Some(identity) = &identity {
             crate::source_archive::validate_identity(identity, identity.chunk_ordinal).map_err(
                 |_| {
@@ -157,6 +172,37 @@ impl RowCollector {
             }
         }
         self.identities.insert((hit.shard, hit.vector_id), identity);
+        Ok(())
+    }
+
+    /// Take every row of `shard` out of the collection, each with the
+    /// identity it arrived with, and forget which of its rows were seen:
+    /// another copy of the shard numbers its rows on its own.
+    pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
+        let shard = shard as u32;
+        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.heap)
+            .into_iter()
+            .partition(|entry| entry.0.shard == shard);
+        self.heap = kept.into_iter().collect();
+        self.seen.retain(|(of, _)| *of != shard);
+        taken
+            .into_iter()
+            .map(|entry| {
+                let key = (entry.0.shard, entry.0.vector_id);
+                let identity = self.identities.remove(&key);
+                if let Some(Some(identity)) = &identity {
+                    self.identity_bytes -= prost::Message::encoded_len(identity);
+                }
+                (entry.0, identity)
+            })
+            .collect()
+    }
+
+    /// Put back rows [`Self::take_shard`] took.
+    pub(super) fn restore(&mut self, rows: Vec<HeldRow>, k: u32) -> Result<(), Status> {
+        for (hit, identity) in rows {
+            self.offer(hit, identity.as_ref().map(Option::as_ref), k)?;
+        }
         Ok(())
     }
 

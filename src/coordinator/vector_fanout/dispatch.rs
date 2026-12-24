@@ -66,16 +66,13 @@ pub(in crate::coordinator) enum CopiesAsked<'a> {
     Both,
     /// The copy that answered an earlier pass first, then the other.
     AfterPass(&'a AnsweredBy),
-    /// The primary alone, for a pass whose rows join those of a streamed
-    /// fan-out, which asks no replica.
-    Primaries,
 }
 
 impl CopiesAsked<'_> {
     fn first(self, shard: u32) -> Leg {
         match self {
             Self::AfterPass(answered_by) => answered_by.get(&shard).copied(),
-            Self::Both | Self::Primaries => None,
+            Self::Both => None,
         }
         .unwrap_or(Leg::Primary)
     }
@@ -409,12 +406,8 @@ impl CoordinatorServiceImpl {
                 continue;
             }
             let primary = self.node_client(&self.node_addrs[shard])?;
-            let replica = match self.replica_addrs.get(shard).and_then(|r| r.as_deref()) {
-                Some(addr) if !matches!(asked, CopiesAsked::Primaries) => {
-                    Some(self.node_client(addr)?)
-                }
-                _ => None,
-            };
+            let replica = self.replica_addrs.get(shard).and_then(|r| r.as_deref());
+            let replica = replica.map(|addr| self.node_client(addr)).transpose()?;
             let first = asked.first(shard as u32);
             let copies = alone.copies((shard as u32, first), primary, replica);
             let ctx = ctx.clone();

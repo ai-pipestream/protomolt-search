@@ -200,39 +200,50 @@ async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_dropped() {
     }
 }
 
-/// Streams ask primaries only, and their seed pass must too: a hedge that
-/// would win it against a slow primary is never fired, and a primary that
-/// is away for the seed is a lost shard, not a replica's rows beside its own.
+/// The same three ways on the streamed route: a stream scans the copy that
+/// answered its seed, a hedge that won it or a replica that took over, and
+/// when that copy fails, the other's answer has nothing of the seed's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_streams_seed_pass_asks_no_replica() {
+async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
     let limits = FanoutLimits {
         hedge_delay: Some(Duration::from_millis(5)),
         ..Default::default()
     };
-    let streamed = shards.both().with_limits(limits).with_stream_search(true);
-    let only = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
+    let hedged = shards.both().with_limits(limits).with_stream_search(true);
+    let both = shards.both().with_stream_search(true);
+    let replica = shards.replica_only().with_stream_search(true);
+    let primary = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
         .with_stream_search(true);
+    let faults = &shards.primary_faults;
     for q in 0..6 {
         let ask = seeded_request(&query_vector(q), Some(true));
-        let want = search(&only, ask.clone()).await;
-        let slow = Duration::from_millis(60);
-        shards.primary_faults.slow_start("SearchShard", slow);
-        let answer = search(&streamed, ask.clone()).await;
-        shards.primary_faults.heal();
-        check_whole("slow", &answer);
-        check_cap("slow", &answer, false);
+        let want = search(&replica, ask.clone()).await;
+        faults.slow_start("SearchShard", Duration::from_secs(20));
+        let answer = search(&hedged, ask.clone()).await;
+        faults.heal();
+        check_whole("hedge", &answer);
+        check_cap("hedge", &answer, false);
         assert_eq!(answer.status, QueryStatus::Success as i32, "q{q}");
         assert_eq!(documents(&answer.hits), documents(&want.hits), "q{q}");
 
-        let faults = &shards.primary_faults;
         faults.refuse_next("SearchShard", 1, Code::Unavailable);
-        let answer = search(&streamed, ask).await;
-        check_whole("away", &answer);
+        let answer = search(&both, ask.clone()).await;
+        check_whole("failover", &answer);
+        check_cap("failover", &answer, false);
         assert_eq!(answer.status, QueryStatus::Warn as i32, "q{q}");
-        assert_eq!(answer.issues[0].stage(), QueryStage::DenseSeed);
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "q{q}");
+
+        let want = search(&primary, local_only(&ask)).await;
+        faults.refuse_next("SearchShard", 1, Code::Unavailable);
+        let lost = &shards.replica_faults;
+        lost.refuse("StreamSearch", Code::Unavailable);
+        let answer = search(&both, ask).await;
+        lost.heal();
+        check_whole("back to the primary", &answer);
+        check_cap("back to the primary", &answer, true);
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "q{q}");
     }
-    assert_eq!(shards.replica_faults.calls("SearchShard"), 0);
 }
 
 /// A shard with one copy that is gone after the seed backs no cap either:

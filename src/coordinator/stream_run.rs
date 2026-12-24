@@ -92,6 +92,28 @@ impl StreamCollector {
         }
     }
 
+    /// Take every row of `shard` out, for a failover to its other copy.
+    fn take_shard(&mut self, shard: usize) -> Stash {
+        match self {
+            Self::Rows(rows) => Stash::Rows(rows.take_shard(shard)),
+            Self::Parents(parents) => Stash::Parents(parents.take_shard(shard)),
+        }
+    }
+
+    /// Put back what [`Self::take_shard`] took.
+    fn restore(&mut self, stash: Stash, k: u32) -> Result<(), Status> {
+        match (self, stash) {
+            (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held, k),
+            (Self::Parents(parents), Stash::Parents(held)) => {
+                parents.restore(held);
+                Ok(())
+            }
+            _ => Err(Status::internal(
+                "a stash restored into another kind of collector",
+            )),
+        }
+    }
+
     fn publish(&self, coordinator: &CoordinatorServiceImpl, fingerprint: &str) {
         if let Self::Rows(rows) = self {
             coordinator.publish_progress(
@@ -99,6 +121,23 @@ impl StreamCollector {
                 rows.snapshot(),
                 fingerprint.to_string(),
             );
+        }
+    }
+}
+
+/// A failed-over shard's rows from the copy that failed, set aside: each
+/// copy numbers its rows on its own, so the answer takes the shard's rows
+/// from one copy only.
+enum Stash {
+    Rows(Vec<super::stream_search::HeldRow>),
+    Parents(Vec<super::stream_collapse::HeldChunk>),
+}
+
+impl Stash {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Rows(rows) => rows.is_empty(),
+            Self::Parents(chunks) => chunks.is_empty(),
         }
     }
 }
@@ -125,6 +164,19 @@ struct StreamCompletion {
     /// Shards this fan-out went on without: the error each was given up
     /// for, and how long it had been given.
     lost: Vec<Option<(Status, Duration)>>,
+    /// Shards whose other copy the fan-out asked, with the error of the
+    /// copy it had opened first: the primary, or the replica that answered
+    /// the seed pass.
+    failed_over: Vec<Option<Status>>,
+    /// Shards whose replica answers for them.
+    by_replica: Vec<bool>,
+    /// Per failed-over shard, the failed copy's rows set aside until the
+    /// other copy sends anything.
+    stashed: Vec<Option<Stash>>,
+    /// Per failed-over shard, whether the rows set aside had
+    /// already raised a floor the other shards pruned under: without them
+    /// the answer may be short.
+    pruned_with: Vec<bool>,
     /// Shards the fan-out asked.
     asked: Vec<bool>,
     remaining: usize,
@@ -158,6 +210,10 @@ impl StreamCompletion {
             terminal: summaries.clone(),
             summaries,
             lost: vec![None; n_nodes],
+            failed_over: vec![None; n_nodes],
+            by_replica: vec![false; n_nodes],
+            stashed: (0..n_nodes).map(|_| None).collect(),
+            pruned_with: vec![false; n_nodes],
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
@@ -165,6 +221,14 @@ impl StreamCompletion {
             colocation: crate::colocation::FleetColocation::new(n_nodes, Some(&ruled_out)),
             skipped: None,
         }
+    }
+
+    /// The shards the fan-out opens on their replica.
+    fn on_replicas_of(mut self, shards: &[u32]) -> Self {
+        for shard in shards {
+            self.by_replica[*shard as usize] = true;
+        }
+        self
     }
 
     /// Keep the skip set the fan-out opens by, for the evidence.
@@ -274,7 +338,8 @@ impl StreamQuery<'_> {
             self.collapse,
             self.filters,
             self.identity_limits(timeout_ms),
-        )?;
+        )?
+        .with_replica_failover();
         if self.collapse {
             Ok(open)
         } else {
@@ -301,19 +366,20 @@ impl CoordinatorServiceImpl {
         }
         self.ensure_shard_vector_rows().await?;
         let Some(seeded) = self.stream_seed(query).await? else {
-            let mut run = self.start_stream_run(query, None)?;
+            let mut run = self.start_stream_run(query, None, &[])?;
             run.collect(self).await?;
             return run.finish(self).await;
         };
-        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded))?;
+        let on_replica = seeded.on_replica();
+        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &on_replica)?;
         run.collect(self).await?;
         if run.stood_by(&seeded) {
             let mut result = run.finish(self).await?;
             seeded.complete(&mut result);
             return Ok(result);
         }
-        run.drop_answer(self);
-        let mut again = self.start_stream_run(query, None)?;
+        let on_replica = run.drop_answer(self);
+        let mut again = self.start_stream_run(query, None, &on_replica)?;
         again.collect(self).await?;
         let mut result = again.finish(self).await?;
         result.seeded_cap_dropped = true;
@@ -321,14 +387,16 @@ impl CoordinatorServiceImpl {
     }
 
     /// Open the streams of one run of `query`, whose collector starts with
-    /// the rows of its seed pass when it had one.
+    /// the rows of its seed pass when it had one. The shards `on_replica`
+    /// are asked through their replica first.
     fn start_stream_run<'q>(
         &self,
         query: StreamQuery<'q>,
         seeded: Option<&SeededStream>,
+        on_replica: &[u32],
     ) -> Result<StreamRun<'q>, Status> {
         let timeout_ms = self.identity_window_ms();
-        let open = query.open_context(timeout_ms)?;
+        let open = query.open_context(timeout_ms)?.on_replicas_of(on_replica);
         // The request's one reading of `shard_pruning`: the open, the
         // completion state and the evidence all take this mask.
         #[cfg(test)]
@@ -355,12 +423,13 @@ impl CoordinatorServiceImpl {
             },
             query.initial_floor,
         )
+        .on_replicas_of(on_replica)
         .opened_by(mask.as_ref());
-        let fanout = self.open_stream_context(open, mask.as_ref())?;
         let mut collector = StreamCollector::new(query.k, query.collapse);
         if let Some(seeded) = seeded {
             collector.seed(&seeded.seed.replies, query.k)?;
         }
+        let fanout = self.open_stream_context(open, mask.as_ref())?;
         Ok(StreamRun {
             query,
             fanout,

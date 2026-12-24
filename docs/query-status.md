@@ -52,6 +52,7 @@ BM25 rounds fail.
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
+| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the answer holds fewer than `k` rows because the second copy's graph walk missed a row the first copy's had found. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -108,18 +109,30 @@ both were, and as unavailable in every other case. A primary that reports
 
 A replica answers for its primary in two kinds of call.
 
-The first is the unary vector search of a request that is not pinned: a
-plain `Search` on a coordinator without `stream_search`, collapsing or not,
-and the vector leg of a cascade. The replica is asked for the same search
-once the primary has failed, or beside a primary that is slower than the
-hedge delay. The backend read that opens such a `Search` asks the replica of
-a primary that fails on its own too, without a hedge, and reports the
-failover under `QUERY_STAGE_ADMISSION`. A cascade has no backend read. On a
-coordinator with `stream_search` the backend read asks primaries only, as
-the streamed fan-out after it and the seed pass of a `SEEDED_CAP` stream do.
-The main pass of a unary `SEEDED_CAP` search asks the copy of each shard
-that answered its seed pass first, primary or replica, and the other copy by
-the same rule (`docs/hnsw.md`).
+The first is the vector search of a request that is not pinned: a plain
+`Search`, collapsing or not, unary or streamed (on a coordinator with
+`stream_search`), and the vector leg of a cascade. On the unary route the
+replica is asked for the same search once the primary has failed, or beside
+a primary that is slower than the hedge delay. On the streamed route the
+replica is asked once the primary has failed, before it sent anything or in
+the middle of its scan. It runs the whole scan again from the floor the
+request had reached. A row id is a physical locator that each copy numbers
+on its own, so the answer takes the shard's rows from one copy only: the
+rows the primary sent are set aside, and the replica sends again each one
+the answer held. They come back only if the replica fails before sending
+anything, since floors they raised have already pruned other shards. A
+replica that fails after sending leaves its own rows, and when a floor had
+already been shared, the loss of the shard comes with a
+`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. On either route the
+main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
+its seed pass first, primary or replica, so the seed's rows and the scanned
+rows carry one copy's ids. If the other copy answers after all, the pass
+runs again without anything of the seed's (`docs/hnsw.md`). A request that
+refuses a partial answer fails. The streamed route has no hedge yet: a slow
+primary is waited for until the shard timeout, and then the shard is lost.
+The backend read that opens a `Search` asks the replica of a primary that
+fails on its own too, without a hedge, and reports the failover under
+`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the

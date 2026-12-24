@@ -45,6 +45,8 @@ mod seeded_cap;
 mod seeded_cap_cost;
 #[path = "hnsw/seeded_changes.rs"]
 mod seeded_changes;
+#[path = "hnsw/seeded_failover.rs"]
+mod seeded_failover;
 #[path = "hnsw/seeded_pass.rs"]
 mod seeded_pass;
 #[path = "hnsw/seeded_update_cost.rs"]
