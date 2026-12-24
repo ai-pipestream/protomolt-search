@@ -9,7 +9,8 @@
 //!
 //! Sizes come from the environment: `PROFILE_ROWS` (rows per shard),
 //! `PROFILE_DIM`, `PROFILE_QUERIES`, `PROFILE_SHARDS`, `PROFILE_KS`
-//! (comma separated), `PROFILE_ROUTE` (`both`, `unary`, `stream`).
+//! (comma separated), `PROFILE_ROUTE` (`both`, `unary`, `stream`),
+//! `PROFILE_CLAMP_MIN` (the request's `floor_clamp_min`).
 //! `cargo test --release --test hnsw stream_profile -- --ignored --nocapture --test-threads=1`
 
 use super::*;
@@ -211,6 +212,9 @@ async fn stream_profile_fleet() {
             floor_prune: Some(true),
             floor_k: Some(k as u32),
             floor_prune_mode: FloorPruneMode::LocalOnly,
+            floor_clamp_min: std::env::var("PROFILE_CLAMP_MIN")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             ..Default::default()
         };
         let mut unary = RouteCase::default();
