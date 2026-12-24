@@ -137,13 +137,19 @@ impl StreamCompletion {
                     };
                     coordinator.lose_shard_keeping(shard, QueryStage::Dense, error, keeping);
                 }
-                (None, Some(summary)) => coordinator.shard_answered(ShardReport {
-                    shard,
-                    stage: QueryStage::Dense,
-                    by_replica: false,
-                    rows: summary.emitted,
-                    elapsed,
-                }),
+                (None, Some(summary)) => {
+                    let primary_error = self.failed_over[shard].as_ref();
+                    if let Some(primary_error) = primary_error {
+                        coordinator.shard_failed_over(shard, QueryStage::Dense, primary_error);
+                    }
+                    coordinator.shard_answered(ShardReport {
+                        shard,
+                        stage: QueryStage::Dense,
+                        by_replica: primary_error.is_some(),
+                        rows: summary.emitted,
+                        elapsed,
+                    });
+                }
                 (None, None) => {}
             }
         }

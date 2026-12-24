@@ -76,8 +76,35 @@ impl StreamRun<'_> {
         shard: usize,
         error: Status,
     ) -> Result<(), Status> {
+        if self.fail_over(shard, &error) {
+            return Ok(());
+        }
+        let error = self.copy_error(shard, &error);
         coordinator.shard_failed(shard, &error);
         self.go_on_without(coordinator, shard, error)
+    }
+
+    /// Ask the replica of a primary that failed while it was still
+    /// scanning, as the unary fan-out does: not for a refusal, and only
+    /// once. The replica starts at the floor shared so far.
+    fn fail_over(&mut self, shard: usize, error: &Status) -> bool {
+        let asked = self.completion.scanning(shard)
+            && self.completion.failed_over[shard].is_none()
+            && crate::query_status::replica_may_answer(error)
+            && self.fanout.fail_over(shard, self.completion.last_floor);
+        if asked {
+            self.completion.failed_over[shard] = Some(error.clone());
+        }
+        asked
+    }
+
+    /// The error a shard ends with: a replica's failure, or its timeout,
+    /// is weighed with the primary's failure that sent the fan-out to it.
+    fn copy_error(&self, shard: usize, error: &Status) -> Status {
+        match &self.completion.failed_over[shard] {
+            Some(primary) => crate::query_status::both_failed(shard as u32, primary, error),
+            None => error.clone(),
+        }
     }
 
     /// Go on without a failed shard when the request allows that for this
@@ -117,7 +144,8 @@ impl StreamRun<'_> {
             }
         }
         for shard in self.mark_late(coordinator, &error, None) {
-            self.go_on_without(coordinator, shard, error.clone())?;
+            let error = self.copy_error(shard, &error);
+            self.go_on_without(coordinator, shard, error)?;
         }
         Ok(())
     }
@@ -134,7 +162,7 @@ impl StreamRun<'_> {
             .filter(|shard| Some(*shard) != ended && self.completion.scanning(*shard))
             .collect();
         for shard in &late {
-            coordinator.shard_failed(*shard, error);
+            coordinator.shard_failed(*shard, &self.copy_error(*shard, error));
         }
         late
     }

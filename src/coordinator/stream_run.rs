@@ -115,6 +115,8 @@ struct StreamCompletion {
     /// Shards this fan-out went on without: the error each was given up
     /// for, and how long it had been given.
     lost: Vec<Option<(Status, Duration)>>,
+    /// Shards whose replica the fan-out asked, with the primary's error.
+    failed_over: Vec<Option<Status>>,
     /// Shards the fan-out asked.
     asked: Vec<bool>,
     remaining: usize,
@@ -148,6 +150,7 @@ impl StreamCompletion {
             terminal: summaries.clone(),
             summaries,
             lost: vec![None; n_nodes],
+            failed_over: vec![None; n_nodes],
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
@@ -264,7 +267,8 @@ impl StreamQuery<'_> {
             self.collapse,
             self.filters,
             self.identity_limits(timeout_ms),
-        )?;
+        )?
+        .with_replica_failover();
         if self.collapse {
             Ok(open)
         } else {

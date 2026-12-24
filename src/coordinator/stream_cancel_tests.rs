@@ -30,6 +30,7 @@ fn fanout_over(
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
+        failovers: vec![None],
     }
 }
 
@@ -100,6 +101,7 @@ async fn identity_budget_applies_to_the_combined_reply_from_multiple_children() 
     fanout.floor_txs.push(Some(second_tx));
     fanout.udp_lanes.push(None);
     fanout.reader_aborts.push(None);
+    fanout.failovers.push(None);
     let scan = StreamSearchSummary {
         status: crate::pb::QueryStatus::Success as i32,
         emitted: 1,

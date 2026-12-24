@@ -28,6 +28,9 @@ pub(crate) struct StreamFanout {
     /// The request in whose health record a shard that fails or times out
     /// on this fan-out is marked.
     pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
+    /// Per shard, its replica, until the fan-out asks it or no longer needs
+    /// it (`failover.rs`).
+    pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
@@ -131,6 +134,7 @@ impl StreamFanout {
     pub(crate) fn mark_completed(&mut self, shard: usize) {
         self.floor_txs[shard] = None;
         self.udp_lanes[shard] = None;
+        self.failovers[shard] = None;
     }
 
     /// Wait until the read barrier has settled: opened, or closed by a
@@ -156,6 +160,7 @@ impl StreamFanout {
             });
         }
         self.udp_lanes[shard] = None;
+        self.failovers[shard] = None;
         if let Some(reader) = self.reader_aborts[shard].take() {
             reader.abort();
         }

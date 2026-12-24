@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod failover;
 mod fanout;
 mod identities;
 mod open;
