@@ -95,7 +95,10 @@ and the request's `filter` and `geo_filters`, resolved by the same code as
 the filter bitmaps, under one shard read lock checked against the claimed
 version. Rows outside the document store (vector-only rows) are admitted
 only when nothing restricts membership. The shard walks its stored rows'
-lineage once per request, whatever the number of parents.
+lineage once per request, whatever the number of parents: about 30 ns per
+stored row in a release build (63 ms at 2,000,000 rows), measured by
+`examples/expand_parents_walk.rs`. A parent-to-rows index is needed before
+this is fit for fleet-sized shards.
 
 Each parent reports its exact admitted count. Above the required
 `max_rows_per_parent` it lists no rows, so a caller can refuse an oversized
