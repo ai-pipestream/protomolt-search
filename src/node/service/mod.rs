@@ -308,6 +308,11 @@ impl NodeServiceImpl {
             )));
         }
         validate_column_tables(&self.config).map_err(Status::failed_precondition)?;
+        #[cfg(test)]
+        if let Some(path) = self.config.index_path.as_deref() {
+            use crate::compaction::segment_staging_hook::{run_in_call, Point};
+            run_in_call(Point::IngestAllowed, self, path)?;
+        }
         if self
             .ingest_busy
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)

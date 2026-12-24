@@ -21,12 +21,12 @@ fn document(row: u64) -> AddDocumentsRequest {
     }
 }
 
-async fn add_document(client: &mut Client, row: u64) {
+pub(super) async fn add_document(client: &mut Client, row: u64) {
     let request = keyed(vec![document(row)], &[key_of(row)]);
     client.add_documents(request).await.unwrap();
 }
 
-async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
+pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
     let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32);
     let request = keyed(vec![vector], &[key_of(row)]);
     client.add_vectors(request).await.map(|_| ())
@@ -52,7 +52,7 @@ async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] 
 }
 
 /// The split with its children built and tailed, and a client of its source.
-async fn tailed<'a>(
+pub(super) async fn tailed<'a>(
     agent: &NodeAgent,
     planned: &'a (PlacementAction, ClusterPlan),
 ) -> (Split<'a>, Client) {
@@ -63,7 +63,7 @@ async fn tailed<'a>(
 }
 
 /// The fence stays on, and the children have every row of the source.
-async fn assert_drains(agent: &NodeAgent, split: &mut Split<'_>, rows: u64) {
+pub(super) async fn assert_drains(agent: &NodeAgent, split: &mut Split<'_>, rows: u64) {
     let source = agent.fence_and_drain(split).await.unwrap();
     assert!(split.source.node.ingest_fence().is_some() && split.state.fenced);
     assert_eq!((source.num_vectors, source.document_slots), (rows, rows));
