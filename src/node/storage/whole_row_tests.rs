@@ -1,7 +1,7 @@
 //! A row that has its document and not yet its vector, met by a flush that
 //! nobody asked for. The row stays open, and its vector still finds it.
 
-use super::read_log::append_row;
+use super::read_log::{append_row, end_of_log};
 use super::*;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::wal::{wal_record::Op, WalRecord};
@@ -61,11 +61,6 @@ impl Fixture {
         let directory = self.crash();
         (NodeServiceImpl::open(config, None).unwrap(), directory)
     }
-}
-
-fn end_of_log(node: &NodeServiceImpl) -> u64 {
-    let guard = read_shard(&node.state);
-    guard.wal.as_ref().expect("a logged shard").high_watermark()
 }
 
 /// Rows, live rows and deleted rows of the prefix.

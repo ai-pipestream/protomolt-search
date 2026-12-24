@@ -29,6 +29,16 @@ fn delete(node: &NodeServiceImpl, row: u64) {
         .unwrap();
 }
 
+pub(super) fn end_of_log(node: &NodeServiceImpl) -> u64 {
+    let guard = read_shard(&node.state);
+    guard.wal.as_ref().unwrap().high_watermark()
+}
+
+fn flush_log(node: &NodeServiceImpl) {
+    let mut guard = write_shard(&node.state);
+    guard.wal.as_mut().unwrap().flush().unwrap();
+}
+
 /// What a reader of the log gets after `after_clock`: the texts of the
 /// documents, and the frame that describes the shard at their end.
 async fn read_log(node: &NodeServiceImpl, after_clock: u64) -> (Vec<String>, ReadWalResponse) {
@@ -82,9 +92,7 @@ async fn a_reader_of_the_log_gets_no_row_that_a_crash_takes_back() {
 
     let vector = fixture.vector.clone();
     let config = fixture.config.clone();
-    let mut guard = write_shard(&fixture.node.state);
-    guard.wal.as_mut().expect("a logged shard").flush().unwrap();
-    drop(guard);
+    flush_log(&fixture.node);
     let directory = fixture.crash();
     let node = NodeServiceImpl::open(config, None).unwrap();
     append_row(&node, "second".into(), Some(vector));
@@ -101,9 +109,7 @@ async fn a_reader_of_the_log_gets_no_row_that_a_crash_takes_back() {
 async fn a_reader_ahead_of_the_last_seal_has_to_come_back() {
     let fixture = Fixture::new();
     append_row(&fixture.node, "first".into(), Some(fixture.vector.clone()));
-    let guard = read_shard(&fixture.node.state);
-    let first = guard.wal.as_ref().unwrap().high_watermark();
-    drop(guard);
+    let first = end_of_log(&fixture.node);
     let index_path = fixture.config.index_path.clone().unwrap();
     let vector = fixture.vector.clone();
     segment_staging_hook::install_at(Point::FlushSealed, index_path, move |node| {
