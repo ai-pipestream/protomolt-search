@@ -48,6 +48,7 @@ impl NodeServiceImpl {
         })?;
         let guard = crate::node::read_shard(&self.state);
         guard.check_index_owned_write()?;
+        guard.check_rows_are_back()?;
         if guard.pending_compaction.is_some() {
             return Err(Status::failed_precondition(
                 "a compaction cutover is pending its closing flush on this shard; call Flush",

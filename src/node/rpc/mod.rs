@@ -17,6 +17,8 @@ trait RequestLeg<M>: Stream<Item = Result<M, Status>> + Unpin {}
 
 impl<M, S: Stream<Item = Result<M, Status>> + Unpin> RequestLeg<M> for S {}
 
+/// A call that changes the shard first waits until the rows are back that the
+/// last stop kept in the log.
 #[tonic::async_trait]
 impl NodeService for NodeServiceImpl {
     type SearchShardStream =
@@ -100,6 +102,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::ApplyWalBindingRequest>,
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_apply_wal_binding(request).await
     }
 
@@ -107,6 +110,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::CompactShardRequest>,
     ) -> Result<Response<crate::pb::CompactShardResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_compact_shard(request).await
     }
 
@@ -135,6 +139,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<ConfigureVectorBackendRequest>,
     ) -> Result<Response<ConfigureVectorBackendResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_configure_vector_backend(request).await
     }
 
@@ -142,6 +147,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_add_vectors(request).await
     }
 
@@ -149,6 +155,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<FlushRequest>,
     ) -> Result<Response<FlushResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_flush(request).await
     }
 
@@ -177,6 +184,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<InstallSnapshotFromRequest>,
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_install_snapshot_from(request).await
     }
 
@@ -184,6 +192,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddDocumentsRequest>>,
     ) -> Result<Response<AddDocumentsResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_add_documents(request).await
     }
 
@@ -191,6 +200,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_delete_documents(request).await
     }
 
@@ -198,6 +208,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_commit_replacements(request).await
     }
 
@@ -205,6 +216,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_ingest_mapped(request).await
     }
 

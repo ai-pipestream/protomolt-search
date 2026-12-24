@@ -1,0 +1,257 @@
+//! The rows an orderly stop leaves unsealed, kept in the log for the next
+//! start.
+//!
+//! An open cuts the log back to its last durable point, because after a
+//! crash the clients send again what they sent since the last flush. After
+//! an orderly stop nobody does. The stop has every record on disk and says
+//! so in a note beside them; the open then keeps those records, and the
+//! node applies them again before it takes another write.
+//!
+//! The note names the last record by its clock and by the checksum of its
+//! frame. A build that does not know the note cuts the records and logs
+//! others at their clocks, and the note does not describe that log.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::fence::FenceLedger;
+use super::merge::{Merge, Position};
+use super::writer::WalWriter;
+use crate::pb::wal::{wal_record, LoggedAddVectors, WalRecord};
+
+/// The last record that a stop kept.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    clock: u64,
+    crc32: u32,
+}
+
+/// Where a stop leaves its note, inside a generation directory.
+pub(crate) fn note_path(gen_dir: &Path) -> PathBuf {
+    gen_dir.join("kept-rows.toml")
+}
+
+fn read_note(gen_dir: &Path) -> io::Result<Option<Note>> {
+    let path = note_path(gen_dir);
+    let unreadable = |error: String| {
+        let refusal = format!(
+            "{} says which rows the last stop kept in the log and cannot be read: {error}. \
+             Restore the file, or remove it to go on without those rows",
+            path.display()
+        );
+        io::Error::new(io::ErrorKind::InvalidData, refusal)
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|error| unreadable(error.to_string())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unreadable(error.to_string())),
+    }
+}
+
+/// Durable when this returns, and never half of a note.
+fn write_note(gen_dir: &Path, note: &Note) -> io::Result<()> {
+    let path = note_path(gen_dir);
+    let next = path.with_extension("toml.tmp");
+    let text = toml::to_string(note).map_err(io::Error::other)?;
+    let mut file = std::fs::File::create(&next)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&next, &path)?;
+    crate::postings::fsync_parent(&path)
+}
+
+/// Remove a note that says nothing about the log any more.
+pub(super) fn remove_note(gen_dir: &Path) -> io::Result<()> {
+    let path = note_path(gen_dir);
+    match std::fs::remove_file(&path) {
+        Ok(()) => crate::postings::fsync_parent(&path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// How many rows a vector record holds.
+pub(crate) fn rows_of(vectors: &LoggedAddVectors) -> u64 {
+    vectors.batch.as_ref().map_or(0, |batch| {
+        batch.vectors.len() as u64 / u64::from(batch.dim.max(1))
+    })
+}
+
+/// The records behind the durable point that a reopened log still holds,
+/// and what they add to the shard.
+#[derive(Debug)]
+pub(crate) struct KeptRows {
+    /// Where each file goes on behind the durable point.
+    files: Vec<(PathBuf, Position)>,
+    after: u64,
+    through: u64,
+    crc32: u32,
+    /// The id of the shard's first row, and how many rows its catalog seals.
+    slot_offset: u64,
+    sealed_rows: u64,
+    /// The id behind the last vector and the one behind the last document;
+    /// 0 for a kind that is not among them.
+    vector_tip: u64,
+    document_tip: u64,
+    deleted: Vec<u64>,
+    ledger: FenceLedger,
+    /// The process ends: they stay what they are until the next one.
+    stay: bool,
+}
+
+impl KeptRows {
+    /// What the last stop kept of the log in `gen_dir`, whose durable point
+    /// is at clock `after` and at these positions of its `files`; and how
+    /// far each file then goes. The catalog seals `sealed_rows` rows from
+    /// `slot_offset` on. `None` without a note, and with one that does not
+    /// describe this log.
+    pub(super) fn find(
+        gen_dir: &Path,
+        files: Vec<(PathBuf, Position)>,
+        after: u64,
+        (slot_offset, sealed_rows): (u64, u64),
+    ) -> io::Result<Option<(Self, Vec<Position>)>> {
+        let Some(note) = read_note(gen_dir)?.filter(|note| note.clock > after) else {
+            return Ok(None);
+        };
+        let mut merge = Merge::open(files.clone(), after)?;
+        let mut kept = Self {
+            files,
+            after,
+            through: note.clock,
+            crc32: note.crc32,
+            slot_offset,
+            sealed_rows,
+            vector_tip: 0,
+            document_tip: 0,
+            deleted: Vec::new(),
+            ledger: FenceLedger::reopened(after, sealed_rows),
+            stay: false,
+        };
+        while let Some(record) = merge.next_through(note.clock)? {
+            kept.track(record);
+        }
+        if merge.last() != (note.clock, note.crc32) {
+            eprintln!(
+                "wal: {} names rows that this log does not hold; an older build has written to \
+                 it since, and they are gone",
+                note_path(gen_dir).display()
+            );
+            return Ok(None);
+        }
+        kept.ledger.synced_through(note.clock);
+        Ok(Some((kept, merge.positions())))
+    }
+
+    fn track(&mut self, record: WalRecord) {
+        let Some(op) = record.op else { return };
+        match &op {
+            wal_record::Op::AddDocuments(add) => {
+                self.document_tip = add.first_id + add.documents.len() as u64;
+            }
+            wal_record::Op::AddVectors(add) => self.vector_tip = add.first_id + rows_of(add),
+            wal_record::Op::DeleteDocument(delete) => self.deleted.push(delete.doc_id),
+            _ => {}
+        }
+        self.ledger.record(record.clock, &op);
+    }
+
+    pub(super) fn take_ledger(&mut self) -> FenceLedger {
+        std::mem::take(&mut self.ledger)
+    }
+
+    /// The vectors and the document slots of the shard once the rows are
+    /// back; 0 for a kind that is not among them.
+    pub(crate) fn slots(&self) -> (u64, u64) {
+        let slots = |tip: u64| tip.saturating_sub(self.slot_offset);
+        (slots(self.vector_tip), slots(self.document_tip))
+    }
+
+    /// How many rows they are.
+    pub(crate) fn rows(&self) -> u64 {
+        let (vectors, documents) = self.slots();
+        vectors.max(documents).saturating_sub(self.sealed_rows)
+    }
+
+    /// The rows that the kept records delete, without those they replace.
+    pub(crate) fn deleted(&self) -> &[u64] {
+        &self.deleted
+    }
+
+    pub(crate) fn records(&self) -> io::Result<KeptRecords> {
+        Ok(KeptRecords {
+            merge: Merge::open(self.files.clone(), self.after)?,
+            through: self.through,
+        })
+    }
+}
+
+/// The kept records in the order they were logged.
+pub(crate) struct KeptRecords {
+    merge: Merge,
+    through: u64,
+}
+
+impl KeptRecords {
+    pub(crate) fn next(&mut self) -> io::Result<Option<WalRecord>> {
+        let record = self.merge.next_through(self.through)?;
+        let (clock, _) = self.merge.last();
+        if record.is_none() && clock != self.through {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the log ends at clock {clock}, before {}", self.through),
+            ));
+        }
+        Ok(record)
+    }
+}
+
+impl WalWriter {
+    /// Leave the rows that the shard has not applied again to the next
+    /// start. False when there are none.
+    pub(crate) fn leave_rows_for_the_next_start(&mut self) -> bool {
+        if let Some(kept) = self.kept.as_mut() {
+            kept.stay = true;
+        }
+        self.kept.is_some()
+    }
+
+    /// Keep every record of this log over the end of the process.
+    pub(crate) fn keep_for_the_next_start(&mut self) -> io::Result<()> {
+        if self.leave_rows_for_the_next_start() {
+            return Ok(());
+        }
+        self.flush()?;
+        let note = Note {
+            clock: self.high_watermark(),
+            crc32: self.last_crc,
+        };
+        write_note(&self.dir, &note)
+    }
+
+    /// The rows of the last stop that the shard has not applied again yet.
+    /// Until then the log takes no record: theirs are in it already, and
+    /// what came between them would replay in another order.
+    pub(crate) fn kept_rows(&self) -> Option<&KeptRows> {
+        self.kept.as_ref()
+    }
+
+    /// Go on behind the kept rows, which the shard has applied. False when
+    /// the process ends.
+    pub(crate) fn rows_are_back(&mut self) -> bool {
+        self.kept.take_if(|kept| !kept.stay);
+        self.kept.is_none()
+    }
+
+    pub(super) fn hold_kept(&mut self, kept: Option<KeptRows>) {
+        if let Some(kept) = &kept {
+            self.last_crc = kept.crc32;
+        }
+        self.kept = kept;
+    }
+}

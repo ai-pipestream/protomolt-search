@@ -1,6 +1,7 @@
 //! Startup attachment of preloaded stores and sidecars.
 
 use crate::node::*;
+use crate::wal::KeptRows;
 
 impl NodeServiceImpl {
     /// Attach a preloaded BM25 shard. The store's persisted mapped-plan
@@ -127,7 +128,9 @@ impl NodeServiceImpl {
     /// Retire again the rows the reopened log retired up to its durable
     /// point. A seal publishes its rows without rewriting the overlay, so
     /// the overlay on disk can miss a delete the log holds below that
-    /// point; the log is the record of it.
+    /// point; the log is the record of it. The rows that a stop kept in the
+    /// log can come with deletes too. A row that one of them replaces is
+    /// served until they are back.
     fn retire_logged_rows(
         &self,
         guard: &mut ShardState,
@@ -149,6 +152,13 @@ impl NodeServiceImpl {
                         self.config.slot_offset
                     )
                 })?;
+            live_docs.delete(slot as usize);
+        }
+        let kept = wal.kept_rows().map_or(&[][..], KeptRows::deleted);
+        let slots = kept
+            .iter()
+            .map(|id| id.wrapping_sub(self.config.slot_offset));
+        for slot in slots.filter(|slot| *slot < rows) {
             live_docs.delete(slot as usize);
         }
         Ok(())

@@ -48,7 +48,10 @@ fn config(index_path: &Path) -> NodeConfig {
 /// What the process of `node` does last in an orderly stop, and how many
 /// rows no segment holds then.
 pub(super) async fn rows_kept_by_a_stop(node: &NodeServiceImpl) -> u64 {
-    node.flush_before_exit().unwrap().1
+    let last = node.flush_before_exit().await;
+    last.flushed.unwrap();
+    last.kept.unwrap();
+    last.unsealed
 }
 
 pub(super) async fn health(shard: &Shard) -> HealthResponse {

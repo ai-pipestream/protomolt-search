@@ -123,7 +123,7 @@ impl NodeServiceImpl {
         tmp_dir: &Path,
         manifest: &RepositoryManifest,
     ) -> Result<InstallSnapshotResponse, Status> {
-        read_shard(&self.state).check_index_owned_write()?;
+        self.check_takes_writes(&read_shard(&self.state))?;
         repo::verify_artifacts(tmp_dir, manifest).map_err(Status::invalid_argument)?;
         if manifest.slot_offset != self.config.slot_offset {
             return Err(Status::failed_precondition(format!(

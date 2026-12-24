@@ -4,28 +4,15 @@ use crate::node::*;
 
 /// Shard health as of one durable WAL prefix, reported on the feed's last frame.
 struct PrefixHealth {
-    num_vectors: u64,
-    document_slots: u64,
-    live_docs: u64,
-    deleted_docs: u64,
+    rows: SealedRows,
     scoring_fingerprint: String,
 }
 
 impl PrefixHealth {
-    /// The rows the catalog seals. What was deleted after the flush marker
-    /// in force is live in the prefix that ends there; that includes every
-    /// delete of a row that is not sealed.
     fn of_sealed_rows(guard: &ShardState, slot_offset: u64) -> Self {
-        let rows = sealed_rows(guard);
-        let durable = durable_live_docs(guard, slot_offset);
-        let live_docs = durable.as_ref().unwrap_or(&guard.live_docs);
-        let deleted_docs = live_docs.deleted_count().min(rows);
         let index = guard.index.as_ref();
         Self {
-            num_vectors: index.map_or(0, |_| rows),
-            document_slots: guard.bm25.as_ref().map_or(0, |_| rows),
-            live_docs: rows - deleted_docs,
-            deleted_docs,
+            rows: SealedRows::of(guard, slot_offset),
             scoring_fingerprint: index
                 .map_or_else(String::new, |index| index.descriptor().scoring_fingerprint),
         }
@@ -102,10 +89,10 @@ fn spawn_wal_feed(
                 high_watermark,
                 record: Vec::new(),
                 completed: true,
-                num_vectors: health.num_vectors,
-                document_slots: health.document_slots,
-                live_docs: health.live_docs,
-                deleted_docs: health.deleted_docs,
+                num_vectors: health.rows.vectors,
+                document_slots: health.rows.documents,
+                live_docs: health.rows.live,
+                deleted_docs: health.rows.deleted,
                 scoring_fingerprint: health.scoring_fingerprint,
                 slot_offset,
             }))

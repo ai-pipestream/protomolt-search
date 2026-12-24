@@ -62,10 +62,16 @@ fn segment_sources(
     let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
         return Err(Status::internal("segment snapshot has no serving catalog"));
     };
-    sources.push((
-        format!("{CATALOG_DIR}/segments.json"),
-        root.join("segments.json"),
-    ));
+    let manifest = root.join("segments.json");
+    if !is_file_to_export(&manifest)? {
+        return Err(Status::failed_precondition(format!(
+            "a snapshot holds the sealed rows, and this shard has none yet: {} rows are not \
+             sealed. Send the vector that a document waits for, or call Flush to seal the \
+             documents as they are",
+            unsealed_rows(guard)
+        )));
+    }
+    sources.push((format!("{CATALOG_DIR}/segments.json"), manifest));
     // Compaction can stage new segments while the serving catalog is
     // pinned. Copy only its published artifacts, never staging files or
     // retired segments discovered by walking the directory tree.
@@ -96,7 +102,7 @@ fn segment_sources(
         ("vectors.f32", exact_vector_sidecar_path(index_path)),
         ("live-docs.bin", live_docs_sidecar_path(index_path)),
     ] {
-        if name == "vectors.f32" && guard.index.as_ref().is_some_and(VectorIndex::is_empty) {
+        if name == "vectors.f32" && !guard.index.as_ref().is_none_or(sealed_vectors_alone) {
             continue;
         }
         // A standalone image from before the first seal is obsolete
@@ -112,6 +118,13 @@ fn segment_sources(
         }
     }
     Ok(sources)
+}
+
+/// Whether the exact vectors beside the index are those of sealed rows. An
+/// index without a vector has none, and those of the tail go with its rows.
+fn sealed_vectors_alone(index: &VectorIndex) -> bool {
+    let tail = index.as_segmented().map_or(0, |index| index.tail().len());
+    !index.is_empty() && tail == 0
 }
 
 /// Whether a shard file is there to export. Only "not found" is absence:
@@ -186,9 +199,11 @@ impl NodeServiceImpl {
         }
     }
 
-    /// Export a consistent snapshot: flush, copy the current generation into
+    /// Export a consistent snapshot: flush, copy the sealed rows into
     /// `directory` under the seal mutex and shard read lock, and write the
-    /// snapshot manifest, retrying bounded flushes on intervening mutations.
+    /// snapshot manifest. A row that waits for its vector stays in the shard
+    /// as it is; the manifest says how many rows the snapshot lacks, and the
+    /// log brings them to a copy of it.
     pub fn export_snapshot_blocking(
         &self,
         directory: &Path,
@@ -215,24 +230,15 @@ impl NodeServiceImpl {
                 directory.display()
             )));
         }
-        self.flush_for_export()?;
+        self.flush_whole_rows()?;
         let started = std::time::Instant::now();
-        // Attempt 1 is lock-free. A seal writes with the shard lock free,
-        // so steady ingest can dirty a fresh tail during every seal and
-        // starve a flush-then-check loop forever; when that happens, one
-        // retry holds the mutation gate across its seal and copy, so
-        // appends pause for a single small seal instead.
+        // Attempt 1 is lock-free. A seal writes with the shard lock free, so
+        // steady ingest can dirty a fresh tail during every seal, and a row
+        // can be open. The second one then holds the mutation gate, so
+        // appends pause for a single small seal, and takes what is sealed.
         let (manifest, bytes) = match self.export_if_flushed(&index_path, directory)? {
             Some(copy) => copy,
-            None => {
-                let _mutation = self.mutation_gate.blocking_write();
-                self.flush_for_export()?;
-                self.export_if_flushed(&index_path, directory)?.ok_or_else(|| {
-                    Status::aborted(
-                        "shard stayed dirty under an ingest drain; a snapshot copies a                          flushed generation, retry when ingest pauses",
-                    )
-                })?
-            }
+            None => self.export_sealed_rows(&index_path, directory)?,
         };
         let copy_millis = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let (manifest_path, manifest_sha256) = repo::write_manifest(directory, &manifest)
@@ -246,6 +252,31 @@ impl NodeServiceImpl {
             copy_millis,
             bytes,
         })
+    }
+
+    /// Export the rows that are sealed after one more flush, and count the
+    /// others.
+    fn export_sealed_rows(
+        &self,
+        index_path: &Path,
+        directory: &Path,
+    ) -> Result<(RepositoryManifest, u64), Status> {
+        // Nothing is written while the rows of the last stop come back, and
+        // whoever brings them holds the gate for as long as that takes.
+        let coming_back = read_shard(&self.state).rows_in_the_log().is_some();
+        let _mutation = (!coming_back).then(|| self.mutation_gate.blocking_write());
+        self.flush_whole_rows()?;
+        let _sealing = self.seal_lock.lock().expect("seal lock poisoned");
+        let guard = read_shard(&self.state);
+        guard.check_catalog_publication()?;
+        if unsealed_rows(&guard) > 0 {
+            keep_state_of_unsealed_vectors(&guard, index_path)?;
+        }
+        // Rows that are back can have been sealed since that flush, which
+        // writes no overlay.
+        let live_docs = live_docs_sidecar_path(index_path);
+        persist_live_docs(&guard, &live_docs, self.config.slot_offset)?;
+        self.export_locked(&guard, index_path, directory)
     }
 
     /// Check after acquiring the seal fence and state guard. A mutation
@@ -286,11 +317,10 @@ impl NodeServiceImpl {
             }
             None => (self.config.vector_backend.clone(), String::new(), 0),
         };
-        let physical = physical_rows(guard);
-        let deleted = guard.live_docs.deleted_count().min(physical);
+        let sealed = SealedRows::of(guard, self.config.slot_offset);
         let (wal_generation, wal_high_watermark, wal_clocked) =
             guard.wal.as_ref().map_or((0, 0, false), |wal| {
-                (wal.generation(), wal.high_watermark(), true)
+                (wal.generation(), wal.durable_clock(), true)
             });
         Ok((
             RepositoryManifest {
@@ -307,13 +337,10 @@ impl NodeServiceImpl {
                 dim,
                 slot_offset: self.config.slot_offset,
                 collection: self.config.collection.clone(),
-                vector_rows: guard.index.as_ref().map_or(0, |i| i.len() as u64),
-                document_rows: guard
-                    .bm25
-                    .as_ref()
-                    .map_or(0, |b| u64::from(b.next_doc_id())),
-                live_rows: physical - deleted,
-                unsealed_rows: 0,
+                vector_rows: sealed.vectors,
+                document_rows: sealed.documents,
+                live_rows: sealed.live,
+                unsealed_rows: unsealed_rows(guard),
                 analysis_fingerprints: Self::analysis_fingerprints_of(guard),
                 wal_generation,
                 wal_high_watermark,

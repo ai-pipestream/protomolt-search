@@ -219,8 +219,8 @@ async fn the_seal_of_a_full_tail_leaves_a_row_open() {
 }
 
 /// Rows in the snapshot and rows it lacks.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_export_leaves_an_open_row_in_place() {
+#[test]
+fn an_export_leaves_an_open_row_in_place() {
     for wal in [true, false] {
         let fixture = Fixture::logging(wal);
         let export = |name: &str| {
@@ -231,7 +231,11 @@ async fn an_export_leaves_an_open_row_in_place() {
             (manifest.document_rows, manifest.unsealed_rows)
         };
         fixture.document();
-        assert_eq!(export("one-document"), (0, 1), "log: {wal}");
+        let repository = fixture.directory.join("one-document");
+        let refused = fixture.node.export_snapshot_blocking(&repository);
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(refused.message().contains("1 rows are not"), "{refused}");
         fixture.vector().unwrap();
         assert_eq!(export("whole-row"), (1, 0), "log: {wal}");
         fixture.whole_row();
@@ -244,6 +248,27 @@ async fn an_export_leaves_an_open_row_in_place() {
         fixture.document();
         let every_row = (5, 0);
         assert_eq!(export("no-vector-to-come"), every_row, "log: {wal}");
+    }
+}
+
+/// Without a log a delete of a sealed row is in every copy at once. With one
+/// it is durable no earlier than the row that was logged before it.
+#[test]
+fn an_export_counts_the_deletes_of_its_own_rows_alone() {
+    for (wal, live) in [(true, 2), (false, 1)] {
+        let fixture = Fixture::logging(wal);
+        fixture.whole_row();
+        fixture.whole_row();
+        fixture.node.flush_index().unwrap();
+        fixture.whole_row();
+        fixture.document();
+        fixture.delete(2);
+        fixture.delete(0);
+        let repository = fixture.directory.join("repository");
+        let exported = fixture.node.export_snapshot_blocking(&repository).unwrap();
+        let manifest = exported.manifest.unwrap();
+        assert_eq!((manifest.document_rows, manifest.unsealed_rows), (2, 2));
+        assert_eq!(manifest.live_rows, live, "log: {wal}");
     }
 }
 
@@ -261,13 +286,16 @@ async fn a_shutdown_without_a_log_leaves_an_open_row_and_says_so() {
             fixture.whole_row();
         }
         fixture.document();
-        let (_, left) = fixture.node.flush_before_exit().unwrap();
-        assert_eq!(left, 1 + unsealed);
+        let last = fixture.node.flush_before_exit().await;
+        last.flushed.unwrap();
+        assert_eq!(last.unsealed, 1 + unsealed);
+        last.kept.unwrap_err();
         let (node, directory) = fixture.reopened();
         assert_eq!(physical_rows(&read_shard(&node.state)), sealed);
         let vector = crate::harness::unit_vectors(1, DIM, 3);
         append_row(&node, "after the start".to_string(), Some(vector));
-        assert_eq!(node.flush_before_exit().unwrap().1, 0);
+        let last = node.flush_before_exit().await;
+        assert_eq!((last.unsealed, last.kept), (0, Ok(())));
         drop(node);
         std::fs::remove_dir_all(&directory).unwrap();
     }
@@ -279,7 +307,8 @@ async fn a_shutdown_without_a_log_keeps_the_documents_of_a_shard_without_vectors
     let fixture = Fixture::logging(false);
     fixture.document();
     fixture.document();
-    assert_eq!(fixture.node.flush_before_exit().unwrap().1, 0);
+    let last = fixture.node.flush_before_exit().await;
+    assert_eq!((last.unsealed, last.kept), (0, Ok(())));
     let (node, directory) = fixture.reopened();
     assert_eq!(physical_rows(&read_shard(&node.state)), 2);
     drop(node);

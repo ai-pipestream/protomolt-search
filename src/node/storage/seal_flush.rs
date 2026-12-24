@@ -1,6 +1,7 @@
 //! The durable shard flush: log before data, then each image in turn.
 
 use super::*;
+use crate::node::storage::vector_state::write_empty_image_of;
 
 #[cfg(test)]
 use crate::compaction::segment_staging_hook::{self, Point};
@@ -93,23 +94,20 @@ fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
     Ok(())
 }
 
-/// The durable row prefix: rows the sealed catalog owns, never the
-/// volatile heap tail. A frozen-but-unpublished part is not durable
-/// either, so its base bounds the prefix while one exists.
-pub(in crate::node) fn sealed_rows(guard: &ShardState) -> u64 {
-    match guard.bm25.as_ref() {
-        Some(Bm25Shard::Segmented(shard)) => u64::from(
-            shard
-                .frozen()
-                .map_or_else(|| shard.tail_base(), |(base, _, _)| base),
-        ),
-        _ => match guard.index.as_ref().and_then(VectorIndex::as_segmented) {
-            Some(provider) => provider
-                .frozen()
-                .map_or_else(|| provider.tail_base(), |(base, _, _)| base)
-                as u64,
-            None => physical_rows(guard),
-        },
+/// Have the provider state of the unsealed vectors on disk, for a caller that
+/// goes on without them. A flush leaves it to the segment they seal into,
+/// and one with a vector in it says it already.
+pub(in crate::node) fn keep_state_of_unsealed_vectors(
+    guard: &ShardState,
+    vector_path: &Path,
+) -> Result<(), Status> {
+    let Some(provider) = persisted_provider(guard)? else {
+        return Ok(());
+    };
+    let set = provider.snapshot();
+    match (0..set.len()).any(|i| set.vector(i).is_some()) {
+        true => Ok(()),
+        false => write_empty_image_of(provider.tail(), vector_path),
     }
 }
 
@@ -119,8 +117,8 @@ pub(in crate::node) fn sealed_rows(guard: &ShardState) -> u64 {
 /// refuse the overlay forever. Tail tombstones stay in memory (and in
 /// the WAL) until their rows seal, and so does a tombstone logged after
 /// the flush marker in force: a reopen would cut its record.
-fn persist_live_docs(
-    guard: &mut ShardState,
+pub(in crate::node) fn persist_live_docs(
+    guard: &ShardState,
     live_docs_path: &Path,
     slot_offset: u64,
 ) -> Result<(), Status> {
@@ -174,10 +172,12 @@ fn refuse_a_swapped_log(guard: &ShardState, synced: Option<u64>) -> Result<(), S
     Ok(())
 }
 
-/// Whether every row the shard holds is sealed: nothing in the tail and
-/// no frozen part waiting on its publication, on either leg.
+/// Whether every row the shard holds is sealed: nothing in the tail, no
+/// frozen part waiting on its publication, on either leg, and no row on
+/// its way back from the log.
 fn tail_is_clear(guard: &ShardState) -> bool {
-    !matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
+    guard.rows_in_the_log().is_none()
+        && !matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
         if shard.tail().next_doc_id() != 0 || shard.frozen().is_some())
         && !guard
             .index
@@ -203,46 +203,17 @@ impl NodeServiceImpl {
     }
 
     /// The flush a reader of the log starts, so that whole rows reach the
-    /// log's durable part. Nobody asked for it on the shard's own behalf: a
-    /// row that lacks its vector stays open, and no delete is reported.
+    /// log's durable part, and the one ahead of a snapshot export. Nobody
+    /// asked for it on the shard's own behalf: a row that lacks its vector
+    /// stays open, and no delete is reported.
     pub(in crate::node) fn flush_whole_rows(&self) -> Result<(), Status> {
         self.flush_index_with(TailSeal::Deferred).map(|_| ())
     }
 
-    /// The flush ahead of a snapshot export, which copies sealed rows only
-    /// and refuses while one is still open.
-    pub(in crate::node) fn flush_for_export(&self) -> Result<(), Status> {
-        self.flush_index_with(TailSeal::Aligned).map(|_| ())
-    }
-
-    /// The flush of an orderly shutdown, and how many rows it had to leave.
-    /// A row that lacks its vector goes with the process, as after a crash:
-    /// sealed as it is, it would end vector ingest on the shard for good. A
-    /// shard that has not held one vector keeps its documents. They may be
-    /// all it was to hold, and there is nothing else on it to lose.
-    pub fn flush_before_exit(&self) -> Result<(FlushResponse, u64), Status> {
-        let holds_vectors = {
-            let guard = read_shard(&self.state);
-            let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
-            provider.is_some_and(|provider| {
-                let set = provider.snapshot();
-                !provider.tail().is_empty() || (0..set.len()).any(|i| set.vector(i).is_some())
-            })
-        };
-        let mode = match holds_vectors {
-            true => TailSeal::Deferred,
-            false => TailSeal::Any,
-        };
-        let flushed = self.flush_index_with(mode)?;
-        let guard = read_shard(&self.state);
-        let left = match self.config.index_path {
-            Some(_) => physical_rows(&guard).saturating_sub(sealed_rows(&guard)),
-            None => 0,
-        };
-        Ok((flushed, left))
-    }
-
-    fn flush_index_with(&self, mode: TailSeal) -> Result<FlushResponse, Status> {
+    pub(in crate::node) fn flush_index_with(
+        &self,
+        mode: TailSeal,
+    ) -> Result<FlushResponse, Status> {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
         };
@@ -278,7 +249,7 @@ impl NodeServiceImpl {
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
         refuse_a_stranded_tombstone(&guard, mode, acknowledged)?;
         persist_live_docs(
-            &mut guard,
+            &guard,
             &live_docs_sidecar_path(&config_path),
             self.config.slot_offset,
         )?;

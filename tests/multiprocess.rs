@@ -15,10 +15,11 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use pipestream_search::node_agent::PlacedShard;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
@@ -164,9 +165,7 @@ async fn coordinator_topk(coord: &str, query: &[f32], k: u32) -> Vec<(u64, u32)>
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ingest_across_processes_is_lossless_and_persistent() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("turbovec_mp_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir("vectors");
     let shard0_path = dir.join("shard-0.tv");
     let shard1_path = dir.join("shard-1.tv");
 
@@ -288,24 +287,34 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The document is not lost with the process that took it: the next one has
-/// it back on its own, and its vector joins it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_row_finds_its_vector_in_the_next_process() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("turbovec_mp_row_{}", std::process::id()));
+/// A directory for the files of one test.
+fn test_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("turbovec_mp_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let index = dir.join("shard.tv");
-    let mut args = node_args(free_port(), &index, 0);
-    args.push("--analysis-addr=native".into());
-    let node = args[1].replace("--node-listen=", "http://");
-    let reports = dir.join("reports.txt");
+    dir
+}
 
-    let first = Proc::spawn_reporting(&args, std::fs::File::create(&reports).unwrap());
-    wait_ready(node.trim_start_matches("http://")).await;
+/// Write a document to the shard at `addr`, which is served by the process
+/// that `args` start, and its vector after a stop and a start of it. The next
+/// process has the document back on its own.
+async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
+    let node = format!("http://{addr}");
+    let reports = dir.join("reports.txt");
+    let first = Proc::spawn_reporting(args, std::fs::File::create(&reports).unwrap());
+    wait_ready(addr).await;
     let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    // Without it the shard would be one for documents alone.
+    let calibration = pipestream_search::harness::embedded_backend_request(
+        DIM,
+        BIT_WIDTH,
+        &[0.0; DIM],
+        &[1.0; DIM],
+    );
+    client.configure_vector_backend(calibration).await.unwrap();
     let document = AddDocumentsRequest {
         text: "one row in two calls".into(),
+        analysis: Some(pipestream_search::analyzer::body_spec()),
         ..Default::default()
     };
     let documents = tokio_stream::iter([document]);
@@ -314,12 +323,12 @@ async fn a_row_finds_its_vector_in_the_next_process() {
     drop(client);
     first.terminate();
     let report = std::fs::read_to_string(&reports).unwrap();
-    let kept = "shutdown: 1 rows are kept in the log";
+    let kept = "shutdown: the log keeps 1 rows of ";
     assert!(report.contains(kept), "{report}");
 
-    let second = Proc::spawn(&args);
-    wait_ready(node.trim_start_matches("http://")).await;
-    let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    let second = Proc::spawn(args);
+    wait_ready(addr).await;
+    let mut client = NodeServiceClient::connect(node).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let health = client.health(HealthRequest {}).await.unwrap().into_inner();
@@ -340,6 +349,52 @@ async fn a_row_finds_its_vector_in_the_next_process() {
     assert_eq!(read.documents[0].text, "one row in two calls");
     drop(client);
     drop(second);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_finds_its_vector_in_the_next_process() {
+    let dir = test_dir("row");
+    let port = free_port();
+    let mut args = node_args(port, &dir.join("shard.tv"), 0);
+    args.push("--analysis-addr=native".into());
+    write_a_row_over_a_restart(&dir, &args, &format!("127.0.0.1:{port}")).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for a shard that the node agent placed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
+    let dir = test_dir("placed_row");
+    let (control, configured, port) = (free_port(), free_port(), free_port());
+    let shard_map = dir.join("shards.toml");
+    let map = format!(
+        "generation = 1\n[[shards]]\naddr = \"127.0.0.1:{configured}\"\nhash_lo = 0\nhash_hi = {}\n",
+        u64::MAX
+    );
+    std::fs::write(&shard_map, map).unwrap();
+    let _control = Proc::spawn(&[
+        "--role=coordinator".into(),
+        format!("--coord-listen=127.0.0.1:{control}"),
+        format!("--shard-map={}", shard_map.display()),
+        format!("--control-state={}", dir.join("control.json").display()),
+    ]);
+    let placed = PlacedShard {
+        shard_id: "placed".into(),
+        port,
+        ..Default::default()
+    };
+    let data = dir.join("data");
+    std::fs::create_dir_all(data.join("placed")).unwrap();
+    placed.write(&data.join("placed")).unwrap();
+    let mut args = node_args(configured, &dir.join("shard.tv"), 0);
+    args.extend([
+        "--analysis-addr=native".into(),
+        "--node-id=a".into(),
+        format!("--control-addr=http://127.0.0.1:{control}"),
+        "--failure-domain=rack".into(),
+        format!("--data-dir={}", data.display()),
+    ]);
+    write_a_row_over_a_restart(&dir, &args, &format!("127.0.0.1:{port}")).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

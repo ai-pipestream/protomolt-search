@@ -1,11 +1,13 @@
 //! The serving process: start every configured role, then wait for
 //! shutdown.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use pipestream_search::config::{Config, Role};
 use pipestream_search::harness;
-use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::node::{LastFlush, NodeServiceImpl};
+use pipestream_search::node_agent::NodeAgent;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::SearchRequest;
 use pipestream_search::phrases::PhraseIndex;
@@ -50,8 +52,8 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             node_role::serve_shard(&startup, &raft, shard, &mut shards, &mut handles).await?;
         }
     }
-    membership::start_agents(&startup, shards.served, &mut handles);
-    let node_services = shards.services;
+    let agents = membership::start_agents(&startup, shards.served, &mut handles);
+    let mut node_services = shards.services;
     listeners::serve_metrics(&startup, &raft, &node_services, &mut handles).await?;
     if cfg.relay {
         listeners::serve_relay(&startup, &raft, &mut handles).await?;
@@ -70,7 +72,9 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     for handle in handles {
         handle.await??;
     }
-    flush_on_shutdown(&cfg, &node_services);
+    // No agent places or removes a shard any more.
+    node_services.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
+    let _last = flush_on_shutdown(&cfg, &node_services).await;
     Ok(())
 }
 
@@ -174,33 +178,52 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Flush every shard when `--save-on-shutdown` is set, then seal the
-/// vocabulary windows.
-fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
+/// vocabulary windows. Nothing is written to a shard while its last flush
+/// lives, so the caller keeps them until the process ends.
+async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) -> Vec<LastFlush> {
+    let mut last = Vec::new();
     if cfg.save_on_shutdown {
         for node in node_services {
-            match node.flush_before_exit() {
-                Ok((resp, left)) => {
-                    if resp.written {
-                        eprintln!(
-                            "shutdown: flushed {} vectors to {}",
-                            resp.num_vectors, resp.path
-                        );
-                    }
-                    if left > 0 {
-                        eprintln!(
-                            "shutdown: {left} rows are not saved in {}: the last of them has a \
-                             document and no vector yet; send them again after the start",
-                            resp.path
-                        );
-                    }
-                }
-                Err(e) => eprintln!("shutdown: flush failed: {e}"),
-            }
+            let flush = node.flush_before_exit().await;
+            report_last_flush(node, &flush);
+            last.push(flush);
         }
     }
     // Vocabulary windows seal on shutdown too, independent of the index
     // flush (analytics, not a ledger — an empty window writes nothing).
     for node in node_services {
         node.snapshot_vocab_on_shutdown();
+    }
+    last
+}
+
+fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) {
+    let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
+    let (path, rows) = (path.display(), last.unsealed);
+    match &last.flushed {
+        Ok(flushed) if flushed.written => {
+            eprintln!(
+                "shutdown: flushed {} vectors to {path}",
+                flushed.num_vectors
+            )
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("shutdown: the flush of {path} failed: {}", e.message()),
+    }
+    let failed = last.flushed.is_err();
+    match &last.kept {
+        Ok(()) if rows == 0 && !failed => {}
+        Ok(()) if failed => eprintln!(
+            "shutdown: the log keeps for the next start what was written to {path} since the \
+             flush before"
+        ),
+        Ok(()) => eprintln!(
+            "shutdown: the log keeps {rows} rows of {path} for the next start, because the last \
+             of them has a document and no vector yet"
+        ),
+        Err(why) => eprintln!(
+            "shutdown: what was written to {path} since the flush before is lost, {rows} rows \
+             among it: {why}. Send it again after the start"
+        ),
     }
 }

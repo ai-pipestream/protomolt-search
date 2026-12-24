@@ -129,6 +129,18 @@ vector may still come. Such a row stays in the tail with the rows beside it,
 and the reader gets them with a later call: once the vector is there, or
 once a `Flush` call has sealed the document without one.
 
+After an orderly stop the clients do not send again what the stop could not
+seal. The stop therefore syncs the whole log and writes `kept-rows.toml`
+beside it, with the clock of the last record and the checksum of its frame.
+The next open cuts the log behind that record and not at the marker, and the
+node applies the records in between once more before the log takes a new one.
+They stay behind the durable point until a flush seals them: a reader of the
+log does not get them, and another crash finds the note again. A note that
+does not fit the log is ignored and removed. An older version leaves such a
+one: it does not know the note, cuts the log at the marker and logs other
+records at those clocks. A note that cannot be read stops the open, because
+rows are at stake.
+
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open
 refuses and cuts nothing. That is what a log left behind looks like: the

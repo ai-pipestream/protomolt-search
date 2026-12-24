@@ -239,14 +239,47 @@ that. Its caller says that the rows are as they are meant to be:
 | `Flush` | sealed without a vector when no unsealed row has one, else refused naming the counts |
 | the seal of a full tail (`--seal-tail-docs`) | stays open; the tail seals after the call that completes the row |
 | `ReadWal`, so a round of a live reshard or of a replica | stays open; the log is handed out up to the last sealed row |
-| `ExportSnapshot`, and a copy of a shard to another node | refused naming the counts; the copy needs every row sealed |
-| an orderly shutdown with `--save-on-shutdown` | not saved, like the unsealed rows beside it; the node says how many rows that are. A shard that holds no vector at all saves its documents |
+| `ExportSnapshot`, and a copy of a shard to another node | stays open; the copy holds the sealed rows, and its manifest says how many it lacks (`unsealed_rows`) |
+| an orderly shutdown with `--save-on-shutdown` | stays open; the log keeps it, and the rows beside it, for the next start |
+
+A shard waits for vectors once it has a calibration or holds one. Documents
+on any other shard wait for nothing.
 
 Once a `Flush` call has sealed a document without its vector, the shard's
 later documents wait for none. A client that adds documents without vectors
 to a shard that can take some therefore calls `Flush` once, after the first
-of them. Until then no reshard, replica or snapshot gets them, and an
-orderly shutdown does not save them beside a vector.
+of them. Until then no reshard, replica or snapshot gets them, and every
+start analyzes them again.
+
+### Rows that wait over a stop
+
+An orderly stop flushes every shard for the last time, those included that
+the node agent placed. When rows stay open, the log keeps them with every
+other write behind the last seal, deletes included. A note beside the log
+(`kept-rows.toml`) names the last record, and the node says how many rows
+that are.
+
+The next start serves the sealed rows at once and counts the others: a
+`Health` reply has the shard's old `document_slots` from the first moment
+on. The node then adds the rows again in the background, in the order of the
+log and under their old ids. Their documents go through the analyzer again.
+Until all are back,
+
+- a search does not find those that are still missing;
+- a write waits for them, so a vector sent at once still finds its document;
+- a compaction and a snapshot install wait too, and `ReadWal` and an export
+  hand out the sealed rows.
+
+When the rows cannot come back, for example because the analysis server does
+not answer, writes are refused as `UNAVAILABLE` with the reason, searches go
+on, and the node tries again by itself, once a minute at the most. To go on
+without the rows, remove the note while the node is stopped. The next start
+then cuts them from the log, as after a crash.
+
+After a crash there is no new note. The rows of the stop before it are still
+safe until a flush seals them. A shard without a log
+(`--wal=false`) cannot keep rows: the node says how many are lost. One that
+holds no vector at all saves its documents.
 
 ### Why the log is rewritten
 

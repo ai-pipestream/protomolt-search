@@ -11,6 +11,10 @@ use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::pb::AddDocumentsRequest;
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "kept_rows_tests.rs"]
+mod kept_rows;
+#[path = "last_flush_tests.rs"]
+mod last_flush;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
 #[path = "stat_error_tests.rs"]

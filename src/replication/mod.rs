@@ -29,6 +29,8 @@ mod live_fixture;
 mod open_row_tests;
 #[cfg(test)]
 mod restart_tests;
+#[cfg(test)]
+mod restore_tests;
 mod sync;
 #[cfg(test)]
 mod tests;

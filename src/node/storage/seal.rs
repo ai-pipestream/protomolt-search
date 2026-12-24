@@ -13,7 +13,7 @@ mod seal_flush;
 mod seal_write;
 
 pub(in crate::node) use self::seal_fence::durable_live_docs;
-pub(in crate::node) use self::seal_flush::sealed_rows;
+pub(in crate::node) use self::seal_flush::{keep_state_of_unsealed_vectors, persist_live_docs};
 
 /// What a seal does with a tail that stops inside a row: its last
 /// documents have no vectors yet ([`stops_inside_a_row`]). A segment that
@@ -24,11 +24,11 @@ pub(in crate::node) enum TailSeal {
     /// Seal a documents-only tail; refuse documents and vectors that
     /// disagree (the `Flush` call).
     Any,
-    /// Refuse it: the caller needs every row sealed (compaction, a
-    /// snapshot export).
+    /// Refuse it: the caller needs every row sealed (compaction).
     Aligned,
     /// Leave it in place for the next flush (a compaction's closing flush,
-    /// the seal of a full tail, a reader of the log, a shutdown).
+    /// the seal of a full tail, a reader of the log, a snapshot export, a
+    /// shutdown).
     Deferred,
 }
 
@@ -267,6 +267,13 @@ impl NodeServiceImpl {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         self.check_no_stranded_marker(&guard)?;
+        if mode != TailSeal::Deferred {
+            guard.check_rows_are_back()?;
+        }
+        if guard.rows_in_the_log().is_some() {
+            // The tail has a part of them at most.
+            return Ok(None);
+        }
         seal_flush::check_vectors_can_seal(&guard)?;
         seal_fence::publish_binding(&mut guard)?;
         let ShardState {
@@ -338,10 +345,13 @@ impl NodeServiceImpl {
     }
 
     /// Whether the shard's last row has its document and still waits for
-    /// its vector.
+    /// its vector, or can do so once every row is back from the log.
     #[cfg(feature = "net")]
     pub(crate) fn has_open_row(&self) -> bool {
         let guard = read_shard(&self.state);
+        if guard.rows_in_the_log().is_some() {
+            return true;
+        }
         let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
             return false;
         };
@@ -361,6 +371,9 @@ impl NodeServiceImpl {
         }
         let bound = self.config.seal_tail_docs as usize;
         let guard = read_shard(&self.state);
+        if guard.rows_in_the_log().is_some() {
+            return false;
+        }
         let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
             return false;
         };

@@ -18,13 +18,12 @@ use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
-use super::recover::Recovery;
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, FlushMarker};
 
 /// The writer's flush markers and the tombstones logged past the one in
 /// force.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct FenceLedger {
     /// Clock of the marker in force; 0 before the first.
     in_force: u64,
@@ -46,7 +45,7 @@ pub(super) struct FenceLedger {
     /// marker in force.
     unfenced: Vec<(u64, u64)>,
     /// Rows the log retired up to the point a reopen kept, for the node
-    /// to retire again; see [`Recovery::tombstones`].
+    /// to retire again; see [`super::recover::Recovery::tombstones`].
     recovered: Vec<u64>,
     /// Every delete and replacement up to this clock was reported
     /// durable by a flush, here or in the generation this one rewrote,
@@ -64,18 +63,27 @@ impl FenceLedger {
         }
     }
 
-    /// The ledger of a generation reopened at `recovery`'s durable point
+    /// The ledger of a generation reopened at the durable point `clock`
     /// under a catalog that seals `sealed_rows` rows.
-    pub(super) fn reopened(recovery: Recovery, sealed_rows: u64) -> Self {
+    pub(super) fn reopened(clock: u64, sealed_rows: u64) -> Self {
         Self {
-            in_force: recovery.fence_clock,
-            synced: recovery.fence_clock,
-            last_marker: recovery.fence_clock,
+            in_force: clock,
+            synced: clock,
+            last_marker: clock,
             fenced_rows: Some(sealed_rows),
-            recovered: recovery.tombstones,
-            acknowledged: recovery.fence_clock,
+            acknowledged: clock,
             ..Self::default()
         }
+    }
+
+    pub(super) fn synced_through(&mut self, clock: u64) {
+        self.synced = self.synced.max(clock);
+    }
+
+    /// Hand the rows in `recovered` to the node, to retire them again.
+    pub(super) fn retiring(mut self, recovered: Vec<u64>) -> Self {
+        self.recovered = recovered;
+        self
     }
 
     /// The marker `op` needs ahead of it: a row record about to follow
@@ -190,7 +198,7 @@ impl WalWriter {
     }
 
     pub(super) fn note_synced_through(&mut self, through: u64) {
-        self.fence.synced = self.fence.synced.max(through);
+        self.fence.synced_through(through);
         if through == self.high_watermark() {
             self.dirty = false;
         }

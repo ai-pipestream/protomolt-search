@@ -23,6 +23,8 @@ mod placed_tests;
 mod report_tests;
 mod split;
 mod state;
+#[cfg(test)]
+mod stop_tests;
 mod worker;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +107,9 @@ pub struct ServedShard {
     connections: Option<connections::ConnectionCloser>,
     /// The UDP signal lane of a placed shard, on its listener's port.
     signal_lane: Option<tokio::task::JoinHandle<()>>,
+    /// Brings back the rows that the last stop kept in the log of a placed
+    /// shard.
+    restoration: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ServedShard {
@@ -124,6 +129,7 @@ impl ServedShard {
             server: None,
             connections: None,
             signal_lane: None,
+            restoration: None,
         }
     }
 
@@ -139,6 +145,7 @@ impl ServedShard {
             server: None,
             connections: None,
             signal_lane: None,
+            restoration: None,
         }
     }
 }
@@ -264,11 +271,24 @@ impl NodeAgent {
     /// shards' are; only a removal closes them.
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
-            let tasks = [shard.server.take(), shard.signal_lane.take()];
+            let tasks = [
+                shard.server.take(),
+                shard.signal_lane.take(),
+                shard.restoration.take(),
+            ];
             for task in tasks.into_iter().flatten() {
                 task.abort();
             }
         }
+    }
+
+    /// The shards the worker placed here, for the last flush of the process.
+    pub fn placed_nodes(&self) -> Vec<NodeServiceImpl> {
+        self.shards()
+            .values()
+            .filter(|shard| shard.placed.is_some())
+            .map(|shard| shard.node.clone())
+            .collect()
     }
 
     fn shards(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ServedShard>> {

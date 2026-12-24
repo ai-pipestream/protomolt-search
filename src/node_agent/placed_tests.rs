@@ -22,7 +22,7 @@ fn free_port_run() -> u16 {
         .expect("three free consecutive ports")
 }
 
-fn tcp_free(port: u16) -> bool {
+pub(super) fn tcp_free(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
@@ -31,7 +31,7 @@ fn udp_free(port: u16) -> bool {
 }
 
 /// Wait for something another task does, such as a spawned bind.
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn eventually(what: &str, done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;
@@ -41,7 +41,7 @@ async fn eventually(what: &str, done: impl Fn() -> bool) {
     panic!("timed out waiting until {what}");
 }
 
-fn data_dir(name: &str) -> PathBuf {
+pub(super) fn data_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("node-agent-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
@@ -52,7 +52,7 @@ fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent 
 }
 
 /// [`agent`], placing shards from `template`.
-fn agent_with(
+pub(super) fn agent_with(
     data_dir: &Path,
     base: u16,
     configured: Vec<ServedShard>,
@@ -81,7 +81,7 @@ fn agent_with(
 }
 
 /// Place a new shard and return the port its listener bound.
-async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
+pub(super) async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
     let placed = PlacedShard {
         shard_id: shard_id.to_string(),
         ..Default::default()

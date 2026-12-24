@@ -3,11 +3,11 @@
 use super::*;
 use crate::pb::wal::{LoggedDeleteDocument, LoggedReplacement};
 
-fn marker(sealed_rows: u64) -> wal_record::Op {
+pub(super) fn marker(sealed_rows: u64) -> wal_record::Op {
     wal_record::Op::Flush(FlushMarker { sealed_rows })
 }
 
-fn delete_op(doc_id: u64) -> wal_record::Op {
+pub(super) fn delete_op(doc_id: u64) -> wal_record::Op {
     wal_record::Op::DeleteDocument(LoggedDeleteDocument { doc_id })
 }
 
@@ -32,10 +32,13 @@ fn generation_of(tag: &str, manifest: WalManifest, ops: Vec<wal_record::Op>) -> 
 }
 
 fn cut(generation: &Path, sealed_rows: u64) -> io::Result<Recovery> {
-    cut_to_durable_point(generation, &read_manifest(generation).unwrap(), sealed_rows)
+    let manifest = read_manifest(generation).unwrap();
+    let (recovery, kept) = cut_to_durable_point(generation, &manifest, sealed_rows)?;
+    assert!(kept.is_none(), "no stop left a note");
+    Ok(recovery)
 }
 
-fn clocks(generation: &Path) -> Vec<u64> {
+pub(super) fn clocks(generation: &Path) -> Vec<u64> {
     read_clocked_records(generation, 0)
         .unwrap()
         .iter()
@@ -44,7 +47,7 @@ fn clocks(generation: &Path) -> Vec<u64> {
 }
 
 /// Every byte of every file of the generation.
-fn bytes_of(generation: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(super) fn bytes_of(generation: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<_> = std::fs::read_dir(generation)
         .unwrap()
         .map(|entry| entry.unwrap().path())
