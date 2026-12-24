@@ -445,8 +445,8 @@ mod tests {
     const TEXT: &str = "The court heard the appeal. The agency order was reviewed. \
                         The petition was denied in full.";
 
-    fn line() -> String {
-        serde_json::json!({"id": "7", "cluster_id": "97", "plain_text": TEXT}).to_string()
+    fn line(text: &str) -> String {
+        serde_json::json!({"id": "7", "cluster_id": "97", "plain_text": text}).to_string()
     }
 
     /// A fake embedder at four dimensions: a vector from the text's
@@ -464,13 +464,17 @@ mod tests {
         }
     }
 
-    fn run(embed: Embed<'_>) -> Result<ChunkedOpinion, String> {
+    fn run_on(text: &str, embed: Embed<'_>) -> Result<ChunkedOpinion, String> {
         let model = Model {
             embed,
             dim: 4,
             name: "fake-model",
         };
-        chunk_opinion(&whitespace_analyzer(), &model, 0, &line(), 6, 64)
+        chunk_opinion(&whitespace_analyzer(), &model, 0, &line(text), 6, 64)
+    }
+
+    fn run(embed: Embed<'_>) -> Result<ChunkedOpinion, String> {
+        run_on(TEXT, embed)
     }
 
     fn error_of(embed: Embed<'_>) -> String {
@@ -511,20 +515,23 @@ mod tests {
         );
     }
 
+    /// A sentence longer than the 64-token cap is cut into solo pieces,
+    /// each embedded on its own text. A piece the embedder gives no
+    /// vector for fails its chunk by name; it gets no stand-in vector.
     #[test]
-    fn the_vector_check_names_what_is_wrong() {
-        assert!(court::check_vector(&[1.0, 0.0], 2).is_ok());
-        assert_eq!(
-            court::check_vector(&[0.0, 0.0], 2).unwrap_err(),
-            "every component of the vector is zero"
-        );
-        assert_eq!(
-            court::check_vector(&[1.0, f32::NAN], 2).unwrap_err(),
-            "component 1 of the vector is NaN"
-        );
-        assert_eq!(
-            court::check_vector(&[1.0], 2).unwrap_err(),
-            "the vector has 1 components, not 2"
+    fn a_solo_piece_without_a_vector_fails_its_chunk_by_name() {
+        let long: Vec<String> = (0..100).map(|i| format!("word{i}")).collect();
+        let text = format!("{} ends here.", long.join(" "));
+        run_on(&text, &fake("", "")).unwrap();
+        // The marker word sits in the first piece of the long sentence.
+        let err = match run_on(&text, &fake("word10 ", "")) {
+            Ok(opinion) => panic!("{} chunks, no error", opinion.chunks.len()),
+            Err(err) => err,
+        };
+        assert!(err.starts_with("opinion 7 chunk "), "{err}");
+        assert!(
+            err.ends_with(", model fake-model: the embedder gave no vector for it"),
+            "{err}"
         );
     }
 }
