@@ -34,6 +34,8 @@ fn every_finite_f16_round_trips() {
             continue;
         }
         assert_eq!(f16_bits(wide), bits, "{bits:#06x} -> {wide}");
+        let summed = element::finite_f16_to_f64(bits);
+        assert_eq!(summed.to_bits(), f64::from(wide).to_bits(), "{bits:#06x}");
     }
 }
 
