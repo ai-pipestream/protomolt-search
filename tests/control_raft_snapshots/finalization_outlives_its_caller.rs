@@ -4,6 +4,8 @@
 
 use super::*;
 use pipestream_search::pb::storage::{RaftInstallSnapshotRequest, RaftVote};
+use pipestream_search::raft::rejection_log;
+use std::time::Duration;
 
 /// A member without data, and a registered peer's copy of the image that
 /// seeds it.
@@ -49,6 +51,47 @@ impl Seeding {
         )
     }
 
+    /// Start the member again, logging a step of a finalization every 20 ms.
+    /// Between two chunks it would wait no longer either, so the image must
+    /// then come in one.
+    async fn restart_logging_soon(&mut self) {
+        self.cluster.stop_member().await;
+        let any_port = "127.0.0.1:0".parse().unwrap();
+        let mut transport =
+            raft_kit::transport(raft_kit::MEMBER_ID, &self.cluster.directory, any_port);
+        transport.limits.snapshot_idle_timeout_ms = 20;
+        transport.limits.max_message_bytes = 2 * self.image.len();
+        let member = RaftHost::start_member(
+            self.cluster.member_dir.path(),
+            &self.group,
+            raft_kit::MEMBER_ID,
+            &raft_kit::host_config(),
+            transport,
+        )
+        .await
+        .unwrap();
+        self.addr = member.listen_addr().unwrap();
+        self.cluster.member = Some(member);
+    }
+
+    /// The whole image as one chunk.
+    fn only_chunk(&self) -> RaftInstallSnapshotRequest {
+        raft_kit::chunk_request(
+            &self.group,
+            raft_kit::PEER_ID,
+            raft_kit::MEMBER_ID,
+            &self.vote,
+            &self.meta,
+            0,
+            &self.image,
+            true,
+        )
+    }
+
+    fn incoming(&self) -> usize {
+        raft_kit::incoming_dirs(self.cluster.member_dir.path()).len()
+    }
+
     fn final_chunk(&self) -> RaftInstallSnapshotRequest {
         let offset = (self.image.len() - 1) / raft_kit::CHUNK_BYTES * raft_kit::CHUNK_BYTES;
         assert!(offset > 0, "the final chunk continues a transfer");
@@ -91,6 +134,17 @@ impl Seeding {
     }
 }
 
+/// The next line this process logs that contains `text`.
+async fn logged(text: &str) {
+    let line = async {
+        while !rejection_log::take().iter().any(|line| line.contains(text)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(60), line).await;
+    waited.unwrap_or_else(|_| panic!("never logged: {text}"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sender_that_leaves_during_verification_finds_the_image_installed() {
     let _serial = serial();
@@ -102,10 +156,7 @@ async fn a_sender_that_leaves_during_verification_finds_the_image_installed() {
     let again = seeding.send(seeding.chunk(0)).await.unwrap_err();
     assert_eq!(again.code(), Code::Unavailable, "{again}");
     assert!(again.message().contains("still finalizing"), "{again}");
-    assert_eq!(
-        raft_kit::incoming_dirs(seeding.cluster.member_dir.path()).len(),
-        1
-    );
+    assert_eq!(seeding.incoming(), 1);
 
     let (retried, ()) = tokio::join!(seeding.send(seeding.final_chunk()), async {
         verify.release();
@@ -153,4 +204,56 @@ async fn a_member_that_verifies_longer_than_a_chunk_may_take_is_seeded() {
     assert!(!member.awaiting_snapshot().unwrap());
     assert!(raft_kit::core_running(member));
     seeding.cluster.shutdown().await;
+}
+
+/// A check that nobody waits for does not hold up a shutdown, and what it
+/// finds afterwards reaches neither the member that stopped nor the one
+/// started in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_stops_and_starts_again_during_verification() {
+    let _serial = serial();
+    let mut seeding = Seeding::new("restarts-verify").await;
+    let verify = seeding.member().arm_snapshot_verify_gate();
+    seeding.send_and_leave(verify.reached()).await;
+
+    let member = seeding.cluster.member.take().unwrap();
+    member
+        .shutdown()
+        .await
+        .expect("the check is not waited for");
+    assert_eq!(seeding.incoming(), 1, "the check still has its image");
+
+    seeding.cluster.start_member().await;
+    assert!(seeding.member().awaiting_snapshot().unwrap());
+    assert_eq!(seeding.incoming(), 0, "the unfinished image is removed");
+    rejection_log::take();
+    verify.release();
+    logged("was received but not installed").await;
+    assert!(seeding.member().awaiting_snapshot().unwrap());
+
+    let pushed = seeding.cluster.push(&seeding.meta, &seeding.image).await;
+    pushed.expect("the image is sent again from its start");
+    seeding.assert_installed().await;
+}
+
+/// Neither step has a limit, so one that never ends must be readable in the
+/// member's log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_logs_the_step_a_finalization_is_at() {
+    let _serial = serial();
+    let mut seeding = Seeding::new("logs-steps").await;
+    seeding.restart_logging_soon().await;
+    let verify = seeding.member().arm_snapshot_verify_gate();
+    let install = seeding.member().arm_snapshot_install_gate();
+    let held = async {
+        verify.reached().await;
+        logged("still being checked").await;
+        verify.release();
+        install.reached().await;
+        logged("still waiting for the Raft core to install it").await;
+        install.release();
+    };
+    let (sent, ()) = tokio::join!(seeding.send(seeding.only_chunk()), held);
+    sent.expect("a step that takes long is not ended");
+    seeding.assert_installed().await;
 }

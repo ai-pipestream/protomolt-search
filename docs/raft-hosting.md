@@ -175,7 +175,13 @@ library a validated image only (`RaftTransportService::stage`,
   the outcome. While that lasts, an attempt to send the same snapshot again
   from offset zero is told to come back (`Unavailable`) instead of adding a
   second copy to check. A finalization that fails is logged at the receiver
-  with its reason, since its caller may be gone.
+  with its reason, since its caller may be gone. A step that takes longer
+  than `snapshot_idle_timeout_ms` is logged each time that interval passes,
+  with its name (the check, or the installation by the Raft core), and is
+  not ended: nothing tells a slow disk from one that never answers. If a
+  step never ends, senders of that snapshot are told to come back for as
+  long as the member runs, and the member has to be restarted. A restart
+  removes the unfinished image, and the leader sends it again.
 - **Final retries.** One receipt binds the authenticated peer, vote, full
   metadata, final offset, byte length and SHA-256 of the final chunk.
   Repeating that exact final RPC waits for its installation outcome and

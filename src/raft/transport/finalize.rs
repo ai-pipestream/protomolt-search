@@ -3,6 +3,7 @@
 
 use super::super::state_machine::{ClaimedReceive, SnapshotFile};
 use super::*;
+use std::future::Future;
 
 /// Finalizes one received image in a task of its own. The checks read the
 /// whole image and can outlast the sender's deadline for one chunk. A sender
@@ -14,6 +15,8 @@ struct Finalizer {
     node_id: NodeId,
     staging: Arc<SnapshotStaging>,
     completion: Arc<SnapshotCompletion>,
+    /// How often a step still under way is logged.
+    report_every: Duration,
 }
 
 impl RaftTransportService {
@@ -32,6 +35,7 @@ impl RaftTransportService {
             node_id: self.node_id,
             staging: Arc::clone(&self.staging),
             completion: Arc::clone(&completion),
+            report_every: self.idle,
         };
         tokio::spawn(finalizer.run(claimed, meta, vote));
         completion
@@ -46,8 +50,14 @@ impl Finalizer {
         vote: openraft::Vote<NodeId>,
     ) {
         let id = meta.snapshot_id.clone();
-        let outcome = match self.verified(claimed, meta.clone()).await {
-            Ok(snapshot) => self.install(meta, vote, snapshot).await,
+        let verified = self.verified(claimed, meta.clone());
+        let verified = self.reported(&id, "being checked", verified).await;
+        let outcome = match verified {
+            Ok(snapshot) => {
+                let installed = self.install(meta, vote, snapshot);
+                let step = "waiting for the Raft core to install it";
+                self.reported(&id, step, installed).await
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = &outcome {
@@ -59,6 +69,26 @@ impl Finalizer {
             ));
         }
         self.completion.finish(outcome);
+    }
+
+    /// `step` to its end, with a line in the log for every interval it takes
+    /// meanwhile. It has no limit: no number tells a slow disk from one that
+    /// never answers. A step that never ends keeps its image and its permit,
+    /// and senders keep being told to come back, so an operator must be able
+    /// to read which step that is.
+    async fn reported<T>(&self, id: &str, step: &str, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        let started = tokio::time::Instant::now();
+        loop {
+            if let Ok(done) = tokio::time::timeout(self.report_every, &mut work).await {
+                return done;
+            }
+            super::super::rejection_log::record(format!(
+                "raft member {} : snapshot {id} is received and still {step}, after {} s",
+                self.node_id,
+                started.elapsed().as_secs()
+            ));
+        }
     }
 
     /// Validate the complete image: length, digest, store identity, applied
