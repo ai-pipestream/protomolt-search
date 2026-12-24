@@ -357,12 +357,12 @@ impl NodeAgent {
                     &self.inner.config.collection,
                     &action.shard_id,
                 )?;
-                if let Some(parent) = marker.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("create {}: {e}", parent.display()))?;
-                }
-                std::fs::write(&marker, format!("split by action {}\n", action.action_id))
-                    .map_err(|e| format!("write {}: {e}", marker.display()))?;
+                let text = format!(
+                    "split by action {} into {}\n",
+                    action.action_id,
+                    split.state.child_names()
+                );
+                super::state::write_retired_marker(&marker, &text)?;
             }
             None => {}
         }

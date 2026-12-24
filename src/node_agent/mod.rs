@@ -23,6 +23,8 @@ mod placed;
 #[cfg(test)]
 mod placed_tests;
 mod split;
+#[cfg(test)]
+mod split_fence_tests;
 mod state;
 mod worker;
 
@@ -43,9 +45,9 @@ use crate::pb::NodeLease;
 
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 pub use self::layout::check_data_dir_layout;
-use self::state::{check_path_component, retired_marker};
+use self::state::check_path_component;
 pub use self::state::{
-    collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
+    collection_root, set_placed_slot_limit, split_fence, PlacedShard, SplitChild, SplitState,
 };
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
@@ -203,7 +205,7 @@ impl NodeAgent {
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
         let shards = shards
             .into_iter()
-            .filter(|shard| !retired_by_split(&config, &shard.shard_id))
+            .filter(|shard| !retired_by_split(&config, shard))
             .map(|shard| (shard.shard_id.clone(), shard))
             .collect();
         NodeAgent {
@@ -334,21 +336,22 @@ impl NodeAgent {
 
 /// A configured shard a split retired stays retired across a restart:
 /// its rows live in its children now, and a report of it would
-/// re-register a range the children already tile.
-fn retired_by_split(config: &NodeAgentConfig, shard_id: &str) -> bool {
-    // A collection or shard id that cannot name a directory has no
-    // marker: a split writes markers only through the same check.
-    let Ok(marker) = retired_marker(&config.data_dir, &config.collection, shard_id) else {
-        return false;
+/// re-register a range the children already tile. Its ingest is fenced
+/// again ([`split_fence`]); the serving binary fences it at open, before
+/// its listener accepts.
+fn retired_by_split(config: &NodeAgentConfig, shard: &ServedShard) -> bool {
+    let reason = match state::split_fence(&config.data_dir, &config.collection, &shard.shard_id) {
+        Ok(None) => return false,
+        Ok(Some(reason)) => reason,
+        // A marker that cannot be read fences the shard too: serving it
+        // could accept writes no route names.
+        Err(error) => error,
     };
-    let retired = marker.exists();
-    if retired {
-        eprintln!(
-            "node {:?}: shard {shard_id:?} was retired by a split; not served or reported \
-             (remove it from the configuration and {} to forget it)",
-            config.node_id,
-            marker.display()
-        );
-    }
-    retired
+    shard.node.fence_ingest(reason.clone());
+    eprintln!(
+        "node {:?}: {reason}; not served or reported, and ingest into it is refused (remove \
+         it from the configuration and delete the marker to forget it)",
+        config.node_id
+    );
+    true
 }

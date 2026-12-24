@@ -211,6 +211,40 @@ pub(super) fn retired_marker(
         .join(shard_id))
 }
 
+/// Write the marker of a configured source a split took out of service,
+/// synced before and after the rename: the marker is what fences the
+/// source after a restart ([`split_fence`]).
+pub(super) fn write_retired_marker(marker: &Path, text: &str) -> Result<(), String> {
+    let dir = marker
+        .parent()
+        .ok_or_else(|| format!("marker {} has no directory", marker.display()))?;
+    publish_toml(dir, marker, text, true)
+}
+
+/// The ingest fence of configured shard `shard_id` of `collection` when
+/// a split took it out of service: every ingest stream into it is
+/// refused with this reason, across restarts, while queries keep
+/// answering. A write to it would land in a shard that no route and no
+/// report names, acknowledged and never found by search. `None` when no
+/// split left a marker for it.
+pub fn split_fence(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<Option<String>, String> {
+    let marker = retired_marker(data_dir, collection, shard_id)?;
+    match std::fs::read_to_string(&marker) {
+        Ok(text) => Ok(Some(format!(
+            "shard {shard_id:?} was taken out of service by a split ({}, marker {}); retry \
+             against the new topology",
+            text.trim(),
+            marker.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read split marker {}: {error}", marker.display())),
+    }
+}
+
 /// Where one collection's agent keeps its files under the node's data
 /// directory: `unnamed` for the unnamed collection, `collection/<name>`
 /// for a named one. A node runs one agent per collection, all under one

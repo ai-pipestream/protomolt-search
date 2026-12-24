@@ -419,9 +419,15 @@ the same split:
    retries.
 6. Retire: the source is no longer served or reported. A placed source
    is removed like a dropped copy; a configured source keeps its files
-   and leaves a marker under `<root>/retired/<shard_id>`, which the
-   agent honors across restarts until the shard is removed from the
-   configuration and the marker deleted.
+   and leaves a marker under `<root>/retired/<shard_id>` (synced, naming
+   the action and the children), which holds across restarts until the
+   shard is removed from the configuration and the marker deleted. The
+   marker also keeps the source's ingest fenced: the serving binary
+   fences a configured shard with a marker when it opens it, before its
+   listener accepts, so a client still writing to the old address is
+   refused by name instead of acknowledged into a shard no route names.
+   Queries keep answering. `tests/split_fence_restart.rs` pins it
+   through the real start.
 
 The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child
