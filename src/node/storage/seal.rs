@@ -195,7 +195,7 @@ impl NodeServiceImpl {
             wal.note_synced(synced);
             wal.flush_marker_in_force((plan.base + plan.rows) as u64);
         }
-        guard.advance_stats_epoch();
+        guard.advance_stats_epoch_keeping_rows();
         drop(guard);
         // The frozen tail just went out of scope: hand its freed pages
         // back to the kernel. glibc keeps freed small chunks in the

@@ -207,6 +207,7 @@ fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Stat
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
         parents_colocated: guard.parents_colocated(),
+        rows_version: guard.rows_version()?,
     })
 }
 
@@ -278,6 +279,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
         stats,
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
+        rows_version: guard.rows_version()?,
     })
 }
 

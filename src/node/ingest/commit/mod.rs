@@ -74,7 +74,7 @@ impl NodeServiceImpl {
         }
         // Invalidate before any fallible mutation, including builder/provider
         // creation; a refused append must not leave old files marked current.
-        guard.advance_stats_epoch();
+        guard.advance_stats_epoch_keeping_rows();
 
         let prepared_vector = self.prepare_mapped_vector(guard, req.vector, vector_tip)?;
         self.ensure_bm25_builder(guard)?;
