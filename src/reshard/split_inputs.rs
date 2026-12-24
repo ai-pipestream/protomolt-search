@@ -128,6 +128,10 @@ thread_local! {
     /// clock of an input.
     pub(super) static BEFORE_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once on this thread, when its next replay has the clock of an
+    /// input and is about to read that input's rows.
+    pub(super) static AFTER_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The clock the log of `gen` has reached.
@@ -158,6 +162,10 @@ pub(super) fn replay_clocked(
             generation: current.generation,
             high_watermark: reached_clock(gen)?,
         });
+        #[cfg(test)]
+        if let Some(step) = AFTER_CUTOFF.take() {
+            step();
+        }
         replay_buckets(
             gen,
             0..current.bucket_count,
