@@ -25,14 +25,19 @@ fn manifest_roundtrip() {
 #[test]
 fn create_or_resume_adopts_an_existing_generation() {
     let dir = tempdir("create_or_resume");
-    let mut first = WalWriter::create_or_resume(&dir, manifest(4)).unwrap();
+    let mut first = WalWriter::create_or_resume(&dir, 0, manifest(4)).unwrap();
     first.append(add_op(0)).unwrap();
+    first
+        .append(wal_record::Op::Flush(FlushMarker { sealed_rows: 1 }))
+        .unwrap();
     first.flush().unwrap();
     drop(first);
     // A second open of the same generation resumes it instead of
-    // truncating the records the first writer logged.
-    let second = WalWriter::create_or_resume(&dir, manifest(4)).unwrap();
+    // truncating the records the first writer logged, and knows that they
+    // are durable.
+    let second = WalWriter::create_or_resume(&dir, 1, manifest(4)).unwrap();
     assert_eq!(second.generation(), 0);
+    assert_eq!((second.high_watermark(), second.durable_clock()), (2, 2));
     drop(second);
     let path = bucket_path(&gen_dir(&dir, 0), bucket_of(0, 4) as u32);
     assert_eq!(scan_records(&path).unwrap().last_seq, 1);

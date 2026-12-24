@@ -231,7 +231,8 @@ impl<'a> CatalogPlacer<'a> {
     }
 
     /// The child's catalog is complete: check its rows against routing,
-    /// publish the cut column, and remove the staging directory.
+    /// publish the cut column and the binding no row brought, and remove
+    /// the staging directory.
     fn finish(self, work: &Path, segments: usize) -> Result<ChildImage, String> {
         let (index, leaf) = (self.index, self.leaf());
         let placed = self.build.spill.stats.placed[index];
@@ -248,6 +249,13 @@ impl<'a> CatalogPlacer<'a> {
                 .map_err(|error| {
                     format!("child {index} ({leaf}): publish partition key: {error}")
                 })?;
+        }
+        if self.documents == 0 {
+            if let Some(binding) = &self.build.plan.binding {
+                self.catalog
+                    .publish_binding(binding)
+                    .map_err(|error| format!("child {index} ({leaf}): publish binding: {error}"))?;
+            }
         }
         std::fs::remove_dir_all(work)
             .map_err(|error| format!("remove work {}: {error}", work.display()))?;

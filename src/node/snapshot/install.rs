@@ -57,6 +57,7 @@ impl NodeServiceImpl {
         let previous = guard.wal.as_ref().expect("checked above").manifest();
         manifest.bucket_bits = previous.bucket_bits;
         manifest.bucket_count = previous.bucket_count;
+        let bind = guard.catalog_bind_record();
         let wal_err = |e: std::io::Error| Status::internal(format!("wal rotate: {e}"));
         let wal = guard.wal.as_mut().expect("checked above");
         wal.flush().map_err(wal_err)?;
@@ -65,8 +66,11 @@ impl NodeServiceImpl {
             source_generation,
         }))
         .map_err(wal_err)?;
-        // The installed image seals its rows already: the new log's first
-        // durable point follows the snapshot marker.
+        if let Some(bind) = bind {
+            wal.append(bind).map_err(wal_err)?;
+        }
+        // The installed image seals its rows already: the new log's last
+        // record here is its durable point.
         wal.append(wal_record::Op::Flush(FlushMarker { sealed_rows }))
             .map_err(wal_err)?;
         wal.flush().map_err(wal_err)?;

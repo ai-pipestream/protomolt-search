@@ -379,3 +379,5 @@ pub fn raise_open_files_limit() -> Option<u64> {
 
 #[cfg(test)]
 mod retained_vector_tests;
+#[cfg(test)]
+mod split_input_tests;
