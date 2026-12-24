@@ -195,7 +195,7 @@ impl NodeServiceImpl {
         self.check_placement(&doc, stable_routing_key.as_deref(), logged)?;
         let (doc, analyzed) =
             self.materialize_document(doc, analyzed, stable_routing_key.as_deref(), logged)?;
-        let _mutation = self.mutation_gate.read().await;
+        let _mutation = self.write_permit().await?;
         let mut guard = write_shard(&self.state);
         self.apply_document_locked(
             &mut guard,

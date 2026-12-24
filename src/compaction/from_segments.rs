@@ -243,6 +243,20 @@ impl NodeServiceImpl {
         Ok(tail_passes)
     }
 
+    /// The cutover may go on under the gate: the shard is not fenced, and
+    /// its tail holds no document still waiting for its vector (such a
+    /// tail cannot seal).
+    fn cutover_admitted(&self) -> Result<(), Status> {
+        self.refuse_fenced()?;
+        if Self::tail_awaits_vectors(&crate::node::read_shard(&self.state)) {
+            return Err(Status::failed_precondition(
+                "the tail holds documents whose vectors have not arrived; send AddVectors \
+                 for each AddDocuments batch, then retry the compaction",
+            ));
+        }
+        Ok(())
+    }
+
     /// Install the staged outputs under the mutation gate, which the caller
     /// keeps through the closing flush; returns the write-lock milliseconds and
     /// the rows carried past the cutoff. `marker_written` is set once the
@@ -263,13 +277,10 @@ impl NodeServiceImpl {
         let mut attempt = 0usize;
         loop {
             let mutation = self.mutation_gate.blocking_write();
-            if Self::tail_awaits_vectors(&crate::node::read_shard(&self.state)) {
+            if let Err(error) = self.cutover_admitted() {
                 drop(mutation);
                 crate::segments::remove_segment_dirs(root, staged);
-                return Err(Status::failed_precondition(
-                    "the tail holds documents whose vectors have not arrived; send AddVectors \
-                     for each AddDocuments batch, then retry the compaction",
-                ));
+                return Err(error);
             }
             attempt += 1;
             #[cfg(test)]

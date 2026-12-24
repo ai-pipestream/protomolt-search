@@ -317,10 +317,14 @@ impl NodeAgent {
         Ok(())
     }
 
-    /// Report every served shard, then every closed one. Returns how many
-    /// served shards were reported.
+    /// Report every served shard, then every closed one; returns how many
+    /// served shards were reported. Waits for a split that is completing:
+    /// a report of its source after the plane took the split would
+    /// register the source's range again over its children's.
     pub async fn report_all(&self) -> Result<usize, String> {
+        let _completing = self.inner.split_completing.lock().await;
         let plan = self.plan().await?;
+        self.settle_splits(&plan).await?;
         let mut reported = 0;
         for shard_id in self.shard_ids() {
             if self.report_shard_with(&shard_id, &plan).await? {

@@ -193,7 +193,7 @@ impl NodeServiceImpl {
             vector_binding: req.vector_binding,
             index_contract: req.index_contract,
         };
-        let _mutation = self.mutation_gate.read().await;
+        let _mutation = self.write_permit().await?;
         let mut guard = write_shard(&self.state);
         let analysis_sha = incoming.analysis_sha.clone();
         let vector_binding = incoming.vector_binding.clone();

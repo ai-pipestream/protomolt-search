@@ -317,6 +317,30 @@ fn nothing_moves_into_a_shard_named_like_a_root() {
     }
 }
 
+/// The same for a shard that moves to another collection's root: its
+/// neighbour's command comes with the next start, once it is out of the way.
+#[test]
+fn a_shard_named_like_a_root_moves_before_what_goes_there() {
+    for (id, own, other) in [("unnamed", "books", ""), ("collection", "", "books")] {
+        let dir = data_dir("root-name-elsewhere");
+        for (name, collection) in [(id, own), ("a0", other), ("s0", other)] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            placement(name, collection).write(&dir.join(name)).unwrap();
+        }
+        for _ in 0..2 {
+            let error = super::check_data_dir_layout(&dir).unwrap_err();
+            run_shell(&printed_commands(&error));
+        }
+        assert_eq!(super::check_data_dir_layout(&dir), Ok(()), "{id}");
+        for (name, collection) in [(id, own), ("a0", other), ("s0", other)] {
+            let root = super::collection_root(&dir, collection).unwrap();
+            let placed = root.join("shards").join(name).join("placed.toml");
+            assert!(placed.is_file(), "{id}: {name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Split staging and the markers count through a link too: a marker left
 /// out lets the split-out shard serve again.
 #[test]

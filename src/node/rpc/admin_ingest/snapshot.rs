@@ -87,6 +87,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         crate::metrics::timed(Route::InstallSnapshotFrom, request, |request| async move {
             use crate::pb::install_snapshot_from_request::Source;
+            self.refuse_fenced()?;
             let path = self.config.index_path.clone().ok_or_else(|| {
                 Status::failed_precondition(
                     "shard has no persistence path (index_path); a snapshot install IS persistence",
@@ -133,7 +134,15 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             let cleanup = tmp_dir.clone();
+            let permit = match self.write_permit_owned().await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+                    return Err(error);
+                }
+            };
             let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 service.install_staged_repository(&tmp_dir, &manifest)
             })
             .await

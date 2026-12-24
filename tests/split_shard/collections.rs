@@ -35,7 +35,7 @@ pub(super) struct Ready {
     /// What a restarted agent is built from.
     config: NodeAgentConfig,
     node: NodeServiceImpl,
-    addr: String,
+    pub(super) addr: String,
 }
 
 impl Ready {

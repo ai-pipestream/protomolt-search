@@ -160,7 +160,7 @@ impl NodeServiceImpl {
         &self,
         request: Request<ConfigureVectorBackendRequest>,
     ) -> Result<Response<ConfigureVectorBackendResponse>, Status> {
-        let _mutation = self.mutation_gate.read().await;
+        let _mutation = self.write_permit().await?;
         let already_configured = self.apply_backend_config(request.into_inner())?;
         Ok(Response::new(ConfigureVectorBackendResponse {
             already_configured,
@@ -180,7 +180,7 @@ impl NodeServiceImpl {
             while let Some(batch) = inbound.message().await? {
                 let service = self.clone();
                 let key = keys.next_row("vector")?;
-                let mutation = self.mutation_gate.clone().read_owned().await;
+                let mutation = self.write_permit_owned().await?;
                 let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
                     let _mutation = mutation;
                     service.apply_batch(batch, key)

@@ -144,7 +144,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         crate::metrics::timed(Route::DeleteDocuments, request, |request| async move {
             let req = request.into_inner();
-            let _mutation = self.mutation_gate.read().await;
+            let _mutation = self.write_permit().await?;
             let mut guard = write_shard(&self.state);
             self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
                 .map(Response::new)
@@ -158,7 +158,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         crate::metrics::timed(Route::CommitReplacements, request, |request| async move {
             let req = request.into_inner();
-            let _mutation = self.mutation_gate.read().await;
+            let _mutation = self.write_permit().await?;
             let mut guard = write_shard(&self.state);
             self.commit_replacements_locked(
                 &mut guard,
@@ -195,7 +195,7 @@ impl NodeServiceImpl {
             };
             self.admit_collection(&bind.collection)?;
             let (extractor, analysis) = {
-                let _mutation = self.mutation_gate.read().await;
+                let _mutation = self.write_permit().await?;
                 self.bind_mapped(&bind)?
             };
             let fingerprint = extractor.plan().fingerprint.clone();

@@ -105,7 +105,40 @@ fn open_shard_node(
     }
     node.check_declared_vector_field()?;
     node.check_slot_limit()?;
+    fence_split_source(cfg, shard, &node)?;
     Ok(node)
+}
+
+/// A configured shard a split took out of service is fenced before its
+/// listener accepts, so no write lands in a shard that no route names
+/// (`pipestream_search::node_agent::split_fence`).
+fn fence_split_source(
+    cfg: &Config,
+    shard: &ShardConfig,
+    node: &NodeServiceImpl,
+) -> Result<(), String> {
+    let Some(membership) = &cfg.membership else {
+        return Ok(());
+    };
+    let shard_id = configured_shard_id(shard);
+    let fence = pipestream_search::node_agent::split_fence(
+        &membership.data_dir,
+        &shard.collection,
+        &shard_id,
+    )?;
+    if let Some(reason) = fence {
+        eprintln!("shard {shard_id:?}: ingest refused: {reason}");
+        node.fence_ingest(reason);
+    }
+    Ok(())
+}
+
+/// The id a membership agent knows a configured shard by.
+fn configured_shard_id(shard: &ShardConfig) -> String {
+    shard
+        .shard_id
+        .clone()
+        .unwrap_or_else(|| format!("slot-{}", shard.slot_offset))
 }
 
 /// The shard as a membership agent reports it, under the advertised host
@@ -118,10 +151,7 @@ fn served_shard(
     addr: SocketAddr,
 ) -> (String, ServedShard) {
     let scheme = if cfg.tls.is_some() { "https" } else { "http" };
-    let shard_id = shard
-        .shard_id
-        .clone()
-        .unwrap_or_else(|| format!("slot-{}", shard.slot_offset));
+    let shard_id = configured_shard_id(shard);
     (
         shard.collection.clone(),
         ServedShard::configured(

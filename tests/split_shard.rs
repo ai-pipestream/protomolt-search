@@ -29,7 +29,11 @@ use tonic::Request;
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/write_calls.rs"]
+mod write_calls;
 use dir::tempdir;
+#[path = "split_shard/lost_writes.rs"]
+mod lost_writes;
 
 #[path = "split_shard/sub_range.rs"]
 mod sub_range;
@@ -39,6 +43,8 @@ mod collections;
 
 #[path = "split_shard/closed_child.rs"]
 mod closed_child;
+#[path = "split_shard/fence_writes.rs"]
+mod fence_writes;
 
 const DOCS: usize = 40;
 const COURTS: [&str; 4] = ["scotus", "ca9", "ca5", "nysd"];

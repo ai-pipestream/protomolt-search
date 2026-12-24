@@ -150,9 +150,21 @@ impl SplitState {
         load_toml(&Self::path(dir))
     }
 
+    /// Synced from the fence on: until the source's marker is written, this
+    /// record is what fences the source after a restart.
     pub fn write(&self, dir: &Path) -> Result<(), String> {
         let text = toml::to_string(self).map_err(|e| format!("encode split state: {e}"))?;
-        publish_toml(dir, &Self::path(dir), &text, false)
+        publish_toml(dir, &Self::path(dir), &text, self.fenced)
+    }
+
+    /// Why the source takes no writes from the fence on.
+    pub(super) fn fence_reason(&self) -> String {
+        format!(
+            "shard {:?} is splitting into {} (action {}); retry against the new topology",
+            self.shard_id,
+            self.child_names(),
+            self.action_id
+        )
     }
 
     /// The children's ids, joined for a message.
@@ -209,6 +221,48 @@ pub(super) fn retired_marker(
     Ok(collection_root(data_dir, collection)?
         .join(RETIRED_DIR)
         .join(shard_id))
+}
+
+/// Write the marker of a configured source a split took out of service,
+/// synced before and after the rename: the marker is what fences the
+/// source after a restart ([`split_fence`]).
+pub(super) fn write_retired_marker(marker: &Path, text: &str) -> Result<(), String> {
+    let dir = marker
+        .parent()
+        .ok_or_else(|| format!("marker {} has no directory", marker.display()))?;
+    publish_toml(dir, marker, text, true)
+}
+
+/// The ingest fence of configured shard `shard_id` of `collection` when
+/// a split took it out of service: every ingest stream into it is
+/// refused with this reason, across restarts, while queries keep
+/// answering. A write to it would land in a shard that no route and no
+/// report names, acknowledged and never found by search. `None` when no
+/// split left a marker for it.
+pub fn split_fence(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<Option<String>, String> {
+    let marker = retired_marker(data_dir, collection, shard_id)?;
+    match std::fs::read_to_string(&marker) {
+        Ok(text) => Ok(Some(format!(
+            "shard {shard_id:?} was taken out of service by a split ({}, marker {}); retry \
+             against the new topology",
+            text.trim(),
+            marker.display()
+        ))),
+        // A split fences its source before the plane takes it, and writes the
+        // marker after: until then its own record tells.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let dir = collection_root(data_dir, collection)?
+                .join(SPLITS_DIR)
+                .join(shard_id);
+            let split = SplitState::load(&dir)?.filter(|split| split.fenced && !split.completed);
+            Ok(split.map(|split| split.fence_reason()))
+        }
+        Err(error) => Err(format!("read split marker {}: {error}", marker.display())),
+    }
 }
 
 /// Where one collection's agent keeps its files under the node's data

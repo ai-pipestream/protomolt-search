@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
-use super::{connections, NodeAgent, PlacedShard, ServedShard};
+use super::{connections, split_fence, NodeAgent, PlacedShard, ServedShard};
 
 /// A placed shard found at start: its directory name, and its record or
 /// the reason it cannot be read.
@@ -193,10 +193,13 @@ impl NodeAgent {
             }
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        Ok(
-            NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?
-                .with_flush_notify(Arc::clone(&self.inner.flush_notify)),
-        )
+        let node = NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?
+            .with_flush_notify(Arc::clone(&self.inner.flush_notify));
+        let data_dir = &self.inner.config.data_dir;
+        if let Some(reason) = split_fence(data_dir, &placed.collection, &placed.shard_id)? {
+            node.fence_ingest(reason);
+        }
+        Ok(node)
     }
 
     /// The shard's listener: on the port it bound before, else on the

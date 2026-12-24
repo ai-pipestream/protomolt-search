@@ -452,9 +452,18 @@ the same split:
    the tail's clock moves only after each child has acknowledged the
    analysis, vector and index contracts exactly as logged.
 4. Fence and drain: the source's ingest is fenced
-   (`NodeServiceImpl::fence_ingest`; every later ingest stream refuses
-   `FAILED_PRECONDITION` naming the children and the action, queries
-   keep answering), the tail runs once more, and the source's watermark
+   (`NodeServiceImpl::fence_writes`; every later write refuses
+   `FAILED_PRECONDITION` naming the children and the action: ingest
+   streams, `DeleteDocuments`, `CommitReplacements`, `ApplyWalBinding`,
+   `InstallSnapshotFrom`, `ConfigureVectorBackend` and `CompactShard`;
+   queries keep answering). A write checks the fence while it holds the
+   shard's write gate, and the fence waits for the writes already
+   holding it, so none lands after the drain below. `Flush` adds no row
+   and is not fenced. A stream opened before the fence is refused at its
+   next row. From the fence on, `split.toml` records `fenced = true`
+   (synced), and until the marker below exists that record fences the
+   source at its next open, a placed source as well as a configured one.
+   The tail runs once more, and the source's watermark
    must not move past it. The fenced source is reported so the plane's
    record carries its final counts, and the children's rows are checked
    against them here as well.
@@ -466,9 +475,20 @@ the same split:
    retries.
 6. Retire: the source is no longer served or reported. A placed source
    is removed like a dropped copy; a configured source keeps its files
-   and leaves a marker under `<root>/retired/<shard_id>`, which the
-   agent honors across restarts until the shard is removed from the
-   configuration and the marker deleted.
+   and leaves a marker under `<root>/retired/<shard_id>` (synced, naming
+   the action and the children), which holds across restarts until the
+   shard is removed from the configuration and the marker deleted. The
+   marker also keeps the source's ingest fenced: the serving binary
+   fences a configured shard with a marker when it opens it, before its
+   listener accepts, so a client still writing to the old address is
+   refused by name instead of acknowledged into a shard no route names.
+   Queries keep answering. `tests/split_fence_restart.rs` pins it
+   through the real start. A node that stops between the plane's answer
+   and the marker (or fails to write it) finishes the retirement before
+   its next report: a report pass first retires each source whose
+   children the plan holds as primaries, and a report waits for a split
+   that is completing, so the source's range is never reported again
+   over its children's (`tests/split_shard/lost_writes.rs`).
 
 The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child
