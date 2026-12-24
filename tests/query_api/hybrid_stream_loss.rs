@@ -1,0 +1,131 @@
+//! A shard lost while a hybrid's vector leg streams beside the lexical
+//! calls: whichever of its two calls fails, and whenever, the shard is out
+//! of both legs. The others answer again without the floor its rows had
+//! raised, so the answer is the one a coordinator that does not stream
+//! gives without that shard.
+
+use super::*;
+use pipestream_search::pb::{HybridHit, HybridSearchResponse, QueryIssueReason, QueryStatus};
+use tonic::Code;
+
+fn request(fleet: &FaultyFleet, mode: FusionMode, leg_k: u32) -> HybridSearchRequest {
+    HybridSearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        text: "zebra".into(),
+        vector: fleet.qvec.clone(),
+        k: leg_k,
+        legs: Some(HybridLegOptions {
+            fusion_mode: mode as i32,
+            leg_k,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+async fn ask(
+    coordinator: &CoordinatorServiceImpl,
+    request: &HybridSearchRequest,
+) -> Result<HybridSearchResponse, tonic::Status> {
+    let answer = coordinator.hybrid_search(Request::new(request.clone()));
+    Ok(answer.await?.into_inner())
+}
+
+/// A hit's row, shard, score bits and ranks.
+type Told = (u64, u32, [u32; 3], [Option<u32>; 2]);
+
+fn told(hits: &[HybridHit]) -> Vec<Told> {
+    let told = |hit: &HybridHit| {
+        let bits = [hit.fused_score, hit.vector_score, hit.bm25_score].map(f32::to_bits);
+        (
+            hit.doc_id,
+            hit.shard,
+            bits,
+            [hit.vector_rank, hit.bm25_rank],
+        )
+    };
+    hits.iter().map(told).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_lost_to_either_call_leaves_both_legs() {
+    let fleet = FaultyFleet::start().await;
+    let unary = fleet.coordinator().with_stream_search(false);
+    // A replica answers neither call: each copy numbers its rows on its own.
+    let streams = [fleet.coordinator(), fleet.replicated()].map(|c| c.with_stream_search(true));
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        for leg_k in [2, 8] {
+            let request = request(&fleet, mode, leg_k);
+            let well = ask(&unary, &request).await.unwrap();
+            fleet.faults.refuse("ShardLegs", Code::Unavailable);
+            let want = ask(&unary, &request).await.unwrap();
+            fleet.faults.heal();
+            assert!(!want.hits.is_empty());
+            assert!(want.hits.iter().all(|hit| hit.shard == 0));
+            for coordinator in &streams {
+                let got = ask(coordinator, &request).await.unwrap();
+                assert_eq!(got.status, QueryStatus::Success as i32);
+                assert_eq!(told(&got.hits), told(&well.hits), "{mode:?} {leg_k}");
+                for case in ["stream refused", "stream fails after rows", "legs refused"] {
+                    match case {
+                        "stream refused" => fleet.faults.refuse("StreamSearch", Code::Unavailable),
+                        "legs refused" => fleet.faults.refuse("ShardLegs", Code::Unavailable),
+                        _ => fleet.faults.fail_after_rows(Code::Unavailable),
+                    }
+                    let got = ask(coordinator, &request).await.unwrap();
+                    fleet.faults.heal();
+                    let case = format!("{mode:?} {leg_k} {case}");
+                    assert_eq!(got.status, QueryStatus::Warn as i32, "{case}");
+                    assert_eq!(got.coverage, coverage(2, 1, 1), "{case}");
+                    assert_eq!(told(&got.hits), told(&want.hits), "{case}");
+                    let [issue] = got.issues.as_slice() else {
+                        panic!("{case}: {:?}", got.issues);
+                    };
+                    let lost = QueryIssueReason::ShardUnavailable as i32;
+                    assert_eq!((issue.reason, issue.shard), (lost, Some(1)), "{case}");
+                    assert_eq!(issue.target, fleet.primary, "{case}");
+                    assert_eq!(issue.rows_retained, 0, "{case}");
+                }
+            }
+        }
+    }
+    assert_eq!(fleet.steady_calls.calls("StreamSearch"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_leg_that_fails_is_an_error_where_no_partial_answer_is_taken() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = fleet.coordinator().with_stream_search(true);
+    let strict = HybridSearchRequest {
+        allow_partial_results: Some(false),
+        ..request(&fleet, FusionMode::GlobalRank, 8)
+    };
+    fleet.faults.refuse("StreamSearch", Code::Unavailable);
+    let error = ask(&coordinator, &strict).await.unwrap_err();
+    assert_eq!(error.code(), Code::Unavailable, "{error}");
+    // An error no request takes an answer without.
+    let lenient = request(&fleet, FusionMode::GlobalRank, 8);
+    fleet.faults.refuse("StreamSearch", Code::InvalidArgument);
+    let error = ask(&coordinator, &lenient).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument, "{error}");
+}
+
+/// Whether the shards walk a graph is asked with the vector rows, before the
+/// first hybrid search takes a transport, so a coordinator that streams no
+/// walks streams the vector leg of that one too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_hybrid_search_of_a_coordinator_streams_its_full_scan() {
+    let fleet = FaultyFleet::start().await;
+    let request = request(&fleet, FusionMode::GlobalRank, 8);
+    let fresh = || fleet.coordinator().with_stream_hnsw(false);
+    let unary = fresh().with_stream_search(false);
+    let want = ask(&unary, &request).await.unwrap();
+    assert_eq!(fleet.faults.calls("StreamSearch"), 0);
+    let streaming = fresh().with_stream_search(true);
+    for search in 1..=2 {
+        let got = ask(&streaming, &request).await.unwrap();
+        assert_eq!(told(&got.hits), told(&want.hits));
+        assert_eq!(fleet.faults.calls("StreamSearch"), search);
+    }
+}

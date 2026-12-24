@@ -289,7 +289,7 @@ impl CoordinatorServiceImpl {
                 k,
                 initial_floor: None,
                 filters,
-                collapse,
+                collect: super::stream_run::Collect::parents_if(collapse),
             })
             .await?;
         // The run's own skip set: evidence names the shards it consulted.

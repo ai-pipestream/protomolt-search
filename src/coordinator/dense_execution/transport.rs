@@ -78,11 +78,16 @@ impl CoordinatorServiceImpl {
     }
 
     /// The transport a route runs over regardless of its plan; `None` for
-    /// a single leaf on a streaming coordinator, which its plan decides.
+    /// a single leaf, or a leg that can stream, on a streaming coordinator:
+    /// its plan decides.
     pub(super) fn fixed_transport(&self, mode: DenseRouteMode) -> Option<DenseTransport> {
         match mode {
-            DenseRouteMode::SingleLeaf if self.stream_search => None,
-            DenseRouteMode::SingleLeaf => {
+            DenseRouteMode::SingleLeaf | DenseRouteMode::CompositeStreamed
+                if self.stream_search =>
+            {
+                None
+            }
+            DenseRouteMode::SingleLeaf | DenseRouteMode::CompositeStreamed => {
                 Some(DenseTransport::Unary(DenseUnaryReason::StreamingDisabled))
             }
             DenseRouteMode::CompositeUnary => {
@@ -92,13 +97,13 @@ impl CoordinatorServiceImpl {
         }
     }
 
-    /// Plan a single dense leaf on a streaming coordinator. It streams,
+    /// Plan a dense leaf that can stream on a streaming coordinator. It streams,
     /// unless the unary route would have served it with a technique that
     /// route alone has: a staged selection, or a policy point measured
     /// unary when no streaming point qualifies. Those run unary, so turning
     /// streaming on changes no request's plan or results. A walk runs unary
     /// too, unless walks stream or only a streaming point qualified it.
-    pub(super) async fn decide_single_leaf(
+    pub(super) async fn decide_streamable(
         &self,
         request: crate::dense_execution::DenseRequest,
         facts: &DenseProviderFacts,

@@ -1,12 +1,19 @@
 //! Validated hybrid execution with shared shard dispatch and ranked fusion.
 
 mod dispatch;
+mod raw_legs;
+mod streamed_leg;
 
 use self::dispatch::LocalHybridReply;
+use self::raw_legs::{RawLegs, VectorLeg};
 use super::hybrid_context::{HybridQuery, HybridRound};
 use super::hybrid_reduce::{finish_two_level, fuse_clustered_shard, hybrid_debug, GlobalHybrid};
 use super::lexical_leg::{HybridAnswer, HybridText};
 use super::*;
+
+/// The fused hits of a hybrid round, its profile and what its vector scan
+/// did.
+type FusedRound = (Vec<HybridHit>, Option<HybridDebug>, DenseScanExecution);
 
 impl CoordinatorServiceImpl {
     /// Hybrid vector + BM25 search:
@@ -234,83 +241,95 @@ impl CoordinatorServiceImpl {
         })
     }
 
+    /// `GLOBAL_RANK` and `SCORE_BLEND`: both legs of every shard, merged by
+    /// raw score and fused once. A round whose vector leg streamed and that
+    /// lost a shard runs again over the shards that are left: the others
+    /// pruned that leg under a floor the lost shard's rows had a part in.
     pub(super) async fn fanout_hybrid_global_rank(
         &self,
         round: HybridRound<'_>,
-    ) -> Result<(Vec<HybridHit>, Option<HybridDebug>, DenseScanExecution), Status> {
+    ) -> Result<FusedRound, Status> {
+        let query = round.query();
+        let vector_leg = if self.hybrid_is_clustered() {
+            VectorLeg::Clustered
+        } else if self.hybrid_vector_leg_streams(query.legs(), query.input().filters()) {
+            VectorLeg::Streamed
+        } else {
+            VectorLeg::WithLexical
+        };
+        loop {
+            if let Some(answer) = self.raw_legs_round(round, vector_leg).await? {
+                return Ok(answer);
+            }
+        }
+    }
+
+    /// One round of raw legs, fused. `None` when a streamed round lost a
+    /// shard.
+    async fn raw_legs_round(
+        &self,
+        round: HybridRound<'_>,
+        vector_leg: VectorLeg,
+    ) -> Result<Option<FusedRound>, Status> {
         let started = std::time::Instant::now();
         let query = round.query();
-        let clustered = self.hybrid_is_clustered();
+        let clustered = vector_leg == VectorLeg::Clustered;
         let (admission, mask) = self.hybrid_admission(query, clustered)?;
-        let mut merged = GlobalHybrid::default();
-        let vector_counts = if clustered {
-            self.collect_clustered_legs(round, &mut merged, mask.as_ref())
-                .await?
-        } else {
-            vec![0u32; self.node_addrs.len()]
-        };
-        let tasks = self.spawn_global_hybrid(round, mask.as_ref(), &admission, clustered)?;
-        let mut known = Self::filter_known(query.input().filters(), mask.as_ref());
-        let mut shard_debug = Vec::new();
-        let mut answered = 0;
-        let rows =
-            |legs: &crate::pb::ShardLegsResponse| legs.vector_hits.len() + legs.bm25_hits.len();
-        let mut scans = Vec::new();
-        for task in tasks {
-            let Some((shard, elapsed, response)) =
-                self.hybrid_reply(task, &admission, rows).await?
-            else {
-                continue;
-            };
-            answered += 1;
-            if !clustered {
-                accept_hybrid_receipt(
-                    &admission,
-                    shard,
-                    response.read_receipt.as_ref(),
-                    "hybrid leg read receipt mismatch",
-                )?;
-            }
-            known.merge_shard(
-                shard as usize,
-                &response.geo_columns_known,
-                &response.filter_columns_known,
-            )?;
-            if query.debug() {
-                shard_debug.push(HybridShardDebug {
-                    shard,
-                    rpc_ms: elapsed.as_secs_f32() * 1e3,
-                    vector_hits: if clustered {
-                        vector_counts[shard as usize]
-                    } else {
-                        response.vector_hits.len() as u32
-                    },
-                    bm25_hits: response.bm25_hits.len() as u32,
-                    scan: response.vector_scan,
-                });
-            }
-            if !clustered {
-                scans.push((shard as usize, response.vector_scan));
-                merged.collect_raw(shard, response.vector_hits, true);
-            }
-            merged.collect_raw(shard, response.bm25_hits, false);
-        }
+        let mut legs = RawLegs::new(self, query, mask.as_ref(), vector_leg);
         if clustered {
-            merged.forget_shards(|shard| self.shard_lost(shard as usize));
+            let mask = mask.as_ref();
+            legs.vector_counts = self
+                .collect_clustered_legs(round, &mut legs.merged, mask)
+                .await?;
         }
-        self.hybrid_round_closed(&admission, answered).await?;
-        known.refuse_unknown(query.input().filters())?;
-        let exec = self
-            .hybrid_leg_execution(clustered, query.legs().vector_weight, &scans, mask.as_ref())
-            .await?;
+        let tasks = self.spawn_global_hybrid(
+            round,
+            mask.as_ref(),
+            &admission,
+            vector_leg != VectorLeg::WithLexical,
+        )?;
+        let exec = if vector_leg == VectorLeg::Streamed {
+            let lost = self.lost_shards();
+            let (stream, ()) = tokio::try_join!(
+                self.stream_vector_leg(round, mask.as_ref()),
+                legs.collect(self, &admission, tasks)
+            )?;
+            let Some(stream) = stream.filter(|_| self.lost_shards() == lost) else {
+                return Ok(None);
+            };
+            Some(legs.take_stream(self, stream))
+        } else {
+            legs.collect(self, &admission, tasks).await?;
+            None
+        };
+        if clustered {
+            legs.merged
+                .forget_shards(|shard| self.shard_lost(shard as usize));
+        }
+        self.hybrid_round_closed(&admission, legs.answered).await?;
+        legs.known.refuse_unknown(query.input().filters())?;
+        let exec = match exec {
+            Some(exec) => DenseScanExecution {
+                shards_skipped: mask.as_ref().map_or(0, |mask| mask.skipped_count()),
+                ..exec
+            },
+            None => {
+                let weight = query.legs().vector_weight;
+                self.hybrid_leg_execution(clustered, weight, &legs.scans, mask.as_ref())
+                    .await?
+            }
+        };
         let legs_ms = started.elapsed().as_secs_f32() * 1e3;
         let fusion_started = std::time::Instant::now();
-        let hits = merged.finish(query);
-        Ok((
-            hits,
-            hybrid_debug(query, shard_debug, legs_ms, fusion_started),
-            exec,
-        ))
+        let hits = legs.merged.finish(query);
+        let debug = hybrid_debug(query, legs.debug, legs_ms, fusion_started);
+        Ok(Some((hits, debug, exec)))
+    }
+
+    /// The shards the request goes on without.
+    fn lost_shards(&self) -> Vec<usize> {
+        let shards = 0..self.node_addrs.len();
+        shards.filter(|&shard| self.shard_lost(shard)).collect()
     }
 
     pub(super) async fn fanout_hybrid_two_level(

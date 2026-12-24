@@ -15,6 +15,7 @@ pub use transport::STREAM_HNSW_BY_DEFAULT;
 pub(crate) use transport::{plan_is_staged, DenseTransport};
 
 pub(in crate::coordinator) use at_pin::BackendsAtPin;
+pub(in crate::coordinator) use provider::is_configured_ann;
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,
@@ -282,8 +283,11 @@ pub(crate) enum DenseRouteMode {
     /// Single dense leaf: streams under `--stream-search`.
     #[default]
     SingleLeaf,
-    /// Composite `RRF` / `ScoreBlend` / `Cascade`: always executes unary leg
-    /// rounds.
+    /// Composite `RRF` / `ScoreBlend` whose vector leg can stream: streams
+    /// under `--stream-search`, as a single leaf does.
+    CompositeStreamed,
+    /// Composite `Cascade`, and an `RRF` / `ScoreBlend` whose request needs
+    /// both legs in one call: always executes unary leg rounds.
     CompositeUnary,
     /// Composite `Decomposed`: always streams its vector leg via
     /// `StreamSearch`.

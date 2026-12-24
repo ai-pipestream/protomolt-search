@@ -50,7 +50,7 @@ async fn collect(
         k: 4,
         initial_floor: None,
         filters: &filters,
-        collapse,
+        collect: Collect::parents_if(collapse),
     };
     let (mut run, shards) = two_shard_run(query);
     if !collapse {

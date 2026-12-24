@@ -22440,6 +22440,11 @@ export enum FusionMode {
    * global top-leg_k and merging by score reconstructs it. Rows that tie
    * where a leg is cut stay in ascending doc id, whichever shard holds them.
    *
+   * On a streaming coordinator the vector leg is a stream of its own: the
+   * shards share the leg's leg_k-th best score so far as a floor and skip
+   * the rows below it, and the lexical legs run beside it. The hits and
+   * their scores are the same.
+   *
    * @generated from enum value: FUSION_MODE_GLOBAL_RANK = 1;
    */
   GLOBAL_RANK = 1,
@@ -22486,6 +22491,7 @@ export enum FusionMode {
    * A shard sends every row that ties its leg_k-th, and refuses the search
    * when more do than ShardLegsRequest.tie_complete allows.
    * Requires globally comparable scores per leg, same as GLOBAL_RANK.
+   * The vector leg streams as in GLOBAL_RANK.
    *
    * @generated from enum value: FUSION_MODE_SCORE_BLEND = 4;
    */
@@ -23190,8 +23196,10 @@ export enum DenseUnaryReason {
   STREAMING_DISABLED = 1,
 
   /**
-   * The dense leg of an RRF, score blend or cascade composite, which runs
-   * unary leg rounds.
+   * The dense leg of a composite that runs unary leg rounds: a cascade, or
+   * an RRF or score blend that needs both legs in one call per shard
+   * (rerank candidates, clustered vectors, a caller whose reads are
+   * restricted).
    *
    * @generated from enum value: DENSE_UNARY_REASON_COMPOSITE_LEG = 2;
    */

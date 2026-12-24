@@ -84,7 +84,7 @@ impl DenseProviderFacts {
 }
 
 /// Whether a quality contract is that of a configured approximate traversal.
-pub(super) fn is_configured_ann(quality: crate::pb::VectorQualityContract) -> bool {
+pub(in crate::coordinator) fn is_configured_ann(quality: crate::pb::VectorQualityContract) -> bool {
     matches!(
         quality,
         crate::pb::VectorQualityContract::ConfiguredAnn

@@ -50,10 +50,10 @@ impl StreamRun<'_> {
         // Per shard the query went on without, the rows the answer keeps.
         let mut kept: Vec<Vec<KeptRow>> = self.completion.lost.iter().map(|_| Vec::new()).collect();
         let lost = &self.completion.lost;
-        let empty = StreamCollector::new(self.query.k, self.query.collapse);
+        let empty = StreamCollector::new(self.query.k, self.query.collect);
         match std::mem::replace(&mut self.collector, empty) {
             StreamCollector::Rows(rows) => {
-                let all = rows.finish();
+                let all = rows.finish()?;
                 for row in all
                     .iter()
                     .filter(|row| lost[row.hit.shard as usize].is_some())
@@ -71,6 +71,7 @@ impl StreamRun<'_> {
                     terminal: &mut self.completion.terminal,
                     limits: limits.as_ref(),
                 };
+                result.shards = all.iter().map(|row| row.hit.shard).collect();
                 result.hits = exchange.hits(all).await?;
             }
             StreamCollector::Parents(parents) => {

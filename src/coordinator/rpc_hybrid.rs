@@ -52,7 +52,7 @@ impl CoordinatorServiceImpl {
             FusionMode::Cascade | FusionMode::Unspecified
         ) || legs.vector_weight != 0.0;
         let rows = self
-            .check_hybrid_raw_controls(&req, legs.fusion_mode, runs_vector)
+            .check_hybrid_raw_controls(&req, legs, &filters, runs_vector)
             .await?;
         let ((mut hits, mut cascade_hits), mut debug, mut exec, expansions) = match legs.fusion_mode
         {
@@ -112,13 +112,19 @@ impl CoordinatorServiceImpl {
     async fn check_hybrid_raw_controls(
         &self,
         req: &HybridSearchRequest,
-        fusion_mode: FusionMode,
+        legs: HybridLegs,
+        filters: &RequestFilters,
         runs_vector: bool,
     ) -> Result<u64, Status> {
         let raw = raw_hybrid_controls(req);
         if runs_vector {
-            let decomposed = fusion_mode == FusionMode::Decomposed;
-            self.validate_hybrid_raw_dense_controls(&raw, decomposed)
+            if raw.has_any() {
+                // Whether the vector leg streams depends on what they hold.
+                self.ensure_shard_vector_rows().await?;
+            }
+            let streaming = legs.fusion_mode == FusionMode::Decomposed
+                || self.hybrid_vector_leg_streams(legs, filters);
+            self.validate_hybrid_raw_dense_controls(&raw, streaming)
                 .await
         } else {
             crate::dense_execution::validate_raw_controls(&raw, None).map_err(dense_status)?;

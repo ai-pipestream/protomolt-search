@@ -109,7 +109,7 @@ pub(super) async fn resolve_dense(base: &Base<'_>, filter: &str) -> Result<Dense
     let key = crate::coordinator::DenseRequestKey {
         k: base.req.k,
         candidate_depth: base.req.selection_k,
-        route_mode: route_mode(&base.plan.shape),
+        route_mode: route_mode(base),
         filters: filters.as_ref(),
     };
     let planned = base
@@ -130,14 +130,21 @@ pub(super) async fn resolve_dense(base: &Base<'_>, filter: &str) -> Result<Dense
     })
 }
 
-fn route_mode(shape: &Shape<'_>) -> crate::coordinator::DenseRouteMode {
+fn route_mode(base: &Base<'_>) -> crate::coordinator::DenseRouteMode {
     use super::selection::Strategy;
     use crate::coordinator::DenseRouteMode;
-    match shape {
+    let reranks = base.coordinator.rerank_spec().is_some();
+    match &base.plan.shape {
         Shape::Composite {
             strategy: Strategy::Decomposed(_),
             ..
         } => DenseRouteMode::CompositeDecomposed,
+        Shape::Composite {
+            strategy: Strategy::Rrf(_) | Strategy::Blend(_),
+            ..
+        } if base.coordinator.composite_leg_can_stream(reranks) => {
+            DenseRouteMode::CompositeStreamed
+        }
         Shape::Composite {
             strategy: Strategy::Rrf(_) | Strategy::Blend(_) | Strategy::Cascade,
             ..

@@ -75,7 +75,7 @@ impl CoordinatorServiceImpl {
         round: HybridRound<'_>,
         mask: Option<&crate::placement::ShardMask>,
         admission: &Option<Arc<crate::vector_read::VectorReadBarrier>>,
-        clustered: bool,
+        lexical_only: bool,
     ) -> Result<Vec<HybridTask<crate::pb::ShardLegsResponse>>, Status> {
         let query = round.query();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
@@ -96,7 +96,7 @@ impl CoordinatorServiceImpl {
                         .transpose()?,
                 },
                 Self::shard_filter_tree(query.input().filters(), mask, shard),
-                clustered,
+                lexical_only,
                 false,
             );
             let mut client = self.node_client(node)?;

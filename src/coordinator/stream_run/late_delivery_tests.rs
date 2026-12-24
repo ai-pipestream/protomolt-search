@@ -67,7 +67,7 @@ async fn a_shard_left_out_at_the_shard_timeout_cannot_break_the_identity_exchang
         k: 2,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, mut shards) = two_shard_run(query);
     run.identity_limits = Some(StreamIdentityLimits {
@@ -125,7 +125,7 @@ async fn a_failure_read_at_the_shard_timeout_leaves_a_shard_still_scanning_marke
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
     let collect = run.collect(&coordinator);
@@ -157,7 +157,7 @@ async fn a_shard_that_fails_on_its_stream_is_marked_when_it_is_left_out() {
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
     let away = (CopyTag::first(0), Err(Status::unavailable("away")));
@@ -185,7 +185,7 @@ async fn a_shard_that_can_no_longer_be_asked_for_identities_is_named_and_marked(
         k: 2,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, mut shards) = two_shard_run(query);
     run.fanout.scope = coordinator.request_scope.clone();
@@ -238,7 +238,7 @@ async fn a_shard_that_fails_after_certifying_its_scan_has_still_answered_in_full
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
     // Shard A's connection breaks once its scan is certified, while shard
@@ -270,7 +270,7 @@ async fn a_shard_that_fails_after_closing_its_identity_exchange_has_answered_in_
         k: 2,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run_over(query, 16);
     run.fanout.scope = coordinator.request_scope.clone();
@@ -336,7 +336,7 @@ async fn a_shard_that_breaks_its_stream_after_certifying_its_scan_fails_the_quer
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     // A read receipt after the certificate, and a second certificate: the
     // shard breaks the protocol, and even a lenient request fails.

@@ -10,7 +10,7 @@ use pipestream_search::pb::{
     LexicalQuery, RrfScore, SelectionOperator, SelectionScoreStrategy,
 };
 
-fn composite_request(
+pub(super) fn composite_request(
     vector: &[f32],
     k: u32,
     mode: DenseExecutionMode,
@@ -103,7 +103,11 @@ fn unary_staged_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutio
     .unwrap()
 }
 
-fn streaming_walk_policy(live: &LiveIdentity, k: u32, depth: u32) -> DenseExecutionPolicy {
+pub(super) fn streaming_walk_policy(
+    live: &LiveIdentity,
+    k: u32,
+    depth: u32,
+) -> DenseExecutionPolicy {
     let host = local_host_profile();
     let hosts = vec![host.clone(), host];
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
@@ -364,6 +368,60 @@ async fn a_streaming_point_qualifies_single_leaf_streams_only() {
         // A route no point measures and a point that does not qualify are
         // fallbacks under a policy that still describes the fleet.
         assert_eq!(dense_policy_drifts(&coordinator), 0, "stream={stream}");
+    }
+}
+
+/// The dense leg of an RRF or a blend is planned as a single leaf is: on a
+/// streaming coordinator it streams, and under AUTO the point measured on
+/// that route serves it. A cascade's leg stays unary and says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_composite_leg_runs_under_the_streaming_point() {
+    let fleet = start_hnsw_fleet(2, 64, 0x4A5E_8103, false).await;
+    let live = fleet.coordinator.live_dense_identity().await.unwrap();
+    let policy = streaming_walk_policy(&live, 5, 24);
+    let qvec = unit_vectors(1, DIM, 0x4A5E_8104);
+    let (streaming, unary) = (DenseExecutionShape::Streaming, DenseExecutionShape::Unary);
+    let (none, off) = (
+        DenseUnaryReason::Unspecified,
+        DenseUnaryReason::StreamingDisabled,
+    );
+    let leg = DenseUnaryReason::CompositeLeg;
+    let cascade = CascadeScore {
+        gate_id: "dense".into(),
+    };
+    for (strategy, when_on, when_off) in [
+        (
+            strat::Strategy::Rrf(RrfScore::default()),
+            (streaming, none),
+            (unary, off),
+        ),
+        (
+            strat::Strategy::ScoreBlend(BlendScore::default()),
+            (streaming, none),
+            (unary, off),
+        ),
+        (
+            strat::Strategy::Cascade(cascade),
+            (unary, leg),
+            (unary, leg),
+        ),
+    ] {
+        for (stream, (shape, reason)) in [(true, when_on), (false, when_off)] {
+            let coordinator = fleet
+                .coordinator
+                .clone()
+                .with_stream_search(stream)
+                .with_dense_execution_policy(policy.clone());
+            for mode in [DenseExecutionMode::Exhaustive, DenseExecutionMode::Auto] {
+                let request = composite_request(&qvec, 5, mode, strategy.clone());
+                let out = auto_outcome(&coordinator, request).await;
+                let case = format!("{strategy:?} stream={stream} {mode:?}");
+                assert_eq!(out.shape, shape as i32, "{case}");
+                assert_eq!(out.unary_reason, reason as i32, "{case}");
+                let walks = mode == DenseExecutionMode::Auto && shape == streaming;
+                assert_eq!(out.policy_qualified, walks, "{case}");
+            }
+        }
     }
 }
 

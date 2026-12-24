@@ -17,7 +17,7 @@ const MEASUREMENTS: [&str; 2] = ["ResolveVectorBitmap", "ResolveFilterBitmap"];
 
 /// Two shards that count the calls they get, behind a coordinator that
 /// streams.
-async fn counted_fleet(seed: u64) -> (ShardFleet, Vec<Faults>) {
+pub(super) async fn counted_fleet(seed: u64) -> (ShardFleet, Vec<Faults>) {
     let corpus = unit_vectors(2 * VEC_ROWS, DIM, seed);
     let (mut addrs, mut handles, mut calls) = (Vec::new(), Vec::new(), Vec::new());
     for (shard, slice) in corpus.chunks(VEC_ROWS * DIM).enumerate() {

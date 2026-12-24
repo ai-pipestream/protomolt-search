@@ -66,6 +66,8 @@ mod document_identities;
 mod filter_limits;
 #[path = "query_api/health_marks.rs"]
 mod health_marks;
+#[path = "query_api/hybrid_stream_loss.rs"]
+mod hybrid_stream_loss;
 #[path = "query_api/late_loss.rs"]
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]

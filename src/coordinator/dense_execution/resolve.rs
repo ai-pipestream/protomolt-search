@@ -162,7 +162,7 @@ impl CoordinatorServiceImpl {
                     .await?,
                 transport,
             ),
-            None => self.decide_single_leaf(request, &facts, key).await?,
+            None => self.decide_streamable(request, &facts, key).await?,
         };
         if let (Route::Fp32AllRows, Some(sidecar)) = (decision.plan.route, &sidecar_rows) {
             sidecar.certify(facts.rows)?;
@@ -240,15 +240,15 @@ impl CoordinatorServiceImpl {
     }
 
     /// Validate raw dense controls on a direct `HybridSearch` call, classifying
-    /// transport from the fusion mode (`Decomposed` streams; other modes run
-    /// unary leg rounds). Primaries only, because the lexical calls that
-    /// follow ask no replica.
+    /// transport from the legs: `Decomposed` streams, and so does a vector leg
+    /// of its own; other modes run unary leg rounds. Primaries only, because
+    /// the lexical calls that follow ask no replica.
     pub(in crate::coordinator) async fn validate_hybrid_raw_dense_controls(
         &self,
         raw: &RawDenseControls,
-        decomposed: bool,
+        streaming: bool,
     ) -> Result<u64, Status> {
-        self.validate_raw_controls_for_route(raw, decomposed, false)
+        self.validate_raw_controls_for_route(raw, streaming, false)
             .await
     }
 
