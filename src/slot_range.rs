@@ -53,6 +53,46 @@ pub fn check_room(
     Ok(())
 }
 
+/// One shard's stated range for [`check_disjoint`]: the name the error
+/// gives it, its offset, and its limit. Entries with the same name are
+/// copies of one shard and share its range.
+pub struct StatedRange<'a> {
+    pub shard: &'a str,
+    pub slot_offset: u64,
+    pub slot_limit: Option<u64>,
+}
+
+/// Fail two different shards whose ranges overlap: a shard that states a
+/// limit owns `slot_offset..slot_limit`, and no other shard may start
+/// inside it. A shard without a limit states no end, so only its offset
+/// is checked.
+pub fn check_disjoint(ranges: &[StatedRange<'_>]) -> Result<(), String> {
+    for owner in ranges {
+        let Some(limit) = owner.slot_limit else {
+            continue;
+        };
+        if limit <= owner.slot_offset {
+            return Err(format!(
+                "{}: slot limit {limit} is not above its slot offset {}",
+                owner.shard, owner.slot_offset
+            ));
+        }
+        let inside = ranges.iter().find(|other| {
+            other.shard != owner.shard
+                && other.slot_offset >= owner.slot_offset
+                && other.slot_offset < limit
+        });
+        if let Some(other) = inside {
+            return Err(format!(
+                "{} starts at id {}, inside the range {}..{limit} of {}; two shards would \
+                 hand out the same ids",
+                other.shard, other.slot_offset, owner.slot_offset, owner.shard
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +132,37 @@ mod tests {
             "{err}"
         );
         assert!(check_room("shard a", 10, Some(15), 5, 1).is_err());
+    }
+
+    fn range(shard: &str, slot_offset: u64, slot_limit: Option<u64>) -> StatedRange<'_> {
+        StatedRange {
+            shard,
+            slot_offset,
+            slot_limit,
+        }
+    }
+
+    #[test]
+    fn stated_ranges_must_not_overlap() {
+        let adjacent = [range("a", 0, Some(100)), range("b", 100, Some(200))];
+        assert_eq!(check_disjoint(&adjacent), Ok(()));
+        let copies = [range("a", 0, Some(100)), range("a", 0, Some(100))];
+        assert_eq!(check_disjoint(&copies), Ok(()));
+        let unstated = [range("a", 0, None), range("b", 0, None)];
+        assert_eq!(check_disjoint(&unstated), Ok(()));
+
+        let inside = [range("b", 50, None), range("a", 0, Some(100))];
+        assert_eq!(
+            check_disjoint(&inside).unwrap_err(),
+            "b starts at id 50, inside the range 0..100 of a; two shards would hand out \
+             the same ids"
+        );
+        let same_start = [range("a", 0, Some(100)), range("b", 0, Some(100))];
+        assert!(check_disjoint(&same_start).is_err());
+        let inverted = [range("a", 10, Some(10))];
+        assert_eq!(
+            check_disjoint(&inverted).unwrap_err(),
+            "a: slot limit 10 is not above its slot offset 10"
+        );
     }
 }

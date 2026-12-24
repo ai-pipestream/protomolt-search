@@ -194,3 +194,69 @@ fn copy_rechecks_mutations_after_acquiring_the_seal_fence_with_or_without_wal() 
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A repository image with more rows than the target's slot limit leaves
+/// room for is not installed, and the target keeps serving its own image.
+#[test]
+fn an_image_past_the_slot_limit_is_not_installed() {
+    let root = std::env::temp_dir().join(format!("snapshot-slot-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let shard = |name: &str, slot_limit: Option<u64>, rows: usize| {
+        let path = root.join(name);
+        let service = NodeServiceImpl::new(
+            None,
+            NodeConfig {
+                slot_limit,
+                ..persisted_config(path.clone())
+            },
+        );
+        service
+            .apply_backend_config(crate::harness::embedded_backend_request(
+                8, 4, &[0.0; 8], &[1.0; 8],
+            ))
+            .unwrap();
+        let vectors: Vec<f32> = (0..rows * 8).map(|i| (i % 5) as f32 + 0.5).collect();
+        service
+            .apply_batch(AddVectorsRequest::vectors_only(vectors, 8), None)
+            .unwrap();
+        service.flush_index().unwrap();
+        (service, path)
+    };
+    let (source, source_path) = shard("source.tv", None, 3);
+    let directory = root.join("repository");
+    std::fs::create_dir_all(&directory).unwrap();
+    let (manifest, _) = source
+        .export_if_flushed(&source_path, &directory)
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.vector_rows, 3);
+
+    let (full, _) = shard("full.tv", Some(2), 1);
+    let status = full
+        .install_staged_repository(&directory, &manifest)
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status:?}");
+    assert!(
+        status
+            .message()
+            .contains("it holds ids 0..3, past its slot limit 2"),
+        "{status:?}"
+    );
+    let held = read_shard(&full.state)
+        .index
+        .as_ref()
+        .map(|index| index.len());
+    assert_eq!(held, Some(1), "the old image keeps serving");
+
+    let (roomy, _) = shard("roomy.tv", Some(3), 1);
+    roomy
+        .install_staged_repository(&directory, &manifest)
+        .unwrap();
+    let held = read_shard(&roomy.state)
+        .index
+        .as_ref()
+        .map(|index| index.len());
+    assert_eq!(held, Some(3));
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -325,7 +325,12 @@ the same split:
    that fills its range needs a split to take more writes. Startup and
    the plane's `ReportShard` both fail a limit at or below the shard's
    offset, or below the ids it already holds. Health and
-   `ShardReplicaState` carry the limit.
+   `ShardReplicaState` carry the limit. `ReportShard` also fails a
+   report whose range overlaps another shard's recorded range (copies of
+   one shard share theirs), and a coordinator refuses a shard map whose
+   entries' stated ranges (`slot_offset` up to `slot_limit`) overlap. A
+   snapshot install fails, and the old image keeps serving, when the
+   image holds ids past the target's limit.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own

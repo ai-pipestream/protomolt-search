@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::pb::{
     DrainNodeRequest, NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest,
-    ShardReplicaRole,
+    ShardReplicaRole, ShardReplicaState,
 };
 
 use super::state::{
@@ -194,6 +194,7 @@ impl DurableControlPlane {
                 "shard report node_id differs from the lease owner",
             ));
         }
+        Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
         state.replicas.insert(
@@ -223,6 +224,39 @@ impl DurableControlPlane {
             return Err(Status::internal(error));
         }
         Ok(())
+    }
+
+    /// Fail a report whose range overlaps another shard's recorded range.
+    /// Copies of the reported shard share its range and are not compared.
+    fn check_range_is_free(state: &StoredState, report: &ShardReplicaState) -> Result<(), Status> {
+        let names: Vec<(String, u64, Option<u64>)> = std::iter::once(report)
+            .map(|r| (r.shard_id.clone(), r.slot_offset, r.slot_limit))
+            .chain(
+                state
+                    .replicas
+                    .values()
+                    .filter(|stored| stored.shard_id != report.shard_id)
+                    .map(|stored| {
+                        (
+                            stored.shard_id.clone(),
+                            stored.slot_offset,
+                            stored.slot_limit,
+                        )
+                    }),
+            )
+            .map(|(id, offset, limit)| (format!("shard {id:?}"), offset, limit))
+            .collect();
+        let ranges: Vec<crate::slot_range::StatedRange<'_>> = names
+            .iter()
+            .map(
+                |(shard, slot_offset, slot_limit)| crate::slot_range::StatedRange {
+                    shard,
+                    slot_offset: *slot_offset,
+                    slot_limit: *slot_limit,
+                },
+            )
+            .collect();
+        crate::slot_range::check_disjoint(&ranges).map_err(Status::invalid_argument)
     }
 
     /// The listener a reported copy is served on: the node's registered

@@ -61,3 +61,46 @@ fn the_plan_carries_the_reported_limit() {
     report_result(&plane, &lease, reported(100, None, 60)).unwrap();
     assert_eq!(plane.plan().unwrap().replicas[0].slot_limit, None);
 }
+
+#[test]
+fn a_report_inside_another_shards_range_fails_and_copies_share_one() {
+    let plane = DurableControlPlane::in_memory(ControlPolicy::default());
+    let a = register(&plane, "a", "http://a:1", "rack-a", 1);
+    let b = register(&plane, "b", "http://b:1", "rack-b", 1);
+    report_result(&plane, &a, reported(0, Some(100), 10)).unwrap();
+    let copy = ShardReplicaState {
+        role: ShardReplicaRole::Replica as i32,
+        ..reported(0, Some(100), 10)
+    };
+    report_result(&plane, &b, copy).unwrap();
+
+    let inside = ShardReplicaState {
+        shard_id: "s1".into(),
+        ..reported(50, Some(150), 0)
+    };
+    let status = report_result(&plane, &b, inside).unwrap_err();
+    assert_eq!(status.code(), tonic::Code::InvalidArgument, "{status:?}");
+    assert!(
+        status
+            .message()
+            .contains("shard \"s1\" starts at id 50, inside the range 0..100 of shard \"s0\""),
+        "{status:?}"
+    );
+    let around = ShardReplicaState {
+        shard_id: "s1".into(),
+        ..reported(0, None, 0)
+    };
+    assert!(report_result(&plane, &b, around).is_err());
+    assert_eq!(
+        plane.plan().unwrap().replicas.len(),
+        2,
+        "nothing more recorded"
+    );
+
+    let next = ShardReplicaState {
+        shard_id: "s1".into(),
+        ..reported(100, Some(200), 0)
+    };
+    report_result(&plane, &b, next).unwrap();
+    assert_eq!(plane.plan().unwrap().replicas.len(), 3);
+}
