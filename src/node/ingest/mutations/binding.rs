@@ -2,19 +2,31 @@
 
 use crate::node::*;
 
-fn log_binding(wal: &mut Option<WalWriter>, binding: &crate::postings::StoredBinding) {
-    wal_append_or_degrade(
-        wal,
-        wal_record::Op::Bind(crate::pb::wal::LoggedBinding {
-            plan_fingerprint: binding.plan_fingerprint.clone(),
-            body_path: binding.body_path.clone(),
-            materialize_sha: binding.materialize_sha.clone(),
-            analysis_sha: binding.analysis_sha.clone(),
-            analysis_contract: binding.analysis_contract.clone(),
-            vector_binding: binding.vector_binding.clone(),
-            index_contract: binding.index_contract.clone(),
-        }),
-    );
+/// The record a shard's log holds its binding as.
+fn bind_record(binding: &crate::postings::StoredBinding) -> wal_record::Op {
+    wal_record::Op::Bind(crate::pb::wal::LoggedBinding {
+        plan_fingerprint: binding.plan_fingerprint.clone(),
+        body_path: binding.body_path.clone(),
+        materialize_sha: binding.materialize_sha.clone(),
+        analysis_sha: binding.analysis_sha.clone(),
+        analysis_contract: binding.analysis_contract.clone(),
+        vector_binding: binding.vector_binding.clone(),
+        index_contract: binding.index_contract.clone(),
+    })
+}
+
+impl ShardState {
+    /// The binding a log that starts over this shard as it stands must
+    /// hold. The log of a shard without rows counts as its whole history: a
+    /// split or a replica that replays it must find the binding ahead of
+    /// the rows. A log that starts over rows records that it lacks them,
+    /// and no replay starts from it.
+    pub(in crate::node) fn catalog_bind_record(&self) -> Option<wal_record::Op> {
+        self.mapped_binding
+            .as_ref()
+            .filter(|_| physical_rows(self) == 0)
+            .map(bind_record)
+    }
 }
 
 impl NodeServiceImpl {
@@ -332,24 +344,32 @@ impl NodeServiceImpl {
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));
         }
-        log_binding(&mut guard.wal, &incoming);
+        wal_append_or_degrade(&mut guard.wal, bind_record(&incoming));
         guard.mapped_binding = Some(incoming);
         guard.advance_stats_epoch();
         Ok(())
     }
 
-    /// Log the binding a shard without rows took from its catalog. The log
-    /// of such a shard counts as its whole history: a split or a replica
-    /// that replays it must find the binding ahead of the rows. A log
-    /// opened over rows records that it lacks them, and no replay starts
-    /// from it.
-    pub(in crate::node) fn log_catalog_binding(guard: &mut ShardState) {
-        if physical_rows(guard) != 0 {
-            return;
-        }
-        if let Some(binding) = &guard.mapped_binding {
-            log_binding(&mut guard.wal, binding);
-        }
+    /// Log the binding a shard without rows took from its catalog, and sync
+    /// it. The shard serves only with the record on disk: nothing would
+    /// write it later, and whatever reads the log finds it unbound until
+    /// then.
+    pub(in crate::node) fn log_catalog_binding(&self) -> Result<(), String> {
+        let mut guard = write_shard(&self.state);
+        let Some(bind) = guard.catalog_bind_record() else {
+            return Ok(());
+        };
+        let Some(wal) = guard.wal.as_mut() else {
+            return Ok(());
+        };
+        wal.append(bind).and_then(|()| wal.flush()).map_err(|e| {
+            format!(
+                "log the catalog's mapped binding in {}: {e}",
+                wal.dir().display()
+            )
+        })?;
+        wal.flush_marker_in_force(0);
+        Ok(())
     }
 
     /// Establish or verify the mapped-plan binding on a state the caller

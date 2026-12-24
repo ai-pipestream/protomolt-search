@@ -5,7 +5,9 @@ use crate::node::*;
 impl NodeServiceImpl {
     /// Attach a preloaded BM25 shard. The store's persisted mapped-plan
     /// binding becomes the shard's: the catalog IS the durable record of
-    /// what its columns were written under.
+    /// what its columns were written under. The log does not take it from
+    /// here; [`NodeServiceImpl::open`] writes it once every store is
+    /// attached and checked.
     pub fn with_bm25(self, store: Option<Bm25Shard>) -> Self {
         {
             let mut guard = write_shard(&self.state);
@@ -68,12 +70,8 @@ impl NodeServiceImpl {
                     }
                 }
             }
-            let logged = guard.mapped_binding.is_some();
             guard.mapped_binding = persisted.or_else(|| guard.mapped_binding.clone());
             guard.bm25 = store;
-            if !logged {
-                Self::log_catalog_binding(&mut guard);
-            }
             guard.advance_stats_epoch();
         }
         self

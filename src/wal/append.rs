@@ -8,6 +8,13 @@ use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding};
 use crate::reshard::bucket_of;
 
+#[cfg(test)]
+thread_local! {
+    /// Fail the next flush on this thread before it syncs the marker file.
+    pub(crate) static FAIL_MARKER_SYNC: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error)
 }
@@ -180,6 +187,10 @@ impl WalWriter {
             writer
                 .sync()
                 .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?;
+        }
+        #[cfg(test)]
+        if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
+            return Err(io::Error::other("injected marker sync failure"));
         }
         self.markers.sync()?;
         File::open(&self.dir)?.sync_all()?;

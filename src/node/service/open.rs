@@ -287,7 +287,9 @@ impl NodeServiceImpl {
             bm25,
             live_docs,
         } = artifacts;
-        let service = Self::with_log(index, config)?
+        let service = Self::with_log(index, config)?;
+        let bound_by_log = read_shard(&service.state).mapped_binding.is_some();
+        let service = service
             .with_bm25(bm25)
             .with_exact_vectors(exact_vectors)?
             .with_live_docs(live_docs)?
@@ -298,6 +300,10 @@ impl NodeServiceImpl {
         service
             .check_declared_vector_width()
             .map_err(|status| status.message().to_string())?;
+        // Past every check, so a refused open leaves the log as it was.
+        if !bound_by_log {
+            service.log_catalog_binding()?;
+        }
         // Copies a finished cutover left go last, so a refused open leaves
         // them for the next one.
         if let Some(path) = &service.config.index_path {
