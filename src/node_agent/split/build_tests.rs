@@ -8,7 +8,7 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     AddDocumentsRequest, AddVectorsRequest, ClusterPlan, HealthRequest, PlacementAction,
-    ShardReplicaState,
+    ShardReplicaState, SlotRange,
 };
 
 use tonic::Request;
@@ -125,115 +125,102 @@ fn record(
     }
 }
 
-/// The children planning gives a split of `s0` (2 rows).
-async fn plan_split(agent: &NodeAgent, plan: &ClusterPlan) -> Result<Vec<SplitChild>, String> {
+/// A split of `s0` (2 rows) whose action reserves `ranges`.
+async fn plan_split(
+    agent: &NodeAgent,
+    plan: &ClusterPlan,
+    ranges: &[(u64, u64)],
+) -> Result<Vec<SplitChild>, String> {
     let action = PlacementAction {
         shard_id: "s0".to_string(),
         hash_lo: 0,
         hash_hi: u64::MAX,
+        child_slot_ranges: ranges
+            .iter()
+            .map(|&(slot_offset, slot_limit)| SlotRange {
+                slot_offset,
+                slot_limit,
+            })
+            .collect(),
         ..Default::default()
     };
     agent.plan_split_children(&action, plan, 2).await
 }
 
-/// `(slot_offset, slot_limit)` of each planned child.
-async fn child_ranges(agent: &NodeAgent, plan: &ClusterPlan) -> Vec<(u64, u64)> {
-    let children = plan_split(agent, plan).await.unwrap();
-    children
-        .iter()
-        .map(|child| (child.slot_offset, child.slot_limit))
-        .collect()
-}
-
-#[tokio::test]
-async fn children_start_above_every_known_limit_and_end_where_the_next_begins() {
-    // The sibling holds five ids and may grow to 3 MEBI. The plan last
-    // heard of it under a lower limit, or not at all.
-    let agent = agent(vec![
-        shard("s0", 0, Some(MEBI), 2).await,
-        shard("s1", MEBI, Some(3 * MEBI), 5).await,
-    ]);
-    for sibling in [Some(record("s1", MEBI, Some(2 * MEBI), 1)), None] {
-        let plan = ClusterPlan {
-            replicas: std::iter::once(record("s0", 0, Some(MEBI), 2))
-                .chain(sibling)
-                .collect(),
-            ..Default::default()
-        };
-        assert_eq!(
-            child_ranges(&agent, &plan).await,
-            [(3 * MEBI, 4 * MEBI), (4 * MEBI, 5 * MEBI)]
-        );
+fn only_s0() -> ClusterPlan {
+    ClusterPlan {
+        replicas: vec![record("s0", 0, Some(MEBI), 2)],
+        ..Default::default()
     }
 }
 
+const RESERVED: [(u64, u64); 2] = [(MEBI, 2 * MEBI), (2 * MEBI, 3 * MEBI)];
+
+/// The children take the ranges the control plane reserved, in order,
+/// and split the hash range at its midpoint.
 #[tokio::test]
-async fn children_of_the_only_shard_start_on_the_next_span() {
+async fn children_take_the_ranges_the_plane_reserved() {
     let agent = agent(vec![shard("s0", 0, Some(MEBI), 2).await]);
-    let plan = ClusterPlan {
-        replicas: vec![record("s0", 0, Some(MEBI), 2)],
-        ..Default::default()
-    };
-    assert_eq!(
-        child_ranges(&agent, &plan).await,
-        [(MEBI, 2 * MEBI), (2 * MEBI, 3 * MEBI)]
-    );
+    let children = plan_split(&agent, &only_s0(), &RESERVED).await.unwrap();
+    let ranges: Vec<(u64, u64)> = children
+        .iter()
+        .map(|child| (child.slot_offset, child.slot_limit))
+        .collect();
+    assert_eq!(ranges, RESERVED);
+    assert_eq!(children[0].hash_hi + 1, children[1].hash_lo);
 }
 
-/// A shard with no limit could grow into any range planned above it, so
-/// planning fails and names it, whether it is served here or known only
-/// to the plan.
+/// The node refuses a split, by name, when the action reserves no ranges
+/// or the wrong number, when a range is smaller than the source, when a
+/// shard served here states no limit, or when a range overlaps a shard
+/// served here.
 #[tokio::test]
-async fn a_split_fails_while_a_known_shard_states_no_limit() {
-    let served = agent(vec![
+async fn a_split_the_node_cannot_place_safely_is_refused() {
+    let agent_one = agent(vec![shard("s0", 0, Some(MEBI), 2).await]);
+    for (ranges, expected) in [
+        (&[][..], "the action reserves 0 child id range(s), not two"),
+        (
+            &RESERVED[..1],
+            "the action reserves 1 child id range(s), not two",
+        ),
+        (
+            &[(MEBI, MEBI + 1), (MEBI + 1, MEBI + 3)][..],
+            "the reserved range 1048576..1048577 holds fewer ids than the source's 2 rows",
+        ),
+        (
+            &[(MEBI / 2, MEBI / 2 + 4), (MEBI / 2 + 4, MEBI / 2 + 8)][..],
+            "split child \"s0-0\" starts at id 524288, inside the range 0..1048576 of shard \"s0\"",
+        ),
+    ] {
+        let err = plan_split(&agent_one, &only_s0(), ranges)
+            .await
+            .unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+    let unlimited = agent(vec![
         shard("s0", 0, Some(MEBI), 2).await,
-        shard("s1", MEBI, None, 2).await,
+        shard("s1", 4 * MEBI, None, 2).await,
     ]);
-    let plan = ClusterPlan {
-        replicas: vec![record("s0", 0, Some(MEBI), 2)],
-        ..Default::default()
-    };
-    let err = plan_split(&served, &plan).await.unwrap_err();
+    let err = plan_split(&unlimited, &only_s0(), &RESERVED)
+        .await
+        .unwrap_err();
     assert!(err.contains("shard \"s1\" states no slot limit"), "{err}");
-
-    let remote = agent(vec![shard("s0", 0, Some(MEBI), 2).await]);
-    let plan = ClusterPlan {
-        replicas: vec![record("s0", 0, Some(MEBI), 2), record("s2", MEBI, None, 9)],
-        ..Default::default()
-    };
-    let err = plan_split(&remote, &plan).await.unwrap_err();
-    assert!(err.contains("shard \"s2\" states no slot limit"), "{err}");
 }
 
-/// The overlap case: a sibling just below the children's first
-/// id keeps taking writes after the split is planned. Its limit stops it
-/// on the id before the children's range. (The vector leg's check is
+/// The overlap case: a neighbour just below a split's first id keeps
+/// taking writes after the split is planned. Its limit stops it on the
+/// id before the children's range. (The vector leg's check is
 /// `a_vector_batch_crossing_the_limit_fails_as_a_unit`.)
 #[tokio::test]
-async fn a_sibling_cannot_grow_into_the_planned_children() {
-    let agent = agent(vec![shard("s0", 0, Some(MEBI - 3), 2).await]);
-    let (sibling, mut client) = empty_shard("s1", MEBI - 3, Some(MEBI)).await;
-    add_documents(&mut client, 2).await.unwrap();
-    let plan = ClusterPlan {
-        replicas: vec![
-            record("s0", 0, Some(MEBI - 3), 2),
-            record("s1", MEBI - 3, Some(MEBI), 2),
-        ],
-        ..Default::default()
-    };
-    let children = child_ranges(&agent, &plan).await;
-    assert_eq!(
-        children[0].0, MEBI,
-        "the children start at the sibling's limit"
-    );
-
-    add_documents(&mut client, 1).await.unwrap();
+async fn a_neighbour_cannot_grow_into_a_split_s_children() {
+    let (neighbour, mut client) = empty_shard("s1", MEBI - 3, Some(MEBI)).await;
+    add_documents(&mut client, 3).await.unwrap();
     let status = add_documents(&mut client, 1).await.unwrap_err();
     assert_eq!(status.code(), tonic::Code::ResourceExhausted, "{status:?}");
     let expected = format!("appending 1 id(s) from {MEBI} would reach its slot limit {MEBI}");
     assert!(status.message().contains(&expected), "{status:?}");
     assert_eq!(
-        counts(&sibling).await,
+        counts(&neighbour).await,
         (0, 3),
         "the failed append left no row"
     );
@@ -253,26 +240,88 @@ async fn a_vector_batch_crossing_the_limit_fails_as_a_unit() {
     assert_eq!(counts(&shard).await, (4, 0));
 }
 
-/// Startup fails a limit at or below the offset, or one below the ids the
-/// shard already holds.
+/// Opening a stored shard fails a limit at or below its offset, or one
+/// below the ids it already holds, and opens with a limit that fits.
 #[tokio::test]
-async fn a_limit_that_cannot_hold_the_shard_fails_at_startup() {
-    let (shard, mut client) = empty_shard("s1", 100, None).await;
-    add_documents(&mut client, 5).await.unwrap();
-    let with_limit = |limit: u64| {
-        let mut node = shard.node.clone();
-        node.config.slot_limit = Some(limit);
-        node.check_slot_limit()
+async fn opening_a_shard_fails_a_limit_that_cannot_hold_it() {
+    let dir = std::env::temp_dir().join(format!("split-slot-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = |slot_limit: Option<u64>| NodeConfig {
+        index_path: Some(dir.join("shard.tv")),
+        slot_offset: 100,
+        slot_limit,
+        analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+        ..Default::default()
     };
-    let err = with_limit(100).unwrap_err();
+    {
+        let node = NodeServiceImpl::open(config(None), None).unwrap();
+        let (addr, server) = serve_node(node.clone()).await;
+        let mut client = NodeServiceClient::connect(addr).await.unwrap();
+        add_documents(&mut client, 5).await.unwrap();
+        node.flush_index().unwrap();
+        server.abort();
+    }
+    let open = |limit: u64| NodeServiceImpl::open(config(Some(limit)), None).map(|_| ());
+    let err = open(100).unwrap_err();
     assert!(
         err.contains("slot limit 100 is not above its slot offset 100"),
         "{err}"
     );
-    let err = with_limit(104).unwrap_err();
+    let err = open(104).unwrap_err();
     assert!(
         err.contains("it holds ids 100..105, past its slot limit 104"),
         "{err}"
     );
-    assert!(with_limit(105).is_ok());
+    open(105).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A node that restarts mid-split resumes from its split record and keeps
+/// the ranges it started with, whatever ranges it is handed again.
+#[tokio::test]
+async fn a_restart_mid_split_keeps_the_reserved_ranges() {
+    let dir = std::env::temp_dir().join(format!("split-slot-resume-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let served = shard("s0", 0, Some(MEBI), 2).await;
+    let source = super::SplitSource {
+        node: served.node.clone(),
+        addr: served.addr.clone(),
+        index: dir.join("unused.tv"),
+    };
+    let action = |ranges: &[(u64, u64)]| PlacementAction {
+        action_id: 7,
+        shard_id: "s0".to_string(),
+        hash_lo: 0,
+        hash_hi: u64::MAX,
+        child_slot_ranges: ranges
+            .iter()
+            .map(|&(slot_offset, slot_limit)| SlotRange {
+                slot_offset,
+                slot_limit,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let ranges = |state: &super::super::SplitState| -> Vec<(u64, u64)> {
+        state
+            .children
+            .iter()
+            .map(|child| (child.slot_offset, child.slot_limit))
+            .collect()
+    };
+    let first = agent(vec![served.snapshot()])
+        .load_or_start_split(&action(&RESERVED), &only_s0(), &source, &dir)
+        .await
+        .unwrap();
+    assert_eq!(ranges(&first), RESERVED);
+
+    let other = [(5 * MEBI, 6 * MEBI), (6 * MEBI, 7 * MEBI)];
+    let resumed = agent(vec![served])
+        .load_or_start_split(&action(&other), &only_s0(), &source, &dir)
+        .await
+        .unwrap();
+    assert_eq!(ranges(&resumed), RESERVED);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -226,37 +226,17 @@ impl DurableControlPlane {
         Ok(())
     }
 
-    /// Fail a report whose range overlaps another shard's recorded range.
-    /// Copies of the reported shard share its range and are not compared.
+    /// Fail a report whose range overlaps another shard's recorded range
+    /// or a range a queued split holds. Copies of the reported shard share
+    /// its range and are not compared.
     fn check_range_is_free(state: &StoredState, report: &ShardReplicaState) -> Result<(), Status> {
-        let names: Vec<(String, u64, Option<u64>)> = std::iter::once(report)
-            .map(|r| (r.shard_id.clone(), r.slot_offset, r.slot_limit))
-            .chain(
-                state
-                    .replicas
-                    .values()
-                    .filter(|stored| stored.shard_id != report.shard_id)
-                    .map(|stored| {
-                        (
-                            stored.shard_id.clone(),
-                            stored.slot_offset,
-                            stored.slot_limit,
-                        )
-                    }),
-            )
-            .map(|(id, offset, limit)| (format!("shard {id:?}"), offset, limit))
-            .collect();
-        let ranges: Vec<crate::slot_range::StatedRange<'_>> = names
-            .iter()
-            .map(
-                |(shard, slot_offset, slot_limit)| crate::slot_range::StatedRange {
-                    shard,
-                    slot_offset: *slot_offset,
-                    slot_limit: *slot_limit,
-                },
-            )
-            .collect();
-        crate::slot_range::check_disjoint(&ranges).map_err(Status::invalid_argument)
+        let mut names = vec![(
+            format!("shard {:?}", report.shard_id),
+            report.slot_offset,
+            report.slot_limit,
+        )];
+        names.extend(recorded_ranges(state, &report.shard_id, None));
+        check_named_ranges(&names).map_err(Status::invalid_argument)
     }
 
     /// The listener a reported copy is served on: the node's registered
@@ -286,4 +266,57 @@ impl DurableControlPlane {
         }
         Ok(reported)
     }
+}
+
+/// Every recorded shard's range except `shard_id`'s, and every range a
+/// queued split holds except `action`'s, each named for an error.
+pub(super) fn recorded_ranges(
+    state: &StoredState,
+    shard_id: &str,
+    action: Option<u64>,
+) -> Vec<(String, u64, Option<u64>)> {
+    let shards = state
+        .replicas
+        .values()
+        .filter(|stored| stored.shard_id != shard_id)
+        .map(|stored| {
+            (
+                format!("shard {:?}", stored.shard_id),
+                stored.slot_offset,
+                stored.slot_limit,
+            )
+        });
+    let reserved = state
+        .actions
+        .iter()
+        .filter(|queued| Some(queued.action_id) != action)
+        .flat_map(|queued| {
+            queued
+                .child_slot_ranges
+                .iter()
+                .enumerate()
+                .map(move |(child, &(offset, limit))| {
+                    (
+                        format!("child {child} of queued split {}", queued.action_id),
+                        offset,
+                        Some(limit),
+                    )
+                })
+        });
+    shards.chain(reserved).collect()
+}
+
+/// [`crate::slot_range::check_disjoint`] over named ranges.
+pub(super) fn check_named_ranges(names: &[(String, u64, Option<u64>)]) -> Result<(), String> {
+    let ranges: Vec<crate::slot_range::StatedRange<'_>> = names
+        .iter()
+        .map(
+            |(shard, slot_offset, slot_limit)| crate::slot_range::StatedRange {
+                shard,
+                slot_offset: *slot_offset,
+                slot_limit: *slot_limit,
+            },
+        )
+        .collect();
+    crate::slot_range::check_disjoint(&ranges)
 }

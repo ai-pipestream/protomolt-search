@@ -4,6 +4,17 @@ use crate::coordinator::{CoordinatorServiceImpl, TopologyRoute};
 
 use super::*;
 
+const MEBI: u64 = 1 << 20;
+const RESERVED: [(u64, u64); 2] = [(MEBI, 2 * MEBI), (2 * MEBI, 3 * MEBI)];
+
+fn ranges_of(action: &crate::pb::PlacementAction) -> Vec<(u64, u64)> {
+    action
+        .child_slot_ranges
+        .iter()
+        .map(|range| (range.slot_offset, range.slot_limit))
+        .collect()
+}
+
 #[test]
 fn pristine_state_bootstraps_the_live_topology_without_renumbering_it() {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
@@ -87,15 +98,11 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         ..Default::default()
     });
     let node = register(&plane, "a", "http://a", "az-a", 100);
-    report(
-        &plane,
-        &node,
-        "parent",
-        ShardReplicaRole::Primary,
-        101,
-        1,
-        100,
-    );
+    let parent = ShardReplicaState {
+        slot_limit: Some(MEBI),
+        ..replica_state("parent", ShardReplicaRole::Primary, 101, 1, 0..=u64::MAX)
+    };
+    report_replica(&plane, &node, parent, 100);
     let (initial, _) = plane.reconcile(false, 100).unwrap();
     let action = initial
         .actions
@@ -103,15 +110,21 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         .find(|action| action.kind == PlacementActionKind::SplitShard as i32)
         .unwrap()
         .clone();
+    assert_eq!(ranges_of(&action), RESERVED);
     let midpoint = u64::MAX / 2;
+    let action_output = |shard_id, generation, lo, hi, rows, child: usize| ShardReplicaState {
+        slot_offset: RESERVED[child].0,
+        slot_limit: Some(RESERVED[child].1),
+        ..action_output(shard_id, generation, lo, hi, rows)
+    };
     let invalid = CompletePlacementActionRequest {
         collection: String::new(),
         node_id: node.node_id.clone(),
         lease_token: node.lease_token,
         action_id: action.action_id,
         outputs: vec![
-            action_output("left", 8, 0, midpoint, 50),
-            action_output("right", 8, midpoint + 1, u64::MAX, 50),
+            action_output("left", 8, 0, midpoint, 50, 0),
+            action_output("right", 8, midpoint + 1, u64::MAX, 50, 1),
         ],
     };
     let error = plane.complete_action(invalid, 100).unwrap_err();
@@ -129,8 +142,8 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         lease_token: node.lease_token,
         action_id: action.action_id,
         outputs: vec![
-            action_output("left", 8, 0, midpoint, 50),
-            action_output("right", 8, midpoint + 1, u64::MAX, 51),
+            action_output("left", 8, 0, midpoint, 50, 0),
+            action_output("right", 8, midpoint + 1, u64::MAX, 51, 1),
         ],
     };
     plane.complete_action(completion.clone(), 100).unwrap();

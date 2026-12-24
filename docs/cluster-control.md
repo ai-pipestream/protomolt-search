@@ -307,27 +307,48 @@ ingest paused only for the final drain. The sequence, durable in
 the same split:
 
 1. Choose: two children named `<shard_id>-0` and `<shard_id>-1`, the
-   range halved at its midpoint, and fresh slot ranges above every slot
-   limit the plan and this node know, spaced by the source's row count
-   rounded up to a mebi. Each child's `slot_limit` is where the next
-   range starts (child 0 ends at child 1's offset, child 1 one span
-   later), written to `split.toml` with its offset. Each shard served
-   here counts by its own current health, since the plan's record of it
-   is as old as its last report.
-   What keeps the ranges apart after planning is the limit, not the
-   plan (issue #438): every shard's ingest fails an append whose last id
-   would reach its own `slot_limit` (`RESOURCE_EXHAUSTED`, naming the
-   shard, the first id and the limit), so neither a sibling that keeps
-   taking writes nor child 0 can reach another shard's ids. A shard
-   that states no limit could, so planning fails while any shard the
-   plan or this node knows has none, and names it. Set `slot_limit` (or
-   `--slot-limit`) on every configured shard before a split; a shard
-   that fills its range needs a split to take more writes. Startup and
-   the plane's `ReportShard` both fail a limit at or below the shard's
-   offset, or below the ids it already holds. Health and
-   `ShardReplicaState` carry the limit. `ReportShard` also fails a
-   report whose range overlaps another shard's recorded range (copies of
-   one shard share theirs), and a coordinator refuses a shard map whose
+   range halved at its midpoint, on the id ranges the control plane
+   reserved when it queued the split. The plane places them above every
+   recorded shard's `slot_limit` and every range another queued split
+   holds, each one span of the source's row count rounded up to a mebi;
+   child 0 ends at child 1's offset, child 1 one span later. The action
+   carries them as `child_slot_ranges`, and the node writes them to
+   `split.toml`, so a restart resumes on the same ranges. The node
+   refuses the split by name when the action carries no ranges, when a
+   range is smaller than the source, when a shard served here states no
+   limit, or when a range overlaps one served here. Completion fails
+   children that are not on the reserved ranges or that overlap another
+   shard or another queued split. A reservation lasts as long as its
+   action is queued; there is no way yet to abort a split that cannot
+   finish (issue #516), so its ranges stay held until it completes.
+
+   What keeps the ranges apart after planning is the limit: every
+   shard's ingest fails an append whose last id would reach its own
+   `slot_limit` (`RESOURCE_EXHAUSTED`, naming the shard, the first id
+   and the limit), so neither a neighbour that keeps taking writes nor
+   child 0 can reach another shard's ids. A shard that states no limit
+   could, so the plane does not queue a split while any recorded shard
+   has none: the plan lists it in `refused_actions`, naming those
+   shards, and the plane logs a warning. A shard that fills its range
+   needs a split to take more writes.
+
+   Giving every shard a limit:
+   - A configured shard: set `slot_limit` in its `[[shards]]` entry, or
+     `--slot-limit`, and restart it.
+   - A shard placed by the node agent before limits existed: stop the
+     agent, then run
+     `pipestream-search set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N`
+     for it and start the agent again. The step refuses a shard with no
+     record, a limit at or below its offset, and a change to a limit
+     already stated. There is no automatic default.
+   - A shard map entry: `slot_limit`, beside `slot_offset`.
+
+   Startup and the plane's `ReportShard` both fail a limit at or below
+   the shard's offset, or below the ids it already holds. Health and
+   `ShardReplicaState` carry the limit, and a copy keeps its source's.
+   `ReportShard` also fails a report whose range overlaps another
+   shard's recorded range or a queued split's reservation (copies of one
+   shard share theirs), and a coordinator refuses a shard map whose
    entries' stated ranges (`slot_offset` up to `slot_limit`) overlap. A
    snapshot install fails, and the old image keeps serving, when the
    image holds ids past the target's limit.

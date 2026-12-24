@@ -144,6 +144,19 @@ pub(super) struct StoredAction {
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
     pub(super) reason: String,
+    /// SPLIT_SHARD: each child's reserved `(slot_offset, slot_limit)`,
+    /// held for as long as the action is queued.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) child_slot_ranges: Vec<(u64, u64)>,
+}
+
+/// An action the last reconcile found due but could not queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredRefusal {
+    pub(super) shard_id: String,
+    pub(super) kind: i32,
+    pub(super) reason: String,
 }
 
 pub(super) struct ActionSpec<'a> {
@@ -153,6 +166,7 @@ pub(super) struct ActionSpec<'a> {
     pub(super) target_node_id: String,
     pub(super) target_generation: u64,
     pub(super) reason: &'a str,
+    pub(super) child_slot_ranges: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +190,9 @@ pub(super) struct StoredState {
     pub(super) actions: Vec<StoredAction>,
     #[serde(default, deserialize_with = "storage::unique_set")]
     pub(super) completed_actions: BTreeSet<u64>,
+    /// What the last reconcile could not queue, with the reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) refused: Vec<StoredRefusal>,
 }
 
 impl Default for StoredState {
@@ -195,6 +212,7 @@ impl Default for StoredState {
             replicas: BTreeMap::new(),
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
+            refused: Vec::new(),
         }
     }
 }

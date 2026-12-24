@@ -56,6 +56,53 @@ impl PlacedShard {
     }
 }
 
+/// Give a placed shard that states no slot limit one: the explicit,
+/// offline step for shards placed before limits existed. Run it with the
+/// node agent stopped; the agent rewrites `placed.toml` while it runs.
+/// Refused, by name, when the shard has no record under `data_dir`, when
+/// the limit is not above its offset, or when it already states a
+/// different limit (a split is what changes a limit). The next open
+/// refuses a limit below the ids the shard holds.
+pub fn set_placed_slot_limit(
+    data_dir: &Path,
+    shard_id: &str,
+    slot_limit: u64,
+) -> Result<PlacedShard, String> {
+    let dir = data_dir.join(shard_id);
+    let mut placed = PlacedShard::load(&dir)?.ok_or_else(|| {
+        format!(
+            "no placed shard {shard_id:?}: {} does not exist",
+            PlacedShard::path(&dir).display()
+        )
+    })?;
+    if placed.shard_id != shard_id {
+        return Err(format!(
+            "{} names shard {:?}, not {shard_id:?}",
+            PlacedShard::path(&dir).display(),
+            placed.shard_id
+        ));
+    }
+    match placed.slot_limit {
+        Some(held) if held == slot_limit => return Ok(placed),
+        Some(held) => {
+            return Err(format!(
+                "placed shard {shard_id:?} already states slot limit {held}; a split, not this \
+                 step, changes a limit"
+            ))
+        }
+        None => {}
+    }
+    crate::slot_range::check_reported(
+        &format!("placed shard {shard_id:?}"),
+        placed.slot_offset,
+        Some(slot_limit),
+        0,
+    )?;
+    placed.slot_limit = Some(slot_limit);
+    placed.write(&dir)?;
+    Ok(placed)
+}
+
 /// One child of a split, as chosen when the split started.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitChild {
