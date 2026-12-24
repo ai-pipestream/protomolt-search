@@ -268,3 +268,58 @@ async fn an_unlimited_placed_shard_gets_a_limit_from_the_offline_step() {
     after.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A client connected before `DROP_REPLICA` gets a transport
+/// error after it, both on a new call over its old connection and on a
+/// stream that was open across the drop, not an answer from the dropped
+/// shard.
+#[tokio::test]
+async fn a_client_connected_before_the_drop_gets_no_answer_after_it() {
+    use crate::pb::node_service_client::NodeServiceClient;
+    use crate::pb::{AddDocumentsRequest, HealthRequest};
+
+    let dir = data_dir("dropped-connections");
+    let base = free_port_run();
+    let agent = agent(&dir, base, Vec::new());
+    assert_eq!(place(&agent, "r0").await, Ok(base));
+    let mut client = NodeServiceClient::connect(format!("http://127.0.0.1:{base}"))
+        .await
+        .unwrap();
+    client.health(HealthRequest {}).await.unwrap();
+    // A client stream held open across the drop. The channel holds one
+    // message: a second place frees up only once the call has taken the
+    // first into its request body, which says the stream is under way
+    // without waiting on the clock.
+    let (tx, rx) = tokio::sync::mpsc::channel::<AddDocumentsRequest>(1);
+    tx.send(AddDocumentsRequest::default()).await.unwrap();
+    let mut streaming = client.clone();
+    let open_stream = tokio::spawn(async move {
+        streaming
+            .add_documents(tokio_stream::wrappers::ReceiverStream::new(rx))
+            .await
+    });
+    let started = tx.reserve().await.unwrap();
+    drop(started);
+
+    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    let answer = client.health(HealthRequest {}).await;
+    assert_transport_error("a new call on the old connection", answer.map(drop));
+    drop(tx);
+    let answer = open_stream.await.unwrap();
+    assert_transport_error("the stream open across the drop", answer.map(drop));
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `answer` failed in transport, not as a status the shard returned.
+fn assert_transport_error(call: &str, answer: Result<(), tonic::Status>) {
+    let status = answer.expect_err(call);
+    eprintln!("{call}: {status:?}");
+    assert!(
+        matches!(
+            status.code(),
+            tonic::Code::Unavailable | tonic::Code::Unknown
+        ),
+        "{call}: {status:?}"
+    );
+}
