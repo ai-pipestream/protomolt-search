@@ -47,12 +47,10 @@ impl GlobalHybrid {
         let legs = query.legs();
         let mut vector = fusion::merge_legs_by_score(self.vector);
         let mut bm25 = fusion::merge_legs_by_score(self.bm25);
-        if legs.fusion_mode != FusionMode::ScoreBlend {
-            // Every shard sent its own best `leg_k`, so what ranks below
-            // the fleet's best `leg_k` depends on how the rows are split.
-            // A blend cuts its legs itself, whole ties included.
-            vector.truncate(legs.leg_k as usize);
-            bm25.truncate(legs.leg_k as usize);
+        // Every shard sent its own best `leg_k`, so what ranks below the
+        // fleet's best `leg_k` depends on how the rows are split.
+        for leg in [&mut vector, &mut bm25] {
+            cut_leg(leg, legs.leg_k as usize, legs.fusion_mode);
         }
         if legs.min_vector_score > 0.0 {
             vector.retain(|&(_, score, _)| score >= f64::from(legs.min_vector_score));
@@ -98,6 +96,21 @@ impl GlobalHybrid {
             })
             .collect()
     }
+}
+
+/// Cut a merged leg, best row first, to its best `leg_k`. A blend's cut is
+/// tie-complete: it keeps every row that ties the last one.
+fn cut_leg(leg: &mut Vec<(u64, f64, u32)>, leg_k: usize, mode: FusionMode) {
+    let Some(last) = leg_k.checked_sub(1).and_then(|last| leg.get(last)) else {
+        return;
+    };
+    let score = last.1;
+    let kept = if mode == FusionMode::ScoreBlend {
+        leg.partition_point(|&(_, other, _)| other >= score)
+    } else {
+        leg_k
+    };
+    leg.truncate(kept);
 }
 
 pub(super) fn fuse_clustered_shard(
