@@ -15,8 +15,9 @@ fn utilization(node: &StoredNode) -> u64 {
 
 impl DurableControlPlane {
     /// Merge only adjacent, small primaries. One action covers the pair.
-    /// Both must name the same analyzers: zeros do not tell a field that no
-    /// row uses from text whose rows name no analyzer.
+    /// Both must name the same analyzers. A field that one of them does not
+    /// use would agree with any, but a node that does not report unnamed text
+    /// apart sends zeros for that too.
     pub(super) fn queue_merges(&self, state: &mut StoredState) -> Result<(), Status> {
         let mut primaries: Vec<StoredReplica> = state
             .replicas

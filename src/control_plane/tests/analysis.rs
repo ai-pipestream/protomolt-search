@@ -1,5 +1,6 @@
 //! Shards that name the analyzers of the same text fields, one of them with
-//! a field that none of its rows uses. A node reports that field as zeros.
+//! a field that none of its rows uses. A node reports that field as zeros,
+//! and as unnamed when it has text of which no row names the analyzer.
 
 use super::*;
 
@@ -7,6 +8,7 @@ const BOTH: &str = "00000000000000a5,00000000000000b7";
 const BODY_ALONE: &str = "00000000000000a5,0000000000000000";
 const NEITHER: &str = "0000000000000000,0000000000000000";
 const OTHER_TITLE: &str = "00000000000000a5,00000000000000b8";
+const UNNAMED_TITLE: &str = "00000000000000a5,unnamed";
 const THREE_FIELDS: &str = "00000000000000a5,00000000000000b7,0000000000000000";
 const MEBI: u64 = 1 << 20;
 const HALF: u64 = u64::MAX / 2;
@@ -70,7 +72,7 @@ fn a_split_completes_when_a_child_has_no_row_with_a_field() {
 
 #[test]
 fn a_split_into_another_analyzer_is_refused() {
-    for other in [OTHER_TITLE, THREE_FIELDS, ""] {
+    for other in [OTHER_TITLE, UNNAMED_TITLE, THREE_FIELDS, ""] {
         for children in [[other, BOTH], [BOTH, other]] {
             let refused = split(children).expect_err(other);
             assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
@@ -79,10 +81,18 @@ fn a_split_into_another_analyzer_is_refused() {
     }
 }
 
-/// The replica has not received the first row with a title yet.
+/// A replica that has not received the first row with a title yet stays a
+/// copy, and one that has titles under another analyzer is none.
 #[test]
-fn a_replica_that_waits_for_the_first_title_stays_a_copy() {
-    for (analysis, copy) in [(BODY_ALONE, true), (OTHER_TITLE, false)] {
+fn a_replica_is_a_copy_while_its_titles_can_be_those_of_the_primary() {
+    for (primary, analysis, copy) in [
+        (BOTH, BODY_ALONE, true),
+        (BOTH, OTHER_TITLE, false),
+        (BOTH, UNNAMED_TITLE, false),
+        (UNNAMED_TITLE, BODY_ALONE, true),
+        (UNNAMED_TITLE, UNNAMED_TITLE, true),
+        (UNNAMED_TITLE, BOTH, false),
+    ] {
         let (plane, node) = plane(ControlPolicy {
             replication_factor: 2,
             ..Default::default()
@@ -90,16 +100,16 @@ fn a_replica_that_waits_for_the_first_title_stays_a_copy() {
         let second = register(&plane, "b", "http://b", "az-b", 100);
         register(&plane, "c", "http://c", "az-c", 100);
         for (lease, role, analysis) in [
-            (&node, ShardReplicaRole::Primary, BOTH),
+            (&node, ShardReplicaRole::Primary, primary),
             (&second, ShardReplicaRole::Replica, analysis),
         ] {
             let replica = replica_state("s0", role, 10, 1, 0..=u64::MAX);
             report_replica(&plane, lease, analyzed(replica, analysis), 100);
         }
         let copies = planned(&plane, PlacementActionKind::CopyReplica);
-        assert_eq!(copies.is_none(), copy, "{analysis}");
+        assert_eq!(copies.is_none(), copy, "{primary} {analysis}");
         let (_, routes) = plane.topology_routes().unwrap();
-        assert_eq!(routes[0].replica.is_some(), copy, "{analysis}");
+        assert_eq!(routes[0].replica.is_some(), copy, "{primary} {analysis}");
     }
 }
 
@@ -127,8 +137,8 @@ fn small_shards(right: &str) -> (DurableControlPlane, NodeLease) {
     (plane, node)
 }
 
-/// Zeros do not tell a field that no row uses from text whose rows name no
-/// analyzer.
+/// Zeros can stand for text whose rows name no analyzer when the node does
+/// not report that apart.
 #[test]
 fn a_merge_is_planned_only_for_shards_that_name_the_same_analyzers() {
     for (right, both) in [(BODY_ALONE, true), (BOTH, false)] {
