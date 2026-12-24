@@ -427,19 +427,15 @@ async fn distributed_chain_matches_monolith_and_reorders() {
     );
 
     // The public RPC carries stages end to end.
-    let resp = SearchService::bm25_search(
-        &distributed,
-        Request::new(Bm25SearchRequest {
-            text: "rust".to_string(),
-            k: 6,
-            score_stages: stages.clone(),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
-    assert_eq!(hit_signature(&resp.hits), hit_signature(&chained));
+    let request = Bm25SearchRequest {
+        text: "rust".to_string(),
+        k: 6,
+        score_stages: stages,
+        ..Default::default()
+    };
+    let served = SearchService::bm25_search(&distributed, Request::new(request)).await;
+    let served = served.unwrap().into_inner();
+    assert_eq!(hit_signature(&served.hits), hit_signature(&chained));
 
     for h in handles {
         h.abort();
