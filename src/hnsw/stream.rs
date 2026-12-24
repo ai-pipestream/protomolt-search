@@ -9,7 +9,7 @@ use crate::vector::{
     VectorStreamSummary,
 };
 
-use super::distance::{self, prefetch};
+use super::distance::prefetch;
 use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
 use super::stream_hook::{LocalTop, StreamHook};
@@ -99,10 +99,9 @@ impl HnswIndex {
     /// chunk. With a finite floor the chunk is scored by the SIMD kernel
     /// first and only the rows its error bound cannot rule out reach the
     /// scalar scorer; without one every row goes to the scalar scorer
-    /// directly. Returns whether the pass continues.
+    /// directly, with no kernel score (NaN). Returns whether the pass continues.
     fn stream_rows_chunk<L: graph::LinkCells + ?Sized>(
         view: &graph::View<'_, L>,
-        slack_per_norm: f64,
         chunk: &[u32],
         ahead: &[u32],
         hook: &mut StreamHook<'_>,
@@ -113,7 +112,7 @@ impl HnswIndex {
         for &node in &ahead[..ahead.len().min(batch)] {
             prefetch(view.row(node), lines);
         }
-        if hook.prefilter_floor().is_finite() {
+        if hook.useful_floor().is_finite() {
             let mut simd_scores = [0.0f32; STREAM_POLL_ROWS];
             view.kernel.score_nodes(
                 hook.query,
@@ -128,16 +127,7 @@ impl HnswIndex {
                     return false;
                 }
                 *total += 1;
-                let inv = view.inv_norm[node as usize];
-                let prefilter = hook.prefilter_floor();
-                let keep = !(inv > 0.0 && inv.is_finite())
-                    || !prefilter.is_finite()
-                    || f64::from(simd_score)
-                        + distance::kernel_row_slack(view.dim, slack_per_norm, inv)
-                        >= f64::from(prefilter);
-                if keep {
-                    hook.scored(node, simd_score, view.row(node));
-                }
+                hook.scored(node, simd_score, view.row(node));
             }
         } else {
             for &node in chunk {
@@ -145,7 +135,7 @@ impl HnswIndex {
                     return false;
                 }
                 *total += 1;
-                hook.scored(node, 0.0, view.row(node));
+                hook.scored(node, f32::NAN, view.row(node));
             }
         }
         if hook.stopped {
@@ -156,7 +146,7 @@ impl HnswIndex {
 
     /// The enumerate regime of a stream: every allowed row `skip` does not
     /// name, in row order. When a finite prefilter floor is active (see
-    /// [`StreamHook::prefilter_floor`]), chunks of
+    /// [`StreamHook::useful_floor`]), chunks of
     /// `STREAM_POLL_ROWS` rows are pre-filtered with the SIMD kernel using
     /// the exact error bound before invoking the scalar scorer; when no
     /// floor is active yet, rows go directly to the scalar scorer to avoid
@@ -168,7 +158,6 @@ impl HnswIndex {
         skip: impl Fn(u32) -> bool,
         hook: &mut StreamHook<'_>,
     ) -> (usize, bool) {
-        let slack_per_norm = self.slack_per_norm(hook.query);
         with_view!(self, |view| {
             let mut cur = [0u32; STREAM_POLL_ROWS];
             let mut cur_len = 0usize;
@@ -189,7 +178,6 @@ impl HnswIndex {
                     if next_len == STREAM_POLL_ROWS {
                         let ok = Self::stream_rows_chunk(
                             &view,
-                            slack_per_norm,
                             &cur[..cur_len],
                             &next[..next_len],
                             hook,
@@ -209,7 +197,6 @@ impl HnswIndex {
                 && (cur_len == 0
                     || Self::stream_rows_chunk(
                         &view,
-                        slack_per_norm,
                         &cur[..cur_len],
                         &next[..next_len],
                         hook,
@@ -217,14 +204,7 @@ impl HnswIndex {
                     ))
                 && next_len > 0
             {
-                let _ = Self::stream_rows_chunk(
-                    &view,
-                    slack_per_norm,
-                    &next[..next_len],
-                    &[],
-                    hook,
-                    &mut total,
-                );
+                let _ = Self::stream_rows_chunk(&view, &next[..next_len], &[], hook, &mut total);
             }
             (total, !hook.stopped)
         })
@@ -397,12 +377,13 @@ impl HnswIndex {
         let mut deferred = DeferredWalks::default();
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
-                let local = local_top_k(&effective_options, query_count).map(LocalTop::new);
+                let local_k = local_top_k(&effective_options, query_count);
                 let mut hook = StreamHook::new(
                     (index, query),
                     n2r,
                     (prune, &mut floor),
-                    (local, options.top_rows.map(LocalTop::new)),
+                    (local_k, options.top_rows),
+                    self.kernel_slack(query),
                     sink,
                     control,
                 );
@@ -464,6 +445,7 @@ impl HnswIndex {
                     n2r,
                     (prune, &mut floor),
                     (None, None),
+                    self.kernel_slack(query),
                     sink,
                     control,
                 );

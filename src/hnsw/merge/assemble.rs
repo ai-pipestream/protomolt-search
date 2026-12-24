@@ -110,6 +110,7 @@ pub(super) fn merge_ordered_inner(
         config,
         kernel,
         backing: Backing::Heap(store),
+        largest_norm: Default::default(),
     };
     Ok((index, stats))
 }

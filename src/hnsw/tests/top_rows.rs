@@ -64,9 +64,18 @@ fn walking() -> VectorSearchOptions<'static> {
 
 /// Pruning, with a local floor of another rank than the reader's.
 fn pruning() -> VectorSearchOptions<'static> {
+    pruning_at(2 * KEPT)
+}
+
+/// Pruning, with a local floor of the reader's own rank.
+fn pruning_at_the_readers_rank() -> VectorSearchOptions<'static> {
+    pruning_at(KEPT)
+}
+
+fn pruning_at(floor_k: usize) -> VectorSearchOptions<'static> {
     walking().with_floor_prune(FloorPruneSpec {
         enabled: true,
-        floor_k: 2 * KEPT,
+        floor_k,
         share_ppm: 1_000_000,
         greediness_ppm: 1_000_000,
         clamp_min: 1,
@@ -86,8 +95,9 @@ fn a_graph_walk_leaves_out_only_rows_under_the_last_one_kept() {
     let mut rng = Rng(0x5631);
     let (mut left_out, mut ties) = (0, 0);
     for query in queries.as_chunks::<DIM>().0 {
-        left_out += leaves_out_only_useless_rows(&index, query, walking, &mut rng);
-        left_out += leaves_out_only_useless_rows(&index, query, pruning, &mut rng);
+        for options in [walking, pruning, pruning_at_the_readers_rank] {
+            left_out += leaves_out_only_useless_rows(&index, query, options, &mut rng);
+        }
         ties += best(&stream(&index, query, walking(), None)).len() - KEPT;
     }
     assert!(left_out > 0, "every row left, so nothing was tested");
@@ -102,8 +112,10 @@ fn an_enumerated_stream_leaves_out_only_rows_under_the_last_one_kept() {
     assert!(!tail.is_graph_linked(), "an unlinked tail enumerates");
     let mut rng = Rng(0x5632);
     for query in queries.as_chunks::<DIM>().0 {
-        let left_out = leaves_out_only_useless_rows(&tail, query, walking, &mut rng);
-        assert!(left_out > ROWS / 2, "{left_out} of {ROWS} rows left out");
+        for options in [walking, pruning, pruning_at_the_readers_rank] {
+            let left_out = leaves_out_only_useless_rows(&tail, query, options, &mut rng);
+            assert!(left_out > ROWS / 2, "{left_out} of {ROWS} rows left out");
+        }
     }
 }
 
@@ -113,8 +125,9 @@ fn every_segment_sends_the_rows_that_may_be_kept() {
     let mut rng = Rng(0x5633);
     let mut left_out = 0;
     for query in queries.as_chunks::<DIM>().0 {
-        left_out += leaves_out_only_useless_rows(&provider, query, walking, &mut rng);
-        left_out += leaves_out_only_useless_rows(&provider, query, pruning, &mut rng);
+        for options in [walking, pruning, pruning_at_the_readers_rank] {
+            left_out += leaves_out_only_useless_rows(&provider, query, options, &mut rng);
+        }
     }
     assert!(left_out > 0, "every row left, so nothing was tested");
     std::fs::remove_dir_all(&dir).unwrap();

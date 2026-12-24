@@ -643,6 +643,12 @@ The control callback is polled after every expansion:
   alone. A search for parents names no `keep_rows`: a row under the best `k`
   may be the only one of its parent.
 
+- A stream scores a row again with the scalar scorer only when the kernel's
+  score leaves it a chance to be sent or to count for the local floor. The
+  bound on the kernel's error is one for the whole index, taken from its
+  longest row, because reading each row's own norm costs a cache miss.
+  Batches grow from 64 rows to 1,024 as a stream goes on.
+
 ### How a streamed scan ends
 
 A shard's scan ends in one of two ways, and the certificate says which:
