@@ -253,6 +253,23 @@ async fn a_split_whose_record_lags_its_placed_children_goes_on() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An earlier build did not write down which split placed a child.
+#[tokio::test]
+async fn a_split_replaces_the_children_that_an_earlier_build_placed() {
+    let dir = directory("earlier-build");
+    let agent = agent_with_a_lagging_record(&dir).await;
+    for id in CHILDREN {
+        let path = PlacedShard::path(&agent.shard_dir(id));
+        let record = std::fs::read_to_string(&path).unwrap();
+        let (earlier, split) = record.split_once("split_action = ").unwrap();
+        assert_eq!(split, "1\n", "the last field of the record");
+        std::fs::write(&path, earlier).unwrap();
+    }
+    assert_goes_on(&agent, "before the update").await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A client that reached a child before the split replaced it must not
 /// keep the child that is gone: its connection ends. The server's first
 /// bytes say that it has accepted the connection.

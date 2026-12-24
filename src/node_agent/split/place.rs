@@ -10,6 +10,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
+use crate::pb::PlacementAction;
 use crate::replication::LiveChild;
 use crate::reshard::ChildImage;
 
@@ -18,8 +19,8 @@ use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild};
 use super::Split;
 
 impl NodeAgent {
-    /// The record of a split child as it is placed.
-    fn child_record(&self, child: &SplitChild, target_generation: u64) -> PlacedShard {
+    /// The record of a child as the split `action` places it.
+    fn child_record(&self, child: &SplitChild, action: &PlacementAction) -> PlacedShard {
         PlacedShard {
             shard_id: child.shard_id.clone(),
             collection: self.inner.config.collection.clone(),
@@ -27,8 +28,9 @@ impl NodeAgent {
             slot_limit: Some(child.slot_limit),
             hash_lo: child.hash_lo,
             hash_hi: child.hash_hi,
-            source_generation: target_generation,
+            source_generation: action.target_generation,
             installed: true,
+            split_action: action.action_id,
             ..Default::default()
         }
     }
@@ -45,7 +47,7 @@ impl NodeAgent {
     ) -> Result<(), String> {
         let mut earlier = Vec::new();
         for child in &split.state.children {
-            let record = self.child_record(child, split.action.target_generation);
+            let record = self.child_record(child, split.action);
             if self.placed_before(&record)? {
                 earlier.push(&child.shard_id);
             }
@@ -66,7 +68,8 @@ impl NodeAgent {
     }
 
     /// Whether an earlier attempt of this split placed the child `record`
-    /// describes. Its port is the one thing the split does not choose.
+    /// describes. The split does not choose the port, and a record can leave
+    /// out which split it is of.
     fn placed_before(&self, record: &PlacedShard) -> Result<bool, String> {
         let shard_id = &record.shard_id;
         let taken = |by: String| {
@@ -85,9 +88,10 @@ impl NodeAgent {
         }
         let held = PlacedShard::load(&dir)?;
         let ours = held.is_some_and(|held| {
-            let port = held.port;
+            let (port, split_action) = (held.port, held.split_action);
             held == PlacedShard {
                 port,
+                split_action,
                 ..record.clone()
             }
         });
@@ -103,10 +107,10 @@ impl NodeAgent {
         &self,
         child: &SplitChild,
         image: &ChildImage,
-        target_generation: u64,
+        action: &PlacementAction,
         work: &Path,
     ) -> Result<LiveChild, String> {
-        let record = self.child_record(child, target_generation);
+        let record = self.child_record(child, action);
         let assembled = work.join("placing").join(&child.shard_id);
         record.write(&assembled)?;
         let target = assembled.join("shard");
