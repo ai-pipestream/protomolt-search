@@ -755,7 +755,27 @@ deterministic answer can always be recovered from a response.
   similar shares of the answer, and the seed finds what a graph walk of its
   width finds. `SearchRequest.seed_depth_percent` multiplies the depth, up to
   `k`, where the seed is as deep as `LOCAL_ONLY` and finds what it finds.
-@@NUMBERS@@
+
+  Best rows found, and mean time, on eight shards in one process on four
+  cores, three sets of queries, streamed unless it says unary
+  (`LOCAL_ONLY` finds the same on both routes; full depth finds what it finds):
+
+  | rows per shard, data | `k` | `LOCAL_ONLY`, unary | streamed | full depth | 2x | 1x |
+  |---|---|---|---|---|---|---|
+  | 1,000,000 evenly spread, 32 dims | 1,000 | 99.2%, 10 ms | 32 ms | 15 ms | 97.4%, 12 ms | 91.3%, 9 ms |
+  | | 10,000 | 99.97%, 60 ms | 191 ms | 94 ms | 99.6%, 53 ms | 97.7%, 42 ms |
+  | the same, one shard 8 times slower | 10,000 | 99.97%, 335 ms | 820 ms | 488 ms | 99.6%, 280 ms | 97.7%, 232 ms |
+  | 1,000,000 clustered, 32 dims | 1,000 | 99.94%, 8 ms | 17 ms | 12 ms | 99.8%, 10 ms | 99.6%, 8 ms |
+  | | 10,000 | 100%, 47 ms | 107 ms | 72 ms | 99.92%, 34 ms | 99.5%, 27 ms |
+  | 100,000 evenly spread, 256 dims | 10,000 | 95.6%, 72 ms | 182 ms | 113 ms | 87.4%, 67 ms | 77.9%, 55 ms |
+  | 100,000 clustered, 256 dims | 10,000 | 99.8%, 68 ms | 134 ms | 99 ms | 97.6%, 52 ms | 92.6%, 39 ms |
+
+  So `SEEDED_CAP` saves time for a caller who can do with fewer of the best
+  rows, most on clustered data. For the same rows the unary `LOCAL_ONLY` route
+  is the faster one nearly always. The same depth finds fewer rows the more a
+  shard holds and the larger `k` is: on shards of 25,000 rows 1x found 99.5% at
+  `k = 1,000`. Every value and the cases left out here are in the measurement
+  on `#251`.
 - **Opportunistic rows past the deterministic end
   (`VectorSearchOptions::opportunistic_hops`).** A pruning walk normally
   stops where its prune floor leaves nothing to expand. With a bound of
