@@ -1,6 +1,7 @@
 //! In-flight build learner seeding, join/trigger races, and pending-member log recovery.
 
 use super::*;
+use pipestream_search::pb::storage::{RaftAppendEntriesRequest, RaftLogId};
 
 /// A join asked while a build is in flight, begun before the position
 /// moved: the library drops the join's trigger without a word, and the
@@ -221,6 +222,45 @@ async fn a_pending_member_with_an_advanced_log_and_no_apply_starts_again() {
     assert!(raft_kit::core_running(&member));
     assert!(raft_kit::published_generation(cluster.member_dir.path()).is_none());
     cluster.member = Some(member);
+    cluster.shutdown().await;
+}
+
+/// The leader's commit position can reach such a member before the snapshot
+/// does: the entry that adds the member commits while the transfer begins,
+/// and the library tells every follower so in an append without entries.
+/// The entries in the member's log do not apply to its genesis image, so
+/// committing them would stop its core.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_position_that_arrives_before_the_seed_stops_no_core() {
+    let _serial = serial();
+    let group = kit::identity(kit::SEED);
+    let (cluster, listen) = pending_member_with_an_advanced_log("commit-first", &group).await;
+    let vote = raft_kit::current_vote(cluster.leader());
+    let mut peer = raft_kit::peer_client(listen, raft_kit::PEER_ID).await;
+    let logged = cluster.member().log_entries().unwrap();
+    let commit = RaftAppendEntriesRequest {
+        header: Some(raft_kit::header(
+            &group,
+            raft_kit::PEER_ID,
+            raft_kit::MEMBER_ID,
+        )),
+        vote: Some(vote),
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: logged.last().map(|entry| RaftLogId {
+            term: vote.term,
+            node_id: vote.node_id,
+            index: entry.log_id.index,
+        }),
+    };
+    peer.append_entries(raft_kit::timed(commit)).await.unwrap();
+
+    cluster.add_member().await;
+    assert!(!cluster.member().awaiting_snapshot().unwrap());
+    let seeded = raft_kit::durable_position(cluster.leader());
+    propose_ok(cluster.leader(), &grant_command(&group, 2, 1, "bob")).await;
+    raft_kit::wait_applied(cluster.member(), seeded + 1).await;
+    assert!(raft_kit::core_running(cluster.member()));
     cluster.shutdown().await;
 }
 

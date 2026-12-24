@@ -430,6 +430,13 @@ never through files. The member lifecycle table follows the procedure.
    (`src/raft/transport_tests.rs`,
    `three_voters_replicate_and_learners_are_seeded_by_snapshot`, fails if
    the marked store applies.)
+   The leader's commit position can reach the member before the snapshot
+   does. While the member has applied nothing, its listener drops that
+   position from each append, since the core would stop on the refusal;
+   the leader repeats it with the next one.
+   (`tests/control_raft_snapshots/learner_joins_and_pending_members.rs`,
+   `a_commit_position_that_arrives_before_the_seed_stops_no_core`, fails
+   if the member's core stops.)
 2. `add_learner(node_id, addr)` on the leader MUST require the node's
    certificate to be registered (`membership.unregistered_certificate`;
    `src/raft/transport_tests.rs`,

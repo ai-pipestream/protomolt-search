@@ -12,7 +12,10 @@ impl RaftTransportService {
         request: Request<RaftAppendEntriesRequest>,
     ) -> Result<Response<RaftAppendEntriesResponse>, Status> {
         let from = self.authenticate(&request, request.get_ref().header.as_ref())?;
-        let rpc = append_request_from_proto(request.into_inner())?;
+        let mut rpc = append_request_from_proto(request.into_inner())?;
+        if self.applied_nothing() {
+            rpc.leader_commit = None;
+        }
         let response = match self.raft.append_entries(rpc).await {
             Ok(response) => response,
             Err(error) => return Err(core_stopped(error)),
@@ -21,6 +24,16 @@ impl RaftTransportService {
             self.header(from),
             response,
         )))
+    }
+
+    /// This member waits for the group's first snapshot: every member but
+    /// the group's first starts from one, so nothing is applied before it.
+    /// Until then there is nothing it could commit. Its log may hold entries
+    /// of the leader already, but they do not apply to its genesis image,
+    /// and the refusal would stop its core. The leader repeats its commit
+    /// position with every append, so none is lost.
+    fn applied_nothing(&self) -> bool {
+        self.raft.metrics().borrow().last_applied.is_none()
     }
 
     pub(super) async fn answer_vote(
