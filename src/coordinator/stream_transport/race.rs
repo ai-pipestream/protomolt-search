@@ -43,9 +43,9 @@ impl StreamFanout {
         }
     }
 
-    /// The racing replica answers for `shard`: stop the primary, which was
-    /// only slower, and take the replica's lanes as the shard's. The shard
-    /// can still fail over to the primary.
+    /// The racing replica answers for `shard`: stop the primary and take the
+    /// replica's lanes as the shard's. The primary is now the copy at hand;
+    /// the collection loop does not ask one that failed in the race again.
     pub(crate) fn replica_won(&mut self, shard: usize) {
         let Some(replica) = self.races[shard].take() else {
             return;
@@ -58,13 +58,6 @@ impl StreamFanout {
         let lane = std::mem::replace(&mut self.udp_lanes[shard], replica.lane);
         let reader = self.reader_aborts[shard].replace(replica.reader);
         self.stop_copy(requests, lane, reader);
-    }
-
-    /// The primary failed in the race: the racing replica answers for
-    /// `shard`, with no copy left to fail over to.
-    pub(crate) fn primary_lost(&mut self, shard: usize) {
-        self.failovers[shard] = None;
-        self.replica_won(shard);
     }
 
     /// Stop one copy's stream: cancel it on its signal lane, ask it to stop

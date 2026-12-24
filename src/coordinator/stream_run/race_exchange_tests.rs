@@ -181,11 +181,27 @@ async fn a_primary_that_won_the_race_answers_the_identity_exchange_without_the_r
 }
 
 /// Seed rows of a primary that lost the race raised the cap the other shard
-/// pruned under. The replica then breaks and the primary answers again: an
-/// answer left short without those rows says so, although the rows set aside
-/// with the replica raised nothing.
+/// pruned under. The replica then breaks and the primary is asked again. An
+/// answer left short without those rows says so, whether the primary answers
+/// or not, although the rows set aside with the replica raised nothing.
 #[tokio::test(start_paused = true)]
-async fn seed_rows_dropped_in_a_race_are_told_of_after_the_primary_answers_again() {
+async fn seed_rows_dropped_in_a_race_are_told_of_after_the_primary_is_asked_again() {
+    let pruned = QueryIssueReason::PrunedByDroppedRows as i32;
+    let lost = QueryIssueReason::ShardUnavailable as i32;
+    let away = Err(Status::unavailable("the primary went away"));
+    for (reply, told) in [
+        (Ok(Some(certified_scan(0))), vec![pruned]),
+        (away, vec![lost, pruned]),
+    ] {
+        assert_eq!(asked_again_after_the_seed(reply).await, told);
+    }
+}
+
+/// The issues of a seeded run whose replica won and broke, once the primary
+/// asked again gave `reply`.
+async fn asked_again_after_the_seed(
+    reply: Result<Option<StreamSearchResponse>, Status>,
+) -> Vec<i32> {
     let coordinator = scoped(true);
     let filters = RequestFilters {
         floor_prune_mode: crate::pb::FloorPruneMode::SeededCap,
@@ -223,12 +239,11 @@ async fn seed_rows_dropped_in_a_race_are_told_of_after_the_primary_answers_again
     // As `StreamRun::fail_over` does once the replica breaks.
     let back = run.fanout.answer_with_replica(1);
     run.set_rows_aside(1, &Status::unavailable("the replica broke"));
-    for (tag, reply) in [(back, certified_scan(0)), (PRIMARY_OF_0, certified_scan(0))] {
-        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    for (tag, reply) in [(back, reply), (PRIMARY_OF_0, Ok(Some(certified_scan(0))))] {
+        shards.replies.send((tag, reply)).await.unwrap();
     }
     run.collect(&coordinator).await.unwrap();
     run.finish(&coordinator).await.unwrap();
     let outcome = coordinator.request_outcome().unwrap();
-    let reasons: Vec<_> = outcome.issues.iter().map(|issue| issue.reason).collect();
-    assert_eq!(reasons, vec![QueryIssueReason::PrunedByDroppedRows as i32]);
+    outcome.issues.iter().map(|issue| issue.reason).collect()
 }

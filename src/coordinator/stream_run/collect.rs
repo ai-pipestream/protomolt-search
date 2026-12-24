@@ -112,7 +112,7 @@ impl StreamRun<'_> {
             (false, Inbound::Failed(_, error))
                 if crate::query_status::replica_may_answer(&error) =>
             {
-                self.fanout.primary_lost(shard);
+                self.fanout.replica_won(shard);
                 self.set_rows_aside(shard, &error);
                 None
             }

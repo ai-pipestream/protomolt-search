@@ -260,3 +260,23 @@ async fn a_shard_whose_winning_replica_and_primary_both_break_is_lost() {
     assert_eq!(rows.len(), 8, "the replica's rows, which raised the floor");
     assert_eq!(reasons, vec![QueryIssueReason::ShardUnavailable as i32]);
 }
+
+/// A primary that failed in the race is not asked again when the replica
+/// that took over fails too.
+#[tokio::test(start_paused = true)]
+async fn a_primary_that_failed_in_the_race_is_not_asked_again() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = hedged(&fleet, Some(HEDGE));
+    let (away, late) = (Code::Unavailable, Duration::from_millis);
+    fleet.faults.refuse_late("StreamSearch", late(50), away);
+    fleet
+        .steady_calls
+        .refuse_late("StreamSearch", late(80), away);
+    let asked = (replica_calls(&fleet), fleet.faults.calls("StreamSearch"));
+    let call = streamed(&coordinator, &fleet, 5_000);
+    let (status, _, covered, _) = after(HEDGE_MS + 80, call).await;
+    assert_eq!(replica_calls(&fleet), asked.0 + 1);
+    assert_eq!(fleet.faults.calls("StreamSearch"), asked.1 + 1);
+    assert_eq!(status, QueryStatus::Warn as i32);
+    assert_eq!(covered, coverage(2, 1, 1), "shard 1 missing");
+}
