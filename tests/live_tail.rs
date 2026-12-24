@@ -2,7 +2,6 @@
 //! rows that have only a vector or only a document, rounds that are repeated
 //! or cut short, and writes that arrive during the cutover.
 
-#[allow(dead_code)]
 mod common;
 #[path = "common/scratch.rs"]
 mod scratch;

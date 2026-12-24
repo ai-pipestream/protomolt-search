@@ -1,6 +1,10 @@
 //! Shared two-shard query_api fleet and selection/streaming query builders.
 
 use super::*;
+use common::faulty_node::serve_faulty_in_process;
+use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
+use pipestream_search::link::NodeLink;
+use pipestream_search::node::NodeServiceImpl;
 
 pub(crate) const DIM: usize = 64;
 pub(crate) const SHARD_DOCS: usize = 4;
@@ -133,9 +137,9 @@ pub(crate) fn fleet_shard_spec(shard: usize, identities: bool, analysis: &str) -
 
 /// The fleet with shard 1 served twice by one node: at `primary` and at
 /// `steady`, each through faults a test switches. `steady` answers unless
-/// a test says otherwise.
+/// a test says otherwise. The nodes and the analysis are in this process,
+/// so a test may run the fleet on a paused clock.
 pub(crate) struct FaultyFleet {
-    pub(crate) analysis: String,
     pub(crate) shard_0: String,
     /// Counts the calls shard 0 gets, and fails or holds them when a test
     /// says so.
@@ -147,47 +151,59 @@ pub(crate) struct FaultyFleet {
     pub(crate) steady_calls: Faults,
     pub(crate) faults: Faults,
     pub(crate) qvec: Vec<f32>,
-    _handles: Vec<ShardGuard>,
+    links: [NodeLink; 3],
+    _handles: [ShardGuard; 3],
 }
 
 impl FaultyFleet {
     pub(crate) async fn start() -> Self {
-        let (analysis, mock) = start_mock_analysis().await;
-        let spec_0 = fleet_shard_spec(0, false, &analysis);
-        let node_0 = pipestream_search::node::NodeServiceImpl::new(None, spec_0.config.clone());
+        Self::start_with_identities(false).await
+    }
+
+    pub(crate) async fn start_with_identities(identities: bool) -> Self {
+        let analysis = TURBO_ANALYSIS_BACKEND;
+        let spec_0 = fleet_shard_spec(0, identities, analysis);
+        let node_0 = NodeServiceImpl::new(None, spec_0.config.clone());
         let shard_0_calls = Faults::default();
-        let (shard_0, shard_0_task) = serve_faulty(node_0, shard_0_calls.clone()).await;
-        load_shard(&shard_0, spec_0).await;
-        let spec = fleet_shard_spec(1, false, &analysis);
-        let node = pipestream_search::node::NodeServiceImpl::new(None, spec.config.clone());
+        let (link_0, shard_0) = serve_faulty_in_process(node_0, shard_0_calls.clone());
+        load_linked_shard(link_0.clone(), spec_0).await;
+        let spec = fleet_shard_spec(1, identities, analysis);
+        let node = NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
-        let (primary, faulty) = serve_faulty(node.clone(), faults.clone()).await;
+        let (faulty_link, faulty) = serve_faulty_in_process(node.clone(), faults.clone());
         let steady_calls = Faults::default();
-        let (steady, plain) = serve_faulty(node, steady_calls.clone()).await;
-        load_shard(&steady, spec).await;
+        let (steady_link, steady) = serve_faulty_in_process(node, steady_calls.clone());
+        load_linked_shard(steady_link.clone(), spec).await;
         Self {
-            analysis,
-            shard_0,
+            shard_0: "in-process://shard-0".into(),
             shard_0_calls,
-            primary,
-            steady,
+            primary: "in-process://shard-1-primary".into(),
+            steady: "in-process://shard-1-steady".into(),
             steady_calls,
             faults,
             qvec: fleet_corpus()[..DIM].to_vec(),
-            _handles: vec![
-                mock.into(),
-                shard_0_task.into(),
-                faulty.into(),
-                plain.into(),
-            ],
+            links: [link_0, faulty_link, steady_link],
+            _handles: [shard_0.into(), faulty.into(), steady.into()],
         }
+    }
+
+    /// A coordinator over nodes of the fleet, given by address.
+    pub(crate) fn coordinator_of(&self, nodes: &[&String]) -> CoordinatorServiceImpl {
+        let nodes = nodes.iter().map(|node| node.to_string()).collect();
+        let coordinator = CoordinatorServiceImpl::new(nodes)
+            .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default());
+        [&self.shard_0, &self.primary, &self.steady]
+            .into_iter()
+            .zip(&self.links)
+            .fold(coordinator, |coordinator, (addr, link)| {
+                coordinator.with_link(addr, link.clone())
+            })
     }
 
     /// A coordinator over shard 0 and shard 1's primary that accepts a
     /// partial answer unless a request refuses one.
     pub(crate) fn coordinator(&self) -> CoordinatorServiceImpl {
-        CoordinatorServiceImpl::new(vec![self.shard_0.clone(), self.primary.clone()])
-            .with_bm25(Some(self.analysis.clone()), Default::default())
+        self.coordinator_of(&[&self.shard_0, &self.primary])
             .with_allow_partial_results(true)
     }
 
@@ -197,6 +213,9 @@ impl FaultyFleet {
             .with_replicas(vec![None, Some(self.steady.clone())])
     }
 }
+
+/// The shard timeout of a request a silent shard holds up.
+pub(crate) const SHARD_TIMEOUT_MS: u32 = 300;
 
 pub(crate) fn rows(response: &QueryResponse) -> Vec<(u64, u32)> {
     response

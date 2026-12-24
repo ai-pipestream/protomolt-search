@@ -726,6 +726,33 @@ deterministic answer can always be recovered from a response.
   queries held 7,992 of the 8,000 true top rows with the cap against 7,999
   without it, and eight 25,000-row shards at `k = 1000` measured recall
   0.9946 against 0.9999.
+- **Opportunistic rows past the deterministic end
+  (`VectorSearchOptions::opportunistic_hops`).** A pruning walk normally
+  stops where its prune floor leaves nothing to expand. With a bound of
+  `h >= 1` expansions it keeps the candidates the floor pruned, down to the
+  lower of the prune floor and the live floor, and walks on from the best of
+  them once the deterministic walk is over. Up to that point the walk is the
+  deterministic walk hop for hop, its results stay the deterministic answer,
+  and its outcome is the one the deterministic walk had. Every allowed row
+  scored after it is opportunistic: reported apart from the deterministic
+  rows (a separate per-query list in unary results, batches tagged
+  `opportunistic` in a stream) at the same floor, and never counted in the
+  stream's local `k`-th. So setting the opportunistic rows aside gives back
+  exactly the deterministic answer, whatever the live floor did. Neither a full beam nor patience ends this
+  phase, since the beam is the deterministic answer and every candidate in it
+  is one the deterministic walk would not expand; `h`, a candidate below the
+  candidate floor, or a stop does. Every deterministic row is sent before
+  the phase starts, and a stop past the last walk's deterministic end leaves
+  the stream completed. The bound needs enabled floor pruning, `0` is
+  refused, and `search_with_stats`, which has no place for the extra rows,
+  refuses it. A segmented index refuses it too: one segment's phase would
+  run before the later segments' deterministic walks, so a stop during it
+  could cost their deterministic rows. No request field sets the bound yet.
+  On one 25,000-row shard of eight under the fleet's cap, a bound of 8 adds
+  8 expansions per walk: at most 0.1 ms, for 0.4 opportunistic rows per
+  query at `k = 10` (where the cap leaves the shard nothing to walk, so the
+  phase is all extra work), 13.6 at `k = 1,000` and 0.1 at `k = 10,000`
+  (`tests/hnsw/opportunistic_cost.rs`).
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays

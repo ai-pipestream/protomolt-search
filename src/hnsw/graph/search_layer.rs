@@ -70,7 +70,13 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         self.seed_beam(&mut beam, entries, search.allow, scratch, hook);
         let mut nbrs = std::mem::take(&mut scratch.nbrs);
         let mut outcome = Walk::Completed;
-        while let Some(c) = scratch.cand.pop() {
+        loop {
+            let Some(c) = scratch.cand.pop() else {
+                if beam.switch(scratch, hook) {
+                    continue;
+                }
+                break;
+            };
             // The next candidate's list is read on the next hop: fetch it
             // while this one is scored.
             if let Some(next) = scratch.cand.peek() {
@@ -79,6 +85,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             match self.gate(&mut beam, c, scratch, hook) {
                 Gate::Expand => {}
                 Gate::Skip => continue,
+                Gate::End(Walk::Completed) if beam.switch(scratch, hook) => continue,
                 Gate::End(walk) => {
                     outcome = walk;
                     break;
@@ -131,13 +138,20 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let mut buffers = AwareBuffers::take(scratch);
         let base_scored = stats.scored;
         let mut outcome = Walk::Completed;
-        while let Some(c) = scratch.cand.pop() {
+        loop {
+            let Some(c) = scratch.cand.pop() else {
+                if beam.switch(scratch, hook) {
+                    continue;
+                }
+                break;
+            };
             if let Some(next) = scratch.cand.peek() {
                 self.prefetch_links(next.node, 0);
             }
             match self.gate(&mut beam, c, scratch, hook) {
                 Gate::Expand => {}
                 Gate::Skip => continue,
+                Gate::End(Walk::Completed) if beam.switch(scratch, hook) => continue,
                 Gate::End(walk) => {
                     outcome = walk;
                     break;

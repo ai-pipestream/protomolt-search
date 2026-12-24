@@ -26,13 +26,13 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::Request;
 
-use common::faulty_node::{serve_faulty, Faults};
+use common::faulty_node::Faults;
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
-use cluster::{load_shard, start_shard, ShardGuard, ShardSpec};
+use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
@@ -43,10 +43,14 @@ mod boolean_selection;
 mod clustered_loss;
 #[path = "query_api/collapse.rs"]
 mod collapse;
+#[path = "query_api/collapse_shard_loss.rs"]
+mod collapse_shard_loss;
 #[path = "query_api/composites_and_validation.rs"]
 mod composites_and_validation;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
+#[path = "query_api/document_expansion_loss.rs"]
+mod document_expansion_loss;
 #[path = "query_api/document_identities.rs"]
 mod document_identities;
 #[path = "query_api/filter_limits.rs"]
