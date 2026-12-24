@@ -1,8 +1,9 @@
 //! The fence of a split, met by a client that sends a row's document and
-//! its vector in two calls.
+//! its vector in two calls, and by one that deletes.
 
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
+use crate::pb::{CommitReplacementsRequest, DeleteDocumentsRequest, Replacement};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
@@ -29,6 +30,25 @@ async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> 
     let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32);
     let request = keyed(vec![vector], &[key_of(row)]);
     client.add_vectors(request).await.map(|_| ())
+}
+
+/// Delete a row, and replace another one.
+async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    };
+    let replace = CommitReplacementsRequest {
+        replacements: vec![Replacement {
+            old_doc_id: 1,
+            new_doc_id: 2,
+        }],
+        ..Default::default()
+    };
+    [
+        client.delete_documents(delete).await.map(|_| ()),
+        client.commit_replacements(replace).await.map(|_| ()),
+    ]
 }
 
 /// The split with its children built and tailed, and a client of its source.
@@ -169,6 +189,57 @@ async fn a_split_waits_for_a_stream_that_is_older_than_its_fence() {
     assert_open(&refused, &split);
     add_vector(&mut client, ROWS).await.unwrap();
     assert_drains(&agent, &mut split, ROWS + 1).await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The tail takes no delete, and nothing brings one to the children after the
+/// drain, where the row would still be live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fenced_source_takes_no_delete() {
+    let dir = directory("late-delete");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    // The drain flushes only when there is something to read.
+    add_document(&mut client, ROWS).await;
+    add_vector(&mut client, ROWS).await.unwrap();
+    let (tell, during) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let deleting = client.clone();
+    install_at(Point::FlushSynced, dir.join("source"), move |_| {
+        let answers = runtime.block_on(delete_both_ways(deleting));
+        tell.send(answers).map_err(|error| error.to_string())
+    });
+    assert_drains(&agent, &mut split, ROWS + 1).await;
+    let after = delete_both_ways(client).await;
+    for answer in during.recv().unwrap().into_iter().chain(after) {
+        let refused = answer.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(refused.message().contains("is splitting into"), "{refused}");
+    }
+    let health = node_health(&split.source.addr).await.unwrap();
+    assert_eq!(health.deleted_docs, 0);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The split cannot go on after such a delete, and the source stays the one
+/// that takes the writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_with_a_deleted_row_is_not_fenced() {
+    let dir = directory("early-delete");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    for answer in delete_both_ways(client.clone()).await {
+        answer.unwrap();
+    }
+    let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
+    assert!(refused.contains("were deleted"), "{refused}");
+    let fence = split.source.node.ingest_fence();
+    assert_eq!((fence, split.state.fenced), (None, false));
+    add_document(&mut client, ROWS).await;
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
