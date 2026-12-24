@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio_stream::StreamExt;
 use tonic::codegen::{http, Service};
 
+mod common;
 #[path = "stats_incarnation/deadlines_and_cancellation.rs"]
 mod deadlines_and_cancellation;
 
@@ -155,6 +156,19 @@ async fn node_values(texts: &[&str], varying: bool) -> NodeServer {
     node.as_ref().clone().into_server(16 * 1024 * 1024)
 }
 
+impl<S> Replaceable<S> {
+    fn new(server: S) -> Self {
+        Self {
+            current: Arc::new(Mutex::new(server)),
+            before_score: Arc::default(),
+            before_fetch: Arc::default(),
+            fetch_gate: Arc::default(),
+            scoring_calls: Arc::default(),
+            before_reads: Arc::default(),
+        }
+    }
+}
+
 async fn start(
     server: NodeServer,
 ) -> (
@@ -162,14 +176,7 @@ async fn start(
     Replaceable<NodeServer>,
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 ) {
-    let service = Replaceable {
-        current: Arc::new(Mutex::new(server)),
-        before_score: Arc::new(Mutex::new(VecDeque::new())),
-        before_fetch: Arc::new(Mutex::new(VecDeque::new())),
-        fetch_gate: Arc::new(Mutex::new(None)),
-        scoring_calls: Arc::new(AtomicUsize::new(0)),
-        before_reads: Arc::new(Mutex::new(std::collections::HashMap::new())),
-    };
+    let service = Replaceable::new(server);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let handle = tokio::spawn(
@@ -524,12 +531,7 @@ async fn query_pins_a_reachable_replica_for_selection_and_values_under_a_failove
     let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let unavailable = format!("http://{}", unused.local_addr().unwrap());
     drop(unused);
-    let coordinator = coordinator(unavailable.clone())
-        .with_replicas(vec![Some(replica)])
-        .with_limits(pipestream_search::coordinator::FanoutLimits {
-            shard_timeout: std::time::Duration::from_secs(2),
-            ..Default::default()
-        });
+    let coordinator = coordinator(unavailable.clone()).with_replicas(vec![Some(replica)]);
     let mut query = public_query();
     query.sort = vec![QuerySort {
         map_key: None,
