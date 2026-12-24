@@ -4,6 +4,10 @@
 use super::wal::retire_log;
 use crate::node::*;
 
+#[cfg(test)]
+#[path = "vector_state_tests.rs"]
+mod tests;
+
 /// The dimension and the provider state an image was written with.
 type ImageState = (Option<usize>, VectorBackendConfig);
 
