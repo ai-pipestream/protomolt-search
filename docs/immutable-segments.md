@@ -126,10 +126,25 @@ rather than sealing a document-only segment they could never join, so a
 driver that sends its rows in blocks (the rebuild driver's
 `--ingest-block`) never waits longer than one block. A flush or a
 compaction with disagreeing counts refuses by name at once (a segment's
-artifacts cover the same rows); mapped ingest keeps them aligned. Vectors that arrive after document-only rows were sealed are
-refused by name ("rows are sealed in segments without vectors"). A
-documents-only shard seals documents-only segments (no vector artifact);
-the catalog and its collectors accept them.
+artifacts cover the same rows); mapped ingest keeps them aligned. Vectors
+that `AddVectors` brings after document-only rows were sealed are refused
+by name ("rows are sealed in segments without vectors"), before anything
+is logged and whether or not the shard has a calibration. A documents-only
+shard seals documents-only segments (no vector artifact); the catalog and
+its collectors accept them.
+
+**A calibration over documents alone.** `ConfigureVectorBackend` may come
+before or after a shard's first documents, and vectors may never come. On
+a shard with a calibration a sealed document takes one place in the vector
+index and one in the exact rows whether it has a vector or not. A search
+skips a place without a vector; `Health.num_vectors` counts places, so on
+such a shard it equals the documents. No sealed image can carry the
+calibration while no segment holds a vector, so every flush writes the
+empty tail image at the index path until one does. A restart and a
+snapshot install read the dimension and the calibration from that image,
+a compaction and a reshard child keep it, and all of them count the same
+places as the shard did before. A compaction of a shard without a log still
+refuses segments without a vector image.
 
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into

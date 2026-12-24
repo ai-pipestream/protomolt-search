@@ -146,6 +146,34 @@ pub(in crate::node) fn check_wal_tables(
     wal::check_manifest_tables(&held, &fresh).map_err(|e| format!("WAL at {}: {e}", dir.display()))
 }
 
+/// Stop a node over the log of another collection than the one it serves.
+/// The log and the shard stay with their own node.
+fn stop_on_another_collection(dir: &Path, held: &str, config: &NodeConfig) {
+    if !held.is_empty() && held != config.collection {
+        panic!(
+            "WAL at {} belongs to collection {held:?}, but this node serves {:?}; a shard \
+             belongs to only one collection",
+            dir.display(),
+            config.collection
+        );
+    }
+}
+
+/// The same for the log on disk, before an open cuts it: its own node may
+/// be running and have rows in it that no segment holds yet. A log without
+/// a manifest is one a peer is creating, with nothing in it to cut.
+fn stop_before_another_collections_log(dir: &Path, config: &NodeConfig) -> std::io::Result<()> {
+    let Some((_, newest)) = wal::latest_gen(dir)? else {
+        return Ok(());
+    };
+    match wal::read_manifest(&newest) {
+        Ok(manifest) => stop_on_another_collection(dir, &manifest.collection, config),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Open or create the shard's WAL at `<index_path>.wal/`, cutting it back to the
 /// last durable point of the rows the catalog seals (`max(vector_tip, doc_tip)`)
 /// and recording `preexisting_*` counts when initialized over an existing shard.
@@ -167,19 +195,14 @@ pub(in crate::node) fn open_wal(
     let doc_tip = catalog_row_tip(index_path);
     let dir = wal::wal_dir(index_path);
     let fresh = wal_manifest(index, config, 0, (vector_tip, doc_tip));
-    let mut writer = wal::open_or_create(&dir, vector_tip.max(doc_tip), fresh.clone())
+    let mut writer = stop_before_another_collections_log(&dir, config)
+        .and_then(|()| wal::open_or_create(&dir, vector_tip.max(doc_tip), fresh.clone()))
         .map_err(|e| format!("open WAL at {}: {e}", dir.display()))?;
-    // Adopt empty collection manifests; panic if the log belongs to another collection.
-    let held = writer.manifest().collection.clone();
-    if held.is_empty() && !config.collection.is_empty() {
+    // A peer may have finished creating the log since. One that names no
+    // collection and holds no row takes this node's.
+    stop_on_another_collection(&dir, &writer.manifest().collection, config);
+    if writer.manifest().collection.is_empty() && !config.collection.is_empty() {
         writer.update_manifest(|m| m.collection = config.collection.clone());
-    } else if held != config.collection {
-        panic!(
-            "WAL at {} belongs to collection {held:?}, but this node serves {:?}; a shard \
-             belongs to only one collection",
-            dir.display(),
-            config.collection
-        );
     }
     // Verify derived-column declaration and column-table compatibility, adopting unset fields.
     if let Err(error) = wal::check_manifest_tables(writer.manifest(), &fresh) {

@@ -21,6 +21,8 @@ mod swap_recovery;
 mod wal_bind;
 #[path = "wal_clock_tests.rs"]
 mod wal_clock;
+#[path = "wal_collection_tests.rs"]
+mod wal_collection;
 #[path = "wal_cutover_tests.rs"]
 mod wal_cutover;
 #[path = "wal_fence_tests.rs"]

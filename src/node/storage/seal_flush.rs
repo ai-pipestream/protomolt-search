@@ -56,11 +56,14 @@ pub(super) fn check_vectors_can_seal(guard: &ShardState) -> Result<(), Status> {
 }
 
 /// With no rows, no sealed image carries the provider state: persist the
-/// empty tail so reopening without WAL retains its dimension and
-/// calibration, including after full compaction.
+/// empty tail, and the same over rows of documents alone, so a reopen
+/// retains its dimension and calibration, also after a compaction that
+/// left no row.
 fn write_empty_tail(guard: &ShardState, vector_path: &Path) -> Result<(), Status> {
     if let Some(provider) = persisted_provider(guard)? {
-        if provider.tail().is_empty() && guard.index.as_ref().is_some_and(VectorIndex::is_empty) {
+        let set = provider.snapshot();
+        let sealed_vectors = (0..set.len()).any(|i| set.vector(i).is_some());
+        if provider.tail().is_empty() && !sealed_vectors {
             provider
                 .tail()
                 .write(vector_path)

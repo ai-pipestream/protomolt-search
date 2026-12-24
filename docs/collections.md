@@ -26,7 +26,9 @@ A **shard belongs to only one collection.** The node is configured
 with it (`--collection`, or `collection` per `[[shards]]` entry), reports
 it in `Health.collection`, writes it on every document it logs, refuses
 a document or a bind that names another, writes it into the WAL
-manifest, and refuses to open a log that names another. Reshard children
+manifest, and stops when it is started over a log that names another. It
+stops before it changes that log, so a node that is started over the
+wrong files by mistake costs their own node nothing. Reshard children
 inherit it from the parent generation, and generations of different
 collections never merge (`same_backend_config` compares it first).
 
