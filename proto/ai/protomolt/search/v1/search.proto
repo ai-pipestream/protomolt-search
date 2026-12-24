@@ -281,6 +281,12 @@ service NodeService {
   // domain used by the embedded collapse path.
   rpc ResolveParents(ResolveParentsRequest) returns (ResolveParentsResponse);
 
+  // Lists every admitted row of the requested parent documents on this
+  // shard: the reverse of ResolveParents, for document mode (#507). Rows
+  // are admitted by the mandatory view, the request's filters and the
+  // live set, under one shard read lock pinned to the claimed version.
+  rpc ExpandParents(ExpandParentsRequest) returns (ExpandParentsResponse);
+
   // Candidate-scoped BM25 scoring (phase 2 of FUSION_MODE_CASCADE):
   // score just `candidate_ids` against this shard's postings with the
   // supplied global stats.
@@ -4235,6 +4241,66 @@ message ResolveParentsResponse {
   // Canonical ascending selection, even on empty replies. Unselected keys in
   // ResolvedParent are zero and must not be interpreted as present values.
   repeated LineageField fields = 6;
+}
+
+// Every admitted row of a set of parent documents on one shard (#507).
+message ExpandParentsRequest {
+  // Required, distinct parent keys: lineage `parent_id` values, or a
+  // high-bit-tagged row id (`1 << 63 | doc_id`) for a row without lineage,
+  // which is its own parent. A duplicate or an empty list is refused.
+  repeated uint64 parent_ids = 1;
+  // Mandatory trusted-planner view, as ResolveParentsRequest.visibility.
+  DocumentVisibility visibility = 2;
+  // The selection's admitted physical version. Omit both only for a
+  // standalone read; a public Query always supplies them.
+  uint64 expected_stats_epoch = 3;
+  bytes expected_stats_incarnation = 4;
+  // The membership filter the selection applied to every row. A row
+  // passes only when the tree is TRUE, as everywhere else. Absent = none.
+  FilterExpr filter = 5;
+  // Geo membership filters, ANDed with `filter`.
+  repeated GeoFilter geo_filters = 6;
+  // Required, nonzero: the most rows listed for one parent. A parent with
+  // more admitted rows on this shard reports its exact count and no rows,
+  // so the caller can refuse without receiving them.
+  uint32 max_rows_per_parent = 7;
+}
+
+// One parent's admitted rows on one shard.
+message ExpandedParent {
+  uint64 parent_id = 1;
+  // Exact admitted rows of this parent on this shard. Never 0 (a parent
+  // with no admitted row here is left out). When above the request's
+  // `max_rows_per_parent`, `rows` is empty.
+  uint32 admitted_rows = 2;
+  // Admitted rows, ascending by doc_id.
+  repeated ExpandedRow rows = 3;
+}
+
+// One admitted row of an expanded parent.
+message ExpandedRow {
+  // Global doc id (generation-local locator).
+  uint64 doc_id = 1;
+  // Lineage span start in the parent's text (UTF-8 bytes); 0 for a row
+  // without lineage.
+  uint32 span_start = 2;
+}
+
+message ExpandParentsResponse {
+  // Request order; parents with no admitted row on this shard are absent.
+  repeated ExpandedParent parents = 1;
+  // Read under the same shard lock as the rows.
+  uint64 stats_epoch = 2;
+  bytes stats_incarnation = 3;
+  bytes visibility_fingerprint = 4;
+  repeated bool visibility_columns_known = 5;
+  // Whether this shard resolves each leaf of `filter` (filter::walk_leaves
+  // order) and each geo filter's column, as the other filtered routes report.
+  repeated bool filter_columns_known = 6;
+  repeated bool geo_columns_known = 7;
+  // First global slot owned by this shard, and its physical slot span.
+  uint64 slot_offset = 8;
+  uint64 document_slots = 9;
 }
 
 // Client-facing distributed BM25 request.

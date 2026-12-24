@@ -81,3 +81,39 @@ compilation, formatting and vendored-proto checks passed. Descriptor comparison
 against `ea0484b` confirms exactly nine additive fields and one enum with existing
 declarations unchanged. No fleet deployment, device-runtime validation or fleet
 latency measurement was performed.
+
+## Parent expansion
+
+`ExpandParents` is the reverse read: given parent keys, it lists every
+admitted row of each parent on one shard, for document mode, where a
+selected document returns all of its chunks. A key is a lineage
+`parent_id`, or `1 << 63 | doc_id` for a row without lineage, which is its
+own parent. A tagged key on a row that has lineage names no document.
+
+A row is admitted when it is live and passes the mandatory document view
+and the request's `filter` and `geo_filters`, resolved by the same code as
+the filter bitmaps, under one shard read lock checked against the claimed
+version. Rows outside the document store (vector-only rows) are admitted
+only when nothing restricts membership. The shard walks its stored rows'
+lineage once per request, whatever the number of parents.
+
+Each parent reports its exact admitted count. Above the required
+`max_rows_per_parent` it lists no rows, so a caller can refuse an oversized
+document without receiving it. Empty and duplicate parent lists and a zero
+cap are `INVALID_ARGUMENT`.
+
+`CoordinatorServiceImpl::expand_parents` asks every shard the placement
+mask keeps (all of them under a document view), checks the version and view
+echo and the filter's known columns, and refuses a reply that names an
+unrequested parent or lists one twice, lists rows that disagree with its
+count, out of order or outside its slot range, or claims a row another
+shard returned. The cap is applied to each parent's count summed over every
+shard, so the same request is refused or served identically on any shard
+layout; a refusal is `FAILED_PRECONDITION` naming the parent and
+`max_chunks_per_document`. Relays refuse `ExpandParents` (`UNIMPLEMENTED`).
+
+`tests/expand_parents.rs` covers request order, self-parented rows, the
+view, filters with known and unknown columns, deletes, the per-shard cap,
+malformed requests, a stale version, a parent split across two shards, and
+agreement with a `ResolveParents` oracle through seal, compaction and
+reopen; `src/coordinator/expand_parents_tests.rs` covers every reply check.

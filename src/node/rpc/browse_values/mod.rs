@@ -2,5 +2,6 @@
 
 mod browse;
 mod documents;
+mod expand_parents;
 mod fetch_values;
 mod sorted;
