@@ -2,6 +2,8 @@
 
 use super::*;
 
+type Change = fn(&mut PlacedShard);
+
 /// The child of another try, on other ids or of another generation, or one
 /// that has taken writes already: this split has none of its rows.
 #[tokio::test]
@@ -10,7 +12,7 @@ async fn a_child_that_this_split_did_not_place_stays_where_it_is() {
     let agent = agent_with_a_lagging_record(&dir).await;
     let place = agent.shard_dir(CHILDREN[1]);
     let ours = PlacedShard::load(&place).unwrap().unwrap();
-    let differs: [(&str, fn(&mut PlacedShard)); 6] = [
+    let differs: [(&str, Change); 6] = [
         ("generation", |held| held.source_generation += 1),
         ("first id", |held| held.slot_offset += 1),
         ("last id", |held| held.slot_limit = Some(5 * MEBI)),
