@@ -227,7 +227,7 @@ async fn whole_stream(
     let (done, batches) = read.expect("the scan ended");
     stream.await.unwrap();
     assert_eq!(done.emitted, records(&batches), "{scan:?}");
-    let hits = batches.iter().flat_map(|b| b.hits.chunks_exact(STRIDE));
+    let hits = batches.iter().flat_map(|b| b.hits.as_chunks::<STRIDE>().0);
     let mut rows: Vec<(u64, f32)> = hits
         .map(|hit| {
             let (row, score) = hit.split_at(8);

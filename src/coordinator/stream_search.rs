@@ -1,6 +1,8 @@
 //! Row top-k collection and the public streaming search entrypoint.
 
+use super::row_hash::RowSet;
 use super::*;
+use crate::best_rows::{BestRows, Ranked};
 
 impl CoordinatorServiceImpl {
     /// Execute [`Self::fanout_search`] over `NodeService.StreamSearch`. Shards
@@ -40,50 +42,47 @@ impl CoordinatorServiceImpl {
 /// The most identity bytes the collector holds for the rows in its heap.
 const MAX_HELD_IDENTITY_BYTES: usize = 32 * 1024 * 1024;
 
-/// The identities of the rows a collector kept, by `(shard, vector_id)`.
-/// A row without an imported identity maps to `None`.
-pub(super) type RowIdentities = HashMap<(u32, u64), Option<crate::pb::DocumentIdentity>>;
+/// A collected row, with the imported identity it arrived with, if any.
+pub(super) struct HeldRow {
+    pub(super) hit: MergedHit,
+    pub(super) identity: Option<Box<crate::pb::DocumentIdentity>>,
+}
 
-/// A row taken out of a collection, with the identity it arrived with.
-pub(super) type HeldRow = (MergedHit, Option<Option<crate::pb::DocumentIdentity>>);
+impl Ranked for HeldRow {
+    fn rank(&self, other: &Self) -> std::cmp::Ordering {
+        cmp_hits(&self.hit, &other.hit)
+    }
+}
 
 pub(super) struct RowCollector {
-    heap: std::collections::BinaryHeap<StreamHeapEntry>,
-    seen: std::collections::HashSet<(u32, u64)>,
+    best: BestRows<HeldRow>,
+    /// The rows that were ever held.
+    seen: RowSet,
     /// Whether every batch carries one identity per row.
     inline_identities: bool,
-    /// The identity each held row arrived with.
-    identities: RowIdentities,
     identity_bytes: usize,
 }
 
 impl RowCollector {
     pub(super) fn new(k: u32, inline_identities: bool) -> Self {
         Self {
-            heap: std::collections::BinaryHeap::with_capacity(k as usize + 1),
-            seen: std::collections::HashSet::with_capacity(k as usize * 2),
+            best: BestRows::new(k as usize),
+            seen: RowSet::with_capacity_and_hasher(k as usize * 2, Default::default()),
             inline_identities,
-            identities: HashMap::new(),
             identity_bytes: 0,
         }
     }
 
-    pub(super) fn is_full(&self, k: u32) -> bool {
-        self.heap.len() == k as usize
-    }
-
-    pub(super) fn snapshot(&self) -> Vec<(u64, f32)> {
-        self.heap
-            .iter()
-            .map(|entry| (entry.0.vector_id, entry.0.score))
-            .collect()
+    pub(super) fn snapshot(&mut self) -> Vec<(u64, f32)> {
+        self.settle();
+        let rows = self.best.rows().iter();
+        rows.map(|row| (row.hit.vector_id, row.hit.score)).collect()
     }
 
     pub(super) fn batch(
         &mut self,
         shard: usize,
-        batch: &crate::pb::StreamSearchBatch,
-        k: u32,
+        batch: crate::pb::StreamSearchBatch,
     ) -> Result<super::stream_run::BatchUpdate, Status> {
         let bytes = &batch.hits;
         if !bytes.len().is_multiple_of(12) {
@@ -103,58 +102,46 @@ impl RowCollector {
                 batch.identities.len()
             )));
         }
-        for (row, rec) in bytes.as_chunks::<12>().0.iter().enumerate() {
+        let mut identities = batch.identities.into_iter();
+        for rec in bytes.as_chunks::<12>().0 {
             let hit = MergedHit {
                 vector_id: u64::from_le_bytes(rec[..8].try_into().expect("8-byte id")),
                 shard: shard as u32,
                 score: f32::from_le_bytes(rec[8..12].try_into().expect("4-byte score")),
             };
-            let identity = batch.identities.get(row);
-            let identity =
-                identity.map(|identity| (!identity.document_key.is_empty()).then_some(identity));
-            self.offer(hit, identity, k)?;
+            let identity = identities.next();
+            let identity = identity.filter(|identity| !identity.document_key.is_empty());
+            self.offer(hit, identity)?;
         }
-        let full = self.is_full(k);
+        let bytes_of = |row: &HeldRow| identity_bytes(row.identity.as_deref());
+        let dropped = self.best.select();
+        self.identity_bytes -= dropped.map(|row| bytes_of(&row)).sum::<usize>();
+        if self.identity_bytes > MAX_HELD_IDENTITY_BYTES {
+            return Err(Status::resource_exhausted(
+                "the identities of the collected rows exceed 32 MiB",
+            ));
+        }
+        let kth = self.best.last().map(|row| row.hit.score);
         Ok(super::stream_run::BatchUpdate {
-            full,
-            kth: full.then(|| self.heap.peek().expect("heap is full").0.score),
+            full: kth.is_some(),
+            kth,
         })
     }
 
-    /// Hold `hit` when it is new and ranks inside the top `k`. `identity`
-    /// is the one it arrived with, `Some(None)` for a row with no imported
-    /// identity, and `None` on a stream without inline identities.
+    /// Hold `hit` when it is new and may rank inside the top `k`.
     fn offer(
         &mut self,
         hit: MergedHit,
-        identity: Option<Option<&crate::pb::DocumentIdentity>>,
-        k: u32,
-    ) -> Result<(), Status> {
-        if !self.seen.insert((hit.shard, hit.vector_id)) {
-            return Ok(());
-        }
-        if self.heap.len() == k as usize {
-            if cmp_hits(&hit, &self.heap.peek().expect("heap is full").0)
-                != std::cmp::Ordering::Less
-            {
-                return Ok(());
-            }
-            let dropped = self.heap.pop().expect("heap is full").0;
-            self.release(dropped);
-        }
-        if let Some(identity) = identity {
-            self.hold(&hit, identity.cloned())?;
-        }
-        self.heap.push(StreamHeapEntry(hit));
-        Ok(())
-    }
-
-    /// Keep the identity a row arrived with for as long as the row is held.
-    fn hold(
-        &mut self,
-        hit: &MergedHit,
         identity: Option<crate::pb::DocumentIdentity>,
     ) -> Result<(), Status> {
+        // Most rows of a deep search end here, on one comparison.
+        let row = HeldRow {
+            hit,
+            identity: None,
+        };
+        if !self.best.admits(&row) || !self.seen.insert((hit.shard, hit.vector_id)) {
+            return Ok(());
+        }
         if let Some(identity) = &identity {
             crate::source_archive::validate_identity(identity, identity.chunk_ordinal).map_err(
                 |_| {
@@ -164,14 +151,12 @@ impl RowCollector {
                     ))
                 },
             )?;
-            self.identity_bytes += prost::Message::encoded_len(identity);
-            if self.identity_bytes > MAX_HELD_IDENTITY_BYTES {
-                return Err(Status::resource_exhausted(
-                    "the identities of the collected rows exceed 32 MiB",
-                ));
-            }
+            self.identity_bytes += identity_bytes(Some(identity));
         }
-        self.identities.insert((hit.shard, hit.vector_id), identity);
+        self.best.push(HeldRow {
+            identity: identity.map(Box::new),
+            ..row
+        });
         Ok(())
     }
 
@@ -180,42 +165,42 @@ impl RowCollector {
     /// another copy of the shard numbers its rows on its own.
     pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
         let shard = shard as u32;
-        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.heap)
-            .into_iter()
-            .partition(|entry| entry.0.shard == shard);
-        self.heap = kept.into_iter().collect();
+        self.settle();
+        let (taken, kept): (Vec<_>, Vec<_>) =
+            (self.best.take().into_iter()).partition(|row| row.hit.shard == shard);
+        for row in kept {
+            self.best.push(row);
+        }
         self.seen.retain(|(of, _)| *of != shard);
+        let bytes = taken
+            .iter()
+            .map(|row| identity_bytes(row.identity.as_deref()));
+        self.identity_bytes -= bytes.sum::<usize>();
         taken
-            .into_iter()
-            .map(|entry| {
-                let key = (entry.0.shard, entry.0.vector_id);
-                let identity = self.identities.remove(&key);
-                if let Some(Some(identity)) = &identity {
-                    self.identity_bytes -= prost::Message::encoded_len(identity);
-                }
-                (entry.0, identity)
-            })
-            .collect()
+    }
+
+    /// Leave only the best `k` rows.
+    fn settle(&mut self) {
+        let dropped = self.best.settle();
+        let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
+        self.identity_bytes -= bytes.sum::<usize>();
     }
 
     /// Put back rows [`Self::take_shard`] took.
-    pub(super) fn restore(&mut self, rows: Vec<HeldRow>, k: u32) -> Result<(), Status> {
-        for (hit, identity) in rows {
-            self.offer(hit, identity.as_ref().map(Option::as_ref), k)?;
+    pub(super) fn restore(&mut self, rows: Vec<HeldRow>) -> Result<(), Status> {
+        for row in rows {
+            self.offer(row.hit, row.identity.map(|identity| *identity))?;
         }
+        self.settle();
         Ok(())
     }
 
-    fn release(&mut self, hit: MergedHit) {
-        if let Some(Some(identity)) = self.identities.remove(&(hit.shard, hit.vector_id)) {
-            self.identity_bytes -= prost::Message::encoded_len(&identity);
-        }
+    /// The best `k` rows, best first, each with the identity it arrived with.
+    pub(super) fn finish(self) -> Vec<HeldRow> {
+        self.best.into_sorted()
     }
+}
 
-    /// The kept rows, best first, and the identities they arrived with.
-    pub(super) fn finish(self) -> (Vec<MergedHit>, RowIdentities) {
-        let mut all: Vec<MergedHit> = self.heap.into_iter().map(|e| e.0).collect();
-        all.sort_by(cmp_hits);
-        (all, self.identities)
-    }
+fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
+    identity.map_or(0, prost::Message::encoded_len)
 }

@@ -3,9 +3,7 @@
 //! row under as many better ones of the same shard is in no answer. The scan
 //! needs no word from the coordinator to leave it out.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
+use crate::best_rows::{BestRows, Ranked};
 use crate::node::*;
 use crate::pb::StartStreamSearch;
 use crate::vector::VectorStreamBatch;
@@ -21,30 +19,20 @@ pub(crate) fn check_keep_rows(start: &StartStreamSearch) -> Result<(), Status> {
     }
 }
 
-/// A score in its total order. No scan emits a NaN score.
-#[derive(Clone, Copy, PartialEq)]
+/// A score alone. No scan emits a NaN score.
 struct Score(f32);
 
-impl Eq for Score {}
-
-impl PartialOrd for Score {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Score {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
+impl Ranked for Score {
+    fn rank(&self, other: &Self) -> std::cmp::Ordering {
+        other.0.total_cmp(&self.0)
     }
 }
 
 /// The best scores of one scan, and what is left of the batch at hand.
 pub(super) struct OwnTop {
-    keep: usize,
     /// The rows given back by every cut.
     kept: u64,
-    best: BinaryHeap<Reverse<Score>>,
+    best: BestRows<Score>,
     slots: Vec<i64>,
     scores: Vec<f32>,
 }
@@ -53,21 +41,17 @@ impl OwnTop {
     /// `None` where the caller names no number of rows.
     pub(super) fn of(start: &StartStreamSearch) -> Option<Self> {
         start.keep_rows.map(|keep| Self {
-            keep: keep as usize,
             kept: 0,
-            best: BinaryHeap::new(),
+            best: BestRows::new(keep as usize),
             slots: Vec::new(),
             scores: Vec::new(),
         })
     }
 
-    /// The score a row needs to be among the best so far: that of the last
-    /// of them. Rows equal to it still count, as the caller orders ties.
+    /// The score a row needs to be among the best: that of the last of them
+    /// when they were last selected. Rows equal to it still count, as the caller orders ties.
     pub(super) fn floor(&self) -> Option<f32> {
-        let full = self.best.len() == self.keep;
-        full.then(|| self.best.peek())
-            .flatten()
-            .map(|Reverse(Score(score))| *score)
+        self.best.last().map(|last| last.0)
     }
 
     /// How many rows the cuts have given back.
@@ -84,13 +68,12 @@ impl OwnTop {
             all.filter(|(slot, _)| **slot >= 0)
         };
         for (_, &score) in rows() {
-            if self.best.len() < self.keep {
-                self.best.push(Reverse(Score(score)));
-            } else if self.floor().is_some_and(|floor| score > floor) {
-                self.best.pop();
-                self.best.push(Reverse(Score(score)));
+            let score = Score(score);
+            if self.best.admits(&score) {
+                self.best.push(score);
             }
         }
+        drop(self.best.select());
         let floor = self.floor().unwrap_or(f32::NEG_INFINITY);
         self.slots.clear();
         self.scores.clear();

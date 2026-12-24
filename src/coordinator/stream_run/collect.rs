@@ -155,7 +155,7 @@ impl StreamRun<'_> {
         // A copy that failed before sending anything leaves the answer the
         // rows held from the copy asked before it.
         if let Some(stash) = self.completion.stashed[shard].take() {
-            self.collector.restore(stash, self.query.k)?;
+            self.collector.restore(stash)?;
             self.completion.pruned_with[shard] = false;
         }
         self.fanout.leave_out(shard);
@@ -217,7 +217,7 @@ impl StreamRun<'_> {
         let ends_at_summary = self.ends_at_summary();
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
-                return self.batch(coordinator, shard, &batch);
+                return self.batch(coordinator, shard, batch);
             }
             Some(stream_search_response::Payload::IdentityReady(ready)) if !ends_at_summary => {
                 ready
@@ -256,7 +256,7 @@ impl StreamRun<'_> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         shard: usize,
-        batch: &crate::pb::StreamSearchBatch,
+        batch: crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
         let update = self.collector.batch(shard, batch, self.query.k)?;
         if let Some(floor) = self.completion.batch(update) {

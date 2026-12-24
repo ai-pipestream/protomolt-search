@@ -57,7 +57,7 @@ fn seeded_then_failed_over(filters: &RequestFilters) -> (StreamRun<'_>, Shards) 
         seed_rows(0, &[(1, 0.85, b"doc-0")]),
         seed_rows(1, &[(7, 0.90, b"doc-a"), (8, 0.80, b"doc-b")]),
     ];
-    run.collector.seed(&seed, 3).unwrap();
+    run.collector.seed(&seed).unwrap();
     run.fanout.answer_with_replica(1);
     run.set_rows_aside(1, &Status::unavailable("primary went away"));
     assert_eq!(run.completion.floors_sent, 0);
