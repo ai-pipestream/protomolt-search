@@ -15,6 +15,8 @@ mod dense_execution;
 mod dense_optimize;
 mod filters;
 mod fleet_readiness;
+#[cfg(all(test, feature = "net"))]
+mod hanging_shard_tests;
 mod health_ledger;
 mod hybrid;
 mod hybrid_context;
