@@ -122,11 +122,10 @@ acknowledged. A flush that synced one generation of the log and finds
 another at its end, because a compaction cutover or a snapshot install
 swapped it meanwhile, answers `ABORTED`, and the caller retries (the
 same from `ReadWal`, whose first step is that flush). `ReadWal` flushes first
-whenever the log runs past the marker in force, so on a quiet shard it
-hands out nothing a reopen would cut. A record a writer logs while that
-flush runs, or after it once the record has reached the file (it is
-larger than the write buffer, or a seal wrote the buffer out), can
-still be handed out ahead of the flush that makes it durable. While the
+whenever the log runs past the marker in force, and then hands out the log
+up to that marker with the counts of the rows sealed there, so a reader never
+gets a record that a reopen would cut. What a writer logs while that flush
+runs, or after it, is for the next call. While the
 tail is caught mid-row (documents ahead of their vectors with some
 vectors present) the flush, and `ReadWal` with it, refuses naming the
 tail's counts; a tail of documents alone is sealed without vectors, as

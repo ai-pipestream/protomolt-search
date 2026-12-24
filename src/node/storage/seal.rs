@@ -9,6 +9,8 @@ mod seal_flush;
 #[path = "seal_write.rs"]
 mod seal_write;
 
+pub(in crate::node) use self::seal_fence::durable_live_docs;
+
 /// What a seal does with a tail whose documents and vectors disagree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::node) enum TailSeal {
@@ -79,6 +81,21 @@ fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bo
     matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && has_provider && vectors == 0
 }
 
+/// Whether a vector that comes now has a row to join or to open. The
+/// sealed rows without vectors hold every later one off.
+#[cfg(feature = "net")]
+fn takes_vectors(provider: &SegmentedProvider) -> bool {
+    let set = provider.snapshot();
+    (0..set.len()).all(|i| set.vector(i).is_some())
+}
+
+/// Whether a tail of `docs` documents and `vectors` vectors stops inside a
+/// row. Documents alone do where the shard `takes_vectors`: theirs can
+/// still come.
+fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usize) -> bool {
+    docs != 0 && docs != vectors && (vectors != 0 || takes_vectors)
+}
+
 /// The rows a freeze of a tail with `docs` documents and `vectors` vectors
 /// covers. `None` for an empty tail, and for one whose documents and
 /// vectors disagree when `mode` defers it; any other mode refuses that
@@ -93,7 +110,7 @@ fn rows_to_freeze(
         return Ok(None);
     }
     let awaits_vectors = tail_awaits_vectors(mode, has_provider, vectors);
-    if docs != 0 && (vectors != 0 || awaits_vectors) && docs != vectors {
+    if stops_inside_a_row(awaits_vectors, docs, vectors) {
         if mode == TailSeal::Deferred {
             return Ok(None);
         }
@@ -311,6 +328,22 @@ impl NodeServiceImpl {
                 .expect("the seal froze the tail above"),
         };
         Ok(Some((plan, log)))
+    }
+
+    /// Whether the shard's last row has its document and still waits for
+    /// its vector.
+    #[cfg(feature = "net")]
+    pub(crate) fn has_open_row(&self) -> bool {
+        let guard = read_shard(&self.state);
+        let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+            return false;
+        };
+        let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+        stops_inside_a_row(
+            provider.is_some_and(takes_vectors),
+            shard.tail().next_doc_id() as usize,
+            provider.map_or(0, |provider| provider.tail().len()),
+        )
     }
 
     /// Whether the tail reached `--seal-tail-docs` (documents or

@@ -91,26 +91,6 @@ fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
     Ok(())
 }
 
-/// The durable row prefix: rows the sealed catalog owns, never the
-/// volatile heap tail. A frozen-but-unpublished part is not durable
-/// either, so its base bounds the prefix while one exists.
-fn sealed_rows(guard: &ShardState) -> u64 {
-    match guard.bm25.as_ref() {
-        Some(Bm25Shard::Segmented(shard)) => u64::from(
-            shard
-                .frozen()
-                .map_or_else(|| shard.tail_base(), |(base, _, _)| base),
-        ),
-        _ => match guard.index.as_ref().and_then(VectorIndex::as_segmented) {
-            Some(provider) => provider
-                .frozen()
-                .map_or_else(|| provider.tail_base(), |(base, _, _)| base)
-                as u64,
-            None => physical_rows(guard),
-        },
-    }
-}
-
 /// Write the tombstones over the sealed prefix only. Sizing the file to
 /// every physical row would claim unsealed tail rows the catalog and the
 /// truncated WAL cannot recreate after a crash, and reopen would then
