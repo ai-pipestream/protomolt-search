@@ -119,7 +119,10 @@ pub(super) fn create_out_dir(out_dir: &Path) -> Result<(), String> {
 
 /// Every input replayed whole into one replay, with the clock each
 /// input's log had reached: a live catch-up resumes strictly after it.
+/// A source that still takes writes can bind after `inputs` was checked,
+/// so `inputs` takes the binding again once the cutoffs are fixed.
 pub(super) fn replay_clocked(
+    inputs: &mut SplitInputs,
     gens: &[PathBuf],
     vectors_only: bool,
 ) -> Result<(Replay, Vec<WalCutoff>), String> {
@@ -143,6 +146,7 @@ pub(super) fn replay_clocked(
         )?;
     }
     replay.compact();
+    inputs.binding = read_gens_binding(gens)?;
     Ok((replay, cutoffs))
 }
 
