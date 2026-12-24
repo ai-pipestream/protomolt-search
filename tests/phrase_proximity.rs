@@ -266,12 +266,8 @@ async fn fields_without_a_payload_refuse_by_name() {
                 field: "title".into(),
                 analysis: Some(body_spec()),
                 weight: 1.0,
-                k1: 0.0,
-                b: 0.0,
                 phrase: Some(PhraseMatch { slop: 0 }),
-                prefixes: Vec::new(),
-                synonyms: Vec::new(),
-                synonyms_off: false,
+                ..Default::default()
             }],
             ..Default::default()
         }),
@@ -300,12 +296,7 @@ async fn fields_without_a_payload_refuse_by_name() {
                 field: "title".into(),
                 analysis: Some(body_spec()),
                 weight: 1.0,
-                k1: 0.0,
-                b: 0.0,
-                phrase: None,
-                prefixes: Vec::new(),
-                synonyms: Vec::new(),
-                synonyms_off: false,
+                ..Default::default()
             }],
             ..Default::default()
         },
@@ -320,12 +311,7 @@ async fn fields_without_a_payload_refuse_by_name() {
         field: "body".into(),
         analysis: Some(body_spec()),
         weight: 1.0,
-        k1: 0.0,
-        b: 0.0,
-        phrase: None,
-        prefixes: Vec::new(),
-        synonyms: Vec::new(),
-        synonyms_off: false,
+        ..Default::default()
     }];
     let error = SearchService::bm25_search(&fleet.coordinator, Request::new(fused))
         .await

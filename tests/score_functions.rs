@@ -136,12 +136,9 @@ fn decay_stage(origin: f64, scale: f64) -> ScoreStage {
     ScoreStage {
         op: ScoreOp::MultExpDecay as i32,
         column: "date".to_string(),
-        weight: 0.0,
         origin,
         scale,
-        origin_lat: 0.0,
-        origin_lon: 0.0,
-        map_key: None,
+        ..Default::default()
     }
 }
 
@@ -469,10 +466,9 @@ async fn distributed_chain_matches_monolith_and_reorders() {
     mock.abort();
 }
 
-/// Refusals: a column no shard knows, inadmissible parameters, the
-/// fused route, and non-finite ingest values.
+/// Refusals: a column no shard knows and inadmissible parameters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stage_and_ingest_refusals_are_loud() {
+async fn stage_refusals_are_loud() {
     let (analysis, mock) = start_mock_analysis().await;
     let (addrs, handles) = start_numeric_shards(&analysis).await;
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
@@ -507,11 +503,7 @@ async fn stage_and_ingest_refusals_are_loud() {
                 op: ScoreOp::MultLog as i32,
                 column: "date".to_string(),
                 weight: -1.0,
-                origin: 0.0,
-                scale: 0.0,
-                origin_lat: 0.0,
-                origin_lon: 0.0,
-                map_key: None,
+                ..Default::default()
             },
             "weight >= 0",
         ),
@@ -519,12 +511,7 @@ async fn stage_and_ingest_refusals_are_loud() {
             ScoreStage {
                 op: ScoreOp::Unspecified as i32,
                 column: "date".to_string(),
-                weight: 0.0,
-                origin: 0.0,
-                scale: 0.0,
-                origin_lat: 0.0,
-                origin_lon: 0.0,
-                map_key: None,
+                ..Default::default()
             },
             "unknown op",
         ),
@@ -540,8 +527,20 @@ async fn stage_and_ingest_refusals_are_loud() {
         );
     }
 
-    // On named fields too: a column no shard knows is refused, and the body
-    // named as a field scores as the body does.
+    for h in handles {
+        h.abort();
+    }
+    mock.abort();
+}
+
+/// On named fields too: a column no shard knows is refused, and the body
+/// named as a field scores as the body does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stage_on_named_fields_scores_as_on_the_body() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (addrs, handles) = start_numeric_shards(&analysis).await;
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(Some(analysis.clone()), Default::default());
     let named = |stage| Bm25SearchRequest {
         text: "rust".to_string(),
         k: 6,
@@ -571,8 +570,18 @@ async fn stage_and_ingest_refusals_are_loud() {
         hit_signature(&flat.get_ref().hits)
     );
 
-    // Ingest: unknown field, repeats, and non-finite values refuse
-    // before anything mutates.
+    for h in handles {
+        h.abort();
+    }
+    mock.abort();
+}
+
+/// An unknown field, a repeat and a non-finite value refuse before anything
+/// mutates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numeric_ingest_refusals_are_loud() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (addrs, handles) = start_numeric_shards(&analysis).await;
     let cases: &[(Numerics, &str)] = &[
         (&[("bogus", 1.0)], "unknown numeric field"),
         (&[("date", 1.0), ("date", 2.0)], "repeats"),
