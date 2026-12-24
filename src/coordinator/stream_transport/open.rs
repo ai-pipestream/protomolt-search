@@ -17,6 +17,8 @@ pub(crate) struct StreamOpen<'a> {
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     inline_identities: bool,
     replica_failover: bool,
+    /// How many rows the consumer keeps; `None` when it wants every row.
+    top_rows: Option<u32>,
     /// Shards scanned on their replica from the start.
     on_replica: &'a [u32],
 }
@@ -52,6 +54,7 @@ impl<'a> StreamOpen<'a> {
             identity_limits,
             inline_identities: false,
             replica_failover: false,
+            top_rows: None,
             on_replica: &[],
         })
     }
@@ -65,6 +68,14 @@ impl<'a> StreamOpen<'a> {
             ));
         }
         self.inline_identities = true;
+        Ok(self)
+    }
+
+    /// Let every shard leave out rows that cannot be among its own best
+    /// `rows`, for a consumer that keeps no more than that.
+    pub(crate) fn with_top_rows(mut self, rows: u32) -> Result<Self, Status> {
+        crate::node::check_top_rows(Some(rows), self.collapse_parents)?;
+        self.top_rows = Some(rows);
         Ok(self)
     }
 
@@ -101,6 +112,7 @@ impl<'a> StreamOpen<'a> {
                 vector: self.vector.to_vec(),
                 initial_floor: self.initial_floor,
                 candidate_depth: self.candidate_depth,
+                top_rows: self.top_rows,
                 enumerate_max_rows: filters.enumerate_max_rows,
                 filter_strategy: filters.filter_strategy,
                 enumerate_all: filters.enumerate_all,

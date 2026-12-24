@@ -29,6 +29,7 @@ pub(super) fn segment_options<'a>(
         patience,
         floor_prune,
         opportunistic_hops,
+        top_rows,
         staged,
     } = *options;
     let floor_prune = floor_prune.map(|fp| {
@@ -46,6 +47,7 @@ pub(super) fn segment_options<'a>(
         patience,
         floor_prune,
         opportunistic_hops,
+        top_rows,
         staged,
     }
 }

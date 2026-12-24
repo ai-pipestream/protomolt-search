@@ -18,19 +18,19 @@ use tonic::Code;
 
 /// Shard 0 with one copy, and shard 1 with two whose rows are numbered in
 /// opposite orders.
-struct TwoCopies {
+pub(super) struct TwoCopies {
     first: String,
     primary: String,
     replica: String,
     /// What shard 1's primary does with its calls, and what its replica does.
-    primary_faults: Faults,
+    pub(super) primary_faults: Faults,
     replica_faults: Faults,
 }
 
 impl TwoCopies {
     /// The replica holds only its first `held` rows: all of the primary's
     /// documents, or a part when it is behind.
-    async fn serve(held: usize) -> Self {
+    pub(super) async fn serve(held: usize) -> Self {
         let first: Vec<usize> = (0..IDENTIFIED).collect();
         let second: Vec<usize> = (IDENTIFIED..2 * IDENTIFIED).collect();
         let reversed: Vec<usize> = second.iter().rev().take(held).copied().collect();
@@ -44,13 +44,13 @@ impl TwoCopies {
         }
     }
 
-    fn both(&self) -> CoordinatorServiceImpl {
+    pub(super) fn both(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.primary.clone()])
             .with_replicas(vec![None, Some(self.replica.clone())])
     }
 
     /// A coordinator that knows shard 1's replica as its only copy.
-    fn replica_only(&self) -> CoordinatorServiceImpl {
+    pub(super) fn replica_only(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.replica.clone()])
     }
 }

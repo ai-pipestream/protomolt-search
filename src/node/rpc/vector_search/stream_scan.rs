@@ -56,6 +56,9 @@ fn build_stream_options<'a>(
     if let Some(depth) = start.candidate_depth {
         options = options.with_candidate_depth(depth as usize);
     }
+    if let Some(rows) = start.top_rows {
+        options = options.with_top_rows(rows as usize);
+    }
     check_enumerate_threshold(index, start.enumerate_max_rows)?;
     if let Some(rows) = start.enumerate_max_rows {
         options = options.with_enumerate_max_rows(rows as usize);

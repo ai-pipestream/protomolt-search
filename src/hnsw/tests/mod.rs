@@ -17,6 +17,7 @@ mod regimes;
 mod repair;
 mod search_identity;
 mod streaming;
+mod top_rows;
 mod unlinked;
 mod visit_budget;
 mod walk_identity;
