@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="460" viewBox="0 0 900 460" role="img" aria-label="Exact search latency vs shard count">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="460" viewBox="0 0 900 460" role="img" aria-label="Exhaustive (quantized) search latency vs shard count">
   <style>
   .title { font: 700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
   .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
@@ -12,9 +12,9 @@
   .panel { font: 700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
 </style>
   <rect width="100%" height="100%" fill="#ffffff" />
-  <text x="84" y="32" class="title">Exact search latency vs shard count</text>
+  <text x="84" y="32" class="title">Exhaustive (quantized) search latency vs shard count</text>
   <text x="84" y="52" class="subtitle">86.6M chunks (dim 256, 4-bit TQ+), one machine, k=10, p50 of 40 single-client queries, floor sharing on.</text>
-  <text x="84" y="68" class="subtitle">Same corpus at every width; the correctness gate proves results bitwise-identical across layouts.</text>
+  <text x="84" y="68" class="subtitle">Same corpus at every width; 8-shard and 1-shard top-100 scores matched bitwise over 20 probes.</text>
   <line x1="84" y1="396.0" x2="860" y2="396.0" stroke="#e2e8f0" stroke-width="1" />
   <text x="76" y="400.0" class="tick" text-anchor="end">0 s</text>
   <line x1="84" y1="310.3" x2="860" y2="310.3" stroke="#e2e8f0" stroke-width="1" />
