@@ -11,7 +11,7 @@ use tonic::Status;
 use super::refuse;
 use super::run::Run;
 use super::selection::Shape;
-use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
+use crate::coordinator::{CoordinatorServiceImpl, ExpandedPage, RequestFilters};
 use crate::pb::{
     AnalysisSpec, DocumentChunkOrder, DocumentMode, QueryGroup, QueryHit, QueryRequest, QuerySignal,
 };
@@ -53,7 +53,7 @@ impl ChunkScorer<'_> {
             } => coordinator.dense_signal(vector, ids, field, model).await,
             ChunkScorer::Lexical { text, analysis, .. } => {
                 coordinator
-                    .lexical_signal(text, analysis.as_ref(), ids)
+                    .selection_lexical_signal(text, analysis.as_ref(), ids)
                     .await
             }
         }
@@ -209,19 +209,27 @@ fn group_parent(group: &QueryGroup) -> Result<u64, Status> {
 }
 
 /// Expands every group to its whole document and orders its chunks.
+/// `hits` are the page's representatives, one per group in group order.
 pub(super) async fn expand_groups(
     coordinator: &CoordinatorServiceImpl,
     plan: &DocumentPlan<'_>,
-    groups: &mut [QueryGroup],
+    hits: &mut Vec<QueryHit>,
+    groups: &mut Vec<QueryGroup>,
 ) -> Result<(), Status> {
-    let parents = groups
+    let mut parents = groups
         .iter()
         .map(group_parent)
         .collect::<Result<Vec<u64>, Status>>()?;
-    let documents = coordinator
+    let page = coordinator
         .expand_parents(&parents, &plan.filters, plan.max_chunks)
         .await?;
-    let total: u64 = documents.values().map(|d| d.chunks.len() as u64).sum();
+    if !page.whole {
+        leave_out_lost_rows(&page, hits, groups, &mut parents)?;
+    }
+    let total: u64 = parents
+        .iter()
+        .map(|parent| page.documents[parent].chunks.len() as u64)
+        .sum();
     if total > u64::from(coordinator.max_k()) {
         return Err(Status::failed_precondition(format!(
             "document mode: the {} documents of this page hold {total} chunks, above the \
@@ -230,21 +238,61 @@ pub(super) async fn expand_groups(
             coordinator.max_k()
         )));
     }
-    let ids: Vec<u64> = documents
-        .values()
-        .flat_map(|d| d.chunks.iter().map(|&(id, _)| id))
+    let ids: Vec<u64> = parents
+        .iter()
+        .flat_map(|parent| page.documents[parent].chunks.iter().map(|&(id, _)| id))
         .collect();
     let scores = plan.scorer.score(coordinator, &ids).await?;
     for (group, parent) in groups.iter_mut().zip(&parents) {
-        let chunks = &documents[parent].chunks;
+        let expanded = super::document_group::Expanded {
+            chunks: &page.documents[parent].chunks,
+            whole: page.whole,
+        };
         super::document_group::complete(
             group,
             *parent,
-            chunks,
+            expanded,
             &scores,
             plan.order,
             plan.scorer.id(),
         )?;
+    }
+    Ok(())
+}
+
+/// A shard the request went on without leaves the answer with its rows,
+/// as a shard lost during selection does: a document whose representative
+/// it held leaves the page (its rank came from a row that can no longer be
+/// read), and its rows leave every other document's pool chunks. The rest
+/// are listed from the shards that answered and reported incomplete.
+fn leave_out_lost_rows(
+    page: &ExpandedPage,
+    hits: &mut Vec<QueryHit>,
+    groups: &mut Vec<QueryGroup>,
+    parents: &mut Vec<u64>,
+) -> Result<(), Status> {
+    let aligned = hits.len() == groups.len()
+        && hits
+            .iter()
+            .zip(groups.iter())
+            .all(|(hit, group)| group.hits.first().map(|h| h.doc_id) == Some(hit.doc_id));
+    if !aligned {
+        return Err(Status::internal(
+            "document mode: the page's representatives do not match its groups",
+        ));
+    }
+    let keep: Vec<bool> = hits.iter().map(|hit| page.answered(hit.doc_id)).collect();
+    let mut kept = keep.iter().copied();
+    hits.retain(|_| kept.next().unwrap_or(false));
+    let mut kept = keep.iter().copied();
+    groups.retain(|_| kept.next().unwrap_or(false));
+    let mut kept = keep.iter().copied();
+    parents.retain(|_| kept.next().unwrap_or(false));
+    for (rank, hit) in hits.iter_mut().enumerate() {
+        hit.rank = rank as u32 + 1;
+    }
+    for group in groups.iter_mut() {
+        group.hits.retain(|hit| page.answered(hit.doc_id));
     }
     Ok(())
 }
@@ -266,3 +314,7 @@ pub(super) fn expanded_hit(doc_id: u64, score: Option<f32>, leaf: &str) -> Query
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+#[path = "document_tests.rs"]
+mod tests;

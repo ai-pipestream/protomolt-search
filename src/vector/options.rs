@@ -190,6 +190,13 @@ pub struct VectorSearchOptions<'a> {
     pub patience: Option<PatienceSpec>,
     /// Optional shared-floor candidate pruning policy for layer-0 walks.
     pub floor_prune: Option<FloorPruneSpec>,
+    /// Let a pruning walk go on past the point where its deterministic
+    /// walk stops at `prune_floor`, for at most this many more expansions,
+    /// down to the lower of `prune_floor` and `minimum_score`. Every row it
+    /// scores from that point is opportunistic: reported apart from the
+    /// deterministic rows and never counted in a local floor. Requires
+    /// enabled floor pruning; `Some(0)` is refused.
+    pub opportunistic_hops: Option<usize>,
     /// Select by staged top-k on a provider that advertises
     /// `VectorCapability::StagedTopK`; ignored by every other provider.
     pub staged: bool,
@@ -265,6 +272,11 @@ impl<'a> VectorSearchOptions<'a> {
 
     pub fn with_floor_prune(mut self, floor_prune: FloorPruneSpec) -> Self {
         self.floor_prune = Some(floor_prune);
+        self
+    }
+
+    pub fn with_opportunistic_hops(mut self, hops: usize) -> Self {
+        self.opportunistic_hops = Some(hops);
         self
     }
 }

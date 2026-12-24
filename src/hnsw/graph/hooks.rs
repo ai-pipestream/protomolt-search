@@ -14,6 +14,16 @@ pub trait Hook {
     fn current_floor(&self) -> f32 {
         f32::NEG_INFINITY
     }
+    /// The floor below which an opportunistic walk keeps no candidate: at
+    /// most [`Hook::current_floor`].
+    #[inline]
+    fn candidate_floor(&self) -> f32 {
+        self.current_floor()
+    }
+    /// The walk passed the point where its deterministic walk ends: every
+    /// row scored from here on is opportunistic.
+    #[inline]
+    fn opportunistic(&mut self) {}
 }
 
 pub struct NoHook;
@@ -27,8 +37,22 @@ impl Hook for NoHook {
     }
 }
 
-/// Unary walk hook carrying a static score floor.
-pub struct FloorHook(pub f32);
+/// Unary walk hook carrying a static prune floor and the lower floor an
+/// opportunistic walk keeps candidates down to.
+pub struct FloorHook {
+    pub prune: f32,
+    pub candidate: f32,
+}
+
+impl FloorHook {
+    /// A hook whose walk keeps no candidate below `prune`.
+    pub fn at(prune: f32) -> Self {
+        Self {
+            prune,
+            candidate: prune,
+        }
+    }
+}
 
 impl Hook for FloorHook {
     #[inline]
@@ -39,6 +63,10 @@ impl Hook for FloorHook {
     }
     #[inline]
     fn current_floor(&self) -> f32 {
-        self.0
+        self.prune
+    }
+    #[inline]
+    fn candidate_floor(&self) -> f32 {
+        self.candidate.min(self.prune)
     }
 }

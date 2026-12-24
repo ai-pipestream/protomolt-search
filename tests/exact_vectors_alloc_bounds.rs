@@ -14,9 +14,11 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use libtest_mimic::{Arguments, Trial};
+use libtest_mimic::Trial;
 use pipestream_search::exact_vectors::ExactVectorStore;
 
+#[path = "common/one_trial.rs"]
+mod one_trial;
 #[path = "common/scratch.rs"]
 mod scratch;
 
@@ -169,12 +171,12 @@ fn scoring_allocates_nothing_per_row() {
 }
 
 fn main() {
-    let mut args = Arguments::from_args();
-    // On the main thread: a thread of the harness would be one more alive.
-    args.test_threads = Some(1);
     let trial = Trial::test("scoring_allocates_nothing_per_row", || {
         scoring_allocates_nothing_per_row();
         Ok(())
     });
+    let mut args = one_trial::arguments(&trial);
+    // On the main thread: a thread of the harness would be one more alive.
+    args.test_threads = Some(1);
     libtest_mimic::run(&args, vec![trial]).exit();
 }

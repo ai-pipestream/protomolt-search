@@ -27,6 +27,8 @@ mod hnsw;
 mod refusals;
 #[path = "document_mode/scenarios.rs"]
 mod scenarios;
+#[path = "document_mode/shard_loss.rs"]
+mod shard_loss;
 
 pub(crate) const DIM: usize = 32;
 pub(crate) const SHARDS: usize = 3;

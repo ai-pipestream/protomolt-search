@@ -149,6 +149,7 @@ impl EmbeddedTurboVec {
             tail_enumerated_rows: 0,
             patience_stopped: 0,
             floor_pruned: 0,
+            opportunistic: vec![Vec::new(); result.nq],
         })
     }
 
@@ -192,6 +193,7 @@ impl EmbeddedTurboVec {
                         block_base: batch.block_base,
                         scores: batch.scores,
                         slots: batch.slots,
+                        opportunistic: false,
                     }))
                 },
                 || Self::map_control(control()),
@@ -232,6 +234,7 @@ fn empty_results(query_count: usize, parts: PartCounts) -> VectorSearchResults {
         tail_enumerated_rows: 0,
         patience_stopped: 0,
         floor_pruned: 0,
+        opportunistic: vec![Vec::new(); query_count],
     }
 }
 

@@ -29,6 +29,14 @@ pub struct Scratch {
     /// during the current hop, and the optional `top_k` (`< ef`) min-heap.
     pub(super) patience_added: Vec<u32>,
     pub(super) patience_top: Results,
+    /// The allowed rows an opportunistic walk scored past its deterministic
+    /// end, which leaves the results as they were there; `None` when the
+    /// walk never went past it.
+    pub(in crate::hnsw) late: Option<Vec<Scored>>,
+    /// The spare allocation of `late`.
+    pub(super) late_buffer: Vec<Scored>,
+    /// The candidates an opportunistic walk's deterministic walk pruned.
+    pub(super) deferred: Vec<Scored>,
 }
 
 impl Scratch {
@@ -39,6 +47,10 @@ impl Scratch {
         self.scored_allowed.clear();
         self.patience_added.clear();
         self.patience_top.clear();
+        if let Some(late) = self.late.take() {
+            self.late_buffer = late;
+        }
+        self.deferred.clear();
     }
 
     /// Mark `node` visited; true when it was not.

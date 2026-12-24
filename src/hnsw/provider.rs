@@ -161,9 +161,18 @@ impl VectorProvider for HnswIndex {
         let mut patience_stopped = 0u32;
         let mut floor_pruned = 0u32;
         let mut enumerated_part = false;
+        let mut opportunistic = Vec::with_capacity(query_count);
         with_scratch(|scratch| {
             for query in queries.chunks_exact(self.dim) {
-                let (hits, answer) = self.answer(query, k, ef, floors, &plan, scratch);
+                let answered = self.answer(query, k, ef, floors, &plan, scratch);
+                let (hits, answer) = (answered.hits, answered.answer);
+                opportunistic.push(
+                    answered
+                        .opportunistic
+                        .into_iter()
+                        .map(|(node, score)| (i64::from(node), score))
+                        .collect(),
+                );
                 enumerated_part |= answer.enumerated_part;
                 tail_enumerated_rows =
                     tail_enumerated_rows.saturating_add(answer.tail_enumerated_rows);
@@ -199,6 +208,7 @@ impl VectorProvider for HnswIndex {
             tail_enumerated_rows,
             patience_stopped,
             floor_pruned,
+            opportunistic,
         })
     }
 

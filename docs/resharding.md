@@ -421,6 +421,16 @@ ranges, or mismatched scoring fingerprints fail loudly.
    old generation and the source's hash range from it, and the children must
    tile that range.
 
+   A child gets whole rows. The document of a row waits for its vector until
+   the source has sealed it without one, so a round that ends while a writer
+   is between the two records the point before that row, and the next round
+   goes on from there. Rows that have only a vector or only a document keep
+   their place among the others. A round flushes each child once, however
+   often the source sealed. It flushes more often only where rows that lack
+   a part follow rows that have it, because a segment cannot end that way.
+   When nothing was written since the round read the log, it also compares
+   the number of documents, which shows a row whose document is missing.
+
 4. Cut over. This freezes only generation-7 routed writes, applies and verifies
    the final prefix, atomically rewrites the live map with the children in the
    source's entry (every other shard, the placement tree and the derived
@@ -428,7 +438,10 @@ ranges, or mismatched scoring fingerprints fail loudly.
    live map that is missing, is not at generation 7, does not hold the
    source at the range `init` recorded, or that the coordinator would not
    serve with the children in it (a child at another shard's address, for
-   one) refuses before anything is frozen:
+   one) refuses before anything is frozen. The freeze does not reach a
+   client that writes to the source node itself. When such a write lands
+   after the final prefix was read, the cutover refuses, releases the freeze
+   and keeps generation 7; stop that client and cut over again:
 
    ```bash
    cargo run --release --example live_reshard -- cutover \

@@ -168,7 +168,7 @@ pub(crate) use dense_execution::{
     clustered_scan_execution, dense_status, plan_is_staged, DenseRequestKey, DenseRouteMode,
     DenseScanExecution, DenseTransport,
 };
-pub use expand_parents::ExpandedDocument;
+pub use expand_parents::{ExpandedDocument, ExpandedPage};
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
 pub(crate) use filters::BooleanFanoutPlan;

@@ -1,9 +1,11 @@
 //! The fleet's health after a shard failed a query: whichever call of
 //! whichever route the shard failed, the health report names it until its
-//! primary is seen well again.
+//! primary is seen well again. On a paused clock, as in
+//! [`super::replica_failover`].
 
 use super::replica_failover::{health, WELL};
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::pb::{HealthStatus, QueryIssueReason, QueryStatus};
 use tonic::Code;
 
@@ -17,7 +19,7 @@ fn strict(selection: SelectionQuery) -> QueryRequest {
         k: 8,
         selection: Some(selection),
         allow_partial_results: Some(false),
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     }
 }
@@ -27,7 +29,7 @@ fn hybrid(qvec: &[f32], strategy: selection_score_strategy::Strategy) -> Selecti
     composite(SelectionOperator::Or, legs, Some(strategy))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn fleet_health_warns_of_a_shard_whose_call_failed_a_query_on_any_route() {
     let fleet = FaultyFleet::start().await;
     let must = vec![lexical_leaf("body", "document")];
@@ -47,14 +49,17 @@ async fn fleet_health_warns_of_a_shard_whose_call_failed_a_query_on_any_route() 
     ];
     let mut unmarked = Vec::new();
     for (case, (rpc, selection)) in routes.into_iter().enumerate() {
-        for (fault, standing) in [(Some(Code::Unavailable), AWAY), (None, TIMED_OUT)] {
+        for (fault, wait, standing) in [
+            (Some(Code::Unavailable), 0, AWAY),
+            (None, SHARD_TIMEOUT_MS, TIMED_OUT),
+        ] {
             let coordinator = fleet.coordinator().with_bm25_stream(false);
             let before = fleet.faults.calls(rpc);
             match fault {
                 Some(code) => fleet.faults.refuse(rpc, code),
                 None => fleet.faults.hang(rpc),
             }
-            let error = query(&coordinator, strict(selection.clone()))
+            let error = after(wait, query(&coordinator, strict(selection.clone())))
                 .await
                 .expect_err("no partial answer was accepted");
             fleet.faults.heal();
@@ -73,7 +78,7 @@ async fn fleet_health_warns_of_a_shard_whose_call_failed_a_query_on_any_route() 
     assert!(unmarked.is_empty(), "no health mark: {unmarked:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn fleet_health_warns_of_a_shard_that_fails_the_read_that_closes_a_query() {
     let fleet = FaultyFleet::start().await;
     let request = strict(dense_leaf("vec", &fleet.qvec));
@@ -109,13 +114,14 @@ async fn fleet_health_warns_of_a_shard_that_fails_the_read_that_closes_a_query()
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn every_shard_still_scanning_at_the_shard_timeout_is_marked() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator().with_stream_search(true);
     fleet.faults.hang("StreamSearch");
     fleet.shard_0_calls.hang("StreamSearch");
-    let error = query(&coordinator, strict(dense_leaf("vec", &fleet.qvec)))
+    let request = strict(dense_leaf("vec", &fleet.qvec));
+    let error = after(SHARD_TIMEOUT_MS, query(&coordinator, request))
         .await
         .expect_err("no partial answer was accepted");
     fleet.faults.heal();
@@ -165,13 +171,13 @@ async fn the_backend_read_asks_a_replica_on_either_route() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.replicated();
     // This call reads the vector backend in the probe only, and accepts a
     // partial answer: a shard that timed out would be left out of it.
-    let hybrid = |shard_timeout_ms: u32| HybridSearchRequest {
+    let hybrid = HybridSearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         text: "zebra".into(),
@@ -182,29 +188,27 @@ async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() 
             leg_k: 8,
             ..Default::default()
         }),
-        shard_timeout_ms: Some(shard_timeout_ms),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
     let probed = || fleet.faults.calls("GetVectorBackend");
     let whole = (QueryStatus::Success as i32, coverage(2, 2, 0), Vec::new());
     // A primary that refuses is not waited on through its replica. A copy
     // that fails on its own, either one, leaves the other waited on for as
-    // long as the shard timeout lasts: the shard has then said something,
-    // and has not timed out.
+    // long as the shard timeout lasts, and no longer: the shard has then
+    // said something, and has not timed out.
     let (primary, replica) = (&fleet.faults, &fleet.steady_calls);
     let cases = [
-        (primary, replica, Code::FailedPrecondition, 30_000),
-        (primary, replica, Code::Internal, 300),
-        (replica, primary, Code::Internal, 300),
+        (primary, replica, Code::FailedPrecondition, 0),
+        (primary, replica, Code::Internal, SHARD_TIMEOUT_MS),
+        (replica, primary, Code::Internal, SHARD_TIMEOUT_MS),
     ];
-    for (case, (fails, hangs, code, shard_timeout_ms)) in cases.into_iter().enumerate() {
+    for (case, (fails, hangs, code, wait)) in cases.into_iter().enumerate() {
         let before = probed();
         fails.refuse("GetVectorBackend", code);
         hangs.hang("GetVectorBackend");
-        let started = std::time::Instant::now();
-        let answer = coordinator.hybrid_search(Request::new(hybrid(shard_timeout_ms)));
-        let answer = answer.await;
-        let took = started.elapsed();
+        let answer = coordinator.hybrid_search(Request::new(hybrid.clone()));
+        let answer = after(wait, answer).await;
         fleet.faults.heal();
         fleet.steady_calls.heal();
         let answer = answer.unwrap().into_inner();
@@ -214,14 +218,10 @@ async fn a_copy_that_fails_the_row_count_probe_leaves_the_shard_to_its_search() 
         );
         let told = (answer.status, answer.coverage, answer.issues);
         assert_eq!(told, whole, "case {case}, {code:?}");
-        assert!(
-            took.as_secs() < 30,
-            "case {case}, {code:?}: waited {took:?}"
-        );
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_shard_whose_stream_breaks_after_its_whole_answer_is_neither_marked_nor_blamed() {
     let fleet = FaultyFleet::start().await;
     let decomposed = selection_score_strategy::Strategy::Decomposed(DecomposedScore::default());
@@ -232,7 +232,8 @@ async fn a_shard_whose_stream_breaks_after_its_whole_answer_is_neither_marked_no
         .shard_0_calls
         .fail_at_end("StreamSearch", Code::Unavailable);
     fleet.faults.hang("StreamSearch");
-    let error = query(&coordinator, strict(hybrid(&fleet.qvec, decomposed)))
+    let request = strict(hybrid(&fleet.qvec, decomposed));
+    let error = after(SHARD_TIMEOUT_MS, query(&coordinator, request))
         .await
         .expect_err("shard 1 never answers");
     fleet.shard_0_calls.heal();
@@ -244,7 +245,7 @@ async fn a_shard_whose_stream_breaks_after_its_whole_answer_is_neither_marked_no
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator().with_stream_search(true);
@@ -255,13 +256,14 @@ async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out()
         vector: fleet.qvec.clone(),
         include_rerank_candidate: true,
         allow_partial_results: Some(true),
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
-    // Shard 1 never answers. Shard 0 finished its scan long before the
-    // shard timeout, and is asked to resolve its rows only after it.
+    // Shard 1 never answers. Shard 0 finished its scan before the shard
+    // timeout, and is asked to resolve its rows only after it.
     fleet.faults.hang("StreamSearch");
-    let answer = coordinator.search(Request::new(request)).await;
+    let answer = coordinator.search(Request::new(request));
+    let answer = after(SHARD_TIMEOUT_MS, answer).await;
     fleet.faults.heal();
     let answer = answer.unwrap().into_inner();
     assert_eq!(answer.status, QueryStatus::Warn as i32);
@@ -280,10 +282,10 @@ async fn a_shard_that_finished_first_resolves_its_rows_after_another_timed_out()
         health(&coordinator).await,
         (HealthStatus::Warn, vec![WELL, TIMED_OUT])
     );
-    held_to_the_query_deadline(&fleet.shard_0_calls, 300);
+    held_to_the_query_deadline(&fleet.shard_0_calls);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_decomposed_hybrid_asks_its_shards_to_hold_their_rows_to_the_query_deadline() {
     let fleet = FaultyFleet::start().await;
     let request = HybridSearchRequest {
@@ -298,25 +300,25 @@ async fn a_decomposed_hybrid_asks_its_shards_to_hold_their_rows_to_the_query_dea
             ..Default::default()
         }),
         include_rerank_candidate: true,
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
     let coordinator = fleet.coordinator();
     let answer = coordinator.hybrid_search(Request::new(request)).await;
     let answer = answer.unwrap().into_inner();
     assert_eq!(answer.status, QueryStatus::Success as i32);
-    held_to_the_query_deadline(&fleet.shard_0_calls, 300);
-    held_to_the_query_deadline(&fleet.faults, 300);
+    held_to_the_query_deadline(&fleet.shard_0_calls);
+    held_to_the_query_deadline(&fleet.faults);
 }
 
 /// Every stream `calls` saw open asked its node to hold the rows of its
 /// scan for the identity exchange far past the shard timeout and no longer
 /// than the query may last: to the query deadline, which no request here
 /// sets apart from the default.
-fn held_to_the_query_deadline(calls: &Faults, shard_timeout_ms: u32) {
+fn held_to_the_query_deadline(calls: &Faults) {
     let windows = calls.windows();
     let query_ms = pipestream_search::coordinator::DEFAULT_SAFETY_TIMEOUT.as_millis() as u32;
-    let to_the_deadline = 100 * shard_timeout_ms..=query_ms;
+    let to_the_deadline = 100 * SHARD_TIMEOUT_MS..=query_ms;
     let held = |window: &Option<u32>| window.is_some_and(|ms| to_the_deadline.contains(&ms));
     assert!(
         !windows.is_empty() && windows.iter().all(held),

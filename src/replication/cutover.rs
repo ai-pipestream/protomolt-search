@@ -7,7 +7,7 @@ use tonic::transport::Channel;
 use crate::config::{ShardMap, ShardMapShard};
 use crate::pb::search_service_client::SearchServiceClient;
 
-use super::{catch_up_children_once, write_toml_atomic, LiveReshardState};
+use super::{catch_up_children_once, health_of, write_toml_atomic, LiveReshardState};
 
 /// Freeze old-generation writes, catch up and verify the final WAL prefix,
 /// durably publish the map file, atomically swap the live coordinator map,
@@ -49,6 +49,7 @@ pub async fn atomic_live_cutover(
     let result = async {
         let caught_up = catch_up_children_once(state).await?;
         caught_up.write(state_path)?;
+        require_every_row(&caught_up).await?;
         let live_map = crate::config::load_shard_map(shard_map_path)?;
         let map = children_map(&live_map, &caught_up)?;
         write_toml_atomic(shard_map_path, &map, "shard map")?;
@@ -72,6 +73,22 @@ pub async fn atomic_live_cutover(
         )),
         other => other,
     }
+}
+
+/// Refuse children that lack a row of the source. The freeze stops routed
+/// writes through the coordinator, so a write that goes to the source
+/// itself can still land after the last round read the log. Published
+/// children would not have it, and nothing would send it later.
+pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), String> {
+    let source = health_of(&state.source, "source").await?;
+    if state.covers(&source) {
+        return Ok(());
+    }
+    Err(format!(
+        "the source {} was written to during the cutover, past the freeze of routed writes, and \
+         the children do not have those writes; stop the writer and cut over again",
+        state.source
+    ))
 }
 
 /// The live map's entry for `source`, by normalized address.

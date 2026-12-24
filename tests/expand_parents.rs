@@ -265,6 +265,8 @@ async fn the_coordinator_gathers_a_parent_split_across_shards() {
         .expand_parents(&[10, 12, 77], &RequestFilters::default(), 8)
         .await
         .unwrap();
+    assert!(documents.whole);
+    let documents = documents.documents;
     assert_eq!(
         documents[&10].chunks,
         vec![(0, 40), (2, 20), (4, 0), (1000, 60), (1002, 80)]
@@ -289,7 +291,8 @@ async fn the_coordinator_gathers_a_parent_split_across_shards() {
     let documents = coordinator
         .expand_parents(&[10], &filtered, 8)
         .await
-        .unwrap();
+        .unwrap()
+        .documents;
     assert_eq!(documents[&10].chunks, vec![(2, 20)]);
     let unknown = RequestFilters {
         tree: Some(filter("missing == 'x'")),

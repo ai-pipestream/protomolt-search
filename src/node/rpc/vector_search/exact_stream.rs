@@ -76,6 +76,7 @@ fn score_and_emit_chunk(
         block_base: start,
         scores: &scratch.batch_scores,
         slots: &scratch.batch_slots,
+        opportunistic: false,
     };
     Ok(
         emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots)

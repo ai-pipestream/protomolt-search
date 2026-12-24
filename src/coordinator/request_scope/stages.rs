@@ -45,6 +45,7 @@ impl RequestScope {
         let state = &mut *state;
         state.issues.retain(|issue| issue.shard.is_some());
         state.shards_held = false;
+        state.lexical_basis = None;
         state.retained.clear();
         for issue in &mut state.issues {
             issue.rows_retained = 0;

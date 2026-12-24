@@ -137,6 +137,16 @@ pub(super) enum Gate {
     End(Walk),
 }
 
+/// The phase of an opportunistic walk past its deterministic end: the
+/// candidates the deterministic walk pruned, and the expansions left.
+struct Opportunistic {
+    hops_left: usize,
+    /// Pruned candidates at or above the hook's candidate floor.
+    deferred: Vec<Scored>,
+    /// The deterministic walk has ended and these candidates are walked.
+    switched: bool,
+}
+
 /// The running state of one layer search.
 pub(super) struct Beam {
     ef: usize,
@@ -146,6 +156,7 @@ pub(super) struct Beam {
     allowed_scored: usize,
     pruned_by_floor: bool,
     saturation: Saturation,
+    opportunistic: Option<Opportunistic>,
 }
 
 impl Beam {
@@ -157,6 +168,18 @@ impl Beam {
         record: bool,
         scratch: &mut Scratch,
     ) -> Self {
+        let opportunistic = prune
+            .opportunistic_hops
+            .filter(|_| prune.enabled)
+            .map(|hops_left| {
+                let mut deferred = std::mem::take(&mut scratch.deferred);
+                deferred.clear();
+                Opportunistic {
+                    hops_left,
+                    deferred,
+                    switched: false,
+                }
+            });
         Self {
             ef,
             prune,
@@ -164,7 +187,36 @@ impl Beam {
             allowed_scored: 0,
             pruned_by_floor: false,
             saturation: Saturation::new(patience, ef, scratch),
+            opportunistic,
         }
+    }
+
+    /// The deterministic walk has ended and the walk goes on past it.
+    #[inline]
+    fn switched(&self) -> bool {
+        self.opportunistic.as_ref().is_some_and(|o| o.switched)
+    }
+
+    /// Go on past the end of the deterministic walk: its results stay the
+    /// deterministic answer, `hook` is told, and the candidates it pruned
+    /// are queued. False when the walk is not opportunistic, has already
+    /// gone past it, or pruned nothing worth walking.
+    pub(super) fn switch<H: Hook>(&mut self, scratch: &mut Scratch, hook: &mut H) -> bool {
+        let Some(phase) = self.opportunistic.as_mut() else {
+            return false;
+        };
+        if phase.switched || phase.deferred.is_empty() {
+            return false;
+        }
+        phase.switched = true;
+        let mut late = std::mem::take(&mut scratch.late_buffer);
+        late.clear();
+        scratch.late = Some(late);
+        hook.opportunistic();
+        for item in phase.deferred.drain(..) {
+            scratch.cand.push(item);
+        }
+        true
     }
 
     /// Open the expansion of a candidate [`View::gate`] let through.
@@ -179,11 +231,21 @@ impl Beam {
         self.saturation.end_hop();
     }
 
-    /// Hand the patience buffers back to `scratch` and settle the outcome:
-    /// a completed search that pruned against the floor reports it.
+    /// Hand the buffers back to `scratch` and settle the outcome: a
+    /// completed search that pruned against the floor reports it. A walk
+    /// that went past its deterministic end reports how that end came (it
+    /// completed after pruning), even when its hook stopped it later: the
+    /// stop cut only the opportunistic phase.
     pub(super) fn finish(self, outcome: Walk, scratch: &mut Scratch) -> Walk {
         scratch.patience_added = self.saturation.added;
         scratch.patience_top = self.saturation.top;
+        let switched = self.opportunistic.is_some_and(|phase| {
+            scratch.deferred = phase.deferred;
+            phase.switched
+        });
+        if switched {
+            return Walk::FloorPruned;
+        }
         if outcome == Walk::Completed && self.pruned_by_floor {
             Walk::FloorPruned
         } else {
@@ -234,6 +296,49 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             )
     }
 
+    /// True when `item` is provably below the hook's candidate floor, the
+    /// lowest an opportunistic walk keeps.
+    #[inline]
+    fn below_candidate_floor<H: Hook>(&self, beam: &Beam, item: Scored, hook: &H) -> bool {
+        self.below_floor(
+            item.node,
+            item.score,
+            hook.candidate_floor(),
+            beam.prune.slack_per_norm,
+        )
+    }
+
+    /// The floor pruned `item`: an opportunistic walk keeps it for the walk
+    /// past its deterministic end unless it is below the candidate floor.
+    #[inline]
+    fn prune<H: Hook>(&self, beam: &mut Beam, item: Scored, hook: &H) {
+        beam.pruned_by_floor = true;
+        if beam.opportunistic.is_some() && !self.below_candidate_floor(beam, item, hook) {
+            if let Some(phase) = beam.opportunistic.as_mut() {
+                phase.deferred.push(item);
+            }
+        }
+    }
+
+    /// Past the deterministic end: skip a candidate below the candidate
+    /// floor, stop when the expansions run out, and otherwise expand it.
+    /// Neither the full beam nor patience stops it: the beam is the
+    /// deterministic answer, which this phase never changes, and every
+    /// candidate here is one the deterministic walk would not expand.
+    #[inline]
+    fn opportunistic_gate<H: Hook>(&self, beam: &mut Beam, c: Scored, hook: &H) -> Gate {
+        if self.below_candidate_floor(beam, c, hook) {
+            return Gate::Skip;
+        }
+        match beam.opportunistic.as_mut() {
+            Some(phase) if phase.hops_left > 0 => {
+                phase.hops_left -= 1;
+                Gate::Expand
+            }
+            _ => Gate::End(Walk::Completed),
+        }
+    }
+
     /// Decide what the beam does with `c`, its best pending candidate: stop
     /// when a full beam already beats it, skip it when the floor prunes it,
     /// stop when patience has run out, and otherwise expand it.
@@ -245,6 +350,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         scratch: &Scratch,
         hook: &H,
     ) -> Gate {
+        if beam.switched() {
+            return self.opportunistic_gate(beam, c, hook);
+        }
         if scratch.res.len() >= beam.ef {
             let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
             if c.score < worst {
@@ -252,7 +360,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
         }
         if self.floor_prunes(beam, c, hook) {
-            beam.pruned_by_floor = true;
+            self.prune(beam, c, hook);
             return Gate::Skip;
         }
         if beam.saturation.exhausted() {
@@ -279,11 +387,22 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                 scratch.scored_allowed.push(scored);
             }
         }
+        if beam.switched() {
+            if allowed {
+                if let Some(late) = scratch.late.as_mut() {
+                    late.push(scored);
+                }
+            }
+            if !self.below_candidate_floor(beam, scored, hook) {
+                scratch.cand.push(scored);
+            }
+            return;
+        }
         let full = scratch.res.len() >= beam.ef;
         let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
         if !full || scored.score > worst {
             if self.floor_prunes(beam, scored, hook) {
-                beam.pruned_by_floor = true;
+                self.prune(beam, scored, hook);
                 return;
             }
             scratch.cand.push(scored);

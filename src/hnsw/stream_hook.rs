@@ -89,6 +89,9 @@ pub(super) struct StreamHook<'a> {
     pub(super) control: &'a mut dyn FnMut() -> VectorStreamControl,
     pub(super) stopped: bool,
     pub(super) emitted: usize,
+    /// The walk went past its deterministic end: every row from here on is
+    /// opportunistic.
+    pub(super) opportunistic: bool,
 }
 
 impl<'a> StreamHook<'a> {
@@ -116,6 +119,7 @@ impl<'a> StreamHook<'a> {
             control,
             stopped: false,
             emitted: 0,
+            opportunistic: false,
         }
     }
 
@@ -183,6 +187,7 @@ impl<'a> StreamHook<'a> {
             block_base: 0,
             scores: &self.scores,
             slots: &self.slots,
+            opportunistic: self.opportunistic,
         });
         self.scores.clear();
         self.slots.clear();
@@ -200,7 +205,7 @@ impl Hook for StreamHook<'_> {
         if score < self.prune {
             return;
         }
-        if let Some(local) = &mut self.local {
+        if let Some(local) = self.local.as_mut().filter(|_| !self.opportunistic) {
             local.offer(score);
         }
         if score >= *self.floor {
@@ -232,5 +237,19 @@ impl Hook for StreamHook<'_> {
     #[inline]
     fn current_floor(&self) -> f32 {
         self.prune
+    }
+
+    /// An opportunistic walk keeps candidates down to the lower of the
+    /// prune floor and the live floor, so a later live floor narrows only
+    /// the rows past the deterministic end.
+    #[inline]
+    fn candidate_floor(&self) -> f32 {
+        self.prune.min(*self.floor)
+    }
+
+    /// Send the deterministic rows held so far, then tag every later batch.
+    fn opportunistic(&mut self) {
+        self.flush();
+        self.opportunistic = true;
     }
 }
