@@ -83,9 +83,10 @@ impl NodeAgent {
         let source = self.fence_and_drain(&mut split).await?;
         let outputs = self.split_outputs(&split, &source).await?;
         // 4. Complete with the children as primaries.
+        let _completing = self.inner.split_completing.lock().await;
         self.complete_split(&split, outputs).await?;
         // 5. Retire the source.
-        self.retire_split_source(&mut split).await
+        self.retire_split_source(&mut split.state, &split.dir).await
     }
 
     /// The source: this node's primary copy at the planned generation,
@@ -240,12 +241,7 @@ impl NodeAgent {
         split
             .source
             .node
-            .fence_writes(format!(
-                "shard {:?} is splitting into {} (action {}); retry against the new topology",
-                action.shard_id,
-                split.state.child_names(),
-                action.action_id
-            ))
+            .fence_writes(split.state.fence_reason())
             .await;
         if !split.state.fenced {
             split.state.fenced = true;
@@ -339,39 +335,62 @@ impl NodeAgent {
         }
     }
 
+    /// Finish each split that the plane took and this node did not: it died,
+    /// or could not write, between the completion and the source's marker.
+    /// The plan then has the children as primaries and no longer asks for the
+    /// split. Runs before a report, which would register the source's range
+    /// again over the children's.
+    pub(super) async fn settle_splits(&self, plan: &ClusterPlan) -> Result<(), String> {
+        for shard_id in self.shard_ids() {
+            let dir = self.split_dir(&shard_id)?;
+            let Some(mut state) = SplitState::load(&dir)? else {
+                continue;
+            };
+            let taken = state.children.iter().all(|child| {
+                plan.replicas.iter().any(|record| {
+                    record.shard_id == child.shard_id
+                        && record.role == ShardReplicaRole::Primary as i32
+                })
+            });
+            if taken && !state.completed {
+                self.retire_split_source(&mut state, &dir).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Mark the children ready and retire the source: it is no longer
     /// reported or served; a configured source keeps its files and a
     /// marker, a placed one is removed like a dropped copy.
-    async fn retire_split_source(&self, split: &mut Split<'_>) -> Result<(), String> {
-        let action = split.action;
-        for child in &split.state.children {
+    async fn retire_split_source(&self, state: &mut SplitState, dir: &Path) -> Result<(), String> {
+        for child in &state.children {
             self.update_placed(&child.shard_id, |placed| {
                 placed.ready = true;
-                placed.completed_action = action.action_id;
+                placed.completed_action = state.action_id;
             })?;
         }
-        let retired = self.shards().remove(&action.shard_id);
+        let retired = self.shards().remove(&state.shard_id);
         match retired {
             Some(shard) if shard.placed.is_some() => {
-                self.remove_placed(shard, &action.shard_id).await?;
+                self.remove_placed(shard, &state.shard_id).await?;
             }
             Some(_) => {
                 let marker = retired_marker(
                     &self.inner.config.data_dir,
                     &self.inner.config.collection,
-                    &action.shard_id,
+                    &state.shard_id,
                 )?;
                 let text = format!(
                     "split by action {} into {}\n",
-                    action.action_id,
-                    split.state.child_names()
+                    state.action_id,
+                    state.child_names()
                 );
                 super::state::write_retired_marker(&marker, &text)?;
             }
             None => {}
         }
-        split.state.completed = true;
-        split.save()?;
+        state.completed = true;
+        state.write(dir)?;
         self.inner
             .stats
             .splits_completed
@@ -379,9 +398,9 @@ impl NodeAgent {
         eprintln!(
             "node {:?}: shard {:?} split into {} (action {}), source retired",
             self.inner.config.node_id,
-            action.shard_id,
-            split.state.child_names(),
-            action.action_id
+            state.shard_id,
+            state.child_names(),
+            state.action_id
         );
         Ok(())
     }

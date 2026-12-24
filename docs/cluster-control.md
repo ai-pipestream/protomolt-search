@@ -445,7 +445,11 @@ the same split:
    queries keep answering). A write checks the fence while it holds the
    shard's write gate, and the fence waits for the writes already
    holding it, so none lands after the drain below. `Flush` adds no row
-   and is not fenced. the tail runs once more, and the source's watermark
+   and is not fenced. A stream opened before the fence is refused at its
+   next row. From the fence on, `split.toml` records `fenced = true`
+   (synced), and until the marker below exists that record fences the
+   source at its next open, a placed source as well as a configured one.
+   The tail runs once more, and the source's watermark
    must not move past it. The fenced source is reported so the plane's
    record carries its final counts, and the children's rows are checked
    against them here as well.
@@ -465,7 +469,12 @@ the same split:
    listener accepts, so a client still writing to the old address is
    refused by name instead of acknowledged into a shard no route names.
    Queries keep answering. `tests/split_fence_restart.rs` pins it
-   through the real start.
+   through the real start. A node that stops between the plane's answer
+   and the marker (or fails to write it) finishes the retirement before
+   its next report: a report pass first retires each source whose
+   children the plan holds as primaries, and a report waits for a split
+   that is completing, so the source's range is never reported again
+   over its children's (`tests/split_shard/lost_writes.rs`).
 
 The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child

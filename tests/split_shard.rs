@@ -32,6 +32,8 @@ mod dir;
 #[path = "common/write_calls.rs"]
 mod write_calls;
 use dir::tempdir;
+#[path = "split_shard/lost_writes.rs"]
+mod lost_writes;
 
 #[path = "split_shard/sub_range.rs"]
 mod sub_range;

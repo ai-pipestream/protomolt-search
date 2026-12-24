@@ -150,9 +150,21 @@ impl SplitState {
         load_toml(&Self::path(dir))
     }
 
+    /// Synced from the fence on: until the source's marker is written, this
+    /// record is what fences the source after a restart.
     pub fn write(&self, dir: &Path) -> Result<(), String> {
         let text = toml::to_string(self).map_err(|e| format!("encode split state: {e}"))?;
-        publish_toml(dir, &Self::path(dir), &text, false)
+        publish_toml(dir, &Self::path(dir), &text, self.fenced)
+    }
+
+    /// Why the source takes no writes from the fence on.
+    pub(super) fn fence_reason(&self) -> String {
+        format!(
+            "shard {:?} is splitting into {} (action {}); retry against the new topology",
+            self.shard_id,
+            self.child_names(),
+            self.action_id
+        )
     }
 
     /// The children's ids, joined for a message.
@@ -240,7 +252,15 @@ pub fn split_fence(
             text.trim(),
             marker.display()
         ))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // A split fences its source before the plane takes it, and writes the
+        // marker after: until then its own record tells.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let dir = collection_root(data_dir, collection)?
+                .join(SPLITS_DIR)
+                .join(shard_id);
+            let split = SplitState::load(&dir)?.filter(|split| split.fenced && !split.completed);
+            Ok(split.map(|split| split.fence_reason()))
+        }
         Err(error) => Err(format!("read split marker {}: {error}", marker.display())),
     }
 }

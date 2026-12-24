@@ -187,6 +187,9 @@ struct Inner {
     unranged: Mutex<BTreeSet<String>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
+    /// Held from a split's completion until its source is retired, and
+    /// for each report pass.
+    split_completing: tokio::sync::Mutex<()>,
 }
 
 /// The node's membership: lease, reports, and the worker.
@@ -221,6 +224,7 @@ impl NodeAgent {
                 unhandled: Mutex::new(BTreeSet::new()),
                 unranged: Mutex::new(BTreeSet::new()),
                 before_complete: Mutex::new(None),
+                split_completing: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -350,6 +354,11 @@ fn retired_by_split(config: &NodeAgentConfig, shard: &ServedShard) -> bool {
         Err(error) => error,
     };
     shard.node.fence_ingest(reason.clone());
+    // A split that has not retired its source yet goes on with it, fenced.
+    let marker = state::retired_marker(&config.data_dir, &config.collection, &shard.shard_id);
+    if marker.is_ok_and(|marker| !marker.exists()) {
+        return false;
+    }
     eprintln!(
         "node {:?}: {reason}; not served or reported, and ingest into it is refused (remove \
          it from the configuration and delete the marker to forget it)",
