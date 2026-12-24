@@ -105,6 +105,9 @@ pub struct FloorPrune {
     /// `4 * gamma(d) * |query|`: per-unit-norm kernel-vs-scalar dot-product
     /// error slack.
     pub slack_per_norm: f64,
+    /// Expansions the walk may take past the point where its deterministic
+    /// walk stops at the floor; `None` stops there.
+    pub opportunistic_hops: Option<usize>,
 }
 
 impl Default for FloorPrune {
@@ -118,6 +121,7 @@ impl FloorPrune {
         enabled: false,
         gate: 0,
         slack_per_norm: 0.0,
+        opportunistic_hops: None,
     };
 }
 

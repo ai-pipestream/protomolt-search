@@ -43,10 +43,14 @@ mod boolean_selection;
 mod clustered_loss;
 #[path = "query_api/collapse.rs"]
 mod collapse;
+#[path = "query_api/collapse_shard_loss.rs"]
+mod collapse_shard_loss;
 #[path = "query_api/composites_and_validation.rs"]
 mod composites_and_validation;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
+#[path = "query_api/document_expansion_loss.rs"]
+mod document_expansion_loss;
 #[path = "query_api/document_identities.rs"]
 mod document_identities;
 #[path = "query_api/filter_limits.rs"]
