@@ -25,7 +25,11 @@ impl NodeAgent {
             .flatten()
             .map(|entry| entry.path())
             .partition(|path| PlacedShard::path(path).exists());
-        self.remove_the_rest(&others);
+        for removed in others.iter().filter(|dir| is_removed(dir)) {
+            if let Err(error) = remove_dir(removed) {
+                eprintln!("node {:?}: {error}", self.inner.config.node_id);
+            }
+        }
         entries.sort();
         for dir in entries {
             let placed = PlacedShard::load(&dir)?.expect("checked above");
@@ -40,20 +44,6 @@ impl NodeAgent {
             );
         }
         Ok(opened)
-    }
-
-    /// Delete what a removal that stopped half way left among `dirs`.
-    fn remove_the_rest(&self, dirs: &[PathBuf]) {
-        for dir in dirs {
-            let removed = match is_removed(dir) {
-                Ok(true) => remove_dir(dir),
-                Ok(false) => Ok(()),
-                Err(error) => Err(format!("read {}: {error}", dir.display())),
-            };
-            if let Err(error) = removed {
-                eprintln!("node {:?}: {error}", self.inner.config.node_id);
-            }
-        }
     }
 
     /// Open (or create) the placed shard's files and put them on a
@@ -236,23 +226,13 @@ impl NodeAgent {
     }
 }
 
-/// How the name of a directory ends that holds a removed shard.
-const REMOVED: &str = ".removed";
+/// How the name of a directory ends that holds a removed shard. Nobody who
+/// moves a shard away by hand calls it that.
+const REMOVED: &str = ".removed-by-agent";
 
-/// Whether [`NodeAgent::move_away`] left `dir`: the shard's directory is the
-/// one thing in it. One that somebody moved there by hand has files beside.
-fn is_removed(dir: &Path) -> std::io::Result<bool> {
+fn is_removed(dir: &Path) -> bool {
     let name = dir.file_name().and_then(|name| name.to_str());
-    if !name.is_some_and(|name| name.ends_with(REMOVED)) {
-        return Ok(false);
-    }
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name() != "shard" || !entry.file_type()?.is_dir() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    name.is_some_and(|name| name.ends_with(REMOVED))
 }
 
 impl ServedShard {

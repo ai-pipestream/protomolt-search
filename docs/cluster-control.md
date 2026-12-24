@@ -424,8 +424,8 @@ the same split:
    retries.
 6. Retire: the source is no longer served by the agent or reported. A
    placed source is removed like a dropped copy: its directory leaves its
-   place in one rename, to `<shard_id>.removed`, and a start deletes what
-   is left of that. A configured source keeps its files and leaves a
+   place in one rename, to `<shard_id>.removed-by-agent`, and a start
+   deletes what is left of that. A configured source keeps its files and leaves a
    marker under `<data-dir>/retired/<shard_id>`, which names the
    collection, the action and the children, and which the agent honors
    across restarts until the shard is removed from the configuration and
