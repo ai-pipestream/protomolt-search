@@ -252,6 +252,78 @@ async fn verify_relays(addresses: Vec<String>, expected_count: usize) {
         let _ = task.await;
     }
 }
+/// Write row `row` of the range starting at `first`: its facet, its signed
+/// and unsigned map entries and its vector, flushing after the range's second
+/// row so the shard seals before the rest.
+async fn write_row(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    first: usize,
+    row: usize,
+) {
+    let mut keys = vec!["", QUOTED_KEY, "z"];
+    if row > first + 1 {
+        keys.push("a");
+    }
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            facets: vec![pb::FacetValue {
+                field: "row".into(),
+                value: row.to_string(),
+            }],
+            map_integers: keys
+                .iter()
+                .flat_map(|key| {
+                    SIGNED[row].map(|value| pb::MapIntegerEntry {
+                        field: "signed".into(),
+                        key: (*key).into(),
+                        value,
+                    })
+                })
+                .collect(),
+            map_unsigned_integers: keys
+                .iter()
+                .flat_map(|key| {
+                    UNSIGNED[row].map(|value| pb::MapUnsignedIntegerEntry {
+                        field: "unsigned".into(),
+                        key: (*key).into(),
+                        value,
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 62880 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+    if row == first + 1 {
+        client.flush(pb::FlushRequest {}).await.unwrap();
+    }
+}
+
+/// The shard holding rows `range`: persisted with a log, with the row facet
+/// and both map columns declared.
+fn range_config(dir: &std::path::Path, range: &std::ops::Range<usize>) -> NodeConfig {
+    NodeConfig {
+        index_path: Some(dir.join(format!("segments-{}.tv", range.start))),
+        wal: true,
+        wal_buckets: 2,
+        slot_offset: range.start as u64,
+        analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        facet_fields: vec!["row".into()],
+        map_integer_fields: vec!["signed".into()],
+        map_unsigned_integer_fields: vec!["unsigned".into()],
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn integer_map_order_survives_tail_sealing_reopen_compaction_and_relay_grouping() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -262,17 +334,7 @@ async fn integer_map_order_survives_tail_sealing_reopen_compaction_and_relay_gro
     let mut addresses = Vec::new();
     let mut servers = Vec::new();
     for range in [0..5, 5..10] {
-        let config = NodeConfig {
-            index_path: Some(dir.join(format!("segments-{}.tv", range.start))),
-            wal: true,
-            wal_buckets: 2,
-            slot_offset: range.start as u64,
-            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
-            facet_fields: vec!["row".into()],
-            map_integer_fields: vec!["signed".into()],
-            map_unsigned_integer_fields: vec!["unsigned".into()],
-            ..Default::default()
-        };
+        let config = range_config(&dir, &range);
         let (address, server) = common::start_empty_node(config.clone()).await;
         let mut client = NodeServiceClient::connect(address.clone()).await.unwrap();
         client
@@ -283,53 +345,7 @@ async fn integer_map_order_survives_tail_sealing_reopen_compaction_and_relay_gro
             .unwrap();
         let first = range.start;
         for row in range {
-            let mut keys = vec!["", QUOTED_KEY, "z"];
-            if row > first + 1 {
-                keys.push("a");
-            }
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    facets: vec![pb::FacetValue {
-                        field: "row".into(),
-                        value: row.to_string(),
-                    }],
-                    map_integers: keys
-                        .iter()
-                        .flat_map(|key| {
-                            SIGNED[row].map(|value| pb::MapIntegerEntry {
-                                field: "signed".into(),
-                                key: (*key).into(),
-                                value,
-                            })
-                        })
-                        .collect(),
-                    map_unsigned_integers: keys
-                        .iter()
-                        .flat_map(|key| {
-                            UNSIGNED[row].map(|value| pb::MapUnsignedIntegerEntry {
-                                field: "unsigned".into(),
-                                key: (*key).into(),
-                                value,
-                            })
-                        })
-                        .collect(),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 62880 + row as u64),
-                }]))
-                .await
-                .unwrap();
-            if row == first + 1 {
-                client.flush(pb::FlushRequest {}).await.unwrap();
-            }
+            write_row(&mut client, first, row).await;
         }
         configs.push(config);
         addresses.push(address);

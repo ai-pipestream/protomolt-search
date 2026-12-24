@@ -145,11 +145,10 @@ pub(crate) async fn add_vector(
     client: &mut NodeServiceClient<Channel>,
     row: &Row,
 ) -> AddVectorsResponse {
-    let mut request = Request::new(tokio_stream::iter([AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: row.vector.clone(),
-        dim: DIM as u32,
-    }]));
+    let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        row.vector.clone(),
+        DIM as u32,
+    )]));
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(row.key.as_bytes()),

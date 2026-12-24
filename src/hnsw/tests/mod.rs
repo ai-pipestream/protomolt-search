@@ -5,6 +5,7 @@ mod config_build;
 mod filter_aware;
 mod floor_prune;
 mod images;
+mod live_floor;
 mod locality;
 mod locality_identity;
 mod masks;

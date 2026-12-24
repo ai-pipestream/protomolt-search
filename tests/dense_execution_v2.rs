@@ -91,11 +91,7 @@ pub(crate) async fn append_rows(addr: &str, vectors: &[f32], start_id: usize, co
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let batch = AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: vectors.to_vec(),
-        dim: DIM as u32,
-    };
+    let batch = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
     client
         .add_vectors(tokio_stream::iter(vec![batch]))
         .await

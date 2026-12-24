@@ -123,11 +123,10 @@ async fn build_two_shard_fixture() -> (CoordinatorServiceImpl, Vec<f32>) {
             .collect();
         link.add_documents(tokio_stream::iter(docs)).await.unwrap();
         let start = shard * per_shard * DIM;
-        link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vecs[start..start + per_shard * DIM].to_vec(),
-            dim: DIM as u32,
-        }]))
+        link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            vecs[start..start + per_shard * DIM].to_vec(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
         nodes.push(node);

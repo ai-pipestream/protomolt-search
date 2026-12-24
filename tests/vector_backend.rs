@@ -62,11 +62,10 @@ async fn descriptor_and_opaque_config_round_trip_over_grpc() {
     assert_eq!(report.config, request.config);
 
     client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: unit_vectors(8, DIM, 0xBACC_E002),
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            unit_vectors(8, DIM, 0xBACC_E002),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
     let error = client.configure_vector_backend(request).await.unwrap_err();
@@ -93,11 +92,10 @@ async fn coordinator_broadcasts_provider_config_and_reports_partial_failure() {
     .await;
     let mut occupied = NodeServiceClient::connect(addr_c.clone()).await.unwrap();
     occupied
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: unit_vectors(4, DIM, 0xBACC_E003),
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            unit_vectors(4, DIM, 0xBACC_E003),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
 
@@ -135,11 +133,10 @@ async fn first_batch_completes_generic_wal_provider_metadata() {
     .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: unit_vectors(8, DIM, 0xBACC_E004),
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            unit_vectors(8, DIM, 0xBACC_E004),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
     client
@@ -160,6 +157,83 @@ async fn first_batch_completes_generic_wal_provider_metadata() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Configure the node at `addr` with the pair `shift`, `scale` and add
+/// `rows`.
+async fn calibrate_and_load(addr: &str, shift: &[f32], scale: &[f32], rows: &[f32]) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    client
+        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            DIM, 4, shift, scale,
+        ))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            rows.to_vec(),
+            DIM as u32,
+        )]))
+        .await
+        .unwrap();
+}
+
+fn health_request() -> tonic::Request<pipestream_search::pb::ClusterHealthRequest> {
+    tonic::Request::new(pipestream_search::pb::ClusterHealthRequest {
+        ..Default::default()
+    })
+}
+
+/// A fleet calibrated two ways refuses the search before a shard is asked,
+/// names both shards in health, and takes no routed ingest.
+async fn check_two_ways_refused(
+    mixed: &CoordinatorServiceImpl,
+    query: pipestream_search::pb::SearchRequest,
+) {
+    use pipestream_search::pb::search_service_server::SearchService;
+    use pipestream_search::pb::RoutedMappedBind;
+    use tonic::Request;
+
+    let error = SearchService::search(mixed, Request::new(query))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        error.message().contains("provider preflight")
+            && error.message().contains("scores")
+            && error.message().contains("shard 0")
+            && error.message().contains("shard 1"),
+        "{}",
+        error.message()
+    );
+    let health = SearchService::cluster_health(mixed, health_request())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        health.provider_mismatch.contains("shard 0")
+            && health.provider_mismatch.contains("shard 1")
+            && health.provider_mismatch.contains(EMBEDDED_TURBOVEC),
+        "{}",
+        health.provider_mismatch
+    );
+    let ingest = mixed
+        .routed_ingest_mapped_bound(
+            RoutedMappedBind {
+                collection: String::new(),
+                required_topology_generation: 1,
+                bind: None,
+            },
+            tokio_stream::empty(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(ingest.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        ingest.message().contains("provider preflight"),
+        "{}",
+        ingest.message()
+    );
+}
+
 /// Two shards calibrated two ways score in two spaces: Search refuses
 /// before a shard is asked, ClusterHealth names the split, and routed
 /// ingest takes no rows (docs/mmap-vectors.md). The same shards
@@ -167,7 +241,7 @@ async fn first_batch_completes_generic_wal_provider_metadata() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
     use pipestream_search::pb::search_service_server::SearchService;
-    use pipestream_search::pb::{ClusterHealthRequest, RoutedMappedBind, SearchRequest};
+    use pipestream_search::pb::SearchRequest;
     use tonic::Request;
 
     let (addr_a, handle_a) = start_empty_node(pipestream_search::harness::stated_embedding(
@@ -198,21 +272,7 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
         (&addr_b, &shift_a, &scale_a, 32usize),
         (&addr_c, &shift_c, &scale_c, 64usize),
     ] {
-        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        client
-            .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-                DIM, 4, shift, scale,
-            ))
-            .await
-            .unwrap();
-        client
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: corpus[from * DIM..(from + 32) * DIM].to_vec(),
-                dim: DIM as u32,
-            }]))
-            .await
-            .unwrap();
+        calibrate_and_load(addr, shift, scale, &corpus[from * DIM..(from + 32) * DIM]).await;
     }
     let query = SearchRequest {
         field: "vector".into(),
@@ -221,12 +281,6 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
         vector: corpus[..DIM].to_vec(),
         ..Default::default()
     };
-    let health_request = || {
-        Request::new(ClusterHealthRequest {
-            ..Default::default()
-        })
-    };
-
     // Alike: served, and the health line is empty.
     let alike = CoordinatorServiceImpl::new(vec![addr_a.clone(), addr_b.clone()])
         .with_topology_generation(1);
@@ -250,46 +304,7 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
     // rows taken.
     let mixed = CoordinatorServiceImpl::new(vec![addr_a.clone(), addr_c.clone()])
         .with_topology_generation(1);
-    let error = SearchService::search(&mixed, Request::new(query))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        error.message().contains("provider preflight")
-            && error.message().contains("scores")
-            && error.message().contains("shard 0")
-            && error.message().contains("shard 1"),
-        "{}",
-        error.message()
-    );
-    let health = SearchService::cluster_health(&mixed, health_request())
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(
-        health.provider_mismatch.contains("shard 0")
-            && health.provider_mismatch.contains("shard 1")
-            && health.provider_mismatch.contains(EMBEDDED_TURBOVEC),
-        "{}",
-        health.provider_mismatch
-    );
-    let ingest = mixed
-        .routed_ingest_mapped_bound(
-            RoutedMappedBind {
-                collection: String::new(),
-                required_topology_generation: 1,
-                bind: None,
-            },
-            tokio_stream::empty(),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(ingest.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        ingest.message().contains("provider preflight"),
-        "{}",
-        ingest.message()
-    );
+    check_two_ways_refused(&mixed, query).await;
     handle_a.abort();
     handle_b.abort();
     handle_c.abort();

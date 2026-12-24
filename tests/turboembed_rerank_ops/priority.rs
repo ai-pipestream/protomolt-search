@@ -53,11 +53,10 @@ async fn node(
         .await
         .unwrap();
     let start = shard * 2 * DIM;
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: vectors[start..start + 2 * DIM].to_vec(),
-        dim: DIM as u32,
-    }]))
+    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        vectors[start..start + 2 * DIM].to_vec(),
+        DIM as u32,
+    )]))
     .await
     .unwrap();
     node

@@ -58,7 +58,7 @@ impl ParentWalk<'_> {
     }
 }
 
-fn physical_span(guard: &ShardState) -> u64 {
+pub(super) fn physical_span(guard: &ShardState) -> u64 {
     guard
         .index
         .as_ref()

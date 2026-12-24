@@ -157,16 +157,22 @@ fn tiny_segments_persist_unlinked_and_refuse_hostile_unlinked_headers() {
 }
 
 /// Where staged segments are built and the catalog they are appended to.
-struct SegmentStage<'a> {
-    dir: &'a Path,
-    vectors: &'a [f32],
-    dim: usize,
-    cfg: HnswConfig,
-    catalog: &'a SegmentCatalog,
+pub(super) struct SegmentStage<'a> {
+    pub(super) dir: &'a Path,
+    pub(super) vectors: &'a [f32],
+    pub(super) dim: usize,
+    pub(super) cfg: HnswConfig,
+    pub(super) catalog: &'a SegmentCatalog,
 }
 
 impl SegmentStage<'_> {
-    fn stage(&self, seg_id: &str, gen: u64, base: usize, count: usize) -> Arc<OpenedSegmentSet> {
+    pub(super) fn stage(
+        &self,
+        seg_id: &str,
+        gen: u64,
+        base: usize,
+        count: usize,
+    ) -> Arc<OpenedSegmentSet> {
         let (dir, vectors, dim, cfg, catalog) =
             (self.dir, self.vectors, self.dim, self.cfg, self.catalog);
         let stage = dir.join(seg_id);

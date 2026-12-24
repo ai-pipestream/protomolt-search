@@ -19,6 +19,7 @@ impl DurableControlPlane {
             .revision
             .checked_add(1)
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
+        state.refused.clear();
         for node in state.nodes.values_mut() {
             if node.expires_unix_ms <= now && node.state != StoredNodeState::Expired {
                 node.state = StoredNodeState::Expired;

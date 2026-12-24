@@ -50,6 +50,7 @@ fn bq<'a>(vector: &'a [f32], k: usize, keep_ties: bool, allow: Option<Mask<'a>>)
         controls: Default::default(),
         patience: None,
         floor_prune: None,
+        prune_floor: None,
     }
 }
 

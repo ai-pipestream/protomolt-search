@@ -153,6 +153,47 @@ async fn verify(addresses: Vec<String>) {
         }
     }
 }
+/// Write row `row`: its row number, its signed and unsigned values when it
+/// has them, and its vector.
+async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, row: usize) {
+    let mut integers = vec![pb::IntegerValue {
+        field: "row".into(),
+        value: row as i64,
+    }];
+    if let Some(v) = I.get(row).copied().flatten() {
+        integers.push(pb::IntegerValue {
+            field: "signed".into(),
+            value: v,
+        });
+    }
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            integers,
+            unsigned_integers: U
+                .get(row)
+                .copied()
+                .flatten()
+                .map(|v| pb::UnsignedIntegerValue {
+                    field: "unsigned".into(),
+                    value: v,
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, 746 + row as u64),
+            8,
+        )]))
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exact_column_stats_survive_partition_order_reopen_and_compaction() {
     let (shift, scale) = common::fit_calibration(8, 4, &common::unit_vectors(64, 8, 68241));
@@ -191,43 +232,7 @@ async fn exact_column_stats_survive_partition_order_reopen_and_compaction() {
             .await
             .unwrap();
         for row in shard * 6..shard * 6 + 6 {
-            let mut integers = vec![pb::IntegerValue {
-                field: "row".into(),
-                value: row as i64,
-            }];
-            if let Some(v) = I.get(row).copied().flatten() {
-                integers.push(pb::IntegerValue {
-                    field: "signed".into(),
-                    value: v,
-                });
-            }
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    integers,
-                    unsigned_integers: U
-                        .get(row)
-                        .copied()
-                        .flatten()
-                        .map(|v| pb::UnsignedIntegerValue {
-                            field: "unsigned".into(),
-                            value: v,
-                        })
-                        .into_iter()
-                        .collect(),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, 746 + row as u64),
-                }]))
-                .await
-                .unwrap();
+            write_row(&mut client, row).await;
         }
         client.flush(pb::FlushRequest {}).await.unwrap();
         configs.push(config);

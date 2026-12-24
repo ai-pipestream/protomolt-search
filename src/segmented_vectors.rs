@@ -329,7 +329,10 @@ impl VectorProvider for SegmentedProvider {
         let k = k.min(self.len());
         let mut per_query: Vec<Vec<(f32, i64)>> = vec![Vec::new(); nq];
         let mut acc = UnaryAccum::default();
-        let mut running_floor = options.minimum_score;
+        // Parts see only the deterministic floor, so the local k-th that
+        // steers later parts never depends on when a live floor arrived;
+        // the live floor filters once, at the end.
+        let mut running_floor = options.prune_floor;
         let shard_eligible = if options.floor_prune.is_some() {
             options.allow.map_or_else(|| self.len(), |m| m.count())
         } else {
@@ -349,7 +352,7 @@ impl VectorProvider for SegmentedProvider {
             let part_options = segment_options(
                 &options,
                 allow.as_ref().map(|part| part.as_mask()),
-                running_floor,
+                (None, running_floor),
                 rows,
                 shard_eligible,
             );
@@ -357,7 +360,7 @@ impl VectorProvider for SegmentedProvider {
             acc.absorb(&results);
             collect_part_hits(&results, base, k, &mut running_floor, &mut per_query);
         }
-        Ok(acc.finish(per_query, k))
+        Ok(acc.finish(per_query, k, options.minimum_score))
     }
 
     fn search_streaming_controlled(

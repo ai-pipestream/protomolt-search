@@ -94,6 +94,77 @@ fn synthetic_model_dir() -> ScratchPath {
     dir
 }
 
+/// The calibration sample: for a static table the coordinate
+/// distribution is a property of the model, so the sample is every
+/// single-word vector plus the documents themselves.
+fn calibration_sample(embedder: &StaticEmbedder, doc_vectors: &[Vec<f32>]) -> Vec<f32> {
+    let mut sample = Vec::new();
+    for (word, _, _) in &WORDS[1..] {
+        sample.extend(embedder.embed(word).expect("vocabulary words pool"));
+    }
+    for vector in doc_vectors {
+        sample.extend_from_slice(vector);
+    }
+    sample
+}
+
+/// Add `documents`, then their vectors in document order.
+async fn ingest_in_document_order(
+    runtime: &EmbeddedSearch,
+    documents: &[&str],
+    doc_vectors: &[Vec<f32>],
+) {
+    runtime
+        .add_documents(
+            0,
+            documents
+                .iter()
+                .map(|text| AddDocumentsRequest {
+                    text: (*text).into(),
+                    analysis: Some(body_spec()),
+                    ..Default::default()
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    // Vectors stream in DOCUMENT ORDER: AddVectors assigns ids by position,
+    // and this ordering is the entire doc/vector alignment contract.
+    runtime
+        .add_vectors(
+            0,
+            vec![AddVectorsRequest::vectors_only(
+                doc_vectors.concat(),
+                DIM as u32,
+            )],
+        )
+        .await
+        .unwrap();
+}
+
+/// A hybrid search of `text` for the top two, its vector embedded by
+/// `embedder`, under `legs`.
+async fn hybrid(
+    runtime: &EmbeddedSearch,
+    embedder: &StaticEmbedder,
+    text: &str,
+    legs: Option<HybridLegOptions>,
+) -> pipestream_search::pb::HybridSearchResponse {
+    runtime
+        .hybrid_search(HybridSearchRequest {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            text: text.into(),
+            vector: embedder.embed(text).unwrap(),
+            k: 2,
+            analysis: Some(body_spec()),
+            legs,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn embed_ingest_hybrid_loop() {
     let model_dir = synthetic_model_dir();
@@ -109,13 +180,7 @@ async fn embed_ingest_hybrid_loop() {
     // Calibrate from the embedder's own outputs: for a static table the
     // coordinate distribution is a property of the model, so the fit sample
     // is every single-word vector plus the documents themselves.
-    let mut sample = Vec::new();
-    for (word, _, _) in &WORDS[1..] {
-        sample.extend(embedder.embed(word).expect("vocabulary words pool"));
-    }
-    for vector in &doc_vectors {
-        sample.extend_from_slice(vector);
-    }
+    let sample = calibration_sample(&embedder, &doc_vectors);
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &sample);
 
     let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
@@ -139,33 +204,7 @@ async fn embed_ingest_hybrid_loop() {
         .await
         .unwrap();
     assert!(applied.results.iter().all(|result| result.ok));
-    runtime
-        .add_documents(
-            0,
-            documents
-                .iter()
-                .map(|text| AddDocumentsRequest {
-                    text: (*text).into(),
-                    analysis: Some(body_spec()),
-                    ..Default::default()
-                })
-                .collect(),
-        )
-        .await
-        .unwrap();
-    // Vectors stream in DOCUMENT ORDER: AddVectors assigns ids by position,
-    // and this ordering is the entire doc/vector alignment contract.
-    runtime
-        .add_vectors(
-            0,
-            vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: doc_vectors.concat(),
-                dim: DIM as u32,
-            }],
-        )
-        .await
-        .unwrap();
+    ingest_in_document_order(&runtime, &documents, &doc_vectors).await;
 
     // Semantic-only retrieval: "home loan" appears in NEITHER document, so
     // the BM25 leg is empty and only the vector leg can rank the mortgage
@@ -179,19 +218,7 @@ async fn embed_ingest_hybrid_loop() {
         fusion_mode: FusionMode::GlobalRank as i32,
         ..Default::default()
     });
-    let semantic = runtime
-        .hybrid_search(HybridSearchRequest {
-            field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            text: "home loan".into(),
-            vector: embedder.embed("home loan").unwrap(),
-            k: 2,
-            analysis: Some(body_spec()),
-            legs,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let semantic = hybrid(&runtime, &embedder, "home loan", legs).await;
     assert_eq!(semantic.hits.len(), 2);
     assert_eq!(
         semantic.hits[0].doc_id, 0,
@@ -207,19 +234,7 @@ async fn embed_ingest_hybrid_loop() {
     // Fused retrieval: "smoothie recipe" matches the food document by both
     // token and meaning, and the winning hit must carry provenance from
     // BOTH legs.
-    let fused = runtime
-        .hybrid_search(HybridSearchRequest {
-            field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            text: "smoothie recipe".into(),
-            vector: embedder.embed("smoothie recipe").unwrap(),
-            k: 2,
-            analysis: Some(body_spec()),
-            legs,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let fused = hybrid(&runtime, &embedder, "smoothie recipe", legs).await;
     assert_eq!(fused.hits[0].doc_id, 1);
     assert_eq!(fused.hits[0].vector_rank, Some(1));
     assert_eq!(fused.hits[0].bm25_rank, Some(1));

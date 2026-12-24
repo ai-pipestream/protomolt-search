@@ -473,11 +473,10 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
         .unwrap();
     assert_eq!(ingest_courts(&addr, &docs).await, docs.len() as u64);
     client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus.clone(),
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            corpus.clone(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
     assert!(flush(&addr).await);

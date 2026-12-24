@@ -40,11 +40,10 @@ async fn vector_fleet(stage: &Arc<ScanStage>) -> (CoordinatorServiceImpl, Vec<f3
             .await
             .unwrap();
         let rows = &corpus[shard * SHARD_ROWS * DIM..(shard + 1) * SHARD_ROWS * DIM];
-        link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: rows.to_vec(),
-            dim: DIM as u32,
-        }]))
+        link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            rows.to_vec(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
         nodes.push(node);

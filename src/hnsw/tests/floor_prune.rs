@@ -166,7 +166,7 @@ fn an_enabled_spec_prunes_and_keeps_boundary_ties(
                 k,
                 128,
                 VectorSearchOptions::new()
-                    .with_minimum_score(floor)
+                    .with_prune_floor(floor)
                     .with_floor_prune(spec),
             )
             .unwrap();
@@ -241,7 +241,7 @@ fn the_rounding_bound_holds_on_variable_norms(k: usize, cfg: HnswConfig) {
             k,
             128,
             VectorSearchOptions::new()
-                .with_minimum_score(vfloor)
+                .with_prune_floor(vfloor)
                 .with_floor_prune(FloorPruneSpec {
                     enabled: true,
                     floor_k: k,
@@ -275,7 +275,7 @@ fn a_starved_filtered_walk_never_falls_back_to_enumerate(m: &NegativeManifold) {
             VectorSearchOptions::new()
                 .with_allowlist(&allow)
                 .with_enumerate_max_rows(32)
-                .with_minimum_score(1.0e6)
+                .with_prune_floor(1.0e6)
                 .with_floor_prune(FloorPruneSpec {
                     enabled: true,
                     floor_k: k,
@@ -308,7 +308,7 @@ fn an_empty_participant_completes_cleanly(m: &NegativeManifold) {
             VectorSearchOptions::new()
                 .with_allowlist(&empty_allow)
                 .with_candidate_depth(64)
-                .with_minimum_score(0.5)
+                .with_prune_floor(0.5)
                 .with_floor_prune(FloorPruneSpec {
                     enabled: true,
                     floor_k: k,

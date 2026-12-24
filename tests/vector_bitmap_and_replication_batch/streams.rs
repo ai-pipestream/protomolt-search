@@ -127,15 +127,12 @@ async fn keyed_vector_rows_share_a_stream_apart_from_unkeyed_ones() {
 #[tokio::test]
 async fn an_empty_keyed_vector_batch_is_refused_without_consuming_the_next_key() {
     let pair = Pair::start("empty-keyed-vectors", true).await;
-    let empty = pipestream_search::pb::AddVectorsRequest {
-        dim: crate::pair::DIM as u32,
-        ..Default::default()
-    };
-    let valid = pipestream_search::pb::AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: crate::common::unit_vectors(1, crate::pair::DIM, 0xB17_0600),
-        dim: crate::pair::DIM as u32,
-    };
+    let empty =
+        pipestream_search::pb::AddVectorsRequest::vectors_only(Vec::new(), crate::pair::DIM as u32);
+    let valid = pipestream_search::pb::AddVectorsRequest::vectors_only(
+        crate::common::unit_vectors(1, crate::pair::DIM, 0xB17_0600),
+        crate::pair::DIM as u32,
+    );
     let mut request = tonic::Request::new(tokio_stream::iter([empty, valid]));
     let keys = pipestream_search::replication::encode_stable_keys(&[key(0), key(1)]).unwrap();
     request.metadata_mut().insert_bin(

@@ -143,7 +143,7 @@ impl VectorStreamEndReason {
 }
 
 /// Terminal provider-native streaming summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VectorStreamSummary {
     pub query_count: usize,
     pub emitted: usize,
@@ -162,6 +162,11 @@ pub struct VectorStreamSummary {
     pub patience_stopped: u32,
     /// Layer-0 graph walks that pruned candidates via the active score floor.
     pub floor_pruned: u32,
+    /// The `floor_k`-th best exact score a single-query pruning walk scored
+    /// at or above its prune floor, whatever the live floor let out; `None`
+    /// for exhaustive scans and when fewer rows were scored. A segmented
+    /// shard raises its later segments' prune floor with it.
+    pub local_kth: Option<f32>,
 }
 
 /// Filtered searches by the regime that answered them.

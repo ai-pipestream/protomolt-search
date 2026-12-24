@@ -13,6 +13,7 @@ mod cascade;
 mod clustered;
 mod dense_execution;
 mod dense_optimize;
+mod expand_parents;
 mod filters;
 mod fleet_readiness;
 #[cfg(all(test, feature = "net"))]
@@ -166,6 +167,7 @@ pub use dense_execution::FleetVectorIdentity;
 pub(crate) use dense_execution::{
     clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
 };
+pub use expand_parents::ExpandedDocument;
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
 pub(crate) use filters::BooleanFanoutPlan;

@@ -66,11 +66,10 @@ pub async fn load_shard(addr: &str, spec: ShardSpec) {
         .unwrap();
     if !spec.vectors.is_empty() {
         client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: spec.vectors,
-                dim: spec.dim,
-            }]))
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                spec.vectors,
+                spec.dim,
+            )]))
             .await
             .unwrap();
     }

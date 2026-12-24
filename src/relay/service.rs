@@ -193,6 +193,16 @@ impl NodeService for RelayService {
         self.handle_resolve_parents(request).await
     }
 
+    async fn expand_parents(
+        &self,
+        _request: Request<crate::pb::ExpandParentsRequest>,
+    ) -> Result<Response<crate::pb::ExpandParentsResponse>, Status> {
+        Err(Status::unimplemented(
+            "ExpandParents is not served through a relay yet: query a \
+             coordinator whose shards are nodes for document mode",
+        ))
+    }
+
     async fn bm25_rescore(
         &self,
         request: Request<Bm25RescoreRequest>,

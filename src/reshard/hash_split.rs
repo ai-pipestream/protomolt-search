@@ -134,7 +134,7 @@ pub fn split_logs_with(
             child.parents_colocated = false;
         }
     }
-    sealed(&inputs.manifest, inputs.next_generation()?, children)
+    inputs.seal(children, request.vectors_only)
 }
 
 /// The cheap path: whole bucket ranges, no re-hashing. Memory is bounded
@@ -276,8 +276,8 @@ pub fn split_stable_logs_with(
     analyze: &mut Analyzer,
 ) -> Result<StableReshardOutput, String> {
     request.require_power_of_two("stable split")?;
-    let inputs = SplitInputs::check(request.gens, "stable split", false)?;
-    let (replay, source_cutoffs) = replay_clocked(request.gens, request.vectors_only)?;
+    let mut inputs = SplitInputs::check(request.gens, "stable split", false)?;
+    let (replay, source_cutoffs) = replay_clocked(&mut inputs, request.gens, request.vectors_only)?;
     require_stable_keys(&replay)?;
     create_out_dir(request.out_dir)?;
     let n = request.n;
@@ -298,7 +298,7 @@ pub fn split_stable_logs_with(
         analyze,
     )?;
     Ok(StableReshardOutput {
-        images: sealed(&inputs.manifest, inputs.next_generation()?, children)?,
+        images: inputs.seal(children, request.vectors_only)?,
         source_cutoffs,
     })
 }
@@ -320,8 +320,8 @@ pub fn split_stable_logs_ranged(
     analyze: &mut Analyzer,
 ) -> Result<StableReshardOutput, String> {
     check_ranges(ranges, slot_offsets)?;
-    let inputs = SplitInputs::check(gens, "a ranged split", false)?;
-    let (replay, source_cutoffs) = replay_clocked(gens, vectors_only)?;
+    let mut inputs = SplitInputs::check(gens, "a ranged split", false)?;
+    let (replay, source_cutoffs) = replay_clocked(&mut inputs, gens, vectors_only)?;
     require_stable_keys(&replay)?;
     create_out_dir(out_dir)?;
     let partitions = distribute(replay, ranges.len(), |_, key| {
@@ -363,7 +363,7 @@ pub fn split_stable_logs_ranged(
         }
     }
     Ok(StableReshardOutput {
-        images: sealed(&inputs.manifest, inputs.next_generation()?, children)?,
+        images: inputs.seal(children, vectors_only)?,
         source_cutoffs,
     })
 }
@@ -462,5 +462,6 @@ pub fn merge(
     if vectors_only {
         child.parents_colocated = false;
     }
-    sealed(&manifests[0], max_generation + 1, vec![child])
+    let binding = binding.as_ref().filter(|_| !vectors_only);
+    sealed(&manifests[0], binding, max_generation + 1, vec![child])
 }

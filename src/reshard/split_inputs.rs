@@ -8,11 +8,12 @@ use crate::postings::{StoredBinding, StoredDerived};
 use crate::wal::{self, WalManifest};
 
 use super::child_build::{manifest_derived, ChildSchema};
+use super::child_catalog::sealed;
 use super::replay::{
     read_gen_manifest, read_gens_binding, replay_buckets, require_backend_config,
     require_complete_history, same_backend_config, Replay,
 };
-use super::{ColumnTables, WalCutoff};
+use super::{ChildImage, ColumnTables, ReshardOutput, WalCutoff};
 
 /// The checked inputs of a split: the first input's manifest (the
 /// children's provider state), the highest input generation, and the
@@ -57,6 +58,17 @@ impl SplitInputs {
             columns: self.tables.as_ref().map(|(_, columns)| columns),
             ..ChildSchema::default()
         }
+    }
+
+    /// The built children as sealed catalogs, bound like the inputs unless
+    /// the replay left the documents behind.
+    pub(super) fn seal(
+        &self,
+        children: Vec<ChildImage>,
+        vectors_only: bool,
+    ) -> Result<ReshardOutput, String> {
+        let binding = self.binding.as_ref().filter(|_| !vectors_only);
+        sealed(&self.manifest, binding, self.next_generation()?, children)
     }
 
     /// One past the highest input generation.
@@ -110,9 +122,31 @@ pub(super) fn create_out_dir(out_dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("mkdir {}: {error}", out_dir.display()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once on this thread, right before its next replay fixes the
+    /// clock of an input.
+    pub(super) static BEFORE_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The clock the log of `gen` has reached.
+fn reached_clock(gen: &Path) -> Result<u64, String> {
+    #[cfg(test)]
+    if let Some(step) = BEFORE_CUTOFF.take() {
+        step();
+    }
+    let clocked = wal::read_clocked_records(gen, 0)
+        .map_err(|error| format!("clocked replay {}: {error}", gen.display()))?;
+    Ok(clocked.last().map_or(0, |record| record.clock))
+}
+
 /// Every input replayed whole into one replay, with the clock each
 /// input's log had reached: a live catch-up resumes strictly after it.
+/// A source that still takes writes can bind after `inputs` was checked,
+/// so `inputs` takes the binding again once the cutoffs are fixed.
 pub(super) fn replay_clocked(
+    inputs: &mut SplitInputs,
     gens: &[PathBuf],
     vectors_only: bool,
 ) -> Result<(Replay, Vec<WalCutoff>), String> {
@@ -120,11 +154,9 @@ pub(super) fn replay_clocked(
     let mut replay = Replay::default();
     for gen in gens {
         let current = read_gen_manifest(gen)?;
-        let clocked = wal::read_clocked_records(gen, 0)
-            .map_err(|error| format!("clocked replay {}: {error}", gen.display()))?;
         cutoffs.push(WalCutoff {
             generation: current.generation,
-            high_watermark: clocked.last().map_or(0, |record| record.clock),
+            high_watermark: reached_clock(gen)?,
         });
         replay_buckets(
             gen,
@@ -136,6 +168,7 @@ pub(super) fn replay_clocked(
         )?;
     }
     replay.compact();
+    inputs.binding = read_gens_binding(gens)?;
     Ok((replay, cutoffs))
 }
 

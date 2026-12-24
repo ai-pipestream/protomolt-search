@@ -89,6 +89,7 @@ impl NodeServiceImpl {
             dim,
             bits_per_dimension: bit_width,
             slot_offset: self.config.slot_offset,
+            slot_limit: self.config.slot_limit,
             bm25_docs,
             bm25_building: false,
             ingest_active: self.ingest_busy.load(std::sync::atomic::Ordering::Acquire),

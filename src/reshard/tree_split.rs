@@ -226,6 +226,7 @@ pub fn tree_shard_map_toml(
                 addr: "TODO".to_string(),
                 replica: None,
                 slot_offset: image.slot_offset,
+                slot_limit: None,
                 hash_lo: Some(image.hash_lo),
                 hash_hi: Some(image.hash_hi),
                 placement: Some(child.code as u64),

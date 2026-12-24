@@ -112,17 +112,8 @@ fn config(index_path: PathBuf) -> NodeConfig {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
-    install_client_tls(Some(client_tls()));
-    let dir = tempdir("https");
-    let source =
-        serve_tls_node(NodeServiceImpl::open(config(dir.join("source.tv")), None).unwrap()).await;
-    let endpoint = Endpoint::from_shared(source.clone())
-        .unwrap()
-        .tls_config(client_tls().client_config().unwrap())
-        .unwrap();
-    let mut client = NodeServiceClient::new(endpoint.connect_lazy());
+/// Write 400 documents and their 128-dimension vectors, then flush.
+async fn write_and_flush_400_rows(client: &mut NodeServiceClient<tonic::transport::Channel>) {
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
         for i in 0..400 {
@@ -150,13 +141,9 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
     let corpus = pipestream_search::harness::unit_vectors(400, 128, 0x5EED_CA11);
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus,
-            dim: 128,
-        })
-        .await
-        .unwrap();
+        tx.send(AddVectorsRequest::vectors_only(corpus, 128))
+            .await
+            .unwrap();
     });
     assert_eq!(
         client
@@ -175,6 +162,59 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
             .into_inner()
             .written
     );
+}
+
+/// A repository served under another CA's certificate fails the handshake
+/// with a message naming the certificate, and the wrong bearer over TLS is
+/// refused as unauthenticated.
+async fn check_foreign_ca_and_wrong_bearer(target: &str, repo_dir: &std::path::Path, port: u16) {
+    // A repository under a certificate from another CA fails the
+    // handshake, and the refusal names the certificate, not a status.
+    let foreign = FileServer::new(repo_dir.to_path_buf(), None, false);
+    let foreign_port = serve_tls_files(foreign, "other-client.pem", "other-client.key.pem").await;
+    let error = install_snapshot_from(
+        target,
+        InstallSnapshotFromRequest {
+            source: Some(Source::Url(format!("https://localhost:{foreign_port}"))),
+            expected_manifest_sha256: String::new(),
+            bearer_token: String::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), Code::Unavailable);
+    let message = error.message().to_ascii_lowercase();
+    assert!(
+        !message.contains("http ") && message.contains("certificate"),
+        "{}",
+        error.message()
+    );
+    // The wrong bearer over TLS is the same 401 as over plain HTTP.
+    let error = install_snapshot_from(
+        target,
+        InstallSnapshotFromRequest {
+            source: Some(Source::Url(format!("https://localhost:{port}"))),
+            expected_manifest_sha256: String::new(),
+            bearer_token: "wrong".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), Code::Unauthenticated);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
+    install_client_tls(Some(client_tls()));
+    let dir = tempdir("https");
+    let source =
+        serve_tls_node(NodeServiceImpl::open(config(dir.join("source.tv")), None).unwrap()).await;
+    let endpoint = Endpoint::from_shared(source.clone())
+        .unwrap()
+        .tls_config(client_tls().client_config().unwrap())
+        .unwrap();
+    let mut client = NodeServiceClient::new(endpoint.connect_lazy());
+    write_and_flush_400_rows(&mut client).await;
     let repo_dir = dir.join("repo");
     let export = export_snapshot(&source, &repo_dir).await.unwrap();
     let manifest = RepositoryManifest::from_pb(export.manifest.as_ref().unwrap()).unwrap();
@@ -216,38 +256,6 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
     .unwrap()
     .into_inner();
     assert_eq!(health.document_slots, 400);
-    // A repository under a certificate from another CA fails the
-    // handshake, and the refusal names the certificate, not a status.
-    let foreign = FileServer::new(repo_dir.clone(), None, false);
-    let foreign_port = serve_tls_files(foreign, "other-client.pem", "other-client.key.pem").await;
-    let error = install_snapshot_from(
-        &target,
-        InstallSnapshotFromRequest {
-            source: Some(Source::Url(format!("https://localhost:{foreign_port}"))),
-            expected_manifest_sha256: String::new(),
-            bearer_token: String::new(),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code(), Code::Unavailable);
-    let message = error.message().to_ascii_lowercase();
-    assert!(
-        !message.contains("http ") && message.contains("certificate"),
-        "{}",
-        error.message()
-    );
-    // The wrong bearer over TLS is the same 401 as over plain HTTP.
-    let error = install_snapshot_from(
-        &target,
-        InstallSnapshotFromRequest {
-            source: Some(Source::Url(format!("https://localhost:{port}"))),
-            expected_manifest_sha256: String::new(),
-            bearer_token: "wrong".into(),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code(), Code::Unauthenticated);
+    check_foreign_ca_and_wrong_bearer(&target, &repo_dir, port).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

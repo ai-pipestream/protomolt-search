@@ -204,8 +204,8 @@ pub fn split_placement_logs_with(
     analyze: &mut Analyzer,
 ) -> Result<PlacementReshardOutput, String> {
     request.check()?;
-    let inputs = SplitInputs::check(request.gens, "a placement split", false)?;
-    let (replay, source_cutoffs) = replay_clocked(request.gens, request.vectors_only)?;
+    let mut inputs = SplitInputs::check(request.gens, "a placement split", false)?;
+    let (replay, source_cutoffs) = replay_clocked(&mut inputs, request.gens, request.vectors_only)?;
     create_out_dir(request.out_dir)?;
     let mut codes: BTreeMap<u64, Option<i64>> = BTreeMap::new();
     for (id, document) in &replay.documents {
@@ -236,7 +236,7 @@ pub fn split_placement_logs_with(
         }
     }
     Ok(PlacementReshardOutput {
-        images: super::child_catalog::sealed(&inputs.manifest, inputs.next_generation()?, out)?,
+        images: inputs.seal(out, request.vectors_only)?,
         source_cutoffs,
         ranges: request.children.to_vec(),
         default_child: request.default_child,

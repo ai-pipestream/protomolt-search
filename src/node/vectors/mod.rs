@@ -1,6 +1,7 @@
 //! Vector backend configuration, Matryoshka tier rescoring, and batch entry.
 
 mod batch;
+mod request;
 mod splade;
 
 use crate::node::*;

@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use tonic::Status;
 
 use crate::control_plane::state::{
-    ActionSpec, StoredAction, StoredNodeState, StoredReplica, StoredRole, StoredState,
+    ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica, StoredRole,
+    StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -78,6 +79,7 @@ impl DurableControlPlane {
             hash_lo: shard.hash_lo,
             hash_hi: shard.hash_hi,
             reason: spec.reason.to_string(),
+            child_slot_ranges: spec.child_slot_ranges,
         });
         Ok(())
     }
@@ -197,6 +199,7 @@ impl DurableControlPlane {
                 } else {
                     "replication deficit"
                 },
+                child_slot_ranges: Vec::new(),
             },
         )
     }
@@ -239,6 +242,29 @@ impl DurableControlPlane {
         let Some(target_generation) = primary.generation.checked_add(1) else {
             return Ok(());
         };
+        let mut child_slot_ranges = Vec::new();
+        if kind == PlacementActionKind::SplitShard {
+            let queued = state.actions.iter().any(|action| {
+                action.kind == kind as i32
+                    && action.shard_id == primary.shard_id
+                    && action.target_node_id == primary.node_id
+            });
+            if queued {
+                return Ok(());
+            }
+            match reserve_split_ranges(state, primary) {
+                Ok(ranges) => child_slot_ranges = ranges,
+                Err(reason) => {
+                    eprintln!("warning: control plane: {reason}");
+                    state.refused.push(StoredRefusal {
+                        shard_id: primary.shard_id.clone(),
+                        kind: kind as i32,
+                        reason,
+                    });
+                    return Ok(());
+                }
+            }
+        }
         Self::push_action(
             state,
             primary,
@@ -249,7 +275,57 @@ impl DurableControlPlane {
                 target_node_id: primary.node_id.clone(),
                 target_generation,
                 reason,
+                child_slot_ranges,
             },
         )
     }
+}
+
+/// The two children's id ranges for a split of `primary`: above every
+/// recorded shard's limit and every range a queued split holds, each a
+/// span of the source's rows rounded up to a mebi. Refused, naming them,
+/// while any recorded shard states no limit, since its ids could grow
+/// into the children's ranges.
+fn reserve_split_ranges(
+    state: &StoredState,
+    primary: &StoredReplica,
+) -> Result<Vec<(u64, u64)>, String> {
+    let unlimited: BTreeSet<&str> = state
+        .replicas
+        .values()
+        .filter(|replica| replica.slot_limit.is_none())
+        .map(|replica| replica.shard_id.as_str())
+        .collect();
+    if !unlimited.is_empty() {
+        let names: Vec<String> = unlimited.iter().map(|id| format!("{id:?}")).collect();
+        return Err(format!(
+            "split of shard {:?} not queued: shard(s) {} state no slot limit, so their ids \
+             could grow into the children's ranges; give every shard a slot_limit \
+             (docs/cluster-control.md, \"Shard split\")",
+            primary.shard_id,
+            names.join(", ")
+        ));
+    }
+    let reserved = state
+        .actions
+        .iter()
+        .flat_map(|action| action.child_slot_ranges.iter().map(|range| range.1));
+    let known_top = state
+        .replicas
+        .values()
+        .filter_map(|replica| replica.slot_limit)
+        .chain(reserved)
+        .max()
+        .unwrap_or(0);
+    let span = primary.rows.saturating_add(1).div_ceil(1 << 20).max(1) << 20;
+    let ranges = known_top.div_ceil(span).checked_mul(span).and_then(|base| {
+        let middle = base.checked_add(span)?;
+        Some(vec![(base, middle), (middle, middle.checked_add(span)?)])
+    });
+    ranges.ok_or_else(|| {
+        format!(
+            "split of shard {:?} not queued: no id range of {span} ids is left above {known_top}",
+            primary.shard_id
+        )
+    })
 }

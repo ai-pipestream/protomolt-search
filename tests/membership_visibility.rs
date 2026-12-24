@@ -43,11 +43,10 @@ async fn seed(client: &mut NodeServiceClient<Channel>, rows: usize) {
             .await
             .unwrap();
         client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                dim: 16,
-                vectors: vector.to_vec(),
-            }]))
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                vector.to_vec(),
+                16,
+            )]))
             .await
             .unwrap();
     }
@@ -240,11 +239,9 @@ async fn vector_only_rows_have_no_authorized_document_membership() {
         .await
         .unwrap();
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            dim: 16,
-            vectors,
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            vectors, 16,
+        )]))
         .await
         .unwrap();
     let all = client

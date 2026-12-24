@@ -163,11 +163,10 @@ async fn spawn_selective_node(
         .await
         .unwrap();
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: slice.to_vec(),
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            slice.to_vec(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
     (addr, h)

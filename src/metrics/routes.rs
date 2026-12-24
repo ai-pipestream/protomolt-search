@@ -27,6 +27,7 @@ pub enum Route {
     QuantileCounts,
     GetDocuments,
     ResolveParents,
+    ExpandParents,
     AddDocuments,
     AddVectors,
     IngestMapped,
@@ -107,7 +108,7 @@ pub enum Route {
 /// Route names as they appear in the `rpc` label, parallel to the
 /// counter tables, with whether the route answers with a response
 /// stream (and so reports two latency phases).
-pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 79] = [
+pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 80] = [
     (Route::SearchShard, "search_shard", true),
     (Route::StreamSearch, "stream_search", true),
     (Route::BrowseShard, "browse_shard", false),
@@ -128,6 +129,7 @@ pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 79] = [
     (Route::QuantileCounts, "quantile_counts", false),
     (Route::GetDocuments, "get_documents", false),
     (Route::ResolveParents, "resolve_parents", false),
+    (Route::ExpandParents, "expand_parents", false),
     (Route::AddDocuments, "add_documents", false),
     (Route::AddVectors, "add_vectors", false),
     (Route::IngestMapped, "ingest_mapped", false),

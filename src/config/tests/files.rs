@@ -53,6 +53,7 @@ slot_offset = 0
 listen = "0.0.0.0:50052"
 index = "/data/shard-1.tv"
 slot_offset = 20000
+slot_limit = 40000
 "#,
     );
     let cfg = parse(&args(&[&config_flag(&path)])).unwrap();
@@ -66,6 +67,8 @@ slot_offset = 20000
     assert_eq!(cfg.shards.len(), 2);
     assert_eq!(cfg.shards[1].listen.port(), 50052);
     assert_eq!(cfg.shards[1].slot_offset, 20000);
+    assert_eq!(cfg.shards[0].slot_limit, None);
+    assert_eq!(cfg.shards[1].slot_limit, Some(40000));
     assert_eq!(
         cfg.shards[1].index_path.as_deref(),
         Some(std::path::Path::new("/data/shard-1.tv"))
@@ -492,4 +495,31 @@ fn the_embedding_stated_twice_by_table_and_flags_is_refused() {
     let _ = std::fs::remove_file(path);
     let error = result.unwrap_err();
     assert!(error.contains("stated twice"), "{error}");
+}
+
+#[test]
+fn a_shard_map_with_overlapping_slot_ranges_is_refused() {
+    let map = |second_offset: u64| {
+        let text = format!(
+            "[[shards]]\naddr = \"host-a:50051\"\nreplica = \"host-a2:50051\"\n\
+             slot_offset = 0\nslot_limit = 100\n\n\
+             [[shards]]\naddr = \"host-b:50051\"\nslot_offset = {second_offset}\n\
+             slot_limit = 200\n"
+        );
+        let path = temp_file("pipestream_search_slot_ranges", &text);
+        let map = crate::config::load_shard_map(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        map
+    };
+    let adjacent = map(100);
+    assert_eq!(adjacent.shards[0].slot_limit, Some(100));
+    crate::coordinator::check_shard_map(&adjacent).unwrap();
+    let error = crate::coordinator::check_shard_map(&map(50)).unwrap_err();
+    assert!(
+        error.contains(
+            "shard map entry 1 (host-b:50051) starts at id 50, inside the range 0..100 of \
+             shard map entry 0 (host-a:50051)"
+        ),
+        "{error}"
+    );
 }
