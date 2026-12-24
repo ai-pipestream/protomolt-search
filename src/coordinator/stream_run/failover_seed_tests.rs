@@ -20,6 +20,17 @@ fn seeded_filters(cap: f32) -> RequestFilters {
     }
 }
 
+fn seeded_query(filters: &RequestFilters) -> StreamQuery<'_> {
+    StreamQuery {
+        request_id: "seeded-failover",
+        vector: &[1.0],
+        k: 3,
+        initial_floor: None,
+        filters,
+        collapse: false,
+    }
+}
+
 fn seed_rows(shard: u32, rows: &[(u64, f32, &[u8])]) -> ShardDone {
     let hits = rows
         .iter()
@@ -35,17 +46,6 @@ fn seed_rows(shard: u32, rows: &[(u64, f32, &[u8])]) -> ShardDone {
         ..Default::default()
     };
     (shard, 0.0, done)
-}
-
-fn seeded_query(filters: &RequestFilters) -> StreamQuery<'_> {
-    StreamQuery {
-        request_id: "seeded-failover",
-        vector: &[1.0],
-        k: 3,
-        initial_floor: None,
-        filters,
-        collapse: false,
-    }
 }
 
 /// doc-0 on shard 0, doc-a and doc-b on shard 1.
@@ -222,4 +222,30 @@ async fn a_replica_that_wins_a_race_leaves_no_seed_row_of_the_primary_beside_its
         };
         assert_eq!(reasons, expected, "primary_fails={primary_fails}");
     }
+}
+
+/// A shard scanned on the replica that answered its seed fails over to its
+/// primary. When that fails too, each error is told as its own copy's.
+#[tokio::test]
+async fn a_replica_scanned_first_and_its_primary_are_told_of_by_their_own_errors() {
+    let coordinator = scoped(true);
+    let filters = seeded_filters(0.80_f32.next_down());
+    let (mut run, shards) = two_shard_run(seeded_query(&filters));
+    run.completion.by_replica[1] = true;
+    run.fanout.answer_with_replica(1);
+    run.set_rows_aside(1, &Status::unavailable("the replica is away"));
+    let primary = Err(Status::unavailable("the primary is away"));
+    shards.replies.send((REPLICA_OF_1, primary)).await.unwrap();
+    let whole = Ok(Some(certified_scan(0)));
+    shards.replies.send((PRIMARY_OF_0, whole)).await.unwrap();
+    run.collect(&coordinator).await.unwrap();
+    run.finish(&coordinator).await.unwrap();
+    let outcome = coordinator.request_outcome().unwrap();
+    let [issue] = outcome.issues.as_slice() else {
+        panic!("{:?}", outcome.issues);
+    };
+    let (primary, replica) = issue.detail.split_once("replica failed").unwrap();
+    assert!(primary.contains("primary failed"), "{}", issue.detail);
+    assert!(primary.contains("the primary is away"), "{}", issue.detail);
+    assert!(replica.contains("the replica is away"), "{}", issue.detail);
 }

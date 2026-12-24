@@ -39,6 +39,8 @@ mod composite_shape;
 mod cursor;
 mod dense;
 mod dense_targets;
+mod document;
+mod document_group;
 mod entry;
 mod ids;
 mod lexical;

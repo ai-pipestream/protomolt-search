@@ -306,11 +306,7 @@ async fn resume_shard(
         let values = vf.await??;
         let batches: Vec<AddVectorsRequest> = values
             .chunks(512 * dim)
-            .map(|batch| AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: batch.to_vec(),
-                dim: dim as u32,
-            })
+            .map(|batch| AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
             .collect();
         let response = client
             .add_vectors(tokio_stream::iter(batches))
@@ -348,21 +344,16 @@ async fn send_vectors_only(
         for _ in 0..n {
             batch.extend(emb.next_vector().map_err(|e| e.to_string())?);
             if batch.len() == 512 * dim {
-                tx.blocking_send(AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    vectors: std::mem::replace(&mut batch, Vec::with_capacity(512 * dim)),
-                    dim: dim as u32,
-                })
+                tx.blocking_send(AddVectorsRequest::vectors_only(
+                    std::mem::replace(&mut batch, Vec::with_capacity(512 * dim)),
+                    dim as u32,
+                ))
                 .map_err(|e| e.to_string())?;
             }
         }
         if !batch.is_empty() {
-            tx.blocking_send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: batch,
-                dim: dim as u32,
-            })
-            .map_err(|e| e.to_string())?;
+            tx.blocking_send(AddVectorsRequest::vectors_only(batch, dim as u32))
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     });
@@ -449,11 +440,7 @@ async fn send_block(
     }
     let batches: Vec<AddVectorsRequest> = vectors
         .chunks(512 * dim)
-        .map(|batch| AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: batch.to_vec(),
-            dim: dim as u32,
-        })
+        .map(|batch| AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
         .collect();
     let response = client
         .add_vectors(tokio_stream::iter(batches))

@@ -30,6 +30,24 @@ heap tail adopts the generation binding. Removing the final deleted segment
 preserves the binding by publishing format 2; removing live rows without
 replacement outputs refuses.
 
+A split or merge publishes its inputs' binding in every child's catalog, a
+child without rows and a placement tree's empty leaf included. Two kinds of
+children stay unbound, because no document store with a binding is written for
+them: a child that received vectors but no document, and every child of a run
+that replays the vectors only.
+
+A log that starts over a bound shard without rows counts as the shard's whole
+history, so a later split or a replica must find the binding in it, ahead of
+the rows. A node that opens such a shard over a log without a `Bind` record
+appends one and syncs it before it serves. That is the last thing the open
+does to the log, after every check, so a refused open adds no record. An open
+that cannot write or sync the record cuts `markers.wal` back to its earlier
+length and refuses; if the cut fails too, the refusal says so. A record that
+is already in the log is synced again, because the process that wrote it may
+have ended before its own sync. Only a bound shard without rows pays that
+sync. An installed snapshot without rows starts the receiver's log with the
+record as well.
+
 Node compaction retains the binding in the rewritten WAL and resulting image
 or catalog even when every row is deleted. The closing flush replaces the
 retired FP32 sidecar with an empty one and saves the empty provider image, so

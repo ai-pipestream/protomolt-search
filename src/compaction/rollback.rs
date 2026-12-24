@@ -88,16 +88,13 @@ pub(super) fn roll_back_own_cutover(index_path: &Path) {
     recover_interrupted(index_path).unwrap_or_else(|reason| panic!("{reason}"));
 }
 
-/// Retire the copies a cutover left without a marker: a commit whose
-/// retire failed, an install refused before its marker, or a rollback cut
-/// short past its marker left them, and nothing reads them. The open runs
-/// this last, once everything it serves has opened, so a refused open
-/// leaves them. The marker's directory is synced before a copy goes, so a
-/// marker removal that has not reached disk cannot come back without the
-/// copy its rollback needs. Refuses, having removed nothing, while a commit
-/// is unsettled or a marker is there, and when it cannot check a copy or
-/// sync; a copy it cannot remove is only logged.
-pub(crate) fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
+/// The copies a cutover left without a marker, for [`retire_copies`]: a
+/// commit whose retire failed, an install refused before its marker, or a
+/// rollback cut short past its marker left them, and nothing reads them.
+/// The marker's directory is synced first, so a marker removal that has not
+/// reached disk cannot come back without the copy its rollback needs. Refuses
+/// while a commit is unsettled or a marker is there, or a check or sync fails.
+pub(crate) fn retirable_copies(index_path: &Path) -> Result<Vec<PathBuf>, String> {
     super::refuse_unsettled(index_path)?;
     let path = marker_path(index_path);
     if entry_present(&path)? {
@@ -117,7 +114,7 @@ pub(crate) fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
         }
     }
     if present.is_empty() {
-        return Ok(());
+        return Ok(present);
     }
     super::settlement::sync_marker_parent(&path).map_err(|error| {
         let dir = path
@@ -129,10 +126,15 @@ pub(crate) fn retire_leftover_copies(index_path: &Path) -> Result<(), String> {
             dir.display()
         )
     })?;
-    for copy in &present {
+    Ok(present)
+}
+
+/// Remove copies [`retirable_copies`] found. The open does this last, once
+/// everything it serves has opened, so a refused open leaves them.
+pub(crate) fn retire_copies(copies: &[PathBuf]) {
+    for copy in copies {
         retire_copy(copy);
     }
-    Ok(())
 }
 
 /// Remove a copy no marker names. Only logged on failure: the next open

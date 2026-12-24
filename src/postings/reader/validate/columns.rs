@@ -9,8 +9,9 @@ use super::super::super::format::{
     COLUMN_KIND_I64_PRESENT, COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET,
     COLUMN_KIND_MAP_I64, COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS,
     COLUMN_KIND_SENTENCES, COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64,
-    COLUMN_KIND_VECTOR_BINDING, DERIVED_ENTRY_NAME, POSITIONS_ENTRY_PREFIX,
-    POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SOURCES_ENTRY_NAME, SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_VECTOR_BINDING, COLUMN_KIND_VECTOR_SPAN, DERIVED_ENTRY_NAME,
+    POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SOURCES_ENTRY_NAME,
+    SPLADE_ENTRY_PREFIX,
 };
 use super::{invalid, MapView};
 
@@ -27,6 +28,8 @@ pub(super) struct V7Columns {
     pub(super) sentences: Vec<(Vec<u8>, u64, u64)>,
     pub(super) pos_lengths: Vec<(Vec<u8>, u64, u64)>,
     pub(super) splades: Vec<(Vec<u8>, u64, u64)>,
+    /// Per vector field: its name and the offset of its span section.
+    pub(super) vector_spans: Vec<(Vec<u8>, u64)>,
     pub(super) source_section: Option<(u64, u64)>,
     pub(super) integer_maps: Vec<(u8, u64, u64)>,
     pub(super) tail_sections_start: u64,
@@ -79,6 +82,7 @@ impl V7Columns {
             .first()
             .map(|p| p.1)
             .or_else(|| self.splades.first().map(|s| s.1))
+            .or_else(|| self.vector_spans.first().map(|s| s.1))
             .unwrap_or(file_len);
         self.integer_maps_end = self
             .source_section
@@ -322,6 +326,20 @@ impl V7Columns {
         let i = ctx.col_idx;
         let base = ctx.base;
         match ctx.kind {
+            COLUMN_KIND_VECTOR_SPAN => {
+                let field = ctx
+                    .col_name
+                    .strip_prefix(crate::postings::columns::VECTOR_SPAN_PREFIX.as_bytes())
+                    .filter(|field| !field.is_empty())
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "column {i}: kind {COLUMN_KIND_VECTOR_SPAN} must be named {}<field>",
+                            crate::postings::columns::VECTOR_SPAN_PREFIX
+                        ))
+                    })?;
+                self.vector_spans.push((field.to_vec(), view.u64_at(base)?));
+                Ok(base + 8)
+            }
             COLUMN_KIND_SOURCES => {
                 if ctx.col_name != SOURCES_ENTRY_NAME.as_bytes() {
                     return Err(invalid("invalid source entry name"));

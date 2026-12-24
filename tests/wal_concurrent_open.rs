@@ -61,6 +61,7 @@ fn manifest() -> WalManifest {
         derived_fingerprint: String::new(),
         derived: Vec::new(),
         columns: None,
+        vector_field: String::new(),
     }
 }
 

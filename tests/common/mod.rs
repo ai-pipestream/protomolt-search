@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod fanout;
 pub mod faulty_node;
 pub mod files;
+pub mod in_process_node;
 pub mod mock;
 pub mod policy;
 pub mod sealed_bm25;

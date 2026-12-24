@@ -341,6 +341,29 @@ async fn split_reconstructs_parent_topk() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A full-history manifest at `DIM` with `bucket_count` buckets, generation
+/// 0 and no backend configuration yet.
+fn bare_manifest(bucket_count: u32) -> pipestream_search::wal::WalManifest {
+    pipestream_search::wal::WalManifest {
+        collection: String::new(),
+        dim: DIM as u32,
+        vector_backend: String::new(),
+        vector_config_format: String::new(),
+        vector_config_payload: Vec::new(),
+        slot_offset: 0,
+        generation: 0,
+        bucket_bits: bucket_count.trailing_zeros(),
+        bucket_count,
+        preexisting_vectors: 0,
+        preexisting_documents: 0,
+        format_version: pipestream_search::wal::FORMAT_VERSION,
+        derived_fingerprint: String::new(),
+        derived: Vec::new(),
+        columns: None,
+        vector_field: String::new(),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn merge_reproduces_monolithic() {
     let dir = tempdir("merge");
@@ -392,8 +415,16 @@ async fn merge_reproduces_monolithic() {
         .enumerate()
         .all(|(i, &id)| id == i as u64));
 
+    check_merged_vectors(child, &corpus, &shift, &scale);
+    check_merged_bm25(&analysis_addr, child);
+    check_mismatched_merges_refused(&dir, &generations[0], &analysis_addr, &shift, &scale);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The merged vector image answers the monolithic reference's top-k.
+fn check_merged_vectors(child: &reshard::ChildImage, corpus: &[f32], shift: &[f32], scale: &[f32]) {
     // Vector side: merged image == monolithic reference, bitwise.
-    let reference = build_monolithic(&corpus, DIM, BIT_WIDTH, &shift, &scale);
+    let reference = build_monolithic(corpus, DIM, BIT_WIDTH, shift, scale);
     let mut merged = VectorIndex::load(
         EMBEDDED_TURBOVEC,
         &common::catalog::segment_vector(&child.vector_path, 0),
@@ -408,12 +439,15 @@ async fn merge_reproduces_monolithic() {
             "query {q}: merge changed the top-k"
         );
     }
+}
 
+/// The merged BM25 image answers a reference store's top-k, bitwise.
+fn check_merged_bm25(analysis_addr: &str, child: &reshard::ChildImage) {
     // BM25 side: the merged image's store answers the same doc set as a
     // reference store built from the same documents (ids are the
     // identity here, scores bitwise under identical stats).
     let mut reference_store = Bm25Store::new();
-    let mut analyze = replay_analyzer(&analysis_addr);
+    let mut analyze = replay_analyzer(analysis_addr);
     for i in 0..DOCS {
         let text = doc_text(i);
         let analyzed = analyze_one(&mut analyze, &text);
@@ -438,36 +472,30 @@ async fn merge_reproduces_monolithic() {
         .map(|d| (d.doc_id, d.score.to_bits()))
         .collect();
     assert_eq!(got, expected, "merge changed the BM25 doc set");
+}
 
+/// Merging generations with a different calibration or bucket count is
+/// refused.
+fn check_mismatched_merges_refused(
+    dir: &Path,
+    generation: &Path,
+    analysis_addr: &str,
+    shift: &[f32],
+    scale: &[f32],
+) {
     // Merge across calibrations or bucket geometries is rejected. Craft
     // generations by hand: one with a perturbed calibration, one with a
     // different bucket count (cheap proxies for differently-built shards).
     let craft_gen = |name: &str, bucket_count: u32, perturb: bool| {
         let wal_root = dir.join(name);
-        let mut manifest = pipestream_search::wal::WalManifest {
-            collection: String::new(),
-            dim: DIM as u32,
-            vector_backend: String::new(),
-            vector_config_format: String::new(),
-            vector_config_payload: Vec::new(),
-            slot_offset: 0,
-            generation: 0,
-            bucket_bits: bucket_count.trailing_zeros(),
-            bucket_count,
-            preexisting_vectors: 0,
-            preexisting_documents: 0,
-            format_version: pipestream_search::wal::FORMAT_VERSION,
-            derived_fingerprint: String::new(),
-            derived: Vec::new(),
-            columns: None,
-        };
+        let mut manifest = bare_manifest(bucket_count);
         let shift: Vec<f32> = if perturb {
             shift.iter().map(|x| x + 1.0).collect()
         } else {
-            shift.clone()
+            shift.to_vec()
         };
         manifest.set_backend_config(
-            pipestream_search::vector::embedded_turbovec_config(BIT_WIDTH, &shift, &scale).unwrap(),
+            pipestream_search::vector::embedded_turbovec_config(BIT_WIDTH, &shift, scale).unwrap(),
         );
         let mut writer = pipestream_search::wal::WalWriter::create(&wal_root, manifest).unwrap();
         writer
@@ -480,29 +508,28 @@ async fn merge_reproduces_monolithic() {
     };
     let bad_calibration = craft_gen("other-cal.wal", 64, true);
     let bad = reshard::merge(
-        &[generations[0].clone(), bad_calibration],
+        &[generation.to_path_buf(), bad_calibration],
         &dir.join("bad-cal"),
         None,
         false,
         None,
-        &mut replay_analyzer(&analysis_addr),
+        &mut replay_analyzer(analysis_addr),
     );
     assert!(bad.is_err(), "mixed calibrations must be rejected");
     let bad_buckets = craft_gen("other-buckets.wal", 32, false);
     let bad = reshard::merge(
-        &[generations[0].clone(), bad_buckets],
+        &[generation.to_path_buf(), bad_buckets],
         &dir.join("bad-buckets"),
         None,
         false,
         None,
-        &mut replay_analyzer(&analysis_addr),
+        &mut replay_analyzer(analysis_addr),
     );
     let err = match bad {
         Ok(_) => panic!("mismatched bucket counts must be rejected"),
         Err(e) => e,
     };
     assert!(err.contains("bucket"), "{err}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Split with N == bucket_count: every child owns exactly one bucket
@@ -624,21 +651,9 @@ async fn split_finer_than_buckets_repartitions() {
 fn reshard_refuses_a_log_with_preexisting_state() {
     let dir = tempdir("preexisting");
     let mut manifest = pipestream_search::wal::WalManifest {
-        collection: String::new(),
-        dim: DIM as u32,
-        vector_backend: String::new(),
-        vector_config_format: String::new(),
-        vector_config_payload: Vec::new(),
-        slot_offset: 0,
         generation: 1,
-        bucket_bits: 2,
-        bucket_count: 4,
         preexisting_vectors: 123,
-        preexisting_documents: 0,
-        format_version: pipestream_search::wal::FORMAT_VERSION,
-        derived_fingerprint: String::new(),
-        derived: Vec::new(),
-        columns: None,
+        ..bare_manifest(4)
     };
     manifest.set_backend_config(
         pipestream_search::vector::embedded_turbovec_config(BIT_WIDTH, &[0.0; DIM], &[1.0; DIM])
@@ -673,23 +688,7 @@ fn segmented_replay_refuses_a_foreign_batch_that_straddles_buckets() {
     let calibration = unit_vectors(32, DIM, 0xBADD_BA7C);
     let config =
         VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH, &calibration).unwrap();
-    let mut manifest = pipestream_search::wal::WalManifest {
-        collection: String::new(),
-        dim: DIM as u32,
-        vector_backend: String::new(),
-        vector_config_format: String::new(),
-        vector_config_payload: Vec::new(),
-        slot_offset: 0,
-        generation: 0,
-        bucket_bits: 2,
-        bucket_count: 4,
-        preexisting_vectors: 0,
-        preexisting_documents: 0,
-        format_version: pipestream_search::wal::FORMAT_VERSION,
-        derived_fingerprint: String::new(),
-        derived: Vec::new(),
-        columns: None,
-    };
+    let mut manifest = bare_manifest(4);
     manifest.set_backend_config(config);
     let mut writer = pipestream_search::wal::WalWriter::create(&dir, manifest).unwrap();
     let first = (0u64..)

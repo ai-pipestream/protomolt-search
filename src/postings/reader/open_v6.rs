@@ -14,7 +14,8 @@ use super::super::format::{
     COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET, COLUMN_KIND_MAP_I64,
     COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_SENTENCES,
     COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING,
-    POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_VECTOR_SPAN, POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX,
+    SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
 };
 use super::{validate_structure_v6, Bm25Reader, FieldSlice, SortedNumbers};
 
@@ -59,6 +60,7 @@ impl Bm25Reader {
             integers: cols.integers,
             unsigned_integers: cols.unsigned_integers,
             geos: cols.geos,
+            vector_spans: cols.vector_spans,
             doc_count,
             lineages_off,
             text_index_off,
@@ -67,6 +69,7 @@ impl Bm25Reader {
             derived: cols.derived,
             source_section: cols.source_section,
             lineage_index: std::sync::OnceLock::new(),
+            parent_index: std::sync::OnceLock::new(),
             integrity: table,
             facet_rows: std::sync::OnceLock::new(),
             number_rows: SortedNumbers::default(),
@@ -142,6 +145,7 @@ struct DecodedV7Columns {
     integers: Vec<IntegerSlice>,
     unsigned_integers: Vec<UnsignedSlice>,
     geos: Vec<GeoSlice>,
+    vector_spans: Vec<(String, u64)>,
     binding: Option<StoredBinding>,
     derived: Option<StoredDerived>,
     source_section: Option<(u64, u64, crate::source_archive::SourceArchiveReader)>,
@@ -300,6 +304,14 @@ impl DecodedV7Columns {
     ) -> io::Result<usize> {
         let (name, kind, base) = entry;
         match kind {
+            COLUMN_KIND_VECTOR_SPAN => {
+                let field = name
+                    .strip_prefix(crate::postings::columns::VECTOR_SPAN_PREFIX)
+                    .expect("validation tied kind-20 entries to the prefix");
+                self.vector_spans
+                    .push((field.to_string(), u64_at(map, base)));
+                Ok(base + 8)
+            }
             COLUMN_KIND_POSITIONS => {
                 field_by_prefixed_name(fields, name, POSITIONS_ENTRY_PREFIX, kind).positions_off =
                     Some(u64_at(map, base));

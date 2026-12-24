@@ -51,6 +51,8 @@ pub(super) struct Run<'a> {
     pub(super) pool_aggregate: Option<crate::coordinator::CompiledAggregate>,
     pub(super) cursor: Option<Cursor>,
     pub(super) depths: Depths,
+    /// Document mode, when the collapse asks for whole documents.
+    pub(super) document: Option<super::document::DocumentPlan<'a>>,
 }
 
 impl Run<'_> {

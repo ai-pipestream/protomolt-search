@@ -70,7 +70,7 @@ impl NodeServiceImpl {
         validate_source_and_identity(&req.doc)?;
         // Invalidate before any fallible mutation, including builder/provider
         // creation; a refused append must not leave old files marked current.
-        guard.advance_stats_epoch();
+        guard.advance_stats_epoch_keeping_rows();
 
         let vector_tip = guard.index.as_ref().map_or(0, |i| i.len() as u32);
         let prepared_vector = self.prepare_mapped_vector(guard, req.vector, vector_tip)?;

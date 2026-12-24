@@ -11,7 +11,8 @@ use super::super::super::format::{
     COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET, COLUMN_KIND_MAP_I64,
     COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_SENTENCES,
     COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING,
-    POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_VECTOR_SPAN, POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX,
+    SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
 };
 use super::super::super::DocLineage;
 use super::super::{Bm25Store, FieldStore};
@@ -30,6 +31,7 @@ pub(super) struct V6ColumnMetas {
     pub(super) integers: Vec<(String, u64, bool)>,
     pub(super) unsigned_integers: Vec<(String, u64)>,
     pub(super) geos: Vec<(String, u64)>,
+    pub(super) vector_spans: Vec<(String, u64)>,
     positions: Vec<(String, u64)>,
     sentences: Vec<(String, u64)>,
     pos_lengths: Vec<(String, u64)>,
@@ -74,7 +76,7 @@ impl Bm25Store {
         Ok(Self {
             fields,
             texts,
-            lineages,
+            lineages: crate::postings::parent_rows::LineageColumn::from_rows(lineages),
             columns,
             sources,
         })
@@ -347,6 +349,15 @@ impl V6ColumnMetas {
                 self.splades
                     .push((field, view.u64_at(base)?, view.u64_at(base + 8)?));
                 Ok(base + 16)
+            }
+            COLUMN_KIND_VECTOR_SPAN => {
+                let field = strip_field_prefix(
+                    name,
+                    crate::postings::columns::VECTOR_SPAN_PREFIX,
+                    "kind-20 entry name lacks the vector-span: prefix",
+                )?;
+                self.vector_spans.push((field, view.u64_at(base)?));
+                Ok(base + 8)
             }
             COLUMN_KIND_BINDING
             | COLUMN_KIND_ANALYSIS_BINDING

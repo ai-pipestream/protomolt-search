@@ -45,8 +45,8 @@ impl ShardAnswered {
 
 /// The copies of a shard one pass asks.
 pub(in crate::coordinator) enum Copies {
-    /// The primary, and its replica when it has one.
-    Both(crate::link::NodeLink, Option<crate::link::NodeLink>),
+    /// Both of them, where the shard has two: the named one is asked first.
+    Both(Leg, crate::link::NodeLink, Option<crate::link::NodeLink>),
     /// One copy alone: the one whose answer an earlier pass could not keep
     /// under a floor of the other. With the other copy's error, when it had
     /// failed.
@@ -56,10 +56,11 @@ pub(in crate::coordinator) enum Copies {
 /// How one copy's attempt ended.
 type LegDone = Result<SearchShardDone, Status>;
 
-/// One shard's full query attempt: primary stream, hedged replica after
-/// `hedge_delay` (first answer wins), failover on primary error, all
-/// bounded by the shard timeout. An admitted read is pinned to the copy
-/// that answered its version read and comes here without a replica.
+/// One shard's full query attempt: the first copy's stream, hedged by the
+/// second's after `hedge_delay` (first answer wins), failover on an error of
+/// the first, all bounded by the shard timeout. An admitted read is pinned
+/// to the copy that answered its version read and comes here without a
+/// second one.
 pub(in crate::coordinator) async fn run_shard_with_hedge(
     shard: u32,
     copies: Copies,
@@ -70,25 +71,27 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
     let admitted = ctx.admission.is_some();
     let failed = FailedCopy::default();
     let attempt = async {
-        let (primary, replica) = match copies {
-            Copies::Both(primary, replica) => (primary, replica),
+        let (first, copy, second) = match copies {
+            Copies::Both(first, copy, second) => (first, copy, second),
             Copies::Alone(leg, copy, other_error) => {
                 let run = run_shard_stream((shard, leg), copy, ctx);
                 return awaited_alone(shard, &failed, (leg, run), other_error).await;
             }
         };
-        let primary_run = run_shard_stream((shard, Leg::Primary), primary, ctx.clone());
-        let Some(replica) = replica else {
-            let done = primary_run.await?;
-            return Ok(ShardAnswered::by(Leg::Primary, done, None));
+        let first_run = run_shard_stream((shard, first), copy, ctx.clone());
+        let Some(second) = second else {
+            return Ok(ShardAnswered::by(first, first_run.await?, None));
         };
-        let replica_run = run_shard_stream((shard, Leg::Replica), replica, ctx.clone());
+        let second_run = run_shard_stream((shard, first.other()), second, ctx.clone());
         match hedge_delay {
-            Some(delay) => hedged(shard, (primary_run, replica_run), delay, (&ctx, &failed)).await,
-            // Replica without a hedge delay: pure failover.
+            Some(delay) => {
+                let runs = (first_run, second_run);
+                hedged((shard, first), runs, delay, (&ctx, &failed)).await
+            }
+            // A second copy without a hedge delay: pure failover.
             None => {
-                let first = (Leg::Primary, primary_run.await);
-                settle(shard, &failed, first, replica_run).await
+                let ended = (first, first_run.await);
+                settle(shard, &failed, ended, second_run).await
             }
         }
     };
@@ -112,30 +115,31 @@ async fn until(
     by_deadline(deadline, attempt, late).await
 }
 
-/// Race the primary against a replica started after `delay`.
+/// Race the copy asked first against the other, started after `delay`.
 async fn hedged(
-    shard: u32,
-    (primary_run, replica_run): (impl Future<Output = LegDone>, impl Future<Output = LegDone>),
+    (shard, asked_first): (u32, Leg),
+    (first_run, second_run): (impl Future<Output = LegDone>, impl Future<Output = LegDone>),
     delay: Duration,
     (ctx, failed): (&ShardQueryCtx, &FailedCopy),
 ) -> Result<ShardAnswered, Status> {
-    tokio::pin!(primary_run, replica_run);
+    let hedge = asked_first.other();
+    tokio::pin!(first_run, second_run);
     tokio::select! {
-        // The primary ended before the hedge window: the replica is asked
-        // only when the primary failed.
-        first = &mut primary_run => {
-            return settle(shard, failed, (Leg::Primary, first), replica_run).await;
+        // The first copy ended before the hedge window: the second is asked
+        // only when the first failed.
+        ended = &mut first_run => {
+            return settle(shard, failed, (asked_first, ended), second_run).await;
         }
         _ = tokio::time::sleep(delay) => {}
     }
     ctx.hedges.fetch_add(1, AtomicOrdering::Relaxed);
     tokio::select! {
-        first = &mut primary_run => {
-            settle(shard, failed, (Leg::Primary, first), replica_run).await
+        ended = &mut first_run => {
+            settle(shard, failed, (asked_first, ended), second_run).await
         }
-        first = &mut replica_run => {
-            let answered = settle(shard, failed, (Leg::Replica, first), primary_run).await?;
-            if answered.by_replica {
+        ended = &mut second_run => {
+            let answered = settle(shard, failed, (hedge, ended), first_run).await?;
+            if answered.leg() == hedge {
                 ctx.hedge_wins.fetch_add(1, AtomicOrdering::Relaxed);
             }
             Ok(answered)

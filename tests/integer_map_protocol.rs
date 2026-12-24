@@ -31,6 +31,7 @@ fn manifest() -> WalManifest {
         derived_fingerprint: String::new(),
         derived: vec![],
         columns: None,
+        vector_field: String::new(),
     }
 }
 fn document() -> pb::AddDocumentsRequest {

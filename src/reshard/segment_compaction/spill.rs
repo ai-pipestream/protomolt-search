@@ -119,6 +119,7 @@ pub(super) fn spill_manifest(
         derived_fingerprint: String::new(),
         derived: Vec::new(),
         columns: None,
+        vector_field: shape.vector_field.clone(),
     };
     manifest.set_backend_config(shape.backend_config.clone());
     if let Some(derived) = &shape.derived {
@@ -204,6 +205,21 @@ impl<'a> CutSpill<'a> {
             .map_err(|e| format!("{}: {e}", context()))
     }
 
+    /// Row `row` of segment `i`'s source span, as a logged batch carries it.
+    fn span_of(&self, i: usize, row: u32) -> Vec<crate::pb::OffsetSpan> {
+        let field = &self.shape.vector_field;
+        if field.is_empty() {
+            return Vec::new();
+        }
+        self.rows
+            .set
+            .bm25(i)
+            .vector_span(field, row)
+            .map(|(start, end)| crate::pb::OffsetSpan { start, end })
+            .into_iter()
+            .collect()
+    }
+
     fn spill_row(
         &mut self,
         i: usize,
@@ -224,6 +240,7 @@ impl<'a> CutSpill<'a> {
         let key = partition_key_of(&document, self.spec.column)?;
         let bucket = plan.bucket(key, self.spec.bound as u64);
         self.bucket_rows[bucket as usize] += 1;
+        let span = self.span_of(i, row);
         let spill = &mut self.spills[bucket as usize];
         spill
             .append(wal_record::Op::AddDocuments(LoggedAddDocuments {
@@ -252,6 +269,7 @@ impl<'a> CutSpill<'a> {
                     materialized_rows: retained.into_iter().collect(),
                     vectors: vector,
                     dim: self.shape.dim as u32,
+                    source_spans: span,
                 }),
                 stable_routing_keys: Vec::new(),
             }))

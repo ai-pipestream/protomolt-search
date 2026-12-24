@@ -166,6 +166,8 @@ pub(in crate::node) struct ScanOutcome {
     pub(in crate::node) stats: ScanStats,
     pub(in crate::node) geo_columns_known: Vec<bool>,
     pub(in crate::node) filter_columns_known: Vec<bool>,
+    /// The scan's own guard's `ShardState::rows_version`.
+    pub(in crate::node) rows_version: Vec<u8>,
 }
 
 /// One shard scan queued for a batched kernel pass.

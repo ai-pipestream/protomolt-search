@@ -67,6 +67,7 @@ fn install_fenced(
         vector_field: guard.vector_field.clone(),
         vector_embedding: guard.vector_embedding.clone(),
         stats_epoch: guard.stats_epoch,
+        rows_revision: 0,
         files_current: false,
         stats_incarnation: Default::default(),
         pending_compaction: Some(PendingCommit {

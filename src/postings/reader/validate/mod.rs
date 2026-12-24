@@ -137,6 +137,25 @@ struct SectionValidateCtx<'a> {
     names: &'a [Vec<u8>],
     fields: &'a [FieldGroupEntry],
     n_slots: u64,
+    /// `(texts_off, text_index_off)` from the header.
+    texts: (u64, u64),
+}
+
+impl SectionValidateCtx<'_> {
+    /// Slot `slot`'s stored text bytes, `None` when the slot has none.
+    /// The text index was checked against the texts section already.
+    fn slot_text(&self, slot: u64) -> io::Result<Option<&[u8]>> {
+        let (texts_off, text_index_off) = self.texts;
+        let entry = text_index_off + 12 * slot;
+        let offset = self.view.u64_at(entry)?;
+        let len = self.view.u32_at(entry + 8)?;
+        if len == u32::MAX {
+            return Ok(None);
+        }
+        self.view
+            .bytes_at(texts_off + offset, u64::from(len))
+            .map(Some)
+    }
 }
 
 fn parse_v6_header(view: &MapView<'_>) -> io::Result<V6Header> {
@@ -271,6 +290,7 @@ pub(in crate::postings) fn validate_structure_v6(map: &[u8], v7: bool) -> io::Re
         names: &names,
         fields: &fields,
         n_slots: header.n_slots,
+        texts: (header.texts_off, header.text_index_off),
     };
     let expected_start = sections::validate_early_column_sections(&ctx, expected_start)?;
     let expected_start = tail_sections::validate_field_aux_sections(&ctx, expected_start)?;

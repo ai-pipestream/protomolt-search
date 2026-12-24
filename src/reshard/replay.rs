@@ -18,6 +18,8 @@ pub(super) struct Replay {
     pub(super) vectors: BTreeMap<u64, Vec<f32>>,
     /// Validated materialized payload by source id; never re-project active rows.
     pub(super) retained: BTreeMap<u64, Vec<u8>>,
+    /// global id -> the vector's logged source span.
+    pub(super) spans: BTreeMap<u64, crate::pb::OffsetSpan>,
     /// global id -> the document as ingested.
     pub(super) documents: BTreeMap<u64, AddDocumentsRequest>,
     /// Rows hidden by delete or replacement records. Build drops them,
@@ -37,6 +39,7 @@ impl Replay {
         for id in &self.deleted {
             self.vectors.remove(id);
             self.retained.remove(id);
+            self.spans.remove(id);
             self.documents.remove(id);
             self.stable_keys.remove(id);
             self.analyzed.remove(id);

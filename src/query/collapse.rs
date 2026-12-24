@@ -176,7 +176,12 @@ pub(super) async fn page_or_collapse(
     if req.k == 0 {
         next.clear();
     }
-    let listed = collapse.inner_hits.max(1) as usize;
+    // Document mode lists every pool chunk; expansion adds the rest.
+    let listed = if req.document.is_some() {
+        usize::MAX
+    } else {
+        collapse.inner_hits.max(1) as usize
+    };
     let mut out_groups = Vec::with_capacity(page_reps.len());
     for rep in &page_reps {
         let g = grouped.index[keys.get(&rep.doc_id).expect("a representative has a key")];
@@ -191,6 +196,9 @@ pub(super) async fn page_or_collapse(
             hits: listed_hits,
             complete: pool_hits >= listed || !pool_full,
             pool_hits: pool_hits as u32,
+            document_chunks: 0,
+            pool_missed_best_chunk: false,
+            best_chunk_score: 0.0,
         });
     }
     if let Some(p) = prof.as_mut() {

@@ -5,9 +5,12 @@ mod metadata;
 mod set;
 mod slices;
 mod stores;
+mod vector_span;
 
 pub use self::metadata::{StoredBinding, StoredDerived};
 pub use self::set::ColumnKind;
+pub(in crate::postings) use self::vector_span::VectorSpanStore;
+pub use self::vector_span::{VECTOR_SPAN_ABSENT, VECTOR_SPAN_PREFIX};
 
 pub(in crate::postings) use self::map_stores::{
     integer_map_sections, write_integer_map_entries, write_map_facet_column,

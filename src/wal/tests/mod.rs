@@ -47,6 +47,7 @@ fn manifest(bucket_count: u32) -> WalManifest {
         derived_fingerprint: String::new(),
         derived: Vec::new(),
         columns: None,
+        vector_field: String::new(),
     }
 }
 
@@ -220,6 +221,7 @@ fn invalid_vector_bindings_leave_no_record() {
 
 mod clocked;
 mod frames;
+mod marker_sync;
 mod recover;
 mod sources;
 mod torture;

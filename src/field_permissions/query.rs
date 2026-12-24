@@ -36,6 +36,8 @@ impl FieldScope {
             highlight,
             collection: _,
             collapse,
+            // Document mode reads the parent_id lineage the collapse admits.
+            document: _,
             explain,
             aggregate,
             // How the request is executed names no field.

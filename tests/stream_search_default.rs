@@ -134,11 +134,10 @@ async fn staged_coordinators() -> (CoordinatorServiceImpl, CoordinatorServiceImp
     let (addr, _handle) = start_node(index, stated_embedding(TEST_MODEL, STAGED_DIM)).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus,
-            dim: STAGED_DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            corpus,
+            STAGED_DIM as u32,
+        )]))
         .await
         .unwrap();
     let unary = CoordinatorServiceImpl::new(vec![addr]).with_topology_generation(3);

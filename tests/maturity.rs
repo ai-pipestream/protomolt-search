@@ -1,6 +1,5 @@
 //! Integration tests for the operability round: pooled channels, health
-//! reporting, replica failover, hedged retries, per-shard deadlines, and
-//! the floor delta gate. Everything is seeded and exact — the tests
+//! reporting, replica failover, hedged retries, and the floor delta gate. Everything is seeded and exact — the tests
 //! assert bitwise equality against the monolithic reference wherever a
 //! search result is involved.
 
@@ -184,80 +183,6 @@ async fn hedge_counters_record_a_fired_leg() {
         result.hedge_wins, 1,
         "the hedge must beat a stalled primary"
     );
-    guard.abort();
-    cluster.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_shard_timeout_fires_on_a_hanging_node() {
-    let cluster = Cluster::start(3_000, 64, true).await;
-    let (hanging, guard) = hanging_addr().await;
-    let mut addrs = cluster.node_addrs.clone();
-    addrs[2] = hanging;
-    let coordinator = CoordinatorServiceImpl::new(addrs)
-        .with_limits(FanoutLimits {
-            shard_timeout: std::time::Duration::from_millis(300),
-            ..Default::default()
-        })
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-
-    let query = unit_vectors(1, DIM, 0xDEAD_11E5);
-    let err = coordinator
-        .fanout_search("deadline-test", &query, K, false, &Default::default())
-        .await
-        .expect_err("a hanging shard must trip the shard timeout");
-    assert_eq!(err.code(), tonic::Code::DeadlineExceeded, "{err}");
-    assert!(
-        err.message().contains("shard 2") && err.message().contains("the shard timeout"),
-        "unexpected error: {err}"
-    );
-    guard.abort();
-    cluster.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
-    use pipestream_search::pb::{QueryCoverage, QueryIssueReason, QueryStatus, SearchRequest};
-    let cluster = Cluster::start(3_000, 64, true).await;
-    let (hanging, guard) = hanging_addr().await;
-    let mut addrs = cluster.node_addrs.clone();
-    addrs[2] = hanging.clone();
-    let coordinator = CoordinatorServiceImpl::new(addrs)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-
-    let request = SearchRequest {
-        field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-        vector: unit_vectors(1, DIM, 0xDEAD_11E5),
-        k: K,
-        allow_partial_results: Some(true),
-        shard_timeout_ms: Some(300),
-        ..Default::default()
-    };
-    let answer = coordinator
-        .search(Request::new(request))
-        .await
-        .expect("the request accepts an answer without the hanging shard")
-        .into_inner();
-    assert_eq!(answer.status, QueryStatus::Warn as i32);
-    assert_eq!(answer.hits.len(), K as usize);
-    assert_eq!(
-        answer.coverage,
-        Some(QueryCoverage {
-            shards_planned: 3,
-            shards_complete: 2,
-            shards_partial: 0,
-            shards_missing: 1,
-            timed_out: true,
-        })
-    );
-    let issues: Vec<_> = answer
-        .issues
-        .iter()
-        .map(|issue| (issue.reason, issue.shard, issue.target.as_str()))
-        .collect();
-    let timed_out = QueryIssueReason::ShardTimeout as i32;
-    assert_eq!(issues, vec![(timed_out, Some(2), hanging.as_str())]);
     guard.abort();
     cluster.shutdown().await;
 }

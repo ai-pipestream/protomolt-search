@@ -51,7 +51,7 @@ pub(super) async fn prepare<'a>(
         aggregate: pool_aggregate.is_some(),
     };
     let (cursor, depths) = plan_depths(&base, &mut dense, selection_k, uses)?;
-    Ok(Run {
+    let mut run = Run {
         base,
         prof,
         filter,
@@ -64,7 +64,10 @@ pub(super) async fn prepare<'a>(
         pool_aggregate,
         cursor,
         depths,
-    })
+        document: None,
+    };
+    run.document = super::document::plan(&run)?;
+    Ok(run)
 }
 
 /// The selection's CEL filters as one predicate. When the coordinator

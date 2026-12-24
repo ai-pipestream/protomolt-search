@@ -56,7 +56,30 @@ pub(in crate::coordinator) struct VectorAsk<'a> {
     /// The stage the shards' answers report under. A seed pass shares no
     /// floor between its shards, so its answers never depend on timing.
     pub(in crate::coordinator) stage: QueryStage,
+    pub(in crate::coordinator) copies: CopiesAsked<'a>,
 }
+
+/// Which copies of its shards a pass may ask, and which of two first.
+#[derive(Clone, Copy)]
+pub(in crate::coordinator) enum CopiesAsked<'a> {
+    /// The primary first, and its replica by failover or hedge.
+    Both,
+    /// The copy that answered an earlier pass first, then the other.
+    AfterPass(&'a AnsweredBy),
+}
+
+impl CopiesAsked<'_> {
+    fn first(self, shard: u32) -> Leg {
+        match self {
+            Self::AfterPass(answered_by) => answered_by.get(&shard).copied(),
+            Self::Both => None,
+        }
+        .unwrap_or(Leg::Primary)
+    }
+}
+
+/// Per shard, the copy whose answer a pass took.
+pub(in crate::coordinator) type AnsweredBy = HashMap<u32, Leg>;
 
 /// Per shard, the copy the later passes of a fan-out ask alone, with the
 /// error of its other copy when that one had failed. A pass dropped over a
@@ -66,10 +89,11 @@ pub(in crate::coordinator) struct VectorAsk<'a> {
 pub(in crate::coordinator) struct AskedAlone(HashMap<u32, (Leg, Option<Status>)>);
 
 impl AskedAlone {
-    /// The copies of `shard` a pass asks.
+    /// The copies of `shard` a pass asks, `first` before the other where it
+    /// asks both.
     fn copies(
         &self,
-        shard: u32,
+        (shard, first): (u32, Leg),
         primary: crate::link::NodeLink,
         replica: Option<crate::link::NodeLink>,
     ) -> hedge::Copies {
@@ -80,15 +104,18 @@ impl AskedAlone {
             (Some((Leg::Primary, replica_error)), _) => {
                 hedge::Copies::Alone(Leg::Primary, primary, replica_error.clone())
             }
-            (_, replica) => hedge::Copies::Both(primary, replica),
+            (_, Some(replica)) if first == Leg::Replica => {
+                hedge::Copies::Both(Leg::Replica, replica, Some(primary))
+            }
+            (_, replica) => hedge::Copies::Both(Leg::Primary, primary, replica),
         }
     }
 }
 
 /// The passes of a fan-out that it dropped and ran again: how many, how
 /// many of them the floors of shards' other copies would have dropped on
-/// their own, and the hedges they fired and won. Carried into the pass that stands,
-/// which reports the fan-out as a whole.
+/// their own, and the hedges they fired and won. Carried into the pass that
+/// stands, which reports the fan-out as a whole.
 #[derive(Clone, Copy, Default)]
 pub(in crate::coordinator) struct DroppedPasses {
     pub(in crate::coordinator) passes: u64,
@@ -98,21 +125,23 @@ pub(in crate::coordinator) struct DroppedPasses {
 }
 
 impl DroppedPasses {
-    /// Count `scan`, a pass that could not stand.
-    fn note(&mut self, scan: &ShardDispatch) {
-        self.passes += 1;
-        self.other_copy += u64::from(scan.under_other_copy);
+    /// Count `scan`, a pass that could not stand, and those it carries.
+    pub(super) fn note(&mut self, scan: &ShardDispatch) {
+        self.passes += 1 + scan.dropped.passes;
+        self.other_copy += u64::from(scan.under_other_copy) + scan.dropped.other_copy;
         self.hedges += scan.hedges.load(AtomicOrdering::Relaxed);
         self.hedge_wins += scan.hedge_wins.load(AtomicOrdering::Relaxed);
         crate::metrics::record_dense_pass_dropped(scan.under_other_copy);
     }
 
-    /// Hand the dropped passes to `scan`, the pass that stood.
-    fn carry_into(self, scan: &mut ShardDispatch) {
+    /// Hand the dropped passes to `scan`, the pass that stood, beside any it
+    /// already carries.
+    pub(super) fn carry_into(self, scan: &mut ShardDispatch) {
         scan.hedges.fetch_add(self.hedges, AtomicOrdering::Relaxed);
         scan.hedge_wins
             .fetch_add(self.hedge_wins, AtomicOrdering::Relaxed);
-        scan.dropped = self;
+        scan.dropped.passes += self.passes;
+        scan.dropped.other_copy += self.other_copy;
     }
 }
 
@@ -141,8 +170,7 @@ pub(in crate::coordinator) struct ShardDispatch {
     under_other_copy: bool,
     /// The passes of this fan-out dropped before this one stood.
     pub(in crate::coordinator) dropped: DroppedPasses,
-    /// Shards whose replica gave the answer this pass took.
-    pub(in crate::coordinator) by_replica: Vec<u32>,
+    pub(super) answered_by: AnsweredBy,
     /// The stage the shards' answers and losses report under.
     stage: QueryStage,
 }
@@ -212,6 +240,7 @@ impl ShardDispatch {
         elapsed: Duration,
         mut answered: hedge::ShardAnswered,
     ) -> Result<ShardDone, Status> {
+        self.answered_by.insert(shard, answered.leg());
         let done = &mut answered.done;
         self.known.merge_shard(
             shard as usize,
@@ -226,9 +255,6 @@ impl ShardDispatch {
         )?;
         if let Some(primary_error) = answered.primary_error() {
             coordinator.shard_failed_over(shard as usize, self.stage, primary_error);
-        }
-        if answered.by_replica {
-            self.by_replica.push(shard);
         }
         coordinator.shard_answered(ShardReport {
             shard: shard as usize,
@@ -333,7 +359,7 @@ impl CoordinatorServiceImpl {
             mask.map(|mask| mask.skipped.as_slice()),
         );
         let (done_tx, done_rx) = mpsc::channel::<ShardReply>(n_nodes);
-        let workers = self.spawn_shard_workers(&ctx, mask, alone, done_tx)?;
+        let workers = self.spawn_shard_workers(&ctx, mask, (alone, ask.copies), done_tx)?;
         let active = workers.len();
 
         // A skipped shard is a shard with no matching row: no hits, no
@@ -359,7 +385,7 @@ impl CoordinatorServiceImpl {
             skipped,
             under_other_copy: false,
             dropped: DroppedPasses::default(),
-            by_replica: Vec::new(),
+            answered_by: AnsweredBy::new(),
             stage: ask.stage,
         })
     }
@@ -371,7 +397,7 @@ impl CoordinatorServiceImpl {
         &self,
         ctx: &ShardQueryCtx,
         mask: Option<&crate::placement::ShardMask>,
-        alone: &AskedAlone,
+        (alone, asked): (&AskedAlone, CopiesAsked<'_>),
         done_tx: mpsc::Sender<ShardReply>,
     ) -> Result<tokio::task::JoinSet<()>, Status> {
         let mut workers = tokio::task::JoinSet::new();
@@ -380,11 +406,10 @@ impl CoordinatorServiceImpl {
                 continue;
             }
             let primary = self.node_client(&self.node_addrs[shard])?;
-            let replica = match self.replica_addrs.get(shard).and_then(|r| r.as_deref()) {
-                Some(addr) => Some(self.node_client(addr)?),
-                None => None,
-            };
-            let copies = alone.copies(shard as u32, primary, replica);
+            let replica = self.replica_addrs.get(shard).and_then(|r| r.as_deref());
+            let replica = replica.map(|addr| self.node_client(addr)).transpose()?;
+            let first = asked.first(shard as u32);
+            let copies = alone.copies((shard as u32, first), primary, replica);
             let ctx = ctx.clone();
             let hedge_delay = self.knobs.hedge_delay();
             let done_tx = done_tx.clone();

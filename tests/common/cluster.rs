@@ -2,12 +2,13 @@
 //! its documents, then its vectors (so document ids and vector slots align).
 
 use pipestream_search::harness::start_empty_node;
+use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeConfig;
-use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, ConfigureVectorBackendRequest,
 };
 use tokio::task::JoinHandle;
+use tonic::transport::Endpoint;
 
 type NodeTask = JoinHandle<Result<(), tonic::transport::Error>>;
 
@@ -56,7 +57,12 @@ pub async fn start_shard(spec: ShardSpec) -> (String, ShardGuard) {
 
 /// Load a node that is already serving at `addr` with what `spec` holds.
 pub async fn load_shard(addr: &str, spec: ShardSpec) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let channel = Endpoint::from_shared(addr.to_string()).unwrap();
+    load_linked_shard(NodeLink::remote(channel.connect().await.unwrap()), spec).await;
+}
+
+/// Load the node behind `link` with what `spec` holds.
+pub async fn load_linked_shard(mut client: NodeLink, spec: ShardSpec) {
     if let Some(backend) = spec.backend {
         client.configure_vector_backend(backend).await.unwrap();
     }

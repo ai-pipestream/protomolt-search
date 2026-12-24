@@ -271,6 +271,7 @@ pub(super) fn append_committed_wal_ops(
                     materialized_rows: vec_op.multi_log,
                     vectors: vec_op.values,
                     dim: vec_op.dim as u32,
+                    source_spans: Vec::new(),
                 }),
                 stable_routing_keys: stable_routing_key.into_iter().collect(),
             }),

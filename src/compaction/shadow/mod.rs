@@ -91,6 +91,7 @@ fn append_compacted_row(
                         .collect(),
                     vectors: vector.to_vec(),
                     dim,
+                    source_spans: row.span.into_iter().collect(),
                 }),
                 stable_routing_keys: keys,
             }))

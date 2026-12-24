@@ -172,4 +172,15 @@ impl Bm25Reader {
             span_end,
         })
     }
+
+    /// The rows whose lineage names `parent`, ascending.
+    pub fn parent_rows(&self, parent: u64) -> &[u32] {
+        self.parent_index
+            .get_or_init(|| {
+                crate::postings::parent_rows::ParentRows::build(self.n_slots(), |row| {
+                    self.read_lineage(row)
+                })
+            })
+            .parent_rows(parent)
+    }
 }

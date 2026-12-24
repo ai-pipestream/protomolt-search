@@ -29,6 +29,8 @@ pub struct CompactedRow<'a> {
     pub vector: Option<&'a [f32]>,
     /// Validated materialized retention for this vector, with original bits.
     pub materialized_row: Option<&'a [u8]>,
+    /// The vector's logged source span.
+    pub span: Option<crate::pb::OffsetSpan>,
     pub document: Option<&'a AddDocumentsRequest>,
     pub stable_key: Option<&'a [u8]>,
 }
@@ -81,6 +83,7 @@ pub(super) fn emit_rows_in(
             old_id: *old_id,
             vector: replay.vectors.get(old_id).map(Vec::as_slice),
             materialized_row: replay.retained.get(old_id).map(Vec::as_slice),
+            span: replay.spans.get(old_id).copied(),
             document: replay.documents.get(old_id),
             stable_key: replay.stable_keys.get(old_id).map(Vec::as_slice),
         })?;

@@ -13,7 +13,9 @@ impl Bm25Store {
         self.add_document_with_lineage(doc_id, text, doc, None);
     }
 
-    /// Like [`Self::add_document`], with corpus lineage attached.
+    /// Like [`Self::add_document`], with corpus lineage attached. Panics
+    /// where [`Self::try_add_document_with_lineage`] refuses; for callers
+    /// that assign the ids themselves.
     pub fn add_document_with_lineage(
         &mut self,
         doc_id: u32,
@@ -21,14 +23,23 @@ impl Bm25Store {
         doc: AnalyzedDoc,
         lineage: Option<DocLineage>,
     ) {
+        if let Err(refusal) = self.try_add_document_with_lineage(doc_id, text, doc, lineage) {
+            panic!("{refusal}");
+        }
+    }
+
+    /// Like [`Self::add_document_with_lineage`], but refuses what
+    /// [`Self::check_document`] refuses and leaves the store unchanged.
+    pub fn try_add_document_with_lineage(
+        &mut self,
+        doc_id: u32,
+        text: String,
+        doc: AnalyzedDoc,
+        lineage: Option<DocLineage>,
+    ) -> Result<(), String> {
+        self.check_document(doc_id, &doc)?;
         let slot = doc_id as usize;
-        assert!(slot >= self.texts.len(), "doc id {doc_id} already used");
-        assert!(
-            doc.fields.len() <= self.fields.len(),
-            "document carries {} fields, store has {}",
-            doc.fields.len(),
-            self.fields.len()
-        );
+        self.lineages.set(slot, lineage)?;
         for field in &mut self.fields {
             field.doc_lengths.resize(slot + 1, 0);
             if field.sentences {
@@ -36,12 +47,41 @@ impl Bm25Store {
             }
         }
         self.texts.resize_with(slot + 1, || None);
-        self.lineages.resize_with(slot + 1, || None);
         self.texts[slot] = Some(text);
-        self.lineages[slot] = lineage;
         for (fi, analyzed) in doc.fields.into_iter().enumerate() {
             self.fields[fi].record_analyzed(doc_id, analyzed);
         }
+        Ok(())
+    }
+
+    /// Whether `doc` can be added at `doc_id`: the id is unused, the
+    /// document carries no more fields than the store has, and every field
+    /// that keeps sentence spans or positions receives them.
+    pub fn check_document(&self, doc_id: u32, doc: &AnalyzedDoc) -> Result<(), String> {
+        if (doc_id as usize) < self.texts.len() {
+            return Err(format!("doc id {doc_id} already used"));
+        }
+        if doc.fields.len() > self.fields.len() {
+            return Err(format!(
+                "document carries {} fields, store has {}",
+                doc.fields.len(),
+                self.fields.len()
+            ));
+        }
+        for (field, analyzed) in self.fields.iter().zip(&doc.fields) {
+            let missing = if field.sentences && analyzed.sentences.is_none() {
+                "sentence spans"
+            } else if field.positions && analyzed.positions.is_none() {
+                "positions"
+            } else {
+                continue;
+            };
+            return Err(format!(
+                "field {:?} keeps {missing} but the document carried none",
+                field.name
+            ));
+        }
+        Ok(())
     }
 }
 

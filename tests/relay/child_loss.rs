@@ -2,15 +2,16 @@
 //! its parent accepts a partial answer, and the parent's answer counts the
 //! leaves and names the child.
 
+use super::in_process_tree::{relay_limits, InProcessTree, RELAY_TIMEOUT_MS};
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
     QueryCoverage, QueryIssueReason, QueryStage, QueryStatus, SearchRequest, SearchResponse,
 };
 
-/// Leaf `leaf` of [`leaves`] once more, at an address whose calls a test
-/// counts and fails.
-pub(super) async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults) {
+/// A node with the rows of leaf `leaf` of [`leaves`].
+pub(super) fn leaf_node(corpus: &[f32], leaf: usize) -> NodeServiceImpl {
     let mut index = VectorIndex::create(EMBEDDED_TURBOVEC, DIM, BIT_WIDTH).unwrap();
     index
         .add(
@@ -24,9 +25,14 @@ pub(super) async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults)
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         ..Default::default()
     };
+    NodeServiceImpl::new(Some(index), config)
+}
+
+/// Leaf `leaf` of [`leaves`] once more, at an address whose calls a test
+/// counts and fails.
+pub(super) async fn faulty_leaf(corpus: &[f32], leaf: usize) -> (String, Faults) {
     let faults = Faults::default();
-    let node = NodeServiceImpl::new(Some(index), config);
-    let (addr, _task) = serve_faulty(node, faults.clone()).await;
+    let (addr, _task) = serve_faulty(leaf_node(corpus, leaf), faults.clone()).await;
     (addr, faults)
 }
 
@@ -404,38 +410,32 @@ async fn a_relay_child_whose_call_breaks_in_transit_is_a_child_that_is_away() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_child_whose_stream_breaks_after_its_whole_answer_stays_in_the_answer() {
-    use pipestream_search::coordinator::FanoutLimits;
-    let leaves = leaves().await;
-    let l = &leaves.addrs;
-    let (still_scanning, held) = faulty_leaf(&leaves.corpus, 2).await;
-    let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
-    let a = relay_over(&[&l[0], &l[1]]).await;
-    // Relay B goes on without a child still scanning after 300 ms.
-    let limits = FanoutLimits {
-        shard_timeout: std::time::Duration::from_millis(300),
-        ..Default::default()
+    let (mut tree, leaves) = InProcessTree::with_leaves();
+    let [(first, _), (second, _), (still_scanning, held), (child, faults)] = &leaves;
+    let vector_field = |coordinator: CoordinatorServiceImpl| {
+        coordinator.with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
     };
-    let b = CoordinatorServiceImpl::new(vec![still_scanning.clone(), child.clone()])
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-    let (b, _relay, _task) = start_relay_over(b.with_limits(limits)).await;
-    let streamed = |addrs: Vec<String>| {
-        CoordinatorServiceImpl::new(addrs)
-            .with_stream_search(true)
-            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
-    };
+    let a = tree.relay("a", tree.over(&[first, second]));
+    // Relay B goes on without a child still scanning at its shard timeout.
+    let b = vector_field(tree.over(&[still_scanning, child]));
+    let b = tree.relay("b", b.with_limits(relay_limits()));
+    let streamed =
+        |children: &[&String]| vector_field(tree.over(children)).with_stream_search(true);
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
-    let three = vec![l[0].clone(), l[1].clone(), child.clone()];
-    let want = search(&streamed(three), &query, true).await.unwrap();
+    let three = streamed(&[first, second, child]);
+    let want = after(0, search(&three, &query, true)).await.unwrap();
 
     // The child's stream fails once its whole answer is in, while the
     // other child of relay B still scans.
     faults.fail_at_end("StreamSearch", tonic::Code::Unavailable);
     held.hang("StreamSearch");
-    let partial = search(&streamed(vec![a, b]), &query, true).await.unwrap();
+    let root = streamed(&[&a, &b]);
+    let partial = after(RELAY_TIMEOUT_MS, search(&root, &query, true)).await;
     faults.heal();
     held.heal();
+    let partial = partial.unwrap();
     assert_eq!(partial.status, QueryStatus::Warn as i32);
     assert_eq!(bits(&partial.hits), bits(&want.hits));
     let coverage = leaves_counted(3, 1).map(|counted| QueryCoverage {

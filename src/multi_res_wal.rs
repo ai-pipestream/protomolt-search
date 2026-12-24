@@ -97,6 +97,7 @@ mod tests {
             dim: 8,
             vectors,
             materialized_rows: vec![encoded],
+            source_spans: Vec::new(),
         }
     }
 

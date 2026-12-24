@@ -54,6 +54,22 @@ pub(super) fn read_batch(
     Ok(batch.rows)
 }
 
+/// Row `row`'s vector source span and the field it is recorded under.
+fn row_span(reader: &crate::postings::Bm25Reader, row: u32) -> Result<Option<FieldSpan>, Status> {
+    let mut fields = reader.vector_span_fields();
+    let Some(field) = fields.next() else {
+        return Ok(None);
+    };
+    if fields.next().is_some() {
+        return Err(failure(
+            "a segment records source spans for more than one vector field",
+        ));
+    }
+    Ok(reader
+        .vector_span(field, row)
+        .map(|span| (field.to_string(), span)))
+}
+
 impl Batch<'_> {
     /// One live row's stored document, vector and retained vectors, charged
     /// to the batch before it is kept.
@@ -102,7 +118,9 @@ impl Batch<'_> {
         if materialized.is_none() {
             charge(&mut self.used, bytes, limit)?;
         }
+        let span = row_span(reader, row)?;
         Ok(Row {
+            span,
             materialized,
             document,
             fields: vec![AnalyzedField::default(); reader.field_count()],

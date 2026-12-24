@@ -77,11 +77,10 @@ async fn write_and_delete(client: &mut NodeServiceClient<Channel>, corpus: &[f32
         .await
         .unwrap();
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            vectors: corpus.to_vec(),
-            dim: DIM as u32,
-            materialized_rows: Vec::new(),
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            corpus.to_vec(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
     let deleted = client

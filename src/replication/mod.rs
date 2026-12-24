@@ -260,5 +260,11 @@ fn vector_row(
             .collect(),
         vectors: vector.to_vec(),
         dim: batch.dim,
+        source_spans: batch
+            .source_spans
+            .get(offset)
+            .cloned()
+            .into_iter()
+            .collect(),
     }
 }

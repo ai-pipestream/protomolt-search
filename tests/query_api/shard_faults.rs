@@ -38,8 +38,7 @@ async fn a_shard_lost_in_the_scoring_round_leaves_the_fleets_statistics_in_force
         allow_partial_results,
         ..Default::default()
     };
-    let alone = CoordinatorServiceImpl::new(vec![fleet.shard_0.clone()])
-        .with_bm25(Some(fleet.analysis.clone()), Default::default());
+    let alone = fleet.coordinator_of(&[&fleet.shard_0]);
     let shard_0_alone = query(&alone, request(None)).await.unwrap();
     for (streamed, scoring_rpc) in [(false, "Bm25Query"), (true, "Bm25QueryStream")] {
         let coordinator = fleet.coordinator().with_bm25_stream(streamed);

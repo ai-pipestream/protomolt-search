@@ -52,7 +52,7 @@ BM25 rounds fail.
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
-| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows (or its `SEEDED_CAP` seed rows) had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the answer holds fewer than `k` rows because the second copy's graph walk missed a row the first copy's had found. |
+| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -110,40 +110,43 @@ both were, and as unavailable in every other case. A primary that reports
 A replica answers for its primary in two kinds of call.
 
 The first is the vector search of a request that is not pinned: a plain
-`Search`, collapsing or not, unary or streamed, and the vector leg of a
-cascade. On the unary route the replica is asked for the same search once the
-primary has failed, or beside a primary that is slower than the hedge delay. On
-the streamed route (the default for a plain `Search`) the replica is asked once
-the primary has failed, before it sent anything or in the middle of its scan.
-It runs the whole scan again from the floor the request had reached. A row id
-is a physical locator that each copy numbers on its own, so the answer takes
-the shard's rows from one copy only: the rows the primary sent are set aside,
-and the replica sends again each one the answer held. They come back only if
-the replica fails before sending anything, since floors they raised have
-already pruned other shards. A replica that fails after sending leaves its own
-rows, and when a floor had already been shared, or the run opened under a
-`SEEDED_CAP` cap (which the seed rows set aside with the primary's helped set),
-the loss of the shard comes with a `PRUNED_BY_DROPPED_ROWS` issue: the answer
-may be short. Seed rows of a failed-over shard are set aside with the
-primary's, and the replica, opening at the cap, sends again every one that can
-still enter the answer; a graph walk may still miss one, and an answer that
-comes out short of `k` for it carries the same issue. A shard whose replica
-answered the seed pass is scanned on that replica too, so its seed rows and its
-scanned rows carry one copy's ids. If that replica then fails, the primary
-answers in its place under the same rules, the seed rows set aside. A request
-that refuses a partial answer fails. With a hedge delay, a streamed shard whose
-primary has sent nothing when the delay passes gets its replica opened beside
-it, and the first copy to send anything answers for the shard; the other is
-stopped, and nothing it sends counts. No streamed row is kept before the race
-is decided, and seed rows the primary found are set aside when the replica
-wins, so the shard's rows still come from one copy. A replica that fails in the
-race leaves the shard to its primary, its error weighed with the primary's
-should that fail too; a primary that fails in the race is a failover. A primary
-that won and fails later fails over to a fresh replica stream. A primary that
-has sent something and then slows is not raced, nor is a shard scanned on its
-replica since the seed pass. The backend read that opens a `Search` asks the
-replica of a primary that fails on its own too, without a hedge, and reports
-the failover under `QUERY_STAGE_ADMISSION`. A cascade has no backend read.
+`Search`, collapsing or not, unary or streamed (the default for a plain
+`Search`), and the vector leg of a cascade. On the unary route the
+replica is asked for the same search once the primary has failed, or beside
+a primary that is slower than the hedge delay. On the streamed route the
+replica is asked once the primary has failed, before it sent anything or in
+the middle of its scan. It runs the whole scan again from the floor the
+request had reached. A row id is a physical locator that each copy numbers
+on its own, so the answer takes the shard's rows from one copy only: the
+rows the primary sent are set aside, and the replica sends again each one
+the answer held. They come back only if the replica fails before sending
+anything, since floors they raised have already pruned other shards. A
+replica that fails after sending leaves its own rows, and when a floor had
+already been shared, the loss of the shard comes with a
+`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. The replica's graph
+walk may also miss a row the primary had found; an answer left with fewer than
+`k` rows above the floor for it carries the same issue, also when a row from
+below the floor took the free place. On either route the
+main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
+its seed pass first, primary or replica, so the seed's rows and the scanned
+rows carry one copy's ids. If the other copy answers after all, by a failover
+or by winning a race, the pass runs again without anything of the seed's
+(`docs/hnsw.md`). A request that refuses a partial answer fails.
+
+With a hedge delay, a streamed shard whose primary has sent nothing when the
+delay passes gets its replica opened beside it, and the first copy to send
+anything answers for the shard; the other is stopped, and nothing it sends
+counts. No streamed row is kept before the race is decided, and rows held
+from the primary are set aside when the replica wins, so the shard's rows
+still come from one copy. A replica that fails in the race leaves the shard
+to its primary, its error weighed with the primary's should that fail too; a
+primary that fails in the race is a failover. A primary that won and fails
+later fails over to a fresh replica stream. A primary that has sent something
+and then slows is not raced, nor is a shard whose stream opened on its
+replica.
+The backend read that opens a `Search` asks the replica of a primary that
+fails on its own too, without a hedge, and reports the failover under
+`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the

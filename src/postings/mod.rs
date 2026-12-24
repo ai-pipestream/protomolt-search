@@ -28,6 +28,7 @@ mod codec;
 mod columns;
 mod format;
 mod index;
+mod parent_rows;
 mod reader;
 mod section_writer;
 mod spill;
@@ -45,7 +46,7 @@ pub(crate) use self::format::fsync_parent;
 pub use self::index::{Bm25Index, PostingCallback};
 pub use self::reader::{Bm25Reader, FieldTranspose, FieldView};
 pub use self::spill::SpillBuilder;
-pub use self::store::{Bm25Store, StoreFieldView};
+pub use self::store::{check_vector_span, Bm25Store, StoreFieldView};
 
 /// Postings per level-0 skip block.
 pub(super) const BLOCK: usize = 128;

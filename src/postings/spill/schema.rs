@@ -299,3 +299,51 @@ impl SpillBuilder {
         self.column_index(ColumnKind::MapUnsignedInteger, name)
     }
 }
+
+impl SpillBuilder {
+    /// Record the source span of `doc_id`'s vector in vector field
+    /// `field`. The row's text must already be added and the span must be
+    /// non-empty and end inside it; that it falls on character boundaries
+    /// is checked when the finished file opens, since the text itself is
+    /// spilled. A row takes one span per vector field.
+    pub fn set_vector_span(
+        &mut self,
+        field: &str,
+        doc_id: u32,
+        (start, end): (u32, u32),
+    ) -> Result<(), String> {
+        let text_len = self
+            .text_lens
+            .get(doc_id as usize)
+            .copied()
+            .filter(|&len| len != u32::MAX)
+            .ok_or_else(|| {
+                format!("vector field {field:?}: row {doc_id} has no stored text to span")
+            })?;
+        if start >= end || end > text_len {
+            return Err(format!(
+                "vector field {field:?}: span [{start}, {end}) for row {doc_id} is not a \
+                 non-empty range of its {text_len}-byte stored text"
+            ));
+        }
+        let vi = match self.columns.index(ColumnKind::VectorSpan, field) {
+            Some(vi) => vi,
+            None => {
+                self.columns
+                    .vector_spans
+                    .push(crate::postings::columns::VectorSpanStore::new(field));
+                self.columns.vector_spans.len() - 1
+            }
+        };
+        if self.columns.vector_spans[vi]
+            .value(doc_id as usize)
+            .is_some()
+        {
+            return Err(format!(
+                "vector field {field:?}: row {doc_id} already has a source span"
+            ));
+        }
+        self.columns.set_vector_span(vi, doc_id, start, end);
+        Ok(())
+    }
+}

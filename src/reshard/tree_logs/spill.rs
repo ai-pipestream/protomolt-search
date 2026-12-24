@@ -20,7 +20,13 @@ use super::plan::TreePlan;
 
 /// A vector row as the spill logs it: the values, the dimension, and the
 /// retained payload.
-pub(super) type SpilledVector = (Vec<f32>, u32, Option<Vec<u8>>);
+/// An exact vector, its dimension, its retained payload and its source span.
+pub(super) type SpilledVector = (
+    Vec<f32>,
+    u32,
+    Option<Vec<u8>>,
+    Option<crate::pb::OffsetSpan>,
+);
 
 /// One routed row on its way into a child's spill.
 pub(super) struct RoutedRow<'a> {
@@ -153,13 +159,14 @@ impl<'a> TreeSpill<'a> {
             .map_err(|error| format!("spill document {id}: {error}"))?;
         let filed = bucket.unwrap_or(bucket_of(id, self.spill_bucket_count as usize) as u32);
         self.stats.bucket_docs[index][filed as usize] += 1;
-        if let Some((vector, dim, retained)) = row.vector {
+        if let Some((vector, dim, retained, span)) = row.vector {
             let record = wal_record::Op::AddVectors(LoggedAddVectors {
                 first_id: id,
                 batch: Some(crate::pb::AddVectorsRequest {
                     materialized_rows: retained.into_iter().collect(),
                     vectors: vector,
                     dim,
+                    source_spans: span.into_iter().collect(),
                 }),
                 stable_routing_keys: row.keys,
             });
@@ -247,6 +254,9 @@ pub(super) struct SegmentRows<'a> {
     pub(super) exact: Option<&'a ExactVectorStore>,
     pub(super) transposes: &'a [FieldTranspose],
     pub(super) dim: u32,
+    /// The vector field the segment's source spans are read under; empty
+    /// when the source log names none.
+    pub(super) vector_field: &'a str,
 }
 
 impl SegmentRows<'_> {
@@ -275,6 +285,13 @@ impl SegmentRows<'_> {
             .map(crate::multi_res::encode)
             .transpose()
             .map_err(|error| format!("retain segment row {row}: {error}"))?;
-        Ok(Some((values, self.dim, retained)))
+        let bm25 = self.shard.set.bm25(self.segment);
+        let span = if self.vector_field.is_empty() {
+            None
+        } else {
+            bm25.vector_span(self.vector_field, row)
+                .map(|(start, end)| crate::pb::OffsetSpan { start, end })
+        };
+        Ok(Some((values, self.dim, retained, span)))
     }
 }

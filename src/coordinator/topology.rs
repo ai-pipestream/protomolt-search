@@ -42,12 +42,24 @@ pub fn stable_routing_hash(key: &[u8]) -> u64 {
     crate::values::fnv1a64_bytes(key)
 }
 
+/// What a test has this thread do once, at one point of a publication.
+#[cfg(test)]
+type TestStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
 #[cfg(test)]
 thread_local! {
-    /// Runs once on this thread, when its next publication has the new map
-    /// built and is about to take the topology lock.
-    pub(super) static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
+    /// When the next publication has the new map built and is about to take
+    /// the topology lock.
+    pub(super) static BEFORE_PUBLISH: TestStep = const { TestStep::new(None) };
+    /// When the next reload looks for a pending cutover.
+    pub(super) static AT_FREEZE_CHECK: TestStep = const { TestStep::new(None) };
+}
+
+#[cfg(test)]
+fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
+    if let Some(step) = step.take() {
+        step();
+    }
 }
 
 impl CoordinatorServiceImpl {
@@ -115,6 +127,8 @@ impl CoordinatorServiceImpl {
         placement: Option<&crate::placement::PlacementTreeConfig>,
     ) -> Result<(), String> {
         self.replace_topology(generation, routes, placement, || {
+            #[cfg(test)]
+            run_step(&AT_FREEZE_CHECK);
             if self.cutover_pending.load(AtomicOrdering::Acquire) {
                 return Err(
                     "topology cutover has frozen writes; publish or abort it first".to_string(),
@@ -151,9 +165,7 @@ impl CoordinatorServiceImpl {
             .ok_or_else(|| "hot topology is not enabled".to_string())?;
         let replacement = Arc::new(build_topology(generation, routes, placement)?);
         #[cfg(test)]
-        if let Some(step) = BEFORE_PUBLISH.with(std::cell::RefCell::take) {
-            step();
-        }
+        run_step(&BEFORE_PUBLISH);
         let mut current = authority
             .write()
             .map_err(|_| "topology authority lock is poisoned".to_string())?;

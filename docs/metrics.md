@@ -227,14 +227,15 @@ which the node's lease renewal reports in a bounded window
     turbovec_dense_passes_dropped_other_copy_total  of those, under a shard's other copy
 
 A unary vector pass is dropped and run again when a shard it went on
-without, or the copy of a shard whose answer it did not take, had raised
-the floor and the answer cannot show that nothing under that floor was
-lost (`docs/query-status.md`). The second counter counts the passes the
-floors of shards' other copies would have dropped on their own, whatever
-a lost shard raised: what winning hedges and failovers under those floors
-cost. Compare its rate with the hedges a coordinator fires. `FanoutResult` carries both counts per
-fan-out, beside `hedges_fired` and `hedge_wins`, which count the hedges
-of every pass the fan-out ran.
+without, or the copy of a shard whose answer it did not take, had raised the
+floor and the answer cannot show that nothing under that floor was lost
+(`docs/query-status.md`), or when a `SEEDED_CAP` cap was measured on other
+rows of a shard than the pass read (`docs/hnsw.md`). The second counter
+counts the passes the floors of shards' other copies would have dropped on
+their own, whatever a lost shard raised: what winning hedges and failovers
+under those floors cost. Compare its rate with the hedges a coordinator
+fires. `FanoutResult` carries both counts per fan-out, beside `hedges_fired`
+and `hedge_wins`, which count the hedges of every pass the fan-out ran.
 
 ### Per-shard gauges
 

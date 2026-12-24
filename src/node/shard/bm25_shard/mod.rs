@@ -5,6 +5,7 @@ use crate::node::*;
 mod chain;
 mod map_columns;
 mod scalar_columns;
+mod vector_spans;
 
 /// The BM25 half's two storage shapes: the heap store of a shard with no
 /// index path, and the segment catalog plus heap tail of a persisted shard.
@@ -29,6 +30,14 @@ impl Bm25Shard {
         match self {
             Bm25Shard::Building(s) => s.next_doc_id(),
             Bm25Shard::Segmented(g) => g.next_doc_id(),
+        }
+    }
+
+    /// Call `f` with every row whose lineage names `parent`, ascending.
+    pub(in crate::node) fn visit_parent_rows(&self, parent: u64, f: &mut dyn FnMut(u32)) {
+        match self {
+            Bm25Shard::Building(s) => s.parent_rows(parent).iter().for_each(|&row| f(row)),
+            Bm25Shard::Segmented(g) => g.visit_parent_rows(parent, f),
         }
     }
 

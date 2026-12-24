@@ -5,7 +5,7 @@ use std::io;
 
 use super::super::super::columns::{
     integer_present, ColumnSet, FacetStore, GeoStore, IntStore, MapFacetStore, MapNumericStore,
-    NumericStore, UintStore, FACET_ABSENT, INTEGER_ABSENT,
+    NumericStore, UintStore, VectorSpanStore, FACET_ABSENT, INTEGER_ABSENT,
 };
 use super::super::super::format::COLUMN_KIND_MAP_I64;
 use super::v6::V6ColumnMetas;
@@ -38,6 +38,7 @@ pub(super) fn decode_v6_column_set(
         metas.unsigned_integers,
         metas.geos,
     )?;
+    let vector_spans = read_vector_spans(view, n_slots, metas.vector_spans)?;
     Ok(ColumnSet {
         facets,
         numerics,
@@ -48,6 +49,7 @@ pub(super) fn decode_v6_column_set(
         integers,
         unsigned_integers,
         geos,
+        vector_spans,
         binding: metas.binding,
         derived: metas.derived,
     })
@@ -265,4 +267,31 @@ fn read_integers_and_geos(
         geos.push(GeoStore { name, vals });
     }
     Ok((integers, unsigned_integers, geos))
+}
+
+fn read_vector_spans(
+    view: &PayloadView<'_>,
+    n_slots: usize,
+    metas: Vec<(String, u64)>,
+) -> io::Result<Vec<VectorSpanStore>> {
+    let mut out = Vec::with_capacity(metas.len());
+    for (field, vals_off) in metas {
+        let mut column = VectorSpanStore::new(&field);
+        for slot in 0..n_slots as u64 {
+            let bytes = view.at(vals_off + 8 * slot, 8)?;
+            let start = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            let end = u32::from_le_bytes(bytes[4..].try_into().unwrap());
+            if (start, end) == crate::postings::columns::VECTOR_SPAN_ABSENT {
+                continue;
+            }
+            if start >= end {
+                return Err(invalid(&format!(
+                    "vector field {field:?}: empty or reversed span [{start}, {end}) at slot {slot}"
+                )));
+            }
+            column.set(slot as u32, start, end);
+        }
+        out.push(column);
+    }
+    Ok(out)
 }
