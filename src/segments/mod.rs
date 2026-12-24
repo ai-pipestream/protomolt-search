@@ -22,6 +22,7 @@ use crate::postings::{Bm25Index, Bm25Reader, StoredBinding};
 use crate::vector::{QualityContract, ScoreDirection, VectorIndex, VectorSearchOptions};
 use prost::Message;
 
+mod analysis;
 mod artifact;
 mod catalog;
 mod catalog_fence;
@@ -40,6 +41,7 @@ mod summary;
 mod tests;
 mod validate;
 
+pub(crate) use analysis::agree_on_analysis;
 #[cfg(test)]
 pub(crate) use artifact::FAIL_SET_SYNC;
 use artifact::{copy_artifact, digest_file, verify_artifact, write_json_atomic};
@@ -149,6 +151,8 @@ pub struct OpenedSegmentSet {
     root: PathBuf,
     binding: Option<StoredBinding>,
     declaration: Option<crate::pb::storage::IndexGenerationDeclaration>,
+    /// The analyzer fingerprint the segments agree on for each text field.
+    analysis: Vec<u64>,
     manifest: SegmentSetManifest,
     /// Shared with the set this one was published from: a segment that
     /// is already open and verified stays open across a publish.

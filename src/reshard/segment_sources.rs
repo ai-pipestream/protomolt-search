@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::pb::wal::wal_record;
+use crate::segments::agree_on_analysis;
 use crate::wal::{self, RecordReader, WalManifest};
 
 use super::replay::read_gen_manifest;
@@ -50,6 +51,19 @@ pub(crate) struct SourceTables {
     pub(crate) position_fields: Vec<String>,
     pub(crate) sentence_fields: Vec<String>,
     pub(crate) columns: ColumnTables,
+}
+
+impl SourceTables {
+    /// Take the tables of one more segment. They must be these, with an
+    /// analysis per field that agrees with what is known so far and can add
+    /// to it. Returns `false` for any other.
+    pub(crate) fn admit(&mut self, segment: &SourceTables) -> bool {
+        self.fields == segment.fields
+            && self.position_fields == segment.position_fields
+            && self.sentence_fields == segment.sentence_fields
+            && self.columns == segment.columns
+            && agree_on_analysis(&mut self.fingerprints, &segment.fingerprints)
+    }
 }
 
 /// The field and column tables a sealed store declares, in index order.
@@ -343,4 +357,33 @@ pub(crate) fn open_segment_exact(
         ));
     }
     Ok(Some(store))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One store cannot hold both, although their analysis agrees.
+    #[test]
+    fn a_segment_with_other_tables_is_not_admitted() {
+        let tables = SourceTables {
+            fields: vec!["body".into()],
+            fingerprints: vec![5],
+            position_fields: Vec::new(),
+            sentence_fields: Vec::new(),
+            columns: ColumnTables::default(),
+        };
+        let changes: [fn(&mut SourceTables); 4] = [
+            |other| other.fields = vec!["title".into()],
+            |other| other.position_fields.push("body".into()),
+            |other| other.sentence_fields.push("body".into()),
+            |other| other.columns.integers.push("year".into()),
+        ];
+        for change in changes {
+            let mut other = tables.clone();
+            change(&mut other);
+            assert!(!tables.clone().admit(&other), "{other:?}");
+        }
+        assert!(tables.clone().admit(&tables));
+    }
 }

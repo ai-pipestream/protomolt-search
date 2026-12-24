@@ -74,11 +74,11 @@ pub struct SegmentCompactionBuild {
 /// `set` is the cutoff snapshot of the live catalog and `overlay` the
 /// shard-wide live-document overlay at the cutoff: a row either names is
 /// tombstoned and does not move. Every segment must share one field
-/// table, one fingerprint per field, one column table, one derived-column
-/// declaration, and one vector provider state; a difference is refused
-/// naming the segment. The outputs pin those tables and the declaration
-/// (the kind-15 entry) on every image, and `binding` is the catalog's own
-/// generation binding.
+/// table, one fingerprint per field it uses, one column table, one
+/// derived-column declaration, and one vector provider state; a difference
+/// is refused naming the segment. The outputs pin those tables and the
+/// declaration (the kind-15 entry) on every image, and `binding` is the
+/// catalog's own generation binding.
 ///
 /// Three passes, none holding more than one segment's transposes or one
 /// cut's replay in memory: a key count over the column tables, a spill of

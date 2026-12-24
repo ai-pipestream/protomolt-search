@@ -75,7 +75,9 @@ anything is written the sources are checked:
   be lost, so the split refuses and names the source; flush it first;
 - every source shares one BM25 field table, the same positional and
   sentence fields, and the same analysis fingerprint per field, and one
-  set of column tables: a child is one store and cannot mix analyzers;
+  set of column tables: a child is one store and cannot mix analyzers. A
+  segment whose rows leave a field unused names no fingerprint for it and
+  agrees with any;
 - every source's BM25 files carry skip runs.
 
 Pass 1 walks each source's segments in label order. Per segment it
@@ -266,10 +268,10 @@ The pieces that differ from the log replay:
   live-document overlay at the cutoff applied, and text, lineage,
   original protobuf source and identity, columns, and the FP32 rows
   copied; the analyzer never runs. Every segment must share one field
-  table, one fingerprint per field, one column table, one derived-column
-  declaration, and one provider state; a difference is refused naming
-  the segment. The outputs pin the tables and the declaration (the
-  kind-15 entry) on every segment, and a node whose declaration differs
+  table, one fingerprint per field it uses, one column table, one
+  derived-column declaration, and one provider state; a difference is
+  refused naming the segment. The outputs pin the tables and the
+  declaration (the kind-15 entry) on every segment, and a node whose declaration differs
   from the catalog's refuses, naming both.
 - **The cut** reuses the split's: `partition_column` is required (with
   no log there is no bucket layout to keep), the live rows are keyed by

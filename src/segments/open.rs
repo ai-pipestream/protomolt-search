@@ -6,7 +6,7 @@ use super::*;
 #[derive(Default)]
 struct SetFingerprints<'m> {
     scoring: Option<&'m str>,
-    analysis: Option<&'m [u64]>,
+    analysis: Option<Vec<u64>>,
 }
 
 impl<'m> SetFingerprints<'m> {
@@ -22,12 +22,10 @@ impl<'m> SetFingerprints<'m> {
     }
 
     fn admit_analysis(&mut self, metadata: &'m SegmentMetadata) -> Result<(), String> {
-        match self.analysis {
-            Some(known) if known != metadata.analysis_fingerprints => {
-                return Err("segment set mixes analysis fingerprints".into())
-            }
-            None => self.analysis = Some(&metadata.analysis_fingerprints),
-            _ => {}
+        let named = &metadata.analysis_fingerprints;
+        let known = self.analysis.get_or_insert_with(|| named.clone());
+        if !agree_on_analysis(known, named) {
+            return Err("segment set mixes analysis fingerprints".into());
         }
         Ok(())
     }
@@ -98,10 +96,12 @@ impl OpenedSegmentSet {
         }
         let binding = generation_binding(&manifest, &segments)?;
         let declaration = checked_declaration(&manifest, &segments)?;
+        let analysis = fingerprints.analysis.unwrap_or_default();
         Ok(Self {
             root,
             binding,
             declaration,
+            analysis,
             manifest,
             segments,
         })

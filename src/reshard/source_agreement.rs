@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::postings::StoredDerived;
-use crate::segments::OpenedSegmentSet;
+use crate::segments::{agree_on_analysis, OpenedSegmentSet};
 use crate::wal::WalManifest;
 
 use super::child_build::manifest_derived;
@@ -54,9 +54,9 @@ impl PinnedSources {
                 ));
             }
             let this = segment_tables(bm25);
-            match &self.tables {
+            match &mut self.tables {
                 None => self.tables = Some(this),
-                Some(first) => require_same_tables(first, &this, &what)?,
+                Some(held) => require_same_tables(held, &this, &what)?,
             }
         }
         Ok(())
@@ -67,10 +67,11 @@ fn name(declaration: Option<&StoredDerived>) -> String {
     declaration.map_or_else(|| "none".to_string(), |d| format!("{:?}", d.fingerprint))
 }
 
-/// One store per child: a segment's field, analysis, and column tables
-/// equal the first source's.
+/// One store per child: a segment's field and column tables equal the first
+/// source's, and so does the analysis of every field that both name one for.
+/// An analysis that no segment before it named joins `first`.
 fn require_same_tables(
-    first: &SourceTables,
+    first: &mut SourceTables,
     this: &SourceTables,
     what: &str,
 ) -> Result<(), String> {
@@ -81,7 +82,7 @@ fn require_same_tables(
             this.fields, first.fields
         ));
     }
-    if first.fingerprints != this.fingerprints {
+    if !agree_on_analysis(&mut first.fingerprints, &this.fingerprints) {
         return Err(format!(
             "{what}: analysis fingerprints {:?} differ from the first source's \
              {:?}; a child cannot mix analyzers, split from the logs to re-analyze",

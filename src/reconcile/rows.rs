@@ -38,9 +38,9 @@ pub(crate) fn open_child(path: &Path) -> Result<(SegmentSourceShard, SourceTable
             root.display()
         ));
     }
-    let tables = segment_tables(set.bm25(0));
+    let mut tables = segment_tables(set.bm25(0));
     for i in 1..set.len() {
-        if segment_tables(set.bm25(i)) != tables {
+        if !tables.admit(&segment_tables(set.bm25(i))) {
             return Err(format!(
                 "{} segment {}: declares tables that differ from the first segment's",
                 root.display(),

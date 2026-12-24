@@ -13,6 +13,12 @@ impl OpenedSegmentSet {
         self.declaration.as_ref()
     }
 
+    /// The analyzer fingerprint the segments agree on for text field `f`,
+    /// 0 while none of them names one.
+    pub fn analysis_fingerprint(&self, f: usize) -> u64 {
+        self.analysis.get(f).copied().unwrap_or(0)
+    }
+
     /// Whether segment `i` is the same opened segment as `other`'s
     /// segment `j` (shared across a publish), for tests.
     pub fn shares_segment(&self, i: usize, other: &OpenedSegmentSet, j: usize) -> bool {
