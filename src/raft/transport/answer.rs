@@ -13,27 +13,52 @@ impl RaftTransportService {
     ) -> Result<Response<RaftAppendEntriesResponse>, Status> {
         let from = self.authenticate(&request, request.get_ref().header.as_ref())?;
         let mut rpc = append_request_from_proto(request.into_inner())?;
-        if self.applied_nothing() {
+        let unseeded = self.awaits_first_snapshot()?;
+        if unseeded {
             rpc.leader_commit = None;
         }
-        let response = match self.raft.append_entries(rpc).await {
+        let follows_an_entry = rpc.prev_log_id.is_some();
+        let mut response = match self.raft.append_entries(rpc).await {
             Ok(response) => response,
             Err(error) => return Err(core_stopped(error)),
         };
+        if unseeded && follows_an_entry && response.is_success() && self.awaits_first_snapshot()? {
+            response = AppendEntriesResponse::Conflict;
+        }
         Ok(Response::new(append_response_to_proto(
             self.header(from),
             response,
         )))
     }
 
-    /// This member waits for the group's first snapshot: every member but
-    /// the group's first starts from one, so nothing is applied before it.
-    /// Until then there is nothing it could commit. Its log may hold entries
-    /// of the leader already, but they do not apply to its genesis image,
-    /// and the refusal would stop its core. The leader repeats its commit
-    /// position with every append, so none is lost.
-    fn applied_nothing(&self) -> bool {
-        self.raft.metrics().borrow().last_applied.is_none()
+    /// Whether this member still waits for the group's first snapshot, as
+    /// its store records it. An applied entry rules that out without a read
+    /// of the store.
+    ///
+    /// Entries do not apply to the genesis image such a member holds, and
+    /// the state machine's refusal of one would stop its core. So until the
+    /// snapshot is in:
+    ///
+    /// - The leader's commit position is dropped. The leader repeats it with
+    ///   every append, so none is lost.
+    /// - The member's log never counts as a match for the leader's, whatever
+    ///   it holds. A leader that finds a match sends entries and no
+    ///   snapshot, and the member would wait for one without end. The leader
+    ///   takes the conflict down to where its log begins and sends the
+    ///   snapshot. Its log does begin after an entry:
+    ///   `RaftHost::add_learner` purges it to a snapshot first, and every
+    ///   later leader was itself seeded by one.
+    fn awaits_first_snapshot(&self) -> Result<bool, Status> {
+        if self.raft.metrics().borrow().last_applied.is_some() {
+            return Ok(false);
+        }
+        let store = self
+            .store
+            .read()
+            .map_err(|_| Status::internal("host store lock poisoned"))?
+            .clone();
+        // An install has taken the store out: the snapshot is not in yet.
+        store.map_or(Ok(true), |store| store.awaiting_snapshot())
     }
 
     pub(super) async fn answer_vote(

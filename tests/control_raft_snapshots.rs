@@ -216,3 +216,5 @@ mod publication_and_group_refusals;
 mod receive_bounds_and_hashing;
 #[path = "control_raft_snapshots/transfer_admission_and_corruption.rs"]
 mod transfer_admission_and_corruption;
+#[path = "control_raft_snapshots/unseeded_member_appends.rs"]
+mod unseeded_member_appends;
