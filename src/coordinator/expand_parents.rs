@@ -320,6 +320,8 @@ impl CoordinatorServiceImpl {
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             merge.add(shard, &response)?;
         }
+        // With every shard lost no column is known, and none is misspelled.
+        self.require_an_answer()?;
         self.check_visibility_columns(&visibility_known)?;
         known.refuse_unknown(filters)?;
         merge.finish(parent_ids, self.answer_is_whole())
