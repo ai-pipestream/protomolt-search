@@ -2,6 +2,7 @@
 //! its way at that moment, and those of a node that still holds a copy.
 
 use super::*;
+use crate::control_plane::state::StoredReplica;
 
 const MEBI: u64 = 1 << 20;
 pub(super) const HALF: u64 = u64::MAX / 2;
@@ -216,6 +217,29 @@ fn a_shard_that_was_split_is_built_again_on_other_ids_or_for_another_range() {
         report_replica(&plane, &a, half, 100);
         report_replica(&plane, &a, other_ids.clone(), 100);
     }
+}
+
+/// The state file does not grow for ever.
+#[test]
+fn the_plane_forgets_the_oldest_of_many_replaced_shards() {
+    let (plane, [a, _]) = planning(ControlPolicy::default());
+    report(&plane, &a, "source", ShardReplicaRole::Primary, 10, 1, 100);
+    let named = |i: u64| format!("s{i}");
+    {
+        let mut state = plane.lock_state().unwrap();
+        let source = state.replicas.values().next().unwrap().clone();
+        for i in 0..1_025 {
+            let replaced = StoredReplica {
+                shard_id: named(i),
+                ..source.clone()
+            };
+            DurableControlPlane::replace_shard(&mut state, &replaced, "a", &[]);
+        }
+    }
+    let late = |i| replica_state(&named(i), ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
+    assert_refused(&plane, &a, late(1));
+    assert_refused(&plane, &a, late(1_024));
+    report_replica(&plane, &a, late(0), 100);
 }
 
 /// Each of the two covers the whole space, and a coordinator refuses a

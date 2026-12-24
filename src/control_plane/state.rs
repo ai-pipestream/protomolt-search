@@ -144,6 +144,14 @@ pub(super) struct StoredTopology {
     pub(super) routes: Vec<StoredRoute>,
 }
 
+impl StoredTopology {
+    /// Whether a route has `addr` as its primary or its replica.
+    pub(super) fn leads_to(&self, addr: &str) -> bool {
+        let mut routes = self.routes.iter();
+        routes.any(|route| route.addr == addr || route.replica.as_deref() == Some(addr))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredAction {
@@ -164,6 +172,22 @@ pub(super) struct StoredAction {
     /// held for as long as the action is queued.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) child_slot_ranges: Vec<(u64, u64)>,
+}
+
+/// A shard that a split or a merge has replaced, as it was then.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredReplaced {
+    pub(super) shard_id: String,
+    /// The generation it was replaced at. Every output has a higher one.
+    pub(super) generation: u64,
+    pub(super) hash_lo: u64,
+    pub(super) hash_hi: u64,
+    pub(super) slot_offset: u64,
+    /// The copies on other nodes whose removal is not queued yet. One that was
+    /// still on its way has no address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) copies: Vec<StoredReplica>,
 }
 
 /// An action the last reconcile found due but could not queue.
@@ -209,6 +233,9 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// The latest shards that splits and merges have replaced, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) replaced: Vec<StoredReplaced>,
 }
 
 impl Default for StoredState {
@@ -229,6 +256,7 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            replaced: Vec::new(),
         }
     }
 }
