@@ -110,6 +110,29 @@ fn fields() -> (Vec<pb::RangeFacetField>, Vec<Vec<i128>>) {
         ],
     )
 }
+/// The same ranges counted over the body named as a field.
+async fn fused_ranges(
+    coord: &CoordinatorServiceImpl,
+    text: &str,
+    filter: &str,
+    fields: &[pb::RangeFacetField],
+) -> Vec<pb::RangeFacetCounts> {
+    let filter = pipestream_search::cel::compile_filter(filter).unwrap();
+    let request = pb::Bm25SearchRequest {
+        text: text.into(),
+        fields: vec![pb::QueryField {
+            field: "body".into(),
+            analysis: Some(body_spec()),
+            weight: 1.0,
+            ..Default::default()
+        }],
+        range_facet_fields: fields.to_vec(),
+        ..Default::default()
+    };
+    let query = FusedLexicalQuery::new(&request, 1, &[], filter.as_ref()).unwrap();
+    coord.fanout_bm25_fused_context(query).await.unwrap().2
+}
+
 async fn verify(addresses: Vec<String>) {
     let (a, _, ah) = start_relay(addresses[..2].to_vec()).await;
     let (b, _, bh) = start_relay(addresses[2..].to_vec()).await;
@@ -134,30 +157,7 @@ async fn verify(addresses: Vec<String>) {
                     .unwrap()
                     .into_inner();
                 if topology == 0 && !stream {
-                    let filter_expr = if filter.is_empty() {
-                        None
-                    } else {
-                        pipestream_search::cel::compile_filter(filter).unwrap()
-                    };
-                    let req = pb::Bm25SearchRequest {
-                        text: text.into(),
-                        fields: vec![pb::QueryField {
-                            field: "body".into(),
-                            analysis: Some(body_spec()),
-                            weight: 1.0,
-                            ..Default::default()
-                        }],
-                        range_facet_fields: fields.to_vec(),
-                        ..Default::default()
-                    };
-                    let fquery = pipestream_search::coordinator::FusedLexicalQuery::new(
-                        &req,
-                        1,
-                        &[],
-                        filter_expr.as_ref(),
-                    )
-                    .unwrap();
-                    let (_, _, fused) = coord.fanout_bm25_fused_context(fquery).await.unwrap();
+                    let fused = fused_ranges(&coord, text, filter, &fields).await;
                     assert_eq!(fused, result.range_facets);
                 }
                 assert!(result.hits.len() <= 1);
