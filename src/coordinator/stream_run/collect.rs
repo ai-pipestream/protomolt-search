@@ -111,11 +111,15 @@ impl StreamRun<'_> {
     }
 
     /// The replica answers for `shard` from now on: the primary's rows are
-    /// set aside, with whether they had raised a floor already shared.
+    /// set aside, with whether they had raised a floor the other shards
+    /// pruned under: one already shared, or a seeded cap, which the seed
+    /// rows held here (among them this shard's) set before any stream
+    /// opened.
     pub(super) fn set_primary_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
         let stash = self.collector.take_shard(shard);
-        self.completion.pruned_with[shard] = !stash.is_empty() && self.completion.floors_sent > 0;
+        let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
+        self.completion.pruned_with[shard] = !stash.is_empty() && pruned_others;
         self.completion.stashed[shard] = Some(stash);
     }
 

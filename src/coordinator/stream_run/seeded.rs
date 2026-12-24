@@ -69,6 +69,16 @@ fn seed_batch(hits: &[crate::pb::ScoredHit]) -> crate::pb::StreamSearchBatch {
     }
 }
 
+impl StreamRun<'_> {
+    /// The seeded cap every stream of this run opened under, if any.
+    pub(super) fn seeded_cap(&self) -> Option<f32> {
+        let filters = self.query.filters;
+        (filters.floor_prune_mode == FloorPruneMode::SeededCap)
+            .then_some(filters.prune_floor)
+            .flatten()
+    }
+}
+
 impl StreamCollector {
     /// Hold the seed pass's rows. Only a row stream takes a seed: a
     /// request that keeps parents cannot ask for `SEEDED_CAP`.
