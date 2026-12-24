@@ -62,11 +62,9 @@ async fn build_cluster() -> (CoordinatorServiceImpl, Vec<f32>) {
         });
         link.add_documents(tokio_stream::iter(docs)).await.unwrap();
         let slice = vectors[base * DIM..(base + 3) * DIM].to_vec();
-        link.add_vectors(tokio_stream::iter([AddVectorsRequest {
-            vectors: slice,
-            dim: DIM as u32,
-            ..Default::default()
-        }]))
+        link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            slice, DIM as u32,
+        )]))
         .await
         .unwrap();
         nodes.push(node);

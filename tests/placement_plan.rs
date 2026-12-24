@@ -443,13 +443,9 @@ async fn logged_shard(dir: &Path, analysis_addr: &str, corpus: &[f32]) -> (PathB
     let vectors = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in vectors.chunks(50 * DIM) {
-            tx.send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: chunk.to_vec(),
-                dim: 0,
-            })
-            .await
-            .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
+                .await
+                .unwrap();
         }
     });
     let added = client
@@ -712,13 +708,9 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
     let vectors = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in vectors.chunks(50 * DIM) {
-            tx.send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: chunk.to_vec(),
-                dim: 0,
-            })
-            .await
-            .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
+                .await
+                .unwrap();
         }
     });
     let added = client

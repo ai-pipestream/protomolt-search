@@ -93,11 +93,10 @@ async fn load_shard(addr: &str) {
             .collect();
         ingest(addr, docs).await.unwrap();
         let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vectors[start * DIM..end * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        tx.send(AddVectorsRequest::vectors_only(
+            vectors[start * DIM..end * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(tx);

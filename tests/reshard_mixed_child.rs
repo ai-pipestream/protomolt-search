@@ -92,13 +92,9 @@ async fn add_vectors(client: &mut NodeServiceClient<tonic::transport::Channel>, 
     let rows = rows.to_vec();
     let count = rows.len() / DIM;
     tokio::spawn(async move {
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: rows,
-            dim: DIM as u32,
-        })
-        .await
-        .unwrap();
+        tx.send(AddVectorsRequest::vectors_only(rows, DIM as u32))
+            .await
+            .unwrap();
     });
     let added = client
         .add_vectors(ReceiverStream::new(rx))

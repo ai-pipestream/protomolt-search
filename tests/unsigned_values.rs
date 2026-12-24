@@ -355,6 +355,72 @@ async fn verify_queries(addresses: Vec<String>, expected: &[Option<u64>]) {
     }
 }
 
+/// Write row `row`: its key, its counter when it has one, the columns
+/// materialized from it, and its vector.
+async fn write_row(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    row: usize,
+    value: &Option<u64>,
+) {
+    client
+        .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
+            text: "word".into(),
+            analysis: Some(body_spec()),
+            facets: vec![pb::FacetValue {
+                field: "key".into(),
+                value: row.to_string(),
+            }],
+            unsigned_integers: value
+                .map(|v| pb::UnsignedIntegerValue {
+                    field: "counter".into(),
+                    value: v,
+                })
+                .into_iter()
+                .collect(),
+            materialize: Some(pb::MaterializeSpec {
+                columns: [
+                    ("derived", "counter + 0u"),
+                    ("overflow", "counter + 1u"),
+                    ("absent", "missing"),
+                ]
+                .map(|(name, expression)| pb::MaterializedColumn {
+                    name: name.into(),
+                    expression: expression.into(),
+                    kind: pb::MaterializeKind::U64 as i32,
+                })
+                .to_vec(),
+            }),
+            ..Default::default()
+        }]))
+        .await
+        .unwrap();
+    client
+        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 8, row as u64 + 891),
+            8,
+        )]))
+        .await
+        .unwrap();
+}
+
+/// Shard `shard` of the two: persisted with a log, sealing every second
+/// document, with the counter columns declared.
+fn shard_config(temp: &std::path::Path, shard: u64) -> NodeConfig {
+    NodeConfig {
+        index_path: Some(temp.join(format!("{shard}.tv"))),
+        wal: true,
+        wal_buckets: 2,
+        seal_tail_docs: 2,
+        slot_offset: shard * 100,
+        analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
+        facet_fields: vec!["key".into()],
+        unsigned_integer_fields: ["counter", "derived", "overflow", "missing", "absent"]
+            .map(String::from)
+            .to_vec(),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn unsigned_materialized_projections_survive_distributed_reopen_and_compaction() {
     let values = [
@@ -374,19 +440,7 @@ async fn unsigned_materialized_projections_survive_distributed_reopen_and_compac
     let mut servers = Vec::new();
     let mut configs = Vec::new();
     for shard in 0..2 {
-        let config = NodeConfig {
-            index_path: Some(temp.join(format!("{shard}.tv"))),
-            wal: true,
-            wal_buckets: 2,
-            seal_tail_docs: 2,
-            slot_offset: shard * 100,
-            analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
-            facet_fields: vec!["key".into()],
-            unsigned_integer_fields: ["counter", "derived", "overflow", "missing", "absent"]
-                .map(String::from)
-                .to_vec(),
-            ..Default::default()
-        };
+        let config = shard_config(&temp, shard);
         let (address, server) = common::start_empty_node(config.clone()).await;
         let mut client = NodeServiceClient::connect(address.clone()).await.unwrap();
         client
@@ -400,46 +454,7 @@ async fn unsigned_materialized_projections_survive_distributed_reopen_and_compac
             .enumerate()
             .filter(|(row, _)| row % 2 == shard as usize)
         {
-            client
-                .add_documents(tokio_stream::iter([pb::AddDocumentsRequest {
-                    text: "word".into(),
-                    analysis: Some(body_spec()),
-                    facets: vec![pb::FacetValue {
-                        field: "key".into(),
-                        value: row.to_string(),
-                    }],
-                    unsigned_integers: value
-                        .map(|v| pb::UnsignedIntegerValue {
-                            field: "counter".into(),
-                            value: v,
-                        })
-                        .into_iter()
-                        .collect(),
-                    materialize: Some(pb::MaterializeSpec {
-                        columns: [
-                            ("derived", "counter + 0u"),
-                            ("overflow", "counter + 1u"),
-                            ("absent", "missing"),
-                        ]
-                        .map(|(name, expression)| pb::MaterializedColumn {
-                            name: name.into(),
-                            expression: expression.into(),
-                            kind: pb::MaterializeKind::U64 as i32,
-                        })
-                        .to_vec(),
-                    }),
-                    ..Default::default()
-                }]))
-                .await
-                .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([pb::AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 8,
-                    vectors: common::unit_vectors(1, 8, row as u64 + 891),
-                }]))
-                .await
-                .unwrap();
+            write_row(&mut client, row, value).await;
         }
         client.flush(pb::FlushRequest {}).await.unwrap();
         addresses.push(address);

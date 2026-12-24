@@ -104,11 +104,10 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let slice = &corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM];
         client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: slice.to_vec(),
-                dim: DIM as u32,
-            }]))
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                slice.to_vec(),
+                DIM as u32,
+            )]))
             .await
             .unwrap();
         addrs.push(addr);

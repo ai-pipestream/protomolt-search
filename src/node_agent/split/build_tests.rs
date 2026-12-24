@@ -145,11 +145,10 @@ async fn children_of_the_only_shard_start_on_the_next_span() {
 #[tokio::test]
 async fn a_siblings_ceiling_counts_its_vectors_and_its_deleted_rows() {
     let (vectors_only, mut client) = empty_shard("s1", MEBI - 4).await;
-    let vectors = AddVectorsRequest {
-        vectors: (0..5 * DIM).map(|i| (i % 7) as f32 + 1.0).collect(),
-        dim: DIM as u32,
-        ..Default::default()
-    };
+    let vectors = AddVectorsRequest::vectors_only(
+        (0..5 * DIM).map(|i| (i % 7) as f32 + 1.0).collect(),
+        DIM as u32,
+    );
     client
         .add_vectors(tokio_stream::iter([vectors]))
         .await

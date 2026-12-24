@@ -25,6 +25,39 @@ impl Drop for Fixture {
         self.handles.iter().for_each(|task| task.abort());
     }
 }
+/// Bind the explicit mapped-analysis contract: `body` analyzed by the body
+/// spec and `caption` by the cased body spec.
+async fn bind_explicit_analysis(client: &mut NodeServiceClient<tonic::transport::Channel>) {
+    let bytes = MappedAnalysisContract {
+        fields: vec![
+            MappedAnalysisColumn {
+                path: "body".into(),
+                name: "body".into(),
+                analysis: Some(body_spec()),
+            },
+            MappedAnalysisColumn {
+                path: "caption".into(),
+                name: "caption".into(),
+                analysis: Some(cased_body_spec()),
+            },
+        ],
+    }
+    .encode_to_vec();
+    let mut hash = Sha256::new();
+    hash.update(b"protomolt.search.mapped-analysis.v1\0");
+    hash.update(&bytes);
+    client
+        .apply_wal_binding(ApplyWalBindingRequest {
+            plan_fingerprint: "query-analysis-fixture".into(),
+            body_path: "body".into(),
+            analysis_sha: hash.finish().to_hex(),
+            analysis_contract: bytes,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+}
+
 impl Fixture {
     async fn new(explicit: bool, populated: bool) -> Self {
         Self::new_at(explicit, populated, None).await
@@ -53,34 +86,7 @@ impl Fixture {
             .await
             .unwrap();
         if explicit {
-            let bytes = MappedAnalysisContract {
-                fields: vec![
-                    MappedAnalysisColumn {
-                        path: "body".into(),
-                        name: "body".into(),
-                        analysis: Some(body_spec()),
-                    },
-                    MappedAnalysisColumn {
-                        path: "caption".into(),
-                        name: "caption".into(),
-                        analysis: Some(cased_body_spec()),
-                    },
-                ],
-            }
-            .encode_to_vec();
-            let mut hash = Sha256::new();
-            hash.update(b"protomolt.search.mapped-analysis.v1\0");
-            hash.update(&bytes);
-            client
-                .apply_wal_binding(ApplyWalBindingRequest {
-                    plan_fingerprint: "query-analysis-fixture".into(),
-                    body_path: "body".into(),
-                    analysis_sha: hash.finish().to_hex(),
-                    analysis_contract: bytes,
-                    ..Default::default()
-                })
-                .await
-                .unwrap();
+            bind_explicit_analysis(&mut client).await;
         }
         if populated {
             client
@@ -103,11 +109,10 @@ impl Fixture {
                 .await
                 .unwrap();
             client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: DIM as u32,
-                    vectors: vectors.clone(),
-                }]))
+                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                    vectors.clone(),
+                    DIM as u32,
+                )]))
                 .await
                 .unwrap();
         }
@@ -526,11 +531,10 @@ async fn absent_optional_field_keeps_its_query_contract_after_restart() {
         .await
         .unwrap();
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            dim: DIM as u32,
-            vectors: fixture.vector.clone(),
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            fixture.vector.clone(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
     client.flush(FlushRequest {}).await.unwrap();

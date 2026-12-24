@@ -62,11 +62,9 @@ pub(crate) async fn ingest_rows(addr: &str, rows: &[Row]) -> u64 {
     let mut client = client(addr).await;
     let vectors: Vec<f32> = rows.iter().flat_map(|r| r.vector.iter().copied()).collect();
     let added = client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors,
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            vectors, DIM as u32,
+        )]))
         .await
         .unwrap()
         .into_inner();

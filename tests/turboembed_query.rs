@@ -47,6 +47,10 @@ use turbo_client::{
     OnePassQueryBuilder, QuerySpellchecker, SpellcheckConfig, SurfaceLexiconBuilder,
 };
 
+#[path = "turboembed_query/one_pass.rs"]
+mod one_pass;
+use one_pass::*;
+
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
@@ -117,33 +121,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
     let nlp_spec = full_nlp_spec();
     let analyzer = OnePassQueryBuilder::new().build().unwrap();
 
-    // Direct unit check on `bind_one_pass_query` across Money + Quantity + Year + Place + Entity + caller CEL.
-    let plan = analyzer
-        .analyze("lithium batteries $5000 25 kg in 2024 Berlin ops@acme.example")
-        .unwrap();
-    let bound = bind_one_pass_query(&plan, &nlp_spec, Some("tier == 1")).unwrap();
-    assert!(
-        bound.synthesized_cel.contains("money[\"USD\"] == 5000.0"),
-        "synthesized CEL: {}",
-        bound.synthesized_cel
-    );
-    assert!(
-        bound.synthesized_cel.contains("qty[\"kg\"] == 25.0"),
-        "synthesized CEL: {}",
-        bound.synthesized_cel
-    );
-    assert!(
-        bound.synthesized_cel.contains("doc_date >="),
-        "synthesized CEL: {}",
-        bound.synthesized_cel
-    );
-    assert!(
-        bound.synthesized_cel.contains("in geo_spine"),
-        "synthesized CEL: {}",
-        bound.synthesized_cel
-    );
-    assert!(bound.filter_expr.is_some());
-    assert!(bound.estimated_selectivity < 0.25);
+    check_bind_one_pass_query(&analyzer, &nlp_spec);
 
     // End-to-end 2-shard hybrid cluster with pre-WAL NLP columns + 4-bit calibrated vectors.
     let docs = [
@@ -160,44 +138,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
     let (shift, scale) = fit_calibration(DIM, 4, &corpus_vecs);
     let mut nodes = Vec::new();
     for shard in 0..2usize {
-        let node = Arc::new(
-            NodeServiceImpl::new(None, nlp_node_config((shard * 2) as u64))
-                .with_nlp_columns(nlp_spec.clone()),
-        );
-        let mut link = NodeLink::local(Arc::clone(&node));
-        link.configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, 4, &shift, &scale,
-        ))
-        .await
-        .unwrap();
-
-        let doc_reqs: Vec<AddDocumentsRequest> = (0..2usize)
-            .map(|local| {
-                let id = shard * 2 + local;
-                AddDocumentsRequest {
-                    text: docs[id].to_string(),
-                    analysis: Some(body_spec()),
-                    integers: vec![IntegerValue {
-                        field: "tier".into(),
-                        value: 1,
-                    }],
-                    ..Default::default()
-                }
-            })
-            .collect();
-        link.add_documents(tokio_stream::iter(doc_reqs))
-            .await
-            .unwrap();
-
-        let start = shard * 2 * DIM;
-        link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus_vecs[start..start + 2 * DIM].to_vec(),
-            dim: DIM as u32,
-        }]))
-        .await
-        .unwrap();
-
+        let node = start_shard(shard, &nlp_spec, &docs, &corpus_vecs, (&shift, &scale)).await;
         nodes.push(node);
     }
 
@@ -207,26 +148,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
 
     // 1. Lexical shape: inline `$5000 25 kg in 2024` filters out Docs 1 & 2 even though all three
     //    contain `"lithium batteries"`, leaving ONLY Doc 0!
-    let lex_resp = SearchService::query(
-        &coord,
-        Request::new(QueryRequest {
-            k: 10,
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Search(SearchQuery {
-                    id: "lex".into(),
-                    query: Some(search_query::Query::Lexical(LexicalQuery {
-                        text: "lithium batteries $5000 25 kg in 2024".into(),
-                        analysis: Some(body_spec()),
-                        ..Default::default()
-                    })),
-                })),
-            }),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+    let lex_resp = lexical_query(&coord).await;
     assert_eq!(
         lex_resp.hits.iter().map(|h| h.doc_id).collect::<Vec<_>>(),
         vec![0]
@@ -236,52 +158,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
     //    exact vector is queried, the synthesized one-pass CEL filter gates the entire selection
     //    so only Doc 0 survives!
     let doc3_vec = corpus_vecs[3 * DIM..4 * DIM].to_vec();
-    let doc3_dense = || SelectionQuery {
-        node: Some(selection_query::Node::Search(SearchQuery {
-            id: "vec".into(),
-            query: Some(search_query::Query::Dense(DenseQuery {
-                field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-                vector: doc3_vec.clone(),
-                execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
-                ..Default::default()
-            })),
-        })),
-    };
-    let comp_resp = SearchService::query(
-        &coord,
-        Request::new(QueryRequest {
-            k: 10,
-            selection_k: 10,
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-                    operator: SelectionOperator::Or as i32,
-                    clauses: vec![
-                        doc3_dense(),
-                        SelectionQuery {
-                            node: Some(selection_query::Node::Search(SearchQuery {
-                                id: "lex".into(),
-                                query: Some(search_query::Query::Lexical(LexicalQuery {
-                                    text: "lithium batteries $5000 25 kg in 2024".into(),
-                                    analysis: Some(body_spec()),
-                                    ..Default::default()
-                                })),
-                            })),
-                        },
-                    ],
-                    scoring: Some(SelectionScoreStrategy {
-                        strategy: Some(
-                            selection_score_strategy::Strategy::Rrf(RrfScore::default()),
-                        ),
-                    }),
-                })),
-            }),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+    let comp_resp = composite_or_query(&coord, &doc3_vec).await;
     assert_eq!(
         comp_resp.hits.iter().map(|h| h.doc_id).collect::<Vec<_>>(),
         vec![0]
@@ -294,31 +171,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
         platt_intercept: -0.5,
     });
     let dense_coord = coord.with_rerank_spec(rerank_spec);
-    let dense_resp = SearchService::query(
-        &dense_coord,
-        Request::new(QueryRequest {
-            k: 10,
-            selection_k: 10,
-            selection: Some(SelectionQuery {
-                node: Some(selection_query::Node::Search(SearchQuery {
-                    id: "vec".into(),
-                    query: Some(search_query::Query::Dense(DenseQuery {
-                        field: "vector".into(),
-                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-                        vector: doc3_vec,
-                        execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
-                            as i32,
-                        query_text: "lithium batteries $5000 25 kg in 2024".into(),
-                        ..Default::default()
-                    })),
-                })),
-            }),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+    let dense_resp = dense_query_with_text(&dense_coord, doc3_vec).await;
     assert_eq!(
         dense_resp.hits.iter().map(|h| h.doc_id).collect::<Vec<_>>(),
         vec![0]

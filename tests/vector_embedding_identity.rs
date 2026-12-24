@@ -37,11 +37,7 @@ async fn fleet(configs: Vec<NodeConfig>) -> (CoordinatorServiceImpl, Vec<Node>) 
         let (addr, handle) = start_node(seeded_index(DIM, 4, &shift, &scale), config).await;
         let rows = corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM].to_vec();
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        let batch = AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: rows,
-            dim: DIM as u32,
-        };
+        let batch = AddVectorsRequest::vectors_only(rows, DIM as u32);
         client
             .add_vectors(tokio_stream::iter([batch]))
             .await

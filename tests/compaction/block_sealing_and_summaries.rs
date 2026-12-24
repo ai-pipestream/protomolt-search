@@ -33,15 +33,103 @@ async fn add_block(client: &mut NodeServiceClient<Channel>, rows: &[Row]) {
     assert_eq!(added.added as usize, rows.len());
     let vectors: Vec<f32> = rows.iter().flat_map(|row| row.vector.clone()).collect();
     let added = client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors,
-            dim: DIM as u32,
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            vectors, DIM as u32,
+        )]))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(added.added as usize, rows.len());
+}
+
+/// Every segment the ingest sealed carries one vector per row, and the
+/// seals fell on block edges.
+fn check_segments_sealed_with_their_vectors(index_path: &std::path::Path) {
+    let root = pipestream_search::node::segments_root(index_path);
+    let set = pipestream_search::segments::OpenedSegmentSet::open(&root).unwrap();
+    assert!(
+        set.len() >= 2,
+        "the bound sealed segments during ingest: {}",
+        set.len()
+    );
+    let mut sealed_rows = 0usize;
+    for i in 0..set.len() {
+        let image = set
+            .vector(i)
+            .unwrap_or_else(|| panic!("segment {i} sealed without its vectors"));
+        assert_eq!(
+            image.len(),
+            set.metadata(i).rows as usize,
+            "segment {i} rows carry vectors"
+        );
+        sealed_rows += set.metadata(i).rows as usize;
+    }
+    assert!(
+        sealed_rows >= 200 && sealed_rows.is_multiple_of(64),
+        "sealed at block edges: {sealed_rows}"
+    );
+}
+
+/// Every document first, then the vectors: the tail does not seal
+/// documents alone, a flush does, and the first vector batch after it is
+/// refused by name.
+async fn documents_first_then_vectors_is_refused(
+    dir: &std::path::Path,
+    analysis: &str,
+    cal: (&[f32], &[f32]),
+    rows: &[Row],
+) {
+    // Documents first, every one of them: the tail waits for their
+    // vectors rather than sealing without them, whatever the bound. A
+    // flush seals what the tail has, documents only, and the vectors
+    // that arrive after that have no segment to join.
+    let other_path = dir.join("docs-first.vector");
+    let (addr, handle) = start_empty_node(NodeConfig {
+        seal_tail_docs: 100,
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        ..config(Some(other_path.clone()), analysis)
+    })
+    .await;
+    calibrate(&addr, cal.0, cal.1).await;
+    let mut docs_first = client(&addr).await;
+    for r in &rows[..250] {
+        add_document(&mut docs_first, r).await;
+    }
+    let root = pipestream_search::node::segments_root(&other_path);
+    assert!(
+        pipestream_search::segments::OpenedSegmentSet::open(&root)
+            .map_or(true, |set| set.is_empty()),
+        "no document-only segment sealed on its own"
+    );
+    // The flush seals the document-only segment; its rows have no FP32
+    // rows, and the exact view over the catalog says so.
+    let flushed = docs_first
+        .flush(FlushRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(flushed.num_documents, 250);
+    let vectors: Vec<f32> = rows[..250].iter().flat_map(|r| r.vector.clone()).collect();
+    let status = docs_first
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            vectors, DIM as u32,
+        )]))
+        .await
+        .expect_err("vectors after document-only seals");
+    assert_eq!(
+        status.code(),
+        tonic::Code::FailedPrecondition,
+        "{}",
+        status.message()
+    );
+    assert!(
+        status
+            .message()
+            .contains("sealed in segments without vectors"),
+        "{}",
+        status.message()
+    );
+    handle.abort();
 }
 
 /// The rebuild driver's order on the segment layout: the backend is
@@ -76,29 +164,7 @@ async fn blocks_seal_with_their_vectors_and_documents_first_is_refused_by_name()
     let health = blocks.health(HealthRequest {}).await.unwrap().into_inner();
     assert_eq!(health.num_vectors, 320);
     assert_eq!(health.bm25_docs, 320);
-    let root = pipestream_search::node::segments_root(&index_path);
-    let set = pipestream_search::segments::OpenedSegmentSet::open(&root).unwrap();
-    assert!(
-        set.len() >= 2,
-        "the bound sealed segments during ingest: {}",
-        set.len()
-    );
-    let mut sealed_rows = 0usize;
-    for i in 0..set.len() {
-        let image = set
-            .vector(i)
-            .unwrap_or_else(|| panic!("segment {i} sealed without its vectors"));
-        assert_eq!(
-            image.len(),
-            set.metadata(i).rows as usize,
-            "segment {i} rows carry vectors"
-        );
-        sealed_rows += set.metadata(i).rows as usize;
-    }
-    assert!(
-        sealed_rows >= 200 && sealed_rows.is_multiple_of(64),
-        "sealed at block edges: {sealed_rows}"
-    );
+    check_segments_sealed_with_their_vectors(&index_path);
     let flushed = blocks.flush(FlushRequest {}).await.unwrap().into_inner();
     assert_eq!(flushed.num_vectors, 320);
     assert_eq!(flushed.num_documents, 320);
@@ -111,59 +177,7 @@ async fn blocks_seal_with_their_vectors_and_documents_first_is_refused_by_name()
     }
     handle.abort();
 
-    // Documents first, every one of them: the tail waits for their
-    // vectors rather than sealing without them, whatever the bound. A
-    // flush seals what the tail has, documents only, and the vectors
-    // that arrive after that have no segment to join.
-    let other_path = dir.join("docs-first.vector");
-    let (addr, handle) = start_empty_node(NodeConfig {
-        seal_tail_docs: 100,
-        vector_embedding: pipestream_search::harness::test_embedding(DIM),
-        ..config(Some(other_path.clone()), &analysis)
-    })
-    .await;
-    calibrate(&addr, &shift, &scale).await;
-    let mut docs_first = client(&addr).await;
-    for r in &rows[..250] {
-        add_document(&mut docs_first, r).await;
-    }
-    let root = pipestream_search::node::segments_root(&other_path);
-    assert!(
-        pipestream_search::segments::OpenedSegmentSet::open(&root)
-            .map_or(true, |set| set.is_empty()),
-        "no document-only segment sealed on its own"
-    );
-    // The flush seals the document-only segment; its rows have no FP32
-    // rows, and the exact view over the catalog says so.
-    let flushed = docs_first
-        .flush(FlushRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(flushed.num_documents, 250);
-    let vectors: Vec<f32> = rows[..250].iter().flat_map(|r| r.vector.clone()).collect();
-    let status = docs_first
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors,
-            dim: DIM as u32,
-        }]))
-        .await
-        .expect_err("vectors after document-only seals");
-    assert_eq!(
-        status.code(),
-        tonic::Code::FailedPrecondition,
-        "{}",
-        status.message()
-    );
-    assert!(
-        status
-            .message()
-            .contains("sealed in segments without vectors"),
-        "{}",
-        status.message()
-    );
-    handle.abort();
+    documents_first_then_vectors_is_refused(&dir, &analysis, (&shift, &scale), &rows).await;
 }
 
 /// A node that stopped without a flush (a refused shutdown flush, a

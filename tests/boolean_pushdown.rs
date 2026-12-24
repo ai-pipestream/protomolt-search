@@ -121,11 +121,10 @@ async fn load_shard(addr: &str, shard: usize) {
             .collect();
         ingest(addr, docs).await.unwrap();
         let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vectors[start * DIM..end * DIM].to_vec(),
-            dim: DIM as u32,
-        })
+        tx.send(AddVectorsRequest::vectors_only(
+            vectors[start * DIM..end * DIM].to_vec(),
+            DIM as u32,
+        ))
         .await
         .unwrap();
         drop(tx);
@@ -279,6 +278,28 @@ fn route_count(rpc: &str) -> u64 {
         .expect("the route is exported")
 }
 
+/// The documents of `rows`: text, year, court and page count.
+fn documents(rows: std::ops::Range<usize>) -> Vec<AddDocumentsRequest> {
+    rows.map(|i| AddDocumentsRequest {
+        text: text(i),
+        analysis: Some(body_spec()),
+        integers: vec![IntegerValue {
+            field: "year".into(),
+            value: year(i),
+        }],
+        facets: vec![FacetValue {
+            field: "court".into(),
+            value: court(i).into(),
+        }],
+        numerics: vec![NumericValue {
+            field: "pages".into(),
+            value: pages(i),
+        }],
+        ..Default::default()
+    })
+    .collect()
+}
+
 /// A fleet where vectors and documents do not line up: shard 0 holds
 /// documents whose last `VECTORLESS` rows never get a vector (a single
 /// image, since a segment seals documents with their vectors), and
@@ -310,34 +331,13 @@ async fn uneven_fleet(tag: &str) -> Fleet {
         .unwrap();
     let with_vectors = SHARD_ROWS - VECTORLESS;
     for rows in [0..with_vectors, with_vectors..SHARD_ROWS] {
-        let docs = rows
-            .clone()
-            .map(|i| AddDocumentsRequest {
-                text: text(i),
-                analysis: Some(body_spec()),
-                integers: vec![IntegerValue {
-                    field: "year".into(),
-                    value: year(i),
-                }],
-                facets: vec![FacetValue {
-                    field: "court".into(),
-                    value: court(i).into(),
-                }],
-                numerics: vec![NumericValue {
-                    field: "pages".into(),
-                    value: pages(i),
-                }],
-                ..Default::default()
-            })
-            .collect();
-        ingest(&addr, docs).await.unwrap();
+        ingest(&addr, documents(rows.clone())).await.unwrap();
         if rows.start == 0 {
             let (tx, rx) = mpsc::channel(2);
-            tx.send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: vectors[..with_vectors * DIM].to_vec(),
-                dim: DIM as u32,
-            })
+            tx.send(AddVectorsRequest::vectors_only(
+                vectors[..with_vectors * DIM].to_vec(),
+                DIM as u32,
+            ))
             .await
             .unwrap();
             drop(tx);
@@ -352,11 +352,10 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client.configure_vector_backend(calibration).await.unwrap();
     let (tx, rx) = mpsc::channel(2);
-    tx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
-        dim: DIM as u32,
-    })
+    tx.send(AddVectorsRequest::vectors_only(
+        vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
+        DIM as u32,
+    ))
     .await
     .unwrap();
     drop(tx);

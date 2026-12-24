@@ -67,11 +67,7 @@ async fn seed_shard(analysis: &str, corpus: &[f32], shard: usize) -> (String, Ha
     let start = shard * SHARD_DOCS * DIM;
     let (vtx, vrx) = mpsc::channel(1);
     let vectors = corpus[start..start + SHARD_DOCS * DIM].to_vec();
-    let rows = AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors,
-        dim: DIM as u32,
-    };
+    let rows = AddVectorsRequest::vectors_only(vectors, DIM as u32);
     vtx.send(rows).await.unwrap();
     drop(vtx);
     client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
