@@ -201,7 +201,7 @@ fn open_index(
     plain: Option<VectorIndex>,
 ) -> Result<Option<VectorIndex>, Status> {
     let Some(first) = (0..set.len()).find_map(|i| set.vector(i)) else {
-        return Ok(plain);
+        return plain.map(|image| adopt_tail(set, image)).transpose();
     };
     let backend = first
         .backend_config()
@@ -214,6 +214,21 @@ fn open_index(
     let provider = SegmentedProvider::open(set.clone(), tail)
         .map_err(|e| Status::invalid_argument(format!("segment vectors: {e}")))?;
     Ok(Some(VectorIndex::from_provider(provider)))
+}
+
+/// The index of a catalog that has no vector yet, over the empty image that
+/// keeps their dimension and calibration. The next open refuses an image
+/// with rows, so an install must not take one either.
+fn adopt_tail(set: &Arc<OpenedSegmentSet>, image: VectorIndex) -> Result<VectorIndex, Status> {
+    if !image.is_empty() {
+        return Err(Status::invalid_argument(format!(
+            "the snapshot vector image holds {} rows outside the segment catalog",
+            image.len()
+        )));
+    }
+    SegmentedProvider::open(set.clone(), image)
+        .map(VectorIndex::from_provider)
+        .map_err(|e| Status::invalid_argument(format!("segment tail image: {e}")))
 }
 
 fn open_exact(
