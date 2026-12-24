@@ -58,7 +58,18 @@ impl ProfileData {
                 let q_first = env_usize("PROFILE_QUERY_OFFSET", first + total);
                 (
                     read_rows(&path, first, total, dim),
-                    read_rows(&path, q_first, queries_n, dim),
+                    {
+                        // PROFILE_QUERY_STRIDE spreads the queries over the
+                        // file, one row every stride rows.
+                        let stride = env_usize("PROFILE_QUERY_STRIDE", 1);
+                        if stride <= 1 {
+                            read_rows(&path, q_first, queries_n, dim)
+                        } else {
+                            (0..queries_n)
+                                .flat_map(|i| read_rows(&path, q_first + i * stride, 1, dim))
+                                .collect()
+                        }
+                    },
                     format!("{path} rows {first}.."),
                 )
             }
@@ -124,7 +135,10 @@ impl ProfileData {
         index.prepare().unwrap();
         if let Some(path) = cached {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            index.write(&path).unwrap();
+            // Write to a temporary name, then rename into place.
+            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+            index.write(&tmp).unwrap();
+            std::fs::rename(&tmp, &path).unwrap();
         }
         index
     }

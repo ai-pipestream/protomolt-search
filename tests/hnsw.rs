@@ -63,6 +63,8 @@ mod seeded_pass;
 mod seeded_update_cost;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
+#[path = "hnsw/stream_fleet_oracle.rs"]
+mod stream_fleet_oracle;
 #[path = "hnsw/stream_profile.rs"]
 mod stream_profile;
 #[path = "hnsw/stream_share.rs"]

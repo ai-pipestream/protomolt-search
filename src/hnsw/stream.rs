@@ -256,8 +256,14 @@ impl HnswIndex {
         let (_, stats, walk) = match hook.share_first_ef.filter(|_| plan.allow.is_none()) {
             Some(ef1) => {
                 let p1 = plan.patience(ef1);
+                // Trial measurement: hold a preset floor back until the
+                // share beam is out, as if the cutoff arrived only then.
+                let held = hold_floor().then(|| std::mem::replace(hook.floor, f32::NEG_INFINITY));
                 let (res, mut stats, walk) =
                     self.walk_plan(hook.query, ef1, p1, plan, scratch, hook);
+                if let Some(held) = held {
+                    *hook.floor = hook.floor.max(held);
+                }
                 if walk != Walk::Completed && walk != Walk::FloorPruned {
                     (res, stats, walk)
                 } else {
@@ -554,6 +560,11 @@ fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize) -> Option<usize>
     let ef1 = (kp + lambda * (kp * (1.0 - p)).max(0.0).sqrt()).ceil() as usize;
     let ef1 = ef1.max(EF_FLOOR);
     (ef1 < ef).then_some(ef1)
+}
+
+fn hold_floor() -> bool {
+    static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *H.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_HOLD_FLOOR").is_ok())
 }
 
 fn live_clamp(options: &VectorSearchOptions<'_>, eligible: usize) -> Option<usize> {
