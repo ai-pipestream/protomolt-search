@@ -345,11 +345,10 @@ async fn identity_fleet() -> (CoordinatorServiceImpl, Vec<String>) {
         let dim = fixtures::DIM;
         let rows = &corpus[shard * PER_SHARD * dim..(shard + 1) * PER_SHARD * dim];
         client
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: rows.to_vec(),
-                dim: DIM as u32,
-            }]))
+            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                rows.to_vec(),
+                DIM as u32,
+            )]))
             .await
             .unwrap();
         client.flush(FlushRequest {}).await.unwrap();
