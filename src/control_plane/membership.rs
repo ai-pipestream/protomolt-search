@@ -92,6 +92,7 @@ impl DurableControlPlane {
             expires_unix_ms: expires,
             control_revision: state.revision,
             lease_ms: duration,
+            collection_id: state.collection_id.clone(),
         })
     }
 
@@ -120,6 +121,7 @@ impl DurableControlPlane {
             expires_unix_ms: node.expires_unix_ms,
             control_revision: revision,
             lease_ms: duration,
+            collection_id: state.collection_id.clone(),
         };
         state.revision = revision;
         if let Err(error) = self.persist_locked(&state) {
@@ -142,6 +144,18 @@ impl DurableControlPlane {
         if let Err(error) = self.persist_locked(&state) {
             *state = before;
             return Err(Status::internal(error));
+        }
+        Ok(())
+    }
+
+    /// A shard id a split or merge ended names documents now served by
+    /// the shards that replaced it.
+    fn require_not_retired(state: &StoredState, shard_id: &str) -> Result<(), Status> {
+        if state.retired_shard_ids.contains(shard_id) {
+            return Err(Status::failed_precondition(format!(
+                "shard {shard_id:?} was retired by a split or merge; its documents are \
+                 served by the shards that replaced it, so it is not reported again"
+            )));
         }
         Ok(())
     }
@@ -180,6 +194,7 @@ impl DurableControlPlane {
         )
         .map_err(Status::invalid_argument)?;
         let mut state = self.lock_state()?;
+        Self::require_not_retired(&state, &replica.shard_id)?;
         let revision = state
             .revision
             .checked_add(1)

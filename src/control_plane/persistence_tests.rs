@@ -351,3 +351,29 @@ fn open_existing_refuses_missing_corrupt_and_wrong_format_without_side_effects()
     assert!(format_error.contains("expected 1"), "{format_error}");
     assert_eq!(std::fs::read(&wrong_format).unwrap(), wrong_format_bytes);
 }
+
+#[test]
+fn the_collection_id_is_made_once_and_kept_across_reopens() {
+    let dir = Directory::new("collection-id");
+    let id = {
+        let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+        plane.plan().unwrap().collection_id
+    };
+    assert_eq!(dir.stored().collection_id, id);
+    let reopened = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    assert_eq!(reopened.plan().unwrap().collection_id, id);
+    drop(reopened);
+
+    // State written before the field gets one on its next open, and keeps it.
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.state()).unwrap()).unwrap();
+    value.as_object_mut().unwrap().remove("collection_id");
+    std::fs::write(dir.state(), serde_json::to_vec(&value).unwrap()).unwrap();
+    let minted = {
+        let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+        plane.plan().unwrap().collection_id
+    };
+    assert_eq!(minted.len(), 32);
+    assert_ne!(minted, id);
+    assert_eq!(dir.stored().collection_id, minted);
+}

@@ -2,6 +2,7 @@
 
 mod balance;
 mod reconcile;
+mod shard_ids;
 mod slot_limits;
 mod topology;
 

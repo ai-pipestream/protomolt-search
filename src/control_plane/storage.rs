@@ -242,6 +242,23 @@ where
     }
     deserializer.deserialize_map(Visitor(std::marker::PhantomData))
 }
+
+/// A set of shard ids written as a list; a repeated id fails the read.
+pub(super) fn unique_names<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<String>, D::Error> {
+    let names = <Vec<String> as serde::Deserialize>::deserialize(deserializer)?;
+    let mut set = BTreeSet::new();
+    for name in names {
+        if !set.insert(name.clone()) {
+            return Err(serde::de::Error::custom(format!(
+                "shard id {name:?} is listed more than once"
+            )));
+        }
+    }
+    Ok(set)
+}
+
 pub(super) fn unique_set<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<u64>, D::Error> {

@@ -481,6 +481,14 @@ validates the assigned node, target generation, scoring and analysis identity,
 row conservation, dense tombstone-free rewrite, and exact hash-range tiling.
 Invalid or partial output leaves the action and live topology unchanged.
 
+A shard id names one set of documents. A SPLIT or MERGE retires the ids
+of its inputs: the plan lists them in `retired_shard_ids`, a report under
+one of them fails, and a split child or merge output must take an id the
+plan neither lists nor has retired. Each collection also has a
+`collection_id`, made when the plane first writes its state and returned
+in the plan and the node lease, so a collection deleted and created
+again under the same name is told apart from the old one.
+
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.
 Only a complete gap-free topology is added to history and published to the

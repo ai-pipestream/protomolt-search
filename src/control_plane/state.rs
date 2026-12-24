@@ -178,6 +178,12 @@ pub(super) struct StoredState {
     /// a named collection.
     #[serde(default)]
     pub(super) collection: String,
+    /// Made once, when this state is first written (or first read
+    /// without one), and never changed: a collection deleted and made
+    /// again under the same name gets a new id, so a shard identity
+    /// that names the old one does not match the new one.
+    #[serde(default)]
+    pub(super) collection_id: String,
     pub(super) revision: u64,
     pub(super) next_token: u64,
     pub(super) next_action: u64,
@@ -193,6 +199,22 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// Shard ids a split or merge ended. A shard id names one set of
+    /// documents for good, so none of these is reported, split into or
+    /// merged into again.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        deserialize_with = "storage::unique_names"
+    )]
+    pub(super) retired_shard_ids: BTreeSet<String>,
+}
+
+/// A new collection id: 128 random bits as hex.
+pub(super) fn new_collection_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| format!("collection id: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 impl Default for StoredState {
@@ -200,6 +222,7 @@ impl Default for StoredState {
         Self {
             format: 1,
             collection: String::new(),
+            collection_id: new_collection_id().expect("system random source"),
             revision: 1,
             next_token: 1,
             next_action: 1,
@@ -213,6 +236,7 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            retired_shard_ids: BTreeSet::new(),
         }
     }
 }

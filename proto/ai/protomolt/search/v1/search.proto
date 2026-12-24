@@ -7665,6 +7665,11 @@ message NodeLease {
   // renewal from this, measured from when it sent the request this lease
   // answers.
   uint64 lease_ms = 5;
+  // The id the authority made when it created the collection's state.
+  // A collection deleted and made again under the same name has a new
+  // one, so a shard identity that names the old collection does not
+  // match the new one.
+  string collection_id = 6;
 }
 
 message DrainNodeRequest {
@@ -7877,6 +7882,12 @@ message ClusterPlan {
   // split while a shard states no slot limit. Each is also logged as a
   // warning.
   repeated RefusedPlacementAction refused_actions = 9;
+  // The id made when the collection's state was created (see
+  // NodeLease.collection_id).
+  string collection_id = 10;
+  // Shard ids a split or merge ended. None of them is reported, split
+  // into or merged into again: a shard id names one set of documents.
+  repeated string retired_shard_ids = 11;
 }
 
 // ---------------------------------------------------------------------------

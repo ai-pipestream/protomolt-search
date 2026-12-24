@@ -185,6 +185,29 @@ impl DurableControlPlane {
         Ok(())
     }
 
+    /// A shard made by a split or merge holds documents no shard id has
+    /// named before, so its id is neither in the plan nor retired. The
+    /// sources of the action are in the plan, so their ids are rejected
+    /// too.
+    fn require_new_shard_id(state: &StoredState, shard_id: &str, what: &str) -> Result<(), Status> {
+        if state.retired_shard_ids.contains(shard_id) {
+            return Err(Status::already_exists(format!(
+                "{what} shard_id {shard_id:?} was retired by an earlier split or merge; \
+                 a shard id names one set of documents"
+            )));
+        }
+        if state
+            .replicas
+            .values()
+            .any(|held| held.shard_id == shard_id)
+        {
+            return Err(Status::already_exists(format!(
+                "{what} shard_id {shard_id:?} already exists"
+            )));
+        }
+        Ok(())
+    }
+
     /// Replace the source with dense children that tile its range.
     fn complete_split(
         state: &mut StoredState,
@@ -216,20 +239,13 @@ impl DurableControlPlane {
                 "split children do not conserve source live rows",
             ));
         }
-        if outputs.iter().any(|output| {
-            output.shard_id != source.shard_id
-                && state
-                    .replicas
-                    .values()
-                    .any(|held| held.shard_id == output.shard_id)
-        }) {
-            return Err(Status::already_exists(
-                "a split child shard_id already exists",
-            ));
+        for output in &outputs {
+            Self::require_new_shard_id(state, &output.shard_id, "split child")?;
         }
         state
             .replicas
             .retain(|_, held| held.shard_id != source.shard_id);
+        state.retired_shard_ids.insert(source.shard_id.clone());
         for output in outputs {
             state
                 .replicas
@@ -326,20 +342,12 @@ impl DurableControlPlane {
                 "merge output does not conserve the adjacent inputs",
             ));
         }
-        if output.shard_id != source.shard_id
-            && output.shard_id != peer.shard_id
-            && state
-                .replicas
-                .values()
-                .any(|held| held.shard_id == output.shard_id)
-        {
-            return Err(Status::already_exists(
-                "merged output shard_id already exists",
-            ));
-        }
+        Self::require_new_shard_id(state, &output.shard_id, "merge output")?;
         state
             .replicas
             .retain(|_, held| held.shard_id != source.shard_id && held.shard_id != peer.shard_id);
+        state.retired_shard_ids.insert(source.shard_id.clone());
+        state.retired_shard_ids.insert(peer.shard_id.clone());
         state.replicas.insert(
             replica_key(&output.shard_id, &output.node_id),
             output.clone(),

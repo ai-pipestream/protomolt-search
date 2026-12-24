@@ -43,6 +43,8 @@ impl DurableControlPlane {
     pub(super) fn plan_of(state: &StoredState) -> ClusterPlan {
         ClusterPlan {
             collection: state.collection.clone(),
+            collection_id: state.collection_id.clone(),
+            retired_shard_ids: state.retired_shard_ids.iter().cloned().collect(),
             control_revision: state.revision,
             topology_generation: state.topology.generation,
             nodes: Self::plan_nodes(state),

@@ -73,6 +73,7 @@ impl ScriptedPlane {
             expires_unix_ms: (host_ms + self.ahead_ms) as u64 + lease_ms,
             control_revision: nth as u64 + 1,
             lease_ms,
+            collection_id: String::new(),
         }
     }
 }

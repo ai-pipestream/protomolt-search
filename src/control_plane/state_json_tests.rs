@@ -113,6 +113,7 @@ fn complete_state() -> StoredState {
     StoredState {
         format: 1,
         collection: "books/2026".into(),
+        collection_id: "00112233445566778899aabbccddeeff".into(),
         revision: u64::MAX,
         next_token: u64::MAX,
         next_action: u64::MAX,
@@ -158,6 +159,7 @@ fn complete_state() -> StoredState {
             kind: PlacementActionKind::SplitShard as i32,
             reason: "shard \"shard-c\" states no slot limit".into(),
         }],
+        retired_shard_ids: ["shard-0".to_string()].into_iter().collect(),
     }
 }
 
@@ -169,6 +171,10 @@ fn assert_absent_fields_default_and_round_trip() {
         .unwrap()
         .remove("completed_actions");
     old_value.as_object_mut().unwrap().remove("refused");
+    old_value
+        .as_object_mut()
+        .unwrap()
+        .remove("retired_shard_ids");
     for node in old_value["nodes"].as_object_mut().unwrap().values_mut() {
         let capacity = node["capacity"].as_object_mut().unwrap();
         for field in [

@@ -103,7 +103,7 @@ impl DurableControlPlane {
         let (path, ownership_lock) = storage::acquire(&path, allow_create)?;
         let state = match storage::read(&path) {
             Ok(bytes) => {
-                let state: StoredState = serde_json::from_slice(&bytes)
+                let mut state: StoredState = serde_json::from_slice(&bytes)
                     .map_err(|error| format!("parse control state {}: {error}", path.display()))?;
                 if state.format != 1 {
                     return Err(format!(
@@ -111,6 +111,9 @@ impl DurableControlPlane {
                         path.display(),
                         state.format
                     ));
+                }
+                if state.collection_id.is_empty() {
+                    state.collection_id = state::new_collection_id()?;
                 }
                 state
             }
