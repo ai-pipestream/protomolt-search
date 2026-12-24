@@ -13,8 +13,7 @@ use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
-    search_shard_response, stream_search_request, stream_search_response, FloorUpdate,
-    SearchShardResponse, StreamSearchRequest, StreamSearchResponse,
+    node_service_server::NodeServiceServer, search_shard_response, FloorUpdate, SearchShardResponse,
 };
 use pipestream_search::MAX_MESSAGE_BYTES;
 use prost::Message;
@@ -23,17 +22,27 @@ use tonic::body::Body;
 use tonic::codegen::{http, Service};
 use tonic::{Code, Status};
 
+mod answers;
+use answers::{
+    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opened_window,
+    rows_then_failed, slow_answer,
+};
+
 #[derive(Clone)]
 enum Fault {
     Refuse(Code),
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
+    /// Refuse every call until this many of its RPC arrived.
+    RefuseUntil(usize, Code),
     Hang,
     /// Pass the call to the node once the test heals it.
     Hold,
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
+    /// Pass the node's answer up to its first row batch, then fail.
+    FailAfterRows(Code),
     /// Pass a `StreamSearch` call's rows on and fail it at its summary.
     RowsThenFail(Code),
     /// Pass the call to the node this long after it arrives.
@@ -67,6 +76,16 @@ struct Plan {
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
     windows: Vec<Option<u32>>,
+    change: Option<Change>,
+    restarted: Option<NodeServiceServer<NodeServiceImpl>>,
+}
+
+/// Work to finish before the call that brings the calls of `rpc` to `calls`
+/// reaches the node.
+struct Change {
+    rpc: &'static str,
+    calls: usize,
+    work: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 /// What a test tells a [`serve_faulty`] node to do with the calls it gets.
@@ -140,6 +159,52 @@ impl Faults {
         plan.by_rpc.insert(rpc, fault);
     }
 
+    /// Refuse the next `refused` calls of the RPC named `rpc` with `code`
+    /// and answer every later one.
+    pub fn refuse_next(&self, rpc: &'static str, refused: usize, code: Code) {
+        let mut plan = self.plan();
+        let seen = plan.calls.get(rpc).copied().unwrap_or(0);
+        let fault = Fault::RefuseUntil(seen + refused, code);
+        plan.by_rpc.insert(rpc, fault);
+    }
+
+    /// Run `change` to its end once `passed` more calls of the RPC named
+    /// `rpc` have gone to the node and before the next one does.
+    pub fn change_after(
+        &self,
+        rpc: &'static str,
+        passed: usize,
+        change: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let mut plan = self.plan();
+        let seen = plan.calls.get(rpc).copied().unwrap_or(0);
+        plan.change = Some(Change {
+            rpc,
+            calls: seen + passed + 1,
+            work: Box::pin(change),
+        });
+    }
+
+    /// Whether every change asked for has been made.
+    pub fn changed(&self) -> bool {
+        self.plan().change.is_none()
+    }
+
+    /// Give every later call to `node`, at the same address: the node that
+    /// answered so far is gone, and another came back in its place.
+    pub fn restart_as(&self, node: NodeServiceImpl) {
+        let server = NodeServiceImpl::into_server(node, MAX_MESSAGE_BYTES);
+        self.plan().restarted = Some(server);
+    }
+
+    /// The change due before the call of `rpc` that just arrived.
+    fn due(&self, rpc: &str) -> Option<Change> {
+        let mut plan = self.plan();
+        let calls = plan.calls.get(rpc).copied().unwrap_or(0);
+        plan.change
+            .take_if(|change| change.rpc == rpc && change.calls == calls)
+    }
+
     /// Leave every call of the RPC named `rpc` unanswered until
     /// [`Faults::heal`]. A call already left unanswered stays so.
     pub fn hang(&self, rpc: &'static str) {
@@ -176,6 +241,16 @@ impl Faults {
     /// node's connection breaks after its last message.
     pub fn fail_at_end(&self, rpc: &'static str, code: Code) {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
+    }
+
+    /// Pass every `StreamSearch` call to the node and fail it with `code`
+    /// right after the first batch of rows it sends, until
+    /// [`Faults::heal`]: a node that dies in the middle of its scan, once
+    /// some of its rows have been merged and have raised the floor.
+    pub fn fail_after_rows(&self, code: Code) {
+        self.plan()
+            .by_rpc
+            .insert("StreamSearch", Fault::FailAfterRows(code));
     }
 
     /// Pass the rows of every `StreamSearch` call on and fail the call with
@@ -252,6 +327,9 @@ impl Faults {
             Some(Fault::RefuseAfter(answered, code)) => {
                 (calls > answered).then_some(Fault::Refuse(code))
             }
+            Some(Fault::RefuseUntil(refused, code)) => {
+                (calls <= refused).then_some(Fault::Refuse(code))
+            }
             fault => fault,
         }
     }
@@ -289,154 +367,14 @@ impl FloorFirst {
     }
 }
 
-/// The trailers of a call failed with `code` and `message`.
-fn failed_trailers(code: Code, message: &'static str) -> http_body::Frame<bytes::Bytes> {
-    let mut trailers = http::HeaderMap::new();
-    trailers.insert("grpc-status", (code as i32).into());
-    trailers.insert("grpc-message", http::HeaderValue::from_static(message));
-    http_body::Frame::trailers(trailers)
-}
-
-/// `answer` with its trailers replaced by those of a call failed with
-/// `code`.
-fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
-    use http_body_util::BodyExt;
-    answer.map(|body| {
-        let failed = body.map_frame(move |frame| match frame.into_trailers() {
-            Ok(_) => failed_trailers(code, FAILED_AT_END),
-            Err(frame) => frame,
-        });
-        Body::new(failed)
-    })
-}
-
-/// A `StreamSearch` answer cut before its first summary and failed there
-/// with `code`.
-fn rows_then_failed(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
-    use http_body_util::BodyExt;
-    answer.map(|mut body| {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        tokio::spawn(async move {
-            while let Some(Ok(frame)) = body.frame().await {
-                let Ok(data) = frame.into_data() else { break };
-                let rows = leading_messages(&data, |message| {
-                    StreamSearchResponse::decode(message).is_ok_and(|answer| {
-                        !matches!(
-                            answer.payload,
-                            Some(stream_search_response::Payload::Summary(_))
-                        )
-                    })
-                });
-                let cut = rows < data.len();
-                let sent = Ok::<_, Status>(http_body::Frame::data(data.slice(..rows)));
-                if tx.send(sent).await.is_err() {
-                    return;
-                }
-                if cut {
-                    break;
-                }
-            }
-            let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
-        });
-        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
-        Body::new(http_body_util::StreamBody::new(frames))
-    })
-}
-
-/// `answer` with everything after its leading floor updates held back by
-/// `delay`: the floors go out as the node sends them, and the rest of the
-/// answer waits, though the node sent it in the same frame.
-fn slow_answer(answer: http::Response<Body>, delay: std::time::Duration) -> http::Response<Body> {
-    use http_body_util::BodyExt;
-    answer.map(|mut body| {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        tokio::spawn(async move {
-            let mut held = false;
-            while let Some(frame) = body.frame().await {
-                let frame = match frame.map(http_body::Frame::into_data) {
-                    Ok(Ok(data)) if !held && leading_floors(&data) < data.len() => {
-                        held = true;
-                        let floors = leading_floors(&data);
-                        let sent = Ok(http_body::Frame::data(data.slice(..floors)));
-                        if floors > 0 && tx.send(sent).await.is_err() {
-                            return;
-                        }
-                        tokio::time::sleep(delay).await;
-                        Ok(http_body::Frame::data(data.slice(floors..)))
-                    }
-                    Ok(Ok(data)) => Ok(http_body::Frame::data(data)),
-                    Ok(Err(frame)) => Ok(frame),
-                    Err(error) => Err(error),
-                };
-                if tx.send(frame).await.is_err() {
-                    return;
-                }
-            }
-        });
-        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
-        Body::new(http_body_util::StreamBody::new(frames))
-    })
-}
-
-/// How many bytes of whole `SearchShard` floor updates `frame` opens with.
-fn leading_floors(frame: &[u8]) -> usize {
-    leading_messages(frame, |message| {
-        SearchShardResponse::decode(message).is_ok_and(|answer| {
-            matches!(
-                answer.payload,
-                Some(search_shard_response::Payload::FloorUpdate(_))
-            )
-        })
-    })
-}
-
-/// How many bytes of whole messages that `wanted` accepts `frame` opens with.
-fn leading_messages(frame: &[u8], wanted: impl Fn(&[u8]) -> bool) -> usize {
-    let mut at = 0;
-    while let Some(prefix) = frame.get(at + 1..at + 5) {
-        let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
-        if !frame.get(at + 5..end).is_some_and(&wanted) {
-            break;
-        }
-        at = end;
-    }
-    at
-}
-
-/// The identity window of the `Start` that `frame`, the first frame of a
-/// `StreamSearch` call, carries whole, whatever follows it in the frame.
-fn opened_window(frame: &[u8]) -> Option<u32> {
-    let prefix: [u8; 4] = frame[1..5].try_into().expect("a 5-byte prefix");
-    let end = 5 + u32::from_be_bytes(prefix) as usize;
-    let message = frame
-        .get(5..end)
-        .expect("the whole Start in the first frame");
-    let request = StreamSearchRequest::decode(message).expect("a Start");
-    let Some(stream_search_request::Payload::Start(start)) = request.payload else {
-        panic!("a StreamSearch call opens with its Start");
-    };
-    start.identity_limits.map(|limits| limits.timeout_ms)
-}
-
-/// The start of an answer whose body fails before any message or trailer,
-/// which makes the server reset the call's stream.
-fn broken_answer() -> http::Response<Body> {
-    let broken = Status::internal("the answer broke in transit");
-    let frames = [Err::<http_body::Frame<bytes::Bytes>, Status>(broken)];
-    let body = http_body_util::StreamBody::new(tokio_stream::iter(frames));
-    http::Response::builder()
-        .header("content-type", "application/grpc")
-        .body(Body::new(body))
-        .expect("a static header is valid")
-}
-
 /// The error text of a call [`Faults::floor_then_refuse`] failed.
 pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 
 /// The error text of a call [`Faults::fail_at_end`] failed.
 pub const FAILED_AT_END: &str = "failed-after-its-answer-by-the-test";
 
-/// The error text of a call [`Faults::rows_then_fail`] failed.
+/// The error text of a call [`Faults::fail_after_rows`] or
+/// [`Faults::rows_then_fail`] failed.
 pub const FAILED_AFTER_ROWS: &str = "failed-after-its-rows-by-the-test";
 
 #[derive(Clone)]
@@ -451,7 +389,7 @@ impl<S: tonic::server::NamedService> tonic::server::NamedService for Faulty<S> {
 
 impl<S> Service<http::Request<Body>> for Faulty<S>
 where
-    S: Service<http::Request<Body>, Response = http::Response<Body>>,
+    S: Service<http::Request<Body>, Response = http::Response<Body>> + Clone + Send + 'static,
     S::Future: Send + 'static,
     S::Error: Send + 'static,
 {
@@ -474,7 +412,9 @@ where
             _ => request,
         };
         match self.faults.arriving(&rpc) {
-            Some(Fault::Refuse(code) | Fault::RefuseAfter(_, code)) => {
+            Some(
+                Fault::Refuse(code) | Fault::RefuseAfter(_, code) | Fault::RefuseUntil(_, code),
+            ) => {
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })
             }
@@ -492,6 +432,10 @@ where
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
             }
+            Some(Fault::FailAfterRows(code)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
+            }
             Some(Fault::RowsThenFail(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(rows_then_failed(answer.await?, code)) })
@@ -507,7 +451,23 @@ where
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
-            None => Box::pin(self.node.call(request)),
+            None => {
+                let (faults, mut node) = (self.faults.clone(), self.node.clone());
+                let change = faults.due(&rpc);
+                Box::pin(async move {
+                    if let Some(change) = change {
+                        change.work.await;
+                    }
+                    let restarted = faults.plan().restarted.clone();
+                    match restarted {
+                        Some(mut restarted) => match restarted.call(request).await {
+                            Ok(answer) => Ok(answer),
+                            Err(never) => match never {},
+                        },
+                        None => node.call(request).await,
+                    }
+                })
+            }
         }
     }
 }

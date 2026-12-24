@@ -65,6 +65,10 @@ fn a_seed_short_of_k_rows_proves_no_cap() {
     assert_eq!(cap_of(&replies, 0), None);
 }
 
+fn ids(reply: &ShardDone) -> Vec<u64> {
+    reply.2.hits.iter().map(|hit| hit.vector_id).collect()
+}
+
 #[test]
 fn fold_adds_only_missing_seed_rows_of_answering_shards() {
     let mut main = vec![done(0, &[(1, 0.9), (3, 0.7)]), done(2, &[(20, 0.6)])];
@@ -74,9 +78,47 @@ fn fold_adds_only_missing_seed_rows_of_answering_shards() {
         done(2, &[(20, 0.6)]),
     ];
     fold_seed(&mut main, seed);
-    let ids = |reply: &ShardDone| reply.2.hits.iter().map(|h| h.vector_id).collect::<Vec<_>>();
     assert_eq!(ids(&main[0]), vec![1, 3, 2]);
     assert_eq!(ids(&main[1]), vec![20]);
     // Shard 1 did not answer the main pass: its seed row stays out.
     assert!(main.iter().all(|reply| reply.0 != 1));
+}
+
+/// A seed whose shards 0, 1, .. gave these versions of their rows.
+fn seed_of(versions: &[&[u8]]) -> Seed {
+    let replies = (0u32..).zip(versions).map(|(shard, version)| {
+        let mut reply = done(shard, &[(u64::from(shard), 0.5)]);
+        reply.2.rows_version = version.to_vec();
+        reply
+    });
+    Seed {
+        cap: Some(0.4),
+        replies: replies.collect(),
+        answered_by: AnsweredBy::new(),
+        hedges: (0, 0),
+    }
+}
+
+/// Whether `seed` stands by a main pass whose shards 0, 1, .. gave `versions`.
+fn stood(seed: &Seed, versions: &[&[u8]]) -> bool {
+    seed.stood_by(|shard| versions.get(shard as usize).copied())
+}
+
+#[test]
+fn a_seed_stands_only_by_the_very_rows_it_read() {
+    let seed = seed_of(&[b"a", b"b"]);
+    assert!(stood(&seed, &[b"a", b"b"]));
+    assert!(!stood(&seed, &[b"a", b"c"]));
+    assert!(!stood(&seed, &[b"b", b"a"]));
+    // Shard 1 is gone.
+    assert!(!stood(&seed, &[b"a"]));
+    // A shard the seed did without backs nothing, whatever it reads.
+    assert!(stood(&seed, &[b"a", b"b", b"c"]));
+}
+
+#[test]
+fn an_answer_without_a_version_stands_by_nothing() {
+    assert!(!stood(&seed_of(&[b"a", b"b"]), &[b"a", b""]));
+    assert!(!stood(&seed_of(&[b"a", b""]), &[b"a", b"b"]));
+    assert!(!stood(&seed_of(&[b"a", b""]), &[b"a", b""]));
 }

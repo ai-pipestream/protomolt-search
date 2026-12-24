@@ -197,6 +197,7 @@ impl AdmittedBatch {
         guard: &ShardState,
         results: Vec<(Vec<ChunkHit>, ScanStats)>,
         identities: crate::source_archive::IdentitySnapshot,
+        rows_version: Vec<u8>,
     ) {
         for (
             (((done, (hits, mut stats)), (geo_columns_known, filter_columns_known)), prune),
@@ -227,6 +228,7 @@ impl AdmittedBatch {
                 stats,
                 geo_columns_known,
                 filter_columns_known,
+                rows_version: rows_version.clone(),
             }));
         }
     }
@@ -264,20 +266,20 @@ pub(in crate::node) fn run_scan_batch(
     if admitted.dones.is_empty() {
         return;
     }
-    let identities = match guard
-        .bm25
-        .as_ref()
-        .map(Bm25Shard::identity_snapshot)
+    let identities = guard.bm25.as_ref().map(Bm25Shard::identity_snapshot);
+    let read = identities
         .transpose()
-    {
-        Ok(identities) => identities.unwrap_or_default(),
+        .map_err(Status::internal)
+        .and_then(|identities| Ok((identities.unwrap_or_default(), guard.rows_version()?)));
+    let (identities, rows_version) = match read {
+        Ok(read) => read,
         Err(error) => {
             for done in admitted.dones {
-                let _ = done.send(Err(Status::internal(error.clone())));
+                let _ = done.send(Err(error.clone()));
             }
             return;
         }
     };
     let results = admitted.scan(index, chunk_blocks);
-    admitted.deliver(&guard, results, identities);
+    admitted.deliver(&guard, results, identities, rows_version);
 }

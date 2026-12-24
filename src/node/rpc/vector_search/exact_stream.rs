@@ -172,6 +172,7 @@ fn build_exact_stream_summary(
         fp32_pages_touched: totals.fp32_pages,
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
+        rows_version: Vec::new(),
     }
 }
 
@@ -261,5 +262,6 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    terminal.rows_version = guard.rows_version()?;
     Ok((terminal, identities))
 }
