@@ -163,8 +163,7 @@ struct StreamDriver {
     share_floors: bool,
     stream_poll_delay: Option<std::time::Duration>,
     stream_signals: Arc<std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>>,
-    rerank_parallel: usize,
-    rerank_slots: Arc<tokio::sync::Semaphore>,
+    exact_lanes: ExactLanes,
 }
 
 async fn drive_stream_search(
@@ -213,18 +212,12 @@ async fn drive_stream_search(
     };
     let exact_fp32 = scan_ctx.start.exact_fp32_scan;
     let outcome = if exact_fp32 {
-        let parallel = drv.rerank_parallel;
-        match drv.rerank_slots.acquire_many_owned(parallel as u32).await {
-            Ok(permits) => {
-                tokio::task::spawn_blocking(move || {
-                    let _permits = permits;
-                    run_exact_fp32_stream_scan(scan_ctx, parallel)
-                })
-                .await
+        match drv.exact_lanes.hold().await {
+            Ok(lane) => {
+                tokio::task::spawn_blocking(move || run_exact_fp32_stream_scan(scan_ctx, &lane))
+                    .await
             }
-            Err(_) => Ok(Err(Status::unavailable(
-                "exact rerank worker budget closed",
-            ))),
+            Err(closed) => Ok(Err(closed)),
         }
     } else {
         tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await
@@ -305,8 +298,7 @@ impl NodeServiceImpl {
             share_floors: self.knobs.share_floors(),
             stream_poll_delay: self.stream_poll_delay,
             stream_signals: Arc::clone(&self.stream_signals),
-            rerank_parallel: resolved_rerank_parallel(self.config.rerank_parallel),
-            rerank_slots: Arc::clone(&self.rerank_slots),
+            exact_lanes: self.exact_lanes.clone(),
         }
     }
 

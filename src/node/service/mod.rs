@@ -32,8 +32,9 @@ pub struct NodeServiceImpl {
     /// Shared scan queue for coalesced searches; the scheduler task is
     /// spawned on first use (shared across service clones).
     pub(in crate::node) scan_jobs: Arc<std::sync::OnceLock<mpsc::Sender<ScanJob>>>,
-    /// Lane budget shared by every exact-rerank request on this node.
-    pub(in crate::node) rerank_slots: Arc<tokio::sync::Semaphore>,
+    /// The lanes exact FP32 scoring runs on, shared with the process's other
+    /// shards.
+    pub(in crate::node) exact_lanes: ExactLanes,
     /// UDP fast-lane registry: stream token -> that stream's monotone floor
     /// and advisory cancellation flag. Fed by [`Self::spawn_floor_listener`]
     /// and polled by the streaming scan before every chunk.
@@ -132,7 +133,7 @@ impl NodeServiceImpl {
                 .unwrap_or_else(|error| panic!("cannot recover mapped binding: {error}"))
         });
         let vocab = open_vocab(&config);
-        let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
+        let exact_lanes = ExactLanes::shared(resolved_rerank_parallel(config.rerank_parallel));
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
         Ok(Self {
@@ -162,7 +163,7 @@ impl NodeServiceImpl {
             config,
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
-            rerank_slots: Arc::new(tokio::sync::Semaphore::new(rerank_parallel)),
+            exact_lanes,
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),

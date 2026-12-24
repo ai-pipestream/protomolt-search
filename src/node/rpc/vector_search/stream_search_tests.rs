@@ -69,7 +69,7 @@ impl Scan {
 }
 
 /// A shard of `ROWS` arbitrary finite rows with their FP32 sidecar.
-fn shard() -> NodeServiceImpl {
+fn shard(config: NodeConfig) -> NodeServiceImpl {
     let rows: Vec<f32> = (0..ROWS * DIM)
         .map(|i| (i * 7919 % 2003) as f32 / 1001.0 - 1.0)
         .collect();
@@ -77,12 +77,9 @@ fn shard() -> NodeServiceImpl {
     index.add(&rows, DIM).unwrap();
     index.prepare().unwrap();
     let exact = ExactVectorStore::from_values(DIM, rows).unwrap();
-    NodeServiceImpl::new(
-        Some(index),
-        crate::harness::stated_embedding(crate::harness::TEST_MODEL, DIM),
-    )
-    .with_exact_vectors(Some(exact))
-    .unwrap()
+    NodeServiceImpl::new(Some(index), config)
+        .with_exact_vectors(Some(exact))
+        .unwrap()
 }
 
 fn start(scan: Scan) -> Frame {
@@ -119,6 +116,7 @@ const HANDLER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The handler over a one-slot response leg, with its first batch taken.
 async fn open_held_stream(
+    service: &NodeServiceImpl,
     scan: Scan,
 ) -> (
     mpsc::Sender<Frame>,
@@ -126,7 +124,6 @@ async fn open_held_stream(
     StreamSearchBatch,
     tokio::task::JoinHandle<()>,
 ) {
-    let service = shard();
     let (leg, inbound) = mpsc::channel(2);
     let (tx, mut rx) = mpsc::channel(1);
     leg.send(start(scan)).await.unwrap();
@@ -153,8 +150,12 @@ fn records(batches: &[StreamSearchBatch]) -> u64 {
 /// Without `Stop` the same held stream runs to a complete summary.
 #[tokio::test]
 async fn an_unstopped_stream_certifies_the_whole_scan() {
+    let service = shard(crate::harness::stated_embedding(
+        crate::harness::TEST_MODEL,
+        DIM,
+    ));
     for scan in Scan::BOTH {
-        let (_leg, mut rx, first, stream) = open_held_stream(scan).await;
+        let (_leg, mut rx, first, stream) = open_held_stream(&service, scan).await;
         let rest = tokio::time::timeout(HANDLER_WAIT, terminal(&mut rx)).await;
         let (done, later) = rest.expect("the scan ended");
         assert_eq!(later.len(), scan.chunks() - 1, "{scan:?}");
@@ -176,8 +177,12 @@ async fn an_unstopped_stream_certifies_the_whole_scan() {
 /// the flag the pump raises is the one the scan stops on and certifies against.
 #[tokio::test]
 async fn a_stop_read_during_the_scan_ends_in_an_incomplete_summary() {
+    let service = shard(crate::harness::stated_embedding(
+        crate::harness::TEST_MODEL,
+        DIM,
+    ));
     for scan in Scan::BOTH {
-        let (leg, mut rx, first, stream) = open_held_stream(scan).await;
+        let (leg, mut rx, first, stream) = open_held_stream(&service, scan).await;
         leg.send(stop()).await.unwrap();
         // The pump lets go of the request leg only after it has raised the flag.
         tokio::time::timeout(HANDLER_WAIT, leg.closed())
@@ -202,4 +207,25 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_summary() {
         assert_eq!(done.emitted, sent, "{scan:?}");
         stream.await.unwrap();
     }
+}
+
+/// A scan whose reader has stopped reading keeps one lane, so other exact
+/// scans of the shard still run.
+#[tokio::test]
+async fn an_exact_scan_held_by_its_reader_does_not_hold_up_another() {
+    let service = shard(NodeConfig {
+        rerank_parallel: 2,
+        ..crate::harness::stated_embedding(crate::harness::TEST_MODEL, DIM)
+    });
+    let (_leg, _unread, _first, held) = open_held_stream(&service, Scan::ExactFp32).await;
+    let (_other_leg, mut rx, first, other) = open_held_stream(&service, Scan::ExactFp32).await;
+    let rest = tokio::time::timeout(HANDLER_WAIT, terminal(&mut rx)).await;
+    let (done, later) = rest.expect("the second scan ran beside the held one");
+    assert_eq!(records(&[first]) + records(&later), done.emitted);
+    assert_eq!(done.emitted, ROWS as u64);
+    other.await.unwrap();
+    assert!(
+        !held.is_finished(),
+        "the first scan still waits for its reader"
+    );
 }

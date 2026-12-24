@@ -59,7 +59,7 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             name: "rerank_parallel",
             kind: KnobKind::Int,
             value: config.rerank_parallel.to_string(),
-            description: "Exact rerank slots (--rerank-parallel).",
+            description: "Processor lanes for exact scoring (--rerank-parallel).",
         },
         FixedKnob {
             name: "vector_mmap",

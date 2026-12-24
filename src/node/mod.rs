@@ -16,6 +16,7 @@
 mod aggregate;
 mod boolean;
 mod config;
+mod exact_lanes;
 mod ingest;
 mod lexical;
 pub(in crate::node) mod projection;
@@ -91,6 +92,7 @@ pub(in crate::node) use self::config::{
     check_placement_columns, declare_derived_columns, declare_placement_column, node_knobs,
     resolved_rerank_parallel, source_tables, validate_column_tables,
 };
+pub(in crate::node) use self::exact_lanes::{ExactLanes, HeldLane};
 pub(in crate::node) use self::ingest::{
     geography_wanted, quality_wanted, replay_first_id, CompiledMaterialize, IngestDoc,
     IngestSource, MappedSource, StreamKeys,

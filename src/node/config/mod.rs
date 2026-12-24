@@ -18,11 +18,10 @@ pub const MAX_RERANK_PARALLEL: usize = 64;
 /// heap store never reaches disk.
 pub const LAYOUT_MEMORY: &str = "memory";
 
+/// The lanes `--rerank-parallel` asks for: zero is one per processor.
 pub(in crate::node) fn resolved_rerank_parallel(configured: usize) -> usize {
     if configured == 0 {
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(4)
+        std::thread::available_parallelism().map_or(1, usize::from)
     } else {
         configured.min(MAX_RERANK_PARALLEL)
     }
@@ -178,9 +177,9 @@ pub struct NodeConfig {
     /// Concurrent batched scans (blocking threads). 0 sizes from the
     /// machine: half the available cores, at least one.
     pub scan_parallel: usize,
-    /// Bounded worker lanes for page-local FP32 candidate reranking. Zero
-    /// sizes from the machine, capped at four to avoid competing with vector
-    /// scans by default.
+    /// Processor lanes for exact FP32 scans and candidate reranking. Zero is
+    /// one per processor. The shards of a process that ask for the same number
+    /// share one pool.
     pub rerank_parallel: usize,
     /// Optional index-generation cryptographic handshake verified at shard
     /// startup/bind and during ingest.

@@ -289,10 +289,13 @@ What the profile does not promise:
   rejects the profile until it is remeasured.
 
 `--max-rerank-mib` (256 MiB by default) bounds the pool's row bytes before
-fan-out, and `--rerank-parallel` bounds the worker pool. Each dot product keeps
-scalar accumulation order, so parallel and serial score bits match. The query
-profile reports rows, logical bytes, mapped pages, and tasks, which is how you
-see that a resolved depth did not silently fall back to `k`.
+fan-out, and `--rerank-parallel` sets how many processor lanes exact scoring has
+in the whole process, one per processor by default. Many exact scans at once
+then share the processors with quantized searches and slow them down. Where
+those matter more, half as many lanes as processors leaves them room. Each dot
+product keeps scalar accumulation order, so parallel and serial score bits
+match. The query profile reports rows, logical bytes, mapped pages, and tasks,
+which is how you see that a resolved depth did not silently fall back to `k`.
 
 Reference: `docs/score-functions.md`, `docs/query-api.md`,
 `docs/dense-quality-profile.md`.
