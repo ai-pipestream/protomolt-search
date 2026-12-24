@@ -50,8 +50,8 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
 }
 
 /// Load the chunks (the first `limit`, when not 0) and join each with its
-/// embedding by (opinion, ordinal); chunks without one are counted and
-/// dropped.
+/// embedding by (opinion, ordinal). A chunk without an embedding, or
+/// (when every chunk is read) an embedding without a chunk, is an error.
 fn load_joined(
     chunks_path: &str,
     embeddings_path: &str,
@@ -73,19 +73,56 @@ fn load_joined(
         embeddings.insert((record.opinion_id, record.ordinal), record.vector);
     }
     let mut joined: Joined = Vec::with_capacity(chunks.len());
-    let mut missing = 0usize;
+    let mut missing = Vec::new();
     for chunk in chunks {
         match embeddings.remove(&(chunk.opinion_id, chunk.ordinal)) {
             Some(vector) => joined.push((chunk, vector)),
-            None => missing += 1,
+            None => missing.push((chunk.opinion_id, chunk.ordinal)),
         }
     }
+    // With --limit the embeddings file runs past the chunks read, so its
+    // leftover records are expected; without it they are an error.
+    let mut unmatched: Vec<(u64, u32)> = if limit > 0 {
+        Vec::new()
+    } else {
+        embeddings.into_keys().collect()
+    };
+    unmatched.sort_unstable();
+    if !missing.is_empty() || !unmatched.is_empty() {
+        return Err(join_error(&missing, &unmatched).into());
+    }
     eprintln!(
-        "loaded {} chunks joined with dim-{dim} embeddings ({missing} without embeddings) in {:?}",
+        "loaded {} chunks joined with dim-{dim} embeddings in {:?}",
         joined.len(),
         t0.elapsed()
     );
     Ok((joined, dim))
+}
+
+/// The error for a chunks file and an embeddings file that do not pair
+/// up: each count, with the first keys (opinion, ordinal) of each.
+fn join_error(missing: &[(u64, u32)], unmatched: &[(u64, u32)]) -> String {
+    fn first(keys: &[(u64, u32)]) -> String {
+        let shown: Vec<String> = keys
+            .iter()
+            .take(5)
+            .map(|(opinion, ordinal)| format!("({opinion}, {ordinal})"))
+            .collect();
+        let more = if keys.len() > shown.len() {
+            ", ..."
+        } else {
+            ""
+        };
+        format!("{}{more}", shown.join(", "))
+    }
+    format!(
+        "the chunks and embeddings files do not pair up: {} chunks have no \
+         embedding [{}] and {} embeddings have no chunk [{}]",
+        missing.len(),
+        first(missing),
+        unmatched.len(),
+        first(unmatched)
+    )
 }
 
 /// Calibration on a stride sample: every 37th joined vector.
