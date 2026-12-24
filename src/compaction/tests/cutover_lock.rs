@@ -6,7 +6,7 @@
 use std::sync::mpsc::channel;
 
 use super::wal_install::{append_rows, texts, wal_shard};
-use super::walless_fixture::{open_walless, served_texts, walless_fixture};
+use super::walless_fixture::{open_walless, served_texts, unpublished_outputs, walless_fixture};
 use super::*;
 use segment_staging_hook::{install_at, Point};
 
@@ -180,6 +180,52 @@ async fn a_flush_after_the_copies_keeps_its_deletes_through_a_rollback_with_a_lo
         run_flush_after_the_copies(&index_path, node, 3, || {
             NodeServiceImpl::open(config, None).unwrap()
         });
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A shard without a log whose segments were all sealed by size has no
+/// live-docs sidecar to keep. Its first flush, past its seal when the
+/// cutover took its fences, writes one after the copies: a rollback that
+/// went by them would remove it with the delete the flush reported durable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_flush_after_the_copies_keeps_its_deletes_through_a_rollback() {
+    let (index_path, node) = walless_fixture("first-flush-after-copies", 60);
+    tokio::task::spawn_blocking(move || {
+        std::fs::remove_file(crate::node::live_docs_sidecar_path(&index_path)).unwrap();
+        run_flush_after_the_copies(&index_path, node, 7, || open_walless(&index_path));
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A marker that never lands hands the staged outputs to nobody: the run
+/// removes them, or the next one would refuse them by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marker_that_does_not_land_leaves_nothing_staged() {
+    let (index_path, node) = walless_fixture("marker-not-landed", 60);
+    tokio::task::spawn_blocking(move || {
+        let before = served_texts(&node);
+        let path = index_path.clone();
+        install_at(Point::CommitStaged, index_path.clone(), move |_| {
+            for name in staged_markers(&path) {
+                std::fs::remove_file(path.with_file_name(name))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
+        let status = compact(&node).expect_err("there is no marker to land");
+        assert!(
+            status.message().contains("write the compaction marker"),
+            "{status}"
+        );
+        assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
+        assert!(!default_work_dir(&index_path).exists());
+        assert_eq!(served_texts(&node), before);
+        compact(&node).unwrap();
         std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
     })
     .await
