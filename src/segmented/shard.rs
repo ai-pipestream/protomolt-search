@@ -324,6 +324,21 @@ impl SegmentedShard {
         }
     }
 
+    /// Call `f` with every row whose lineage names `parent`, ascending:
+    /// each sealed part's, then the frozen part's, then the tail's.
+    pub fn visit_parent_rows(&self, parent: u64, f: &mut dyn FnMut(u32)) {
+        for (index, part) in self.parts.iter().enumerate() {
+            for &local in self.reader(index).parent_rows(parent) {
+                f(part.base + local);
+            }
+        }
+        for (base, store) in self.heaps() {
+            for &local in store.parent_rows(parent) {
+                f(base + local);
+            }
+        }
+    }
+
     // ---- ingest ----
 
     /// Append one analyzed document at the shard-local id `doc`, which

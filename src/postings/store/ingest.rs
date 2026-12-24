@@ -36,9 +36,8 @@ impl Bm25Store {
             }
         }
         self.texts.resize_with(slot + 1, || None);
-        self.lineages.resize_with(slot + 1, || None);
         self.texts[slot] = Some(text);
-        self.lineages[slot] = lineage;
+        self.lineages.set(slot, lineage);
         for (fi, analyzed) in doc.fields.into_iter().enumerate() {
             self.fields[fi].record_analyzed(doc_id, analyzed);
         }

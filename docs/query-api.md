@@ -796,13 +796,13 @@ hybrid composite, a boost, the composite scorer, explain, highlighting and
 a pool aggregation. `QueryStream` and coordinators whose shards are relays
 refuse it too, until #515.
 
-Expansion cost: each shard currently finds a document's chunks by walking
-the lineage of every stored row, about 30 ns per row in a release build
-(6.7 ms for 200,000 rows, 63 ms for 2,000,000), whatever the number of
-documents asked for. That is fine for test and modest shards but not for
-fleet-sized ones (about 300 ms per query at 10 million rows per shard).
-Do not treat document mode as fleet-ready until shards keep a parent-to-rows
-index; `examples/expand_parents_walk.rs` measures the walk.
+Expansion cost: each shard part keeps the rows of every lineage parent,
+so expanding a page costs about the chunks it returns, whatever the shard
+holds: one 10-chunk document in about 0.4 ms on a 2,000,000-row shard in a
+release build, and 10,000 documents (100,000 chunks) in about 37 ms. A
+sealed part builds its index on the first expansion that reaches it (about
+76 ms for 2,000,000 rows, then cached; about 12 bytes per row with
+lineage). `examples/expand_parents_walk.rs` measures both.
 
 ## Paging
 
