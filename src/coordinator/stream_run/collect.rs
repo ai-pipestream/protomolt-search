@@ -112,7 +112,7 @@ impl StreamRun<'_> {
             (false, Inbound::Failed(_, error))
                 if crate::query_status::replica_may_answer(&error) =>
             {
-                self.fanout.replica_won(shard);
+                self.fanout.primary_lost(shard);
                 self.set_rows_aside(shard, &error);
                 None
             }
@@ -195,8 +195,9 @@ impl StreamRun<'_> {
     pub(super) fn set_rows_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
         self.completion.by_replica[shard] = !self.completion.by_replica[shard];
+        let pruned_before = self.completion.pruned_with[shard];
         let stash = self.take_rows(shard);
-        self.completion.stashed[shard] = Some(stash);
+        self.completion.stashed[shard] = Some((stash, pruned_before));
     }
 
     /// Take the rows held for `shard` out of the collector, noting whether
@@ -204,7 +205,7 @@ impl StreamRun<'_> {
     fn take_rows(&mut self, shard: usize) -> Stash {
         let taken = self.collector.take_shard(shard);
         let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
-        self.completion.pruned_with[shard] = !taken.is_empty() && pruned_others;
+        self.completion.pruned_with[shard] |= !taken.is_empty() && pruned_others;
         taken
     }
 
@@ -240,9 +241,9 @@ impl StreamRun<'_> {
         }
         // A copy that failed before sending anything leaves the answer the
         // rows held from the copy asked before it.
-        if let Some(stash) = self.completion.stashed[shard].take() {
+        if let Some((stash, pruned_before)) = self.completion.stashed[shard].take() {
             self.collector.restore(stash, self.query.k)?;
-            self.completion.pruned_with[shard] = false;
+            self.completion.pruned_with[shard] = pruned_before;
         }
         self.fanout.leave_out(shard);
         self.completion.lose(shard, error, self.started.elapsed());

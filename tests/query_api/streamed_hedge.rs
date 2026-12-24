@@ -183,3 +183,80 @@ async fn without_a_hedge_delay_a_slow_primary_is_waited_for() {
     assert_eq!(replica_calls(&fleet), asked, "no hedge");
     assert_eq!(told, well);
 }
+
+/// A primary that refuses the request itself has answered it: the racing
+/// replica does not turn the refusal into an answer.
+#[tokio::test(start_paused = true)]
+async fn a_primary_that_refuses_the_request_in_the_race_still_refuses_it() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = hedged(&fleet, Some(HEDGE));
+    let late = Duration::from_millis(100);
+    fleet
+        .faults
+        .refuse_late("StreamSearch", late, Code::PermissionDenied);
+    fleet
+        .steady_calls
+        .slow_start("StreamSearch", Duration::from_millis(500));
+    let request = SearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        k: 8,
+        vector: fleet.qvec.clone(),
+        shard_timeout_ms: Some(5_000),
+        ..Default::default()
+    };
+    let asked = replica_calls(&fleet);
+    let call = coordinator.search(Request::new(request));
+    let refused = after(100, call).await.unwrap_err();
+    assert_eq!(replica_calls(&fleet), asked + 1, "the replica raced");
+    assert_eq!(refused.code(), Code::PermissionDenied, "{refused}");
+}
+
+/// A replica that won the race and then breaks leaves the shard to its
+/// primary, which was only slower: asked again when the replica breaks, it
+/// answers in full, also a request that refuses a partial answer.
+#[tokio::test(start_paused = true)]
+async fn a_replica_that_wins_and_then_breaks_gives_the_shard_back_to_its_primary() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = hedged(&fleet, Some(HEDGE));
+    let well = after(0, streamed(&coordinator, &fleet, 5_000)).await;
+    let slow = Duration::from_millis(100);
+    fleet.faults.slow_start("StreamSearch", slow);
+    fleet.steady_calls.fail_after_rows(Code::Unavailable);
+    for strict in [false, true] {
+        let coordinator = coordinator.clone().with_allow_partial_results(!strict);
+        let asked = (replica_calls(&fleet), fleet.faults.calls("StreamSearch"));
+        let told = after(HEDGE_MS + 100, streamed(&coordinator, &fleet, 5_000)).await;
+        assert_eq!(replica_calls(&fleet), asked.0 + 1, "the replica raced once");
+        assert_eq!(
+            fleet.faults.calls("StreamSearch"),
+            asked.1 + 2,
+            "the primary raced, and was asked again"
+        );
+        assert_eq!(told, well, "strict={strict}: the primary's whole answer");
+    }
+}
+
+/// When the primary fails as well, the shard is lost with the errors of
+/// both, and is not asked a third time.
+#[tokio::test(start_paused = true)]
+async fn a_shard_whose_winning_replica_and_primary_both_break_is_lost() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = hedged(&fleet, Some(HEDGE));
+    fleet.faults.refuse_late(
+        "StreamSearch",
+        Duration::from_millis(100),
+        Code::Unavailable,
+    );
+    fleet.steady_calls.fail_after_rows(Code::Unavailable);
+    let asked = (replica_calls(&fleet), fleet.faults.calls("StreamSearch"));
+    let call = streamed(&coordinator, &fleet, 5_000);
+    let (status, rows, covered, reasons) = after(HEDGE_MS + 100, call).await;
+    assert_eq!(replica_calls(&fleet), asked.0 + 1);
+    assert_eq!(fleet.faults.calls("StreamSearch"), asked.1 + 2);
+    assert_eq!(status, QueryStatus::Warn as i32);
+    let covered = covered.unwrap();
+    assert_eq!((covered.shards_complete, covered.shards_partial), (1, 1));
+    assert_eq!(rows.len(), 8, "the replica's rows, which raised the floor");
+    assert_eq!(reasons, vec![QueryIssueReason::ShardUnavailable as i32]);
+}

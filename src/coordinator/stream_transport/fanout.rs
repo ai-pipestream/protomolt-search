@@ -28,8 +28,8 @@ pub(crate) struct StreamFanout {
     /// The request in whose health record a shard that fails or times out
     /// on this fan-out is marked.
     pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
-    /// Per shard, its replica, until the fan-out asks it or no longer needs
-    /// it (`failover.rs`).
+    /// Per shard, the copy to ask when the answering one fails, until the
+    /// fan-out asks it or no longer needs it (`failover.rs`).
     pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
     /// Per shard, its replica while it races the primary (`race.rs`).
     pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,

@@ -164,16 +164,16 @@ struct StreamCompletion {
     /// Shards this fan-out went on without: the error each was given up
     /// for, and how long it had been given.
     lost: Vec<Option<(Status, Duration)>>,
-    /// Shards whose other copy the fan-out asked, with the error of the
-    /// copy it had opened first: the primary, or the replica that answered
-    /// the seed pass.
+    /// Shards whose other copy the fan-out asked after a failure, with the
+    /// error of the copy that answered until then: the primary, or a
+    /// replica that answered the seed pass or won a race.
     failed_over: Vec<Option<Status>>,
     /// Shards whose replica answers for them.
     by_replica: Vec<bool>,
     /// Per failed-over shard, the failed copy's rows set aside until the
-    /// other copy sends anything.
-    stashed: Vec<Option<Stash>>,
-    /// Per failed-over shard, whether the rows set aside had
+    /// other copy sends anything, with what `pruned_with` says without them.
+    stashed: Vec<Option<(Stash, bool)>>,
+    /// Per shard, whether rows of a copy that no longer answers for it had
     /// already raised a floor the other shards pruned under: without them
     /// the answer may be short.
     pruned_with: Vec<bool>,

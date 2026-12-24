@@ -31,6 +31,8 @@ use answers::{
 #[derive(Clone)]
 enum Fault {
     Refuse(Code),
+    /// Refuse the call this long after it arrives.
+    RefuseLate(std::time::Duration, Code),
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
     /// Refuse every call until this many of its RPC arrived.
@@ -148,6 +150,14 @@ impl Faults {
     /// [`Faults::heal`].
     pub fn refuse(&self, rpc: &'static str, code: Code) {
         self.plan().by_rpc.insert(rpc, Fault::Refuse(code));
+    }
+
+    /// Refuse every call of the RPC named `rpc` with `code`, `delay` after it
+    /// arrives, until [`Faults::heal`].
+    pub fn refuse_late(&self, rpc: &'static str, delay: std::time::Duration, code: Code) {
+        self.plan()
+            .by_rpc
+            .insert(rpc, Fault::RefuseLate(delay, code));
     }
 
     /// Answer the next `answered` calls of the RPC named `rpc` and refuse
@@ -417,6 +427,13 @@ where
             ) => {
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })
+            }
+            Some(Fault::RefuseLate(delay, code)) => {
+                let refused = Status::new(code, format!("{rpc} refused by the test"));
+                Box::pin(async move {
+                    tokio::time::sleep(delay).await;
+                    Ok(refused.into_http())
+                })
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Hold) => {

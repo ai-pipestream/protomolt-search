@@ -276,7 +276,7 @@ impl CoordinatorServiceImpl {
         };
         let reads = (open.merged, open.terms, open.receipt_by);
         let failover = other
-            .map(|other| self.stream_failover(other, start(0)?, reads))
+            .map(|other| self.stream_failover((addr, other), start(0)?, reads))
             .transpose()?;
         let lane = self.floor_target(addr).map(fresh_lane);
         let (requests, requests_rx) = mpsc::channel(64);
