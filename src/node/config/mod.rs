@@ -182,6 +182,9 @@ pub struct NodeConfig {
     /// sizes from the machine, capped at four to avoid competing with vector
     /// scans by default.
     pub rerank_parallel: usize,
+    /// What may wait in memory for clients that read their streams slowly.
+    /// Shards whose configurations are clones of one another share it.
+    pub stream_backlog: crate::node::StreamBacklog,
     /// Optional index-generation cryptographic handshake verified at shard
     /// startup/bind and during ingest.
     pub turbo_handshake: Option<turbo_client::IndexGenerationHandshake>,
@@ -290,6 +293,7 @@ impl Default for NodeConfig {
             coalesce: true,
             scan_parallel: 0,
             rerank_parallel: 0,
+            stream_backlog: Default::default(),
             turbo_handshake: None,
             matryoshka_prefix_dims: Vec::new(),
             matryoshka_active_dim: None,

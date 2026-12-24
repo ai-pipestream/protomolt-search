@@ -1924,7 +1924,8 @@ message StreamIdentityLimits {
   // framing within that protobuf message. At most 64 MiB; transport limits
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
-  // Time from finishing the scan through delivering identities and Summary.
+  // Time for the exchange, through delivering identities and Summary. It
+  // begins once the scan is done and the client has read all its rows.
   // At most 3,600,000 ms. Expiry releases the metadata view and refuses.
   uint32 timeout_ms = 3;
 }

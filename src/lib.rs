@@ -54,6 +54,7 @@ pub mod fail_stop;
 #[cfg(feature = "net")]
 pub mod harness;
 pub mod hnsw;
+pub mod http2;
 pub mod index_contract;
 pub mod link;
 pub mod live_docs;

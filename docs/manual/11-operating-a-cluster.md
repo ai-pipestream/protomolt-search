@@ -33,6 +33,17 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--stream-backlog-mib` (256) is what one node process keeps in memory for
+  clients that read their result streams more slowly than its shards scan. A
+  scan never waits for its client, because it holds its shard's lock and every
+  write would wait with it. A stream's first 64 unread messages are free, so a
+  client that keeps up never depends on this budget. When it is used up, the
+  stream that needs more ends with RESOURCE_EXHAUSTED after the rows that were
+  already waiting; other streams go on.
+- `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
+  how every listener notices that a client's machine is gone: it pings each
+  connection and closes the ones that do not answer in time. A client that is
+  alive answers by itself, however slowly it reads.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall

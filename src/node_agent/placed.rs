@@ -176,9 +176,7 @@ impl NodeAgent {
             #[cfg(not(feature = "tls"))]
             Some(_) => return Err("this build has no TLS support (feature `tls` is off)".into()),
         };
-        let server = builder
-            .initial_stream_window_size(crate::H2_STREAM_WINDOW)
-            .initial_connection_window_size(crate::H2_CONN_WINDOW)
+        let server = crate::http2::serving(builder, self.inner.config.keepalive)
             .add_service(NodeServiceImpl::into_server(node, max))
             .serve_with_incoming(incoming);
         Ok(tokio::spawn(async move {

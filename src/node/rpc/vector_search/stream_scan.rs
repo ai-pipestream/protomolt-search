@@ -17,7 +17,7 @@ pub(super) struct StreamScanCtx {
     pub state: Arc<RwLock<ShardState>>,
     pub start: StartStreamSearch,
     pub geo_regions: Vec<crate::geo::GeoRegion>,
-    pub scan_tx: mpsc::Sender<Result<StreamSearchResponse, Status>>,
+    pub scan_tx: BacklogTx<StreamSearchResponse>,
     pub scan_signals: Arc<StreamSignals>,
     pub slot_offset: u64,
     pub segment_pruning: bool,
@@ -36,9 +36,9 @@ impl StreamScanCtx {
             return Ok(());
         };
         self.scan_tx
-            .blocking_send(Ok(StreamSearchResponse {
+            .send(StreamSearchResponse {
                 payload: Some(stream_search_response::Payload::ReadReady(receipt)),
-            }))
+            })
             .map_err(|_| Status::cancelled("scoped scan response closed"))
     }
 }
@@ -311,9 +311,9 @@ pub(super) fn emit_stream_batch(
     emitted_slots: &mut Vec<u32>,
 ) -> VectorStreamControl {
     let batch = pack_stream_batch(batch, packing, emitted_slots);
-    let sent = ctx.scan_tx.blocking_send(Ok(StreamSearchResponse {
+    let sent = ctx.scan_tx.send(StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),
-    }));
+    });
     if sent.is_err() {
         VectorStreamControl::Stop
     } else {

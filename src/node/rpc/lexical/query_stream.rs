@@ -9,7 +9,7 @@ use tokio_stream::StreamExt;
 #[path = "query_stream_tests.rs"]
 mod tests;
 
-type StreamTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
+type StreamTx = BacklogTx<Bm25QueryStreamResponse>;
 
 /// Protocol: the first message must be Start. A violation is answered on
 /// `tx` and yields `None`.
@@ -22,15 +22,13 @@ async fn await_start(
             payload: Some(bm25_query_stream_request::Payload::Start(req)),
         })) => Some(req),
         Some(Ok(_)) | None => {
-            let _ = tx
-                .send(Err(Status::invalid_argument(
-                    "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
-                )))
-                .await;
+            let _ = tx.finish(Err(Status::invalid_argument(
+                "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
+            )));
             None
         }
         Some(Err(e)) => {
-            let _ = tx.send(Err(e)).await;
+            let _ = tx.finish(Err(e));
             None
         }
     }
@@ -112,11 +110,11 @@ fn floor_hook(
             if seed > last_published + floor_delta && !debounced {
                 last_published = seed;
                 last_at = Some(std::time::Instant::now());
-                let _ = scan_tx.try_send(Ok(Bm25QueryStreamResponse {
+                scan_tx.offer(Bm25QueryStreamResponse {
                     payload: Some(bm25_query_stream_response::Payload::FloorUpdate(
                         FloorUpdate { floor: seed },
                     )),
-                }));
+                });
             }
         }
         let f = *floor_rx.borrow();
@@ -124,20 +122,20 @@ fn floor_hook(
     }
 }
 
-/// Send one packed candidate batch, returning whether the client took it.
+/// Send one packed candidate batch, returning whether it is on its way.
 fn send_candidates(candidate_tx: &StreamTx, candidates: Vec<u8>) -> bool {
     candidate_tx
-        .blocking_send(Ok(Bm25QueryStreamResponse {
+        .send(Bm25QueryStreamResponse {
             payload: Some(bm25_query_stream_response::Payload::CandidateBatch(
                 Bm25CandidateBatch { candidates },
             )),
-        }))
+        })
         .is_ok()
 }
 
 /// Run the scan on the blocking pool, streaming 12-byte `(id, score)` records.
 /// Returns the scan's response, whether it ran to completion, and the records
-/// the client accepted.
+/// the client is sent.
 fn scan_candidates(
     service: &NodeServiceImpl,
     req: Bm25QueryRequest,
@@ -206,20 +204,17 @@ async fn scan_and_certify(
         )
     });
     let _ = match outcome {
-        (Ok(response), completed, candidates_emitted) => {
-            tx.send(Ok(Bm25QueryStreamResponse {
-                payload: Some(bm25_query_stream_response::Payload::Completion(
-                    Bm25StreamCompletion {
-                        status: crate::query_status::scan_status(completed) as i32,
-                        response: completed.then_some(response),
-                        scoring_fingerprint,
-                        candidates_emitted,
-                    },
-                )),
-            }))
-            .await
-        }
-        (Err(e), _, _) => tx.send(Err(e)).await,
+        (Ok(response), completed, candidates_emitted) => tx.finish(Ok(Bm25QueryStreamResponse {
+            payload: Some(bm25_query_stream_response::Payload::Completion(
+                Bm25StreamCompletion {
+                    status: crate::query_status::scan_status(completed) as i32,
+                    response: completed.then_some(response),
+                    scoring_fingerprint,
+                    candidates_emitted,
+                },
+            )),
+        })),
+        (Err(e), _, _) => tx.finish(Err(e)),
     };
 }
 
@@ -244,9 +239,9 @@ impl NodeServiceImpl {
     ) -> Result<Response<<Self as NodeService>::Bm25QueryStreamStream>, Status> {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let inbound = ReadToEnd::new(request);
-            let (tx, rx) = mpsc::channel::<Result<Bm25QueryStreamResponse, Status>>(64);
+            let (tx, rx) = backlog(&self.config.stream_backlog);
             tokio::spawn(run_query_stream(self.clone(), inbound, tx));
-            Ok(Response::new(ReceiverStream::new(rx)))
+            Ok(Response::new(rx))
         })
         .await
     }

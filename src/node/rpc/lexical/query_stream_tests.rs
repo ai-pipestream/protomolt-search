@@ -86,7 +86,7 @@ async fn rust_query(service: &NodeServiceImpl, k: u32) -> Bm25QueryRequest {
     }
 }
 
-type ResponseLeg = mpsc::Receiver<Result<Bm25QueryStreamResponse, Status>>;
+type ResponseLeg = BacklogRx<Bm25QueryStreamResponse>;
 
 /// Read the response leg to its end and return its one certificate with the
 /// number of candidate batches before it, having checked that nothing else
@@ -108,7 +108,7 @@ async fn terminal(rx: &mut ResponseLeg) -> (Bm25StreamCompletion, usize) {
 async fn certificate(cancelled: bool) -> Bm25StreamCompletion {
     let service = shard(3);
     let request = rust_query(&service, 2).await;
-    let (tx, mut rx) = mpsc::channel(64);
+    let (tx, mut rx) = backlog(&StreamBacklog::default());
     let (_floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     let cancelled = Arc::new(AtomicBool::new(cancelled));
     scan_and_certify(service, request, tx, cancelled, floor_rx).await;
@@ -135,7 +135,7 @@ async fn an_uncancelled_scan_certifies_its_response() {
 /// What the scan's hook answers at a poll, and the cancel flag it leaves
 /// behind, with the flag and the response leg as given.
 fn hook_poll(cancelled: bool, leg_open: bool) -> (Option<f32>, bool) {
-    let (tx, rx) = mpsc::channel(1);
+    let (tx, rx) = backlog(&StreamBacklog::default());
     let _leg = leg_open.then_some(rx);
     let (_floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     let flag = Arc::new(AtomicBool::new(cancelled));
@@ -152,10 +152,11 @@ fn the_hook_floors_a_stopped_scan_at_infinity() {
     assert_eq!(hook_poll(false, true), (None, false));
 }
 
-/// Matching rows for three candidate batches. Over a one-slot response leg
-/// the scan cannot send the third until the test has taken the second. A
-/// building shard has no block-max surface, so its scan never polls the hook
-/// and emits every batch however early the flag is raised.
+/// Matching rows for three candidate batches. Over a leg that holds the scan
+/// while one message is unread, it cannot send the third until the test has
+/// taken the second. A building shard has no block-max surface, so its scan
+/// never polls the hook and emits every batch however early the flag is
+/// raised.
 const THREE_BATCHES: u32 = 11_000;
 
 /// Bounds a wait that a correct handler ends at once, so a broken one fails
@@ -169,7 +170,7 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
     let service = shard(THREE_BATCHES);
     let request = rust_query(&service, THREE_BATCHES).await;
     let (leg, inbound) = mpsc::channel(2);
-    let (tx, mut rx) = mpsc::channel(1);
+    let (tx, mut rx) = held_backlog(1);
     leg.send(frame(Inbound::Start(request))).await.unwrap();
     let stream = tokio::spawn(run_query_stream(service, ReceiverStream::new(inbound), tx));
 

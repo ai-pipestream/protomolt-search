@@ -14,6 +14,7 @@
 //! half-applied batch.
 
 mod aggregate;
+mod backlog;
 mod boolean;
 mod config;
 mod ingest;
@@ -32,6 +33,7 @@ mod storage;
 mod tests;
 mod vectors;
 
+pub use self::backlog::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 pub use self::boolean::BOOLEAN_MUST_SHORT_CIRCUIT_SKIPS;
 pub use self::config::{NodeConfig, LAYOUT_MEMORY, MAX_RERANK_PARALLEL};
 pub use self::projection::StagedDocumentCandidate;
@@ -77,6 +79,9 @@ pub(crate) use self::storage::{
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
+#[cfg(test)]
+pub(in crate::node) use self::backlog::held_backlog;
+pub(in crate::node) use self::backlog::{backlog, BacklogRx, BacklogTx};
 #[cfg(test)]
 pub(in crate::node) use self::boolean::filter_leaf_domains;
 #[cfg(test)]

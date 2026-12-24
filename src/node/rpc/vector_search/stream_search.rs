@@ -63,7 +63,7 @@ struct IdentityExchangeCtx {
 }
 
 async fn run_identity_step(
-    tx: &mpsc::Sender<Result<StreamSearchResponse, Status>>,
+    tx: &BacklogTx<StreamSearchResponse>,
     pump: &mut tokio::task::JoinHandle<Result<Option<crate::pb::ResolveStreamIdentities>, Status>>,
     signals: &Arc<StreamSignals>,
     identity_ready: &AtomicBool,
@@ -78,15 +78,14 @@ async fn run_identity_step(
         return Ok(());
     }
     identity_ready.store(true, AtomicOrdering::Release);
-    tx.send(Ok(StreamSearchResponse {
+    tx.send(StreamSearchResponse {
         payload: Some(stream_search_response::Payload::IdentityReady(
             crate::pb::StreamIdentityReady {
                 scan: Some(summary.clone()),
                 range: ctx.identities.range(),
             },
         )),
-    }))
-    .await
+    })
     .map_err(|_| Status::cancelled("identity response stream closed"))?;
     let selection = pump
         .await
@@ -102,8 +101,7 @@ async fn run_identity_step(
             })
             .await
             .map_err(|e| Status::internal(format!("identity selection task failed: {e}")))??;
-            tx.send(Ok(response))
-                .await
+            tx.send(response)
                 .map_err(|_| Status::cancelled("identity response stream closed"))?;
         }
         None => {
@@ -169,14 +167,14 @@ struct StreamDriver {
 
 async fn drive_stream_search(
     mut inbound: impl RequestLeg<StreamSearchRequest> + Send + 'static,
-    tx: mpsc::Sender<Result<StreamSearchResponse, Status>>,
+    tx: BacklogTx<StreamSearchResponse>,
     drv: StreamDriver,
 ) {
     let (start, identity_timeout, geo_regions) =
         match read_validated_stream_start(&mut inbound).await {
             Ok(validated) => validated,
             Err(status) => {
-                let _ = tx.send(Err(status)).await;
+                let _ = tx.finish(Err(status));
                 return;
             }
         };
@@ -248,7 +246,7 @@ async fn drive_stream_search(
 }
 
 async fn finish_stream_outcome(
-    tx: &mpsc::Sender<Result<StreamSearchResponse, Status>>,
+    tx: &BacklogTx<StreamSearchResponse>,
     pump: &mut tokio::task::JoinHandle<Result<Option<crate::pb::ResolveStreamIdentities>, Status>>,
     signals: &Arc<StreamSignals>,
     identity_ready: &AtomicBool,
@@ -256,6 +254,11 @@ async fn finish_stream_outcome(
     identity_timeout: Option<std::time::Duration>,
     outcome: Result<StreamScanResult, tokio::task::JoinError>,
 ) {
+    if identity_timeout.is_some() {
+        // The time limit is for the exchange, which the client can only begin
+        // once it has read the rows.
+        tx.drained().await;
+    }
     let deadline = identity_timeout.map(|t| std::time::Instant::now() + t);
     let exchange = async {
         let (mut summary, identities) =
@@ -272,10 +275,9 @@ async fn finish_stream_outcome(
                 .await
                 .map_err(|e| Status::internal(format!("stream request task failed: {e}")))??;
         }
-        tx.send(Ok(StreamSearchResponse {
+        tx.finish(Ok(StreamSearchResponse {
             payload: Some(stream_search_response::Payload::Summary(summary)),
         }))
-        .await
         .map_err(|_| Status::cancelled("response stream closed"))
     };
     let result = if let Some(timeout) = identity_timeout {
@@ -291,7 +293,7 @@ async fn finish_stream_outcome(
     pump.abort();
     if let Err(status) = result {
         signals.cancelled.store(true, AtomicOrdering::Release);
-        let _ = tx.send(Err(status)).await;
+        let _ = tx.finish(Err(status));
     }
 }
 
@@ -316,9 +318,9 @@ impl NodeServiceImpl {
     ) -> Result<Response<<Self as NodeService>::StreamSearchStream>, Status> {
         crate::metrics::timed_stream(Route::StreamSearch, request, |request| async move {
             let inbound = ReadToEnd::new(request);
-            let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
+            let (tx, rx) = backlog(&self.config.stream_backlog);
             tokio::spawn(drive_stream_search(inbound, tx, self.stream_driver()));
-            Ok(Response::new(ReceiverStream::new(rx)))
+            Ok(Response::new(rx))
         })
         .await
     }

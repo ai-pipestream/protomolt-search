@@ -21,10 +21,8 @@ impl<M, S: Stream<Item = Result<M, Status>> + Unpin> RequestLeg<M> for S {}
 impl NodeService for NodeServiceImpl {
     type SearchShardStream =
         crate::metrics::Timed<ReceiverStream<Result<SearchShardResponse, Status>>>;
-    type StreamSearchStream =
-        crate::metrics::Timed<ReceiverStream<Result<StreamSearchResponse, Status>>>;
-    type Bm25QueryStreamStream =
-        crate::metrics::Timed<ReceiverStream<Result<Bm25QueryStreamResponse, Status>>>;
+    type StreamSearchStream = crate::metrics::Timed<BacklogRx<StreamSearchResponse>>;
+    type Bm25QueryStreamStream = crate::metrics::Timed<BacklogRx<Bm25QueryStreamResponse>>;
     type ReadWalStream = crate::metrics::Timed<ReceiverStream<Result<ReadWalResponse, Status>>>;
     type StreamSnapshotStream =
         crate::metrics::Timed<ReceiverStream<Result<SnapshotChunk, Status>>>;

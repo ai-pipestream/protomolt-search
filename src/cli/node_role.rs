@@ -10,7 +10,7 @@ use tokio::net::TcpListener;
 
 use super::demo::load_demo_index;
 use super::raft_member::RaftSurfaces;
-use super::transport::{spawn_listener, windowed_server};
+use super::transport::{serving_server, spawn_listener};
 use super::{Startup, TaskHandle};
 
 /// The shards this process serves from its own configuration.
@@ -46,6 +46,7 @@ fn shard_node_config(
         coalesce: cfg.coalesce,
         scan_parallel: cfg.scan_parallel,
         rerank_parallel: cfg.rerank_parallel,
+        stream_backlog: cfg.stream_backlog.clone(),
         floor_delta: cfg.floor_delta,
         floor_warmup_chunks: cfg.floor_warmup_chunks,
         floor_min_interval_ms: cfg.floor_min_interval_ms,
@@ -160,7 +161,7 @@ pub(super) async fn serve_shard(
     }
     let max = cfg.max_message_bytes;
     let diagnostics = node.diagnostics_server(max);
-    let node_base = windowed_server(cfg.tls.as_ref(), true)?
+    let node_base = serving_server(cfg, true)?
         .add_service(NodeServiceImpl::into_server(node, max))
         .add_service(diagnostics);
     let node_server = raft.on_node_listener(node_base);
