@@ -58,7 +58,11 @@ impl NodeServiceImpl {
     fn flush_last(&self, writes: Option<OwnedRwLockWriteGuard<()>>) -> LastFlush {
         let flushed = self.flush_index_with(self.mode_of_the_last_flush());
         let mut guard = write_shard(&self.state);
-        let unsealed = unsealed_rows(&guard);
+        // A shard that lives in memory alone has no next start.
+        let unsealed = match self.config.index_path {
+            Some(_) => unsealed_rows(&guard),
+            None => 0,
+        };
         let kept = match &flushed {
             Ok(_) if unsealed == 0 => Ok(()),
             _ => self.keep_in_the_log(&mut guard),

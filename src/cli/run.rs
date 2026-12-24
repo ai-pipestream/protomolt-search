@@ -74,7 +74,7 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
     // No agent places or removes a shard any more.
     node_services.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
-    let _last = flush_on_shutdown(&cfg, &node_services).await;
+    flush_on_shutdown(&cfg, &node_services).await;
     Ok(())
 }
 
@@ -178,15 +178,15 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Flush every shard when `--save-on-shutdown` is set, then seal the
-/// vocabulary windows. Nothing is written to a shard while its last flush
-/// lives, so the caller keeps them until the process ends.
-async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) -> Vec<LastFlush> {
-    let mut last = Vec::new();
+/// vocabulary windows.
+async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
     if cfg.save_on_shutdown {
         for node in node_services {
             let flush = node.flush_before_exit().await;
             report_last_flush(node, &flush);
-            last.push(flush);
+            // Dropped, it lets writes in again, and a connection to a placed
+            // shard can outlive this function by a moment.
+            std::mem::forget(flush);
         }
     }
     // Vocabulary windows seal on shutdown too, independent of the index
@@ -194,7 +194,6 @@ async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) -> V
     for node in node_services {
         node.snapshot_vocab_on_shutdown();
     }
-    last
 }
 
 fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) {
