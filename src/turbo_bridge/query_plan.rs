@@ -9,7 +9,10 @@ use crate::pb::{
     self, filter_bound::Value as V, filter_expr::Expr as E, FilterBound, FilterExpr, Suggestion,
     SynonymExpansion,
 };
+use turbo_analysis::Span;
 use turbo_client::{QueryComparisonOp as Op, StructuredFilterPayload as P, StructuredFilterPlan};
+
+mod words;
 
 /// HNSW filtered search execution strategy.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -49,10 +52,10 @@ pub fn select_filtered_ann_strategy(
 /// Bound query execution plan produced from [`turbo_client::OnePassQueryPlan`].
 #[derive(Clone, Debug)]
 pub struct BoundOnePassQuery {
-    /// Residual non-filter query text suitable for BM25 / neural encoding.
+    /// The query text without the words its structured predicates stand for.
     pub residual_text: String,
-    /// Ordinal-preserving residual query terms `(term, ordinal)`.
-    pub residual_terms: Vec<(String, u32)>,
+    /// The distinct terms of `residual_text` under the body analysis.
+    pub residual_terms: Vec<String>,
     /// Multi-word and single-word synonym expansions matched by `turbo-matcher`.
     pub synonym_expansions: Vec<SynonymExpansion>,
     /// Synthesized CEL predicate string for extracted structured filters (`""` when none).
@@ -124,20 +127,28 @@ fn number(column: &str, key: Option<&str>, op: Op, value: V) -> FilterExpr {
     FilterExpr { expr: Some(expr) }
 }
 
-fn temporal(column: &str, op: Op, start: Option<i64>, end: Option<i64>) -> Option<FilterExpr> {
-    let leaf = |op, seconds: i64| {
-        let value = V::Int(seconds.saturating_mul(MICROS_PER_SECOND));
-        number(column, None, op, value)
+/// The interval a date phrase names, on the date column. The analyzer says
+/// which ends it has and whether each belongs to it, so the comparison word
+/// adds nothing: "before" has no start, "since" no end. `None` for a phrase
+/// without an interval ("for 3 days") and for one no instant is in.
+fn date_filter(f: &StructuredFilterPlan, c: &NlpColumnSpec) -> Option<FilterExpr> {
+    let P::Temporal(t) = &f.payload else {
+        return None;
     };
-    match (op, start, end) {
-        (Op::Gt, Some(_), Some(e)) => Some(leaf(Op::Gte, e)),
-        (Op::Gte, Some(s), _) => Some(leaf(Op::Gte, s)),
-        (Op::Lt, Some(s), _) => Some(leaf(Op::Lt, s)),
-        (Op::Lte, _, Some(e)) => Some(leaf(Op::Lt, e)),
-        (_, Some(s), Some(e)) if s < e => conjunction(vec![leaf(Op::Gte, s), leaf(Op::Lt, e)]),
-        (_, Some(s), None) => Some(leaf(Op::Eq, s)),
-        _ => None,
+    let (start, end) = (t.start_epoch_seconds, t.end_epoch_seconds);
+    let closed = t.start_inclusive && t.end_inclusive;
+    let empty = |(start, end)| start > end || (start == end && !closed);
+    if c.date_column.is_empty() || start.zip(end).is_some_and(empty) {
+        return None;
     }
+    let bound = |op, seconds: i64| {
+        let value = V::Int(seconds.saturating_mul(MICROS_PER_SECOND));
+        number(&c.date_column, None, op, value)
+    };
+    let from = if t.start_inclusive { Op::Gte } else { Op::Gt };
+    let to = if t.end_inclusive { Op::Lte } else { Op::Lt };
+    let ends = [start.map(|s| bound(from, s)), end.map(|e| bound(to, e))];
+    conjunction(ends.into_iter().flatten().collect())
 }
 
 fn numeric_filter(f: &StructuredFilterPlan, c: &NlpColumnSpec) -> Option<FilterExpr> {
@@ -205,34 +216,36 @@ fn key_filter(f: &StructuredFilterPlan, c: &NlpColumnSpec) -> (Option<FilterExpr
     (Some(FilterExpr { expr: Some(expr) }), selectivity)
 }
 
+/// The analyzer's filters as predicates.
+struct StructuredFilters {
+    exprs: Vec<FilterExpr>,
+    /// The words the predicates stand for.
+    spans: Vec<Span>,
+    selectivity: f64,
+}
+
 fn compile_structured_filters(
     plan: &turbo_client::OnePassQueryPlan,
     columns: &NlpColumnSpec,
-) -> (Vec<FilterExpr>, f64) {
-    let mut exprs = Vec::new();
-    let mut selectivity = 1.0;
+) -> StructuredFilters {
+    let mut bound = StructuredFilters {
+        exprs: Vec::new(),
+        spans: Vec::new(),
+        selectivity: 1.0,
+    };
     for filter in &plan.filters {
         let (expr, factor) = match &filter.payload {
             P::Place { .. } | P::Entity { .. } => key_filter(filter, columns),
-            P::Temporal(t) if !columns.date_column.is_empty() => {
-                let expr = temporal(
-                    &columns.date_column,
-                    filter.comparison,
-                    t.start_epoch_seconds,
-                    t.end_epoch_seconds,
-                );
-                (expr, 0.20)
-            }
-            _ => {
-                let expr = numeric_filter(filter, columns);
-                let factor = if expr.is_some() { 0.25 } else { 1.0 };
-                (expr, factor)
-            }
+            P::Temporal(_) => (date_filter(filter, columns), 0.20),
+            _ => (numeric_filter(filter, columns), 0.25),
         };
-        selectivity *= factor;
-        exprs.extend(expr);
+        if let Some(expr) = expr {
+            bound.exprs.push(expr);
+            bound.spans.push(filter.span);
+            bound.selectivity *= factor;
+        }
     }
-    (exprs, selectivity)
+    bound
 }
 
 fn diagnostic_number(lhs: &str, min: &Option<FilterBound>, max: &Option<FilterBound>) -> String {
@@ -274,11 +287,12 @@ pub fn bind_one_pass_query(
     caller_cel: Option<&str>,
 ) -> Result<BoundOnePassQuery, Status> {
     columns.validate()?;
-    let (exprs, estimated_selectivity) = compile_structured_filters(plan, columns);
-    let clauses: Vec<_> = exprs.iter().map(diagnostic_cel).collect();
+    let bound = compile_structured_filters(plan, columns);
+    let residual_text = words::left_to_match(plan, &bound.spans);
+    let clauses: Vec<_> = bound.exprs.iter().map(diagnostic_cel).collect();
     let synthesized_cel = clauses.join(" && ");
     let caller = crate::cel::compile_filter(caller_cel.unwrap_or_default())?;
-    let filter_expr = conjunction(caller.into_iter().chain(conjunction(exprs)).collect());
+    let filter_expr = conjunction(caller.into_iter().chain(conjunction(bound.exprs)).collect());
     if let Some(expr) = &filter_expr {
         crate::filter::validate_filter(expr)?;
     }
@@ -293,20 +307,12 @@ pub fn bind_one_pass_query(
         }
     }
     Ok(BoundOnePassQuery {
-        residual_text: if plan.free_text.trim().is_empty() {
-            plan.query.clone()
-        } else {
-            plan.free_text.clone()
-        },
-        residual_terms: plan
-            .residual_terms
-            .iter()
-            .map(|t| (t.term.clone(), t.ordinal))
-            .collect(),
+        residual_terms: words::body_terms(&residual_text)?,
+        residual_text,
         synonym_expansions,
         synthesized_cel,
         filter_expr,
-        estimated_selectivity,
+        estimated_selectivity: bound.selectivity,
     })
 }
 

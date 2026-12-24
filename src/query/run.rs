@@ -66,9 +66,9 @@ impl Run<'_> {
             .map_or_else(|| query.text.clone(), |b| b.residual_text.clone())
     }
 
-    /// The one-pass analyzer's residual terms, when they are the terms
-    /// the leaf's own analysis would produce: a plain leaf (no phrase,
-    /// no prefixes) under the body analysis.
+    /// The terms of the one-pass residual, when they are the terms the
+    /// leaf's own analysis would produce: a plain leaf (no phrase, no
+    /// prefixes) under the body analysis.
     pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Vec<String> {
         self.one_pass
             .as_ref()
@@ -79,7 +79,7 @@ impl Run<'_> {
                     && (query.analysis.is_none()
                         || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()))
             })
-            .map(|b| b.residual_terms.iter().map(|(t, _)| t.clone()).collect())
+            .map(|b| b.residual_terms.clone())
             .unwrap_or_default()
     }
 }

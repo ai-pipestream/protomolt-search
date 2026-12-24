@@ -1,0 +1,114 @@
+//! Which documents a query returns through the one-pass analyzer: those of
+//! the interval a date phrase names, and those with the words left over.
+
+use super::*;
+
+/// Seconds since the epoch, in order: the last second of 2023, the first of
+/// 2024, the last of February, the first of March 1, 15:00:00 and 15:00:01
+/// that day, the first second of March 2, the last of March, the first of
+/// April and the first of 2025.
+const DATES: [i64; 10] = [
+    1_704_067_199,
+    1_704_067_200,
+    1_709_251_199,
+    1_709_251_200,
+    1_709_305_200,
+    1_709_305_201,
+    1_709_337_600,
+    1_711_929_599,
+    1_711_929_600,
+    1_735_689_600,
+];
+
+/// A coordinator with the one-pass analyzer over one shard that holds
+/// `docs`: a text and the second its date column holds.
+async fn coordinator(columns: NlpColumnSpec, docs: Vec<(String, i64)>) -> CoordinatorServiceImpl {
+    let node = Arc::new(NodeServiceImpl::new(None, nlp_node_config(0)));
+    let mut link = NodeLink::local(Arc::clone(&node));
+    link.add_documents(tokio_stream::iter(docs.into_iter().map(
+        |(text, seconds)| AddDocumentsRequest {
+            text,
+            analysis: Some(body_spec()),
+            integers: vec![IntegerValue {
+                field: "doc_date".into(),
+                value: seconds * 1_000_000,
+            }],
+            ..Default::default()
+        },
+    )))
+    .await
+    .unwrap();
+    CoordinatorServiceImpl::with_local_nodes(vec![node])
+        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
+        .with_one_pass_query(OnePassQueryBuilder::new().build().unwrap(), columns)
+}
+
+async fn found(coordinator: &CoordinatorServiceImpl, text: &str) -> Vec<u64> {
+    let response = lexical_query(coordinator, text).await;
+    response.hits.iter().map(|hit| hit.doc_id).collect()
+}
+
+/// The documents differ in nothing but their date, and their ids follow it,
+/// so each phrase names a run of ids.
+#[tokio::test]
+async fn a_date_phrase_returns_the_documents_of_its_interval() {
+    let docs = DATES.map(|seconds| ("product recalls".to_string(), seconds));
+    let columns = NlpColumnSpec {
+        date_column: "doc_date".into(),
+        ..Default::default()
+    };
+    let coordinator = coordinator(columns, docs.to_vec()).await;
+    for (phrase, expected) in [
+        ("before 2024-03-01", 0..3),
+        ("until 2024-03-01", 0..6),
+        ("by 2024-03-01", 0..6),
+        ("not later than 2024-03-01", 0..6),
+        ("before March 2024", 0..3),
+        ("until March 2024", 0..8),
+        ("before 2024", 0..1),
+        ("before 3pm on 2024-03-01", 0..4),
+        ("2024-03-01T15:00:00Z or earlier", 0..5),
+        ("after 2024-03-01T15:00:00Z", 5..10),
+        ("after 2024-03-01", 6..10),
+        ("after 2024", 9..10),
+        ("since 2024-03-01", 3..10),
+        ("not before March 2024", 3..10),
+        ("on 2024-03-01", 3..6),
+        ("in March 2024", 3..8),
+        ("in 2024", 1..9),
+    ] {
+        let mut ids = found(&coordinator, &format!("recalls {phrase}")).await;
+        ids.sort_unstable();
+        assert_eq!(ids, expected.collect::<Vec<_>>(), "recalls {phrase}");
+    }
+}
+
+/// A document per phrase, and one with none of them. The analyzer reads a
+/// filter in each of the first five phrases, but there is no column to
+/// filter on, or no interval in the date. The last two it would split at
+/// the punctuation the index keeps.
+#[tokio::test]
+async fn words_no_filter_stands_for_are_searched() {
+    let phrases = [
+        "for 3 days",
+        "in Berlin",
+        "over $5000",
+        "before 2024",
+        "under 25 kg",
+        "by AT&T",
+        "of C++ kits",
+    ];
+    let mut docs = vec![("recalls and more recalls".to_string(), DATES[0])];
+    docs.extend(phrases.map(|phrase| (format!("recalls {phrase}"), DATES[0])));
+    let with_dates = NlpColumnSpec {
+        date_column: "doc_date".into(),
+        ..Default::default()
+    };
+    let without_columns = coordinator(NlpColumnSpec::default(), docs.clone()).await;
+    for (id, phrase) in (1..).zip(phrases) {
+        let ids = found(&without_columns, &format!("recalls {phrase}")).await;
+        assert_eq!((ids[0], ids.len()), (id, docs.len()), "recalls {phrase}");
+    }
+    let ids = found(&coordinator(with_dates, docs).await, "recalls for 3 days").await;
+    assert_eq!(ids[0], 1);
+}

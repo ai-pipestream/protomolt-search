@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod filters_and_words;
+
 /// `bind_one_pass_query` across money, quantity, year, place, entity and a
 /// caller CEL: every structured filter lands in the synthesized CEL.
 pub(super) fn check_bind_one_pass_query(
@@ -138,9 +140,10 @@ pub(super) async fn composite_or_query(
     .into_inner()
 }
 
-/// The lexical leaf with inline filters, top 10.
+/// The lexical leaf over `text`, top 10.
 pub(super) async fn lexical_query(
     coord: &CoordinatorServiceImpl,
+    text: &str,
 ) -> pipestream_search::pb::QueryResponse {
     SearchService::query(
         coord,
@@ -150,7 +153,7 @@ pub(super) async fn lexical_query(
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "lex".into(),
                     query: Some(search_query::Query::Lexical(LexicalQuery {
-                        text: "lithium batteries $5000 25 kg in 2024".into(),
+                        text: text.into(),
                         analysis: Some(body_spec()),
                         ..Default::default()
                     })),
