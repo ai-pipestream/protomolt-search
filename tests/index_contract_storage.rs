@@ -237,44 +237,52 @@ fn empty_segment_catalog_retains_and_validates_explicit_policy() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[tokio::test]
-async fn empty_binding_recovers_from_synced_wal_without_an_index_image() {
-    use pb::node_service_client::NodeServiceClient;
-    use pipestream_search::node::NodeConfig;
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("index_contract_replay_{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("segments.tv");
-    let config = NodeConfig {
+/// The node for the replay test: a WAL shard at `path` with field
+/// "semantic", native analysis and an integer `id` column.
+fn replay_config(path: &std::path::Path) -> pipestream_search::node::NodeConfig {
+    pipestream_search::node::NodeConfig {
         vector_field: "semantic".into(),
-        index_path: Some(path.clone()),
+        index_path: Some(path.to_path_buf()),
         wal: true,
         analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
         integer_fields: vec!["id".into()],
         ..Default::default()
-    };
-    use pipestream_search::wal::{self, WalManifest, WalWriter};
-    let mut writer = WalWriter::create(
-        &wal::wal_dir(&path),
-        WalManifest {
-            collection: String::new(),
-            dim: 16,
-            vector_backend: String::new(),
-            vector_config_format: String::new(),
-            vector_config_payload: Vec::new(),
-            slot_offset: 0,
-            generation: 0,
-            bucket_bits: 2,
-            bucket_count: 4,
-            preexisting_vectors: 0,
-            preexisting_documents: 0,
-            format_version: wal::FORMAT_VERSION,
-            derived_fingerprint: String::new(),
-            derived: Vec::new(),
-            columns: None,
-        },
-    )
-    .unwrap();
+    }
+}
+
+/// A full-history manifest at 16 dimensions and 4 buckets, with no
+/// backend configuration.
+fn replay_manifest() -> pipestream_search::wal::WalManifest {
+    pipestream_search::wal::WalManifest {
+        collection: String::new(),
+        dim: 16,
+        vector_backend: String::new(),
+        vector_config_format: String::new(),
+        vector_config_payload: Vec::new(),
+        slot_offset: 0,
+        generation: 0,
+        bucket_bits: 2,
+        bucket_count: 4,
+        preexisting_vectors: 0,
+        preexisting_documents: 0,
+        format_version: pipestream_search::wal::FORMAT_VERSION,
+        derived_fingerprint: String::new(),
+        derived: Vec::new(),
+        columns: None,
+        vector_field: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn empty_binding_recovers_from_synced_wal_without_an_index_image() {
+    use pb::node_service_client::NodeServiceClient;
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("index_contract_replay_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("segments.tv");
+    let config = replay_config(&path);
+    use pipestream_search::wal::{self, WalWriter};
+    let mut writer = WalWriter::create(&wal::wal_dir(&path), replay_manifest()).unwrap();
     let binding = binding();
     let request = pb::ApplyWalBindingRequest {
         plan_fingerprint: binding.plan_fingerprint.clone(),

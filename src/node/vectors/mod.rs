@@ -2,6 +2,7 @@
 
 mod batch;
 mod request;
+mod spans;
 mod splade;
 
 use crate::node::*;

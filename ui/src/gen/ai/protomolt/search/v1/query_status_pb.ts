@@ -342,8 +342,10 @@ export enum QueryIssueReason {
    * part of its scan: the answer may hold fewer than `k` rows, or miss rows
    * the other shards held above the floor of the rows it keeps; a request
    * that refuses a partial answer fails instead. And without a loss, when
-   * the answer holds fewer than `k` rows because the second copy's graph
-   * walk did not find a row the first copy's had.
+   * the second copy's graph walk did not find a row the first copy's had,
+   * and so the answer holds fewer than `k` rows above that floor: it is
+   * short, or its last rows are ones a shard sent before the floor reached
+   * it, below rows the floor pruned.
    *
    * @generated from enum value: QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
    */

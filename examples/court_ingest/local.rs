@@ -279,13 +279,9 @@ async fn ingest_block(
     let (tx, rx) = mpsc::channel(8);
     let vf = tokio::spawn(async move {
         for batch in vectors.chunks(512 * dim) {
-            tx.send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: batch.to_vec(),
-                dim: dim as u32,
-            })
-            .await
-            .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
+                .await
+                .unwrap();
         }
     });
     let vecs = client

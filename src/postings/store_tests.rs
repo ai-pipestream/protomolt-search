@@ -202,3 +202,37 @@ fn load_rejects_garbage() {
     assert!(Bm25Store::load(&path).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_refused_document_leaves_the_store_unchanged() {
+    let lineage = |parent_id| {
+        Some(DocLineage {
+            parent_id,
+            group_id: 0,
+            span_start: 0,
+            span_end: 1,
+        })
+    };
+    let body = || AnalyzedDoc::body(vec![("rust".into(), 1, vec![(0, 4)])], 1);
+    let mut store = Bm25Store::new();
+    store
+        .try_add_document_with_lineage(3, "first".into(), body(), lineage(7))
+        .unwrap();
+    for used in [0, 3] {
+        let refusal = store
+            .try_add_document_with_lineage(used, "again".into(), body(), lineage(9))
+            .unwrap_err();
+        assert_eq!(refusal, format!("doc id {used} already used"));
+    }
+    let mut two_fields = body();
+    two_fields.fields.push(two_fields.fields[0].clone());
+    let refusal = store
+        .try_add_document_with_lineage(4, "wide".into(), two_fields, lineage(9))
+        .unwrap_err();
+    assert_eq!(refusal, "document carries 2 fields, store has 1");
+    assert_eq!(store.next_doc_id(), 4);
+    assert_eq!(store.text(3), Some("first"));
+    assert_eq!(store.parent_rows(7), &[3]);
+    assert!(store.parent_rows(9).is_empty());
+    assert_eq!(store.doc_count(), 1);
+}

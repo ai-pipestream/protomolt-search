@@ -1,16 +1,20 @@
 //! Not a test of behavior: how often a `SEEDED_CAP` request runs its main
-//! pass a second time while rows are being replaced, and what that costs
-//! beside `LOCAL_ONLY` under the same writes. A writer replaces rows at a
-//! steady rate, each update one appended vector and one commit that retires
-//! the old row, going round the shards; the two modes take turns, query by
-//! query. Prints, per rate, the updates that landed per second, the share of
-//! requests that ran again, and how long a streamed fan-out took. A
-//! same-machine comparison, not a fleet measurement.
+//! pass a second time while rows are being written, and what that costs
+//! beside `LOCAL_ONLY` under the same writes. A writer goes round the shards
+//! at a steady rate and appends rows, replaces them (one appended vector and
+//! one commit that retires an old row), or appends, replaces and deletes in
+//! turn; the two modes take turns, query by query. Each `k` gets a new fleet.
+//! Prints, per rate, the updates that landed per second, the share of
+//! requests that ran again, and how long a streamed fan-out took. The last
+//! line of each `k` is measured with the writer still, over the rows it left.
+//! A same-machine comparison, not a fleet measurement.
 //! `cargo test --release --test hnsw seeded_update_cost -- --ignored --nocapture --test-threads=1`
 
 use super::*;
 use pipestream_search::coordinator::RequestFilters;
-use pipestream_search::pb::{CommitReplacementsRequest, FloorPruneMode, Replacement};
+use pipestream_search::pb::{
+    CommitReplacementsRequest, DeleteDocumentsRequest, FloorPruneMode, Replacement,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +26,14 @@ const SLOTS: usize = 2 * ROWS;
 /// `k`, and the queries each mode runs per rate.
 const CASES: [(u32, usize); 2] = [(1_000, 150), (10_000, 50)];
 /// Updates asked for per second, over the whole fleet.
-const RATES: [u32; 6] = [0, 10, 50, 100, 200, 400];
+const RATES: [u32; 7] = [0, 10, 50, 100, 200, 400, 0];
+
+#[derive(Clone, Copy, Debug)]
+enum Write {
+    Append,
+    Replace,
+    Delete,
+}
 
 /// Graph shards that took their rows as a writer sends them.
 async fn fleet(corpus: &[f32]) -> Vec<String> {
@@ -46,53 +57,89 @@ async fn fleet(corpus: &[f32]) -> Vec<String> {
     addrs
 }
 
-/// The next row each shard retires, and the row that takes its place.
+/// What it writes, turn by turn, and the rows it has written and retired.
 struct Writer {
     clients: Vec<NodeServiceClient<tonic::transport::Channel>>,
-    retired: u64,
+    turns: &'static [Write],
+    updates: u64,
+    /// Rows appended to and retired from each shard, oldest first.
+    appended: [u64; N_SHARDS],
+    retired: [u64; N_SHARDS],
 }
 
 impl Writer {
-    async fn connect(addrs: &[String]) -> Self {
+    async fn connect(addrs: &[String], turns: &'static [Write]) -> Self {
         let mut clients = Vec::new();
         for addr in addrs {
             clients.push(NodeServiceClient::connect(addr.clone()).await.unwrap());
         }
         Self {
             clients,
-            retired: 0,
+            turns,
+            updates: 0,
+            appended: [0; N_SHARDS],
+            retired: [0; N_SHARDS],
         }
     }
 
     async fn update(&mut self) {
-        let shard = self.retired % N_SHARDS as u64;
-        let round = self.retired / N_SHARDS as u64;
-        let client = &mut self.clients[shard as usize];
-        let vector = unit_vectors(1, fixtures::DIM, 0x5EED_AAAA + self.retired);
+        let shard = self.updates as usize % N_SHARDS;
+        let round = self.updates as usize / N_SHARDS;
+        match self.turns[round % self.turns.len()] {
+            Write::Append => {
+                self.append(shard).await;
+            }
+            Write::Replace => {
+                let new_doc_id = self.append(shard).await;
+                let replacement = Replacement {
+                    old_doc_id: self.retire(shard),
+                    new_doc_id,
+                };
+                let replacements = CommitReplacementsRequest {
+                    replacements: vec![replacement],
+                    ..Default::default()
+                };
+                let client = &mut self.clients[shard];
+                client.commit_replacements(replacements).await.unwrap();
+            }
+            Write::Delete => {
+                let doc_ids = vec![self.retire(shard)];
+                let client = &mut self.clients[shard];
+                client
+                    .delete_documents(DeleteDocumentsRequest {
+                        doc_ids,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+        self.updates += 1;
+    }
+
+    /// Append a row to `shard` and return its id.
+    async fn append(&mut self, shard: usize) -> u64 {
+        let vector = unit_vectors(1, fixtures::DIM, 0x5EED_AAAA + self.updates);
         let vector = AddVectorsRequest::vectors_only(vector, fixtures::DIM as u32);
+        let client = &mut self.clients[shard];
         client
             .add_vectors(tokio_stream::iter([vector]))
             .await
             .unwrap();
-        let base = shard * SLOTS as u64;
-        let replacement = Replacement {
-            old_doc_id: base + round,
-            new_doc_id: base + ROWS as u64 + round,
-        };
-        client
-            .commit_replacements(CommitReplacementsRequest {
-                replacements: vec![replacement],
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        self.retired += 1;
+        self.appended[shard] += 1;
+        (shard * SLOTS + ROWS) as u64 + self.appended[shard] - 1
+    }
+
+    /// The next of `shard`'s first rows to go.
+    fn retire(&mut self, shard: usize) -> u64 {
+        self.retired[shard] += 1;
+        (shard * SLOTS) as u64 + self.retired[shard] - 1
     }
 
     /// Update `rate` times a second until `stop`, catching up after a slow
     /// one, and return the updates that landed per second.
     async fn run(&mut self, rate: u32, stop: Arc<AtomicBool>) -> f64 {
-        let (started, before) = (Instant::now(), self.retired);
+        let (started, before) = (Instant::now(), self.updates);
         if rate == 0 {
             return 0.0;
         }
@@ -101,7 +148,7 @@ impl Writer {
             turns.tick().await;
             self.update().await;
         }
-        (self.retired - before) as f64 / started.elapsed().as_secs_f64()
+        (self.updates - before) as f64 / started.elapsed().as_secs_f64()
     }
 }
 
@@ -146,15 +193,13 @@ async fn compare(coordinator: &CoordinatorServiceImpl, k: u32, queries: usize) -
     format!("ran again {share:>5.1}%  LOCAL_ONLY {local} ms  SEEDED_CAP {seeded} ms")
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "a measurement, run by hand"]
-async fn seeded_update_cost() {
+async fn measure(writes: &'static [Write]) {
     let corpus = unit_vectors(N_SHARDS * ROWS, fixtures::DIM, 0x5EED_C0DE);
-    let addrs = fleet(&corpus).await;
-    let mut writer = Writer::connect(&addrs).await;
     println!("{N_SHARDS} graph shards of {ROWS} rows; times are mean / p50 / p95");
     for (k, queries) in CASES {
-        println!("-- k {k}, {queries} streamed queries a mode");
+        let addrs = fleet(&corpus).await;
+        let mut writer = Writer::connect(&addrs, writes).await;
+        println!("-- {writes:?}, k {k}, {queries} streamed queries a mode");
         for rate in RATES {
             // New connections for each rate: a shard closes one that brought
             // it some thousands of floors for scans it had finished.
@@ -174,4 +219,22 @@ async fn seeded_update_cost() {
             println!("{landed:>6.1} updates/s  {line}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, run by hand"]
+async fn seeded_update_cost_of_appends() {
+    measure(&[Write::Append]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, run by hand"]
+async fn seeded_update_cost_of_replacements() {
+    measure(&[Write::Replace]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, run by hand"]
+async fn seeded_update_cost_of_mixed_writes() {
+    measure(&[Write::Append, Write::Replace, Write::Delete]).await;
 }
