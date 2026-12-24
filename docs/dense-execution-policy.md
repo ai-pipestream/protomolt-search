@@ -142,6 +142,12 @@ with patience stops each walk at the same hop on every run, however the
 shared floor's arrival is timed. Before, the gate held only once a floor was
 active, which in a fan-out meant only when the shared floor arrived early.
 
+`floor_prune_mode = SEEDED_CAP` on `SearchRequest` adds a shallow seed pass
+whose merged `k`-th best becomes every shard's deterministic floor, so a
+shard whose rows cannot reach the answer stops early without reading a live
+floor (`docs/hnsw.md`, "Shared floor pruning"). No point sets it; a request
+asks for it alongside `floor_prune = true`.
+
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,
 `staged = false`); `AUTO` there serves single-leaf `FP32` exhaustively from
 product-owned `FP32` sidecars and refuses uncertified quantized `AUTO`.

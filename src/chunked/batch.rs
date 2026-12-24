@@ -23,6 +23,7 @@ pub fn chunked_topk(
         controls: Default::default(),
         patience: None,
         floor_prune: None,
+        prune_floor: None,
     }];
     chunked_topk_batch(
         scan.index,
@@ -225,7 +226,10 @@ impl<'a, 'q> BatchState<'a, 'q> {
             heaps: queries.iter().map(|q| Vec::with_capacity(q.k)).collect(),
             spares: vec![Vec::new(); queries.len()],
             out: vec![(Vec::new(), ScanStats::default()); queries.len()],
-            floors: vec![f32::NEG_INFINITY; queries.len()],
+            floors: queries
+                .iter()
+                .map(|q| q.prune_floor.unwrap_or(f32::NEG_INFINITY))
+                .collect(),
             next_retire: 0,
             seeded_chunk: None,
             raised_floor: f32::NEG_INFINITY,
@@ -408,6 +412,7 @@ fn searched_one(
         options.enumerate_max_rows = None;
     }
     (options.patience, options.floor_prune) = (query.patience, query.floor_prune);
+    options.prune_floor = query.prune_floor;
     if let Some(floor) = floor.filter(|f| !f.is_nan() && *f != f32::NEG_INFINITY) {
         options = options.with_minimum_score(floor);
         stats.floor_updates_applied = 1;

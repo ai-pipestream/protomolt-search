@@ -2,6 +2,7 @@
 
 mod collect;
 mod finish;
+mod seeded;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
@@ -290,6 +291,8 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
+        let seeded = self.stream_seed(query).await?;
+        let query = seeded.as_ref().map_or(query, |seeded| seeded.query(query));
         let timeout_ms = self.identity_window_ms();
         let open = query.open_context(timeout_ms)?;
         // The request's one reading of `shard_pruning`: the open, the
@@ -320,10 +323,14 @@ impl CoordinatorServiceImpl {
         )
         .opened_by(mask.as_ref());
         let fanout = self.open_stream_context(open, mask.as_ref())?;
+        let mut collector = StreamCollector::new(query.k, query.collapse);
+        if let Some(seeded) = &seeded {
+            collector.seed(&seeded.replies, query.k)?;
+        }
         let mut run = StreamRun {
             query,
             fanout,
-            collector: StreamCollector::new(query.k, query.collapse),
+            collector,
             completion,
             known,
             identity_limits: query.identity_limits(timeout_ms),

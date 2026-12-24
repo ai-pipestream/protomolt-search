@@ -93,13 +93,15 @@ pub struct FanoutResult {
     pub shard_stats: Vec<Option<ShardScanStats>>,
     /// The raw per-shard lists (shard index, `(doc_id, score)`), in
     /// completion order. With `tie_complete` set, a shard's list may
-    /// exceed k by its boundary tie group. The cascade pipeline routes
+    /// exceed k by its boundary tie group, and under `SEEDED_CAP` by the
+    /// seed rows its main walk did not return. The cascade pipeline routes
     /// candidates by these shard assignments.
     pub shard_hits: Vec<(u32, Vec<(u64, f32)>)>,
     /// Per-shard wall time in milliseconds as measured at the
     /// coordinator (shard index, ms), in completion order.
     pub shard_wall_ms: Vec<(u32, f32)>,
-    /// Hedge legs launched during this fan-out, in every pass it ran, and
+    /// Hedge legs launched during this fan-out, in every pass it ran (a
+    /// `SEEDED_CAP` seed pass included), and
     /// how many of them returned before their primary.
     pub hedges_fired: u64,
     pub hedge_wins: u64,

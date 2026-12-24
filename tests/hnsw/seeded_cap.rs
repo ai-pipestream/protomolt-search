@@ -1,0 +1,291 @@
+//! `SEEDED_CAP`: the seed pass's cap prunes every shard's walk, the answer
+//! does not depend on which shard is slow, it holds every row the cap was
+//! measured from, a shard lost during the seed is reported under the seed
+//! stage, and the combinations a cap cannot serve are refused.
+
+use super::*;
+use common::faulty_node::{serve_faulty, Faults};
+use pipestream_search::coordinator::{FanoutResult, RequestFilters};
+use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::pb::{FloorPruneMode, QueryStage, QueryStatus, ScoredHit, SearchRequest};
+use std::collections::HashSet;
+use std::time::Duration;
+use tonic::Code;
+
+const N_SHARDS: usize = 4;
+const ROWS: usize = 3_000;
+const K: u32 = 200;
+/// The seed depth of four equal shards at `K`: `ceil(50 + 16 sqrt(37.5))`.
+const SEED_DEPTH: u32 = 148;
+
+fn shard_index(corpus: &[f32], shard: usize) -> VectorIndex {
+    let mut index = fixtures::graph_index();
+    let dim = fixtures::DIM;
+    index
+        .add(&corpus[shard * ROWS * dim..(shard + 1) * ROWS * dim], dim)
+        .unwrap();
+    index.prepare().unwrap();
+    index
+}
+
+fn at(shard: usize) -> NodeConfig {
+    NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        slot_offset: (shard * ROWS) as u64,
+        ..Default::default()
+    }
+}
+
+/// Four graph shards; shard 1 answers through `faults`.
+async fn fleet(
+    faults: &Faults,
+) -> (
+    Vec<String>,
+    Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
+) {
+    let corpus = unit_vectors(N_SHARDS * ROWS, fixtures::DIM, 0x05EE_DCA9);
+    let mut addrs = Vec::new();
+    let mut handles = Vec::new();
+    for shard in 0..N_SHARDS {
+        let index = shard_index(&corpus, shard);
+        let (addr, handle) = if shard == 1 {
+            let node = NodeServiceImpl::new(Some(index), at(shard));
+            serve_faulty(node, faults.clone()).await
+        } else {
+            start_node(index, at(shard)).await
+        };
+        addrs.push(addr);
+        handles.push(handle);
+    }
+    (addrs, handles)
+}
+
+fn coordinator(addrs: &[String]) -> CoordinatorServiceImpl {
+    CoordinatorServiceImpl::new(addrs.to_vec())
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+}
+
+fn seeded() -> RequestFilters {
+    RequestFilters {
+        floor_prune: Some(true),
+        floor_k: Some(K),
+        floor_prune_mode: FloorPruneMode::SeededCap,
+        ..Default::default()
+    }
+}
+
+/// Row ids and score bits, in answer order.
+type Rows = Vec<(u64, u32)>;
+
+fn rows(hits: &[ScoredHit]) -> Rows {
+    hits.iter()
+        .map(|hit| (hit.vector_id, hit.score.to_bits()))
+        .collect()
+}
+
+fn query_vector(q: u64) -> Vec<f32> {
+    unit_vectors(1, fixtures::DIM, 0x5EED_F000 + q)
+}
+
+/// The best `K` rows of every shard's unpruned walk at the seed depth:
+/// the rows the cap is measured from.
+async fn seed_rows(coordinator: &CoordinatorServiceImpl, q: &[f32]) -> Vec<(u64, f32)> {
+    let unpruned = RequestFilters {
+        floor_prune: Some(false),
+        ..Default::default()
+    };
+    let seed = coordinator
+        .fanout_search("seed-oracle", q, SEED_DEPTH, false, &unpruned)
+        .await
+        .unwrap();
+    let mut all: Vec<(u64, f32)> = seed
+        .shard_hits
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    all.truncate(K as usize);
+    all
+}
+
+/// Timings that change which shard answers first and when its rows and
+/// floors arrive.
+fn timings() -> Vec<(&'static str, Option<(bool, Duration)>)> {
+    vec![
+        ("no slow shard", None),
+        (
+            "slow before its walk, 40 ms",
+            Some((true, Duration::from_millis(40))),
+        ),
+        (
+            "slow before its walk, 3 ms",
+            Some((true, Duration::from_millis(3))),
+        ),
+        (
+            "slow answer, 40 ms",
+            Some((false, Duration::from_millis(40))),
+        ),
+    ]
+}
+
+fn apply(faults: &Faults, timing: Option<(bool, Duration)>) {
+    faults.heal();
+    for rpc in ["SearchShard", "StreamSearch"] {
+        match timing {
+            Some((true, delay)) => faults.slow_start(rpc, delay),
+            Some((false, delay)) => faults.slow_answer(rpc, delay),
+            None => {}
+        }
+    }
+}
+
+fn floor_pruned_walks(result: &FanoutResult) -> u32 {
+    result
+        .shard_stats
+        .iter()
+        .flatten()
+        .map(|stats| stats.floor_pruned)
+        .sum()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seeded_cap_answer_holds_its_seed_rows_and_does_not_depend_on_timing() {
+    let faults = Faults::default();
+    let (addrs, _handles) = fleet(&faults).await;
+    let unary = coordinator(&addrs);
+    let streamed = coordinator(&addrs).with_stream_search(true);
+    let mut pruned = 0;
+    for q in 0..4 {
+        let query = query_vector(q);
+        let seed = seed_rows(&unary, &query).await;
+        assert_eq!(seed.len(), K as usize, "the seed proves a cap");
+        let kth = seed.last().unwrap().1;
+        let mut first: Option<(Rows, Rows)> = None;
+        for (name, timing) in timings() {
+            apply(&faults, timing);
+            let one = unary
+                .fanout_search("seeded", &query, K, false, &seeded())
+                .await
+                .unwrap();
+            let stream = streamed
+                .fanout_stream_search("seeded-stream", &query, K, None, &seeded())
+                .await
+                .unwrap();
+            for (route, hits) in [("unary", &one.hits), ("stream", &stream.hits)] {
+                assert_eq!(hits.len(), K as usize, "q{q} {name} {route}");
+                let held: HashSet<u64> = hits.iter().map(|hit| hit.vector_id).collect();
+                assert!(
+                    seed.iter().all(|(id, _)| held.contains(id)),
+                    "q{q} {name} {route}: every seed row stays in the answer"
+                );
+                assert!(hits.last().unwrap().score >= kth, "q{q} {name} {route}");
+            }
+            pruned += floor_pruned_walks(&one);
+            let answers = (rows(&one.hits), rows(&stream.hits));
+            match &first {
+                None => first = Some(answers),
+                Some(first) => assert_eq!(&answers, first, "q{q} {name}"),
+            }
+        }
+    }
+    faults.heal();
+    assert!(pruned > 0, "the cap prunes some shard's walk");
+}
+
+fn seeded_request(q: &[f32], allow_partial_results: Option<bool>) -> SearchRequest {
+    SearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        k: K,
+        vector: q.to_vec(),
+        floor_prune: Some(true),
+        floor_prune_mode: FloorPruneMode::SeededCap as i32,
+        allow_partial_results,
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_lost_during_the_seed_is_reported_under_the_seed_stage() {
+    let faults = Faults::default();
+    let (addrs, _handles) = fleet(&faults).await;
+    let coordinator = coordinator(&addrs);
+    let query = query_vector(9);
+    faults.refuse("SearchShard", Code::Unavailable);
+    let answer = coordinator
+        .search(Request::new(seeded_request(&query, Some(true))))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert_eq!(answer.issues.len(), 1, "{:?}", answer.issues);
+    let issue = &answer.issues[0];
+    assert_eq!(issue.stage, QueryStage::DenseSeed as i32);
+    assert_eq!(issue.shard, Some(1));
+    assert_eq!(answer.hits.len(), K as usize);
+    let lost = (ROWS as u64)..(2 * ROWS as u64);
+    assert!(answer.hits.iter().all(|hit| !lost.contains(&hit.vector_id)));
+
+    let strict = coordinator
+        .search(Request::new(seeded_request(&query, Some(false))))
+        .await;
+    let refused = strict.expect_err("a request that refuses a partial answer fails");
+    assert_eq!(refused.code(), Code::Unavailable, "{refused:?}");
+    faults.heal();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_combinations_a_seeded_cap_cannot_serve_are_refused() {
+    let faults = Faults::default();
+    let (addrs, _handles) = fleet(&faults).await;
+    let coordinator = coordinator(&addrs);
+    let query = query_vector(11);
+    let refused = |request: SearchRequest| {
+        let coordinator = &coordinator;
+        async move {
+            let answer = coordinator.search(Request::new(request)).await;
+            answer.expect_err("refused").code()
+        }
+    };
+    let base = seeded_request(&query, None);
+    let cases = [
+        (
+            "no floor pruning",
+            SearchRequest {
+                floor_prune: None,
+                ..base.clone()
+            },
+        ),
+        (
+            "floor pruning off",
+            SearchRequest {
+                floor_prune: Some(false),
+                ..base.clone()
+            },
+        ),
+        (
+            "parents",
+            SearchRequest {
+                collapse_parents: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "unknown mode",
+            SearchRequest {
+                floor_prune_mode: 99,
+                ..base.clone()
+            },
+        ),
+    ];
+    for (name, request) in cases {
+        assert_eq!(refused(request).await, Code::InvalidArgument, "{name}");
+    }
+    let served = coordinator
+        .search(Request::new(base))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(served.hits.len(), K as usize);
+    assert_eq!(served.status, QueryStatus::Success as i32);
+}

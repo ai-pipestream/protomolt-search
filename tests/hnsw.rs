@@ -39,6 +39,10 @@ mod filtered_and_policy;
 mod hedge_floor_cost;
 #[path = "hnsw/multi_shard_floor_pruning.rs"]
 mod multi_shard_floor_pruning;
+#[path = "hnsw/seeded_cap.rs"]
+mod seeded_cap;
+#[path = "hnsw/seeded_cap_cost.rs"]
+mod seeded_cap_cost;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
 #[path = "hnsw/tail_and_patience.rs"]

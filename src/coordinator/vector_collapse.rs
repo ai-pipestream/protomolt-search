@@ -32,6 +32,7 @@ impl CoordinatorServiceImpl {
             tie_complete: false,
             collapse: true,
             filters,
+            stage: crate::pb::QueryStage::Dense,
         };
         let (scan, replies) = self.standing_vector_pass(&ask).await?;
         best_parents(scan, replies, k, filters)

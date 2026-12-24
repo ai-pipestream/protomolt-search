@@ -2,6 +2,7 @@
 
 mod dispatch;
 mod hedge;
+mod seeded;
 
 use std::sync::atomic::AtomicU32;
 
@@ -68,6 +69,10 @@ pub(super) struct ShardQueryCtx {
     /// every shard (and to a hedge leg, which must run the identical
     /// query or its result would not be interchangeable).
     pub(super) filters: Arc<RequestFilters>,
+    /// Whether the shards' floors are merged and relayed to the other
+    /// shards. Off for a seed pass, whose answers must not depend on
+    /// which shard published first.
+    pub(super) share_floors: bool,
     /// Per shard, the filter tree that shard receives: the request's
     /// tree with the clauses its placement leaf implies removed. A hedge
     /// leg reads the same entry as its primary.
@@ -133,6 +138,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
                 .flatten(),
             floor_greediness_ppm: ctx.filters.floor_greediness_ppm,
             floor_clamp_min: ctx.filters.floor_clamp_min,
+            prune_floor: ctx.filters.prune_floor,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
@@ -219,6 +225,9 @@ async fn pump_shard_stream(
     req_tx: mpsc::Sender<SearchShardRequest>,
     ctx: &ShardQueryCtx,
 ) -> Result<SearchShardDone, Status> {
+    if !ctx.share_floors {
+        return own_answer(shard, &mut responses).await;
+    }
     // A late starter (a hedged replica) joins with the floor already
     // raised: seed it immediately instead of waiting for the next raise.
     let current = *ctx.gfloor.borrow();
@@ -262,6 +271,27 @@ async fn pump_shard_stream(
     };
     forwarder.abort();
     result
+}
+
+/// The shard's terminal Done, with its published floors ignored and none
+/// relayed to it.
+async fn own_answer(
+    shard: u32,
+    responses: &mut crate::link::LinkStream<SearchShardResponse>,
+) -> Result<SearchShardDone, Status> {
+    loop {
+        match crate::vector_read::next(responses).await? {
+            Some(SearchShardResponse {
+                payload: Some(search_shard_response::Payload::Done(done)),
+            }) => return Ok(done),
+            Some(_) => {}
+            None => {
+                return Err(Status::data_loss(format!(
+                    "shard {shard}: stream closed before Done"
+                )))
+            }
+        }
+    }
 }
 
 impl CoordinatorServiceImpl {
@@ -340,14 +370,18 @@ impl CoordinatorServiceImpl {
             tie_complete,
             collapse: false,
             filters,
+            stage: crate::pb::QueryStage::Dense,
         };
+        if filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
+            return self.seeded_cap_search(&ask).await;
+        }
         let (scan, replies) = self.standing_vector_pass(&ask).await?;
         best_rows(scan, replies, k, filters)
     }
 }
 
 /// The best `k` rows of the pass that stood.
-fn best_rows(
+pub(super) fn best_rows(
     mut scan: ShardDispatch,
     replies: Vec<ShardDone>,
     k: u32,
