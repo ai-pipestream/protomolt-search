@@ -313,8 +313,9 @@ over gRPC that either answer carries a response only when complete.
 The candidate protocol is the default (`bm25_stream = true`). Operators can
 force the legacy unary route with `--bm25-stream=false` or
 `PIPESTREAM_SEARCH_BM25_STREAM=false` for an exact A/B comparison. Nodes always serve
-the stream RPC. Phrase-aware BM25 currently remains on its unary exact scorer;
-ordinary flat and fused multi-field BM25 use the candidate stream. The earlier
+the stream RPC. A `PhraseSearch` opens it with `phrase_start` in place of
+`start` (`docs/phrase-search.md`), so flat, fused multi-field and phrase BM25
+all use the candidate stream. The earlier
 floor-only relay measurement on the v9 court fleet remains useful historical
 evidence: at k=100, BM25 p90 fell from 262 to 231 ms and max from 360 to 298 ms
 on eight same-host shards. It is not a measurement of this newer
