@@ -1,7 +1,7 @@
 mod common;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
-    coordinator::CoordinatorServiceImpl,
+    coordinator::{CoordinatorServiceImpl, FusedLexicalQuery},
     harness::start_relay,
     node::NodeConfig,
     pb::{
