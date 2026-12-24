@@ -123,10 +123,11 @@ the answer held. They come back only if the replica fails before sending
 anything, since floors they raised have already pruned other shards. A
 replica that fails after sending leaves its own rows, and when a floor had
 already been shared, the loss of the shard comes with a
-`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. The replica's graph
-walk may also miss a row the primary had found; an answer left with fewer than
-`k` rows above the floor for it carries the same issue, also when a row from
-below the floor took the free place. On either route the
+`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. A replica that
+answers in full opens at the shared floor and sends again every row that can
+still enter the answer; a graph walk may still miss one, and an answer left
+with fewer than `k` rows above the floor for it carries the same issue, also
+when a row from below the floor took the free place. On either route the
 main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
 its seed pass first, primary or replica, so the seed's rows and the scanned
 rows carry one copy's ids. If the other copy answers after all, by a failover
