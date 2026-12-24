@@ -164,10 +164,18 @@ library a validated image only (`RaftTransportService::stage`,
   image bytes are bounded by three times `max_snapshot_bytes`; the one
   verification probe can use another `max_snapshot_bytes`. Existing
   published generations and the live-store replacement are separate.
-  No transport lock or detached task waits for a core installation.
-  Disk sync and verification run on Tokio's blocking pool under async
-  transfer and receipt coordination, so concurrent retries and heartbeats
-  never block Tokio worker threads while validation and hand-off complete.
+  Disk sync and verification run on Tokio's blocking pool, so concurrent
+  retries and heartbeats never block Tokio worker threads while validation
+  and hand-off complete, and no transport lock is held for either.
+- **Finalization outlives its caller.** Validation and hand-off run in a
+  task of their own, one per claimed image, so at most two. A sender gives
+  up on a chunk after `RaftHostConfig::install_snapshot_timeout_ms`, and
+  checking a large image can take longer than that on a slow or busy node.
+  The image is installed all the same, and the retried final chunk reports
+  the outcome. While that lasts, an attempt to send the same snapshot again
+  from offset zero is told to come back (`Unavailable`) instead of adding a
+  second copy to check. A finalization that fails is logged at the receiver
+  with its reason, since its caller may be gone.
 - **Final retries.** One receipt binds the authenticated peer, vote, full
   metadata, final offset, byte length and SHA-256 of the final chunk.
   Repeating that exact final RPC waits for its installation outcome and
@@ -176,7 +184,8 @@ library a validated image only (`RaftTransportService::stage`,
   not reuse the receipt, and a transfer restarted at offset zero must
   validate its received bytes again. A retry waits at most the existing
   `snapshot_idle_timeout_ms`; a failed or discarded receive records no
-  successful installation. This does not bypass OpenRaft's own safe
+  successful installation, and leaves the receipt of an installation
+  before it in force. This does not bypass OpenRaft's own safe
   decline rules for an old vote or position.
 
 Evidence (`tests/control_raft_snapshots.rs`, "snapshot admission refuses

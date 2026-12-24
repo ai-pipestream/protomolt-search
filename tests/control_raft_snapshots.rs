@@ -206,6 +206,9 @@ async fn recover_if_stopped(cluster: &mut Cluster, what: &str) -> bool {
 mod concurrent_staging_and_verification;
 #[path = "control_raft_snapshots/final_chunk_ownership.rs"]
 mod final_chunk_ownership;
+#[cfg(feature = "fault-injection")]
+#[path = "control_raft_snapshots/finalization_outlives_its_caller.rs"]
+mod finalization_outlives_its_caller;
 #[path = "control_raft_snapshots/leader_serving_and_peer_bounds.rs"]
 mod leader_serving_and_peer_bounds;
 #[path = "control_raft_snapshots/learner_joins_and_pending_members.rs"]

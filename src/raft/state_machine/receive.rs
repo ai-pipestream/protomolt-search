@@ -43,6 +43,14 @@ impl SnapshotCompletion {
         self.outcome.borrow().as_ref().is_some_and(Result::is_err)
     }
 
+    pub(crate) fn succeeded(&self) -> bool {
+        self.outcome.borrow().as_ref().is_some_and(Result::is_ok)
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.outcome.borrow().is_none()
+    }
+
     pub(crate) async fn wait(&self) -> Result<(), Status> {
         let mut outcome = self.outcome.subscribe();
         loop {

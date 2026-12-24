@@ -13,6 +13,7 @@ mod answer;
 mod authenticate;
 mod client;
 mod directory;
+mod finalize;
 mod network;
 mod rejections;
 mod stage;
@@ -24,7 +25,7 @@ pub(crate) use self::stage::ListenerHost;
 use self::wire::*;
 
 use super::reasons;
-use super::state_machine::{SnapshotCompletion, SnapshotFile, SnapshotStaging};
+use super::state_machine::{SnapshotCompletion, SnapshotStaging};
 use super::types::{
     entry_from_proto, entry_to_proto, log_id_from_proto, log_id_to_proto,
     stored_membership_from_proto, stored_membership_to_proto, vote_from_proto, vote_to_proto,
@@ -110,7 +111,7 @@ pub struct RaftTransportService {
     staging: Arc<SnapshotStaging>,
     rejections: Arc<SnapshotRejections>,
     transfer: tokio::sync::Mutex<Option<Transfer>>,
-    final_receipt: tokio::sync::Mutex<Option<FinalReceipt>>,
+    receipts: tokio::sync::Mutex<FinalReceipts>,
     idle: Duration,
     /// The bound on the read barrier a forwarded lease runs here.
     read_timeout: Duration,
@@ -159,22 +160,49 @@ struct FinalReceipt {
     completion: Arc<SnapshotCompletion>,
 }
 
+/// The finalizations a repeated final chunk is answered from.
+#[derive(Default)]
+struct FinalReceipts {
+    latest: Option<FinalReceipt>,
+    /// The one before, when it installed its image. It answers once the
+    /// latest failed: a corrupted copy sent later takes nothing back.
+    installed: Option<FinalReceipt>,
+}
+
+impl FinalReceipts {
+    fn begin(&mut self, receipt: FinalReceipt) {
+        let previous = self.latest.replace(receipt);
+        if let Some(previous) = previous.filter(|receipt| receipt.completion.succeeded()) {
+            self.installed = Some(previous);
+        }
+    }
+
+    fn of(&self, chunk: &FinalChunk) -> Option<&Arc<SnapshotCompletion>> {
+        let standing = |receipt: &&FinalReceipt| !receipt.completion.failed();
+        let receipt = self.latest.as_ref().filter(standing);
+        let receipt = receipt.or(self.installed.as_ref())?;
+        (receipt.chunk == *chunk).then_some(&receipt.completion)
+    }
+
+    /// The finalization of the snapshot `rpc` belongs to is under way.
+    fn finalizing(&self, from: NodeId, rpc: &InstallSnapshotRequest<ControlRaft>) -> bool {
+        self.latest.as_ref().is_some_and(|receipt| {
+            let chunk = &receipt.chunk;
+            (chunk.peer, &chunk.vote, &chunk.meta) == (from, &rpc.vote, &rpc.meta)
+                && receipt.completion.pending()
+        })
+    }
+}
+
 /// What staging one chunk led to.
 enum Staged {
     /// The chunk was appended; more to come.
     Partial,
     /// The chunk is out of order: the sender restarts from `expect_offset`.
-    Mismatch {
-        expect_offset: u64,
-    },
-    /// The transfer is complete and the image validated; hand it to the
-    /// library.
-    Complete {
-        meta: SnapshotMeta<NodeId, BasicNode>,
-        vote: openraft::Vote<NodeId>,
-        snapshot: Box<SnapshotFile>,
-        completion: Arc<SnapshotCompletion>,
-    },
+    Mismatch { expect_offset: u64 },
+    /// The transfer is complete; its finalization is under way.
+    Finalizing(Arc<SnapshotCompletion>),
+    /// The final chunk again, of a transfer already in finalization.
     Replay(Arc<SnapshotCompletion>),
 }
 
