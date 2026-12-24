@@ -13,7 +13,8 @@ use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
-    node_service_server::NodeServiceServer, search_shard_response, FloorUpdate, SearchShardResponse,
+    node_service_server::NodeServiceServer, search_shard_response, FloorUpdate,
+    SearchShardResponse, StartStreamSearch,
 };
 use pipestream_search::MAX_MESSAGE_BYTES;
 use prost::Message;
@@ -24,7 +25,7 @@ use tonic::{Code, Status};
 
 mod answers;
 use answers::{
-    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opened_window,
+    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opening_start,
     rows_then_failed, slow_answer,
 };
 
@@ -75,7 +76,7 @@ struct Plan {
     every_call: Option<Fault>,
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
-    windows: Vec<Option<u32>>,
+    starts: Vec<StartStreamSearch>,
     change: Option<Change>,
     restarted: Option<NodeServiceServer<NodeServiceImpl>>,
 }
@@ -289,12 +290,19 @@ impl Faults {
     /// the call asked the node to hold its rows after its scan, or `None`
     /// for a call that asked for no identity exchange.
     pub fn windows(&self) -> Vec<Option<u32>> {
-        self.plan().windows.clone()
+        let windows = |start: &StartStreamSearch| start.identity_limits.map(|l| l.timeout_ms);
+        self.plan().starts.iter().map(windows).collect()
     }
 
-    /// `request` with its first message read for the identity window it
-    /// opens with, which is recorded as the node takes the message.
-    fn watch_window(&self, request: http::Request<Body>) -> http::Request<Body> {
+    /// The `Start` each `StreamSearch` call opened with, in the order they
+    /// arrived.
+    pub fn starts(&self) -> Vec<StartStreamSearch> {
+        self.plan().starts.clone()
+    }
+
+    /// `request` with its first message read for the `Start` it opens with,
+    /// which is recorded as the node takes the message.
+    fn watch_start(&self, request: http::Request<Body>) -> http::Request<Body> {
         use http_body_util::BodyExt;
         let faults = self.clone();
         let mut first = true;
@@ -302,8 +310,8 @@ impl Faults {
             Body::new(body.map_frame(move |frame| {
                 if let Some(data) = frame.data_ref().filter(|_| first) {
                     first = false;
-                    let window = opened_window(data);
-                    faults.plan().windows.push(window);
+                    let start = opening_start(data);
+                    faults.plan().starts.push(start);
                 }
                 frame
             }))
@@ -408,7 +416,7 @@ where
         let rpc = request.uri().path().rsplit('/').next().unwrap_or_default();
         let rpc = rpc.to_string();
         let request = match rpc.as_str() {
-            "StreamSearch" => self.faults.watch_window(request),
+            "StreamSearch" => self.faults.watch_start(request),
             _ => request,
         };
         match self.faults.arriving(&rpc) {

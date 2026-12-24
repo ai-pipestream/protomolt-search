@@ -164,6 +164,10 @@ fn open_fanout(args: &StreamArgs, mask: Option<&ShardMask>) -> Result<StreamFano
     } else {
         open
     };
+    let open = match start.top_rows {
+        Some(rows) => open.with_top_rows(rows)?,
+        None => open,
+    };
     args.coordinator.open_stream_context(open, mask)
 }
 

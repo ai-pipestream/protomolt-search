@@ -343,7 +343,7 @@ impl StreamQuery<'_> {
         if self.collapse {
             Ok(open)
         } else {
-            open.with_inline_identities()
+            open.with_top_rows(self.k)?.with_inline_identities()
         }
     }
 }

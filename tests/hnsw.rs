@@ -53,5 +53,7 @@ mod seeded_failover;
 mod seeded_pass;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
+#[path = "hnsw/stream_top_rows.rs"]
+mod stream_top_rows;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;

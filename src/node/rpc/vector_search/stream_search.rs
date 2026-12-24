@@ -147,6 +147,7 @@ async fn read_validated_stream_start(
             "collapse streams do not carry inline identities",
         ));
     }
+    check_top_rows(start.top_rows, start.collapse_parents)?;
     let timeout = start
         .identity_limits
         .as_ref()

@@ -209,6 +209,27 @@ fn a_segmented_index_refuses_an_opportunistic_bound() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A stream told how many rows its reader keeps holds the tagged rows to the
+/// floors alone: the same ones leave, also under the reader's last one kept.
+#[test]
+fn a_reader_that_keeps_few_rows_gets_every_opportunistic_one() {
+    let (vectors, queries) = corpus_with_queries(ROWS, 12, DIM, 0x2520);
+    let index = built(&vectors, DIM, BuildMode::FixedOrder);
+    let mut found = 0;
+    for query in queries.as_chunks::<DIM>().0 {
+        let walked = || {
+            let options = pruning().with_prune_floor(prune_floor(&index, query));
+            options.with_opportunistic_hops(HOPS)
+        };
+        let every = stream(&index, query, walked(), None);
+        let kept = stream(&index, query, walked().with_top_rows(1), None);
+        assert_eq!(kept.opportunistic, every.opportunistic);
+        assert!(kept.emitted.len() <= every.emitted.len());
+        found += every.opportunistic.len();
+    }
+    assert!(found > 0, "no walk found an opportunistic row");
+}
+
 /// Streamed: whatever the live floor schedule, the untagged rows are the
 /// baseline stream's rows under that schedule, the walks prune and end the
 /// same way and hand on the same local floor, and the tagged rows are new

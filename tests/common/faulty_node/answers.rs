@@ -4,7 +4,7 @@
 use http_body_util::BodyExt;
 use pipestream_search::pb::{
     search_shard_response, stream_search_request, stream_search_response, SearchShardResponse,
-    StreamSearchRequest, StreamSearchResponse,
+    StartStreamSearch, StreamSearchRequest, StreamSearchResponse,
 };
 use prost::Message;
 use tonic::body::Body;
@@ -127,9 +127,9 @@ fn leading_messages(frame: &[u8], wanted: impl Fn(&[u8]) -> bool) -> usize {
     at
 }
 
-/// The identity window of the `Start` that `frame`, the first frame of a
-/// `StreamSearch` call, carries whole, whatever follows it in the frame.
-pub(super) fn opened_window(frame: &[u8]) -> Option<u32> {
+/// The `Start` that `frame`, the first frame of a `StreamSearch` call,
+/// carries whole, whatever follows it in the frame.
+pub(super) fn opening_start(frame: &[u8]) -> StartStreamSearch {
     let prefix: [u8; 4] = frame[1..5].try_into().expect("a 5-byte prefix");
     let end = 5 + u32::from_be_bytes(prefix) as usize;
     let message = frame
@@ -139,7 +139,7 @@ pub(super) fn opened_window(frame: &[u8]) -> Option<u32> {
     let Some(stream_search_request::Payload::Start(start)) = request.payload else {
         panic!("a StreamSearch call opens with its Start");
     };
-    start.identity_limits.map(|limits| limits.timeout_ms)
+    start
 }
 
 /// The start of an answer whose body fails before any message or trailer,

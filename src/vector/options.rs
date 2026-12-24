@@ -197,6 +197,11 @@ pub struct VectorSearchOptions<'a> {
     /// deterministic rows and never counted in a local floor. Requires
     /// enabled floor pruning; `Some(0)` is refused.
     pub opportunistic_hops: Option<usize>,
+    /// How many of the best rows the reader of a stream keeps. A stream may
+    /// leave out a row that scores under this many others it has scored for
+    /// the same query; it sends a row that ties. A provider that does not
+    /// keep track sends every row.
+    pub top_rows: Option<usize>,
     /// Select by staged top-k on a provider that advertises
     /// `VectorCapability::StagedTopK`; ignored by every other provider.
     pub staged: bool,
@@ -247,6 +252,11 @@ impl<'a> VectorSearchOptions<'a> {
 
     pub fn with_candidate_depth(mut self, depth: usize) -> Self {
         self.candidate_depth = Some(depth);
+        self
+    }
+
+    pub fn with_top_rows(mut self, rows: usize) -> Self {
+        self.top_rows = Some(rows);
         self
     }
 
