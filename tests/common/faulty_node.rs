@@ -29,6 +29,8 @@ enum Fault {
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
     Hang,
+    /// Pass the call to the node once the test heals it.
+    Hold,
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
@@ -70,6 +72,7 @@ struct Plan {
 pub struct Faults {
     plan: Arc<Mutex<Plan>>,
     arrived: Arc<tokio::sync::Notify>,
+    healed: Arc<tokio::sync::Notify>,
 }
 
 impl Faults {
@@ -104,7 +107,7 @@ impl Faults {
             .insert("SearchShard", Fault::FloorFirst(fault));
     }
 
-    /// Wait until `calls` calls of `rpc` have arrived.
+    /// Wait until `calls` calls of the RPC named `rpc` have arrived.
     pub async fn wait_for_calls(&self, rpc: &str, calls: usize) {
         loop {
             let arrival = self.arrived.notified();
@@ -139,6 +142,22 @@ impl Faults {
     /// [`Faults::heal`]. A call already left unanswered stays so.
     pub fn hang(&self, rpc: &'static str) {
         self.plan().by_rpc.insert(rpc, Fault::Hang);
+    }
+
+    /// Hold every call of the RPC named `rpc` back from the node until
+    /// [`Faults::heal`], which lets the held ones go on.
+    pub fn hold(&self, rpc: &'static str) {
+        self.plan().by_rpc.insert(rpc, Fault::Hold);
+    }
+
+    async fn let_go(&self, rpc: &str) {
+        loop {
+            let healed = self.healed.notified();
+            if !matches!(self.plan().by_rpc.get(rpc), Some(Fault::Hold)) {
+                return;
+            }
+            healed.await;
+        }
     }
 
     /// Break every call of the RPC named `rpc` in transit until
@@ -176,6 +195,8 @@ impl Faults {
         let mut plan = self.plan();
         plan.every_call = None;
         plan.by_rpc.clear();
+        drop(plan);
+        self.healed.notify_waiters();
     }
 
     /// The identity window each `StreamSearch` call the node read opened
@@ -409,6 +430,13 @@ where
                 Box::pin(async move { Ok(refused.into_http()) })
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
+            Some(Fault::Hold) => {
+                let (faults, answer) = (self.faults.clone(), self.node.call(request));
+                Box::pin(async move {
+                    faults.let_go(&rpc).await;
+                    answer.await
+                })
+            }
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
