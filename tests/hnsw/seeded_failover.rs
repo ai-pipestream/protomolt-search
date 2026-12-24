@@ -100,10 +100,14 @@ impl Copies {
     }
 
     async fn seeded(&self) -> SearchResponse {
+        self.seeded_top(K).await
+    }
+
+    async fn seeded_top(&self, k: u32) -> SearchResponse {
         let request = SearchRequest {
             field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            k: K,
+            k,
             vector: self.query.clone(),
             floor_prune: Some(true),
             floor_prune_mode: FloorPruneMode::SeededCap as i32,
@@ -255,20 +259,48 @@ async fn a_shard_scanned_on_its_replica_is_not_raced() {
 }
 
 /// A replica that wins the race and then breaks gives the shard back to the
-/// primary that answered the seed. Every row is again the primary's.
+/// primary that answered the seed, and the seed's rows of the shard were
+/// dropped when the replica won. The primary's walk under the cap does not
+/// find each of them again, so the pass runs again without the seed, and
+/// without racing the replica that broke: the answer is the whole one, at
+/// every `k` and also for a strict request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_racing_replica_that_wins_and_breaks_gives_the_shard_back_to_the_seeds_primary() {
-    let copies = start().await.hedged();
-    let (primary, replica) = (&copies.primary, &copies.replica);
-    primary.slow_start("StreamSearch", Duration::from_millis(300));
-    replica.fail_after_rows(Code::Unavailable);
-    let told = copies.seeded().await;
-    assert_eq!(replica.calls("StreamSearch"), 1, "the replica raced");
-    assert_eq!(primary.calls("StreamSearch"), 2, "raced, then asked again");
-    assert!(!told.seeded_cap_dropped);
-    copies.assert_one_copy("back to the primary", &told, false);
-    assert_eq!(
-        (told.status, issues(&told)),
-        (QueryStatus::Success as i32, Vec::new())
-    );
+    let mut copies = start().await.hedged();
+    for seed in 0..2 {
+        copies.query = unit_vectors(1, fixtures::DIM, 0x5EED_FA17 + seed);
+        for k in [10, 50, K] {
+            for partial in [true, false] {
+                let case = format!("query {seed}, k {k}, partial {partial}");
+                copies.coordinator = (copies.coordinator).with_allow_partial_results(partial);
+                let scores = |told: &SearchResponse| -> Vec<u32> {
+                    told.hits.iter().map(|hit| hit.score.to_bits()).collect()
+                };
+                let well = copies.seeded_top(k).await;
+                assert!(!well.seeded_cap_dropped, "{case}");
+                let slow = Duration::from_millis(150);
+                copies.primary.slow_start("StreamSearch", slow);
+                if partial {
+                    copies.replica.fail_after_rows(Code::Unavailable);
+                } else {
+                    copies.replica.rows_then_fail(Code::Unavailable);
+                }
+                let asked = copies.replica.calls("StreamSearch");
+                let told = copies.seeded_top(k).await;
+                let raced = copies.replica.calls("StreamSearch") - asked;
+                // A replica whose rows are all under the floor has none to
+                // break after, and is asked again without the seed.
+                assert!(raced == 1 || partial && raced == 2, "{case}: {raced}");
+                copies.primary.heal();
+                copies.replica.heal();
+                copies.replica.refuse("SearchShard", Code::Unavailable);
+                assert_eq!(scores(&told), scores(&well), "{case}");
+                assert_eq!(
+                    (told.status, issues(&told)),
+                    (QueryStatus::Success as i32, Vec::new()),
+                    "{case}"
+                );
+            }
+        }
+    }
 }

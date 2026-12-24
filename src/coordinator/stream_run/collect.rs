@@ -148,7 +148,8 @@ impl StreamRun<'_> {
         for shard in 0..self.completion.summaries.len() {
             let silent = self.completion.scanning(shard)
                 && !self.completion.heard[shard]
-                && !self.completion.by_replica[shard];
+                && !self.completion.by_replica[shard]
+                && self.completion.replica_error[shard].is_none();
             if silent {
                 self.fanout.hedge(shard, self.completion.last_floor);
             }

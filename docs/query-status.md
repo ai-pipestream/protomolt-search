@@ -131,8 +131,8 @@ when a row from below the floor took the free place. On either route the
 main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
 its seed pass first, primary or replica, so the seed's rows and the scanned
 rows carry one copy's ids. If the other copy answers after all, by a failover
-or by winning a race, the pass runs again without anything of the seed's
-(`docs/hnsw.md`). A request that refuses a partial answer fails.
+or by winning a race, or gives the shard back after it won, the pass runs
+again without anything of the seed's (`docs/hnsw.md`). A request that refuses a partial answer fails.
 
 With a hedge delay, a streamed shard whose primary has sent nothing when the
 delay passes gets its replica opened beside it, and the first copy to send
@@ -144,9 +144,15 @@ to its primary, its error weighed with the primary's should that fail too; a
 primary that fails in the race is a failover. A copy that won and fails later
 fails over to a fresh stream of the copy it beat, on the same rules as above:
 a primary to its replica, and a replica to the primary, which was only slower.
-When that primary answers in full, the answer is whole and carries no issue. A primary that has sent something
-and then slows is not raced, nor is a shard whose stream opened on its
-replica.
+When that primary answers in full it sends again every row that can still
+enter the answer. A full scan's answer is then whole and carries no issue. A
+graph walk that starts under a floor already shared may miss a row, and the
+answer then carries `PRUNED_BY_DROPPED_ROWS`, as after any failover. A
+`SEEDED_CAP` search whose shard was given back this way runs its main pass
+again without the seed and without racing the replica that broke, so none of
+its rows depend on the ones that were dropped. A primary that has sent
+something and then slows is not raced, nor is a shard whose stream opened on
+its replica.
 The backend read that opens a `Search` asks the replica of a primary that
 fails on its own too, without a hedge, and reports the failover under
 `QUERY_STAGE_ADMISSION`. A cascade has no backend read.
@@ -233,7 +239,9 @@ reranker that did not run does to the query:
 
 Two reasons give WARN even to a request that refuses a partial answer,
 because every row is still in the answer: `REPLICA_FAILOVER` and
-`MISSING_CANDIDATE`.
+`MISSING_CANDIDATE`. So does `PRUNED_BY_DROPPED_ROWS` beside no lost shard,
+where a row may be missing: every shard finished its scan, and a graph walk
+under a high floor missed a row the shard's other copy had found.
 
 A request that carries a cursor always refuses a partial answer, whatever it
 asks.

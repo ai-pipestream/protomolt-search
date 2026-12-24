@@ -4,7 +4,7 @@ mod collect;
 mod finish;
 mod seeded;
 
-use seeded::SeededStream;
+use seeded::{KnownCopies, SeededStream};
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
@@ -178,7 +178,8 @@ struct StreamCompletion {
     /// the answer may be short.
     pruned_with: Vec<bool>,
     /// Per shard, the error of a replica that failed while racing its
-    /// primary, weighed with the primary's own failure, should it fail.
+    /// primary, here or in a run dropped before this one, weighed with the
+    /// primary's own failure, should it fail. It is not asked again.
     replica_error: Vec<Option<Status>>,
     /// Shards whose answering copy has sent a message.
     heard: Vec<bool>,
@@ -230,10 +231,14 @@ impl StreamCompletion {
         }
     }
 
-    /// The shards the fan-out opens on their replica.
-    fn on_replicas_of(mut self, shards: &[u32]) -> Self {
-        for shard in shards {
+    /// The shards the fan-out opens on their replica, and those whose
+    /// replica is not asked.
+    fn asking(mut self, copies: &KnownCopies) -> Self {
+        for shard in &copies.on_replica {
             self.by_replica[*shard as usize] = true;
+        }
+        for (shard, error) in &copies.replica_failed {
+            self.replica_error[*shard] = Some(error.clone());
         }
         self
     }
@@ -373,20 +378,23 @@ impl CoordinatorServiceImpl {
         }
         self.ensure_shard_vector_rows().await?;
         let Some(seeded) = self.stream_seed(query).await? else {
-            let mut run = self.start_stream_run(query, None, &[])?;
+            let mut run = self.start_stream_run(query, None, &KnownCopies::default())?;
             run.collect(self).await?;
             return run.finish(self).await;
         };
-        let on_replica = seeded.on_replica();
-        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &on_replica)?;
+        let known = KnownCopies {
+            on_replica: seeded.on_replica(),
+            ..Default::default()
+        };
+        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &known)?;
         run.collect(self).await?;
         if run.stood_by(&seeded) {
             let mut result = run.finish(self).await?;
             seeded.complete(&mut result);
             return Ok(result);
         }
-        let on_replica = run.drop_answer(self);
-        let mut again = self.start_stream_run(query, None, &on_replica)?;
+        let known = run.drop_answer(self);
+        let mut again = self.start_stream_run(query, None, &known)?;
         again.collect(self).await?;
         let mut result = again.finish(self).await?;
         result.seeded_cap_dropped = true;
@@ -394,16 +402,19 @@ impl CoordinatorServiceImpl {
     }
 
     /// Open the streams of one run of `query`, whose collector starts with
-    /// the rows of its seed pass when it had one. The shards `on_replica`
-    /// are asked through their replica first.
+    /// the rows of its seed pass when it had one. `copies` says which
+    /// shards are asked through their replica first, and whose replica is
+    /// not asked.
     fn start_stream_run<'q>(
         &self,
         query: StreamQuery<'q>,
         seeded: Option<&SeededStream>,
-        on_replica: &[u32],
+        copies: &KnownCopies,
     ) -> Result<StreamRun<'q>, Status> {
         let timeout_ms = self.identity_window_ms();
-        let open = query.open_context(timeout_ms)?.on_replicas_of(on_replica);
+        let open = query
+            .open_context(timeout_ms)?
+            .on_replicas_of(&copies.on_replica);
         // The request's one reading of `shard_pruning`: the open, the
         // completion state and the evidence all take this mask.
         #[cfg(test)]
@@ -430,7 +441,7 @@ impl CoordinatorServiceImpl {
             },
             query.initial_floor,
         )
-        .on_replicas_of(on_replica)
+        .asking(copies)
         .opened_by(mask.as_ref());
         let mut collector = StreamCollector::new(query.k, query.collapse);
         if let Some(seeded) = seeded {
