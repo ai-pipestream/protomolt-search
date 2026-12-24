@@ -31,6 +31,13 @@ use tonic::{Code, Status};
 mod scratch;
 use scratch::{scratch_path, ScratchPath};
 
+#[path = "late_text_field/documents_alone.rs"]
+mod documents_alone;
+#[path = "late_text_field/unnamed_analyzer.rs"]
+mod unnamed_analyzer;
+#[path = "late_text_field/vectors_first.rs"]
+mod vectors_first;
+
 const DIM: usize = 8;
 
 type Client = NodeServiceClient<Channel>;
@@ -41,9 +48,8 @@ fn directory(test: &str) -> ScratchPath {
     path
 }
 
-/// The shard in `directory`, opened and served, with the text fields `fields`.
-async fn serve(directory: &Path, fields: &[&str], wal: bool) -> Client {
-    let config = NodeConfig {
+fn config(directory: &Path, fields: &[&str], wal: bool) -> NodeConfig {
+    NodeConfig {
         index_path: Some(directory.join("shard")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         bm25_fields: fields.iter().map(|field| field.to_string()).collect(),
@@ -52,10 +58,20 @@ async fn serve(directory: &Path, fields: &[&str], wal: bool) -> Client {
         vector_embedding: test_embedding(DIM),
         wal,
         ..Default::default()
-    };
+    }
+}
+
+/// The shard of `config`, opened and served: its address and a client.
+async fn serve_config(config: NodeConfig) -> (String, Client) {
     let node = NodeServiceImpl::open(config, None).unwrap();
     let (addr, _server) = serve_node(node).await;
-    NodeServiceClient::connect(addr).await.unwrap()
+    let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    (addr, client)
+}
+
+/// The shard in `directory`, opened and served, with the text fields `fields`.
+async fn serve(directory: &Path, fields: &[&str], wal: bool) -> Client {
+    serve_config(config(directory, fields, wal)).await.1
 }
 
 async fn calibrate(shard: &mut Client) {

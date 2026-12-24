@@ -41,3 +41,39 @@ async fn a_shard_with_both_kinds_of_partial_rows_splits() {
         assert_eq!(health.bm25_docs, documents);
     }
 }
+
+/// The child without a document has no analyzer to name for its text, which
+/// is not another one than the source's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_splits_when_one_child_gets_no_document() {
+    let dir = tempdir("split-no-document");
+    let low = |i: &usize| key_hash(*i) <= u64::MAX / 2;
+    let vectors: Vec<usize> = (0..).filter(low).take(2).collect();
+    let whole: Vec<usize> = (0..).filter(|i| !low(i)).take(2).collect();
+    let (node, addr) = open_shard(dir.join("a/s0/shard"), 0).await;
+    for row in vectors {
+        add_vector_keyed(&addr, row).await.unwrap();
+    }
+    client(&addr).await.flush(FlushRequest {}).await.unwrap();
+    for row in whole {
+        ingest_keyed(&addr, row).await.unwrap();
+    }
+    client(&addr).await.flush(FlushRequest {}).await.unwrap();
+
+    let fleet = fleet_of(&dir, vec![(node, addr)], &[(0, u64::MAX)], 3).await;
+    fleet.agent.register().await.unwrap();
+    assert_eq!(fleet.agent.report_all().await.unwrap(), 1);
+    reconcile(&fleet.control_addr).await;
+    fleet.agent.run_once().await.unwrap();
+
+    let plan = reconcile(&fleet.control_addr).await;
+    assert!(plan.replicas.iter().all(|replica| replica.shard_id != "s0"));
+    let children = primaries(&plan, "s0-");
+    for (child, documents) in children.iter().zip([0, 2]) {
+        assert_eq!(child.rows, 2);
+        let mut child = client(&child.addr).await;
+        let health = child.health(HealthRequest {}).await.unwrap().into_inner();
+        assert_eq!(health.bm25_docs, documents);
+    }
+    assert_eq!(children.len(), 2);
+}

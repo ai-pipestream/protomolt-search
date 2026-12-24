@@ -88,3 +88,26 @@ fn the_rows_being_sealed_name_an_analysis_too() {
     assert!(refused.contains("was sealed under"), "{refused}");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The manifest repeats what the documents file of a segment says, and the
+/// shard refuses queries and writes by it.
+#[test]
+fn a_manifest_that_names_another_analysis_than_its_segment_is_refused() {
+    let root = directory("manifest");
+    publish(&root, &[[5, 7], [5, 7]]).unwrap();
+    let catalog = root.join("catalog");
+    let manifest = SegmentCatalog::read_manifest(&catalog).unwrap().unwrap();
+    for claimed in [&[5, 0][..], &[0, 0], &[5, 8], &[5], &[5, 7, 9]] {
+        let mut altered = manifest.clone();
+        for segment in &mut altered.segments {
+            segment.analysis_fingerprints = claimed.to_vec();
+        }
+        write_manifest_file(&SegmentCatalog::manifest_path(&catalog), &altered).unwrap();
+        let refused = OpenedSegmentSet::open(&catalog).err();
+        let refused = refused.unwrap_or_else(|| panic!("{claimed:?} is not in the segments"));
+        assert!(refused.contains("differ from its artifacts"), "{refused}");
+    }
+    write_manifest_file(&SegmentCatalog::manifest_path(&catalog), &manifest).unwrap();
+    assert_eq!(reopen(&root).analysis_fingerprint(1), 7);
+    std::fs::remove_dir_all(root).unwrap();
+}
