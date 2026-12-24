@@ -61,6 +61,11 @@ impl Drop for StageClaim {
     }
 }
 
+/// How the name of a compaction's output starts, and no other segment's. A
+/// compaction holds no claim on its outputs while it catches up with the
+/// shard, so a write under such a name would clear them as leftovers.
+pub(crate) const COMPACTED: &str = "cmp-";
+
 /// The private directory a write of segment `id` stages it in.
 pub(super) fn private_stage(id: &str, generation: u64) -> String {
     format!(".tmp-{id}-{}-{generation}", std::process::id())
@@ -80,8 +85,13 @@ fn is_private_stage(name: &str, id: &str) -> bool {
 /// Remove what dead writes left where segment `id` is about to be staged:
 /// the directory under its id and its private ones. The caller holds the
 /// catalog's update lock. A directory that a running write holds or that a
-/// manifest names is an error and stays.
+/// manifest names is an error and stays, and so does a compaction's output.
 pub(super) fn clear_leftovers(root: &Path, id: &str) -> Result<(), String> {
+    if id.starts_with(COMPACTED) {
+        return Err(format!(
+            "segment {id:?} has the name of a compaction's output"
+        ));
+    }
     let segments = root.join("segments");
     let failed = |error| format!("list {}: {error}", segments.display());
     for entry in std::fs::read_dir(&segments).map_err(failed)? {

@@ -2,6 +2,7 @@ use super::*;
 
 mod compaction_proof_tests;
 mod leftover_tests;
+mod lost_manifest_tests;
 mod manifest_read_tests;
 mod publication_tests;
 mod retained_tests;

@@ -184,11 +184,15 @@ fn cleanup_retains_artifacts_when_it_cannot_establish_the_committed_manifest() {
     let root = data.root.join("catalog");
     let catalog = SegmentCatalog::open(&root).unwrap();
     let (metadata, _claim) = stage_segment(&root, source(&data, "orphan", 0)).unwrap();
+    let begun = std::fs::read(SegmentCatalog::manifest_path(&root)).unwrap();
     std::fs::write(SegmentCatalog::manifest_path(&root), b"broken JSON").unwrap();
     cleanup_staged(&root, std::slice::from_ref(&metadata));
     assert!(SegmentCatalog::segment_dir(&root, "orphan").exists());
     assert!(catalog.append(source(&data, "orphan", 0)).is_err());
     std::fs::remove_file(SegmentCatalog::manifest_path(&root)).unwrap();
+    cleanup_staged(&root, std::slice::from_ref(&metadata));
+    assert!(SegmentCatalog::segment_dir(&root, "orphan").exists());
+    std::fs::write(SegmentCatalog::manifest_path(&root), &begun).unwrap();
     cleanup_staged(&root, &[metadata]);
     assert!(!SegmentCatalog::segment_dir(&root, "orphan").exists());
 }

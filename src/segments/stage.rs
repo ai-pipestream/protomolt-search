@@ -8,7 +8,8 @@ use super::*;
 /// A compaction stages its dense outputs this way while the live set
 /// keeps serving. On any failure every directory
 /// this call created is removed. A source whose directory already exists
-/// refuses by name rather than adopting it. No claim outlasts the call: the
+/// refuses by name rather than adopting it. No claim outlasts the call, so
+/// every name must be a compaction's, which no other write clears: the
 /// caller's commit marker, not a later append, removes outputs it leaves.
 pub fn stage_segments(
     root: &Path,
@@ -16,6 +17,15 @@ pub fn stage_segments(
 ) -> Result<Vec<SegmentMetadata>, String> {
     std::fs::create_dir_all(root.join("segments"))
         .map_err(|error| format!("mkdir segment root {}: {error}", root.display()))?;
+    if let Some(other) = sources
+        .iter()
+        .find(|source| !source.segment_id.starts_with(COMPACTED))
+    {
+        return Err(format!(
+            "segment {:?} does not have the name of a compaction's output",
+            other.segment_id
+        ));
+    }
     let mut staged = Vec::with_capacity(sources.len());
     for source in sources {
         match stage_segment(root, source) {
@@ -161,6 +171,7 @@ pub(super) fn stage_segment(
     let temp_dir = root
         .join("segments")
         .join(private_stage(source.segment_id, source.generation));
+    begin_catalog(root)?;
     // Maintenance stages outside the publication fence. Another build may
     // already own this directory; only exclusive creation permits cleanup.
     std::fs::create_dir(&temp_dir).map_err(|error| {

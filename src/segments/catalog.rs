@@ -91,11 +91,22 @@ impl SegmentCatalog {
         record(&current)
     }
 
-    /// The catalog root's set manifest as written on disk, `None` only when
-    /// nothing is at its path. Any other error reading it is returned: a
-    /// caller that took an unreadable manifest for none would treat a
-    /// catalog with published segments as one that has published nothing.
+    /// The catalog root's set manifest, `None` only for a catalog that never
+    /// had a segment. A manifest that is missing beside one was lost, since
+    /// the first write puts it there first. That is an error like any other
+    /// in reading it: a caller that took it for none would treat a catalog
+    /// with published segments as one that has published nothing.
     pub fn read_manifest(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
+        match Self::manifest_on_disk(root)? {
+            None => missing_manifest(root),
+            manifest => Ok(manifest),
+        }
+    }
+
+    /// The set manifest file, `None` only when nothing is at its path. For a
+    /// recovery that knows from elsewhere why it can be missing beside
+    /// segments. Everyone else calls [`Self::read_manifest`].
+    pub(crate) fn manifest_on_disk(root: &Path) -> Result<Option<SegmentSetManifest>, String> {
         let path = root.join(SET_FILE);
         let failed = |at: &Path, error: &dyn std::fmt::Display| {
             format!("{}: read segment set: {error}", at.display())
@@ -199,11 +210,8 @@ impl SegmentCatalog {
         validate_segment_id(source.segment_id)?;
         if Self::segment_dir(&self.root, source.segment_id).exists() {
             let manifest = Self::read_manifest(&self.root)?.unwrap_or_default();
-            let published = manifest
-                .segments
-                .iter()
-                .find(|segment| segment.segment_id == source.segment_id);
-            if let Some(held) = published {
+            let mut published = manifest.segments.iter();
+            if let Some(held) = published.find(|held| held.segment_id == source.segment_id) {
                 verify_retry_source(&self.root, &source, held)?;
                 // Reaffirm durability even if the first attempt failed after rename.
                 // Opening reuses unchanged segments and validates any newly adopted ones.

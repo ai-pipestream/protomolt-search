@@ -23,6 +23,7 @@ use crate::vector::{QualityContract, ScoreDirection, VectorIndex, VectorSearchOp
 use prost::Message;
 
 mod artifact;
+mod begin;
 mod catalog;
 mod catalog_fence;
 mod claim;
@@ -45,8 +46,13 @@ pub(crate) mod write_steps;
 
 #[cfg(test)]
 pub(crate) use artifact::FAIL_SET_SYNC;
-use artifact::{copy_artifact, digest_file, verify_artifact, write_json_atomic};
+use artifact::{
+    copy_artifact, digest_file, sync_directory, verify_artifact, write_json, write_json_atomic,
+};
+pub(crate) use begin::sealed_segments;
+use begin::{begin_catalog, missing_manifest, same_generation};
 pub(crate) use catalog_fence::CatalogCutover;
+pub(crate) use claim::COMPACTED;
 use claim::{clear_leftovers, private_stage, StageClaim};
 pub use generation::SegmentGenerationDeclaration;
 pub use manifest::{

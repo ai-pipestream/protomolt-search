@@ -20,12 +20,15 @@ files when the manifest cannot be read. The catalog refuses a different
 publication while that acknowledgment is unresolved, preventing a later write
 from replacing the disk manifest using the older in-memory snapshot.
 
-Only a `segments.json` path with nothing at it reads as a catalog that has
-published nothing. A manifest that is there but cannot be read (a link to a
-missing file, or a catalog root linked to a missing directory, included), or
-does not parse, refuses the open before the catalog is served or the log is
-opened. Taken for none, it would make a WAL
-shard cut its log back to a catalog tip of 0.
+A catalog's first write puts an empty `segments.json` in place, synced, before
+it stages a segment. So only a catalog without a manifest and without a
+segment has published nothing. A manifest that is missing beside a segment was
+lost, and is refused by name like one that cannot be read (a link to a missing
+file, or a catalog root linked to a missing directory, included) or does not
+parse: by the open, before the catalog is served or the log is opened, and by
+every write. Taken for none, it would make a WAL shard cut its log back to a
+catalog tip of 0, and make a write remove published segments as leftovers. With
+the manifest restored every row is served again.
 
 An append retry with the same segment id verifies its generation, positional
 range, backend, partition metadata, and hashes of both its source and published
@@ -51,6 +54,11 @@ directory that nothing refers to:
 
 Otherwise the write refuses, naming the directory and the reason, and removes
 nothing. So does one that finds something other than a directory there.
+
+A compaction of a shard's log lets go of its outputs while it catches up with
+the shard, so no lock tells that they are in use. Their names do: they start
+with `cmp-`, no other write takes such a name, and that compaction takes no
+other.
 
 These guarantees concern segment publication. They do not yet publish a
 logical document version and all its projected rows as one transaction.

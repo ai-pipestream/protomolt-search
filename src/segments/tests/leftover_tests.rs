@@ -13,23 +13,24 @@ fn catalog_with_one_segment(data: &Fixture) -> (PathBuf, SegmentCatalog) {
 }
 
 /// Leave the directory `name` under `segments/`, holding one file.
-fn leave(root: &Path, name: &str) -> PathBuf {
+pub(super) fn leave(root: &Path, name: &str) -> PathBuf {
     let left = root.join("segments").join(name);
     std::fs::create_dir(&left).unwrap();
     std::fs::write(left.join("documents.bm25"), b"cut short").unwrap();
     left
 }
 
-fn untouched(left: &Path) {
+pub(super) fn untouched(left: &Path) {
     let bytes = std::fs::read(left.join("documents.bm25")).unwrap();
     assert_eq!(bytes, b"cut short", "{}", left.display());
 }
 
-type Write = fn(&SegmentCatalog, SegmentSource<'_>) -> Result<Arc<OpenedSegmentSet>, String>;
+pub(super) type Write =
+    fn(&SegmentCatalog, SegmentSource<'_>) -> Result<Arc<OpenedSegmentSet>, String>;
 
 /// The two writes that publish a segment under an id they will use again
 /// after a restart: a sealed tail, and an update of sealed rows.
-const WRITES: [(&str, Write); 2] = [
+pub(super) const WRITES: [(&str, Write); 2] = [
     ("append", |catalog, source| catalog.append(source)),
     ("update", |catalog, source| {
         let epoch = catalog.snapshot().epoch();

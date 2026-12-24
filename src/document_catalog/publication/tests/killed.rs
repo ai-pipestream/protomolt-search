@@ -26,6 +26,17 @@ async fn a_publication_killed_at_any_step_is_recovered_or_runs_again() {
     fixture
         .publish_through_node(b"document\0zero", 1, Some(2))
         .await;
+    killed_while_publishing(fixture, 3).await;
+}
+
+/// The index has no manifest before its first publication.
+#[tokio::test]
+async fn a_first_publication_killed_at_any_step_is_recovered_or_runs_again() {
+    killed_while_publishing(Fixture::new(), 1).await;
+}
+
+/// Publish a document of one row, over an index that then holds `rows`.
+async fn killed_while_publishing(fixture: Fixture, rows: u64) {
     let (receipt, candidate) = fixture.stage(KEY, 1, Some(1)).await;
     let (node, source) = (fixture.node.clone(), fixture.source.clone());
     let root = fixture.root.clone();
@@ -67,7 +78,7 @@ async fn a_publication_killed_at_any_step_is_recovered_or_runs_again() {
             .await
             .unwrap()
             .into_inner();
-        assert_eq!(health.num_vectors, 3, "killed at {step:?}");
+        assert_eq!(health.num_vectors, rows, "killed at {step:?}");
     }
 }
 

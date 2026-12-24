@@ -260,10 +260,12 @@ every segment directory that manifest does not publish (the staged outputs,
 whatever the new generation sealed, and staging temporaries), puts back the
 live-docs sidecar the cutover kept, removes the rewritten WAL generation,
 settles the marker removal using the same protocol and then retires the
-manifest copy. A catalog that had published no manifest (a shard with a WAL
-that has never sealed) gives the cutover none to copy: the marker records
-that, and the rollback removes whatever `segments.json` is on disk instead
-(the cutover's publication, or one a Flush of the new generation published
+manifest copy. A shard that has never sealed has no manifest until the
+compaction stages its first output, which puts an empty one there; the
+cutover copies that, and the rollback returns to it. When no row was live
+there is no output and no manifest to copy: the marker records that, and
+the rollback removes whatever `segments.json` is on disk instead (the
+cutover's publication, or one a Flush of the new generation published
 since), and with it every segment directory, so the catalog is again one
 that has published nothing. A rollback interrupted before settlement runs
 again on open. An open with neither marker nor settlement file retires
