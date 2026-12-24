@@ -12,7 +12,7 @@ use crate::vector::{
 use super::distance::{self, prefetch};
 use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
-use super::stream_hook::{LocalTop, StreamHook};
+use super::stream_hook::{KernelBound, LocalTop, StreamHook};
 use super::{HnswIndex, EF_FLOOR, HNSW};
 
 /// Rows the enumerate regime streams between polls of the control.
@@ -395,17 +395,27 @@ impl HnswIndex {
         let mut stopped = false;
         let mut end_reason = VectorStreamEndReason::Unspecified;
         let mut deferred = DeferredWalks::default();
+        let inv_norm: &[f32] = with_view!(self, |view| view.inv_norm);
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
                 let local = local_top_k(&effective_options, query_count).map(LocalTop::new);
-                let mut hook = StreamHook::new(
+                let hook = StreamHook::new(
                     (index, query),
                     n2r,
                     (prune, &mut floor),
                     (local, options.top_rows.map(LocalTop::new)),
                     sink,
                     control,
-                );
+                )
+                .with_bound(KernelBound {
+                    inv_norm,
+                    dim: self.dim,
+                    slack_per_norm: self.slack_per_norm(query),
+                });
+                let mut hook = match live_clamp(&effective_options, self.len()) {
+                    Some(clamp) => hook.with_live_clamp(clamp),
+                    None => hook,
+                };
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 deferred.walks.push(scratch.suspended.take());
                 hook.flush();
@@ -501,4 +511,24 @@ fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<
         .floor_prune
         .filter(|spec| spec.enabled && spec.floor_k > 0 && query_count == 1)
         .map(|spec| spec.floor_k)
+}
+
+/// Trial: the clamp of a live-floor walk, `max(clamp_min, ceil((1 - g) *
+/// gateK))` at the greediness `PROTOMOLT_TRIAL_LIVE_PRUNE_G` (ppm) names;
+/// `None` when it is unset or the stream does not prune.
+fn live_clamp(options: &VectorSearchOptions<'_>, eligible: usize) -> Option<usize> {
+    static G: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let g = (*G.get_or_init(|| {
+        std::env::var("PROTOMOLT_TRIAL_LIVE_PRUNE_G")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    }))?;
+    let spec = options.floor_prune.filter(|spec| spec.enabled)?;
+    Some(
+        crate::vector::FloorPruneSpec {
+            greediness_ppm: g,
+            ..spec
+        }
+        .effective_gate(eligible),
+    )
 }

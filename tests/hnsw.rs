@@ -65,3 +65,5 @@ mod stream_certificates_and_identities;
 mod stream_top_rows;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
+#[path = "hnsw/stream_profile.rs"]
+mod stream_profile;

@@ -5,6 +5,7 @@ use std::collections::BinaryHeap;
 
 use crate::vector::{VectorStreamBatch, VectorStreamControl};
 
+use super::distance::kernel_row_slack;
 use super::graph::Hook;
 
 /// Streaming emission batch: rows scored before the sink is called.
@@ -98,6 +99,41 @@ pub(super) struct StreamHook<'a> {
     /// The walk went past its deterministic end: every row from here on is
     /// opportunistic.
     pub(super) opportunistic: bool,
+    /// What proves a walk-scored row below a floor from its kernel score:
+    /// the rows' reciprocal norms, the dimension and the query's slack per
+    /// norm. A row proven below [`StreamHook::needed_floor`] is never
+    /// rescored by the scalar scorer.
+    pub(super) bound: Option<KernelBound<'a>>,
+    /// Trial: the best kernel scores this walk has seen, the clamp that
+    /// caps how far the live floor may prune the walk, so a walk whose own
+    /// best rows are still under the live floor keeps a frontier. `None`
+    /// keeps the live floor out of the walk.
+    pub(super) live_clamp: Option<LocalTop>,
+}
+
+/// The conservative kernel-to-scalar error bound of one query over one
+/// index's rows (`distance::kernel_row_slack`).
+#[derive(Clone, Copy)]
+pub(super) struct KernelBound<'a> {
+    pub(super) inv_norm: &'a [f32],
+    pub(super) dim: usize,
+    pub(super) slack_per_norm: f64,
+}
+
+impl KernelBound<'_> {
+    /// True when the exact score of `node` is provably below `floor`.
+    #[inline]
+    fn below(&self, node: u32, kernel_score: f32, floor: f32) -> bool {
+        if !floor.is_finite() {
+            return false;
+        }
+        let inv = self.inv_norm[node as usize];
+        if !(inv > 0.0 && inv.is_finite()) {
+            return false;
+        }
+        f64::from(kernel_score) + kernel_row_slack(self.dim, self.slack_per_norm, inv)
+            < f64::from(floor)
+    }
 }
 
 impl<'a> StreamHook<'a> {
@@ -127,7 +163,37 @@ impl<'a> StreamHook<'a> {
             stopped: false,
             emitted: 0,
             opportunistic: false,
+            bound: None,
+            live_clamp: None,
         }
+    }
+
+    /// Trial: let the live floor prune the walk, capped by the
+    /// `clamp`-th best kernel score seen.
+    pub(super) fn with_live_clamp(mut self, clamp: usize) -> Self {
+        self.live_clamp = Some(LocalTop::new(clamp.max(1)));
+        self
+    }
+
+    /// Prove rows below the floors from their kernel scores with `bound`.
+    pub(super) fn with_bound(mut self, bound: KernelBound<'a>) -> Self {
+        self.bound = Some(bound);
+        self
+    }
+
+    /// The lowest exact score a row may have and still be used: it must
+    /// reach the prune floor, and then either leave (the live floor) or
+    /// enter the local top (above its `k`-th once that is full). A row
+    /// under this needs no exact score.
+    pub(super) fn needed_floor(&self) -> f32 {
+        let kth = |t: &Option<LocalTop>| {
+            t.as_ref()
+                .filter(|_| !self.opportunistic)
+                .map(|t| t.kth().unwrap_or(f32::NEG_INFINITY))
+        };
+        let local = kth(&self.local).unwrap_or(f32::INFINITY);
+        let leave = self.floor.max(kth(&self.top).unwrap_or(f32::NEG_INFINITY));
+        self.prune.max(local.min(leave))
     }
 
     /// The floor a row must meet to leave: the live floor or the prune
@@ -140,11 +206,7 @@ impl<'a> StreamHook<'a> {
     /// them exactly: the emission floor, unless the local top is tracked,
     /// which needs every row at or above the prune floor.
     pub(super) fn prefilter_floor(&self) -> f32 {
-        if self.local.is_some() {
-            self.prune
-        } else {
-            self.emit_floor()
-        }
+        self.needed_floor()
     }
 
     /// Whether a row of this score still leaves. An opportunistic row is
@@ -211,9 +273,17 @@ impl<'a> StreamHook<'a> {
 
 impl Hook for StreamHook<'_> {
     #[inline]
-    fn scored(&mut self, node: u32, _traversal_score: f32, row: &[f32]) {
+    fn scored(&mut self, node: u32, traversal_score: f32, row: &[f32]) {
         if self.stopped {
             return;
+        }
+        if let Some(clamp) = self.live_clamp.as_mut() {
+            clamp.offer(traversal_score);
+        }
+        if let Some(bound) = &self.bound {
+            if bound.below(node, traversal_score, self.needed_floor()) {
+                return;
+            }
         }
         let score = crate::exact_vectors::dot(row, self.query);
         if score < self.prune {
@@ -251,7 +321,10 @@ impl Hook for StreamHook<'_> {
 
     #[inline]
     fn current_floor(&self) -> f32 {
-        self.prune
+        match self.live_clamp.as_ref().and_then(LocalTop::kth) {
+            Some(clamp) => self.prune.max(self.floor.min(clamp)),
+            None => self.prune,
+        }
     }
 
     /// An opportunistic walk keeps candidates down to the lower of the
