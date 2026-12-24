@@ -18,7 +18,7 @@ impl Layouts {
         let mut tasks = Vec::new();
         for docs in (0..N_SHARDS)
             .map(|shard| shard * SHARD_DOCS..(shard + 1) * SHARD_DOCS)
-            .chain([0..N_DOCS])
+            .chain(std::iter::once(0..N_DOCS))
         {
             let vectors = corpus[docs.start * DIM..docs.end * DIM].to_vec();
             let first = docs.start as u64;
@@ -59,8 +59,11 @@ impl Layouts {
     }
 }
 
-/// Everything a hit says about its rank, scores as bits.
-fn told(hits: &[HybridHit]) -> Vec<(u64, u32, [(Option<u32>, u32); 2])> {
+/// A hit's row and fused score, and its rank and score in each leg. Scores
+/// are bits.
+type Told = (u64, u32, [(Option<u32>, u32); 2]);
+
+fn told(hits: &[HybridHit]) -> Vec<Told> {
     let bits = |score: f32| score.to_bits();
     let told = |hit: &HybridHit| {
         let vector = (hit.vector_rank, bits(hit.vector_score));
