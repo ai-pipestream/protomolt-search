@@ -25,6 +25,13 @@ pub(in crate::node) enum TailSeal {
     Deferred,
 }
 
+/// One of the two parts a row can come in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowPart {
+    Document,
+    Vector,
+}
+
 /// What a seal in flight writes out (`NodeServiceImpl::seal_tail`):
 /// the frozen part's rows and shared artifacts, gathered under the
 /// write lock, written with no lock held.
@@ -83,7 +90,6 @@ fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bo
 
 /// Whether a vector that comes now has a row to join or to open. The
 /// sealed rows without vectors hold every later one off.
-#[cfg(feature = "net")]
 fn takes_vectors(provider: &SegmentedProvider) -> bool {
     let set = provider.snapshot();
     (0..set.len()).all(|i| set.vector(i).is_some())
@@ -330,20 +336,21 @@ impl NodeServiceImpl {
         Ok(Some((plan, log)))
     }
 
-    /// Whether the shard's last row has its document and still waits for
-    /// its vector.
-    #[cfg(feature = "net")]
-    pub(crate) fn has_open_row(&self) -> bool {
+    /// What the shard's last row still waits for, if it has only its document
+    /// or only its vector.
+    pub(crate) fn awaited_part(&self) -> Option<RowPart> {
         let guard = read_shard(&self.state);
         let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
-            return false;
+            return None;
         };
         let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
-        stops_inside_a_row(
-            provider.is_some_and(takes_vectors),
-            shard.tail().next_doc_id() as usize,
-            provider.map_or(0, |provider| provider.tail().len()),
-        )
+        let docs = shard.tail().next_doc_id() as usize;
+        let vectors = provider.map_or(0, |provider| provider.tail().len());
+        let awaited = match docs > vectors {
+            true => RowPart::Vector,
+            false => RowPart::Document,
+        };
+        stops_inside_a_row(provider.is_some_and(takes_vectors), docs, vectors).then_some(awaited)
     }
 
     /// Whether the tail reached `--seal-tail-docs` (documents or

@@ -4,6 +4,7 @@
 use super::open_row::{add_document, add_vector, assert_drains, tailed, OpenStream};
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
+use crate::node::RowPart;
 use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{CompactShardRequest, ExportSnapshotRequest, InstallSnapshotFromRequest};
 
@@ -35,6 +36,53 @@ async fn a_stream_does_not_get_past_a_fence_that_it_has_not_seen() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The fence of a split ends the last row, whichever part of it is there, and
+/// takes no other. A shard that waits for a restart takes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fence_for_new_rows_takes_what_the_last_row_waits_for() {
+    let (document, vector) = (Some(RowPart::Document), Some(RowPart::Vector));
+    for (documents, vectors, awaited) in [
+        (0, 0, None),
+        (1, 1, None),
+        (1, 0, vector),
+        (2, 1, vector),
+        (1, 2, document),
+    ] {
+        let case = format!("{documents} documents, {vectors} vectors");
+        let dir = directory(&format!("awaited-{documents}-{vectors}"));
+        let served = source(&dir).await;
+        let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
+        for row in 0..documents {
+            add_document(&mut client, ROWS + row).await.unwrap();
+        }
+        for row in 0..vectors {
+            add_vector(&mut client, ROWS + row).await.unwrap();
+        }
+        served.node.fence_ingest("it moves".to_string());
+        let closed = add_document(&mut client, ROWS + documents).await;
+        assert_fenced(closed, &case);
+        assert_fenced(add_vector(&mut client, ROWS + vectors).await, &case);
+
+        served.node.fence_new_rows("it moves".to_string());
+        let mapped = client.ingest_mapped(tokio_stream::empty()).await;
+        assert_fenced(mapped, &case);
+        let unwanted = match awaited {
+            Some(RowPart::Vector) => add_document(&mut client, ROWS + documents).await,
+            _ => add_vector(&mut client, ROWS + vectors).await,
+        };
+        assert_fenced(unwanted, &case);
+        let ends = match awaited {
+            Some(RowPart::Vector) => add_vector(&mut client, ROWS + vectors).await,
+            _ => add_document(&mut client, ROWS + documents).await,
+        };
+        match awaited {
+            Some(_) => ends.unwrap(),
+            None => assert_fenced(ends, &case),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// Without its vector the document would stay open, and a client that goes on
 /// with the next row would give each later document the vector after its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -44,7 +92,7 @@ async fn a_document_that_got_past_the_fence_gets_its_vector() {
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
     // The drain flushes only when there is something to read.
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     add_vector(&mut client, ROWS).await.unwrap();
     let stream = OpenStream::to(&split, ROWS + 1).await;
     let (tell, during) = std::sync::mpsc::channel();

@@ -25,15 +25,13 @@ pub fn restore_split_fence(
     shard_id: &str,
     node: &NodeServiceImpl,
 ) {
-    let retired = RetiredShard::load(data_dir, shard_id).map(|retired| {
-        let retired = retired.filter(|retired| retired.is_of(collection))?;
-        Some(retired.fence(shard_id))
-    });
-    let fence = match retired {
-        Ok(None) => fence_on_record(data_dir, collection, shard_id, None),
-        known => known,
-    };
-    raise(node, shard_id, fence);
+    match RetiredShard::load(data_dir, shard_id) {
+        Ok(Some(retired)) if retired.is_of(collection) => {
+            node.fence_ingest(retired.fence(shard_id));
+        }
+        Ok(_) => fence_open_split(data_dir, collection, shard_id, None, node),
+        Err(error) => fence_unread(node, shard_id, &error),
+    }
 }
 
 /// [`restore_split_fence`] for a shard that a plan placed here.
@@ -43,31 +41,30 @@ pub(in crate::node_agent) fn restore_placed_fence(
     node: &NodeServiceImpl,
 ) {
     let (shard_id, collection) = (&placed.shard_id, &placed.collection);
-    let fence = fence_on_record(data_dir, collection, shard_id, Some(placed));
-    raise(node, shard_id, fence);
+    fence_open_split(data_dir, collection, shard_id, Some(placed), node);
 }
 
-fn raise(node: &NodeServiceImpl, shard_id: &str, fence: Result<Option<String>, String>) {
-    let unread = |error| {
-        Some(format!(
-            "what the last split of shard {shard_id:?} left cannot be read, and it may have \
-             replaced the shard: {error}"
-        ))
-    };
-    if let Some(fence) = fence.unwrap_or_else(unread) {
-        node.fence_ingest(fence);
-    }
-}
-
-fn fence_on_record(
+fn fence_open_split(
     data_dir: &Path,
     collection: &str,
     shard_id: &str,
     placed: Option<&PlacedShard>,
-) -> Result<Option<String>, String> {
-    let state = SplitState::load(&split_dir(data_dir, shard_id))?;
-    let holds = |state: &SplitState| state.fenced && state.is_open_for(collection, placed);
-    Ok(state.filter(holds).map(|state| state.fence()))
+    node: &NodeServiceImpl,
+) {
+    match SplitState::load(&split_dir(data_dir, shard_id)) {
+        Ok(Some(state)) if state.fenced && state.is_open_for(collection, placed) => {
+            node.fence_new_rows(state.fence());
+        }
+        Ok(_) => {}
+        Err(error) => fence_unread(node, shard_id, &error),
+    }
+}
+
+fn fence_unread(node: &NodeServiceImpl, shard_id: &str, error: &str) {
+    node.fence_ingest(format!(
+        "what the last split of shard {shard_id:?} left cannot be read, and it may have \
+         replaced the shard: {error}"
+    ));
 }
 
 impl NodeAgent {

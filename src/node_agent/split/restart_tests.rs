@@ -118,7 +118,7 @@ pub(super) async fn before_the_split(dir: &Path, home: Home, plane: &mut Plane) 
     let plan = plane.reconcile().await;
     assert_eq!(plan.actions.len(), 1, "the split of the source");
     let mut client = running.client().await;
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     add_vector(&mut client, ROWS).await.unwrap();
     running
 }

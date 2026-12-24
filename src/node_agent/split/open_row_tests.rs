@@ -21,9 +21,9 @@ fn document(row: u64) -> AddDocumentsRequest {
     }
 }
 
-pub(super) async fn add_document(client: &mut Client, row: u64) {
+pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
     let request = keyed(vec![document(row)], &[key_of(row)]);
-    client.add_documents(request).await.unwrap();
+    client.add_documents(request).await.map(|_| ())
 }
 
 pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
@@ -86,7 +86,7 @@ async fn a_source_with_an_open_row_is_not_fenced() {
     let agent = agent_over(&dir, source(&dir).await);
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
     assert_open(&refused, &split);
     // Only the fence of the split itself comes off.
@@ -112,7 +112,7 @@ async fn a_split_names_what_the_open_row_waits_for() {
     let agent = agent_over(&dir, source(&dir).await);
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     let no_vector = agent.fence_and_drain(&mut split).await.unwrap_err();
     for row in [ROWS, ROWS + 1] {
         add_vector(&mut client, row).await.unwrap();
@@ -148,7 +148,7 @@ async fn a_fence_that_cuts_a_row_in_two_is_taken_off() {
         let agent = agent_over(&dir, source(&dir).await);
         let planned = planned("a", 1);
         let (mut split, mut client) = tailed(&agent, &planned).await;
-        add_document(&mut client, ROWS).await;
+        add_document(&mut client, ROWS).await.unwrap();
         add_vector(&mut client, ROWS).await.unwrap();
         let stream = OpenStream::to(&split, ROWS + 1).await;
         let runtime = tokio::runtime::Handle::current();
@@ -234,7 +234,7 @@ async fn a_fenced_source_takes_no_delete() {
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
     // The drain flushes only when there is something to read.
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     add_vector(&mut client, ROWS).await.unwrap();
     let (tell, during) = std::sync::mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
@@ -271,7 +271,7 @@ async fn a_source_with_a_deleted_row_is_not_fenced() {
     assert!(refused.contains("were deleted"), "{refused}");
     let fence = split.source.node.ingest_fence();
     assert_eq!((fence, split.state.fenced), (None, false));
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

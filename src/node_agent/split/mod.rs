@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 
 use tonic::{Code, Request};
 
-use crate::node::NodeServiceImpl;
+use crate::node::{NodeServiceImpl, RowPart};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     ClusterPlan, HealthRequest, HealthResponse, PlacementAction, ShardReplicaRole,
@@ -277,9 +277,10 @@ impl NodeAgent {
     /// to land, the children's rows are the source's rows. Returns the
     /// fenced source's health.
     ///
-    /// The fence also holds off the vector of a document that is there. No
-    /// child could get that vector later, so a source with such a row is
-    /// not fenced, and gets its ingest back when the fence cut a row in two.
+    /// The fence lets the vector of a document that is there pass while the
+    /// source drains. No child could get it later, so a source that still
+    /// waits for it is not fenced, or gets its ingest back: it may never
+    /// come.
     /// The same goes for a delete, which no child gets at all, and for a log
     /// that was rewritten, which no child can follow.
     async fn fence_and_drain(&self, split: &mut Split<'_>) -> Result<HealthResponse, String> {
@@ -292,7 +293,7 @@ impl NodeAgent {
                 action.shard_id
             ));
         }
-        split.source.node.fence_ingest(fence);
+        split.source.node.fence_new_rows(fence);
         if !split.state.fenced {
             split.state.fenced = true;
             split.save()?;
@@ -319,17 +320,21 @@ impl NodeAgent {
         Ok(source)
     }
 
-    /// Refuse a source whose last document still waits for its vector, that
-    /// has a deleted row, or whose log was rewritten, and take the fence off
-    /// it, from this tick or an earlier one.
+    /// Refuse a source whose last row is not whole, that has a deleted row, or
+    /// whose log was rewritten, and take the fence off it, from this tick or
+    /// an earlier one.
     async fn refuse_what_stays_behind(&self, split: &mut Split<'_>) -> Result<(), String> {
         let shard = &split.action.shard_id;
         let source = node_health(&split.source.addr).await?;
         let live = split.state.live.as_ref();
-        let refusal = if split.source.node.has_open_row() {
+        let refusal = if let Some(awaited) = split.source.node.awaited_part() {
+            let (there, awaited) = match awaited {
+                RowPart::Vector => ("document", "vector"),
+                RowPart::Document => ("vector", "document"),
+            };
             format!(
-                "a document of the source {shard:?} has no vector yet, so its ingest stays \
-                 open; continuing next tick. If no vector is to come, call Flush on the shard"
+                "a {there} of the source {shard:?} has no {awaited} yet, so its ingest stays \
+                 open; continuing next tick"
             )
         } else if source.deleted_docs != 0 {
             format!(
