@@ -30,6 +30,8 @@ use dir::tempdir;
 
 #[path = "common/ingest.rs"]
 mod ingest;
+#[path = "common/wal_manifest.rs"]
+mod wal_manifest;
 use ingest::ingest;
 
 const CORPUS_A: [&str; 3] = ["court one", "court two", "court three"];
@@ -290,20 +292,7 @@ async fn a_node_serves_one_collection_and_says_so() {
 fn manifest(collection: &str) -> WalManifest {
     WalManifest {
         collection: collection.to_string(),
-        dim: 0,
-        vector_backend: String::new(),
-        vector_config_format: String::new(),
-        vector_config_payload: Vec::new(),
-        slot_offset: 0,
-        generation: 0,
-        bucket_bits: 2,
-        bucket_count: 4,
-        preexisting_vectors: 0,
-        preexisting_documents: 0,
-        format_version: wal::FORMAT_VERSION,
-        derived_fingerprint: String::new(),
-        derived: Vec::new(),
-        columns: None,
+        ..wal_manifest::wal_manifest(0, 4)
     }
 }
 

@@ -80,6 +80,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 mod union_field;
+mod vector_spans;
 
 pub use body::MaskedShard;
 use dict::{KeyReverse, Source, UnionDict};
