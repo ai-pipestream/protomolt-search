@@ -13,7 +13,7 @@ use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest, ExactVectorRescoreRequest};
 
-/// A served shard with a vector backend and no rows, removed on drop.
+/// A served shard without rows, removed on drop.
 pub(super) struct Shard {
     dir: PathBuf,
     pub(super) index_path: PathBuf,
@@ -37,6 +37,15 @@ impl Shard {
     /// A shard with its own `scale` of the vector coordinates. Shards of
     /// different scales score differently.
     pub(super) async fn calibrated(name: &str, scale: f32) -> Self {
+        let mut shard = Self::without_vectors(name).await;
+        let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[scale; DIM]);
+        let configured = shard.client.configure_vector_backend(backend).await;
+        configured.unwrap();
+        shard
+    }
+
+    /// A shard without a calibration, for documents alone.
+    pub(super) async fn without_vectors(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("live-tail-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -50,14 +59,11 @@ impl Shard {
         };
         let node = NodeServiceImpl::open(config, None).unwrap();
         let (addr, _server) = serve_node(node).await;
-        let mut client = client(&addr).unwrap();
-        let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[scale; DIM]);
-        client.configure_vector_backend(backend).await.unwrap();
         Self {
             dir,
             index_path,
+            client: client(&addr).unwrap(),
             addr,
-            client,
         }
     }
 

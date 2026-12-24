@@ -8,6 +8,9 @@ use crate::live_docs::LiveDocs;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "whole_row_tests.rs"]
+mod whole_rows;
+
 const DIM: usize = 64;
 
 struct Fixture {
@@ -19,6 +22,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::sealing_at(NodeConfig::default().seal_tail_docs)
+    }
+
+    /// A shard that seals its tail once it holds `rows` rows.
+    fn sealing_at(rows: u32) -> Self {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -35,6 +43,7 @@ impl Fixture {
             index_path: Some(directory.join("shard.vector")),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             wal: true,
+            seal_tail_docs: rows,
             ..Default::default()
         };
         Self {

@@ -336,6 +336,9 @@ pub(crate) mod segment_staging_hook {
         /// From segments: once the cutover has swapped the serving state,
         /// before its closing flush.
         ClosingFlush,
+        /// Ingest found the tail full, before it is sealed, with no lock
+        /// held.
+        SealDue,
         /// In any flush of the shard: once the log is synced, before the
         /// seal, with no lock held.
         FlushSynced,

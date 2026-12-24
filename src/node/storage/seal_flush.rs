@@ -185,6 +185,17 @@ fn tail_is_clear(guard: &ShardState) -> bool {
 }
 
 impl NodeServiceImpl {
+    /// The flush of an orderly shutdown, and how many rows it had to leave.
+    pub fn flush_before_exit(&self) -> Result<(FlushResponse, u64), Status> {
+        let flushed = self.flush_index()?;
+        let guard = read_shard(&self.state);
+        let left = match self.config.index_path {
+            Some(_) => physical_rows(&guard).saturating_sub(sealed_rows(&guard)),
+            None => 0,
+        };
+        Ok((flushed, left))
+    }
+
     /// Persist the index to its configured path, if any. Shared by `Flush` and shutdown.
     pub fn flush_index(&self) -> Result<FlushResponse, Status> {
         self.flush_index_with(TailSeal::Any)

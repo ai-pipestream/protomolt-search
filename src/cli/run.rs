@@ -178,8 +178,8 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
 fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
     if cfg.save_on_shutdown {
         for node in node_services {
-            match node.flush_index() {
-                Ok(resp) if resp.written => eprintln!(
+            match node.flush_before_exit() {
+                Ok((resp, _)) if resp.written => eprintln!(
                     "shutdown: flushed {} vectors to {}",
                     resp.num_vectors, resp.path
                 ),

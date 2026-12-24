@@ -2,6 +2,9 @@
 
 use crate::node::*;
 
+#[cfg(test)]
+use crate::compaction::segment_staging_hook::{self, Point};
+
 #[path = "seal_fence.rs"]
 mod seal_fence;
 #[path = "seal_flush.rs"]
@@ -351,11 +354,14 @@ impl NodeServiceImpl {
     /// ingest stays bounded without a flush. Blocking; the ingest loops
     /// call it through [`Self::seal_if_due`].
     pub(in crate::node) fn seal_if_due_blocking(&self) -> Result<bool, Status> {
-        if self.tail_full() {
-            self.seal_tail()
-        } else {
-            Ok(false)
+        if !self.tail_full() {
+            return Ok(false);
         }
+        #[cfg(test)]
+        if let Some(index_path) = self.config.index_path.as_ref() {
+            segment_staging_hook::run_in_flush(Point::SealDue, self, index_path)?;
+        }
+        self.seal_tail()
     }
 
     /// The async face of the due-check for the ingest loops: the seal
