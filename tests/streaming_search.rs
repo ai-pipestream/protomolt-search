@@ -1,5 +1,6 @@
 //! Streaming-search lossless gate: `fanout_stream_search` — shards hold
-//! no top-k and emit at or above the coordinator's relayed floor — must
+//! no final top-k and emit rows at or above the coordinator's relayed floor
+//! and their own k-th best — must
 //! reproduce the monolithic index's top-k EXACTLY (bitwise scores, same
 //! total order) and agree with the collaborative fan-out on the same
 //! cluster, with every shard's terminal summary certifying a completed
@@ -176,10 +177,10 @@ async fn streaming_matches_on_seeded_default_cluster() {
 /// The initial floor binds from block 0 on every shard, so its effect
 /// is deterministic: seeding with the k-th best score of an unfloored
 /// run returns the identical top-k (ties at the floor survive) while
-/// emitting a fraction of the corpus.
+/// emitting only the rows at or above that floor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn initial_floor_is_deterministic_and_lossless() {
-    let (addrs, _monolithic) = multi_chunk_cluster().await;
+    let (addrs, monolithic) = multi_chunk_cluster().await;
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let query = unit_vectors(1, DIM, 0xF100_0001);
@@ -203,14 +204,78 @@ async fn initial_floor_is_deterministic_and_lossless() {
         bits(&floored.hits),
         "a floor at the true k-th best must not change the result"
     );
+    // A row at the floor or above is among the best k with its ties, so the
+    // shards leave none of them out, and send nothing else.
+    let due = monolithic_topk(&monolithic, &query, N)
+        .iter()
+        .filter(|(_, score)| f32::from_bits(*score) >= kth)
+        .count();
     let emitted: u64 = floored.summaries.iter().map(|s| s.emitted).sum();
-    let baseline: u64 = unfloored.summaries.iter().map(|s| s.emitted).sum();
-    assert!(
-        emitted < baseline / 4,
-        "floor at k-th best barely filtered: {emitted} of {baseline}"
-    );
-    // Every emission respected the floor.
-    assert!(emitted >= u64::from(K));
+    assert_eq!(emitted, due as u64);
+}
+
+/// A shard cuts to its own best k before it hears of any floor, behind a
+/// relay as well: of 16,384 rows it sends a few for each chunk, and the
+/// answer is the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_shard_sends_only_rows_among_its_own_best() {
+    let (addrs, monolithic) = multi_chunk_cluster().await;
+    let (relay, _service, _handle) = pipestream_search::harness::start_relay(addrs.clone()).await;
+    for (route, addrs) in [("direct", addrs), ("relayed", vec![relay])] {
+        let coordinator = CoordinatorServiceImpl::new(addrs)
+            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        for qi in 0..4u64 {
+            let query = unit_vectors(1, DIM, 0x0BE5_7000 + qi);
+            let id = format!("own-{route}-{qi}");
+            let streamed = coordinator
+                .fanout_stream_search(&id, &query, K, None, &Default::default())
+                .await
+                .expect("stream fanout");
+            let want = monolithic_topk(&monolithic, &query, K as usize);
+            assert_eq!(bits(&streamed.hits), want, "{id}");
+            let emitted: u64 = streamed.summaries.iter().map(|s| s.emitted).sum();
+            // Each chunk's best k and a few ties.
+            let most = (N / CHUNK) as u64 * u64::from(K) * 2;
+            assert!(emitted <= most, "{id}: {emitted} rows, at most {most}");
+        }
+    }
+}
+
+/// A number of rows that cannot be cut by is refused, by a relay too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bad_keep_rows_is_refused() {
+    use pipestream_search::pb::node_service_client::NodeServiceClient;
+    use pipestream_search::pb::{stream_search_request, StartStreamSearch, StreamSearchRequest};
+
+    let (addrs, _monolithic) = multi_chunk_cluster().await;
+    let node = addrs[0].clone();
+    let (relay, _service, _handle) = pipestream_search::harness::start_relay(addrs).await;
+    for (addr, keep_rows, collapse_parents) in [
+        (&node, 0, false),
+        (&node, 5, true),
+        (&relay, 0, false),
+        (&relay, 5, true),
+    ] {
+        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        let start = StartStreamSearch {
+            vector_field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            request_id: "bad-keep".to_string(),
+            vector: unit_vectors(1, DIM, 0xBAD),
+            keep_rows: Some(keep_rows),
+            collapse_parents,
+            ..Default::default()
+        };
+        let outbound = tokio_stream::iter(vec![StreamSearchRequest {
+            payload: Some(stream_search_request::Payload::Start(start)),
+        }]);
+        let refused = match client.stream_search(outbound).await {
+            Ok(answer) => answer.into_inner().message().await.unwrap_err(),
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused}");
+        assert!(refused.message().contains("keep_rows"), "{refused}");
+    }
 }
 
 /// Protocol errors: a stream that does not open with Start is refused.

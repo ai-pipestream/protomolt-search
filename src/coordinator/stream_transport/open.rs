@@ -12,13 +12,14 @@ pub(crate) struct StreamOpen<'a> {
     vector: &'a [f32],
     initial_floor: Option<f32>,
     candidate_depth: Option<u32>,
+    /// The most rows the caller keeps of all the shards send.
+    keep_rows: Option<u32>,
     collapse_parents: bool,
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     inline_identities: bool,
     replica_failover: bool,
     /// How many rows the consumer keeps; `None` when it wants every row.
-    top_rows: Option<u32>,
     /// Shards scanned on their replica from the start.
     on_replica: &'a [u32],
 }
@@ -49,12 +50,12 @@ impl<'a> StreamOpen<'a> {
             vector,
             initial_floor,
             candidate_depth,
+            keep_rows: None,
             collapse_parents,
             filters,
             identity_limits,
             inline_identities: false,
             replica_failover: false,
-            top_rows: None,
             on_replica: &[],
         })
     }
@@ -71,12 +72,11 @@ impl<'a> StreamOpen<'a> {
         Ok(self)
     }
 
-    /// Let every shard leave out rows that cannot be among its own best
-    /// `rows`, for a consumer that keeps no more than that.
-    pub(crate) fn with_top_rows(mut self, rows: u32) -> Result<Self, Status> {
-        crate::node::check_top_rows(Some(rows), self.collapse_parents)?;
-        self.top_rows = Some(rows);
-        Ok(self)
+    /// Tell every shard that the caller keeps no more than `rows` rows, and
+    /// those that tie the last of them. A collapse keeps parents, not rows.
+    pub(crate) fn with_keep_rows(mut self, rows: Option<u32>) -> Self {
+        self.keep_rows = rows;
+        self
     }
 
     /// Hold each shard's replica ready to answer for a primary that fails
@@ -112,7 +112,7 @@ impl<'a> StreamOpen<'a> {
                 vector: self.vector.to_vec(),
                 initial_floor: self.initial_floor,
                 candidate_depth: self.candidate_depth,
-                top_rows: self.top_rows,
+                keep_rows: self.keep_rows,
                 enumerate_max_rows: filters.enumerate_max_rows,
                 filter_strategy: filters.filter_strategy,
                 enumerate_all: filters.enumerate_all,

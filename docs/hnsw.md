@@ -635,12 +635,12 @@ The control callback is polled after every expansion:
   pass prefilters against the prune floor rather than the live one, so that
   the local `k`-th never depends on floor timing either.
 - A coordinator that keeps the best `k` rows says so in
-  `StartStreamSearch.top_rows`. A graph stream then leaves out a row that
-  scores under `top_rows` others it has scored itself, since these rank ahead
+  `StartStreamSearch.keep_rows`. A graph stream then leaves out a row that
+  scores under `keep_rows` others it has scored itself, since these rank ahead
   of it in any answer; a row that ties is sent, because the coordinator orders
   ties. A segmented shard counts for each segment on its own. The walk is the
   same, and so is `local_kth`. Opportunistic rows are held to the floors
-  alone. A search for parents names no `top_rows`: a row under the best `k`
+  alone. A search for parents names no `keep_rows`: a row under the best `k`
   may be the only one of its parent.
 
 ### How a streamed scan ends

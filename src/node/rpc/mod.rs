@@ -6,7 +6,7 @@ mod browse_values;
 mod lexical;
 mod vector_search;
 
-pub(crate) use vector_search::{check_top_rows, collapse_conflict};
+pub(crate) use vector_search::{check_keep_rows, collapse_conflict};
 
 use crate::node::*;
 use tokio_stream::Stream;

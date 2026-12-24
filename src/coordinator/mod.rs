@@ -53,6 +53,7 @@ mod request_scope;
 mod rerank_candidates;
 mod rescore;
 mod results;
+mod row_hash;
 mod rpc;
 mod rpc_hybrid;
 mod rpc_lexical;
