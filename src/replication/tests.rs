@@ -116,6 +116,7 @@ fn shard(addr: &str, range: Option<(u64, u64)>, placement: Option<u64>) -> Shard
         addr: addr.to_string(),
         replica: None,
         slot_offset: 0,
+        slot_limit: None,
         hash_lo: range.map(|range| range.0),
         hash_hi: range.map(|range| range.1),
         placement,

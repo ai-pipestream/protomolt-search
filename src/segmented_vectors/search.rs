@@ -14,13 +14,14 @@ use crate::vector::{
 pub(super) fn segment_options<'a>(
     options: &VectorSearchOptions<'_>,
     part_allow: Option<Mask<'a>>,
-    minimum_score: Option<f32>,
+    (minimum_score, prune_floor): (Option<f32>, Option<f32>),
     part_rows: usize,
     shard_eligible: usize,
 ) -> VectorSearchOptions<'a> {
     let VectorSearchOptions {
         allow: _,
         minimum_score: _,
+        prune_floor: _,
         candidate_depth,
         filter_regime,
         enumerate_max_rows,
@@ -36,6 +37,7 @@ pub(super) fn segment_options<'a>(
     VectorSearchOptions {
         allow: part_allow,
         minimum_score,
+        prune_floor,
         candidate_depth,
         filter_regime,
         enumerate_max_rows,
@@ -73,15 +75,20 @@ impl UnaryAccum {
         self.floor_pruned = self.floor_pruned.saturating_add(results.floor_pruned);
     }
 
+    /// The top `k` of each query at or above `minimum_score`, padded.
     pub(super) fn finish(
         self,
         mut per_query: Vec<Vec<(f32, i64)>>,
         k: usize,
+        minimum_score: Option<f32>,
     ) -> VectorSearchResults {
         let nq = per_query.len();
         let mut scores = Vec::with_capacity(nq * k);
         let mut slots = Vec::with_capacity(nq * k);
         for hits in &mut per_query {
+            if let Some(minimum) = minimum_score {
+                hits.retain(|&(score, _)| score >= minimum);
+            }
             hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             hits.truncate(k);
             for &(score, slot) in hits.iter() {
@@ -133,8 +140,13 @@ pub(super) fn collect_part_hits(
     }
 }
 
+/// A segmented stream's running state. It keeps two floors apart: `floor`
+/// is the live emission floor the coordinator raises, and `prune` is the
+/// deterministic floor later segments' walks may cut against, raised only by
+/// the local `k`-th of the walks already finished.
 pub(super) struct StreamState {
     floor: Cell<Option<f32>>,
+    prune: Option<f32>,
     stopped: Cell<bool>,
     end_reason: Cell<VectorStreamEndReason>,
     emitted: usize,
@@ -150,6 +162,7 @@ impl StreamState {
     pub(super) fn new(options: &VectorSearchOptions<'_>, parts_total: u32) -> Self {
         Self {
             floor: Cell::new(options.minimum_score),
+            prune: options.prune_floor,
             stopped: Cell::new(false),
             end_reason: Cell::new(VectorStreamEndReason::Unspecified),
             emitted: 0,
@@ -175,8 +188,9 @@ impl StreamState {
         self.stopped.get()
     }
 
-    pub(super) fn current_floor(&self) -> Option<f32> {
-        self.floor.get()
+    /// The live emission floor and the deterministic prune floor.
+    pub(super) fn floors(&self) -> (Option<f32>, Option<f32>) {
+        (self.floor.get(), self.prune)
     }
 
     fn note(&self, verdict: VectorStreamControl) {
@@ -262,6 +276,9 @@ impl StreamState {
             .patience_stopped
             .saturating_add(summary.patience_stopped);
         self.floor_pruned = self.floor_pruned.saturating_add(summary.floor_pruned);
+        if let Some(kth) = summary.local_kth {
+            self.prune = Some(self.prune.map_or(kth, |cur| cur.max(kth)));
+        }
         self.end_reason
             .set(self.end_reason.get().merge(summary.end_reason));
         if !summary.completed {
@@ -294,6 +311,7 @@ impl StreamState {
             tail_enumerated_rows: self.tail_enumerated_rows,
             patience_stopped: self.patience_stopped,
             floor_pruned: self.floor_pruned,
+            local_kth: self.prune,
         }
     }
 }
@@ -334,7 +352,7 @@ pub(super) fn stream_segmented_parts(
         let part_options = segment_options(
             &options,
             allow.as_ref().map(|part| part.as_mask()),
-            state.current_floor(),
+            state.floors(),
             rows,
             shard_eligible,
         );
@@ -387,9 +405,16 @@ mod tests {
             .with_patience(patience)
             .with_floor_prune(floor_prune);
 
-        let scoped = segment_options(&base, Some(Mask::Bits(&part_bits)), Some(0.42), 8, 4);
+        let scoped = segment_options(
+            &base,
+            Some(Mask::Bits(&part_bits)),
+            (Some(0.42), Some(0.37)),
+            8,
+            4,
+        );
         assert!(matches!(scoped.allow, Some(Mask::Bits(bm)) if bm.count() == 2 && bm.test(5)));
         assert_eq!(scoped.minimum_score, Some(0.42));
+        assert_eq!(scoped.prune_floor, Some(0.37));
         assert_eq!(scoped.filter_routing, FilterRouting::Exact);
         assert_eq!(scoped.filter_regime, Some(FilterRegime::FilterAware));
         assert_eq!(scoped.enumerate_max_rows, Some(2048));
@@ -397,9 +422,10 @@ mod tests {
         assert_eq!(scoped.patience, Some(patience));
         assert_eq!(scoped.floor_prune, Some(floor_prune.for_segment(2, 4)));
 
-        let unscoped = segment_options(&base, None, None, 8, 8);
+        let unscoped = segment_options(&base, None, (None, None), 8, 8);
         assert!(unscoped.allow.is_none());
         assert_eq!(unscoped.minimum_score, None);
+        assert_eq!(unscoped.prune_floor, None);
         assert_eq!(unscoped.filter_routing, FilterRouting::Exact);
     }
 }

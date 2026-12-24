@@ -111,13 +111,9 @@ async fn start_shard(
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
     feeder.await.unwrap();
     let (tx, rx) = mpsc::channel(4);
-    tx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors,
-        dim: DIM as u32,
-    })
-    .await
-    .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
+        .await
+        .unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
     (addr, handle)
@@ -398,13 +394,9 @@ async fn lineage_free_shards_self_parent() {
         .await
         .unwrap();
     let (tx, rx) = mpsc::channel(4);
-    tx.send(AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus.clone(),
-        dim: DIM as u32,
-    })
-    .await
-    .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(corpus.clone(), DIM as u32))
+        .await
+        .unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
 

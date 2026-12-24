@@ -94,6 +94,7 @@ fn child_start(
         floor_share_ppm,
         floor_greediness_ppm: filters.floor_greediness_ppm,
         floor_clamp_min: filters.floor_clamp_min,
+        prune_floor: filters.prune_floor,
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
     }

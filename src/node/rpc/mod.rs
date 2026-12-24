@@ -292,6 +292,13 @@ impl NodeService for NodeServiceImpl {
         self.handle_resolve_parents(request).await
     }
 
+    async fn expand_parents(
+        &self,
+        request: Request<crate::pb::ExpandParentsRequest>,
+    ) -> Result<Response<crate::pb::ExpandParentsResponse>, Status> {
+        self.handle_expand_parents(request).await
+    }
+
     async fn hybrid_shard(
         &self,
         request: Request<HybridShardRequest>,

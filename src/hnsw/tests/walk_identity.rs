@@ -230,7 +230,6 @@ const REGIMES: [Regime; 18] = [
         floor_rank: Some(40),
         patience: Patience {
             ascent_gate: 32,
-            floor_active: true,
             ..SATURATED
         },
         ..regime("floor-patience", &[64, 256], Gate::None)

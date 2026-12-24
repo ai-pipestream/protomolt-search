@@ -2,6 +2,7 @@
 
 mod collect;
 mod finish;
+mod seeded;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
@@ -31,6 +32,8 @@ pub(super) struct StreamRunResult {
     /// opened and the completion state waited by them; `None` when nothing
     /// was masked.
     pub skipped: Option<Vec<bool>>,
+    /// The cap of a `SEEDED_CAP` seed pass.
+    pub seeded_cap: Option<f32>,
 }
 
 impl StreamRunResult {
@@ -44,6 +47,7 @@ impl StreamRunResult {
             shards_floor_pruned: 0,
             parents_colocated: false,
             skipped: None,
+            seeded_cap: None,
         }
     }
 }
@@ -342,6 +346,8 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
+        let seeded = self.stream_seed(query).await?;
+        let query = seeded.as_ref().map_or(query, |seeded| seeded.query(query));
         let timeout_ms = self.identity_window_ms();
         let open = query.open_context(timeout_ms)?;
         // The request's one reading of `shard_pruning`: the open, the
@@ -372,10 +378,14 @@ impl CoordinatorServiceImpl {
         )
         .opened_by(mask.as_ref());
         let fanout = self.open_stream_context(open, mask.as_ref())?;
+        let mut collector = StreamCollector::new(query.k, query.collapse);
+        if let Some(seeded) = &seeded {
+            collector.seed(&seeded.replies, query.k)?;
+        }
         let mut run = StreamRun {
             query,
             fanout,
-            collector: StreamCollector::new(query.k, query.collapse),
+            collector,
             completion,
             known,
             identity_limits: query.identity_limits(timeout_ms),
@@ -383,7 +393,9 @@ impl CoordinatorServiceImpl {
             started: std::time::Instant::now(),
         };
         run.collect(self).await?;
-        run.finish(self).await
+        let mut result = run.finish(self).await?;
+        result.seeded_cap = seeded.and_then(|seeded| seeded.cap);
+        Ok(result)
     }
 
     fn validate_stream_query(&self, query: StreamQuery<'_>) -> Result<(), Status> {

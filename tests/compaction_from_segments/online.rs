@@ -24,11 +24,7 @@ async fn add_document(node: &mut NodeServiceClient<Channel>, i: usize) {
 }
 
 async fn add_vector(node: &mut NodeServiceClient<Channel>, i: usize) {
-    let vectors = AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: row(i).vector,
-        dim: DIM as u32,
-    };
+    let vectors = AddVectorsRequest::vectors_only(row(i).vector, DIM as u32);
     node.add_vectors(Request::new(tokio_stream::iter([vectors])))
         .await
         .unwrap();

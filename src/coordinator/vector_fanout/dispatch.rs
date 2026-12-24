@@ -44,6 +44,7 @@ fn stands_without_the_lost(
 pub(in crate::coordinator) type ShardDone = (u32, f32, SearchShardDone);
 
 /// What a vector fan-out asks of every shard, in each of its passes.
+#[derive(Clone, Copy)]
 pub(in crate::coordinator) struct VectorAsk<'a> {
     pub(in crate::coordinator) request_id: &'a str,
     pub(in crate::coordinator) vector: &'a [f32],
@@ -52,6 +53,9 @@ pub(in crate::coordinator) struct VectorAsk<'a> {
     /// Keep the best row of each parent, not the best rows.
     pub(in crate::coordinator) collapse: bool,
     pub(in crate::coordinator) filters: &'a RequestFilters,
+    /// The stage the shards' answers report under. A seed pass shares no
+    /// floor between its shards, so its answers never depend on timing.
+    pub(in crate::coordinator) stage: QueryStage,
 }
 
 /// Per shard, the copy the later passes of a fan-out ask alone, with the
@@ -137,6 +141,8 @@ pub(in crate::coordinator) struct ShardDispatch {
     under_other_copy: bool,
     /// The passes of this fan-out dropped before this one stood.
     pub(in crate::coordinator) dropped: DroppedPasses,
+    /// The stage the shards' answers and losses report under.
+    stage: QueryStage,
 }
 
 impl ShardDispatch {
@@ -175,9 +181,7 @@ impl ShardDispatch {
                     }
                     answered.push((shard, elapsed, reply));
                 }
-                Err(e)
-                    if coordinator.lose_shard(shard as usize, QueryStage::Dense, &e, elapsed) =>
-                {
+                Err(e) if coordinator.lose_shard(shard as usize, self.stage, &e, elapsed) => {
                     pruned_under = pruned_under.max(raised.by_either());
                 }
                 Err(e) => return Err(shard_failure(shard as usize, &e)),
@@ -219,11 +223,11 @@ impl ShardDispatch {
             std::mem::take(&mut done.issues),
         )?;
         if let Some(primary_error) = answered.primary_error() {
-            coordinator.shard_failed_over(shard as usize, QueryStage::Dense, primary_error);
+            coordinator.shard_failed_over(shard as usize, self.stage, primary_error);
         }
         coordinator.shard_answered(ShardReport {
             shard: shard as usize,
-            stage: QueryStage::Dense,
+            stage: self.stage,
             by_replica: answered.by_replica,
             rows: answered.done.hits.len() as u64,
             elapsed,
@@ -304,6 +308,7 @@ impl CoordinatorServiceImpl {
             tie_complete: ask.tie_complete,
             collapse: ask.collapse,
             filters: Arc::new(filters.clone()),
+            share_floors: ask.stage != QueryStage::DenseSeed,
             shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
             shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
@@ -349,6 +354,7 @@ impl CoordinatorServiceImpl {
             skipped,
             under_other_copy: false,
             dropped: DroppedPasses::default(),
+            stage: ask.stage,
         })
     }
 

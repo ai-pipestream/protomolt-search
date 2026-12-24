@@ -11,62 +11,100 @@ use crate::pb::{ClusterPlan, HealthRequest, PlacementAction};
 use crate::replication::{LiveChild, LiveReshardState};
 use crate::reshard::{ChildImage, StableReshardOutput};
 
-use super::super::host::rows_of;
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild, SplitState};
 use super::{Split, SplitSource};
 
 impl NodeAgent {
-    /// The slot ceiling of every shard served on this node, each from its
-    /// own tips: the plan's record of a shard is as old as its last
+    /// The id range of every shard served on this node, each from its
+    /// own health: the plan's record of a shard is as old as its last
     /// report, and a shard placed since has none.
-    async fn served_slot_tops(&self) -> Result<Vec<u64>, String> {
+    async fn served_slot_ranges(&self) -> Result<Vec<(String, u64, Option<u64>)>, String> {
         let served: Vec<ServedShard> = self.shards().values().map(ServedShard::snapshot).collect();
-        let mut tops = Vec::with_capacity(served.len());
+        let mut ranges = Vec::with_capacity(served.len());
         for shard in served {
             let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
                 .await
                 .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
                 .into_inner();
-            tops.push(health.slot_offset.saturating_add(rows_of(&health)));
+            ranges.push((shard.shard_id, health.slot_offset, health.slot_limit));
         }
-        Ok(tops)
+        Ok(ranges)
     }
 
-    /// Two children halving the source's hash range, on fresh,
-    /// non-overlapping slot ranges above every range the plan and this
-    /// node know, spaced by the source's row count rounded up to a mebi:
-    /// a child's ids never reuse another shard's.
+    /// Two children halving the source's hash range, on the id ranges the
+    /// control plane reserved for this split when it queued it, so two
+    /// splits never share a range. Each child's limit is where the next
+    /// range starts, and no shard can grow past its own limit. The split
+    /// is refused when the action reserves no ranges, when a shard served
+    /// here states no limit, or when a reserved range would hold fewer
+    /// ids than the source has rows or overlaps a shard served here.
     pub(super) async fn plan_split_children(
         &self,
         action: &PlacementAction,
         plan: &ClusterPlan,
         rows: u64,
     ) -> Result<Vec<SplitChild>, String> {
-        let span = rows.saturating_add(1).div_ceil(1 << 20).max(1) << 20;
-        let served_tops = self.served_slot_tops().await?;
-        let known_top = plan
-            .replicas
-            .iter()
-            .map(|record| record.slot_offset.saturating_add(record.rows))
-            .chain(served_tops)
-            .max()
-            .unwrap_or(0);
-        let base = known_top.div_ceil(span).saturating_mul(span);
+        let refused = |why: String| format!("split of {:?} refused: {why}", action.shard_id);
+        let [first, second] = action.child_slot_ranges.as_slice() else {
+            return Err(refused(format!(
+                "the action reserves {} child id range(s), not two",
+                action.child_slot_ranges.len()
+            )));
+        };
+        for range in [first, second] {
+            if range.slot_limit.saturating_sub(range.slot_offset) < rows {
+                return Err(refused(format!(
+                    "the reserved range {}..{} holds fewer ids than the source's {rows} rows",
+                    range.slot_offset, range.slot_limit
+                )));
+            }
+        }
+        let served = self.served_slot_ranges().await?;
+        if let Some((shard_id, _, _)) = served.iter().find(|(_, _, limit)| limit.is_none()) {
+            return Err(refused(format!(
+                "shard {shard_id:?} states no slot limit, so its ids could grow into the \
+                 children's ranges; give every shard a slot_limit first"
+            )));
+        }
         let mid = action.hash_lo + (action.hash_hi - action.hash_lo) / 2;
         let children = vec![
             SplitChild {
                 shard_id: format!("{}-0", action.shard_id),
                 hash_lo: action.hash_lo,
                 hash_hi: mid,
-                slot_offset: base,
+                slot_offset: first.slot_offset,
+                slot_limit: first.slot_limit,
             },
             SplitChild {
                 shard_id: format!("{}-1", action.shard_id),
                 hash_lo: mid + 1,
                 hash_hi: action.hash_hi,
-                slot_offset: base.saturating_add(span),
+                slot_offset: second.slot_offset,
+                slot_limit: second.slot_limit,
             },
         ];
+        let mut names: Vec<(String, u64, Option<u64>)> = served
+            .into_iter()
+            .map(|(shard_id, offset, limit)| (format!("shard {shard_id:?}"), offset, limit))
+            .collect();
+        names.extend(children.iter().map(|child| {
+            (
+                format!("split child {:?}", child.shard_id),
+                child.slot_offset,
+                Some(child.slot_limit),
+            )
+        }));
+        let ranges: Vec<crate::slot_range::StatedRange<'_>> = names
+            .iter()
+            .map(
+                |(shard, slot_offset, slot_limit)| crate::slot_range::StatedRange {
+                    shard,
+                    slot_offset: *slot_offset,
+                    slot_limit: *slot_limit,
+                },
+            )
+            .collect();
+        crate::slot_range::check_disjoint(&ranges).map_err(refused)?;
         for child in &children {
             let served = self.shards().contains_key(&child.shard_id);
             if served || plan.replicas.iter().any(|r| r.shard_id == child.shard_id) {
@@ -205,6 +243,7 @@ impl NodeAgent {
             shard_id: child.shard_id.clone(),
             collection: self.inner.config.collection.clone(),
             slot_offset: child.slot_offset,
+            slot_limit: Some(child.slot_limit),
             hash_lo: child.hash_lo,
             hash_hi: child.hash_hi,
             source_generation: target_generation,

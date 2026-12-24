@@ -100,8 +100,9 @@ distillation, not to this crate.
 ## Before this graduates from spike
 
 - sentence/chunk pooling for long documents: port the court chunking scheme
-  (pack ~256 tokens, hard cap 1024, token-weighted pooling — exact for a
-  mean-pooled table; contiguity invariant) and extend the conformance test
+  (pack ~256 tokens, hard cap 1024, token-weighted pooling, which is not
+  the model's embedding of the chunk (see the README's pooling note);
+  contiguity invariant) and extend the conformance test
   to multi-block texts against the sidecar;
 - a model fingerprint (content hash of `tokenizer.json` + table) recorded
   next to vectors, the analogue of `analysis_fingerprint`;

@@ -48,11 +48,10 @@ async fn seed(client: &mut NodeServiceClient<Channel>) {
             .await
             .unwrap();
         client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                dim: 16,
-                vectors: vector.to_vec(),
-            }]))
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                vector.to_vec(),
+                16,
+            )]))
             .await
             .unwrap();
     }
@@ -237,11 +236,9 @@ async fn vector_only_and_empty_shards_cannot_satisfy_a_document_view() {
                 .await
                 .unwrap();
             client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    dim: 16,
-                    vectors,
-                }]))
+                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                    vectors, 16,
+                )]))
                 .await
                 .unwrap();
         }

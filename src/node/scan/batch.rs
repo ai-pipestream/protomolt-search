@@ -12,6 +12,7 @@ struct QueuedQuerySpec {
     controls: crate::vector::SelectionControls,
     patience: Option<crate::vector::PatienceSpec>,
     floor_prune: Option<crate::vector::FloorPruneSpec>,
+    prune_floor: Option<f32>,
 }
 
 /// The shard snapshot one batch scans.
@@ -142,6 +143,7 @@ impl AdmittedBatch {
             controls: admitted.controls,
             patience: admitted.patience,
             floor_prune: admitted.floor_prune,
+            prune_floor: job.prune_floor,
         });
         self.externals.push(job.external);
         self.publishers.push(job.publish);
@@ -167,6 +169,7 @@ impl AdmittedBatch {
                 controls: spec.controls,
                 patience: spec.patience,
                 floor_prune: spec.floor_prune,
+                prune_floor: spec.prune_floor,
             })
             .collect();
         let (externals, publishers) = (&mut self.externals, &mut self.publishers);

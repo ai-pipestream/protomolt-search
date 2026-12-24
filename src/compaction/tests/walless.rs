@@ -167,11 +167,10 @@ async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
     assert!(!default_work_dir(&index_path).exists());
     assert_eq!(served_texts(&node).len(), 121);
 
-    let vector = crate::pb::AddVectorsRequest {
-        vectors: crate::harness::unit_vectors(1, super::walless_fixture::BINDING_DIM, 99),
-        dim: super::walless_fixture::BINDING_DIM as u32,
-        materialized_rows: Vec::new(),
-    };
+    let vector = crate::pb::AddVectorsRequest::vectors_only(
+        crate::harness::unit_vectors(1, super::walless_fixture::BINDING_DIM, 99),
+        super::walless_fixture::BINDING_DIM as u32,
+    );
     node.apply_batch_locked(&mut crate::node::write_shard(&node.state), vector, None)
         .unwrap();
     let response = compact_by_num(&node).await.unwrap();

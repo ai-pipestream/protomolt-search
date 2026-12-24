@@ -9,6 +9,24 @@ use super::graph::{self, with_scratch, FloorHook, Hook, Patience, Scored, Walk};
 use super::plan::Plan;
 use super::{distance, Answer, HnswIndex, RowSource, SearchStats, EF_FLOOR};
 
+/// The two floors of one unary search: `prune`, the deterministic floor the
+/// walk and its patience may read, and `keep`, the floor a returned row
+/// meets, which may also carry a live floor.
+#[derive(Clone, Copy)]
+pub(super) struct Floors {
+    pub(super) prune: f32,
+    pub(super) keep: f32,
+}
+
+impl Floors {
+    pub(super) fn of(options: &VectorSearchOptions<'_>) -> Self {
+        Self {
+            prune: options.prune_floor.unwrap_or(f32::NEG_INFINITY),
+            keep: options.result_floor().unwrap_or(f32::NEG_INFINITY),
+        }
+    }
+}
+
 impl HnswIndex {
     /// Rescore the walk's results with the scalar scorer, drop those below
     /// the floor, map internal nodes back to external row IDs when a seal-time
@@ -132,10 +150,11 @@ impl HnswIndex {
         query: &[f32],
         k: usize,
         ef: usize,
-        floor: f32,
+        floors: Floors,
         plan: &Plan<'_>,
         scratch: &mut graph::Scratch,
     ) -> (Vec<(u32, f32)>, Answer) {
+        let floor = floors.keep;
         if !self.is_graph_linked() {
             let allow = plan.allow.unwrap_or(Mask::All(self.len()));
             let (hits, stats) = self.enumerate(query, k, allow, floor);
@@ -150,8 +169,8 @@ impl HnswIndex {
             let (hits, stats) = self.enumerate(query, k, allow, floor);
             return (hits, Answer::of(plan.regime, stats));
         }
-        let patience = plan.patience(k, floor);
-        let mut hook = FloorHook(floor);
+        let patience = plan.patience(k);
+        let mut hook = FloorHook(floors.prune);
         let (hits, mut stats, walk) = self.walk_plan(query, ef, patience, plan, scratch, &mut hook);
         match (walk, plan.allow) {
             (Walk::Far, Some(allow)) => {
@@ -218,9 +237,9 @@ impl HnswIndex {
             None => options,
         };
         let plan = self.plan(ef, &effective_options)?;
-        let floor = effective_options.minimum_score.unwrap_or(f32::NEG_INFINITY);
+        let floors = Floors::of(&effective_options);
         Ok(with_scratch(|scratch| {
-            self.answer(query, k, ef, floor, &plan, scratch)
+            self.answer(query, k, ef, floors, &plan, scratch)
         }))
     }
 }

@@ -100,6 +100,7 @@ impl DurableControlPlane {
                     target_node_id: source.node_id.clone(),
                     target_generation: source.generation,
                     reason: "replacement copy is ready and promoted",
+                    child_slot_ranges: Vec::new(),
                 },
             )?;
         }
@@ -197,6 +198,7 @@ impl DurableControlPlane {
             ));
         }
         Self::require_range_tiling(&outputs, source.hash_lo, source.hash_hi)?;
+        Self::require_reserved_ranges(state, completion.action, &outputs)?;
         let mut rows = 0u64;
         for output in &outputs {
             Self::require_same_contract(output, source, completion.action.target_generation)?;
@@ -234,6 +236,51 @@ impl DurableControlPlane {
                 .insert(replica_key(&output.shard_id, &output.node_id), output);
         }
         Ok(())
+    }
+
+    /// The children sit on exactly the ranges the plane reserved when it
+    /// queued the split, in hash order, and no other shard or queued
+    /// split overlaps them.
+    fn require_reserved_ranges(
+        state: &StoredState,
+        action: &StoredAction,
+        outputs: &[StoredReplica],
+    ) -> Result<(), Status> {
+        let mut children: Vec<&StoredReplica> = outputs.iter().collect();
+        children.sort_by_key(|output| output.hash_lo);
+        let stated: Vec<(u64, Option<u64>)> = children
+            .iter()
+            .map(|output| (output.slot_offset, output.slot_limit))
+            .collect();
+        let reserved: Vec<(u64, Option<u64>)> = action
+            .child_slot_ranges
+            .iter()
+            .map(|&(offset, limit)| (offset, Some(limit)))
+            .collect();
+        if reserved.is_empty() || stated != reserved {
+            return Err(Status::failed_precondition(format!(
+                "split children state the id ranges {stated:?}, but action {} reserved \
+                 {reserved:?}",
+                action.action_id
+            )));
+        }
+        let mut names: Vec<(String, u64, Option<u64>)> = children
+            .iter()
+            .map(|output| {
+                (
+                    format!("split child {:?}", output.shard_id),
+                    output.slot_offset,
+                    output.slot_limit,
+                )
+            })
+            .collect();
+        names.extend(crate::control_plane::membership::recorded_ranges(
+            state,
+            &action.shard_id,
+            Some(action.action_id),
+        ));
+        crate::control_plane::membership::check_named_ranges(&names)
+            .map_err(Status::failed_precondition)
     }
 
     /// Replace two adjacent shards with their merged primary.

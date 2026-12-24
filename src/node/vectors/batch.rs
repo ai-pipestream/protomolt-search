@@ -324,6 +324,9 @@ impl NodeServiceImpl {
             .map_err(|error| {
                 Status::invalid_argument(format!("retain multi-resolution vectors: {error}"))
             })?;
+        let held = guard.index.as_ref().map_or(0, |index| index.len() as u64);
+        self.config
+            .check_slot_room(held, (prepared.vectors.len() / prepared.dim) as u64)?;
         // Invalidate before the first mutation, including failures after a
         // provider commit. Neither snapshot copy nor admitted physical reads
         // may keep using the pre-append generation claim.

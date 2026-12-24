@@ -87,6 +87,7 @@ impl VectorProvider for FakeProvider {
             tail_enumerated_rows: 0,
             patience_stopped: 0,
             floor_pruned: 0,
+            local_kth: None,
         })
     }
 }

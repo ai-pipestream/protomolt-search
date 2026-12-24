@@ -281,6 +281,12 @@ service NodeService {
   // domain used by the embedded collapse path.
   rpc ResolveParents(ResolveParentsRequest) returns (ResolveParentsResponse);
 
+  // Lists every admitted row of the requested parent documents on this
+  // shard: the reverse of ResolveParents, for document mode (#507). Rows
+  // are admitted by the mandatory view, the request's filters and the
+  // live set, under one shard read lock pinned to the claimed version.
+  rpc ExpandParents(ExpandParentsRequest) returns (ExpandParentsResponse);
+
   // Candidate-scoped BM25 scoring (phase 2 of FUSION_MODE_CASCADE):
   // score just `candidate_ids` against this shard's postings with the
   // supplied global stats.
@@ -1401,6 +1407,11 @@ message HealthResponse {
   // --vector-embedding-*. Unset only when neither states one. A measured
   // dense quality profile names this model.
   VectorEmbedding vector_embedding = 24;
+  // The exclusive upper end of the global ids this shard may hand out:
+  // an append that would reach it is refused by name. Unset
+  // when the shard's configuration states no limit; a split refuses to
+  // plan while any shard it can see has none.
+  optional uint64 slot_limit = 25;
 }
 
 message ClusterHealthRequest {
@@ -1591,16 +1602,26 @@ message StartShardSearch {
   // `patience_early_stop` capability refuses them by name.
   optional uint32 patience_saturation_ppm = 10;
   optional uint32 patience_hops = 11;
-  // Shared-floor candidate pruning controls (#72; docs/hnsw.md, "Floor
-  // pruning"): whether monotone floor pruning is active on this scan, the
-  // rank `k` of the broadcast floor, this shard's eligible row share `p` in
-  // parts per million (0..=1,000,000), and the optional clamp parameters
-  // `g` (0..=1,000,000) and `clampMin` in `max(clampMin, ceil((1 - g) * gateK))`.
+  // Floor pruning controls (#72; docs/hnsw.md, "Shared floor pruning"):
+  // whether monotone floor pruning is active on this scan, the rank `k` of
+  // the shard's local floor, this shard's eligible row share `p` in parts per
+  // million (0..=1,000,000), and the optional clamp parameters `g`
+  // (0..=1,000,000) and `clampMin` in `max(clampMin, ceil((1 - g) * gateK))`.
+  // A walk prunes only against the shard's own deterministic floor, the local
+  // `k`-th of the segments it has already searched; a broadcast floor
+  // (`FloorUpdate`) filters what the shard sends and never prunes a walk.
   optional bool floor_prune = 12;
   optional uint32 floor_k = 13;
   optional uint32 floor_share_ppm = 14;
   optional uint32 floor_greediness_ppm = 15;
   optional uint32 floor_clamp_min = 16;
+  // A floor the coordinator vouches for: at or below the request's final
+  // `k`-th best score, and the same on every run of the request, such as
+  // the cap a `FLOOR_PRUNE_MODE_SEEDED_CAP` seed pass sealed. With
+  // `floor_prune = true` a walk may prune against it; it also filters the
+  // returned rows. Absent = none. Requires `floor_prune = true`; a NaN or
+  // infinite value is refused.
+  optional float prune_floor = 25;
   // When true, each returned ScoredHit carries inline stored text, lineage,
   // and stored sentence spans so Stage-2 reranking and highlighting run in a
   // single retrieval pass without a follow-up GetDocuments RPC (#105).
@@ -1864,6 +1885,8 @@ message StartStreamSearch {
   optional uint32 floor_share_ppm = 16;
   optional uint32 floor_greediness_ppm = 17;
   optional uint32 floor_clamp_min = 18;
+  // As `StartShardSearch.prune_floor`.
+  optional float prune_floor = 28;
   // When true, `StreamIdentity` responses also carry `rerank_candidate` for
   // each selected winner (#105).
   bool include_rerank_candidate = 19;
@@ -2400,6 +2423,32 @@ message InstallSnapshotFromRequest {
 }
 
 // Client-facing search request.
+// Which deterministic floor an HNSW walk may prune against when
+// `floor_prune = true` (docs/hnsw.md, "Shared floor pruning"). In every mode
+// the floor other shards raise while the search runs only filters which rows
+// a shard sends back: it never changes which rows a walk reaches, so the same
+// request returns the same rows on every run.
+enum FloorPruneMode {
+  // The same as FLOOR_PRUNE_MODE_LOCAL_ONLY.
+  FLOOR_PRUNE_MODE_UNSPECIFIED = 0;
+  // Each shard prunes against its own floor: the local `k`-th best of the
+  // segments it has already searched. No extra round trip.
+  FLOOR_PRUNE_MODE_LOCAL_ONLY = 1;
+  // A seed pass first asks every shard for its best rows from a short walk
+  // (depth `gateK` of the largest share), with floor pruning off and no
+  // floor relayed between shards; the request's cap is just under the
+  // `k`-th best score of those rows, and every walk of the main pass then
+  // prunes against the higher of its local floor and that cap. The seed
+  // rows join the main pass's rows before the final merge, so the answer
+  // holds every row the cap was measured from. A seed with fewer than `k`
+  // rows proves no cap, and the main pass runs as LOCAL_ONLY. A shard the
+  // request goes on without during the seed pass is reported under
+  // `QUERY_STAGE_DENSE_SEED` and makes the answer WARN, or fails it when
+  // partial results are not allowed. The cap is a row floor: refused with
+  // `collapse_parents` and with an exact fp32 scan.
+  FLOOR_PRUNE_MODE_SEEDED_CAP = 2;
+}
+
 message SearchRequest {
   // Optional caller id for log correlation; the coordinator assigns one
   // when empty and echoes it back.
@@ -2448,12 +2497,15 @@ message SearchRequest {
   optional uint32 patience_hops = 11;
   reserved 12, 13;
   reserved "finish_settle_us", "finish_deadline_us";
-  // Shared-floor candidate pruning controls forwarded to approximate shards
-  // (#72; docs/hnsw.md, "Floor pruning"). Absent uses the node's floor-sharing
-  // setting with full `gateK` (`floor_greediness_ppm = 0`).
+  // Floor pruning controls forwarded to approximate shards (#72;
+  // docs/hnsw.md, "Shared floor pruning"). Absent uses the node's
+  // floor-sharing setting with full `gateK` (`floor_greediness_ppm = 0`).
   optional bool floor_prune = 14;
   optional uint32 floor_greediness_ppm = 15;
   optional uint32 floor_clamp_min = 16;
+  // Which deterministic floor a pruning walk may cut against. Requires
+  // `floor_prune = true` unless it is UNSPECIFIED.
+  FloorPruneMode floor_prune_mode = 26;
   // Requests inline Stage-1 `RerankCandidatePayload` on each returned `ScoredHit`
   // so coordinator Stage-2 reranking and highlighting run in a single pass (#105).
   bool include_rerank_candidate = 17;
@@ -4235,6 +4287,66 @@ message ResolveParentsResponse {
   // Canonical ascending selection, even on empty replies. Unselected keys in
   // ResolvedParent are zero and must not be interpreted as present values.
   repeated LineageField fields = 6;
+}
+
+// Every admitted row of a set of parent documents on one shard (#507).
+message ExpandParentsRequest {
+  // Required, distinct parent keys: lineage `parent_id` values, or a
+  // high-bit-tagged row id (`1 << 63 | doc_id`) for a row without lineage,
+  // which is its own parent. A duplicate or an empty list is refused.
+  repeated uint64 parent_ids = 1;
+  // Mandatory trusted-planner view, as ResolveParentsRequest.visibility.
+  DocumentVisibility visibility = 2;
+  // The selection's admitted physical version. Omit both only for a
+  // standalone read; a public Query always supplies them.
+  uint64 expected_stats_epoch = 3;
+  bytes expected_stats_incarnation = 4;
+  // The membership filter the selection applied to every row. A row
+  // passes only when the tree is TRUE, as everywhere else. Absent = none.
+  FilterExpr filter = 5;
+  // Geo membership filters, ANDed with `filter`.
+  repeated GeoFilter geo_filters = 6;
+  // Required, nonzero: the most rows listed for one parent. A parent with
+  // more admitted rows on this shard reports its exact count and no rows,
+  // so the caller can refuse without receiving them.
+  uint32 max_rows_per_parent = 7;
+}
+
+// One parent's admitted rows on one shard.
+message ExpandedParent {
+  uint64 parent_id = 1;
+  // Exact admitted rows of this parent on this shard. Never 0 (a parent
+  // with no admitted row here is left out). When above the request's
+  // `max_rows_per_parent`, `rows` is empty.
+  uint32 admitted_rows = 2;
+  // Admitted rows, ascending by doc_id.
+  repeated ExpandedRow rows = 3;
+}
+
+// One admitted row of an expanded parent.
+message ExpandedRow {
+  // Global doc id (generation-local locator).
+  uint64 doc_id = 1;
+  // Lineage span start in the parent's text (UTF-8 bytes); 0 for a row
+  // without lineage.
+  uint32 span_start = 2;
+}
+
+message ExpandParentsResponse {
+  // Request order; parents with no admitted row on this shard are absent.
+  repeated ExpandedParent parents = 1;
+  // Read under the same shard lock as the rows.
+  uint64 stats_epoch = 2;
+  bytes stats_incarnation = 3;
+  bytes visibility_fingerprint = 4;
+  repeated bool visibility_columns_known = 5;
+  // Whether this shard resolves each leaf of `filter` (filter::walk_leaves
+  // order) and each geo filter's column, as the other filtered routes report.
+  repeated bool filter_columns_known = 6;
+  repeated bool geo_columns_known = 7;
+  // First global slot owned by this shard, and its physical slot span.
+  uint64 slot_offset = 8;
+  uint64 document_slots = 9;
 }
 
 // Client-facing distributed BM25 request.
@@ -7489,6 +7601,9 @@ message ShardReplicaState {
   uint64 tombstones = 15;
   // The collection the shard belongs to (docs/collections.md).
   string collection = 16;
+  // The exclusive upper end of the shard's global ids, as its health
+  // reports it (HealthResponse.slot_limit). Unset when it has none.
+  optional uint64 slot_limit = 17;
 }
 
 message ReportShardRequest {
@@ -7625,6 +7740,27 @@ message PlacementAction {
   uint64 peer_source_generation = 12;
   // The collection the action stays inside (docs/collections.md).
   string collection = 13;
+  // SPLIT_SHARD only: the id range of each child, in child order,
+  // reserved by the control plane when it queued the split. No other
+  // split is given an overlapping range while this action is queued,
+  // and completion fails children on any other range. Empty for every
+  // other kind.
+  repeated SlotRange child_slot_ranges = 14;
+}
+
+// One shard's global ids: slot_offset up to the exclusive slot_limit.
+message SlotRange {
+  uint64 slot_offset = 1;
+  uint64 slot_limit = 2;
+}
+
+// An action the control plane would have queued but could not.
+message RefusedPlacementAction {
+  // The shard the action was for.
+  string shard_id = 1;
+  PlacementActionKind kind = 2;
+  // Why, naming every shard that blocks it.
+  string reason = 3;
 }
 
 message ClusterPlan {
@@ -7641,6 +7777,10 @@ message ClusterPlan {
   // name its shard's hash range finds it here by its listener address
   // (docs/cluster-control.md, "Node lifecycle").
   repeated PublishedTopologyShard topology = 8;
+  // Actions the last reconcile found due but could not queue, such as a
+  // split while a shard states no slot limit. Each is also logged as a
+  // warning.
+  repeated RefusedPlacementAction refused_actions = 9;
 }
 
 // ---------------------------------------------------------------------------

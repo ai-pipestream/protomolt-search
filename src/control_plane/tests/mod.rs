@@ -2,6 +2,7 @@
 
 mod balance;
 mod reconcile;
+mod slot_limits;
 mod topology;
 
 use std::ops::RangeInclusive;

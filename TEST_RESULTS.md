@@ -111,7 +111,7 @@ steps.
 
 ## Results
 
-![Exact search latency vs shard count](docs/benchmarks/scaling_ladder.svg)
+![Exhaustive (quantized) search latency vs shard count](docs/benchmarks/scaling_ladder.svg)
 
 | Shards | p50 @ k=10 | p50 @ k=10000 | Mean/query (1/QPS) | Speedup vs 1 |
 |---|---|---|---|---|

@@ -16,7 +16,7 @@ pub use files::{
     chunks_resume_state, embedded_keys, read_chunks, ChunkWriter, EmbeddingReader, EmbeddingRecord,
     EmbeddingWriter, EMBEDDINGS_MAGIC,
 };
-pub use plan::{cosine, plan_chunks, pool_block_vectors, ChunkPlan, ChunkSource};
+pub use plan::{check_vector, cosine, plan_chunks, pool_block_vectors, ChunkPlan, ChunkSource};
 
 /// One line of the opinions NDJSON corpus. Ids arrive as quoted strings
 /// in the source data.

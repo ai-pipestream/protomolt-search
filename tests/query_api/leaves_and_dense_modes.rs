@@ -202,11 +202,10 @@ impl Fp32Shard {
         ))
         .await
         .unwrap();
-        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: corpus.clone(),
-            dim: DIM as u32,
-        }]))
+        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            corpus.clone(),
+            DIM as u32,
+        )]))
         .await
         .unwrap();
         node.flush(FlushRequest {}).await.unwrap();

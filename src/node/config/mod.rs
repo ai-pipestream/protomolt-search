@@ -50,6 +50,11 @@ pub struct NodeConfig {
     /// Added to every local slot to produce the global vector id reported
     /// in [`SearchShardDone`]. Shards must have disjoint ranges.
     pub slot_offset: u64,
+    /// The exclusive upper end of this shard's global ids.
+    /// Ingest refuses an append whose last id would reach it, and startup
+    /// refuses a shard that already holds ids past it. `None` states no
+    /// limit; a split refuses to plan while a shard it can see has none.
+    pub slot_limit: Option<u64>,
     /// Chunk size in SIMD blocks for the scan (see [`chunked_topk`]).
     pub chunk_blocks: usize,
     /// When false, the node still scans in chunks but ignores coordinator
@@ -202,6 +207,41 @@ impl NodeConfig {
     }
 }
 
+impl NodeConfig {
+    /// How id-range errors name this shard: its node config holds no id.
+    fn slot_label(&self) -> String {
+        format!("the shard at slot offset {}", self.slot_offset)
+    }
+
+    /// Refuse an append of `count` ids from local id `first_local` that
+    /// would reach this shard's slot limit.
+    pub(crate) fn check_slot_room(
+        &self,
+        first_local: u64,
+        count: u64,
+    ) -> Result<(), tonic::Status> {
+        crate::slot_range::check_room(
+            &self.slot_label(),
+            self.slot_offset,
+            self.slot_limit,
+            first_local,
+            count,
+        )
+        .map_err(tonic::Status::resource_exhausted)
+    }
+
+    /// Refuse a limit at or below the offset, or below the `rows` ids the
+    /// shard already holds.
+    pub(crate) fn check_slot_limit(&self, rows: u64) -> Result<(), String> {
+        crate::slot_range::check_reported(
+            &self.slot_label(),
+            self.slot_offset,
+            self.slot_limit,
+            rows,
+        )
+    }
+}
+
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
@@ -210,6 +250,7 @@ impl Default for NodeConfig {
             vector_field: "vector".to_string(),
             vector_embedding: None,
             slot_offset: 0,
+            slot_limit: None,
             chunk_blocks: DEFAULT_CHUNK_BLOCKS,
             share_floors: true,
             block_max: true,

@@ -47,6 +47,8 @@ fn shard_config(index_path: PathBuf) -> NodeConfig {
         facet_fields: vec!["court".to_string()],
         wal: true,
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        // A split plans only while every shard states a slot limit.
+        slot_limit: Some(1 << 20),
         ..Default::default()
     }
 }
@@ -109,11 +111,10 @@ async fn ingest_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
     );
     c.add_documents(request).await?;
     let corpus = unit_vectors(i + 1, DIM, 0x5EED_CA11);
-    let mut request = Request::new(tokio_stream::iter([AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors: corpus[i * DIM..(i + 1) * DIM].to_vec(),
-        dim: DIM as u32,
-    }]));
+    let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        corpus[i * DIM..(i + 1) * DIM].to_vec(),
+        DIM as u32,
+    )]));
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(key.as_bytes()),

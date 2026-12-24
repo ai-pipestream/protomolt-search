@@ -427,11 +427,7 @@ async fn ingest_protomolt() -> Result<(), Error> {
     let vector_sender = tokio::spawn(async move {
         for batch in vectors.chunks(dim * 256) {
             vec_tx
-                .send(AddVectorsRequest {
-                    materialized_rows: Vec::new(),
-                    vectors: batch.to_vec(),
-                    dim: dim as u32,
-                })
+                .send(AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
                 .await?;
         }
         Ok::<_, Error>(())

@@ -71,11 +71,7 @@ fn every_row_commit_boundary_refuses_an_owned_empty_index() {
         let mut first = 0;
         refused(node.apply_batch_locked(
             &mut state,
-            AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                dim: 8,
-                vectors: vec![0.2; 8],
-            },
+            AddVectorsRequest::vectors_only(vec![0.2; 8], 8),
             None,
         ));
         refused(node.apply_document_locked(

@@ -187,11 +187,7 @@ async fn a_bind_the_shards_vector_store_cannot_hold_is_refused() {
 
 async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: u32) -> Result<(), tonic::Status> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
-    let batch = pipestream_search::pb::AddVectorsRequest {
-        materialized_rows: Vec::new(),
-        vectors,
-        dim,
-    };
+    let batch = pipestream_search::pb::AddVectorsRequest::vectors_only(vectors, dim);
     client
         .add_vectors(tokio_stream::iter([batch]))
         .await

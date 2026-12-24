@@ -239,6 +239,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
         )?,
         patience,
         floor_prune,
+        prune_floor: exec.start.prune_floor,
     }];
     let (hits, mut stats) = crate::chunked::chunked_topk_batch(
         index,
@@ -309,6 +310,7 @@ async fn enqueue_coalesced_scan(
         floor_share_ppm: exec.start.floor_share_ppm,
         floor_greediness_ppm: exec.start.floor_greediness_ppm,
         floor_clamp_min: exec.start.floor_clamp_min,
+        prune_floor: exec.start.prune_floor,
         external: exec.external,
         publish: exec.publish,
         done: done_tx,

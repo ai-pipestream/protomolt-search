@@ -107,11 +107,7 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
     let batch = corpus.clone();
     tokio::spawn(async move {
         let _ = tx
-            .send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: batch,
-                dim: DIM as u32,
-            })
+            .send(AddVectorsRequest::vectors_only(batch, DIM as u32))
             .await;
     });
     let added = c

@@ -326,6 +326,10 @@ pub struct BatchQuery<'a> {
     /// Optional shared-floor candidate pruning policy for layer-0 walks
     /// (`VectorSearchOptions::floor_prune`); ignored by chunk scans.
     pub floor_prune: Option<crate::vector::FloorPruneSpec>,
+    /// A deterministic floor at or below the request's final `k`-th score
+    /// (`VectorSearchOptions::prune_floor`): a walk may prune against it,
+    /// and a chunk scan starts its floor there.
+    pub prune_floor: Option<f32>,
     /// The plan's mask routing and whole-set enumeration for a provider
     /// that chooses a filter regime; ignored by chunk scans.
     pub controls: crate::vector::SelectionControls,

@@ -148,11 +148,10 @@ async fn ingest_range(addr: &str, from: usize, to: usize) {
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
         let _ = tx
-            .send(AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                vectors: corpus[from * DIM..to * DIM].to_vec(),
-                dim: DIM as u32,
-            })
+            .send(AddVectorsRequest::vectors_only(
+                corpus[from * DIM..to * DIM].to_vec(),
+                DIM as u32,
+            ))
             .await;
     });
     let added = c

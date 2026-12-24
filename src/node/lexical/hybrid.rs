@@ -177,6 +177,7 @@ impl NodeServiceImpl {
             controls,
             patience,
             floor_prune,
+            prune_floor: None,
         }];
         let (hits, mut scan_stats) = crate::chunked::chunked_topk_batch(
             index,
