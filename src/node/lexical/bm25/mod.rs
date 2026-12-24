@@ -1,5 +1,6 @@
 //! BM25 term/phrase queries, rescoring, highlighting, and dictionary scans.
 
+use super::{leg_field_index, leg_field_name, leg_phrase_gate};
 use crate::node::*;
 
 mod dictionary;
@@ -160,7 +161,7 @@ impl NodeServiceImpl {
         let offset = self.config.slot_offset;
         let guard = read_shard(&self.state);
         guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
-        guard.check_query_analysis("body", req.analysis_fingerprint)?;
+        guard.check_query_analysis(leg_field_name(&req.field), req.analysis_fingerprint)?;
         let (_, visibility_columns_known) = filter_known_flags(
             guard.bm25.as_ref(),
             &[],
@@ -199,7 +200,7 @@ fn rescore_store(
         dfs: req.global_doc_frequencies.clone(),
     };
     // Route global ids to this shard's local range.
-    let local: Vec<u32> = guard
+    let mut local: Vec<u32> = guard
         .visible_candidate_slots(
             req.visibility.as_ref(),
             &req.candidate_ids,
@@ -209,7 +210,12 @@ fn rescore_store(
         .into_iter()
         .map(|slot| slot as u32)
         .collect();
-    let index = store.as_index();
+    let view = store.field_view(leg_field_index(store, &req.field)?);
+    let index = view.as_ref();
+    if let Some(phrase) = &req.phrase {
+        let gate = leg_phrase_gate(index, &req.field, &req.terms, phrase)?;
+        local.retain(|&slot| gate.passes(slot));
+    }
     let chain = store.resolve_chain(stage_specs);
     let stage_columns_known = chain
         .stages

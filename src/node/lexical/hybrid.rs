@@ -1,5 +1,6 @@
 //! Fused lexical/vector leg execution and hybrid shard scoring.
 
+use super::{leg_field_index, leg_field_name, leg_phrase_gate};
 use crate::node::*;
 
 /// Raw leg hits as `(global_doc_id, raw_score)`, score-descending.
@@ -30,6 +31,10 @@ pub(in crate::node) struct VectorLegControls {
 pub(in crate::node) struct LegCompute<'a> {
     pub(in crate::node) vector: &'a [f32],
     pub(in crate::node) terms: &'a [String],
+    /// The field the terms are scored in; empty is the body.
+    pub(in crate::node) bm25_field: &'a str,
+    /// The window the lexical leg's documents must hold.
+    pub(in crate::node) phrase: Option<&'a crate::pb::PhraseLeg>,
     pub(in crate::node) analysis_fingerprint: u64,
     pub(in crate::node) global_doc_count: u64,
     pub(in crate::node) global_total_doc_length: u64,
@@ -60,7 +65,7 @@ impl NodeServiceImpl {
     pub(in crate::node) fn compute_legs(&self, req: LegCompute<'_>) -> Result<LegResults, Status> {
         let guard = read_shard(&self.state);
         if !req.terms.is_empty() {
-            guard.check_query_analysis("body", req.analysis_fingerprint)?;
+            guard.check_query_analysis(leg_field_name(req.bm25_field), req.analysis_fingerprint)?;
         }
         guard.check_stats_epoch(req.expected_stats_epoch, req.expected_stats_incarnation)?;
         let (geo_columns_known, filter_columns_known) =
@@ -93,19 +98,7 @@ impl NodeServiceImpl {
         };
         let bm25_leg = match guard.bm25.as_ref() {
             Some(store) if req.k > 0 && !req.terms.is_empty() => {
-                let stats = bm25::CorpusStats {
-                    doc_count: req.global_doc_count,
-                    total_doc_length: req.global_total_doc_length,
-                    dfs: req.global_doc_frequencies.to_vec(),
-                };
-                self.bm25_leg(
-                    store,
-                    req.terms,
-                    &stats,
-                    req.params,
-                    doc_filter.as_ref(),
-                    req.k,
-                )?
+                self.bm25_leg(store, &req, doc_filter)?
             }
             _ => Vec::new(),
         };
@@ -203,27 +196,40 @@ impl NodeServiceImpl {
         Ok((leg, Some(proto_scan_stats(scan_stats))))
     }
 
-    /// The lexical leg: BM25 top-k gated by the same filter as the vector leg.
+    /// The lexical leg: BM25 top-k gated by the same filter as the vector
+    /// leg, and by the leg's own phrase.
     fn bm25_leg(
         &self,
         store: &Bm25Shard,
-        terms: &[String],
-        stats: &bm25::CorpusStats,
-        params: Bm25Params,
-        doc_filter: Option<&crate::filter::DocFilter<'_>>,
-        k: usize,
+        req: &LegCompute<'_>,
+        doc_filter: Option<crate::filter::DocFilter<'_>>,
     ) -> Result<RawLeg, Status> {
-        let index = store.as_index();
+        let view = store.field_view(leg_field_index(store, req.bm25_field)?);
+        let mut doc_filter = doc_filter;
+        if let Some(phrase) = req.phrase {
+            let gate = leg_phrase_gate(view.as_ref(), req.bm25_field, req.terms, phrase)?;
+            doc_filter
+                .get_or_insert_with(Default::default)
+                .phrase
+                .push(gate);
+        }
         let numeric_read = ShardNumericRead(store);
-        let filter = doc_filter.map(|f| (f, &numeric_read as &dyn crate::scorefn::NumericRead));
+        let filter = doc_filter
+            .as_ref()
+            .map(|f| (f, &numeric_read as &dyn crate::scorefn::NumericRead));
+        let stats = bm25::CorpusStats {
+            doc_count: req.global_doc_count,
+            total_doc_length: req.global_total_doc_length,
+            dfs: req.global_doc_frequencies.to_vec(),
+        };
         let docs = score_bm25_leg(
-            index,
-            terms,
-            stats,
-            params,
+            view.as_ref(),
+            req.terms,
+            &stats,
+            req.params,
             filter,
             self.config.block_max,
-            k,
+            req.k,
         );
         Ok(docs
             .into_iter()
@@ -282,6 +288,8 @@ impl NodeServiceImpl {
         let mut legs = self.compute_legs(LegCompute {
             vector: &req.vector,
             terms: &req.terms,
+            bm25_field: &req.bm25_field,
+            phrase: req.phrase.as_ref(),
             analysis_fingerprint: req.analysis_fingerprint,
             global_doc_count: req.global_doc_count,
             global_total_doc_length: req.global_total_doc_length,

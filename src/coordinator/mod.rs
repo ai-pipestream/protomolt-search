@@ -4,7 +4,6 @@ mod access;
 mod aggregate_fanout;
 mod aggregate_plan;
 mod boolean;
-mod boolean_phrase;
 mod boost;
 mod browse;
 mod builders;
@@ -31,6 +30,7 @@ mod lexical;
 mod lexical_context;
 mod lexical_fused;
 mod lexical_fused_plan;
+mod lexical_leg;
 mod lexical_reduce;
 mod lexical_round;
 #[cfg(test)]
@@ -43,6 +43,7 @@ mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
 mod phrase;
+mod phrase_clause;
 mod placement;
 mod query_progress;
 #[cfg(test)]
@@ -85,11 +86,11 @@ mod vector_fanout;
 mod vector_field_read_tests;
 mod vector_rows;
 
-pub(crate) use boolean_phrase::PhraseClause;
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
+pub(crate) use phrase_clause::PhraseClause;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
@@ -196,7 +197,6 @@ use query_progress::query_stream_revision;
 use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
-use results::leg_payloads;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
 use results::summed_tail_enumerated_rows;

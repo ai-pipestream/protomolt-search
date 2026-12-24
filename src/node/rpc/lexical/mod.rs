@@ -139,6 +139,8 @@ impl NodeServiceImpl {
                 let mut legs = service.compute_legs(LegCompute {
                     vector: &req.vector,
                     terms: &req.terms,
+                    bm25_field: &req.bm25_field,
+                    phrase: req.phrase.as_ref(),
                     analysis_fingerprint: req.analysis_fingerprint,
                     global_doc_count: req.global_doc_count,
                     global_total_doc_length: req.global_total_doc_length,

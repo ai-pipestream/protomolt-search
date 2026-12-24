@@ -3,8 +3,9 @@
 mod dispatch;
 
 use self::dispatch::LocalHybridReply;
-use super::hybrid_context::{HybridInput, HybridQuery, HybridRound};
+use super::hybrid_context::{HybridQuery, HybridRound};
 use super::hybrid_reduce::{finish_two_level, fuse_clustered_shard, hybrid_debug, GlobalHybrid};
+use super::lexical_leg::HybridText;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -45,10 +46,9 @@ impl CoordinatorServiceImpl {
             self.ensure_shard_vector_rows().await?;
         }
         let total_started = std::time::Instant::now();
-        let (terms, analysis_ms) = self.analyze_hybrid_input(input, true).await?;
-        let (hits, mut debug, stats_ms, exec) = self.hybrid_stats_rounds(query, &terms).await?;
+        let (text, analysis_ms) = self.analyze_hybrid_input(input, true).await?;
+        let (hits, mut debug, stats_ms, exec) = self.hybrid_stats_rounds(query, &text).await?;
         if let Some(debug) = debug.as_mut() {
-            debug.terms = terms;
             debug.analysis_ms = analysis_ms;
             debug.stats_ms = stats_ms;
             debug.total_ms = total_started.elapsed().as_secs_f32() * 1e3;
@@ -56,57 +56,20 @@ impl CoordinatorServiceImpl {
         Ok((hits, debug, exec))
     }
 
-    pub(super) async fn analyze_hybrid_input(
-        &self,
-        input: HybridInput<'_>,
-        omit_empty: bool,
-    ) -> Result<(Vec<String>, f32), Status> {
-        let mut terms = Vec::new();
-        if !input.pre_analyzed_terms().is_empty() {
-            for term in input.pre_analyzed_terms() {
-                if !(terms.contains(term) || omit_empty && term.is_empty()) {
-                    terms.push(term.clone());
-                }
-            }
-            return Ok((terms, 0.0));
-        }
-        let address = self.analysis_addr.clone().ok_or_else(|| {
-            Status::unavailable("no analysis backend configured on the coordinator (analysis_addr)")
-        })?;
-        let started = std::time::Instant::now();
-        let analyzed =
-            crate::analyzer::analyze_document(&address, input.text(), input.spec()).await?;
-        let ms = started.elapsed().as_secs_f32() * 1e3;
-        for (term, _, _) in analyzed.into_body().terms {
-            if !terms.contains(&term) {
-                terms.push(term);
-            }
-        }
-        Ok((terms, ms))
-    }
-
     async fn hybrid_stats_rounds(
         &self,
         query: HybridQuery<'_>,
-        terms: &[String],
+        text: &HybridText,
     ) -> Result<(Vec<HybridHit>, Option<HybridDebug>, f32, DenseScanExecution), Status> {
         let started = std::time::Instant::now();
-        let fingerprint = crate::analyzer::analysis_fingerprint(query.input().spec());
         if query.legs().fusion_mode == FusionMode::Decomposed {
             self.require_every_shard("decomposed hybrid")?;
         }
         let mut fresh = false;
         loop {
-            let (global, claims) = self.body_stats(terms, fresh).await?;
+            let (lexical, claims) = text.resolve(self, fresh).await?;
             let stats_ms = started.elapsed().as_secs_f32() * 1e3;
-            let round = HybridRound::new(
-                query,
-                terms,
-                fingerprint,
-                &global,
-                &claims,
-                self.node_addrs.len(),
-            )?;
+            let round = HybridRound::new(query, &lexical, &claims, self.node_addrs.len())?;
             let result = match query.legs().fusion_mode {
                 FusionMode::TwoLevel => self.fanout_hybrid_two_level(round).await,
                 FusionMode::Decomposed => self.fanout_hybrid_decomposed(round).await,
@@ -118,7 +81,12 @@ impl CoordinatorServiceImpl {
                     fresh = true;
                 }
                 Err(error) => return Err(error),
-                Ok((hits, debug, exec)) => return Ok((hits, debug, stats_ms, exec)),
+                Ok((hits, mut debug, exec)) => {
+                    if let Some(debug) = debug.as_mut() {
+                        debug.terms = lexical.terms;
+                    }
+                    return Ok((hits, debug, stats_ms, exec));
+                }
             }
         }
     }
