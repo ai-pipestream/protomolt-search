@@ -211,8 +211,14 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
+        // The plane has a record of a child once it took the split, whatever
+        // this node has written down since.
+        let is_taken = |placed: &PlacedShard| {
+            placed.split_action != 0
+                && record.is_some_and(|record| record.slot_offset == placed.slot_offset)
+        };
         let (generation, ready) = match &shard.placed {
-            Some(placed) => (placed.source_generation, placed.ready),
+            Some(placed) => (placed.source_generation, placed.ready || is_taken(placed)),
             None => (health.wal_generation, true),
         };
         let index_path = shard.node.config().index_path.clone();
@@ -300,18 +306,28 @@ impl NodeAgent {
     }
 
     /// Report every served shard but the children of a split that the plane
-    /// has not taken: it holds their ids for that split and takes no report
-    /// of them. A report that fails does not keep the others from the plane,
+    /// has not taken, and the source of one that it has: it holds the ids of
+    /// the first for that split, and the second is out of use. A report that fails does not keep the others from the plane,
     /// and the error names every one that did.
     pub async fn report_all(&self) -> Result<usize, String> {
-        let plan = self.plan().await?;
+        self.report_all_with(&self.plan().await?).await
+    }
+
+    pub(super) async fn report_all_with(&self, plan: &ClusterPlan) -> Result<usize, String> {
         let mut reported = 0;
         let mut failed = Vec::new();
         for shard_id in self.shard_ids() {
-            if self.awaits_its_split(&shard_id, &plan) {
+            if self.awaits_its_split(&shard_id, plan) {
                 continue;
             }
-            match self.report_shard_with(&shard_id, &plan).await {
+            if let Some(shard) = self.served(&shard_id) {
+                match self.is_replaced(&shard, plan) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => failed.push(error),
+                }
+            }
+            match self.report_shard_with(&shard_id, plan).await {
                 Ok(true) => reported += 1,
                 Ok(false) => {}
                 Err(error) => failed.push(error),

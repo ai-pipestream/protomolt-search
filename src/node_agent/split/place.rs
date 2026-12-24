@@ -14,6 +14,7 @@ use crate::pb::PlacementAction;
 use crate::replication::LiveChild;
 use crate::reshard::ChildImage;
 
+use super::super::files::{create_dir, move_to, remove_dir};
 use super::super::host::node_health;
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild};
 use super::Split;
@@ -152,25 +153,4 @@ fn is_free(dir: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
         Err(error) => Err(format!("read {}: {error}", dir.display())),
     }
-}
-
-fn create_dir(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("create {}: {error}", dir.display()))
-}
-
-/// Delete the directory at `dir`, if there is one.
-pub(super) fn remove_dir(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(dir) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(format!("remove {}: {error}", dir.display()))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Rename `from` to `to`; the split builds beside the shard directories,
-/// on their filesystem.
-fn move_to(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::rename(from, to)
-        .map_err(|error| format!("move {} to {}: {error}", from.display(), to.display()))
 }

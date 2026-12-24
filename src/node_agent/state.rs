@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::files::create_dir;
+
 /// The durable record of a dynamically placed shard
 /// (`<data-dir>/<shard_id>/placed.toml`): what the plan said when it was
 /// placed, the listener port it bound, and how far its bootstrap got —
@@ -57,7 +59,7 @@ impl PlacedShard {
     /// the old one, and the directory after.
     pub fn write(&self, dir: &Path) -> Result<(), String> {
         let text = toml::to_string(self).map_err(|e| format!("encode placed shard: {e}"))?;
-        publish_toml(dir, &Self::path(dir), &text, true)
+        publish_toml(dir, &Self::path(dir), &text)
     }
 }
 
@@ -128,6 +130,11 @@ pub struct SplitChild {
 pub struct SplitState {
     pub action_id: u64,
     pub shard_id: String,
+    /// The collection of the shard. Another collection's shard can have the
+    /// same name, and its plane counts its actions from one too. `None` in the
+    /// record of an earlier build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
     pub source_generation: u64,
     pub target_generation: u64,
     pub children: Vec<SplitChild>,
@@ -135,8 +142,10 @@ pub struct SplitState {
     pub built: bool,
     /// The live tail cursor into the children.
     pub live: Option<crate::replication::LiveReshardState>,
-    /// The source's ingest is fenced (re-applied after a restart).
+    /// The source's ingest is fenced; a start puts the fence up again before
+    /// it serves the source.
     pub fenced: bool,
+    /// The plane has taken the children, and the source is retired.
     pub completed: bool,
 }
 
@@ -151,7 +160,7 @@ impl SplitState {
 
     pub fn write(&self, dir: &Path) -> Result<(), String> {
         let text = toml::to_string(self).map_err(|e| format!("encode split state: {e}"))?;
-        publish_toml(dir, &Self::path(dir), &text, false)
+        publish_toml(dir, &Self::path(dir), &text)
     }
 
     /// The children's ids, joined for a message.
@@ -162,6 +171,38 @@ impl SplitState {
             .collect::<Vec<_>>()
             .join(" and ")
     }
+
+    pub(super) fn is_of(&self, collection: &str) -> bool {
+        is_of(&self.collection, collection)
+    }
+
+    /// Whether this split has not ended, and is one of the shard in
+    /// `collection` that is served here now: a `placed` one can have got the
+    /// name later, from a merge, and is of another generation then.
+    pub(super) fn is_open_for(&self, collection: &str, placed: Option<&PlacedShard>) -> bool {
+        !self.completed
+            && self.is_of(collection)
+            && placed.is_none_or(|placed| placed.source_generation == self.source_generation)
+    }
+
+    /// What the source's fence says to a client that writes.
+    pub(super) fn fence(&self) -> String {
+        format!(
+            "shard {:?} is splitting into {} (action {}); retry against the new topology",
+            self.shard_id,
+            self.child_names(),
+            self.action_id
+        )
+    }
+}
+
+fn is_of(stated: &Option<String>, collection: &str) -> bool {
+    stated.as_ref().is_none_or(|stated| stated == collection)
+}
+
+/// The directory of the split of `shard_id`.
+pub(super) fn split_dir(data_dir: &Path, shard_id: &str) -> PathBuf {
+    data_dir.join(format!("{shard_id}.split"))
 }
 
 /// A TOML record at `path`; `None` when there is none.
@@ -176,29 +217,76 @@ fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
         .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-/// Write `text` beside `path` and rename it into place, then sync the
-/// directory; with `sync_file` the file's bytes are synced before the
-/// rename.
-fn publish_toml(dir: &Path, path: &Path, text: &str, sync_file: bool) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+/// Write `text` beside `path` in `dir`, sync it, rename it into place, and
+/// sync the directory.
+fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    if !dir.exists() {
+        create_dir(dir)?;
+        crate::postings::fsync_parent(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    if sync_file {
-        use std::io::Write;
-        let mut file =
-            std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    } else {
-        std::fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    }
+    let mut file =
+        std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("publish {}: {e}", path.display()))?;
     crate::postings::fsync_parent(path).map_err(|e| format!("fsync {}: {e}", path.display()))
 }
 
-/// The marker a split leaves for a configured source it retired.
-pub(super) fn retired_marker(data_dir: &Path, shard_id: &str) -> PathBuf {
-    data_dir.join("retired").join(shard_id)
+/// The marker a split leaves for a configured source it retired
+/// (`<data-dir>/retired/<shard_id>`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RetiredShard {
+    action_id: u64,
+    /// As in [`SplitState`].
+    collection: Option<String>,
+    children: String,
+}
+
+/// How the marker of an earlier build starts, which is a line of text.
+const RETIRED_TEXT: &str = "split by action ";
+
+impl RetiredShard {
+    pub(super) fn path(data_dir: &Path, shard_id: &str) -> PathBuf {
+        data_dir.join("retired").join(shard_id)
+    }
+
+    pub(super) fn by(split: &SplitState) -> Self {
+        Self {
+            action_id: split.action_id,
+            collection: split.collection.clone(),
+            children: split.child_names(),
+        }
+    }
+
+    pub(super) fn load(data_dir: &Path, shard_id: &str) -> Result<Option<Self>, String> {
+        let path = Self::path(data_dir, shard_id);
+        match std::fs::read_to_string(&path) {
+            Ok(text) if text.starts_with(RETIRED_TEXT) => Ok(Some(Self::default())),
+            _ => load_toml(&path),
+        }
+    }
+
+    pub(super) fn write(&self, data_dir: &Path, shard_id: &str) -> Result<(), String> {
+        let text = toml::to_string(self).map_err(|e| format!("encode retired shard: {e}"))?;
+        let path = Self::path(data_dir, shard_id);
+        publish_toml(&data_dir.join("retired"), &path, &text)
+    }
+
+    pub(super) fn is_of(&self, collection: &str) -> bool {
+        is_of(&self.collection, collection)
+    }
+
+    /// What the shard's fence says to a client that writes.
+    pub(super) fn fence(&self, shard_id: &str) -> String {
+        let split = match self.children.as_str() {
+            "" => "was split".to_string(),
+            children => format!("was split into {children} (action {})", self.action_id),
+        };
+        format!("shard {shard_id:?} {split} and is retired; retry against the new topology")
+    }
 }

@@ -13,8 +13,9 @@ use crate::pb::{
     ShardReplicaState,
 };
 
+use super::files::remove_dir;
 use super::host::{node_health, rows_of};
-use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
+use super::{NodeAgent, PlacedShard, SplitState, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 
 /// What one completion attempt came to.
 enum Completion {
@@ -275,8 +276,22 @@ impl NodeAgent {
             }
         };
         match removed {
-            Some(shard) => self.remove_placed(shard, shard_id).await.map(Some),
+            Some(shard) => {
+                self.forget_split(shard_id)?;
+                self.remove_placed(shard, shard_id).await.map(Some)
+            }
             None => Ok(None),
+        }
+    }
+
+    /// Delete the record of a split of `shard_id`, which has ended without its
+    /// source. A copy that a later plan places here is not part of it.
+    fn forget_split(&self, shard_id: &str) -> Result<(), String> {
+        let dir = self.split_dir(shard_id);
+        let ours = |state: SplitState| state.is_of(&self.inner.config.collection);
+        match SplitState::load(&dir)?.is_some_and(ours) {
+            true => remove_dir(&dir),
+            false => Ok(()),
         }
     }
 }
