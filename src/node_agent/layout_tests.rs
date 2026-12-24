@@ -285,3 +285,55 @@ fn the_slot_limit_step_refuses_the_old_layout() {
     assert_eq!(file_sizes(&dir), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A shard named like a root takes everything under it along when it
+/// moves aside: no other shard may move there before it has.
+#[test]
+fn nothing_moves_into_a_shard_named_like_a_root() {
+    for (id, collection) in [("collection", "books"), ("unnamed", "")] {
+        let dir = data_dir("into-a-root-name");
+        for name in [id, "s0"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            placement(name, collection).write(&dir.join(name)).unwrap();
+        }
+        let error = super::check_data_dir_layout(&dir).unwrap_err();
+        assert!(!error.contains("With the node stopped"), "{id}: {error}");
+        // The documented step for it, then the printed one for the other.
+        let shards = super::collection_root(&dir, collection)
+            .unwrap()
+            .join("shards");
+        std::fs::rename(dir.join(id), dir.join("aside")).unwrap();
+        std::fs::create_dir_all(&shards).unwrap();
+        std::fs::rename(dir.join("aside"), shards.join(id)).unwrap();
+        let error = super::check_data_dir_layout(&dir).unwrap_err();
+        run_shell(&printed_commands(&error));
+        assert_eq!(super::check_data_dir_layout(&dir), Ok(()), "{id}");
+        for name in [id, "s0"] {
+            assert!(shards.join(name).join("placed.toml").is_file(), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Split staging and the markers count through a link too: a marker left
+/// out lets the split-out shard serve again.
+#[test]
+fn links_to_split_staging_and_markers_are_listed() {
+    for name in ["s0.split", "retired"] {
+        let dir = data_dir("linked-staging");
+        let other = data_dir("linked-staging-other-disk");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, dir.join(name)).unwrap();
+        let error = super::check_data_dir_layout(&dir).unwrap_err();
+        let line = format!(
+            "{}: a link to a directory of the old layout",
+            dir.join(name).display()
+        );
+        assert!(error.contains(&line), "{error}");
+        let _ = (
+            std::fs::remove_dir_all(&dir),
+            std::fs::remove_dir_all(&other),
+        );
+    }
+}

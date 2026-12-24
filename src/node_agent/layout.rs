@@ -56,9 +56,11 @@ pub fn check_data_dir_layout(data_dir: &Path) -> Result<(), String> {
 /// `found` with each move that is not certain turned into an entry
 /// without a command: a directory whose name is not the shard id its
 /// record holds (a copy such as `backup-s0`), a target already on disk,
-/// and a target that more than one entry would move to. Run as printed,
-/// the second `mv` onto one target puts the first directory in service
-/// and the second inside it.
+/// a target that more than one entry would move to, and a target inside
+/// an entry that has no command (a shard named like a root). Run as
+/// printed, the second `mv` onto one target puts the first directory in
+/// service and the second inside it, and a shard moved into another one
+/// leaves with it.
 fn only_certain_moves(found: Vec<Found>) -> Vec<Found> {
     let mut targets = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
     for item in &found {
@@ -66,13 +68,20 @@ fn only_certain_moves(found: Vec<Found>) -> Vec<Found> {
             targets.entry(to.clone()).or_default().push(from.clone());
         }
     }
+    let left: Vec<PathBuf> = found
+        .iter()
+        .filter_map(|item| match item {
+            Found::Unknown { path, .. } => Some(path.clone()),
+            Found::Move { .. } => None,
+        })
+        .collect();
     found
         .into_iter()
         .map(|item| {
             let Found::Move { from, to } = item else {
                 return item;
             };
-            match uncertain(&from, &to, &targets[&to]) {
+            match uncertain(&from, &to, &targets[&to], &left) {
                 Some(why) => Found::Unknown { path: from, why },
                 None => Found::Move { from, to },
             }
@@ -81,12 +90,19 @@ fn only_certain_moves(found: Vec<Found>) -> Vec<Found> {
 }
 
 /// Why the move of `from` to `to` is not certain, if it is not.
-fn uncertain(from: &Path, to: &Path, claimants: &[PathBuf]) -> Option<String> {
+fn uncertain(from: &Path, to: &Path, claimants: &[PathBuf], left: &[PathBuf]) -> Option<String> {
     let shard_id = to.file_name()?.to_string_lossy();
     if from.file_name()?.to_string_lossy() != shard_id {
         return Some(format!(
             "its placed.toml names shard {shard_id:?}, not the directory's own name; it may be \
              a copy of that shard"
+        ));
+    }
+    if let Some(outer) = left.iter().find(|path| to.starts_with(path)) {
+        return Some(format!(
+            "its new place {} is inside {}, which has to move first",
+            to.display(),
+            outer.display()
         ));
     }
     if std::fs::symlink_metadata(to).is_ok() {
