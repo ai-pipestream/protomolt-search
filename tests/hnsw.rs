@@ -69,3 +69,5 @@ mod tail_and_patience;
 mod stream_profile;
 #[path = "hnsw/stream_share.rs"]
 mod stream_share;
+#[path = "hnsw/profile_data.rs"]
+mod profile_data;

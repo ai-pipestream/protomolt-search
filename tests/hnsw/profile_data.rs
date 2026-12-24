@@ -1,0 +1,166 @@
+//! Data for the stream measurements: random unit rows or rows read from a
+//! headerless little-endian `f32` file, placed on shards evenly or by
+//! nearest seed row, with shard images cached on disk.
+//!
+//! - `PROFILE_VECTORS`: path of the `f32` file (unset: random unit rows).
+//! - `PROFILE_OFFSET`: first row read for the corpus (default 0).
+//! - `PROFILE_QUERY_OFFSET`: first row read for queries (default: just
+//!   past the corpus), so queries are held out.
+//! - `PROFILE_PLACEMENT`: `even` (default) or `clustered`: each row goes
+//!   to the shard whose seed row it scores highest against, so a query's
+//!   best rows crowd onto few shards.
+//! - `PROFILE_CACHE`: directory for shard images, reused when present.
+
+use super::*;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn read_rows(path: &str, first: usize, n: usize, dim: usize) -> Vec<f32> {
+    let mut file = File::open(path).unwrap();
+    file.seek(SeekFrom::Start((first * dim * 4) as u64))
+        .unwrap();
+    let mut bytes = vec![0u8; n * dim * 4];
+    file.read_exact(&mut bytes).unwrap();
+    bytes
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
+/// The corpus as shards: the rows in shard order and where each shard
+/// starts, plus the queries. `seed` picks the random rows when no file is
+/// named.
+pub(crate) struct ProfileData {
+    pub(crate) dim: usize,
+    pub(crate) corpus: Vec<f32>,
+    /// Row index where each shard starts; one more entry than shards.
+    pub(crate) starts: Vec<usize>,
+    pub(crate) queries: Vec<f32>,
+    pub(crate) label: String,
+}
+
+impl ProfileData {
+    pub(crate) fn load(shards: usize, rows: usize, queries_n: usize, seed: u64) -> Self {
+        let dim = env_usize("PROFILE_DIM", 32);
+        let total = shards * rows;
+        let (corpus, queries, source) = match std::env::var("PROFILE_VECTORS") {
+            Ok(path) => {
+                let first = env_usize("PROFILE_OFFSET", 0);
+                let q_first = env_usize("PROFILE_QUERY_OFFSET", first + total);
+                (
+                    read_rows(&path, first, total, dim),
+                    read_rows(&path, q_first, queries_n, dim),
+                    format!("{path} rows {first}.."),
+                )
+            }
+            Err(_) => (
+                unit_vectors(total, dim, seed),
+                unit_vectors(queries_n, dim, seed + 1),
+                "random unit rows".into(),
+            ),
+        };
+        let placement = std::env::var("PROFILE_PLACEMENT").unwrap_or_else(|_| "even".into());
+        let (corpus, starts) = if placement == "clustered" {
+            clustered(&corpus, dim, shards)
+        } else {
+            (corpus, (0..=shards).map(|s| s * rows).collect())
+        };
+        let label = format!("{source}, {placement} placement, {dim} dims");
+        Self {
+            dim,
+            corpus,
+            starts,
+            queries,
+            label,
+        }
+    }
+
+    pub(crate) fn shard_rows(&self, shard: usize) -> &[f32] {
+        &self.corpus[self.starts[shard] * self.dim..self.starts[shard + 1] * self.dim]
+    }
+
+    /// The shard's image, from the cache when it holds one.
+    pub(crate) fn shard_index(&self, shard: usize) -> VectorIndex {
+        let rows = self.shard_rows(shard);
+        let cached = std::env::var("PROFILE_CACHE").ok().map(|dir| {
+            let key = format!(
+                "{:016x}-{}-{shard}.hnsw",
+                fingerprint(rows),
+                rows.len() / self.dim
+            );
+            PathBuf::from(dir).join(key)
+        });
+        if let Some(path) = cached.as_ref().filter(|p| p.exists()) {
+            return VectorIndex::load(HNSW, path).unwrap();
+        }
+        let mut index = VectorIndex::create(HNSW, self.dim, 8).unwrap();
+        index.add(rows, self.dim).unwrap();
+        index.prepare().unwrap();
+        if let Some(path) = cached {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            index.write(&path).unwrap();
+        }
+        index
+    }
+
+    /// The exact top `k` row ids (positions in shard order) for `query`.
+    pub(crate) fn exact_top(&self, query: &[f32], k: usize) -> Vec<(u64, f32)> {
+        use rayon::prelude::*;
+        let mut scored: Vec<(u64, f32)> = self
+            .corpus
+            .par_chunks_exact(self.dim)
+            .enumerate()
+            .map(|(i, row)| (i as u64, pipestream_search::exact_vectors::dot(row, query)))
+            .collect();
+        scored.par_sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        scored.truncate(k);
+        scored
+    }
+}
+
+/// A cheap fingerprint of a shard's rows, for the cache key.
+fn fingerprint(rows: &[f32]) -> u64 {
+    let step = (rows.len() / 4096).max(1);
+    rows.iter()
+        .step_by(step)
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// Rows regrouped so each shard holds the rows nearest its seed row (the
+/// first row of each `len / shards` stretch).
+fn clustered(corpus: &[f32], dim: usize, shards: usize) -> (Vec<f32>, Vec<usize>) {
+    let n = corpus.len() / dim;
+    let seeds: Vec<&[f32]> = (0..shards)
+        .map(|s| &corpus[(s * n / shards) * dim..(s * n / shards + 1) * dim])
+        .collect();
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); shards];
+    for (i, row) in corpus.chunks_exact(dim).enumerate() {
+        let best = (0..shards)
+            .max_by(|&a, &b| {
+                let sa = pipestream_search::exact_vectors::dot(row, seeds[a]);
+                let sb = pipestream_search::exact_vectors::dot(row, seeds[b]);
+                sa.total_cmp(&sb)
+            })
+            .unwrap();
+        groups[best].push(i);
+    }
+    let mut out = Vec::with_capacity(corpus.len());
+    let mut starts = vec![0];
+    for group in groups {
+        for i in group {
+            out.extend_from_slice(&corpus[i * dim..(i + 1) * dim]);
+        }
+        starts.push(out.len() / dim);
+    }
+    (out, starts)
+}

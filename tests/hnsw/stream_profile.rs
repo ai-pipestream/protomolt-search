@@ -40,17 +40,6 @@ fn route() -> String {
     std::env::var("PROFILE_ROUTE").unwrap_or_else(|_| "both".into())
 }
 
-fn exact_top(corpus: &[f32], dim: usize, query: &[f32], k: usize) -> Vec<(u64, f32)> {
-    let mut scored: Vec<(u64, f32)> = corpus
-        .chunks_exact(dim)
-        .enumerate()
-        .map(|(i, row)| (i as u64, pipestream_search::exact_vectors::dot(row, query)))
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    scored.truncate(k);
-    scored
-}
-
 fn build_shard(rows: &[f32], dim: usize) -> VectorIndex {
     let mut index = VectorIndex::create(HNSW, dim, 8).unwrap();
     index.add(rows, dim).unwrap();
@@ -90,9 +79,6 @@ fn stream_profile_provider() {
         let (mut unary_ms, mut stream_ms) = (0.0, 0.0);
         let (mut scored, mut emitted, mut batches, mut polls) = (0usize, 0usize, 0usize, 0usize);
         let mut same = 0;
-        let mut first: Vec<Vec<u64>> = Vec::new();
-        let (mut varied, mut rows_changed, mut floors_sent, mut max_shard) =
-            (0usize, 0usize, 0u64, 0u64);
         for pass in 0..2 {
             for q in queries.chunks_exact(dim) {
                 let started = Instant::now();
@@ -187,26 +173,29 @@ async fn stream_profile_fleet() {
     let queries_n = env_usize("PROFILE_QUERIES", 30);
     let shards = env_usize("PROFILE_SHARDS", 8);
     let route = route();
-    let corpus = unit_vectors(shards * rows, dim, 0x5EED_0003);
+    let data = super::profile_data::ProfileData::load(shards, rows, queries_n, 0x5EED_0003);
+    let dim = data.dim;
     let built = Instant::now();
     let mut addrs = Vec::new();
     for shard in 0..shards {
-        let index = build_shard(&corpus[shard * rows * dim..(shard + 1) * rows * dim], dim);
+        let index = data.shard_index(shard);
         let config = NodeConfig {
             vector_embedding: pipestream_search::harness::test_embedding(dim),
-            slot_offset: (shard * rows) as u64,
+            slot_offset: data.starts[shard] as u64,
             ..Default::default()
         };
         addrs.push(start_node(index, config).await.0);
     }
+    let sizes: Vec<usize> = data.starts.windows(2).map(|w| w[1] - w[0]).collect();
     println!(
-        "{shards} shards of {rows} rows, {dim} dims, built in {:.1} s, route {route}",
+        "{shards} shards {sizes:?}, {}, ready in {:.1} s, route {route}",
+        data.label,
         built.elapsed().as_secs_f64()
     );
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_stream_search(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-    let queries = unit_vectors(queries_n, dim, 0x5EED_0004);
+    let queries = data.queries.clone();
     for k in env_ks() {
         let filters = RequestFilters {
             floor_prune: Some(true),
@@ -226,10 +215,7 @@ async fn stream_profile_fleet() {
         for pass in 0..2 {
             for (qi, q) in queries.chunks_exact(dim).enumerate() {
                 let exact: HashSet<u64> = if pass == 1 {
-                    exact_top(&corpus, dim, q, k)
-                        .into_iter()
-                        .map(|(id, _)| id)
-                        .collect()
+                    data.exact_top(q, k).into_iter().map(|(id, _)| id).collect()
                 } else {
                     HashSet::new()
                 };

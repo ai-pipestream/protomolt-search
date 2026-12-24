@@ -77,3 +77,78 @@ fn stream_profile_share() {
         }
     }
 }
+
+/// Not a test of behavior: the most a live cutoff can save one shard. The
+/// shard holds `PROFILE_ROWS` of a fleet of `PROFILE_SHARDS` such shards;
+/// its stream starts with the exact global `k`-th as the live floor (an
+/// oracle no fleet has), and the walk prunes against it only when
+/// `PROTOMOLT_TRIAL_LIVE_PRUNE_G` is set. Prints rows scored, rows sent
+/// and recall of the shard's true share, against no floor at all.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn stream_profile_oracle() {
+    use pipestream_search::vector::{FloorPruneSpec, VectorStreamBatch, VectorStreamControl};
+    let rows = env_usize("PROFILE_ROWS", 125_000);
+    let shards = env_usize("PROFILE_SHARDS", 8);
+    let queries_n = env_usize("PROFILE_QUERIES", 20);
+    let data = super::profile_data::ProfileData::load(shards, rows, queries_n, 0x5EED_0021);
+    let dim = data.dim;
+    let index = data.shard_index(0);
+    let shard_end = data.starts[1];
+    let queries = data.queries.clone();
+    println!("shard 0 ({shard_end} rows) of {shards}, {}", data.label);
+    println!("k | floor | rows scored | rows sent | ms | recall of shard share");
+    for k in [100usize, 1_000, 10_000] {
+        for oracle in [false, true] {
+            let (mut scored, mut sent, mut ms, mut recall) = (0usize, 0usize, 0.0, 0.0);
+            for q in queries.chunks_exact(dim) {
+                let all = data.exact_top(q, k);
+                let kth = all[k - 1].1;
+                let share: HashSet<i64> = all
+                    .iter()
+                    .filter(|(i, _)| (*i as usize) < shard_end)
+                    .map(|(i, _)| *i as i64)
+                    .collect();
+                let mut options = VectorSearchOptions::new()
+                    .with_candidate_depth(k)
+                    .with_floor_prune(FloorPruneSpec {
+                        enabled: true,
+                        floor_k: k,
+                        share_ppm: 1_000_000 / shards as u32,
+                        greediness_ppm: 0,
+                        clamp_min: env_usize("PROFILE_CLAMP_MIN", 16),
+                    });
+                if oracle {
+                    options = options.with_initial_threshold(kth.next_down());
+                }
+                let mut got = HashSet::new();
+                let started = Instant::now();
+                let summary = index
+                    .try_search_streaming_controlled(
+                        q,
+                        options,
+                        |b: &VectorStreamBatch<'_>| {
+                            got.extend(b.slots.iter().copied());
+                            VectorStreamControl::Continue
+                        },
+                        || VectorStreamControl::Continue,
+                    )
+                    .unwrap();
+                ms += started.elapsed().as_secs_f64() * 1e3;
+                scored += summary.units_scanned;
+                sent += summary.emitted;
+                let found = share.iter().filter(|s| got.contains(s)).count();
+                recall += found as f64 / share.len().max(1) as f64;
+            }
+            let n = queries_n as f64;
+            println!(
+                "{k} | {} | {:.0} | {:.0} | {:.2} | {:.4}",
+                if oracle { "exact global k-th" } else { "none" },
+                scored as f64 / n,
+                sent as f64 / n,
+                ms / n,
+                recall / n
+            );
+        }
+    }
+}
