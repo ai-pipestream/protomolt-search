@@ -331,17 +331,8 @@ impl ForwardState {
             summary.coverage,
             summary.issues.clone(),
         )?;
-        let space = summary.score_space(format_args!("relay: child {shard}"))?;
-        match (self.scoring_fingerprint.as_deref(), space) {
-            (Some(expected), Some(space)) if expected != space => {
-                return Err(Status::failed_precondition(format!(
-                    "relay: child {shard} vector scoring fingerprint {space} differs from \
-                     {expected}"
-                )));
-            }
-            (None, Some(space)) => self.scoring_fingerprint = Some(space.to_owned()),
-            _ => {}
-        }
+        let told = format_args!("relay: child {shard}");
+        summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         self.known.merge(
             shard,
             self.mask.as_ref(),
@@ -370,7 +361,7 @@ impl ForwardState {
             || summary.emitted > 0
             || summary.blocks_scanned > 0
             || summary.fp32_rows_scored > 0;
-        if nonempty && summary.parts_total == 0 {
+        if nonempty && summary.parts_total == 0 && !summary.no_scan_finished() {
             self.totals.missing_parts = true;
         }
         if summary.parts_skipped > summary.parts_total {

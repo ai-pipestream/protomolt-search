@@ -216,3 +216,42 @@ fn a_summary_names_its_score_space_unless_no_shard_under_it_finished() {
         );
     }
 }
+
+/// Summaries are held to the first score space one of them names; one that
+/// names none changes nothing.
+#[test]
+fn summaries_that_name_two_score_spaces_are_refused() {
+    let named = |space: &str| crate::pb::StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        scoring_fingerprint: space.into(),
+        ..Default::default()
+    };
+    let nameless = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Warn as i32,
+        coverage: Some(crate::pb::QueryCoverage {
+            shards_planned: 1,
+            ..Default::default()
+        }),
+        issues: vec![QueryIssue::default()],
+        ..Default::default()
+    };
+    let mut joined = None;
+    nameless.join_score_space("shard 0", &mut joined).unwrap();
+    assert_eq!(joined, None);
+    named("first")
+        .join_score_space("shard 1", &mut joined)
+        .unwrap();
+    named("first")
+        .join_score_space("shard 2", &mut joined)
+        .unwrap();
+    nameless.join_score_space("shard 3", &mut joined).unwrap();
+    let refusal = named("second")
+        .join_score_space("shard 4", &mut joined)
+        .unwrap_err();
+    assert_eq!(refusal.code(), Code::FailedPrecondition);
+    assert_eq!(
+        refusal.message(),
+        "shard 4 vector scoring fingerprint second differs from first"
+    );
+    assert_eq!(joined.as_deref(), Some("first"));
+}

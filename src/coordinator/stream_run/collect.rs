@@ -224,16 +224,8 @@ impl StreamRun<'_> {
             summary.issues.clone(),
         )?;
         if !self.query.collapse {
-            let space = summary.score_space(format_args!("shard {shard}"))?;
-            match (self.scoring_fingerprint.as_deref(), space) {
-                (Some(expected), Some(space)) if expected != space => {
-                    return Err(Status::failed_precondition(format!(
-                        "shard {shard} vector scoring fingerprint {space} differs from {expected}"
-                    )));
-                }
-                (None, Some(space)) => self.scoring_fingerprint = Some(space.to_owned()),
-                _ => {}
-            }
+            let told = format_args!("shard {shard}");
+            summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         }
         Ok(())
     }
