@@ -162,3 +162,38 @@ async fn vectors_can_follow_a_deferred_tail_and_then_seal() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// A shard whose vector index is outside its catalog cannot seal vectors.
+/// Documents sealed without them would leave a shard that does not open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_refused_for_its_vector_index_seals_nothing() {
+    let fixture = Fixture::new();
+    let vector = Some(fixture.vector.clone());
+    fixture.append("sealed", vector.clone()).await;
+    fixture.node.flush_index().unwrap();
+    fixture.append("in the tail", vector).await;
+    {
+        let mut guard = write_shard(&fixture.node.state);
+        let backend = guard.index.as_ref().unwrap().backend_config().unwrap();
+        guard.index = Some(VectorIndex::from_backend_config(DIM, &backend).unwrap());
+    }
+
+    let refused = [
+        fixture.node.flush_index().map(|_| ()),
+        fixture.node.seal_tail().map(|_| ()),
+    ];
+    assert_eq!(fixture.sealed_rows(), 1, "the catalog is as it was");
+    for refused in refused {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.message().contains("outside its segment catalog"),
+            "{refused}"
+        );
+    }
+    let config = fixture.config.clone();
+    let directory = fixture.crash();
+    let reopened = NodeServiceImpl::open(config, None).unwrap();
+    assert_eq!(physical_rows(&read_shard(&reopened.state)), 1);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&directory);
+}

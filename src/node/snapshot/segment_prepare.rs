@@ -284,3 +284,25 @@ fn open_retained(
     .map_err(Status::failed_precondition)?;
     Ok(retained)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::EMBEDDED_TURBOVEC;
+
+    /// A shard that took such an image would not open again.
+    #[test]
+    fn an_image_with_rows_outside_the_catalog_is_not_installed() {
+        const DIM: usize = 8;
+        let missing = std::env::temp_dir().join(format!("no-catalog-{}", std::process::id()));
+        let set = Arc::new(OpenedSegmentSet::open(missing).unwrap());
+        let rows = crate::harness::unit_vectors(8, DIM, 3);
+        let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, DIM, 4, &rows).unwrap();
+        let mut image = VectorIndex::from_backend_config(DIM, &backend).unwrap();
+        image.add(&rows, DIM).unwrap();
+
+        let refused = open_index(&set, Some(image)).err();
+        let refused = refused.expect("the image holds rows of no segment");
+        assert!(refused.message().contains("holds 8 rows"), "{refused}");
+    }
+}
