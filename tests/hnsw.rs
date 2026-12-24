@@ -67,3 +67,5 @@ mod stream_top_rows;
 mod tail_and_patience;
 #[path = "hnsw/stream_profile.rs"]
 mod stream_profile;
+#[path = "hnsw/stream_share.rs"]
+mod stream_share;
