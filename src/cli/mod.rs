@@ -52,7 +52,7 @@ pub(crate) fn set_slot_limit(args: &[String]) -> Result<(), Box<dyn std::error::
     };
     let placed = pipestream_search::node_agent::set_placed_slot_limit(&data_dir, &shard, limit)?;
     println!(
-        "placed shard {:?}: ids {}..{limit}; the next start checks the ids it holds",
+        "placed shard {:?}: ids {}..{limit}, at or above the rows its catalog has sealed",
         placed.shard_id, placed.slot_offset
     );
     Ok(())

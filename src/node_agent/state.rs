@@ -61,8 +61,9 @@ impl PlacedShard {
 /// node agent stopped; the agent rewrites `placed.toml` while it runs.
 /// Refused, by name, when the shard has no record under `data_dir`, when
 /// the limit is not above its offset, or when it already states a
-/// different limit (a split is what changes a limit). The next open
-/// refuses a limit below the ids the shard holds.
+/// different limit (a split is what changes a limit), and when the limit
+/// is below the ids the shard's catalog has sealed
+/// ([`crate::node::rows_on_disk`]): the next open would refuse it.
 pub fn set_placed_slot_limit(
     data_dir: &Path,
     shard_id: &str,
@@ -92,11 +93,12 @@ pub fn set_placed_slot_limit(
         }
         None => {}
     }
+    let rows = crate::node::rows_on_disk(&dir.join("shard"))?;
     crate::slot_range::check_reported(
         &format!("placed shard {shard_id:?}"),
         placed.slot_offset,
         Some(slot_limit),
-        0,
+        rows,
     )?;
     placed.slot_limit = Some(slot_limit);
     placed.write(&dir)?;

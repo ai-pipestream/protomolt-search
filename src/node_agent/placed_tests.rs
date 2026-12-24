@@ -48,6 +48,16 @@ fn data_dir(name: &str) -> PathBuf {
 }
 
 fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent {
+    agent_with(data_dir, base, configured, NodeConfig::default())
+}
+
+/// [`agent`], placing shards from `template`.
+fn agent_with(
+    data_dir: &Path,
+    base: u16,
+    configured: Vec<ServedShard>,
+    template: NodeConfig,
+) -> NodeAgent {
     let config = NodeAgentConfig {
         node_id: "a".to_string(),
         control_addr: "http://127.0.0.1:1".to_string(),
@@ -62,7 +72,7 @@ fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent 
         reconcile_ms: 10_000,
         lag_bound: 0,
         scan_parallel: 1,
-        template: NodeConfig::default(),
+        template,
         phrase_index: None,
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
@@ -265,6 +275,75 @@ async fn an_unlimited_placed_shard_gets_a_limit_from_the_offline_step() {
     .unwrap()
     .into_inner();
     assert_eq!(health.slot_limit, Some(8192));
+    after.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The offline step counts the ids a placed shard's catalog has sealed
+/// and refuses a limit below them by name. Rows logged after the last
+/// flush do not count: the open cuts them. The limit at exactly the
+/// sealed ids is taken, and the reopened shard serves under it.
+#[tokio::test]
+async fn the_offline_step_refuses_a_limit_below_the_ids_on_disk() {
+    use crate::pb::node_service_client::NodeServiceClient;
+    use crate::pb::{AddDocumentsRequest, FlushRequest};
+
+    let dir = data_dir("limit-below-rows");
+    let base = free_port_run();
+    let (analysis, _analysis_server) = crate::harness::mock_analysis::start_mock_analysis().await;
+    let template = NodeConfig {
+        analysis_addr: Some(analysis),
+        ..NodeConfig::default()
+    };
+    let before = agent_with(&dir, base, Vec::new(), template.clone());
+    let placed = PlacedShard {
+        shard_id: "old".to_string(),
+        slot_offset: 4096,
+        ..Default::default()
+    };
+    before.serve_placed(placed).await.unwrap();
+    let mut client = NodeServiceClient::connect(format!("http://127.0.0.1:{base}"))
+        .await
+        .unwrap();
+    let documents = |count: usize| {
+        let batch: Vec<AddDocumentsRequest> = (0..count)
+            .map(|i| AddDocumentsRequest {
+                text: format!("alpha beta {i}"),
+                ..Default::default()
+            })
+            .collect();
+        tokio_stream::iter(batch)
+    };
+    // Three rows sealed by a flush, two more only in the log.
+    client.add_documents(documents(3)).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    client.add_documents(documents(2)).await.unwrap();
+    drop(client);
+    before.stop();
+    drop(before);
+    eventually("the stopped agent's listener closes", || tcp_free(base)).await;
+
+    let set = super::set_placed_slot_limit;
+    let err = set(&dir, "old", 4098).unwrap_err();
+    assert!(
+        err.contains("it holds ids 4096..4099, past its slot limit 4098"),
+        "{err}"
+    );
+    let placed = PlacedShard::load(&dir.join("old")).unwrap().unwrap();
+    assert_eq!(placed.slot_limit, None, "a refused limit is not written");
+    assert_eq!(set(&dir, "old", 4099).unwrap().slot_limit, Some(4099));
+
+    let after = agent_with(&dir, base, Vec::new(), template);
+    assert_eq!(after.open_placed().await.unwrap(), ["old"]);
+    let node = after.served("old").expect("served").node;
+    let health = crate::pb::node_service_server::NodeService::health(
+        &node,
+        tonic::Request::new(crate::pb::HealthRequest {}),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert_eq!((health.slot_limit, health.document_slots), (Some(4099), 3));
     after.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

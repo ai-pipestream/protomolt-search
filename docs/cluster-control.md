@@ -339,8 +339,12 @@ the same split:
      agent, then run
      `pipestream-search set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N`
      for it and start the agent again. The step refuses a shard with no
-     record, a limit at or below its offset, and a change to a limit
-     already stated. There is no automatic default.
+     record, a limit at or below its offset, a change to a limit
+     already stated, and a limit below the rows the shard's catalog has
+     sealed (the error names the ids it holds). Rows logged after the
+     last flush do not count: the next start cuts them. The step does
+     not check that the agent is stopped; the agent rewrites
+     `placed.toml` while it runs. There is no automatic default.
    - A shard map entry: `slot_limit`, beside `slot_offset`.
 
    Startup and the plane's `ReportShard` both fail a limit at or below

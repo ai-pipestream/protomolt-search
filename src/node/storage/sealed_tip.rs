@@ -82,3 +82,11 @@ pub(in crate::node) fn sealed_segments(root: &Path) -> Result<Vec<String>, Strin
     sealed.sort();
     Ok(sealed)
 }
+
+/// The ids a shard will hold when it opens, read without opening it: the
+/// rows its catalog has sealed. An open does not replay the log's rows;
+/// it cuts the log back to the catalog's last durable point, so rows
+/// logged after the last flush are not served and do not count.
+pub(crate) fn rows_on_disk(index_path: &Path) -> Result<u64, String> {
+    sealed_row_tip(index_path)
+}

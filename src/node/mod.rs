@@ -72,6 +72,7 @@ pub(crate) use self::shard::{
     validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
     ShardState,
 };
+pub(crate) use self::storage::rows_on_disk;
 pub(crate) use self::storage::{
     generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest,
 };
