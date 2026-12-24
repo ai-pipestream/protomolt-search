@@ -150,7 +150,7 @@ struct Years;
 
 impl NumericRead for Years {
     fn value(&self, _: usize, row: u32) -> Option<f64> {
-        (row % 7 != 0).then(|| f64::from(row.wrapping_mul(389) % 1000))
+        (!row.is_multiple_of(7)).then(|| f64::from(row.wrapping_mul(389) % 1000))
     }
     fn map_value(&self, _: usize, _: u32, _: u32) -> Option<f64> {
         None
