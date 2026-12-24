@@ -13,8 +13,8 @@ use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
-    search_shard_response, stream_search_request, FloorUpdate, SearchShardResponse,
-    StreamSearchRequest,
+    search_shard_response, stream_search_request, stream_search_response, FloorUpdate,
+    SearchShardResponse, StreamSearchRequest, StreamSearchResponse,
 };
 use pipestream_search::MAX_MESSAGE_BYTES;
 use prost::Message;
@@ -34,6 +34,8 @@ enum Fault {
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
+    /// Pass a `StreamSearch` call's rows on and fail it at its summary.
+    RowsThenFail(Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -176,6 +178,14 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
     }
 
+    /// Pass the rows of every `StreamSearch` call on and fail the call with
+    /// `code` in place of its first summary, until [`Faults::heal`]: a node
+    /// that stops before it certifies the scan its rows came from.
+    pub fn rows_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(code);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
     /// arrives, until [`Faults::heal`]: a node that is slow before its work.
     pub fn slow_start(&self, rpc: &'static str, delay: std::time::Duration) {
@@ -300,6 +310,39 @@ fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::Response<Bod
     })
 }
 
+/// A `StreamSearch` answer cut before its first summary and failed there
+/// with `code`.
+fn rows_then_failed(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = body.frame().await {
+                let Ok(data) = frame.into_data() else { break };
+                let rows = leading_messages(&data, |message| {
+                    StreamSearchResponse::decode(message).is_ok_and(|answer| {
+                        !matches!(
+                            answer.payload,
+                            Some(stream_search_response::Payload::Summary(_))
+                        )
+                    })
+                });
+                let cut = rows < data.len();
+                let sent = Ok::<_, Status>(http_body::Frame::data(data.slice(..rows)));
+                if tx.send(sent).await.is_err() {
+                    return;
+                }
+                if cut {
+                    break;
+                }
+            }
+            let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_ROWS))).await;
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
+
 /// `answer` with everything after its leading floor updates held back by
 /// `delay`: the floors go out as the node sends them, and the rest of the
 /// answer waits, though the node sent it in the same frame.
@@ -337,19 +380,22 @@ fn slow_answer(answer: http::Response<Body>, delay: std::time::Duration) -> http
 
 /// How many bytes of whole `SearchShard` floor updates `frame` opens with.
 fn leading_floors(frame: &[u8]) -> usize {
+    leading_messages(frame, |message| {
+        SearchShardResponse::decode(message).is_ok_and(|answer| {
+            matches!(
+                answer.payload,
+                Some(search_shard_response::Payload::FloorUpdate(_))
+            )
+        })
+    })
+}
+
+/// How many bytes of whole messages that `wanted` accepts `frame` opens with.
+fn leading_messages(frame: &[u8], wanted: impl Fn(&[u8]) -> bool) -> usize {
     let mut at = 0;
     while let Some(prefix) = frame.get(at + 1..at + 5) {
         let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
-        let message = frame.get(at + 5..end);
-        let floor = message
-            .and_then(|message| SearchShardResponse::decode(message).ok())
-            .is_some_and(|answer| {
-                matches!(
-                    answer.payload,
-                    Some(search_shard_response::Payload::FloorUpdate(_))
-                )
-            });
-        if !floor {
+        if !frame.get(at + 5..end).is_some_and(&wanted) {
             break;
         }
         at = end;
@@ -389,6 +435,9 @@ pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 
 /// The error text of a call [`Faults::fail_at_end`] failed.
 pub const FAILED_AT_END: &str = "failed-after-its-answer-by-the-test";
+
+/// The error text of a call [`Faults::rows_then_fail`] failed.
+pub const FAILED_AFTER_ROWS: &str = "failed-after-its-rows-by-the-test";
 
 #[derive(Clone)]
 struct Faulty<S> {
@@ -442,6 +491,10 @@ where
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
+            }
+            Some(Fault::RowsThenFail(code)) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(rows_then_failed(answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);
