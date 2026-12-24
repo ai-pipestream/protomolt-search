@@ -53,6 +53,7 @@ pub(super) fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilte
         floor_clamp_min: start.floor_clamp_min,
         floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
         prune_floor: start.prune_floor,
+        rows_since: super::rows_versions::by_child(&start.rows_since),
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
     }

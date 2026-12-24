@@ -33,6 +33,7 @@ fn scan_job(
         floor_greediness_ppm: None,
         floor_clamp_min: None,
         prune_floor: None,
+        rows_since: Vec::new(),
         include_rerank_candidate: false,
         external: Box::new(|| None),
         publish: Box::new(|_| false),

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The `rows_version` an earlier pass got from each shard, by its number.
+pub type RowsSince = std::sync::Arc<std::collections::BTreeMap<u32, Vec<u8>>>;
+
 /// Request filters compiled once at the coordinator into geo predicates and a
 /// CEL predicate IR tree shared across lexical and vector legs.
 #[derive(Debug, Clone, Default)]
@@ -31,6 +34,9 @@ pub struct RequestFilters {
     /// A deterministic floor forwarded to the shards
     /// (`StartShardSearch.prune_floor`): a seeded cap, or a parent's.
     pub prune_floor: Option<f32>,
+    /// Per shard, the version an earlier pass read, whose rows the answer is
+    /// to account for (`StartShardSearch.rows_since`).
+    pub rows_since: RowsSince,
     pub include_rerank_candidate: bool,
     /// Filter routing and whole-set enumeration forwarded to the shards
     /// (`StartShardSearch.filter_strategy` / `enumerate_all`).
@@ -92,6 +98,13 @@ pub(crate) struct BooleanFanout {
 }
 
 impl RequestFilters {
+    /// The version whose rows `shard` is asked to account for; empty for
+    /// none.
+    pub(crate) fn rows_since_of(&self, shard: usize) -> Vec<u8> {
+        let since = self.rows_since.get(&(shard as u32));
+        since.cloned().unwrap_or_default()
+    }
+
     /// Compile a request's filter surface, validating both families.
     pub(crate) fn compile(geo: &[crate::pb::GeoFilter], cel: &str) -> Result<Self, Status> {
         crate::node::validate_geo_filters(geo)?;
@@ -115,6 +128,7 @@ impl RequestFilters {
             floor_clamp_min: None,
             floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
             prune_floor: None,
+            rows_since: RowsSince::default(),
             include_rerank_candidate: false,
             exact_fp32_scan: false,
         })

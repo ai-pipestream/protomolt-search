@@ -72,49 +72,87 @@ fn ids(reply: &ShardDone) -> Vec<u64> {
 #[test]
 fn fold_adds_only_missing_seed_rows_of_answering_shards() {
     let mut main = vec![done(0, &[(1, 0.9), (3, 0.7)]), done(2, &[(20, 0.6)])];
-    let seed = vec![
+    let seed = [
         done(0, &[(1, 0.9), (2, 0.8)]),
         done(1, &[(10, 0.95)]),
         done(2, &[(20, 0.6)]),
     ];
-    fold_seed(&mut main, seed);
+    fold_seed(&mut main, &seed);
     assert_eq!(ids(&main[0]), vec![1, 3, 2]);
     assert_eq!(ids(&main[1]), vec![20]);
     // Shard 1 did not answer the main pass: its seed row stays out.
     assert!(main.iter().all(|reply| reply.0 != 1));
 }
 
-/// A seed whose shards 0, 1, .. gave these versions of their rows.
-fn seed_of(versions: &[&[u8]]) -> Seed {
-    let replies = (0u32..).zip(versions).map(|(shard, version)| {
-        let mut reply = done(shard, &[(u64::from(shard), 0.5)]);
-        reply.2.rows_version = version.to_vec();
-        reply
+/// A seed of two shards with two rows each, and what is left of it beside a
+/// main pass whose shards 0, 1, .. said these of their rows went.
+fn left_of_a_seed(retired: &[Option<&[u64]>]) -> (bool, Seed) {
+    let replies = vec![
+        done(0, &[(1, 0.9), (2, 0.5)]),
+        done(1, &[(10, 0.8), (11, 0.4)]),
+    ];
+    let mut seed = Seed::for_tests(cap_of(&replies, 3), replies);
+    let retired: Vec<_> = retired
+        .iter()
+        .map(|ids| {
+            ids.map(|ids| crate::pb::RowsRetired {
+                vector_ids: ids.to_vec(),
+            })
+        })
+        .collect();
+    let whole = seed.keep_standing(|shard| retired.get(shard as usize)?.as_ref());
+    (whole, seed)
+}
+
+fn rows_of(seed: &Seed) -> Vec<(u32, Vec<u64>)> {
+    let replies = seed.replies.iter();
+    replies.map(|reply| (reply.0, ids(reply))).collect()
+}
+
+#[test]
+fn only_the_rows_that_went_leave_a_seed() {
+    let (whole, seed) = left_of_a_seed(&[Some(&[]), Some(&[])]);
+    assert!(whole);
+    assert_eq!(rows_of(&seed), [(0, vec![1, 2]), (1, vec![10, 11])]);
+    // Row 99 went too, and was none of the seed's.
+    let (whole, seed) = left_of_a_seed(&[Some(&[1, 99]), Some(&[11, 10])]);
+    assert!(whole);
+    assert_eq!(rows_of(&seed), [(0, vec![2]), (1, vec![])]);
+}
+
+#[test]
+fn a_shard_that_cannot_account_for_its_rows_loses_them_all() {
+    for retired in [&[Some(&[][..]), None][..], &[Some(&[])]] {
+        let (whole, seed) = left_of_a_seed(retired);
+        assert!(!whole, "shard 1 said nothing, or is gone");
+        assert_eq!(rows_of(&seed), [(0, vec![1, 2])]);
+    }
+}
+
+#[test]
+fn a_lower_cap_is_measured_on_the_rows_that_stand() {
+    let (_, mut seed) = left_of_a_seed(&[Some(&[1]), Some(&[])]);
+    assert_eq!(seed.cap, Some(0.5f32.next_down()));
+    assert!(seed.lower_cap(3));
+    assert_eq!(seed.cap, Some(0.4f32.next_down()));
+    let (_, mut seed) = left_of_a_seed(&[Some(&[1]), Some(&[10])]);
+    assert!(!seed.lower_cap(3), "two rows are left");
+}
+
+#[test]
+fn a_main_pass_asks_each_shard_about_the_version_its_seed_read() {
+    let mut replies = vec![done(0, &[]), done(3, &[(1, 0.9)])];
+    replies[0].2.rows_version = b"a".to_vec();
+    replies[1].2.rows_version = b"b".to_vec();
+    let seed = Seed::for_tests(Some(0.4), replies);
+    let filters = seed.filters(&RequestFilters {
+        floor_k: Some(7),
+        ..Default::default()
     });
-    Seed::for_tests(Some(0.4), replies.collect())
-}
-
-/// The shards whose seed rows stand beside a main pass whose shards 0, 1, ..
-/// gave `versions`.
-fn standing(seed: &[&[u8]], versions: &[&[u8]]) -> Vec<u32> {
-    let replies = seed_of(seed).standing(|shard| versions.get(shard as usize).copied());
-    replies.iter().map(|reply| reply.0).collect()
-}
-
-#[test]
-fn seed_rows_stand_only_beside_the_very_rows_they_were_read_from() {
-    assert_eq!(standing(&[b"a", b"b"], &[b"a", b"b"]), vec![0, 1]);
-    assert_eq!(standing(&[b"a", b"b"], &[b"a", b"c"]), vec![0]);
-    assert!(standing(&[b"a", b"b"], &[b"b", b"a"]).is_empty());
-    // Shard 1 is gone.
-    assert_eq!(standing(&[b"a", b"b"], &[b"a"]), vec![0]);
-}
-
-#[test]
-fn an_answer_without_a_version_stands_by_nothing() {
-    assert_eq!(standing(&[b"a", b"b"], &[b"a", b""]), vec![0]);
-    assert_eq!(standing(&[b"a", b""], &[b"a", b"b"]), vec![0]);
-    assert_eq!(standing(&[b"a", b""], &[b"a", b""]), vec![0]);
+    assert_eq!((filters.prune_floor, filters.floor_k), (Some(0.4), Some(7)));
+    assert_eq!(filters.rows_since_of(0), b"a");
+    assert_eq!(filters.rows_since_of(3), b"b");
+    assert!(filters.rows_since_of(1).is_empty());
 }
 
 #[test]

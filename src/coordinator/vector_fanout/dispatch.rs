@@ -125,6 +125,15 @@ pub(in crate::coordinator) struct DroppedPasses {
 }
 
 impl DroppedPasses {
+    /// None yet, with the hedges a seed pass `fired` and those that `won`.
+    pub(super) fn after_seed((fired, won): (u64, u64)) -> Self {
+        Self {
+            hedges: fired,
+            hedge_wins: won,
+            ..Default::default()
+        }
+    }
+
     /// Count `scan`, a pass that could not stand, and those it carries.
     pub(super) fn note(&mut self, scan: &ShardDispatch) {
         self.passes += 1 + scan.dropped.passes;

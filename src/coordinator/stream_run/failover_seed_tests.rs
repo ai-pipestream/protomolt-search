@@ -1,14 +1,15 @@
-//! A shard that fails over during a `SEEDED_CAP` run. Every stream opens at
-//! the seeded cap, and the seed's rows wait for the streams to end. The
-//! failed-over shard's seed rows were its primary's and stay out: its replica
-//! sent the rows of the shard that can enter the answer, under its own ids.
-//! When the rows at hand do not prove the cap, the run is not used.
+//! What joining a seed to a collected `SEEDED_CAP` run comes to. Every stream
+//! opens at the seeded cap, and the seed's rows wait for the streams to end.
+//! The ones a shard says went since stay out. A shard that failed over cannot
+//! say: its seed rows were its primary's, under the primary's own ids.
 
 use super::*;
+use super::seeded::Joined;
 use crate::coordinator::vector_fanout::{Seed, ShardDone};
-use crate::pb::{FloorPruneMode, ScoredHit, SearchShardDone};
+use crate::pb::{FloorPruneMode, RowsRetired, ScoredHit, SearchShardDone};
 
 const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 /// Just under 0.80.
 const CAP: f32 = 0.80_f32.next_down();
@@ -77,99 +78,93 @@ async fn seeded_and_failed_over<'a>(
     run
 }
 
-/// A certified scan of the rows `version` names.
-fn scanned(version: &[u8], emitted: u64) -> StreamSearchResponse {
+/// A certified scan that says which rows went since the seed, if it can.
+fn scanned(retired: Option<Vec<u64>>, emitted: u64) -> StreamSearchResponse {
     let mut scan = certified_scan(emitted);
     match &mut scan.payload {
         Some(stream_search_response::Payload::Summary(summary)) => {
-            summary.rows_version = version.to_vec();
+            summary.rows_retired = retired.map(|vector_ids| RowsRetired { vector_ids });
         }
         _ => unreachable!("a certified scan is a summary"),
     }
     scan
 }
 
-fn ids(result: &StreamRunResult) -> Vec<(u64, Vec<u8>)> {
-    result
-        .hits
-        .iter()
-        .map(|hit| (hit.vector_id, hit.identity.clone().unwrap().document_key))
-        .collect()
+/// Run a seed whose shard 0 says `retired` of its rows and which `rows` of
+/// the main pass join, no shard having failed.
+async fn joined(rows: &[(u64, f32, &[u8])], retired: &[u64]) -> (Joined, Seed) {
+    let coordinator = scoped(true);
+    let filters = seeded_filters(CAP);
+    let (mut run, shards) = two_shard_run(seeded_query(&filters));
+    for &(id, score, key) in rows {
+        let row = Ok(Some(one_row(id, score, key)));
+        shards.replies.send((PRIMARY_OF_1, row)).await.unwrap();
+    }
+    for (tag, sent, retired) in [
+        (PRIMARY_OF_0, 0, vec![]),
+        (PRIMARY_OF_1, rows.len() as u64, retired.to_vec()),
+    ] {
+        let scan = Ok(Some(scanned(Some(retired), sent)));
+        shards.replies.send((tag, scan)).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let mut seed = seed();
+    (run.join(&mut seed).unwrap(), seed)
 }
 
 #[tokio::test]
-async fn a_failed_over_shards_seed_rows_give_way_to_its_replicas() {
+async fn a_row_that_went_between_the_passes_leaves_the_rest_of_the_seed() {
+    // doc-c takes the place of doc-a.
+    let (outcome, _) = joined(&[(9, 0.95, b"doc-c")], &[7]).await;
+    assert!(matches!(outcome, Joined::Proven(_)));
+}
+
+#[tokio::test]
+async fn too_few_rows_left_over_the_cap_ask_for_a_lower_one() {
+    let (outcome, mut seed) = joined(&[], &[8]).await;
+    assert!(matches!(outcome, Joined::Short));
+    // doc-0 and doc-a are left.
+    assert!(!seed.lower_cap(3));
+    let (_, mut seed) = joined(&[], &[8]).await;
+    assert!(seed.lower_cap(2));
+    assert_eq!(seed.cap, Some(0.85_f32.next_down()));
+}
+
+#[tokio::test]
+async fn a_shard_that_failed_over_does_not_account_for_the_seeds_rows() {
     let coordinator = scoped(true);
     let filters = seeded_filters(CAP);
+    // The replica holds all the answer needs, under its own ids.
     let deliveries = vec![
         (REPLICA_OF_1, Ok(one_row(70, 0.90, b"doc-a"))),
         (REPLICA_OF_1, Ok(one_row(80, 0.80, b"doc-b"))),
-        (REPLICA_OF_1, Ok(scanned(b"rows-of-the-replica", 2))),
-        (PRIMARY_OF_0, Ok(scanned(b"rows-0", 0))),
+        (REPLICA_OF_1, Ok(scanned(None, 2))),
+        (PRIMARY_OF_0, Ok(scanned(Some(vec![]), 0))),
     ];
     let mut run = seeded_and_failed_over(&coordinator, &filters, deliveries).await;
-    let part = run.join(seed()).unwrap();
-    let part = part.expect("three rows at or over the cap prove it");
-    let mut result = run.finish(&coordinator).await.unwrap();
-    part.complete(&mut result);
-    assert_eq!(result.seeded_cap, Some(CAP));
-    assert_eq!(
-        ids(&result),
-        vec![
-            (70, b"doc-a".to_vec()),
-            (1, b"doc-0".to_vec()),
-            (80, b"doc-b".to_vec()),
-        ],
-        "each document once: shard 1's under the replica's ids, shard 0's seed row once"
-    );
-    let outcome = coordinator.request_outcome().unwrap();
-    let reasons: Vec<_> = outcome.issues.iter().map(|issue| issue.reason).collect();
-    assert_eq!(reasons, vec![QueryIssueReason::ReplicaFailover as i32]);
+    let outcome = run.join(&mut seed()).unwrap();
+    assert!(matches!(outcome, Joined::Unaccounted));
 }
 
-#[tokio::test]
-async fn a_replica_that_failed_after_sending_leaves_the_cap_unproven() {
-    let coordinator = scoped(true);
-    let filters = seeded_filters(CAP);
-    let deliveries = vec![
-        (REPLICA_OF_1, Ok(one_row(70, 0.90, b"doc-a"))),
-        (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
-        (PRIMARY_OF_0, Ok(scanned(b"rows-0", 0))),
-    ];
-    let mut run = seeded_and_failed_over(&coordinator, &filters, deliveries).await;
-    // doc-a and doc-0: what shard 0 pruned under the cap may be the third.
-    assert!(run.join(seed()).unwrap().is_none());
-}
-
-#[tokio::test]
-async fn a_replica_whose_walk_misses_a_seed_row_leaves_the_cap_unproven() {
-    let coordinator = scoped(true);
-    let filters = seeded_filters(CAP);
-    let deliveries = vec![
-        (REPLICA_OF_1, Ok(one_row(70, 0.90, b"doc-a"))),
-        (REPLICA_OF_1, Ok(scanned(b"rows-of-the-replica", 1))),
-        (PRIMARY_OF_0, Ok(scanned(b"rows-0", 0))),
-    ];
-    let mut run = seeded_and_failed_over(&coordinator, &filters, deliveries).await;
-    assert!(run.join(seed()).unwrap().is_none());
-}
-
-/// Rows set aside with a failed copy had raised a shared floor over the cap;
-/// rows that only reach the cap do not prove what that floor pruned.
+/// Rows set aside with a failed copy can have raised a shared floor over the
+/// cap; rows that only reach the cap do not prove what that floor pruned.
 #[tokio::test]
 async fn rows_have_to_reach_the_highest_floor_the_run_shared() {
     let coordinator = scoped(true);
     let filters = seeded_filters(CAP);
-    let deliveries = vec![
-        (REPLICA_OF_1, Ok(one_row(70, 0.90, b"doc-a"))),
-        (REPLICA_OF_1, Ok(one_row(80, 0.80, b"doc-b"))),
-        (REPLICA_OF_1, Ok(scanned(b"rows-of-the-replica", 2))),
-        (PRIMARY_OF_0, Ok(scanned(b"rows-0", 0))),
-    ];
-    let mut run = seeded_and_failed_over(&coordinator, &filters, deliveries).await;
-    run.completion.floors_sent = 1;
-    run.completion.last_floor = 0.82;
-    assert!(run.join(seed()).unwrap().is_none());
+    for (floor, enough) in [(CAP, true), (0.82, false)] {
+        let (mut run, shards) = two_shard_run(seeded_query(&filters));
+        for tag in [PRIMARY_OF_0, PRIMARY_OF_1] {
+            let scan = Ok(Some(scanned(Some(vec![]), 0)));
+            shards.replies.send((tag, scan)).await.unwrap();
+        }
+        run.collect(&coordinator).await.unwrap();
+        run.completion.floors_sent = 1;
+        run.completion.last_floor = floor;
+        let outcome = run.join(&mut seed()).unwrap();
+        assert_eq!(matches!(outcome, Joined::Proven(_)), enough, "{floor}");
+        assert_eq!(matches!(outcome, Joined::Short), !enough, "{floor}");
+    }
 }
 
 /// A shard scanned on the replica that answered its seed fails over to its

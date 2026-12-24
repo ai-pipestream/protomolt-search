@@ -2,12 +2,13 @@
 //! its cap becomes every stream's prune floor. A shard is scanned on the copy
 //! that answered its seed. The seed's rows wait until the streams have ended:
 //! only then is it known which of them still stand, and no floor may rise on
-//! one that does not. When they and the streamed rows no longer prove the
-//! cap, the fan-out runs again with a fresh collector and nothing of the
-//! seed's.
+//! one that does not. When they and the streamed rows do not prove the cap,
+//! the fan-out runs again with a fresh collector.
 
 use super::*;
-use crate::coordinator::vector_fanout::{CopiesAsked, Seed, ShardDone, VectorAsk};
+use crate::coordinator::vector_fanout::{
+    CopiesAsked, Seed, ShardDone, VectorAsk, PASSES_UNDER_A_CAP,
+};
 use crate::pb::{FloorPruneMode, QueryStage};
 
 /// What a seed pass adds to the finished answer beside its rows.
@@ -31,33 +32,46 @@ impl SeedPart {
 
 fn candidates(
     filters: &RequestFilters,
-    standing: Vec<ShardDone>,
+    standing: &[ShardDone],
 ) -> HashMap<u64, crate::pb::RerankCandidatePayload> {
     if !filters.include_rerank_candidate {
         return HashMap::new();
     }
-    let hits = standing.into_iter().flat_map(|(_, _, done)| done.hits);
-    hits.filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate?)))
+    let hits = standing.iter().flat_map(|(_, _, done)| &done.hits);
+    hits.filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate.clone()?)))
         .collect()
 }
 
+/// What joining a seed to a collected run came to.
+pub(super) enum Joined {
+    /// The rows prove the cap: what else the seed gives the answer.
+    Proven(SeedPart),
+    /// They do not, but every shard accounts for its rows, so a cap measured
+    /// on the ones that stand can still hold.
+    Short,
+    /// Some shard does not account for its rows.
+    Unaccounted,
+}
+
 impl StreamRun<'_> {
-    /// Join the rows of `seed` that still stand to this collected run. What
-    /// else the seed gives the finished answer, or none when the rows do not
-    /// prove the cap and the run has to be dropped.
-    pub(super) fn join(&mut self, seed: Seed) -> Result<Option<SeedPart>, Status> {
-        let cap = seed.cap;
+    /// Join the rows of `seed` that still stand to this collected run.
+    pub(super) fn join(&mut self, seed: &mut Seed) -> Result<Joined, Status> {
         let scans = &self.completion.summaries;
-        let standing = seed.standing(|shard| {
+        let whole = seed.keep_standing(|shard| {
             let scan = scans[shard as usize].as_ref();
-            scan.map(|scan| scan.rows_version.as_slice())
+            scan.and_then(|scan| scan.rows_retired.as_ref())
         });
-        self.collector.seed(&standing, self.query.k)?;
-        if !self.proves(cap) {
-            return Ok(None);
+        if !whole && seed.cap.is_some() {
+            return Ok(Joined::Unaccounted);
         }
-        let candidates = candidates(self.query.filters, standing);
-        Ok(Some(SeedPart { cap, candidates }))
+        self.collector.seed(&seed.replies, self.query.k)?;
+        if !self.proves(seed.cap) {
+            return Ok(Joined::Short);
+        }
+        Ok(Joined::Proven(SeedPart {
+            cap: seed.cap,
+            candidates: candidates(self.query.filters, &seed.replies),
+        }))
     }
 
     /// Whether the collected rows prove that nothing pruned under `cap`, or
@@ -97,12 +111,43 @@ impl StreamRun<'_> {
 }
 
 impl CoordinatorServiceImpl {
-    /// The seed pass of a request that asks for `SEEDED_CAP`, and the filters
-    /// its streams run under.
-    pub(super) async fn stream_seed(
+    /// Run `query` under the cap of `seed`. When the rows do not prove it,
+    /// run it once more under the cap of the seed rows that stand, and when
+    /// that fails too, or a shard does not account for its rows, without one.
+    pub(super) async fn run_seeded(
         &self,
         query: StreamQuery<'_>,
-    ) -> Result<Option<(RequestFilters, Seed)>, Status> {
+        mut seed: Seed,
+    ) -> Result<StreamRunResult, Status> {
+        let mut on_replica = seed.on_replica();
+        for _ in 0..PASSES_UNDER_A_CAP {
+            let filters = seed.filters(query.filters);
+            let under_cap = StreamQuery {
+                filters: &filters,
+                ..query
+            };
+            let mut run = self.start_stream_run(under_cap, &on_replica)?;
+            run.collect(self).await?;
+            let joined = run.join(&mut seed)?;
+            if let Joined::Proven(part) = joined {
+                let mut result = run.finish(self).await?;
+                part.complete(&mut result);
+                return Ok(result);
+            }
+            on_replica = run.drop_answer(self);
+            if matches!(joined, Joined::Unaccounted) || !seed.lower_cap(query.k) {
+                break;
+            }
+        }
+        let mut again = self.start_stream_run(query, &on_replica)?;
+        again.collect(self).await?;
+        let mut result = again.finish(self).await?;
+        result.seeded_cap_dropped = true;
+        Ok(result)
+    }
+
+    /// The seed pass of a request that asks for `SEEDED_CAP`.
+    pub(super) async fn stream_seed(&self, query: StreamQuery<'_>) -> Result<Option<Seed>, Status> {
         if query.filters.floor_prune_mode != FloorPruneMode::SeededCap {
             return Ok(None);
         }
@@ -116,10 +161,7 @@ impl CoordinatorServiceImpl {
             stage: QueryStage::Dense,
             copies: CopiesAsked::Both,
         };
-        let seed = self.seed_pass(&ask).await?;
-        let mut filters = query.filters.clone();
-        filters.prune_floor = seed.cap;
-        Ok(Some((filters, seed)))
+        Ok(Some(self.seed_pass(&ask).await?))
     }
 }
 

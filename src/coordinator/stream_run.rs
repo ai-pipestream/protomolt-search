@@ -363,29 +363,12 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
-        let Some((filters, seed)) = self.stream_seed(query).await? else {
+        let Some(seed) = self.stream_seed(query).await? else {
             let mut run = self.start_stream_run(query, &[])?;
             run.collect(self).await?;
             return run.finish(self).await;
         };
-        let on_replica = seed.on_replica();
-        let under_cap = StreamQuery {
-            filters: &filters,
-            ..query
-        };
-        let mut run = self.start_stream_run(under_cap, &on_replica)?;
-        run.collect(self).await?;
-        if let Some(part) = run.join(seed)? {
-            let mut result = run.finish(self).await?;
-            part.complete(&mut result);
-            return Ok(result);
-        }
-        let on_replica = run.drop_answer(self);
-        let mut again = self.start_stream_run(query, &on_replica)?;
-        again.collect(self).await?;
-        let mut result = again.finish(self).await?;
-        result.seeded_cap_dropped = true;
-        Ok(result)
+        self.run_seeded(query, seed).await
     }
 
     /// Open the streams of one run of `query`. The shards `on_replica` are

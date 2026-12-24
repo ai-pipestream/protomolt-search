@@ -22,6 +22,7 @@ use crate::pb::{
 use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{by_score_then_id, KnownFlags};
+use super::rows_versions::RowsVersions;
 use super::shard_scan::{map_moved, on_shard_event, ShardEvent, ShardScan};
 use super::shard_start::{read_start, shard_filters};
 use super::stream_search::{await_vector_rows, child_error, sync_map_changes};
@@ -95,6 +96,7 @@ fn child_start(
         floor_greediness_ppm: filters.floor_greediness_ppm,
         floor_clamp_min: filters.floor_clamp_min,
         prune_floor: filters.prune_floor,
+        rows_since: filters.rows_since_of(child),
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
     }
@@ -340,7 +342,7 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
             n,
             mask.as_ref().map(|mask| mask.skipped.as_slice()),
         ),
-        rows_versions: Default::default(),
+        rows_versions: RowsVersions::new(n, &args.start.rows_since),
         children,
         child_nonempty,
         exact_fp32: args.start.exact_fp32_scan,
@@ -371,7 +373,8 @@ async fn send_done(args: &ShardArgs, mut scan: ShardScan) -> Result<(), Status> 
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
         parents_colocated: scan.colocation.proven(),
-        rows_version: scan.rows_versions.combined(&scan.left_out),
+        rows_version: scan.rows_versions.version(&scan.left_out),
+        rows_retired: scan.rows_versions.retired(&scan.left_out),
         status: outcome.status as i32,
         coverage: Some(outcome.coverage),
         issues: outcome.issues,

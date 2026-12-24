@@ -82,23 +82,6 @@ pub(super) fn check_cap(name: &str, answer: &SearchResponse, dropped: bool) {
     assert_eq!(said, (dropped, ran), "{name}");
 }
 
-/// The answer found what `local`, a `LOCAL_ONLY` request over the same rows,
-/// did: the very rows when its cap was dropped, and under a cap that was
-/// proven again all but the one in a hundred a pruned graph walk may miss.
-pub(super) fn check_against_local_only(
-    name: &str,
-    answer: &SearchResponse,
-    local: &SearchResponse,
-) {
-    let (found, want) = (documents(&answer.hits), documents(&local.hits));
-    if answer.seeded_cap_dropped {
-        assert_eq!(found, want, "{name}");
-        return;
-    }
-    let missed = want.iter().filter(|row| !found.contains(row)).count();
-    assert!(missed <= want.len() / 100, "{name}: missed {missed}");
-}
-
 /// Every document of the answer, in answer order, with its score's bits.
 pub(super) fn documents(hits: &[ScoredHit]) -> Vec<(String, u32)> {
     hits.iter()
@@ -144,14 +127,12 @@ async fn the_main_pass_asks_the_copy_that_answered_the_seed() {
 
 /// The primary answers the seed pass and is gone for the main pass, which
 /// the replica answers under other row ids, holding the same documents or
-/// behind by a part of them. The seed rows were the primary's and leave, and
-/// the cap has to be proven again by the replica's: a replica that is behind
-/// cannot, and the answer is then the one it gives as the shard's only copy
-/// with no cap.
+/// behind by a part of them. The cap and the seed rows were the primary's:
+/// both leave, and the answer is the one the replica gives as the shard's
+/// only copy with no cap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cap_measured_on_a_copy_the_main_pass_lost_is_proven_again_or_dropped() {
-    for (held, least, most) in [(IDENTIFIED, 0, 5), (IDENTIFIED / 4, 6, 6)] {
-        let mut dropped = 0;
+async fn a_cap_measured_on_a_copy_the_main_pass_lost_is_dropped() {
+    for held in [IDENTIFIED, IDENTIFIED / 4] {
         let shards = TwoCopies::serve(held).await;
         let (both, only) = (shards.both(), shards.replica_only());
         for q in 0..6 {
@@ -163,13 +144,10 @@ async fn a_cap_measured_on_a_copy_the_main_pass_lost_is_proven_again_or_dropped(
             let answer = search(&both, ask).await;
             faults.heal();
             check_whole(&name, &answer);
-            check_cap(&name, &answer, answer.seeded_cap_dropped);
-            dropped += u32::from(answer.seeded_cap_dropped);
+            check_cap(&name, &answer, true);
             assert_eq!(answer.status, QueryStatus::Warn as i32, "the failover");
-            check_against_local_only(&name, &answer, &want);
+            assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
         }
-        let told = format!("{held} rows: {dropped} of 6 caps dropped");
-        assert!((least..=most).contains(&dropped), "{told}");
     }
 }
 
@@ -198,14 +176,13 @@ async fn the_main_pass_stays_with_a_hedge_that_won_the_seed() {
 }
 
 /// The replica answers the seed pass and is gone for the main pass, which
-/// goes back to the primary: the seed rows were the replica's and leave, and
-/// the answer is the primary's own, under a cap its rows prove or with none.
+/// goes back to the primary: the cap and the seed rows were the replica's
+/// and leave, and the answer is the primary's own with no cap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_proven_again_or_dropped() {
+async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_dropped() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
     let both = shards.both();
     let only = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()]);
-    let mut dropped = 0;
     for q in 0..6 {
         let name = format!("q{q}");
         let ask = seeded_request(&query_vector(q), Some(true));
@@ -217,12 +194,10 @@ async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_proven_again_or_dropp
         let answer = search(&both, ask).await;
         replica.heal();
         check_whole(&name, &answer);
-        check_cap(&name, &answer, answer.seeded_cap_dropped);
-        dropped += u32::from(answer.seeded_cap_dropped);
+        check_cap(&name, &answer, true);
         assert_eq!(answer.status, QueryStatus::Warn as i32, "the failover");
-        check_against_local_only(&name, &answer, &want);
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
     }
-    assert!(dropped < 6, "no cap was proven by the primary's rows");
 }
 
 /// The same three ways on the streamed route: a stream scans the copy that
@@ -241,7 +216,6 @@ async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
     let primary = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
         .with_stream_search(true);
     let faults = &shards.primary_faults;
-    let mut dropped = 0;
     for q in 0..6 {
         let ask = seeded_request(&query_vector(q), Some(true));
         let want = search(&replica, ask.clone()).await;
@@ -267,11 +241,9 @@ async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
         let answer = search(&both, ask).await;
         lost.heal();
         check_whole("back to the primary", &answer);
-        check_cap("back to the primary", &answer, answer.seeded_cap_dropped);
-        dropped += u32::from(answer.seeded_cap_dropped);
-        check_against_local_only("back to the primary", &answer, &want);
+        check_cap("back to the primary", &answer, true);
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "q{q}");
     }
-    assert!(dropped < 6, "no cap was proven by the primary's rows");
 }
 
 /// A shard with one copy that is gone after the seed backs no cap either:
@@ -294,12 +266,12 @@ async fn a_cap_measured_on_a_lost_shard_is_dropped() {
     assert_eq!(documents(&answer.hits), documents(&want.hits));
 }
 
-/// The pass that runs again has only what is left of the request's time. The
-/// replica holds too few rows to prove the cap, and it needs half a second for each answer, so the first of its two
+/// The pass that runs again has only what is left of the request's time:
+/// the replica needs half a second for each answer, so the first of its two
 /// fits into nine tenths of a second and the second does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_pass_without_the_cap_ends_with_the_requests_time() {
-    let shards = TwoCopies::serve(IDENTIFIED / 4).await;
+    let shards = TwoCopies::serve(IDENTIFIED).await;
     let slow = Duration::from_millis(500);
     shards.replica_faults.slow_start("SearchShard", slow);
     let faults = &shards.primary_faults;

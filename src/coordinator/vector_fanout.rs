@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::*;
 pub(super) use dispatch::{CopiesAsked, ShardDispatch, ShardDone, VectorAsk};
-pub(super) use seeded::Seed;
+pub(super) use seeded::{Seed, PASSES_UNDER_A_CAP};
 
 /// Which of a shard's two copies an attempt asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,6 +140,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             floor_greediness_ppm: ctx.filters.floor_greediness_ppm,
             floor_clamp_min: ctx.filters.floor_clamp_min,
             prune_floor: ctx.filters.prune_floor,
+            rows_since: ctx.filters.rows_since_of(shard as usize),
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
