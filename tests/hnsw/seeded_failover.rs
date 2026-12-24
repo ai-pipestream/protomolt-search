@@ -304,3 +304,48 @@ async fn a_racing_replica_that_wins_and_breaks_gives_the_shard_back_to_the_seeds
         }
     }
 }
+
+/// The same without a seed: the replica's rows raised the floor before it
+/// broke, and the primary's walk under that floor may miss some of its own.
+/// A search with no race would have waited for the primary and been whole,
+/// so this one runs again without the replica.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_wins_and_breaks_costs_an_unseeded_search_no_row() {
+    let copies = start().await.hedged();
+    let ask = |k: u32, vector: Vec<f32>| {
+        let request = SearchRequest {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            k,
+            vector,
+            floor_prune: Some(true),
+            ..Default::default()
+        };
+        let coordinator = copies.coordinator.clone();
+        async move {
+            let told = coordinator.search(Request::new(request)).await;
+            told.unwrap().into_inner()
+        }
+    };
+    let scores = |told: &SearchResponse| -> Vec<u32> {
+        told.hits.iter().map(|hit| hit.score.to_bits()).collect()
+    };
+    for query in unit_vectors(12, fixtures::DIM, 0x5EED_FA17).chunks(fixtures::DIM) {
+        for k in [10, 50] {
+            let well = ask(k, query.to_vec()).await;
+            let slow = Duration::from_millis(50);
+            copies.primary.slow_start("StreamSearch", slow);
+            copies.replica.rows_then_fail(Code::Unavailable);
+            let told = ask(k, query.to_vec()).await;
+            copies.primary.heal();
+            copies.replica.heal();
+            copies.replica.refuse("SearchShard", Code::Unavailable);
+            assert_eq!(scores(&told), scores(&well), "k {k}");
+            assert_eq!(
+                (told.status, issues(&told)),
+                (QueryStatus::Success as i32, Vec::new()),
+                "k {k}"
+            );
+        }
+    }
+}

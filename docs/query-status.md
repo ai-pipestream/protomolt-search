@@ -147,10 +147,10 @@ a primary to its replica, and a replica to the primary, which was only slower.
 When that primary answers in full it sends again every row that can still
 enter the answer. A full scan's answer is then whole and carries no issue. A
 graph walk that starts under a floor already shared may miss a row, and the
-answer then carries `PRUNED_BY_DROPPED_ROWS`, as after any failover. A
-`SEEDED_CAP` search whose shard was given back this way runs its main pass
-again without the seed and without racing the replica that broke, so none of
-its rows depend on the ones that were dropped. A primary that has sent
+search then runs once more, without racing the replica that broke, so none of
+its rows depend on the ones that were dropped: a `SEEDED_CAP` search always,
+and without its seed, any other search when fewer than `k` rows reach the
+shared floor. A primary that has sent
 something and then slows is not raced, nor is a shard whose stream opened on
 its replica.
 The backend read that opens a `Search` asks the replica of a primary that

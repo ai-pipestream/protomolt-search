@@ -86,6 +86,20 @@ impl StreamRun<'_> {
         })
     }
 
+    /// Whether the answer is short because a replica won a shard's race,
+    /// raised the floor with its rows and broke: the primary answered in
+    /// its place, and a graph walk under that floor may miss rows it holds.
+    /// Without the race the primary would have answered alone, in full.
+    pub(super) fn short_by_a_broken_replica(&self) -> bool {
+        let completion = &self.completion;
+        let given_back = (0..completion.summaries.len()).any(|shard| {
+            completion.summaries[shard].is_some()
+                && completion.pruned_with[shard]
+                && !completion.by_replica[shard]
+        });
+        given_back && self.collector.hits_from(self.shared_floor()) < self.query.k as usize
+    }
+
     /// Drop a collected run whose rows the answer cannot use, and close its
     /// streams. The request is told of the shards that answered it, and
     /// goes on without the ones it lost, none of whose rows are kept.

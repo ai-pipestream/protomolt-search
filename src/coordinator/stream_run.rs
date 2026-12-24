@@ -100,6 +100,14 @@ impl StreamCollector {
         }
     }
 
+    /// How many hits, or parents of a collapse, score at least `floor`.
+    fn hits_from(&self, floor: f32) -> usize {
+        match self {
+            Self::Rows(rows) => rows.hits_from(floor),
+            Self::Parents(parents) => parents.hits_from(floor),
+        }
+    }
+
     /// Put back what [`Self::take_shard`] took.
     fn restore(&mut self, stash: Stash, k: u32) -> Result<(), Status> {
         match (self, stash) {
@@ -380,6 +388,11 @@ impl CoordinatorServiceImpl {
         let Some(seeded) = self.stream_seed(query).await? else {
             let mut run = self.start_stream_run(query, None, &KnownCopies::default())?;
             run.collect(self).await?;
+            if run.short_by_a_broken_replica() {
+                let known = run.drop_answer(self);
+                run = self.start_stream_run(query, None, &known)?;
+                run.collect(self).await?;
+            }
             return run.finish(self).await;
         };
         let known = KnownCopies {
