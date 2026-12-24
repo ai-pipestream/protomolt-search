@@ -90,6 +90,13 @@ fault-injection = []
 # test build of this crate through the dev-dependency on itself below;
 # never on in a serving binary.
 fork-guard = []
+# A panic the serving binary can be led to on purpose, for
+# tests/panic_policy.rs: with this feature on, opening a shard panics while
+# PIPESTREAM_PANIC_PROBE is set in the environment. On in every test build
+# of this crate through the dev-dependency on itself below; never on in a
+# serving binary (tests/test_features.rs holds the release
+# build commands to that).
+panic-probe = []
 # The network stack (docs/embedded-mobile.md): tonic's HTTP/2 transport,
 # Tokio's sockets and signals, the clustered TurboVec gRPC client, and
 # everything that listens or dials — the serving binary, the harness,
@@ -176,10 +183,12 @@ turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
 protomolt-embedder = { path = "crates/protomolt-embedder" }
-# Turns `fork-guard` on for the test targets of this crate and for no other
-# build: cargo unifies a self dev-dependency's features into the library
-# the tests link, and `cargo build` of the binaries does not see it.
-pipestream-search = { path = ".", features = ["fork-guard"] }
+# Turns `fork-guard` and `panic-probe` on for the test targets of this
+# crate and for no other build: cargo unifies a self dev-dependency's
+# features into the library the tests link, and `cargo build` of the
+# binaries does not see it. A build that names examples, tests or benches
+# next to a binary in one command does: keep those apart.
+pipestream-search = { path = ".", features = ["fork-guard", "panic-probe"] }
 tokio = { version = "1.49", features = ["macros", "rt-multi-thread", "test-util"] }
 bzip2 = "0.6"
 csv = "1"
