@@ -4,6 +4,7 @@ use super::*;
 use crate::coordinator::stream_transport::ShardDeadline;
 
 mod topology;
+mod withheld_freeze;
 
 type ShardReplies = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
 

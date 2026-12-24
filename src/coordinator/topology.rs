@@ -1,9 +1,12 @@
 //! Validated routing maps and topology cutover barriers.
 
 mod build;
+mod cutover;
 
 pub(super) use self::build::build_topology;
 pub use self::build::{check_shard_map, shard_map_routes};
+pub(crate) use self::cutover::UnansweredFreeze;
+pub(super) use self::cutover::{CutoverLease, PendingCutover};
 
 use super::*;
 
@@ -29,35 +32,6 @@ pub(super) struct CoordinatorTopology {
     pub(super) placement: Option<Arc<crate::placement::Placement>>,
 }
 
-/// The claim on the one topology cutover a coordinator allows at a time.
-/// Dropping it gives the claim up, so a freeze that ends early for any
-/// reason, its caller going away included, leaves no cutover pending.
-pub(super) struct PendingCutover(Arc<std::sync::atomic::AtomicBool>);
-
-impl PendingCutover {
-    /// Claim the cutover `pending` stands for, or `None` when it is taken.
-    pub(super) fn claim(pending: &Arc<std::sync::atomic::AtomicBool>) -> Option<Self> {
-        pending
-            .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
-            .is_ok()
-            .then(|| Self(Arc::clone(pending)))
-    }
-}
-
-impl Drop for PendingCutover {
-    fn drop(&mut self) {
-        self.0.store(false, AtomicOrdering::Release);
-    }
-}
-
-/// A granted write freeze: routed writes wait, and no other topology change
-/// starts, until its owner publishes or aborts and the lease is dropped.
-pub(super) struct CutoverLease {
-    pub(super) token: u64,
-    pub(super) _writes: tokio::sync::OwnedRwLockWriteGuard<()>,
-    pub(super) _pending: PendingCutover,
-}
-
 /// One generation's routing inputs: generation, hash range per shard,
 /// placement code per shard, and whether the map has a tree.
 pub(super) type RoutingView = (u64, Vec<Option<(u64, u64)>>, Vec<Option<i64>>, bool);
@@ -66,6 +40,14 @@ pub(super) type RoutingView = (u64, Vec<Option<(u64, u64)>>, Vec<Option<i64>>, b
 /// WAL bucket hash, this never depends on generation-local numeric slots.
 pub fn stable_routing_hash(key: &[u8]) -> u64 {
     crate::values::fnv1a64_bytes(key)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once on this thread, when its next publication has the new map
+    /// built and is about to take the topology lock.
+    pub(super) static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl CoordinatorServiceImpl {
@@ -124,34 +106,58 @@ impl CoordinatorServiceImpl {
 
     /// Atomically publish a strictly newer topology generation. Existing
     /// requests retain their prior `Arc`; later requests snapshot this map.
+    /// Refused while a cutover is pending, one that starts during this call
+    /// included.
     pub fn reload_topology(
         &self,
         generation: u64,
         routes: Vec<TopologyRoute>,
         placement: Option<&crate::placement::PlacementTreeConfig>,
     ) -> Result<(), String> {
-        if self.cutover_pending.load(AtomicOrdering::Acquire) {
-            return Err(
-                "topology cutover has frozen writes; publish or abort it first".to_string(),
-            );
-        }
-        self.publish_topology_inner(generation, routes, placement)
+        self.replace_topology(generation, routes, placement, || {
+            if self.cutover_pending.load(AtomicOrdering::Acquire) {
+                return Err(
+                    "topology cutover has frozen writes; publish or abort it first".to_string(),
+                );
+            }
+            Ok(())
+        })
     }
 
+    /// Publish for the owner of the cutover, whose own claim refuses nothing.
     pub(super) fn publish_topology_inner(
         &self,
         generation: u64,
         routes: Vec<TopologyRoute>,
         placement: Option<&crate::placement::PlacementTreeConfig>,
     ) -> Result<(), String> {
+        self.replace_topology(generation, routes, placement, || Ok(()))
+    }
+
+    /// Build the new map and make it live if `admit` allows it. `admit` runs
+    /// under the topology lock. A freeze reads the live generation under that
+    /// lock after its claim and before its grant, so either `admit` sees the
+    /// claim or the freeze sees the new generation and is refused.
+    fn replace_topology(
+        &self,
+        generation: u64,
+        routes: Vec<TopologyRoute>,
+        placement: Option<&crate::placement::PlacementTreeConfig>,
+        admit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let authority = self
             .live_topology
             .as_ref()
             .ok_or_else(|| "hot topology is not enabled".to_string())?;
         let replacement = Arc::new(build_topology(generation, routes, placement)?);
+        #[cfg(test)]
+        if let Some(step) = BEFORE_PUBLISH.with(std::cell::RefCell::take) {
+            step();
+        }
         let mut current = authority
             .write()
             .map_err(|_| "topology authority lock is poisoned".to_string())?;
+        admit()?;
         if generation <= current.generation {
             return Err(format!(
                 "topology generation must increase: current {}, proposed {generation}",

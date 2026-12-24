@@ -2,13 +2,45 @@
 //! `async_trait` attribute sees every method.
 
 use super::*;
+use crate::coordinator::UnansweredFreeze;
+
+/// What a member answered, before the caller's access is checked once more.
+/// Whatever the answer leaves in force on the member starts to outlive the
+/// call only when it is handed over.
+trait MemberAnswer<T> {
+    fn hand_over(self) -> Response<T>;
+}
+
+impl<T> MemberAnswer<T> for Response<T> {
+    fn hand_over(self) -> Response<T> {
+        self
+    }
+}
+
+impl MemberAnswer<FreezeTopologyWritesResponse> for UnansweredFreeze {
+    fn hand_over(self) -> Response<FreezeTopologyWritesResponse> {
+        UnansweredFreeze::hand_over(self)
+    }
+}
+
+/// Ask the member: through its public method, or through the named one when
+/// the answer has to be handed over.
+macro_rules! ask_member {
+    ($target:ident, $request:ident, $name:ident) => {
+        SearchService::$name(&$target, $request).await
+    };
+    ($target:ident, $request:ident, $name:ident, $unanswered:ident) => {
+        $target.$unanswered($request).await
+    };
+}
 
 /// The `SearchService` impl, produced by one macro so the `async_trait`
 /// attribute sees every method: each unary request goes to the member
 /// its `collection` names, with the resolved name written on it so the
-/// member's own admission check sees the same answer.
+/// member's own admission check sees the same answer. `through` names the
+/// member's method for an answer that has to be handed over.
 macro_rules! search_service_over_collections {
-    ($( $name:ident [$action:ident] : $req:ty => $resp:ty ),* $(,)?) => {
+    ($( $name:ident [$action:ident] $(through $unanswered:ident)? : $req:ty => $resp:ty ),* $(,)?) => {
         #[tonic::async_trait]
         impl SearchService for CollectionSet {
             type QueryStreamStream =
@@ -33,8 +65,9 @@ macro_rules! search_service_over_collections {
                     let k = request.get_ref().reported_k();
                     let who = principal.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                     if let Some(access) = &access { request.extensions_mut().insert(access.decision().clone()); }
-                    let out = SearchService::$name(&target, request).await;
+                    let out = ask_member!(target, request, $name $(, $unanswered)?);
                     let out = match &access { Some(access) => access.check().and(out), None => out };
+                    let out: Result<Response<$resp>, Status> = out.map(MemberAnswer::hand_over);
                     self.record(
                         stringify!($name),
                         &name,
@@ -258,7 +291,7 @@ search_service_over_collections! {
     query [Search]: QueryRequest => QueryResponse,
     plan_index [Admin]: PlanIndexRequest => PlanIndexResponse,
     describe_schema [Admin]: DescribeSchemaRequest => DescribeSchemaResponse,
-    freeze_topology_writes [Admin]: FreezeTopologyWritesRequest => FreezeTopologyWritesResponse,
+    freeze_topology_writes [Admin] through freeze_unanswered: FreezeTopologyWritesRequest => FreezeTopologyWritesResponse,
     publish_topology [Admin]: PublishTopologyRequest => PublishTopologyResponse,
     abort_topology_cutover [Admin]: AbortTopologyCutoverRequest => AbortTopologyCutoverResponse,
     aggregate [Search]: AggregateRequest => AggregateResponse,

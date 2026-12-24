@@ -7,6 +7,17 @@ impl CoordinatorServiceImpl {
         &self,
         request: Request<FreezeTopologyWritesRequest>,
     ) -> Result<Response<FreezeTopologyWritesResponse>, Status> {
+        self.freeze_unanswered(request)
+            .await
+            .map(UnansweredFreeze::hand_over)
+    }
+
+    /// Freeze routed writes for a caller whose answer can still be withheld:
+    /// the freeze ends with the returned value unless that is handed over.
+    pub(crate) async fn freeze_unanswered(
+        &self,
+        request: Request<FreezeTopologyWritesRequest>,
+    ) -> Result<UnansweredFreeze, Status> {
         crate::metrics::timed(Route::FreezeTopologyWrites, request, |request| async move {
             self.admit(&request.get_ref().collection)?;
             if self.live_topology.is_none() {
@@ -37,19 +48,12 @@ impl CoordinatorServiceImpl {
                     "topology changed while the write barrier was being acquired",
                 ));
             }
-            let token = floor_token();
-            *self
-                .cutover_guard
-                .lock()
-                .expect("cutover guard mutex poisoned") = Some(CutoverLease {
-                token,
-                _writes: writes,
-                _pending: pending,
-            });
-            Ok(Response::new(FreezeTopologyWritesResponse {
-                topology_generation: requested,
-                cutover_token: token,
-            }))
+            Ok(UnansweredFreeze::grant(
+                &self.cutover_guard,
+                requested,
+                writes,
+                pending,
+            ))
         })
         .await
     }

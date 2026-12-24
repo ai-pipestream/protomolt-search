@@ -215,6 +215,7 @@ pub use suggest::MAX_TERM_SUGGEST_EDITS;
 use topology::build_topology;
 pub use topology::stable_routing_hash;
 pub use topology::TopologyRoute;
+pub(crate) use topology::UnansweredFreeze;
 pub use topology::{check_shard_map, shard_map_routes};
 use topology::{CoordinatorTopology, CutoverLease, PendingCutover};
 pub(crate) use variants::check_max_variant_arms;
