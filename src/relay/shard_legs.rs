@@ -2,6 +2,7 @@
 
 use tonic::{Request, Response, Status};
 
+use crate::fusion::{LegBudget, LegCut};
 use crate::metrics::Route;
 use crate::pb::{ShardLegsRequest, ShardLegsResponse};
 use crate::stats_identity::StatsClaim;
@@ -59,6 +60,8 @@ impl RelayService {
                 .collect();
             let shares = shard_legs_shares(&opened, &req, read_claims.as_deref(), timeout).await?;
             let (mut merged, receipts, binding) = merge_leg_shares(&req, shares, &child_nonempty)?;
+            let cut = LegCut::raw(req.k as usize, req.tie_complete);
+            bound_legs(&mut merged, cut, LegBudget::MESSAGE)?;
             if let Some(context) = &req.read_context {
                 let mut receipt = self.read_receipt(
                     &opened.pinned,
@@ -110,6 +113,23 @@ async fn shard_legs_shares(
     )
     .await?;
     Ok(shares_only(pairs))
+}
+
+/// End each merged leg where a shard would, and refuse an answer of more
+/// than `max_bytes` by the name of the leg that passes it: however many
+/// children there are, the parent gets no more than from one shard.
+fn bound_legs(merged: &mut ShardLegsResponse, cut: LegCut, max_bytes: usize) -> Result<(), Status> {
+    let mut budget = LegBudget::new(cut.k, max_bytes);
+    for (leg, rows) in [
+        ("vector", &mut merged.vector_hits),
+        ("lexical", &mut merged.bm25_hits),
+    ] {
+        cut.apply(leg, rows, |row| (row.doc_id, row.score))?;
+        for row in rows {
+            budget.row(leg, row.rerank_candidate.as_ref())?;
+        }
+    }
+    Ok(())
 }
 
 /// Raw per-leg lists: the parent merges them by score across its shards,
@@ -192,4 +212,55 @@ fn merge_leg_shares(
     merged.geo_columns_known = geo_known.unwrap_or_default();
     merged.filter_columns_known = filter_known.unwrap_or_default();
     Ok((merged, receipts, binding))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::{RawLegHit, RerankCandidatePayload};
+
+    /// Two children's rows, one child after the other: ids 5 and 6 tie 1.
+    fn merged() -> ShardLegsResponse {
+        let row = |(doc_id, score)| RawLegHit {
+            doc_id,
+            score,
+            rerank_candidate: Some(RerankCandidatePayload {
+                text: "a".repeat(50),
+                ..Default::default()
+            }),
+        };
+        let rows: Vec<_> = [(5, 2.0), (6, 2.0), (1, 2.0), (2, 1.0)].map(row).into();
+        ShardLegsResponse {
+            vector_hits: rows[..1].to_vec(),
+            bm25_hits: rows,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_relay_ends_its_legs_where_one_shard_would() {
+        let lexical = |max_ties| {
+            let mut answer = merged();
+            bound_legs(&mut answer, LegCut { k: 1, max_ties }, 1_000)?;
+            assert_eq!(answer.vector_hits.len(), 1);
+            let ids = answer.bm25_hits.iter().map(|row| row.doc_id);
+            Ok::<_, Status>(ids.collect::<Vec<_>>())
+        };
+        assert_eq!(lexical(None).unwrap(), [1]);
+        assert_eq!(lexical(Some(2)).unwrap(), [1, 5, 6]);
+        let refused = lexical(Some(1)).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(refused.message().contains("lexical leg"), "{refused}");
+    }
+
+    #[test]
+    fn a_relay_refuses_an_answer_too_large_to_send_by_the_name_of_the_leg() {
+        let cut = LegCut::raw(4, true);
+        bound_legs(&mut merged(), cut, 500).unwrap();
+        let refused = bound_legs(&mut merged(), cut, 200).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(refused.message().contains("lexical leg"), "{refused}");
+        let refused = bound_legs(&mut merged(), cut, 50).unwrap_err();
+        assert!(refused.message().contains("vector leg"), "{refused}");
+    }
 }

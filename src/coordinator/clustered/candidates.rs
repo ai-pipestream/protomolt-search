@@ -102,8 +102,9 @@ impl TopKCollector {
 struct LocalLegs {
     cut: LegCut,
     heaps: Vec<BinaryHeap<StreamHeapEntry>>,
-    /// Per shard, the rows outside its heap that tie the heap's last one;
-    /// kept when `cut` keeps ties.
+    /// Per shard, the rows outside its heap that tie the heap's last one,
+    /// when `cut` keeps ties. One row more than it allows is held: a better
+    /// row may still end the tie, so only a finished leg is refused.
     tied: Vec<Vec<MergedHit>>,
     active: HashSet<u32>,
     labels: HashSet<u64>,
@@ -144,16 +145,15 @@ impl LocalLegs {
                 continue;
             }
             let out = heaps[shard].pop().expect("local heap is over full").0;
-            if cut.max_ties.is_none() {
+            let Some(max_ties) = cut.max_ties else {
                 continue;
-            }
+            };
             let last = heaps[shard].peek().expect("local heap is full").0.score;
             if tied[shard].first().is_some_and(|row| row.score != last) {
                 tied[shard].clear();
             }
-            if out.score == last {
+            if out.score == last && tied[shard].len() <= max_ties {
                 tied[shard].push(out);
-                cut.check("vector", k + tied[shard].len())?;
             }
         }
         if !active.is_empty() && active.iter().all(|&shard| heaps[shard as usize].len() == k) {
@@ -177,18 +177,19 @@ impl LocalLegs {
         Ok(None)
     }
 
-    fn finish(self) -> Vec<Vec<(u64, f64)>> {
+    fn finish(self) -> Result<Vec<Vec<(u64, f64)>>, Status> {
         let mut result = vec![Vec::new(); self.heaps.len()];
         for (shard, (heap, tied)) in self.heaps.into_iter().zip(self.tied).enumerate() {
             let mut hits: Vec<MergedHit> = heap.into_iter().map(|entry| entry.0).collect();
             hits.extend(tied);
+            self.cut.check("vector", hits.len())?;
             hits.sort_by(cmp_hits);
             result[shard] = hits
                 .into_iter()
                 .map(|hit| (hit.vector_id, f64::from(hit.score)))
                 .collect();
         }
-        result
+        Ok(result)
     }
 }
 
@@ -297,7 +298,7 @@ impl CoordinatorServiceImpl {
                 legs.labels.len()
             )));
         }
-        Ok(legs.finish())
+        legs.finish()
     }
 }
 
@@ -330,7 +331,7 @@ mod tests {
             });
             legs.offer(&ranges, batch.collect())?;
         }
-        Ok(legs.finish())
+        legs.finish()
     }
 
     #[test]
@@ -352,6 +353,7 @@ mod tests {
             labels(cut(5, Some(3))),
             [vec![1, 4, 7, 2, 5, 8], vec![10, 13, 16, 19, 11, 14, 17]]
         );
+        // Three rows of score 2 tie at shard 1's end before better ones come.
         let refused = legs(cut(1, Some(2))).unwrap_err();
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     }

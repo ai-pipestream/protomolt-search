@@ -3,7 +3,7 @@
 mod query_stream;
 mod term_stats;
 
-use crate::fusion::LegCut;
+use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
 impl NodeServiceImpl {
@@ -155,6 +155,7 @@ impl NodeServiceImpl {
                     },
                     vector_read: VectorRead::of_legs(&req),
                     include_rerank_candidate: req.include_rerank_candidate,
+                    max_answer_bytes: LegBudget::MESSAGE,
                     vector_controls: VectorLegControls {
                         enumerate_max_rows: req.enumerate_max_rows,
                         filter_strategy: req.filter_strategy,

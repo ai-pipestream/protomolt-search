@@ -1,10 +1,9 @@
 //! Fused lexical/vector leg execution and hybrid shard scoring.
 
-use crate::fusion::LegCut;
+use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
-/// Raw leg hits as `(global_doc_id, raw_score)`, score-descending.
-type RawLeg = Vec<(u64, f64)>;
+use super::raw_legs::{rerank_candidates, scan_vector_leg, score_bm25_leg, RawLeg};
 
 /// Wire filters and geo regions validated at the RPC boundary.
 pub(in crate::node) struct LegFilters<'a> {
@@ -42,6 +41,8 @@ pub(in crate::node) struct LegCompute<'a> {
     pub(in crate::node) filters: &'a LegFilters<'a>,
     pub(in crate::node) vector_read: VectorRead<'a>,
     pub(in crate::node) include_rerank_candidate: bool,
+    /// What the raw legs may weigh on the wire with their rerank candidates.
+    pub(in crate::node) max_answer_bytes: usize,
     pub(in crate::node) vector_controls: VectorLegControls,
 }
 
@@ -111,7 +112,11 @@ impl NodeServiceImpl {
             _ => Vec::new(),
         };
         let rerank_candidates = if req.include_rerank_candidate {
-            self.rerank_candidates(&guard, vector_leg.iter().chain(&bm25_leg))
+            let mut budget = LegBudget::new(req.cut.k, req.max_answer_bytes);
+            let legs = [("vector", &vector_leg), ("lexical", &bm25_leg)];
+            rerank_candidates(self.config.slot_offset, legs, &mut budget, |slot| {
+                guard.rerank_candidate_for(slot)
+            })?
         } else {
             HashMap::new()
         };
@@ -170,27 +175,19 @@ impl NodeServiceImpl {
             ctl.floor_greediness_ppm,
             ctl.floor_clamp_min,
         )?;
-        let queries = [BatchQuery {
+        let query = BatchQuery {
             vector,
             k,
-            keep_ties: cut.max_ties.is_some(),
+            keep_ties: false,
             allow: allow.map(crate::vector::Mask::Bits),
             enumerate_max_rows: ctl.enumerate_max_rows.map(|r| r as usize),
             controls,
             patience,
             floor_prune,
             prune_floor: None,
-        }];
-        let (hits, mut scan_stats) = crate::chunked::chunked_topk_batch(
-            index,
-            &queries,
-            self.config.chunk_blocks,
-            &mut |_| None,
-            &mut |_, _| false,
-        )
-        .pop()
-        .expect("one query in, one result out");
-        cut.check("vector", hits.len())?;
+        };
+        let (hits, mut scan_stats) =
+            scan_vector_leg(index, query, cut.max_ties, self.config.chunk_blocks)?;
         scan_stats.segments_total = prune.segments_total;
         scan_stats.segments_skipped = prune.segments_skipped;
         observe_scan(scan_stats.bytes_scanned, scan_stats.scan_nanos);
@@ -232,27 +229,6 @@ impl NodeServiceImpl {
             .into_iter()
             .map(|d| (self.config.slot_offset + u64::from(d.doc_id), d.score))
             .collect())
-    }
-
-    /// Generation-bound rerank payloads for every distinct local hit.
-    fn rerank_candidates<'a>(
-        &self,
-        guard: &ShardState,
-        hits: impl Iterator<Item = &'a (u64, f64)>,
-    ) -> HashMap<u64, crate::pb::RerankCandidatePayload> {
-        let offset = self.config.slot_offset;
-        let mut candidates = HashMap::new();
-        for &(doc_id, _) in hits {
-            if candidates.contains_key(&doc_id) || doc_id < offset {
-                continue;
-            }
-            if let Ok(local) = u32::try_from(doc_id - offset) {
-                if let Some(payload) = guard.rerank_candidate_for(local) {
-                    candidates.insert(doc_id, payload);
-                }
-            }
-        }
-        candidates
     }
 
     /// Level one of the two-level hybrid fusion: run both legs locally
@@ -306,6 +282,8 @@ impl NodeServiceImpl {
                 req.read_context.as_ref(),
             ),
             include_rerank_candidate: req.include_rerank_candidate,
+            // The answer holds the best `k` of these legs, not all of them.
+            max_answer_bytes: usize::MAX,
             vector_controls: hybrid_vector_controls(&req),
         })?;
         let fused = fusion::rrf_fuse(
@@ -374,130 +352,4 @@ fn weight_or_default(value: f32, name: &str) -> Result<f64, Status> {
         return Err(Status::invalid_argument(format!("{name} must be >= 0")));
     }
     Ok(f64::from(value))
-}
-
-fn score_bm25_leg(
-    index: &dyn Bm25Index,
-    terms: &[String],
-    stats: &bm25::CorpusStats,
-    params: Bm25Params,
-    filter: bm25::FilterCtx<'_>,
-    block_max: bool,
-    cut: LegCut,
-) -> Result<Vec<bm25::ScoredDoc>, Status> {
-    let best = |k: usize, floor: f64| {
-        let request = bm25::TopK::new(k)
-            .floor(floor)
-            .filter(filter)
-            .block_max(block_max)
-            .include_offsets(false);
-        bm25::top_k(index, terms, stats, params, request)
-    };
-    let Some(max_ties) = cut.max_ties else {
-        return Ok(best(cut.k, f64::NEG_INFINITY));
-    };
-    // One row more says whether a tie goes on past the cut.
-    let mut docs = best(cut.k + 1, f64::NEG_INFINITY);
-    let Some(next) = docs.get(cut.k) else {
-        return Ok(docs);
-    };
-    // Rows tie as the coordinator sees them: by the score on the wire.
-    let last = docs[cut.k - 1].score as f32;
-    if (next.score as f32) < last {
-        docs.truncate(cut.k);
-        return Ok(docs);
-    }
-    // A score that rounds to `last` is above the next lower wire score.
-    let floor = f64::from(last.next_down());
-    docs = best(cut.k + max_ties + 1, floor);
-    docs.retain(|doc| doc.score as f32 >= last);
-    cut.check("lexical", docs.len())?;
-    Ok(docs)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{score_bm25_leg, LegCut};
-    use crate::bm25::{Bm25Params, CorpusStats};
-    use crate::postings::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct OffsetSpy<'a>(&'a dyn Bm25Index, AtomicUsize);
-
-    macro_rules! fwd {
-        ($($name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
-            $(fn $name(&self $(, $arg: $ty)*) -> $ret { self.0.$name($($arg),*) })*
-        };
-    }
-
-    impl Bm25Index for OffsetSpy<'_> {
-        fwd! {
-            doc_count(&self) -> u64;
-            total_doc_length(&self) -> u64;
-            doc_length(&self, doc_id: u32) -> u32;
-            df(&self, term: &str) -> u32;
-            for_each_posting(&self, term: &str, f: &mut PostingCallback<'_>) -> ();
-            for_each_doc_tf(&self, term: &str, f: &mut dyn FnMut(u32, u32)) -> ();
-            impacts(&self, term: &str) -> Option<ImpactCursor<'_>>;
-            text(&self, doc_id: u32) -> Option<String>;
-            lineage(&self, doc_id: u32) -> Option<DocLineage>;
-            expand_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<String>, usize>;
-            suggest_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<(String, u32)>, usize>;
-            prefix_terms(&self, prefix: &str) -> Box<dyn Iterator<Item = String> + '_>;
-        }
-        fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
-            self.1.fetch_add(1, Ordering::Relaxed);
-            self.0.posting_offsets(term, doc_id)
-        }
-    }
-
-    #[test]
-    fn bm25_leg_skips_posting_offsets_on_heap_and_pruned_readers() {
-        let mut store = Bm25Store::new();
-        for d in 0..160u32 {
-            let terms = vec![("court".into(), 1 + (d % 3), vec![(0, 5)])];
-            store.add_document(d, format!("doc {d}"), AnalyzedDoc::body(terms, 3));
-        }
-        let path = std::env::temp_dir().join(format!("hybrid_leg_spy_{}.bm25", std::process::id()));
-        store.save(&path).unwrap();
-        let reader = Bm25Reader::open(&path).unwrap();
-        let terms = vec!["court".to_string()];
-        let stats = CorpusStats {
-            doc_count: 160,
-            total_doc_length: 480,
-            dfs: vec![160],
-        };
-        for target in [&store as &dyn Bm25Index, &reader as &dyn Bm25Index] {
-            let spy = OffsetSpy(target, AtomicUsize::new(0));
-            // Frequency 3 comes every third document, and all lengths are
-            // equal, so 53 documents tie for the best score.
-            for (k, max_ties, len) in [
-                (5, None, Some(5)),
-                (5, Some(48), Some(53)),
-                (5, Some(47), None),
-                (53, Some(0), Some(53)),
-                (54, Some(52), Some(106)),
-                (54, Some(51), None),
-                (200, Some(0), Some(160)),
-            ] {
-                for block_max in [false, true] {
-                    let params = Bm25Params::default();
-                    let cut = LegCut { k, max_ties };
-                    let leg = score_bm25_leg(&spy, &terms, &stats, params, None, block_max, cut);
-                    assert_eq!(spy.1.load(Ordering::Relaxed), 0);
-                    let (Some(len), Ok(hits)) = (len, &leg) else {
-                        let refused = leg.expect_err("a tie of more rows than allowed");
-                        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-                        assert!(refused.message().contains("lexical leg"), "{refused}");
-                        assert_eq!(len, None, "{cut:?}");
-                        continue;
-                    };
-                    assert_eq!(hits.len(), len, "{cut:?}");
-                    assert!(hits.iter().all(|h| h.term_offsets.is_empty()));
-                    assert!(hits.iter().take(53).all(|h| h.doc_id % 3 == 2));
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&path);
-    }
 }
