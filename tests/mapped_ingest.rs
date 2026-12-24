@@ -113,5 +113,7 @@ mod replication_and_routing;
 mod topology_freeze;
 #[path = "mapped_ingest/vector_bindings_and_compaction.rs"]
 mod vector_bindings_and_compaction;
+#[path = "mapped_ingest/vectors_after_documents.rs"]
+mod vectors_after_documents;
 #[path = "mapped_ingest/wire_boundaries_and_utf8.rs"]
 mod wire_boundaries_and_utf8;
