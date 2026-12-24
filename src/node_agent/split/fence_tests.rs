@@ -7,7 +7,7 @@ use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{CompactShardRequest, ExportSnapshotRequest, InstallSnapshotFromRequest};
 
-fn assert_fenced<T>(answer: Result<T, tonic::Status>, call: &str) {
+pub(super) fn assert_fenced<T>(answer: Result<T, tonic::Status>, call: &str) {
     let refused = answer.err().unwrap_or_else(|| panic!("{call} was taken"));
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{call}");
     assert!(refused.message().contains("is fenced"), "{call}: {refused}");

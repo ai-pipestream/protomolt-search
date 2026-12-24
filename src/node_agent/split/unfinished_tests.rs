@@ -22,13 +22,13 @@ use super::retry_tests::{
 };
 
 /// A control plane without a node yet.
-struct Plane {
-    addr: String,
-    client: ClusterControlClient<Channel>,
+pub(super) struct Plane {
+    pub(super) addr: String,
+    pub(super) client: ClusterControlClient<Channel>,
 }
 
 impl Plane {
-    async fn start(dir: &Path, replication_factor: usize, split_rows: u64) -> Self {
+    pub(super) async fn start(dir: &Path, replication_factor: usize, split_rows: u64) -> Self {
         let policy = ControlPolicy {
             lease_ms: 60_000,
             replication_factor,
@@ -48,7 +48,7 @@ impl Plane {
         Self { addr, client }
     }
 
-    async fn reconcile(&mut self) -> ClusterPlan {
+    pub(super) async fn reconcile(&mut self) -> ClusterPlan {
         let request = ReconcileClusterRequest::default();
         let plan = self.client.reconcile_cluster(request).await.unwrap();
         plan.into_inner()
@@ -56,7 +56,7 @@ impl Plane {
 }
 
 /// `(shard, node)` of every copy the plan records.
-fn recorded(plan: &ClusterPlan) -> Vec<(&str, &str)> {
+pub(super) fn recorded(plan: &ClusterPlan) -> Vec<(&str, &str)> {
     let replicas = plan.replicas.iter();
     replicas
         .map(|record| (record.shard_id.as_str(), record.node_id.as_str()))

@@ -7,7 +7,7 @@ use crate::pb::{CommitReplacementsRequest, DeleteDocumentsRequest, Replacement};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
-type Client = NodeServiceClient<Channel>;
+pub(super) type Client = NodeServiceClient<Channel>;
 
 fn key_of(row: u64) -> Vec<u8> {
     format!("{row} of the cases").into_bytes()
@@ -33,7 +33,7 @@ pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), toni
 }
 
 /// Delete a row, and replace another one.
-async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
+pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
     let delete = DeleteDocumentsRequest {
         doc_ids: vec![0],
         ..Default::default()
@@ -134,14 +134,14 @@ async fn a_fence_that_cuts_a_row_in_two_is_taken_off() {
 }
 
 /// A stream to the source that is open and has not sent its document yet.
-struct OpenStream {
+pub(super) struct OpenStream {
     row: u64,
     documents: tokio::sync::mpsc::Sender<AddDocumentsRequest>,
     call: tokio::task::JoinHandle<Result<(), String>>,
 }
 
 impl OpenStream {
-    async fn to(split: &Split<'_>, row: u64) -> Self {
+    pub(super) async fn to(split: &Split<'_>, row: u64) -> Self {
         let (documents, stream) = tokio::sync::mpsc::channel(1);
         let mut request = Request::new(ReceiverStream::new(stream));
         let keys = encode_stable_keys(&[key_of(row)]).unwrap();
@@ -165,7 +165,7 @@ impl OpenStream {
         }
     }
 
-    async fn send(self) -> Result<(), String> {
+    pub(super) async fn send(self) -> Result<(), String> {
         self.documents.send(document(self.row)).await.unwrap();
         drop(self.documents);
         self.call.await.unwrap()
