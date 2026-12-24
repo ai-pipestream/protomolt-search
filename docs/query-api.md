@@ -357,7 +357,8 @@ descending and document id ascending, and returns the best `k`.
 
 This is exact within the fixed candidate pool and reports `CANDIDATE_SET`
 coverage. Candidate depth is therefore the recall knob, not a hidden
-expansion factor. The 100,000-vector, k=10,000 experiment found that the
+expansion factor. The 100,000-vector, k=10,000 experiment in
+[dense-quality-profile.md](dense-quality-profile.md) found that the
 tested corpus needed 35,777 TurboQuant candidates for 100% recall; that is
 evidence for that workload, not a universal default.
 
