@@ -9,20 +9,47 @@ use super::graph::{self, with_scratch, FloorHook, Hook, Patience, Scored, Walk};
 use super::plan::Plan;
 use super::{distance, Answer, HnswIndex, RowSource, SearchStats, EF_FLOOR};
 
-/// The two floors of one unary search: `prune`, the deterministic floor the
-/// walk and its patience may read, and `keep`, the floor a returned row
-/// meets, which may also carry a live floor.
+/// The floors of one unary search: `prune`, the deterministic floor the
+/// walk and its patience may read; `keep`, the floor a returned row meets,
+/// which may also carry a live floor; and `candidate`, the lower of the
+/// two inputs, down to which an opportunistic walk keeps candidates.
 #[derive(Clone, Copy)]
 pub(super) struct Floors {
     pub(super) prune: f32,
     pub(super) keep: f32,
+    pub(super) candidate: f32,
 }
 
 impl Floors {
     pub(super) fn of(options: &VectorSearchOptions<'_>) -> Self {
+        let prune = options.prune_floor.unwrap_or(f32::NEG_INFINITY);
+        let live = options.minimum_score.unwrap_or(f32::NEG_INFINITY);
         Self {
-            prune: options.prune_floor.unwrap_or(f32::NEG_INFINITY),
+            prune,
             keep: options.result_floor().unwrap_or(f32::NEG_INFINITY),
+            candidate: prune.min(live),
+        }
+    }
+}
+
+/// Reported `(row, score)` pairs, best first.
+type Rows = Vec<(u32, f32)>;
+
+/// One query's answer: the deterministic top `k`, the opportunistic rows a
+/// walk found past its deterministic end (empty unless it went past it),
+/// and how it was answered.
+pub(super) struct Answered {
+    pub(super) hits: Vec<(u32, f32)>,
+    pub(super) opportunistic: Vec<(u32, f32)>,
+    pub(super) answer: Answer,
+}
+
+impl Answered {
+    fn deterministic(hits: Vec<(u32, f32)>, answer: Answer) -> Self {
+        Self {
+            hits,
+            opportunistic: Vec::new(),
+            answer,
         }
     }
 }
@@ -143,8 +170,8 @@ impl HnswIndex {
         with_view!(self, |view| view.walk(query, ef, steering, scratch, hook))
     }
 
-    /// One query under a plan: up to `k` `(row, score)` best first, and
-    /// how it was answered.
+    /// One query under a plan: up to `k` `(row, score)` best first, the
+    /// opportunistic rows past them, and how it was answered.
     pub(super) fn answer(
         &self,
         query: &[f32],
@@ -153,7 +180,7 @@ impl HnswIndex {
         floors: Floors,
         plan: &Plan<'_>,
         scratch: &mut graph::Scratch,
-    ) -> (Vec<(u32, f32)>, Answer) {
+    ) -> Answered {
         let floor = floors.keep;
         if !self.is_graph_linked() {
             let allow = plan.allow.unwrap_or(Mask::All(self.len()));
@@ -163,14 +190,17 @@ impl HnswIndex {
                 enumerated_part: true,
                 ..Answer::of(plan.regime.map(|_| FilterRegime::Enumerate), stats)
             };
-            return (hits, answer);
+            return Answered::deterministic(hits, answer);
         }
         if let (Some(FilterRegime::Enumerate), Some(allow)) = (plan.regime, plan.allow) {
             let (hits, stats) = self.enumerate(query, k, allow, floor);
-            return (hits, Answer::of(plan.regime, stats));
+            return Answered::deterministic(hits, Answer::of(plan.regime, stats));
         }
         let patience = plan.patience(k);
-        let mut hook = FloorHook(floors.prune);
+        let mut hook = FloorHook {
+            prune: floors.prune,
+            candidate: floors.candidate,
+        };
         let (hits, mut stats, walk) = self.walk_plan(query, ef, patience, plan, scratch, &mut hook);
         match (walk, plan.allow) {
             (Walk::Far, Some(allow)) => {
@@ -178,7 +208,8 @@ impl HnswIndex {
                 // the answer is the exact top k of the mask.
                 let (hits, exact) = self.enumerate(query, k, allow, floor);
                 stats.scored += exact.scored;
-                return (hits, Answer::of(Some(FilterRegime::Enumerate), stats));
+                let answer = Answer::of(Some(FilterRegime::Enumerate), stats);
+                return Answered::deterministic(hits, answer);
             }
             (Walk::Short | Walk::Budget, Some(allow)) => {
                 // Keep the allowed rows the walk already scored and score
@@ -193,12 +224,11 @@ impl HnswIndex {
                     budget_handoff: walk == Walk::Budget,
                     ..Answer::of(Some(FilterRegime::Enumerate), stats)
                 };
-                return (hits, answer);
+                return Answered::deterministic(hits, answer);
             }
             _ => {}
         }
-        let n2r = self.node_to_row_slice();
-        let hits = self.with_row_source(|rows| Self::report(hits, query, rows, floor, k, n2r));
+        let (hits, opportunistic) = self.report_walk(hits, query, floor, k, scratch);
         let regime = if scratch.walked_plain() {
             Some(FilterRegime::Plain)
         } else {
@@ -209,7 +239,32 @@ impl HnswIndex {
             floor_pruned: walk == Walk::FloorPruned,
             ..Answer::of(regime, stats)
         };
-        (hits, answer)
+        Answered {
+            hits,
+            opportunistic,
+            answer,
+        }
+    }
+
+    /// Report a walk's top `k` results and, apart from them, every allowed
+    /// row it scored past its deterministic end (none of them among its
+    /// results), at the same floor.
+    fn report_walk(
+        &self,
+        results: Vec<Scored>,
+        query: &[f32],
+        floor: f32,
+        k: usize,
+        scratch: &mut graph::Scratch,
+    ) -> (Rows, Rows) {
+        let n2r = self.node_to_row_slice();
+        let late = scratch.late.as_deref().unwrap_or_default();
+        self.with_row_source(|rows| {
+            (
+                Self::report(results, query, rows, floor, k, n2r),
+                Self::report(late.to_vec(), query, rows, floor, late.len(), n2r),
+            )
+        })
     }
 
     /// One query at an explicit beam: up to `k` `(row, score)` best first
@@ -236,10 +291,16 @@ impl HnswIndex {
             },
             None => options,
         };
+        if options.opportunistic_hops.is_some() {
+            return Err(VectorError::new(
+                "search_with_stats returns no opportunistic rows: search instead",
+            ));
+        }
         let plan = self.plan(ef, &effective_options)?;
         let floors = Floors::of(&effective_options);
         Ok(with_scratch(|scratch| {
-            self.answer(query, k, ef, floors, &plan, scratch)
+            let answered = self.answer(query, k, ef, floors, &plan, scratch);
+            (answered.hits, answered.answer)
         }))
     }
 }
