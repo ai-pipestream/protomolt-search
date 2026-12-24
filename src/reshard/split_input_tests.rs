@@ -218,3 +218,26 @@ fn a_bind_logged_before_the_cutoff_is_in_the_baseline() {
     assert_eq!(cutoffs[0].high_watermark, 1, "the Bind is below the cutoff");
     assert_eq!(inputs.binding, Some(binding()));
 }
+
+/// Several inputs get their cutoffs one after the other, so the last can
+/// still be bound when the first has its own.
+#[test]
+fn a_bind_logged_before_the_last_cutoff_is_in_the_baseline() {
+    let dir = Directory::new();
+    let first = dir.log(0, Vec::new());
+    let mut last = dir.log(1, Vec::new());
+    let gens = [&first, &last].map(|log| log.dir().to_path_buf());
+    let mut inputs = SplitInputs::check(&gens, "stable split", false).unwrap();
+    let bind_last = move || {
+        last.append(bind()).unwrap();
+        last.flush().unwrap();
+    };
+    BEFORE_CUTOFF.set(Some(Box::new(move || {
+        BEFORE_CUTOFF.set(Some(Box::new(bind_last)));
+    })));
+
+    let (_, cutoffs) = replay_clocked(&mut inputs, &gens, false).unwrap();
+    let clocks: Vec<u64> = cutoffs.iter().map(|cut| cut.high_watermark).collect();
+    assert_eq!(clocks, [0, 1], "the Bind is below the last cutoff");
+    assert_eq!(inputs.binding, Some(binding()));
+}
