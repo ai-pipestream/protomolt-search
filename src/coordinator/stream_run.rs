@@ -342,7 +342,9 @@ impl CoordinatorServiceImpl {
         };
         run.collect(self).await?;
         let mut result = run.finish(self).await?;
-        result.seeded_cap = seeded.and_then(|seeded| seeded.cap);
+        if let Some(seeded) = seeded {
+            seeded.complete(&mut result);
+        }
         Ok(result)
     }
 

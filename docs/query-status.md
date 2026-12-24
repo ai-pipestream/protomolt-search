@@ -116,7 +116,10 @@ hedge delay. The backend read that opens such a `Search` asks the replica
 of a primary that fails on its own too, without a hedge, and reports the
 failover under `QUERY_STAGE_ADMISSION`. A cascade has no backend read. On a
 coordinator with `stream_search` the backend read asks primaries only, as
-the streamed fan-out after it does.
+the streamed fan-out after it does. The main pass of a
+`SEEDED_CAP` search asks the copy of each shard that answered its seed pass
+first, primary or replica, and the other copy by the same rule
+(`docs/hnsw.md`).
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the

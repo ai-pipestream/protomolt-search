@@ -33,6 +33,7 @@ impl CoordinatorServiceImpl {
             collapse: true,
             filters,
             stage: crate::pb::QueryStage::Dense,
+            after: None,
         };
         let (scan, replies) = self.standing_vector_pass(&ask).await?;
         best_parents(scan, replies, k, filters)
@@ -98,5 +99,6 @@ fn best_parents(
         shards_skipped: scan.skipped,
         parents_colocated: scan.colocation.proven(),
         seeded_cap: None,
+        seeded_cap_dropped: false,
     })
 }

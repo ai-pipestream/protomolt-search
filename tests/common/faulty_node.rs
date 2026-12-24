@@ -26,6 +26,8 @@ enum Fault {
     Refuse(Code),
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
+    /// Refuse every call until this many of its RPC arrived.
+    RefuseUntil(usize, Code),
     Hang,
     Break,
     FloorFirst(FloorFirst),
@@ -132,6 +134,15 @@ impl Faults {
         plan.by_rpc.insert(rpc, fault);
     }
 
+    /// Refuse the next `refused` calls of the RPC named `rpc` with `code`
+    /// and answer every later one.
+    pub fn refuse_next(&self, rpc: &'static str, refused: usize, code: Code) {
+        let mut plan = self.plan();
+        let seen = plan.calls.get(rpc).copied().unwrap_or(0);
+        let fault = Fault::RefuseUntil(seen + refused, code);
+        plan.by_rpc.insert(rpc, fault);
+    }
+
     /// Leave every call of the RPC named `rpc` unanswered until
     /// [`Faults::heal`]. A call already left unanswered stays so.
     pub fn hang(&self, rpc: &'static str) {
@@ -217,6 +228,9 @@ impl Faults {
         match fault {
             Some(Fault::RefuseAfter(answered, code)) => {
                 (calls > answered).then_some(Fault::Refuse(code))
+            }
+            Some(Fault::RefuseUntil(refused, code)) => {
+                (calls <= refused).then_some(Fault::Refuse(code))
             }
             fault => fault,
         }
@@ -401,7 +415,9 @@ where
             _ => request,
         };
         match self.faults.arriving(&rpc) {
-            Some(Fault::Refuse(code) | Fault::RefuseAfter(_, code)) => {
+            Some(
+                Fault::Refuse(code) | Fault::RefuseAfter(_, code) | Fault::RefuseUntil(_, code),
+            ) => {
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })
             }

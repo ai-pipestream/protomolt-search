@@ -716,8 +716,17 @@ deterministic answer can always be recovered from a response.
   the cap was measured from. A seed with fewer than `k` rows proves no cap
   and the main pass runs as `LOCAL_ONLY`. The seed reports under
   `QUERY_STAGE_DENSE_SEED`, so a shard lost during it is named with that
-  stage. The answer is the same on every run only while every shard answers
-  both passes: a cap measured without a lost shard's rows can differ, and the
+  stage. The seed's rows and its cap hold for the shard copies that gave them:
+  each copy numbers its rows on its own and may be behind or ahead of the
+  other. The main pass therefore asks the copy that answered the seed first.
+  When another copy of a shard answers it after all (a failover or a hedge
+  that wins), or a shard is lost between the passes, the cap is dropped: the
+  main pass runs again as `LOCAL_ONLY` without the seed's rows, within the
+  request's one deadline, and the response says so
+  (`SearchResponse.seeded_cap_dropped`, with `floor_prune_mode =
+  LOCAL_ONLY`). A streamed fan-out asks no replica and keeps the rows of a
+  shard it loses, so it never drops the cap. The answer is the same on every run
+  only while every shard answers both passes: a cap measured without a lost shard's rows can differ, and the
   request then answers with a WARN status (or fails when partial results are
   not allowed) rather than claiming the same answer. The cap is a row
   floor: `SEEDED_CAP` needs `floor_prune = true` and refuses

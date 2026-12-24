@@ -371,6 +371,7 @@ impl CoordinatorServiceImpl {
             collapse: false,
             filters,
             stage: crate::pb::QueryStage::Dense,
+            after: None,
         };
         if filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
             return self.seeded_cap_search(&ask).await;
@@ -436,5 +437,6 @@ pub(super) fn best_rows(
         shards_skipped: scan.skipped,
         parents_colocated: false,
         seeded_cap: None,
+        seeded_cap_dropped: false,
     })
 }

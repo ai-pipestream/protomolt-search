@@ -22,6 +22,25 @@ impl SeededStream {
             ..query
         }
     }
+
+    /// Put the seed's part into the finished answer: its cap, and the
+    /// rerank candidate of each row the main pass did not send, which a
+    /// shard resolves only for the rows its own stream sent.
+    pub(super) fn complete(self, result: &mut StreamRunResult) {
+        result.seeded_cap = self.cap;
+        if !self.filters.include_rerank_candidate {
+            return;
+        }
+        let rows = self.replies.into_iter().flat_map(|(_, _, done)| done.hits);
+        let mut candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = rows
+            .filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate?)))
+            .collect();
+        for hit in &mut result.hits {
+            if hit.rerank_candidate.is_none() {
+                hit.rerank_candidate = candidates.remove(&hit.vector_id);
+            }
+        }
+    }
 }
 
 impl CoordinatorServiceImpl {
@@ -41,6 +60,7 @@ impl CoordinatorServiceImpl {
             collapse: query.collapse,
             filters: query.filters,
             stage: QueryStage::Dense,
+            after: None,
         };
         let seed = self.seed_pass(&ask).await?;
         let mut filters = query.filters.clone();
