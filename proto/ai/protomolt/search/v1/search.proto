@@ -1864,8 +1864,9 @@ message StreamSearchRequest {
   reserved "finish";
 }
 
-// Opens a streaming scan. There is no k: the shard emits everything at
-// or above the floor and the client keeps what it wants.
+// Opens a streaming scan. The shard emits everything at or above the
+// floor and the client keeps what it wants. A client that says how many
+// rows it keeps, in `top_rows`, is spared some that can no longer be kept.
 message StartStreamSearch {
   // Coordinator-assigned id tying this scan to one logical query.
   // Opaque to the node; echoed in logs only.
@@ -1967,6 +1968,12 @@ message StartStreamSearch {
   bool allow_partial_results = 25;
   // As `StartShardSearch.rows_since`.
   bytes rows_since = 29;
+  // The caller keeps at most this many of the best rows. A shard may leave
+  // out a row that scores under this many others it has scored itself, since
+  // it can no longer be one of them; a row that ties is sent. Absent sends
+  // every row at or above the floor. Zero is refused, and so is
+  // `collapse_parents`, whose caller keeps parents and not rows.
+  optional uint32 top_rows = 30;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.

@@ -402,7 +402,7 @@ impl HnswIndex {
                     (index, query),
                     n2r,
                     (prune, &mut floor),
-                    local,
+                    (local, options.top_rows.map(LocalTop::new)),
                     sink,
                     control,
                 );

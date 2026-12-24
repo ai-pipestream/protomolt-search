@@ -163,7 +163,7 @@ pub(super) async fn configure(addr: &str) {
         .unwrap();
 }
 
-async fn relay(leaves: Vec<String>) -> String {
+pub(super) async fn relay(leaves: Vec<String>) -> String {
     // The relay's parent claims the topology; the relay has a map of its own.
     let below = CoordinatorServiceImpl::new(leaves)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);

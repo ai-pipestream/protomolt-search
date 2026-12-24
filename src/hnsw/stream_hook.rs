@@ -51,6 +51,9 @@ impl LocalTop {
     }
 
     fn offer(&mut self, score: f32) {
+        if self.kth().is_some_and(|kth| score <= kth) {
+            return;
+        }
         self.best.push(Reverse(Exact(score)));
         if self.best.len() > self.k {
             self.best.pop();
@@ -73,7 +76,8 @@ impl LocalTop {
 /// Two floors: `prune` is fixed for the stream and is the only floor the
 /// walk and its patience read, so the rows a walk reaches never depend on
 /// when a live floor arrived; `floor` is the live emission floor that
-/// `RaiseFloor` raises, which only filters what leaves.
+/// `RaiseFloor` raises, which only filters what leaves. So does `top`: a row
+/// under the best `top_rows` scored so far can no longer be one of them.
 pub(super) struct StreamHook<'a> {
     pub(super) query_index: usize,
     pub(super) query: &'a [f32],
@@ -81,6 +85,8 @@ pub(super) struct StreamHook<'a> {
     pub(super) prune: f32,
     pub(super) floor: &'a mut f32,
     pub(super) local: Option<LocalTop>,
+    /// The best rows the reader can keep, where it says how many.
+    pub(super) top: Option<LocalTop>,
     pub(super) hops: usize,
     pub(super) flushed_once: bool,
     pub(super) scores: Vec<f32>,
@@ -100,7 +106,7 @@ impl<'a> StreamHook<'a> {
         (query_index, query): (usize, &'a [f32]),
         node_to_row: Option<&'a [u32]>,
         (prune, floor): (f32, &'a mut f32),
-        local: Option<LocalTop>,
+        (local, top): (Option<LocalTop>, Option<LocalTop>),
         sink: &'a mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &'a mut dyn FnMut() -> VectorStreamControl,
     ) -> Self {
@@ -111,6 +117,7 @@ impl<'a> StreamHook<'a> {
             prune,
             floor,
             local,
+            top,
             hops: 0,
             flushed_once: false,
             scores: Vec::with_capacity(STREAM_BATCH_ROWS),
@@ -140,6 +147,14 @@ impl<'a> StreamHook<'a> {
         }
     }
 
+    /// Whether a row of this score still leaves. An opportunistic row is
+    /// held to the floors alone.
+    fn leaves(&self, score: f32) -> bool {
+        let kth = self.top.as_ref().filter(|_| !self.opportunistic);
+        let kth = kth.and_then(LocalTop::kth);
+        score >= self.emit_floor() && kth.is_none_or(|kth| score >= kth)
+    }
+
     pub(super) fn apply(&mut self, decision: VectorStreamControl) {
         match decision {
             VectorStreamControl::Continue => {}
@@ -158,10 +173,9 @@ impl<'a> StreamHook<'a> {
             self.slots.clear();
             return;
         }
-        let floor = self.emit_floor();
         let mut kept = 0;
         for i in 0..self.scores.len() {
-            if self.scores[i] >= floor {
+            if self.leaves(self.scores[i]) {
                 self.scores[kept] = self.scores[i];
                 self.slots[kept] = self.slots[i];
                 kept += 1;
@@ -205,10 +219,11 @@ impl Hook for StreamHook<'_> {
         if score < self.prune {
             return;
         }
-        if let Some(local) = self.local.as_mut().filter(|_| !self.opportunistic) {
-            local.offer(score);
+        if !self.opportunistic {
+            let tracked = [self.local.as_mut(), self.top.as_mut()];
+            tracked.into_iter().flatten().for_each(|t| t.offer(score));
         }
-        if score >= *self.floor {
+        if self.leaves(score) {
             let ext_row = self.node_to_row.map_or(node, |m| m[node as usize]);
             self.scores.push(score);
             self.slots.push(i64::from(ext_row));

@@ -21,6 +21,18 @@ pub(super) fn validate_scan_filters(
     Ok(geo_regions)
 }
 
+/// `StartStreamSearch.top_rows` counts rows, which a collapse stream's caller
+/// does not keep.
+pub(crate) fn check_top_rows(top_rows: Option<u32>, collapse: bool) -> Result<(), Status> {
+    match top_rows {
+        Some(0) => Err(Status::invalid_argument("top_rows must be at least 1")),
+        Some(_) if collapse => Err(Status::invalid_argument(
+            "collapse_parents and top_rows are mutually exclusive",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn validate_query_dim(vector: &[f32], dim: usize) -> Result<(), Status> {
     if vector.len() != dim {
         return Err(Status::invalid_argument(format!(
