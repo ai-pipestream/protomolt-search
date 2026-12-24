@@ -115,9 +115,10 @@ pub(super) struct StoredReplica {
 impl StoredReplica {
     /// Whether this shard and `other` can hold the same rows, or a part of
     /// them, as far as their analyzers tell. A node reports one fingerprint
-    /// per text field, all zeros while no row names an analyzer for it.
-    /// Which rows a split child got, or a replica so far, decides that, so
-    /// such a field agrees with any other.
+    /// per text field, all zeros while no row uses it. Which rows a split
+    /// child got, or a replica so far, decides that, so such a field agrees
+    /// with any other. Text whose rows name no analyzer is reported as
+    /// `unnamed`, which agrees with itself.
     pub(super) fn analyzes_like(&self, other: &Self) -> bool {
         let fields = |replica: &Self| replica.analysis_fingerprint.split(',').count();
         let open = |field: &str| !field.is_empty() && field.bytes().all(|digit| digit == b'0');
