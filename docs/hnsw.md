@@ -508,10 +508,12 @@ every filtered search to enumerate whatever the mask's size, which is
 neither mode: it is the exact answer at the cost of scoring the whole mask.
 
 `minimum_score` and a floor raised during a stream filter what is returned or
-emitted; when shared floor pruning is enabled (`floor_prune = true` on the scan,
-see "Shared floor pruning" below), a floor raised during a stream or carried
-from an earlier sealed segment also prunes the layer-0 walk once the ascent gate
-is satisfied (#72).
+emitted, and nothing else: they may be live floors that rise with other
+shards' timing, so no walk reads them. When floor pruning is enabled
+(`floor_prune = true` on the scan, see "Shared floor pruning" below), the
+layer-0 walk also prunes against `prune_floor`, the deterministic floor: the
+caller's own, raised by the local `k`-th of the shard's earlier sealed
+segments, once the ascent gate is satisfied.
 
 ## Patience
 
@@ -535,10 +537,16 @@ per-hop heap allocations (#95):
   `ef - lost >= ceil(saturation_ppm · ef / 1,000,000)` holds for
   `patience_hops` consecutive expansions, the walk ends early (`Walk::Patience`)
   and increments `patience_stopped`.
-- **Ascent gate under a floor.** When a finite score floor is active, patience
-  never counts until at least `max(ef, ascent_gate)` allowed rows have been
-  scored locally at layer 0, so a cold entry point ascending toward the query
-  neighborhood cannot be cut short before reaching the target basin (#72).
+- **Ascent gate.** Patience never counts until at least `max(ef, ascent_gate)`
+  allowed rows have been scored locally at layer 0, so a cold entry point
+  ascending toward the query neighborhood cannot be cut short before reaching
+  the target basin (#72). The gate is the larger of the caller's
+  `ascent_gate` and `gateK` of the request's `floor_k` and share, and it
+  holds whether or not the search has a floor. It used to hold only once a
+  finite floor was active; in a fan-out that floor was the shared one, so a
+  walk waited for the gate only when that floor arrived early, and the same
+  query stopped at different hops from run to run. Holding it always takes
+  the slower, higher-recall side of that race every time.
 - **Determinism when off.** With `patience == 0` (the default on `BALANCED`
   walks), zero extra heap operations run and a
   `FIXED_ORDER` walk visits the exact same nodes bit for bit.
@@ -614,9 +622,18 @@ The control callback is polled after every expansion:
   caller that cancels discards what the shard had sent; a coordinator that
   left the shard out at its safety timeout keeps the rows it had already
   received (`docs/query-status.md`).
-- A floor raised by either callback gates the rest of that query and every
-  later one, and a buffered row that fell below a floor raised since it was
-  scored is dropped before the sink sees it.
+- A floor raised by either callback gates what the rest of that query and
+  every later one emit, and a buffered row that fell below a floor raised
+  since it was scored is dropped before the sink sees it. It never changes
+  which rows the walk reaches: the walk and its patience read only the prune
+  floor, which is fixed for the stream, so the same query over the same
+  shard scores the same rows whatever floors arrive and whenever they do.
+- A single-query pruning stream also keeps the best `floor_k` exact scores it
+  scored at or above the prune floor, whether or not the live floor let them
+  out, and reports the `floor_k`-th as `local_kth`. A segmented shard raises
+  its later segments' prune floor with it. While it is kept, an enumerate
+  pass prefilters against the prune floor rather than the live one, so that
+  the local `k`-th never depends on floor timing either.
 
 ### How a streamed scan ends
 
@@ -645,9 +662,19 @@ values (`Abandoned > FloorPruned > WalkConverged > Exhausted`).
 
 When `floor_prune = true` on `StartShardSearch` / `StartStreamSearch` (paired
 with `floor_k`, `floor_greediness_ppm`, and `floor_clamp_min`, advertised via
-`VectorBackendCapabilities.floor_pruning`), HNSW uses the active score floor to
-cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
-`status = QUERY_STATUS_SUCCESS`) in addition to gating emitted rows:
+`VectorBackendCapabilities.floor_pruning`), HNSW cuts layer-0 walks short
+against the prune floor (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
+`status = QUERY_STATUS_SUCCESS`).
+
+The prune floor depends only on the request and the shard's own data: the
+caller's `prune_floor`, raised by the local `k`-th best of the segments the
+shard has already searched. The floor the coordinator broadcasts never
+prunes a walk; it only filters which rows a shard sends back. A walk that
+pruned against the broadcast floor reached different rows depending on when
+that floor arrived, so results changed from run to run with CPU speed and
+network timing. Rows a walk reaches only because it is allowed to read the
+live floor are the opportunistic rows of issue #252, tagged so that the
+deterministic answer can always be recovered from a response.
 
 - **Kernel-vs-exact numerical slack.** HNSW traverses with SIMD `dot` kernels
   whose lane association differs from `exact_vectors::dot`. Before comparing any
@@ -658,7 +685,7 @@ cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
   per query), guaranteeing zero false-negative stops from floating-point
   reassociation across `Scalar`, `Avx2`, `Avx512f`, and `Neon`.
 - **Expected-share ascent gate (`gateK`) and clamp.** Because a shard's fixed
-  entry point may sit far from the query, applying a shared floor at hop 0 would
+  entry point may sit far from the query, applying a floor at hop 0 would
   sever the ascent path before reaching the query basin. Given `floor_k = k` and
   this walk's eligible-row share `p = share_ppm / 1,000,000` (`s_e / E` across
   the planned shard set, scaled proportionally across local segments), the
@@ -670,10 +697,13 @@ cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
   with `clamp_min = 1` = hop-0 floor). Only after `allowed_scored >= G` at
   layer 0 does a candidate with `c.score + slack < floor` terminate the walk.
 - **Segmented search.** Within a shard (`SegmentedVectors`), sealed HNSW
-  segments run before unlinked `frozen`/`tail` slices (`#97`) and raise the
-  shared `ScoreFloor` as soon as `k` hits are collected, allowing later sealed
-  segments to prune their layer-0 walks once their segment-proportional `gateK`
-  is met.
+  segments run before unlinked `frozen`/`tail` slices (`#97`). Once the
+  segments searched so far hold `k` rows at or above the prune floor, their
+  local `k`-th raises the prune floor for the later segments, which prune
+  their layer-0 walks once their segment-proportional `gateK` is met. A unary
+  search computes it from every part's hits before any live floor filters
+  them, and a stream from each walk's `local_kth`; the live floor filters
+  once, at the shard's edge.
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays
@@ -681,30 +711,12 @@ cut layer-0 walks short (`Walk::Floor`, `end_reason = FLOOR_PRUNED`,
   `DenseExecutionOutcome.shards_floor_pruned` (withheld on document-scoped
   responses).
 
-On the 16-shard Raspberry Pi 5 fleet (`court200k`, 200,000 × 256 FP32 vectors,
-`ef = max(k, 16)`):
-- **Uniform fleet (`hash` and spherical `kmeans`):** `gateK` (`greediness = 0`,
-  `clamp_min = 32`) matches `emit_only` recall within `0.0000`–`0.0001` at every
-  `k ∈ {100, 1000, 10000}` (`hash`: `0.9965` / `0.9988` / `0.9986`; `kmeans`:
-  `0.9591` / `0.9809` / `0.9802` bit-identical across all modes).
-- **Straggler shard (shard 13 slowed by `350 µs/hop` for the measurement):**
-  once fast shards establish the global `k`-th floor, `gateK` prunes the slow
-  shard's remaining tail walk without any coordinator timer:
-  - `hash`: `k = 1,000` `p50` drops from `431.0 ms → 146.3 ms` (`2.95×`,
-    `recall = 0.9986` vs `0.9988`, slow-shard scans `4,926 → 1,949`);
-    `k = 10,000` `p50` drops from `4,245.1 ms → 293.6 ms` (`14.5×`,
-    `recall = 0.9983` vs `0.9986`, slow-shard scans `11,804 → 4,043`).
-  - `kmeans`: `k = 1,000` `p50` drops from `432.3 ms → 195.2 ms` (`2.21×`,
-    `recall = 0.9801` vs `0.9809`); `k = 10,000` `p50` drops from
-    `4,072.4 ms → 396.9 ms` (`10.3×`, `recall = 0.9797` vs `0.9802`).
-- **Centroid topology hints (`#101`)** were measured against `gateK` on the same
-  16-shard `hash` and `kmeans` matrices (both coordinator-relayed
-  `FloorCentroidHint` bitmasks and zero-wire query-local top-`M` centroids) and
-  omitted: `gateK` already loses `0.0000` recall on uniform Voronoi shards,
-  whereas relayed centroid hints add `8.8–157.0 KB/query` of control traffic
-  (`-13%` to `-16%` QPS at `k = 10,000`) and saturate the active-centroid mask at
-  large `k`, defeating straggler floor pruning (`3,791.9 ms` vs `293.6 ms` on
-  `hash` `k = 10,000`; `3,892.6 ms` vs `396.9 ms` on `kmeans` `k = 10,000`).
+The 16-shard Raspberry Pi 5 fleet measurements that stood here (`court200k`,
+straggler shard 13 slowed by `350 µs/hop`) and the centroid topology hint
+comparison (`#101`) were taken while walks pruned against the broadcast
+floor, so they no longer describe this pruning, and the straggler speedups
+were produced by an injected delay. Issue #252 re-measures on clean shards
+without injected delays.
 
 ## Rows and their identity
 

@@ -37,7 +37,7 @@ impl EmbeddedTurboVec {
         if let Some(allow) = allow {
             native = native.with_mask(allow);
         }
-        if let Some(score) = options.minimum_score {
+        if let Some(score) = options.result_floor() {
             native = native.with_initial_threshold(score);
         }
         native
@@ -56,7 +56,7 @@ impl EmbeddedTurboVec {
         queries: &[f32],
         options: &VectorSearchOptions<'a>,
     ) -> Result<PreparedSearch<'a>, VectorError> {
-        let floor = options.minimum_score.unwrap_or(f32::NEG_INFINITY);
+        let floor = options.result_floor().unwrap_or(f32::NEG_INFINITY);
         assert!(!floor.is_nan(), "initial_threshold must not be NaN");
         let Some(dim) = self.index.dim_opt() else {
             return Ok(PreparedSearch::Trivial { nq: 0 });
@@ -216,6 +216,7 @@ impl EmbeddedTurboVec {
             tail_enumerated_rows: 0,
             patience_stopped: 0,
             floor_pruned: 0,
+            local_kth: None,
         })
     }
 }
@@ -246,5 +247,6 @@ fn empty_stream_summary(query_count: usize, parts: PartCounts) -> VectorStreamSu
         tail_enumerated_rows: 0,
         patience_stopped: 0,
         floor_pruned: 0,
+        local_kth: None,
     }
 }

@@ -42,7 +42,8 @@ pub struct PatienceSpec {
     /// the layer-0 walk early (`0` disables patience).
     pub patience: u32,
     /// Minimum local allowed rows scored at layer 0 before patience may count
-    /// when a finite score floor is active (the ascent gate).
+    /// (the ascent gate). It holds whatever floor the search has or lacks,
+    /// so a walk stops at the same hop on every run.
     pub ascent_gate: usize,
     /// Result window over which survival is measured.
     pub window: PatienceWindow,
@@ -140,9 +141,9 @@ impl FloorPruneSpec {
         }
     }
 
-    /// Conservative ascent gate (`g = 0`) for guarding patience
-    /// early stopping when a finite score floor is active, even when floor
-    /// candidate pruning itself is disabled (`enabled == false`).
+    /// Conservative ascent gate (`g = 0`) for guarding patience early
+    /// stopping, even when floor candidate pruning itself is disabled
+    /// (`enabled == false`).
     pub fn ascent_gate(self, local_eligible: usize) -> usize {
         if self.floor_k == 0 || local_eligible == 0 {
             return 0;
@@ -161,7 +162,14 @@ impl FloorPruneSpec {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VectorSearchOptions<'a> {
     pub allow: Option<Mask<'a>>,
+    /// Filters what the search returns or emits. It may be a live floor that
+    /// rises with the timing of other shards, so no walk ever prunes against
+    /// it: it changes which rows leave, never which rows a walk reaches.
     pub minimum_score: Option<f32>,
+    /// The floor a pruning walk may cut against: one that depends only on
+    /// the request and this shard's data, such as the local `k`-th best of
+    /// the segments already searched. It also filters, like `minimum_score`.
+    pub prune_floor: Option<f32>,
     /// How many candidates the request asked the provider to consider: the
     /// beam a configured-ANN provider walks to. A streaming search on such
     /// a provider refuses without it; exhaustive providers ignore it.
@@ -210,6 +218,20 @@ impl<'a> VectorSearchOptions<'a> {
     pub fn with_minimum_score(mut self, score: f32) -> Self {
         self.minimum_score = Some(score);
         self
+    }
+
+    pub fn with_prune_floor(mut self, score: f32) -> Self {
+        self.prune_floor = Some(score);
+        self
+    }
+
+    /// The floor every returned or emitted row meets: the higher of
+    /// `minimum_score` and `prune_floor`.
+    pub fn result_floor(&self) -> Option<f32> {
+        match (self.minimum_score, self.prune_floor) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn with_initial_threshold(self, score: f32) -> Self {

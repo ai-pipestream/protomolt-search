@@ -10,6 +10,7 @@ use crate::vector::{
     VectorStreamSummary,
 };
 
+use super::answer::Floors;
 use super::graph::{self, with_scratch};
 use super::{Backing, HnswIndex, CONFIG_FORMAT, EF_FLOOR, HNSW};
 
@@ -132,8 +133,8 @@ impl VectorProvider for HnswIndex {
     }
 
     /// Top `k` per query at a beam of `max(k, candidate_depth, EF_FLOOR)`.
-    /// Disallowed rows route but are never returned; `minimum_score`
-    /// filters the results; short results are padded with `-1` and
+    /// Disallowed rows route but are never returned; `minimum_score` and
+    /// `prune_floor` filter the results, and only `prune_floor` may prune; short results are padded with `-1` and
     /// negative infinity.
     fn search(
         &self,
@@ -152,7 +153,7 @@ impl VectorProvider for HnswIndex {
             None => options,
         };
         let plan = self.plan(ef, &effective_options)?;
-        let floor = effective_options.minimum_score.unwrap_or(f32::NEG_INFINITY);
+        let floors = Floors::of(&effective_options);
         let mut scores = Vec::with_capacity(query_count * k);
         let mut slots = Vec::with_capacity(query_count * k);
         let mut regimes = FilterRegimeCounts::default();
@@ -162,7 +163,7 @@ impl VectorProvider for HnswIndex {
         let mut enumerated_part = false;
         with_scratch(|scratch| {
             for query in queries.chunks_exact(self.dim) {
-                let (hits, answer) = self.answer(query, k, ef, floor, &plan, scratch);
+                let (hits, answer) = self.answer(query, k, ef, floors, &plan, scratch);
                 enumerated_part |= answer.enumerated_part;
                 tail_enumerated_rows =
                     tail_enumerated_rows.saturating_add(answer.tail_enumerated_rows);
