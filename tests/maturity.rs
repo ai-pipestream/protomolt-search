@@ -43,6 +43,11 @@ async fn hanging_addr() -> (String, tokio::task::JoinHandle<()>) {
     (addr, handle)
 }
 
+/// The shard timeout of the hanging-node tests. On the paused clock
+/// the healthy shards answer in no virtual time, so a request waits for
+/// the hanging shard exactly this long.
+const HANGING_SHARD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// A coordinator over three shards of a 3,000-row corpus: shards 0 and 1
 /// live in this process (reached by direct calls, no socket), shard 2 is
 /// a node that accepts connections and never answers. Returns the
@@ -248,7 +253,7 @@ async fn hedge_counters_record_a_fired_leg() {
 #[tokio::test(start_paused = true)]
 async fn the_shard_timeout_fires_on_a_hanging_node() {
     let (coordinator, _, guard) = two_local_shards_and_a_hanging_one(Some(FanoutLimits {
-        shard_timeout: std::time::Duration::from_millis(300),
+        shard_timeout: HANGING_SHARD_TIMEOUT,
         ..Default::default()
     }))
     .await;
@@ -263,9 +268,9 @@ async fn the_shard_timeout_fires_on_a_hanging_node() {
     ))
     .await;
     let err = result.expect_err("a hanging shard must trip the shard timeout");
-    assert!(
-        waited >= std::time::Duration::from_millis(300),
-        "{waited:?}"
+    assert_eq!(
+        waited, HANGING_SHARD_TIMEOUT,
+        "the request waits for the hanging shard exactly the shard timeout"
     );
     assert_eq!(err.code(), tonic::Code::DeadlineExceeded, "{err}");
     assert!(
@@ -286,16 +291,16 @@ async fn a_hanging_node_is_left_out_of_an_answer_that_may_be_partial() {
         vector: unit_vectors(1, DIM, 0xDEAD_11E5),
         k: K,
         allow_partial_results: Some(true),
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(HANGING_SHARD_TIMEOUT.as_millis() as u32),
         ..Default::default()
     };
     let (answer, waited) = on_paused_clock(coordinator.search(Request::new(request))).await;
     let answer = answer
         .expect("the request accepts an answer without the hanging shard")
         .into_inner();
-    assert!(
-        waited >= std::time::Duration::from_millis(300),
-        "{waited:?}"
+    assert_eq!(
+        waited, HANGING_SHARD_TIMEOUT,
+        "the request waits for the hanging shard exactly the shard timeout"
     );
     assert_eq!(answer.status, QueryStatus::Warn as i32);
     assert_eq!(answer.hits.len(), K as usize);
