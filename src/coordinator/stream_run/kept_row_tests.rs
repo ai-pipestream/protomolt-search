@@ -12,6 +12,8 @@ use crate::pb::{
 
 #[path = "certificate_tests.rs"]
 mod certificate_tests;
+#[path = "failover_tests.rs"]
+mod failover_tests;
 #[path = "late_delivery_tests.rs"]
 mod late_delivery_tests;
 

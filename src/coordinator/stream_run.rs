@@ -82,6 +82,28 @@ impl StreamCollector {
         }
     }
 
+    /// Take every row of `shard` out, for a failover to its other copy.
+    fn take_shard(&mut self, shard: usize) -> Stash {
+        match self {
+            Self::Rows(rows) => Stash::Rows(rows.take_shard(shard)),
+            Self::Parents(parents) => Stash::Parents(parents.take_shard(shard)),
+        }
+    }
+
+    /// Put back what [`Self::take_shard`] took.
+    fn restore(&mut self, stash: Stash, k: u32) -> Result<(), Status> {
+        match (self, stash) {
+            (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held, k),
+            (Self::Parents(parents), Stash::Parents(held)) => {
+                parents.restore(held);
+                Ok(())
+            }
+            _ => Err(Status::internal(
+                "a stash restored into another kind of collector",
+            )),
+        }
+    }
+
     fn publish(&self, coordinator: &CoordinatorServiceImpl, fingerprint: &str) {
         if let Self::Rows(rows) = self {
             coordinator.publish_progress(
@@ -91,6 +113,14 @@ impl StreamCollector {
             );
         }
     }
+}
+
+/// A failed-over shard's rows from its primary, set aside: the replica
+/// numbers its rows on its own, so the answer takes the shard's rows from
+/// one copy only.
+enum Stash {
+    Rows(Vec<super::stream_search::HeldRow>),
+    Parents(Vec<super::stream_collapse::HeldChunk>),
 }
 
 /// The summary that stands in for a shard with no certificate of its own:
@@ -117,6 +147,9 @@ struct StreamCompletion {
     lost: Vec<Option<(Status, Duration)>>,
     /// Shards whose replica the fan-out asked, with the primary's error.
     failed_over: Vec<Option<Status>>,
+    /// Per failed-over shard, the primary's rows set aside until the
+    /// replica sends anything.
+    stashed: Vec<Option<Stash>>,
     /// Shards the fan-out asked.
     asked: Vec<bool>,
     remaining: usize,
@@ -151,6 +184,7 @@ impl StreamCompletion {
             summaries,
             lost: vec![None; n_nodes],
             failed_over: vec![None; n_nodes],
+            stashed: (0..n_nodes).map(|_| None).collect(),
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),

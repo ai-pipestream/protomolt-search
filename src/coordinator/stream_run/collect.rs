@@ -35,11 +35,14 @@ impl StreamRun<'_> {
         Ok(())
     }
 
-    fn inbound(
+    pub(super) fn inbound(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         inbound: Inbound,
     ) -> Result<(), Status> {
+        let Some(inbound) = self.route(inbound) else {
+            return Ok(());
+        };
         match inbound {
             // A shard the query went on without may still have messages
             // queued; nothing it says counts any more.
@@ -65,6 +68,26 @@ impl StreamRun<'_> {
             }
             Inbound::Failed(shard, error) => self.shard_failed(coordinator, shard, error),
         }
+    }
+
+    /// A delivery told as its shard's, from the copy that answers for it:
+    /// a replica reads under `n + shard`, and once it does, what the primary
+    /// had queued no longer counts. The replica's first delivery ends the
+    /// wait on the primary's rows set aside.
+    fn route(&mut self, inbound: Inbound) -> Option<Inbound> {
+        let n = self.completion.summaries.len();
+        let tag = inbound.shard();
+        if tag < n {
+            return self.completion.failed_over[tag]
+                .is_none()
+                .then_some(inbound);
+        }
+        let shard = tag - n;
+        self.completion.failed_over[shard].as_ref()?;
+        if matches!(inbound, Inbound::Message(..)) {
+            self.completion.stashed[shard] = None;
+        }
+        Some(inbound.retag(shard))
     }
 
     /// A shard failed. It is marked here, whatever the request then does
@@ -94,6 +117,7 @@ impl StreamRun<'_> {
             && self.fanout.fail_over(shard, self.completion.last_floor);
         if asked {
             self.completion.failed_over[shard] = Some(error.clone());
+            self.completion.stashed[shard] = Some(self.collector.take_shard(shard));
         }
         asked
     }
@@ -108,9 +132,10 @@ impl StreamRun<'_> {
     }
 
     /// Go on without a failed shard when the request allows that for this
-    /// error and the shard was still scanning; the rows it had sent stay in
-    /// the collector, because floors derived from them have already pruned
-    /// the other shards. The query fails with the error otherwise.
+    /// error and the shard was still scanning; the rows its answering copy
+    /// had sent stay in the collector, because floors derived from them have
+    /// already pruned the other shards. The query fails with the error
+    /// otherwise.
     fn go_on_without(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -119,6 +144,11 @@ impl StreamRun<'_> {
     ) -> Result<(), Status> {
         if !self.completion.scanning(shard) || !coordinator.fanout_terms().may_lose(&error) {
             return Err(shard_failure(shard, &error));
+        }
+        // A replica that failed before sending anything leaves the answer
+        // the rows its primary had sent.
+        if let Some(stash) = self.completion.stashed[shard].take() {
+            self.collector.restore(stash, self.query.k)?;
         }
         self.fanout.leave_out(shard);
         self.completion.lose(shard, error, self.started.elapsed());

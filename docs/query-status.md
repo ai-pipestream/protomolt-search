@@ -115,8 +115,11 @@ replica is asked for the same search once the primary has failed, or beside
 a primary that is slower than the hedge delay. On the streamed route the
 replica is asked once the primary has failed, before it sent anything or in
 the middle of its scan. It runs the whole scan again from the floor the
-request had reached, and rows the primary already sent are not merged
-twice. The streamed route has no hedge yet: a slow primary is waited for
+request had reached. A row id is a physical locator that each copy numbers
+on its own, so the answer takes the shard's rows from one copy only: the
+rows the primary sent are set aside, and the replica sends again each one
+the answer held. They come back only if the replica fails before sending
+anything, since floors they raised have already pruned other shards. The streamed route has no hedge yet: a slow primary is waited for
 until the shard timeout, and then the shard is lost. The backend read that
 opens a `Search` asks the replica of a primary that fails on its own too,
 without a hedge, and reports the failover under `QUERY_STAGE_ADMISSION`. A

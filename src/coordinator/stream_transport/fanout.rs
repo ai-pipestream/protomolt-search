@@ -69,6 +69,15 @@ impl Inbound {
         }
     }
 
+    /// The same delivery, told as `shard`'s.
+    pub(crate) fn retag(self, shard: usize) -> Self {
+        match self {
+            Self::Message(_, message) => Self::Message(shard, message),
+            Self::Closed(_) => Self::Closed(shard),
+            Self::Failed(_, error) => Self::Failed(shard, error),
+        }
+    }
+
     /// The shard that delivered it.
     pub(crate) fn shard(&self) -> usize {
         match self {

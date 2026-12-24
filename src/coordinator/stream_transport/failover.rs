@@ -3,11 +3,15 @@
 //! The unary fan-out asks a shard's replica once its primary fails; the
 //! streamed one does the same here. The replica is opened with the primary's
 //! own Start, its floor raised to the one the fan-out has shared by then, and
-//! reads into the same merged lane under the same shard index. Rows the
-//! primary already sent stay where they are: the collectors keep one copy of
-//! each `(shard, id)`, so the replica's copy of such a row is dropped, and
-//! the floor those rows raised is a bound the replica's rows obey too. The
-//! two copies share the shard timeout of the fan-out, as unary ones do.
+//! reads into the same merged lane, its deliveries tagged `n + shard` for a
+//! fan-out of `n` shards so that the primary's, still queued there, can be
+//! told apart. A row id is a physical locator of one copy: compaction
+//! renumbers each copy's rows on its own, so the answer takes a shard's rows
+//! from one copy only. The collector sets the primary's aside when it fails
+//! over and keeps them only if the replica fails before sending anything.
+//! Every row the primary sent that the answer held scores above the floor
+//! the replica opens at, so the replica sends each of them again. The two
+//! copies share the shard timeout of the fan-out, as unary ones do.
 //!
 //! A scoped scan is pinned to the copies its read barrier admitted and gets
 //! no replica here, as on the unary route.
@@ -77,7 +81,7 @@ impl StreamFanout {
         self.floor_txs[shard] = Some(requests_tx);
         self.udp_lanes[shard] = failover.lane;
         let reader = StreamReader {
-            shard,
+            shard: self.floor_txs.len() + shard,
             client: failover.client,
             requests,
             merged: failover.merged,

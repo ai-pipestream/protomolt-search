@@ -1,0 +1,161 @@
+//! A failed-over shard's rows come from one copy only. Row ids are
+//! physical locators that each copy numbers on its own (compaction
+//! renumbers them), so here the replica numbers the primary's documents
+//! differently, as a compacted copy would.
+
+use super::*;
+
+/// Shard 1 fails over as `StreamRun::fail_over` does, without opening a
+/// real replica: the replica's deliveries are the test's, tagged `2 + 1`.
+fn fail_over_shard_1(run: &mut StreamRun<'_>) {
+    run.completion.failed_over[1] = Some(Status::unavailable("primary went away"));
+    run.completion.stashed[1] = Some(run.collector.take_shard(1));
+}
+
+const REPLICA_OF_1: usize = 3;
+
+fn query(filters: &RequestFilters) -> StreamQuery<'_> {
+    StreamQuery {
+        request_id: "failover",
+        vector: &[1.0],
+        k: 3,
+        initial_floor: None,
+        filters,
+        collapse: false,
+    }
+}
+
+/// Shard 1's primary sends two documents and fails; shard 0 sends one.
+async fn primary_sent_two_rows(
+    run: &mut StreamRun<'_>,
+    shards: &Shards,
+    coordinator: &CoordinatorServiceImpl,
+) {
+    for (tag, row) in [
+        (1, one_row(7, 0.90, b"doc-a")),
+        (1, one_row(8, 0.80, b"doc-b")),
+        (0, one_row(1, 0.85, b"doc-0")),
+    ] {
+        shards.replies.send((tag, Ok(Some(row)))).await.unwrap();
+        let inbound = run.fanout.next_inbound().await.unwrap();
+        run.inbound(coordinator, inbound).unwrap();
+    }
+    fail_over_shard_1(run);
+}
+
+fn ids(result: &StreamRunResult) -> Vec<(u64, Vec<u8>)> {
+    result
+        .hits
+        .iter()
+        .map(|hit| (hit.vector_id, hit.identity.clone().unwrap().document_key))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_replica_that_numbers_rows_otherwise_answers_for_the_whole_shard() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    for (tag, reply) in [
+        // A row the primary had queued before it failed no longer counts.
+        (1, Ok(Some(one_row(9, 0.99, b"doc-late")))),
+        (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
+        (REPLICA_OF_1, Ok(Some(one_row(80, 0.80, b"doc-b")))),
+        (REPLICA_OF_1, Ok(Some(certified_scan(2)))),
+        (0, Ok(Some(certified_scan(1)))),
+    ] {
+        shards.replies.send((tag, reply)).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        ids(&result),
+        vec![
+            (70, b"doc-a".to_vec()),
+            (1, b"doc-0".to_vec()),
+            (80, b"doc-b".to_vec()),
+        ],
+        "each document once, under the replica's ids"
+    );
+}
+
+#[tokio::test]
+async fn a_replica_that_fails_before_sending_anything_leaves_the_primarys_rows() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    for (tag, reply) in [
+        (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
+        (0, Ok(Some(certified_scan(1)))),
+    ] {
+        shards.replies.send((tag, reply)).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        ids(&result),
+        vec![
+            (7, b"doc-a".to_vec()),
+            (1, b"doc-0".to_vec()),
+            (8, b"doc-b".to_vec()),
+        ],
+        "the primary's rows, which pruned the other shards, stay"
+    );
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Warn);
+    assert_eq!(outcome.coverage.shards_partial, 1);
+}
+
+#[tokio::test]
+async fn a_replica_that_fails_after_sending_keeps_only_its_own_rows() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    for (tag, reply) in [
+        (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
+        (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
+        (0, Ok(Some(certified_scan(1)))),
+    ] {
+        shards.replies.send((tag, reply)).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        ids(&result),
+        vec![(70, b"doc-a".to_vec()), (1, b"doc-0".to_vec())],
+        "no row of the primary beside the replica's"
+    );
+}
+
+#[test]
+fn a_parent_collector_gives_back_one_shards_chunks() {
+    let mut parents = crate::coordinator::stream_collapse::ParentCollector::new(2);
+    let record = |doc: u64, score: f32, parent: u64| {
+        let mut bytes = doc.to_le_bytes().to_vec();
+        bytes.extend(score.to_le_bytes());
+        bytes.extend(parent.to_le_bytes());
+        bytes
+    };
+    parents.batch(0, &record(1, 0.9, 100), 2).unwrap();
+    parents
+        .batch(1, &[record(7, 0.95, 100), record(8, 0.5, 200)].concat(), 2)
+        .unwrap();
+    let mut taken = parents.take_shard(1);
+    taken.sort_by_key(|chunk| chunk.1);
+    assert_eq!(taken, vec![(1, 7, 0.95, 100), (1, 8, 0.5, 200)]);
+    // The replica's ids for the same chunks are new to the collector.
+    parents.batch(1, &record(70, 0.95, 100), 2).unwrap();
+    let (hits, groups, _, seen) = parents.finish(2);
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].vector_id, hits[0].parent_id), (70, 100));
+    let chunks: Vec<u64> = groups[0]
+        .chunks
+        .iter()
+        .map(|chunk| chunk.vector_id)
+        .collect();
+    assert_eq!(chunks, vec![70, 1]);
+    assert!(!seen.contains(&(1, 7)) && seen.contains(&(1, 70)));
+}
