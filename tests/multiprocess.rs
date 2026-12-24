@@ -152,6 +152,70 @@ async fn coordinator_topk(coord: &str, query: &[f32], k: u32) -> Vec<(u64, u32)>
         .collect()
 }
 
+async fn flush(node0: &str) {
+    let flushed = NodeServiceClient::connect(format!("http://{node0}"))
+        .await
+        .unwrap()
+        .flush(FlushRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(flushed.written && flushed.num_vectors == 3_000);
+}
+
+async fn seed_backend(addr: &str, shift: &[f32], scale: &[f32]) {
+    let mut client = NodeServiceClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let resp = client
+        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+            DIM, BIT_WIDTH, shift, scale,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!resp.already_configured, "first seed must lock, not no-op");
+}
+
+/// Ingest disjoint halves over the wire.
+async fn ingest_halves(node0: &str, node1: &str, corpus: &[f32]) {
+    let resp0 = add_vectors(
+        &format!("http://{node0}"),
+        corpus[..SHARD_VECTORS * DIM].to_vec(),
+    )
+    .await;
+    let resp1 = add_vectors(
+        &format!("http://{node1}"),
+        corpus[SHARD_VECTORS * DIM..].to_vec(),
+    )
+    .await;
+    assert_eq!((resp0.added, resp0.total, resp0.first_id), (3000, 3000, 0));
+    assert_eq!(
+        (resp1.added, resp1.total, resp1.first_id),
+        (3000, 3000, 3000)
+    );
+}
+
+/// The restarted node (its process was `pid`) has its vectors and calibration.
+async fn kept_across_a_restart(node1: &str, shift: &[f32], pid: u32) {
+    let cal = NodeServiceClient::connect(format!("http://{node1}"))
+        .await
+        .unwrap()
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        cal.num_vectors, 3_000,
+        "restarted node lost vectors (pid was {pid})"
+    );
+    assert_eq!(
+        pipestream_search::harness::reported_calibration(&cal).0,
+        shift,
+        "restarted node lost its calibration"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ingest_across_processes_is_lossless_and_persistent() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -179,35 +243,10 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     let corpus = unit_vectors(2 * SHARD_VECTORS, DIM, 0x9C33_0001);
     let (shift, scale) = common::fit_calibration(DIM, BIT_WIDTH, &corpus[..2_000 * DIM]);
     for addr in [&node0, &node1] {
-        let mut client = NodeServiceClient::connect(format!("http://{addr}"))
-            .await
-            .unwrap();
-        let resp = client
-            .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-                DIM, BIT_WIDTH, &shift, &scale,
-            ))
-            .await
-            .unwrap()
-            .into_inner();
-        assert!(!resp.already_configured, "first seed must lock, not no-op");
+        seed_backend(addr, &shift, &scale).await;
     }
 
-    // Ingest disjoint halves over the wire.
-    let resp0 = add_vectors(
-        &format!("http://{node0}"),
-        corpus[..SHARD_VECTORS * DIM].to_vec(),
-    )
-    .await;
-    let resp1 = add_vectors(
-        &format!("http://{node1}"),
-        corpus[SHARD_VECTORS * DIM..].to_vec(),
-    )
-    .await;
-    assert_eq!((resp0.added, resp0.total, resp0.first_id), (3000, 3000, 0));
-    assert_eq!(
-        (resp1.added, resp1.total, resp1.first_id),
-        (3000, 3000, 3000)
-    );
+    ingest_halves(&node0, &node1, &corpus).await;
 
     // Monolithic reference: same corpus, same calibration.
     let monolithic =
@@ -228,14 +267,7 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     }
 
     // Flush works on demand (node 0) ...
-    let flushed = NodeServiceClient::connect(format!("http://{node0}"))
-        .await
-        .unwrap()
-        .flush(FlushRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(flushed.written && flushed.num_vectors == 3_000);
+    flush(&node0).await;
     let sealed = |path: &Path| {
         pipestream_search::node::segments_root(path)
             .join("segments.json")
@@ -251,22 +283,7 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
 
     proc1 = Proc::spawn(&node_args(p1, &shard1_path, SHARD_VECTORS as u64));
     wait_ready(&node1).await;
-    let cal = NodeServiceClient::connect(format!("http://{node1}"))
-        .await
-        .unwrap()
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(
-        cal.num_vectors, 3_000,
-        "restarted node lost vectors (pid was {pid})"
-    );
-    assert_eq!(
-        pipestream_search::harness::reported_calibration(&cal).0,
-        shift,
-        "restarted node lost its calibration"
-    );
+    kept_across_a_restart(&node1, &shift, pid).await;
 
     let query = unit_vectors(1, DIM, 0x9C33_1000);
     let got = coordinator_topk(&coord_http, &query, 10).await;

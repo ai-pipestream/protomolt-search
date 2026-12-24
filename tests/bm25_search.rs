@@ -122,10 +122,8 @@ async fn ingest_through_mock_builds_postings() {
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let stats = client
         .term_stats(TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["rust".into(), "vector".into(), "nope".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -148,30 +146,12 @@ async fn ingest_through_mock_builds_postings() {
 
     let hits = client
         .bm25_query(Bm25QueryRequest {
-            analysis_fingerprint: 0,
-            explain: false,
-            highlight: None,
-            projections: Vec::new(),
-            filter: None,
-            map_facet_fields: Vec::new(),
-            score_stages: Vec::new(),
-            facet_fields: Vec::new(),
-            expected_stats_epoch: 0,
-            expected_stats_incarnation: Vec::new(),
             terms: vec!["rust".into()],
             k: 10,
             global_doc_count: 2,
             global_total_doc_length: 7,
             global_doc_frequencies: vec![2],
-            k1: 0.0,
-            b: 0.0,
-            min_score: 0.0,
-            fields: Vec::new(),
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -722,23 +702,13 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
     let stats = client
         .term_stats(TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["rust".into(), "search".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
         .into_inner();
     let request = Bm25QueryRequest {
-        analysis_fingerprint: 0,
-        explain: false,
-        highlight: None,
-        projections: Vec::new(),
-        filter: None,
-        map_facet_fields: Vec::new(),
-        score_stages: Vec::new(),
-        facet_fields: Vec::new(),
         expected_stats_epoch: stats.stats_epoch,
         expected_stats_incarnation: stats.stats_incarnation.clone(),
         terms: vec!["rust".into(), "search".into()],
@@ -746,15 +716,7 @@ async fn bm25_stream_candidates_end_in_a_scoring_certificate() {
         global_doc_count: stats.doc_count,
         global_total_doc_length: stats.total_doc_length,
         global_doc_frequencies: stats.doc_frequencies,
-        k1: 0.0,
-        b: 0.0,
-        min_score: 0.0,
-        fields: Vec::new(),
-        range_facet_fields: Vec::new(),
-        geo_filters: Vec::new(),
-        stats_fields: Vec::new(),
-        cardinality_fields: Vec::new(),
-        phrase: None,
+        ..Default::default()
     };
     let unary = client
         .bm25_query(request.clone())
@@ -822,10 +784,8 @@ async fn bm25_stream_stop_ends_in_a_consistent_certificate() {
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
     let stats = client
         .term_stats(TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["rust".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -894,40 +854,20 @@ async fn shard_local_stats_would_differ() {
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let stats = client
             .term_stats(TermStatsRequest {
-                version_only: false,
-                visibility: None,
                 terms: terms.clone(),
-                fields: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap()
             .into_inner();
         let hits = client
             .bm25_query(Bm25QueryRequest {
-                analysis_fingerprint: 0,
-                explain: false,
-                highlight: None,
-                projections: Vec::new(),
-                filter: None,
-                map_facet_fields: Vec::new(),
-                score_stages: Vec::new(),
-                facet_fields: Vec::new(),
-                expected_stats_epoch: 0,
-                expected_stats_incarnation: Vec::new(),
                 terms: terms.clone(),
                 k: 6,
                 global_doc_count: stats.doc_count,
                 global_total_doc_length: stats.total_doc_length,
                 global_doc_frequencies: stats.doc_frequencies,
-                k1: 0.0,
-                b: 0.0,
-                min_score: 0.0,
-                fields: Vec::new(),
-                range_facet_fields: Vec::new(),
-                geo_filters: Vec::new(),
-                stats_fields: Vec::new(),
-                cardinality_fields: Vec::new(),
-                phrase: None,
+                ..Default::default()
             })
             .await
             .unwrap()
