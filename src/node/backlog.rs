@@ -296,6 +296,13 @@ impl<T> BacklogRx<T> {
         let next = self.queue.recv().await;
         self.taken(next)
     }
+
+    /// What is waiting now, if anything is.
+    #[cfg(test)]
+    pub(in crate::node) fn try_recv(&mut self) -> Option<Result<T, Status>> {
+        let next = self.queue.try_recv().ok();
+        self.taken(next)
+    }
 }
 
 impl<T> tokio_stream::Stream for BacklogRx<T> {

@@ -152,12 +152,48 @@ fn the_hook_floors_a_stopped_scan_at_infinity() {
     assert_eq!(hook_poll(false, true), (None, false));
 }
 
-/// Matching rows for three candidate batches. Over a leg that holds the scan
-/// while one message is unread, it cannot send the third until the test has
-/// taken the second. A building shard has no block-max surface, so its scan
-/// never polls the hook and emits every batch however early the flag is
-/// raised.
-const THREE_BATCHES: u32 = 11_000;
+/// A raise that finds something waiting on the response leg goes out at a
+/// later poll, although the scan's own k-th best has not risen since.
+#[test]
+fn a_raise_that_finds_the_leg_busy_is_sent_later() {
+    let (tx, mut rx) = backlog(&StreamBacklog::default());
+    let (_floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
+    let mut hook = floor_hook(&shard(3), tx.clone(), Arc::default(), floor_rx);
+    let waiting = Bm25QueryStreamResponse::default();
+    tx.send(waiting.clone()).unwrap();
+    hook(Some(1.5));
+    assert_eq!(rx.try_recv().unwrap().unwrap(), waiting);
+    assert!(rx.try_recv().is_none(), "nothing waits behind a busy leg");
+
+    hook(Some(1.5));
+    let sent = rx.try_recv().expect("the raise was not lost").unwrap();
+    let raise = Outbound::FloorUpdate(FloorUpdate { floor: 1.5 });
+    assert_eq!(sent.payload, Some(raise));
+    hook(Some(1.5));
+    assert!(rx.try_recv().is_none(), "a raise is sent once");
+}
+
+/// The hook reads the floors as they come, and keeps the last one after the
+/// request leg closed.
+#[test]
+fn the_hook_answers_the_last_floor_after_the_leg_closed() {
+    let (tx, _rx) = backlog(&StreamBacklog::default());
+    let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
+    let mut hook = floor_hook(&shard(3), tx, Arc::default(), floor_rx);
+    assert_eq!(hook(None), None);
+    floor_tx.send(0.5).unwrap();
+    assert_eq!(hook(None), Some(0.5));
+    floor_tx.send(0.75).unwrap();
+    drop(floor_tx);
+    assert_eq!(hook(None), Some(0.75));
+    assert_eq!(hook(None), Some(0.75));
+}
+
+/// Matching rows, and a `k`, for more than three candidate batches. Over a leg
+/// that holds the scan while one message is unread, it cannot send the third
+/// until the test has taken the second, and it offers nothing after the poll
+/// that reads the flag.
+const OVER_THREE_BATCHES: u32 = 11_000;
 
 /// Bounds a wait that a correct handler ends at once, so a broken one fails
 /// the test instead of hanging it.
@@ -167,8 +203,8 @@ const PUMP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// the flag the pump raises is the one the scan certifies against.
 #[tokio::test]
 async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
-    let service = shard(THREE_BATCHES);
-    let request = rust_query(&service, THREE_BATCHES).await;
+    let service = shard(OVER_THREE_BATCHES);
+    let request = rust_query(&service, OVER_THREE_BATCHES).await;
     let (leg, inbound) = mpsc::channel(2);
     let (tx, mut rx) = held_backlog(1);
     leg.send(frame(Inbound::Start(request))).await.unwrap();
@@ -189,9 +225,9 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
 
     let rest = tokio::time::timeout(PUMP_WAIT, terminal(&mut rx)).await;
     let (done, later_batches) = rest.expect("the scan ended");
-    assert_eq!(
-        later_batches, 2,
-        "the scan was held open by its third batch"
+    assert!(
+        later_batches <= 2,
+        "the stopped scan went on to its fourth batch"
     );
     assert_eq!(done.status, crate::pb::QueryStatus::Warn as i32);
     assert!(done.response.is_none(), "a stopped scan has no response");

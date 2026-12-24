@@ -78,14 +78,16 @@ async fn pump_floors(
 }
 
 /// The scorer-side hook: publish strict raises of the running k-th best
-/// (gated by the node's floor knobs, never blocking the scan — dropped raises
-/// are superseded by the next one), and hand back the highest coordinator
-/// floor seen.
+/// (gated by the node's floor knobs), and hand back the highest coordinator
+/// floor seen. The scan calls this for every row it looks at, so it takes no
+/// lock unless the floor moved. A raise goes out when nothing else waits on
+/// the response leg. One that finds something waiting is not lost: it, or a
+/// higher one by then, goes out at a later call.
 fn floor_hook(
     service: &NodeServiceImpl,
     scan_tx: StreamTx,
     hook_cancelled: Arc<AtomicBool>,
-    floor_rx: watch::Receiver<f32>,
+    mut floor_rx: watch::Receiver<f32>,
 ) -> impl FnMut(Option<f32>) -> Option<f32> {
     let share = service.knobs.share_floors();
     let floor_delta = service.knobs.floor_delta();
@@ -94,6 +96,8 @@ fn floor_hook(
         .then(|| std::time::Duration::from_millis(floor_min_interval_ms));
     let mut last_published = f32::NEG_INFINITY;
     let mut last_at: Option<std::time::Instant> = None;
+    let mut shared = *floor_rx.borrow_and_update();
+    let mut open = true;
     move |seed: Option<f32>| -> Option<f32> {
         if hook_cancelled.load(AtomicOrdering::Acquire) || scan_tx.is_closed() {
             hook_cancelled.store(true, AtomicOrdering::Release);
@@ -107,35 +111,110 @@ fn floor_hook(
                 (min_interval, last_at),
                 (Some(interval), Some(at)) if at.elapsed() < interval
             );
-            if seed > last_published + floor_delta && !debounced {
-                last_published = seed;
-                last_at = Some(std::time::Instant::now());
-                scan_tx.offer(Bm25QueryStreamResponse {
+            // Behind waiting rows a raise would only grow old. A later poll
+            // sends it, because it does not count as published.
+            if seed > last_published + floor_delta
+                && !debounced
+                && scan_tx.is_idle()
+                && scan_tx.offer(Bm25QueryStreamResponse {
                     payload: Some(bm25_query_stream_response::Payload::FloorUpdate(
                         FloorUpdate { floor: seed },
                     )),
-                });
+                })
+            {
+                last_published = seed;
+                last_at = Some(std::time::Instant::now());
             }
         }
-        let f = *floor_rx.borrow();
-        (f != f32::NEG_INFINITY).then_some(f)
+        if open {
+            match floor_rx.has_changed() {
+                Ok(false) => {}
+                Ok(true) => shared = *floor_rx.borrow_and_update(),
+                // The pump ended. What it stored last still counts.
+                Err(_) => {
+                    shared = *floor_rx.borrow();
+                    open = false;
+                }
+            }
+        }
+        (shared != f32::NEG_INFINITY).then_some(shared)
     }
 }
 
-/// Send one packed candidate batch, returning whether it is on its way.
-fn send_candidates(candidate_tx: &StreamTx, candidates: Vec<u8>) -> bool {
-    candidate_tx
-        .send(Bm25QueryStreamResponse {
+/// Bytes of one packed `(id, score)` record.
+const RECORD: usize = 12;
+/// The most records of one batch: 64 KiB amortizes framing, and stays below
+/// tonic's default 4 MiB even if a caller lowers the process-wide cap.
+const MOST_RECORDS: usize = 64 * 1024 / RECORD;
+/// The fewest records of a batch before the scan ends.
+const FEWEST_RECORDS: usize = 128;
+
+/// Packs the scan's candidates and sends them on in batches.
+struct CandidateBatches<'a> {
+    tx: &'a StreamTx,
+    cancelled: &'a AtomicBool,
+    slot_offset: u64,
+    /// Bytes of a full batch.
+    full: usize,
+    pending: Vec<u8>,
+    /// The records on their way to the client.
+    emitted: u64,
+}
+
+impl<'a> CandidateBatches<'a> {
+    /// The coordinator can raise a floor once it holds `k` rows, so a batch
+    /// is a part of `k`: the first rows then count while the scan goes on.
+    fn new(tx: &'a StreamTx, cancelled: &'a AtomicBool, slot_offset: u64, k: usize) -> Self {
+        let full = RECORD * (k / 4).clamp(FEWEST_RECORDS, MOST_RECORDS);
+        Self {
+            tx,
+            cancelled,
+            slot_offset,
+            full,
+            pending: Vec::with_capacity(full),
+            emitted: 0,
+        }
+    }
+
+    /// Send what is pending. A stopped scan is never certified, so its
+    /// rows are of no use to anyone.
+    fn send(&mut self) {
+        if self.pending.is_empty() || self.cancelled.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        let candidates = std::mem::replace(&mut self.pending, Vec::with_capacity(self.full));
+        let records = (candidates.len() / RECORD) as u64;
+        let batch = Bm25QueryStreamResponse {
             payload: Some(bm25_query_stream_response::Payload::CandidateBatch(
                 Bm25CandidateBatch { candidates },
             )),
-        })
-        .is_ok()
+        };
+        if self.tx.send(batch).is_ok() {
+            self.emitted += records;
+        } else {
+            self.cancelled.store(true, AtomicOrdering::Release);
+        }
+    }
 }
 
-/// Run the scan on the blocking pool, streaming 12-byte `(id, score)` records.
-/// Returns the scan's response, whether it ran to completion, and the records
-/// the client is sent.
+impl bm25::CandidateSink for CandidateBatches<'_> {
+    fn offer(&mut self, doc: u32, score: f32) {
+        let id = self.slot_offset + u64::from(doc);
+        self.pending.extend_from_slice(&id.to_le_bytes());
+        self.pending.extend_from_slice(&score.to_le_bytes());
+        if self.pending.len() >= self.full {
+            self.send();
+        }
+    }
+
+    fn finish(&mut self) {
+        self.send();
+    }
+}
+
+/// Run the scan on the blocking pool, streaming its candidates. Returns the
+/// scan's response, whether it ran to completion, and the records the client
+/// is sent.
 fn scan_candidates(
     service: &NodeServiceImpl,
     req: Bm25QueryRequest,
@@ -143,37 +222,10 @@ fn scan_candidates(
     candidate_tx: &StreamTx,
     scan_cancelled: &AtomicBool,
 ) -> (Result<Bm25QueryResponse, Status>, bool, u64) {
-    // Stay below tonic's default 4 MiB even if a caller lowers
-    // the process-wide cap. 64 KiB amortizes framing without
-    // delaying the first useful candidates.
-    const BATCH_BYTES: usize = (64 * 1024 / 12) * 12;
-    let mut pending = Vec::with_capacity(BATCH_BYTES);
-    let mut emitted = 0u64;
-    let response = {
-        let mut emit = |doc_id: u32, score: f32| {
-            pending
-                .extend_from_slice(&(service.config.slot_offset + u64::from(doc_id)).to_le_bytes());
-            pending.extend_from_slice(&score.to_le_bytes());
-            if pending.len() >= BATCH_BYTES {
-                let records = (pending.len() / 12) as u64;
-                let batch = std::mem::replace(&mut pending, Vec::with_capacity(BATCH_BYTES));
-                if send_candidates(candidate_tx, batch) {
-                    emitted += records;
-                } else {
-                    scan_cancelled.store(true, AtomicOrdering::Release);
-                }
-            }
-        };
-        service.run_bm25_query_live(req, Some(&mut hook), Some(&mut emit))
-    };
-    if response.is_ok() && !pending.is_empty() {
-        let records = (pending.len() / 12) as u64;
-        if send_candidates(candidate_tx, pending) {
-            emitted += records;
-        } else {
-            scan_cancelled.store(true, AtomicOrdering::Release);
-        }
-    }
+    let offset = service.config.slot_offset;
+    let mut batches = CandidateBatches::new(candidate_tx, scan_cancelled, offset, req.k as usize);
+    let response = service.run_bm25_query_live(req, Some(&mut hook), Some(&mut batches));
+    let emitted = batches.emitted;
     let completed = !scan_cancelled.load(AtomicOrdering::Acquire);
     (response, completed, emitted)
 }

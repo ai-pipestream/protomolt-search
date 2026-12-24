@@ -39,7 +39,10 @@ Useful settings:
   write would wait with it. A stream's first 64 unread messages are free, so a
   client that keeps up never depends on this budget. When it is used up, the
   stream that needs more ends with RESOURCE_EXHAUSTED after the rows that were
-  already waiting; other streams go on.
+  already waiting; other streams go on. The free messages come on top of the
+  budget, at most 6 MiB for every stream that is open at the same time, and the
+  listeners inside a cluster do not limit how many that are. Lower the budget
+  on a machine with little memory.
 - `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
   how every listener notices that a client's machine is gone: it pings each
   connection and closes the ones that do not answer in time. A client that is
