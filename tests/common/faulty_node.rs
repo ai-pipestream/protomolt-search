@@ -32,6 +32,8 @@ enum Fault {
     Break,
     FloorFirst(FloorFirst),
     FailAtEnd(Code),
+    /// Pass the node's answer up to its first row batch, then say nothing.
+    StallAfterRows,
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -154,6 +156,15 @@ impl Faults {
     /// node's connection breaks after its last message.
     pub fn fail_at_end(&self, rpc: &'static str, code: Code) {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
+    }
+
+    /// Pass every `StreamSearch` call to the node and send nothing after the
+    /// first batch of rows it answers, until [`Faults::heal`]: a node that
+    /// stops in the middle of its scan with the call still open.
+    pub fn stall_after_rows(&self) {
+        self.plan()
+            .by_rpc
+            .insert("StreamSearch", Fault::StallAfterRows);
     }
 
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
@@ -368,6 +379,40 @@ pub const FLOOR_THEN_REFUSED: &str = "refused-after-a-floor-by-the-test";
 /// The error text of a call [`Faults::fail_at_end`] failed.
 pub const FAILED_AT_END: &str = "failed-after-its-answer-by-the-test";
 
+/// `answer`, a `StreamSearch` answer, up to and with its first batch of
+/// rows, and then nothing more, not even its end. Messages are forwarded
+/// whole however the node's frames split them.
+fn stalled_after_rows(answer: http::Response<Body>) -> http::Response<Body> {
+    use http_body_util::BodyExt;
+    use pipestream_search::pb::{stream_search_response, StreamSearchResponse};
+    answer.map(|mut body| {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut pending = bytes::BytesMut::new();
+            while let Some(Ok(frame)) = body.frame().await {
+                pending.extend_from_slice(&frame.into_data().expect("rows before the end"));
+                while let Some(prefix) = pending.get(1..5) {
+                    let len = u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
+                    if pending.len() < 5 + len {
+                        break;
+                    }
+                    let message = pending.split_to(5 + len).freeze();
+                    let answer = StreamSearchResponse::decode(&message[5..]).expect("an answer");
+                    let _ = tx
+                        .send(Ok::<_, Status>(http_body::Frame::data(message)))
+                        .await;
+                    if let Some(stream_search_response::Payload::Batch(_)) = answer.payload {
+                        // Holds the call open until the caller drops it.
+                        return tx.closed().await;
+                    }
+                }
+            }
+        });
+        let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
+        Body::new(http_body_util::StreamBody::new(frames))
+    })
+}
+
 #[derive(Clone)]
 struct Faulty<S> {
     node: S,
@@ -413,6 +458,10 @@ where
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
+            }
+            Some(Fault::StallAfterRows) => {
+                let answer = self.node.call(request);
+                Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);
