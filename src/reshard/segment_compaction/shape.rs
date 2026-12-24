@@ -11,6 +11,9 @@ pub(super) struct CatalogShape {
     pub(super) derived: Option<crate::postings::StoredDerived>,
     pub(super) dim: usize,
     pub(super) backend_config: VectorBackendConfig,
+    /// The vector field the segments record source spans under; empty
+    /// when none records any.
+    pub(super) vector_field: String,
 }
 
 impl CatalogShape {
@@ -28,8 +31,32 @@ impl CatalogShape {
             derived,
             dim,
             backend_config,
+            vector_field: span_field(set)?,
         })
     }
+}
+
+/// The one vector field the segments record spans under. A segment
+/// sealed before spans were recorded has none; two names are refused.
+fn span_field(set: &OpenedSegmentSet) -> Result<String, String> {
+    let mut found: Option<String> = None;
+    for i in 0..set.len() {
+        for name in set.bm25(i).vector_span_fields() {
+            match &found {
+                None => found = Some(name.to_string()),
+                Some(held) if held == name => {}
+                Some(held) => {
+                    return Err(format!(
+                        "{} segment {}: source spans for vector field {name:?}, but an \
+                         earlier segment records them for {held:?}; a shard has one vector field",
+                        set.root().display(),
+                        set.metadata(i).segment_id
+                    ))
+                }
+            }
+        }
+    }
+    Ok(found.unwrap_or_default())
 }
 
 fn check_stores(

@@ -8,8 +8,8 @@ use super::{
     COLUMN_KIND_FACET, COLUMN_KIND_GEO, COLUMN_KIND_I64, COLUMN_KIND_I64_PRESENT,
     COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET, COLUMN_KIND_MAP_I64,
     COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_SENTENCES,
-    COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING, MAGIC_V6,
-    MAGIC_V7, MAGIC_V8, TRAILER_MAGIC,
+    COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING,
+    COLUMN_KIND_VECTOR_SPAN, MAGIC_V6, MAGIC_V7, MAGIC_V8, TRAILER_MAGIC,
 };
 use crate::postings::columns::{decode_binding_entry, decode_derived_entry};
 use crate::postings::reader::validate_structure_v6;
@@ -74,6 +74,11 @@ fn push_column_section_start(
     let name = String::from_utf8_lossy(&map[*cursor + 2..*cursor + 2 + name_len]).into_owned();
     let kind = map[*cursor + 2 + name_len];
     let base = *cursor + 2 + name_len + 1;
+    if let Some((section, width)) = single_section(kind) {
+        starts.push((format!("column:{name}:{section}"), u64_at(base)));
+        *cursor = base + width;
+        return Ok(());
+    }
     *cursor = match kind {
         COLUMN_KIND_FACET => {
             starts.push((format!("column:{name}:dict"), u64_at(base + 4)));
@@ -97,10 +102,6 @@ fn push_column_section_start(
             starts.push((format!("column:{name}:pairs"), u64_at(base + 20)));
             base + 28
         }
-        COLUMN_KIND_MAP_I64 | COLUMN_KIND_MAP_U64 => {
-            starts.push((format!("column:{name}:integer_map"), u64_at(base)));
-            base + 16
-        }
         COLUMN_KIND_I64 | COLUMN_KIND_I64_PRESENT | COLUMN_KIND_U64 => {
             starts.push((format!("column:{name}:vals"), u64_at(base + 16)));
             if kind != COLUMN_KIND_I64 {
@@ -115,18 +116,6 @@ fn push_column_section_start(
             starts.push((format!("column:{name}:vals"), u64_at(base + 32)));
             base + 40
         }
-        COLUMN_KIND_POSITIONS | COLUMN_KIND_SENTENCES | COLUMN_KIND_POS_LENGTHS => {
-            starts.push((format!("column:{name}:vals"), u64_at(base)));
-            base + 16
-        }
-        COLUMN_KIND_SOURCES => {
-            starts.push((format!("column:{name}:sources"), u64_at(base)));
-            base + 16
-        }
-        COLUMN_KIND_SPLADE => {
-            starts.push((format!("column:{name}:splade"), u64_at(base)));
-            base + 16
-        }
         COLUMN_KIND_BINDING
         | COLUMN_KIND_ANALYSIS_BINDING
         | COLUMN_KIND_VECTOR_BINDING
@@ -140,6 +129,21 @@ fn push_column_section_start(
         }
     };
     Ok(())
+}
+
+/// The section of a column kind whose entry starts with one section
+/// offset, and the entry's width in bytes.
+fn single_section(kind: u8) -> Option<(&'static str, usize)> {
+    match kind {
+        COLUMN_KIND_MAP_I64 | COLUMN_KIND_MAP_U64 => Some(("integer_map", 16)),
+        COLUMN_KIND_POSITIONS | COLUMN_KIND_SENTENCES | COLUMN_KIND_POS_LENGTHS => {
+            Some(("vals", 16))
+        }
+        COLUMN_KIND_SOURCES => Some(("sources", 16)),
+        COLUMN_KIND_SPLADE => Some(("splade", 16)),
+        COLUMN_KIND_VECTOR_SPAN => Some(("vals", 8)),
+        _ => None,
+    }
 }
 
 /// The v8 post-pass: turn a finished v6/v7 file into a v8 one in

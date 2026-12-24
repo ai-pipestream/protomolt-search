@@ -63,6 +63,7 @@ fn log_vectors(
     dim: usize,
     first_id: u64,
     logged_multi_rows: &[Vec<u8>],
+    spans: &[crate::pb::OffsetSpan],
     stable_routing_key: Option<Vec<u8>>,
 ) -> Result<(), Status> {
     let committed_config = guard
@@ -88,6 +89,7 @@ fn log_vectors(
                     materialized_rows: logged_multi_rows.get(i).cloned().into_iter().collect(),
                     vectors: vector.to_vec(),
                     dim: dim as u32,
+                    source_spans: spans.get(i).cloned().into_iter().collect(),
                 }),
                 stable_routing_keys: stable_routing_key.clone().into_iter().collect(),
             }),
@@ -300,16 +302,22 @@ impl NodeServiceImpl {
     pub(crate) fn apply_batch_locked(
         &self,
         guard: &mut ShardState,
-        batch: AddVectorsRequest,
+        mut batch: AddVectorsRequest,
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
         guard.check_index_owned_write()?;
+        let spans = std::mem::take(&mut batch.source_spans);
         let materialized =
             crate::multi_res_wal::decode_batch(&batch).map_err(Status::invalid_argument)?;
         if batch.vectors.is_empty() {
             if stable_routing_key.is_some() {
                 return Err(Status::invalid_argument(
                     "a keyed AddVectorsRequest must contain at least one vector",
+                ));
+            }
+            if !spans.is_empty() {
+                return Err(Status::invalid_argument(
+                    "an AddVectorsRequest without vectors must not carry source spans",
                 ));
             }
             return Ok((0, 0));
@@ -324,9 +332,11 @@ impl NodeServiceImpl {
             .map_err(|error| {
                 Status::invalid_argument(format!("retain multi-resolution vectors: {error}"))
             })?;
-        let held = guard.index.as_ref().map_or(0, |index| index.len() as u64);
+        let first_row = guard.index.as_ref().map_or(0, VectorIndex::len);
+        let count = prepared.vectors.len() / prepared.dim;
         self.config
-            .check_slot_room(held, (prepared.vectors.len() / prepared.dim) as u64)?;
+            .check_slot_room(first_row as u64, count as u64)?;
+        super::spans::check_batch_spans(guard, &spans, first_row, count)?;
         // Invalidate before the first mutation, including failures after a
         // provider commit. Neither snapshot copy nor admitted physical reads
         // may keep using the pre-append generation claim.
@@ -334,12 +344,14 @@ impl NodeServiceImpl {
         let dim = prepared.dim;
         let first_id = self.ensure_vector_stores(guard, dim)?;
         let effective_vectors = commit_vectors(guard, prepared)?;
+        super::spans::record_batch_spans(guard, &spans, first_row)?;
         log_vectors(
             guard,
             &effective_vectors,
             dim,
             first_id,
             &logged_multi_rows,
+            &spans,
             stable_routing_key,
         )?;
         Ok(((effective_vectors.len() / dim) as u64, first_id))

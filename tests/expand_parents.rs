@@ -58,11 +58,10 @@ async fn append(client: &mut NodeServiceClient<Channel>, chunks: &[Chunk], vecto
             .await
             .unwrap();
         client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                dim: 16,
-                vectors: vector.to_vec(),
-            }]))
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                vector.to_vec(),
+                16,
+            )]))
             .await
             .unwrap();
     }
@@ -417,11 +416,10 @@ async fn expansion_matches_the_lineage_oracle_through_seal_compaction_and_reopen
 /// Adds one vector with no document: slot 6, which is its own parent.
 async fn add_vector_only_row(client: &mut NodeServiceClient<Channel>, seed: u64) {
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            dim: 16,
-            vectors: common::unit_vectors(1, 16, seed),
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 16, seed),
+            16,
+        )]))
         .await
         .unwrap();
 }

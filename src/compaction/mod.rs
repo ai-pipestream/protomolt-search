@@ -337,6 +337,9 @@ pub(crate) mod segment_staging_hook {
         /// In any flush of the shard: once the log is synced, before the
         /// seal, with no lock held.
         FlushSynced,
+        /// In any flush of the shard: once its rows are sealed, with no
+        /// lock held.
+        FlushSealed,
     }
 
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;
@@ -378,13 +381,14 @@ pub(crate) mod segment_staging_hook {
         }
     }
 
-    /// Runs the shard's [`Point::FlushSynced`] hook, on the flushing
+    /// Runs the shard's hook at `point` of a flush, on the flushing
     /// thread.
     pub(crate) fn run_in_flush(
+        point: Point,
         node: &super::NodeServiceImpl,
         index_path: &Path,
     ) -> Result<(), tonic::Status> {
-        run(Point::FlushSynced, node, index_path)
+        run(point, node, index_path)
             .map_err(|error| tonic::Status::internal(format!("flush hook: {error}")))
     }
 }
