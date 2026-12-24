@@ -1,72 +1,81 @@
-//! `SEEDED_CAP` on a streamed fan-out: the unary seed pass runs first,
-//! its cap becomes every stream's prune floor, and its rows enter the
-//! collector before any stream sends one. A shard is scanned on the copy that
-//! answered its seed. When it was not after all, or its rows changed between
-//! the two, the fan-out runs again with a fresh collector and nothing of the
+//! `SEEDED_CAP` on a streamed fan-out: the unary seed pass runs first, and
+//! its cap becomes every stream's prune floor. A shard is scanned on the copy
+//! that answered its seed. The seed's rows wait until the streams have ended:
+//! only then is it known which of them still stand, and no floor may rise on
+//! one that does not. When they and the streamed rows no longer prove the
+//! cap, the fan-out runs again with a fresh collector and nothing of the
 //! seed's.
 
 use super::*;
-use crate::coordinator::vector_fanout::{CopiesAsked, Leg as Copy, Seed, ShardDone, VectorAsk};
+use crate::coordinator::vector_fanout::{CopiesAsked, Seed, ShardDone, VectorAsk};
 use crate::pb::{FloorPruneMode, QueryStage};
 
-/// The seed pass of a streamed fan-out: the filters the streams run
-/// under and the rows the seed found.
-pub(super) struct SeededStream {
-    filters: RequestFilters,
-    pub(super) seed: Seed,
+/// What a seed pass adds to the finished answer beside its rows.
+pub(super) struct SeedPart {
+    cap: Option<f32>,
+    /// The rerank candidates of the seed's rows. A shard resolves
+    /// candidates only for the rows its own stream sent.
+    candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,
 }
 
-impl SeededStream {
-    /// Shards whose replica answered the seed. A row id is one copy's own
-    /// number for the row, so the streams scan those shards on the replica
-    /// too: the primary would send the same documents under other ids.
-    pub(super) fn on_replica(&self) -> Vec<u32> {
-        let answered = self.seed.answered_by.iter();
-        answered
-            .filter_map(|(shard, leg)| (*leg == Copy::Replica).then_some(*shard))
-            .collect()
-    }
-
-    /// `query` under the seeded filters.
-    pub(super) fn query<'a>(&'a self, query: StreamQuery<'a>) -> StreamQuery<'a> {
-        StreamQuery {
-            filters: &self.filters,
-            ..query
-        }
-    }
-
-    /// Put the seed's part into the finished answer: its cap, and the
-    /// rerank candidate of each row the main pass did not send, which a
-    /// shard resolves only for the rows its own stream sent.
-    pub(super) fn complete(self, result: &mut StreamRunResult) {
-        result.seeded_cap = self.seed.cap;
-        if !self.filters.include_rerank_candidate {
-            return;
-        }
-        let rows = self
-            .seed
-            .replies
-            .into_iter()
-            .flat_map(|(_, _, done)| done.hits);
-        let mut candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = rows
-            .filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate?)))
-            .collect();
+impl SeedPart {
+    pub(super) fn complete(mut self, result: &mut StreamRunResult) {
+        result.seeded_cap = self.cap;
         for hit in &mut result.hits {
             if hit.rerank_candidate.is_none() {
-                hit.rerank_candidate = candidates.remove(&hit.vector_id);
+                hit.rerank_candidate = self.candidates.remove(&hit.vector_id);
             }
         }
     }
 }
 
+fn candidates(
+    filters: &RequestFilters,
+    standing: Vec<ShardDone>,
+) -> HashMap<u64, crate::pb::RerankCandidatePayload> {
+    if !filters.include_rerank_candidate {
+        return HashMap::new();
+    }
+    let hits = standing.into_iter().flat_map(|(_, _, done)| done.hits);
+    hits.filter_map(|hit| Some((hit.vector_id, hit.rerank_candidate?)))
+        .collect()
+}
+
 impl StreamRun<'_> {
-    /// Whether every shard read the rows the seed did ([`Seed::stood_by`]).
-    pub(super) fn stood_by(&self, seeded: &SeededStream) -> bool {
+    /// Join the rows of `seed` that still stand to this collected run. What
+    /// else the seed gives the finished answer, or none when the rows do not
+    /// prove the cap and the run has to be dropped.
+    pub(super) fn join(&mut self, seed: Seed) -> Result<Option<SeedPart>, Status> {
+        let cap = seed.cap;
         let scans = &self.completion.summaries;
-        seeded.seed.stood_by(|shard| {
+        let standing = seed.standing(|shard| {
             let scan = scans[shard as usize].as_ref();
             scan.map(|scan| scan.rows_version.as_slice())
-        })
+        });
+        self.collector.seed(&standing, self.query.k)?;
+        if !self.proves(cap) {
+            return Ok(None);
+        }
+        let candidates = candidates(self.query.filters, standing);
+        Ok(Some(SeedPart { cap, candidates }))
+    }
+
+    /// Whether the collected rows prove that nothing pruned under `cap`, or
+    /// under a floor this run shared, belongs in the answer: `k` of them score
+    /// at or over it, so a pruned row ranks behind them all. Rows that raised
+    /// a shared floor may have been set aside since, with the copy of a shard
+    /// that failed.
+    fn proves(&self, cap: Option<f32>) -> bool {
+        let Some(cap) = cap else {
+            return true;
+        };
+        let shared = (self.completion.floors_sent > 0).then_some(self.completion.last_floor);
+        let floor = shared.map_or(cap, |shared| shared.max(cap));
+        let StreamCollector::Rows(rows) = &self.collector else {
+            return false;
+        };
+        let kth = rows.kth(self.query.k);
+        kth.is_some_and(|kth| kth >= floor)
     }
 
     /// Drop a collected run whose rows the answer cannot use, and close its
@@ -88,11 +97,12 @@ impl StreamRun<'_> {
 }
 
 impl CoordinatorServiceImpl {
-    /// Run the seed pass when the request asks for `SEEDED_CAP`.
+    /// The seed pass of a request that asks for `SEEDED_CAP`, and the filters
+    /// its streams run under.
     pub(super) async fn stream_seed(
         &self,
         query: StreamQuery<'_>,
-    ) -> Result<Option<SeededStream>, Status> {
+    ) -> Result<Option<(RequestFilters, Seed)>, Status> {
         if query.filters.floor_prune_mode != FloorPruneMode::SeededCap {
             return Ok(None);
         }
@@ -109,7 +119,7 @@ impl CoordinatorServiceImpl {
         let seed = self.seed_pass(&ask).await?;
         let mut filters = query.filters.clone();
         filters.prune_floor = seed.cap;
-        Ok(Some(SeededStream { filters, seed }))
+        Ok(Some((filters, seed)))
     }
 }
 
@@ -129,18 +139,8 @@ fn seed_batch(hits: &[crate::pb::ScoredHit]) -> crate::pb::StreamSearchBatch {
     }
 }
 
-impl StreamRun<'_> {
-    /// The seeded cap every stream of this run opened under, if any.
-    pub(super) fn seeded_cap(&self) -> Option<f32> {
-        let filters = self.query.filters;
-        (filters.floor_prune_mode == FloorPruneMode::SeededCap)
-            .then_some(filters.prune_floor)
-            .flatten()
-    }
-}
-
 impl StreamCollector {
-    /// Hold the seed pass's rows. Only a row stream takes a seed: a
+    /// Hold rows of the seed pass. Only a row stream takes a seed: a
     /// request that keeps parents cannot ask for `SEEDED_CAP`.
     pub(super) fn seed(&mut self, replies: &[ShardDone], k: u32) -> Result<(), Status> {
         let Self::Rows(rows) = self else {

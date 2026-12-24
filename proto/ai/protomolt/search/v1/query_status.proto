@@ -55,8 +55,8 @@ enum QueryIssueReason {
   // answered instead: the answer keeps the second copy's rows only, since
   // the two number their rows each on their own, but the first copy's rows
   // had already raised the floor that pruned the other shards. A cap set by
-  // a seed pass is no such floor: when another copy answers than the one it
-  // was measured on, the search runs again without it. Reported in two cases.
+  // a seed pass is no such floor: when the rows of the answer do not prove
+  // it, the search runs again without it. Reported in two cases.
   // Beside the loss of the shard, when the second copy failed too after
   // part of its scan: the answer may hold fewer than `k` rows, or miss rows
   // the other shards held above the floor of the rows it keeps; a request

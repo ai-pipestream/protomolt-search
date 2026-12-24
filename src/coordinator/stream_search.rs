@@ -72,6 +72,12 @@ impl RowCollector {
         self.heap.len() == k as usize
     }
 
+    /// The score of the `k`-th best row held, or none while fewer are.
+    pub(super) fn kth(&self, k: u32) -> Option<f32> {
+        let worst = self.heap.peek().filter(|_| self.is_full(k));
+        worst.map(|entry| entry.0.score)
+    }
+
     pub(super) fn snapshot(&self) -> Vec<(u64, f32)> {
         self.heap
             .iter()
@@ -117,7 +123,7 @@ impl RowCollector {
         let full = self.is_full(k);
         Ok(super::stream_run::BatchUpdate {
             full,
-            kth: full.then(|| self.heap.peek().expect("heap is full").0.score),
+            kth: self.kth(k),
         })
     }
 

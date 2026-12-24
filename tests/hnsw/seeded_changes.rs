@@ -1,14 +1,17 @@
 //! A shard whose rows change between the two passes of a `SEEDED_CAP`
-//! request, while the same copy answers both. Rows that were deleted,
-//! replaced or numbered anew, or a copy that restarted, end the seed: the
-//! answer is the one a request made after the change gets with no cap. Rows
-//! that were only appended leave the seed as good as it was.
+//! request, while the same copy answers both. When rows were deleted, replaced
+//! or numbered anew, or the copy restarted, the shard's seed rows stay out of
+//! the answer. The cap stays while the rows at hand prove it, and otherwise
+//! the request runs again without one. Rows that were only appended leave the
+//! seed as good as it was.
 
 use super::seeded_cap::{
     append_identified, identified_coordinator, identified_node, identified_vectors, query_vector,
     seeded_request, IDENTIFIED,
 };
-use super::seeded_pass::{check_cap, check_whole, documents, local_only, search};
+use super::seeded_pass::{
+    check_against_local_only, check_cap, check_whole, documents, local_only, search,
+};
 use super::*;
 use common::faulty_node::{serve_faulty, Faults};
 use pipestream_search::node::NodeServiceImpl;
@@ -24,6 +27,9 @@ use dir::{tempdir, TestDir};
 
 /// Rows deleted before any request, so a compaction numbers the rest anew.
 const GONE: usize = 9;
+/// Rows of an answer deleted between its passes: more than a main pass finds
+/// over the cap beside the seed's.
+const DELETED: usize = 40;
 
 #[derive(Clone, Copy, Debug)]
 enum Change {
@@ -104,7 +110,7 @@ impl Shards {
     }
 
     /// Have `change` happen on shard 1 after its seed answer and before
-    /// its main pass. `best` are the ids of its rows nearest `query`.
+    /// its main pass. `best` are the ids of its rows in an answer to `query`, best first.
     fn change_between_passes(
         &self,
         route: Route,
@@ -116,7 +122,7 @@ impl Shards {
         let config = config(&self.dir);
         let work = async move {
             match change {
-                Change::Delete => delete(&addr, best).await,
+                Change::Delete => delete(&addr, best[..DELETED].to_vec()).await,
                 Change::Replace => replace(&addr, best[0], query).await,
                 Change::Compact => {
                     let mut client = NodeServiceClient::connect(addr).await.unwrap();
@@ -194,16 +200,22 @@ async fn replace(addr: &str, old: usize, vector: Vec<f32>) {
         .unwrap();
 }
 
-/// The ids of shard 1's five best rows of an answer.
-fn best_of_the_changing_shard(answer: &SearchResponse) -> Vec<usize> {
+/// The ids of the rows of an answer that are shard 1's, best first.
+fn of_the_changing_shard(answer: &SearchResponse) -> Vec<usize> {
     let ids = answer.hits.iter().map(|hit| hit.vector_id as usize);
-    ids.filter(|id| *id >= IDENTIFIED).take(5).collect()
+    ids.filter(|id| *id >= IDENTIFIED).collect()
 }
 
-/// Run one request with `change` between its passes, and check it against
-/// one made afterwards. Returns the answer before the change and the one
-/// that saw it.
-async fn changed(route: Route, change: Change, q: u64) -> (SearchResponse, SearchResponse) {
+/// Run one request with `change` between its passes and check it against one
+/// made afterwards. `dropped` is whether its cap has to go, or `None` where
+/// the walk over the changed graph may find enough rows to prove it or not.
+/// Returns the answer before the change and the one that saw it.
+async fn changed(
+    route: Route,
+    change: Change,
+    dropped: Option<bool>,
+    q: u64,
+) -> (SearchResponse, SearchResponse) {
     let name = format!("{route:?} {change:?}");
     let shards = Shards::serve(&format!("{route:?}_{change:?}")).await;
     let coordinator = shards.coordinator(route).await;
@@ -211,18 +223,14 @@ async fn changed(route: Route, change: Change, q: u64) -> (SearchResponse, Searc
     let ask = seeded_request(&query, Some(false));
     let before = search(&coordinator, ask.clone()).await;
     check_cap(&name, &before, false);
-    let best = best_of_the_changing_shard(&before);
-    assert_eq!(best.len(), 5, "{name}");
+    let best = of_the_changing_shard(&before);
     shards.change_between_passes(route, change, best, query);
     let answer = search(&coordinator, ask.clone()).await;
     assert!(shards.faults.changed(), "{name}: the change never ran");
     check_whole(&name, &answer);
-    let dropped = !matches!(change, Change::Append);
-    check_cap(&name, &answer, dropped);
-    if dropped {
-        let want = search(&coordinator, local_only(&ask)).await;
-        assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
-    }
+    check_cap(&name, &answer, dropped.unwrap_or(answer.seeded_cap_dropped));
+    let local = search(&coordinator, local_only(&ask)).await;
+    check_against_local_only(&name, &answer, &local);
     // The next request finds nothing changed.
     let next = search(&coordinator, ask).await;
     check_cap(&name, &next, false);
@@ -233,11 +241,11 @@ async fn changed(route: Route, change: Change, q: u64) -> (SearchResponse, Searc
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rows_deleted_between_the_passes_never_come_back_from_the_seed() {
     for route in ROUTES {
-        let (before, after) = changed(route, Change::Delete, 31).await;
+        let (before, after) = changed(route, Change::Delete, Some(true), 31).await;
         let gone = documents(&before.hits);
         let gone = gone.iter().filter(|(key, _)| key.as_str() >= "doc-001200");
         let left = documents(&after.hits);
-        for row in gone.take(5) {
+        for row in gone.take(DELETED) {
             assert!(!left.contains(row), "{route:?}: {row:?} was deleted");
         }
     }
@@ -246,7 +254,7 @@ async fn rows_deleted_between_the_passes_never_come_back_from_the_seed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_document_replaced_between_the_passes_is_answered_once_as_it_is_now() {
     for route in ROUTES {
-        let (_, after) = changed(route, Change::Replace, 32).await;
+        let (_, after) = changed(route, Change::Replace, Some(false), 32).await;
         let first = &after.hits[0];
         assert_eq!(first.vector_id as usize, 2 * IDENTIFIED, "{route:?}");
         assert_eq!(first.identity.as_ref().unwrap().version, 2, "{route:?}");
@@ -256,8 +264,8 @@ async fn a_document_replaced_between_the_passes_is_answered_once_as_it_is_now() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rows_a_compaction_numbers_anew_between_the_passes_are_not_mixed() {
     for route in ROUTES {
-        let (before, after) = changed(route, Change::Compact, 33).await;
-        let ids = |answer: &SearchResponse| best_of_the_changing_shard(answer);
+        let (before, after) = changed(route, Change::Compact, None, 33).await;
+        let ids = |answer: &SearchResponse| of_the_changing_shard(answer);
         assert_ne!(
             ids(&before),
             ids(&after),
@@ -269,7 +277,7 @@ async fn rows_a_compaction_numbers_anew_between_the_passes_are_not_mixed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_that_restarts_between_the_passes_ends_the_seed() {
     for route in ROUTES {
-        let (before, after) = changed(route, Change::Restart, 34).await;
+        let (before, after) = changed(route, Change::Restart, Some(false), 34).await;
         assert_eq!(before.hits.len(), after.hits.len(), "{route:?}");
     }
 }
@@ -277,7 +285,7 @@ async fn a_shard_that_restarts_between_the_passes_ends_the_seed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rows_appended_between_the_passes_cause_no_second_run() {
     for route in ROUTES {
-        let (_, after) = changed(route, Change::Append, 35).await;
+        let (_, after) = changed(route, Change::Append, Some(false), 35).await;
         let first = after.hits[0].vector_id as usize;
         assert_eq!(first, 2 * IDENTIFIED, "{route:?}: the new row is the best");
     }

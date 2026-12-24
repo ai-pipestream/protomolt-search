@@ -91,34 +91,45 @@ fn seed_of(versions: &[&[u8]]) -> Seed {
         reply.2.rows_version = version.to_vec();
         reply
     });
-    Seed {
-        cap: Some(0.4),
-        replies: replies.collect(),
-        answered_by: AnsweredBy::new(),
-        hedges: (0, 0),
-    }
+    Seed::for_tests(Some(0.4), replies.collect())
 }
 
-/// Whether `seed` stands by a main pass whose shards 0, 1, .. gave `versions`.
-fn stood(seed: &Seed, versions: &[&[u8]]) -> bool {
-    seed.stood_by(|shard| versions.get(shard as usize).copied())
+/// The shards whose seed rows stand beside a main pass whose shards 0, 1, ..
+/// gave `versions`.
+fn standing(seed: &[&[u8]], versions: &[&[u8]]) -> Vec<u32> {
+    let replies = seed_of(seed).standing(|shard| versions.get(shard as usize).copied());
+    replies.iter().map(|reply| reply.0).collect()
 }
 
 #[test]
-fn a_seed_stands_only_by_the_very_rows_it_read() {
-    let seed = seed_of(&[b"a", b"b"]);
-    assert!(stood(&seed, &[b"a", b"b"]));
-    assert!(!stood(&seed, &[b"a", b"c"]));
-    assert!(!stood(&seed, &[b"b", b"a"]));
+fn seed_rows_stand_only_beside_the_very_rows_they_were_read_from() {
+    assert_eq!(standing(&[b"a", b"b"], &[b"a", b"b"]), vec![0, 1]);
+    assert_eq!(standing(&[b"a", b"b"], &[b"a", b"c"]), vec![0]);
+    assert!(standing(&[b"a", b"b"], &[b"b", b"a"]).is_empty());
     // Shard 1 is gone.
-    assert!(!stood(&seed, &[b"a"]));
-    // A shard the seed did without backs nothing, whatever it reads.
-    assert!(stood(&seed, &[b"a", b"b", b"c"]));
+    assert_eq!(standing(&[b"a", b"b"], &[b"a"]), vec![0]);
 }
 
 #[test]
 fn an_answer_without_a_version_stands_by_nothing() {
-    assert!(!stood(&seed_of(&[b"a", b"b"]), &[b"a", b""]));
-    assert!(!stood(&seed_of(&[b"a", b""]), &[b"a", b"b"]));
-    assert!(!stood(&seed_of(&[b"a", b""]), &[b"a", b""]));
+    assert_eq!(standing(&[b"a", b"b"], &[b"a", b""]), vec![0]);
+    assert_eq!(standing(&[b"a", b""], &[b"a", b"b"]), vec![0]);
+    assert_eq!(standing(&[b"a", b""], &[b"a", b""]), vec![0]);
+}
+
+#[test]
+fn k_rows_at_or_over_the_cap_prove_it_wherever_they_are() {
+    let replies = [
+        done(0, &[(1, 0.9), (2, 0.5), (3, 0.1)]),
+        done(1, &[(10, 0.5), (11, 0.4)]),
+    ];
+    assert!(proves(&replies, Some(0.5), 3), "ties at the cap count");
+    assert!(!proves(&replies, Some(0.5), 4));
+    assert!(!proves(&replies, Some(0.5f32.next_up()), 3));
+    assert!(!proves(&[], Some(0.5), 1));
+}
+
+#[test]
+fn a_pass_without_a_cap_has_nothing_to_prove() {
+    assert!(proves(&[done(0, &[(1, 0.9)])], None, 3));
 }

@@ -2613,11 +2613,13 @@ message SearchResponse {
   // ran, not that it found the `k` rows a cap needs.
   FloorPruneMode floor_prune_mode = 17;
   // True when a SEEDED_CAP request ran its main pass again without the cap.
-  // The cap and the seed pass's rows hold for the shard copy and the rows
-  // they were read from (`SearchShardDone.rows_version`). When the main pass
-  // reads another copy of a shard, or a copy on which rows were deleted,
-  // replaced or numbered anew in between, or loses the shard, nothing of
-  // the seed pass is used.
+  // The seed pass's rows hold for the shard copy and the rows they were read
+  // from (`SearchShardDone.rows_version`). When the main pass reads another
+  // copy of a shard, or a copy on which rows were deleted, replaced or
+  // numbered anew in between, or loses the shard, that shard's seed rows are
+  // not used. The cap is dropped when fewer than `k` of the rows that are
+  // left score at or over it: only then could a row it pruned belong in the
+  // answer.
   bool seeded_cap_dropped = 18;
 }
 

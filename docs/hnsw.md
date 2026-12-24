@@ -723,42 +723,49 @@ deterministic answer can always be recovered from a response.
   its children's, and names none when a child gave none or was left out. The
   main pass, unary or streamed, asks the copy that answered the seed first,
   since each copy numbers its rows on its own and may be behind or ahead of
-  the other. When a
-  shard's `rows_version` in the main pass is not the seed's (another copy
-  answered after a failover or a hedge, or rows were deleted, replaced or
-  compacted in between, or the shard restarted), or a shard is lost between
-  the passes, nothing of the seed is used: the main pass runs again as
-  `LOCAL_ONLY`, a stream with a fresh collector, within the request's one
-  deadline, and the response says so (`SearchResponse.seeded_cap_dropped`,
-  with `floor_prune_mode = LOCAL_ONLY`). Appended rows do not end the seed:
-  the rows it found still stand, so its cap does too. The answer is the same
-  on every run only while every shard answers both passes over the same rows:
-  a cap measured without a lost shard's rows can differ, and the request then
-  answers with a WARN status (or fails when partial results are not allowed)
-  rather than claiming the same answer. The cap is a row
+  the other. When a shard's `rows_version` in the main pass is not the seed's
+  (another copy answered after a failover or a hedge, or rows were deleted,
+  replaced or compacted in between, or the shard restarted), or the shard is
+  lost, its seed rows stay out of the answer. The cap is then proven again
+  from the rows at hand: the main pass's rows and the seed rows of the shards
+  whose `rows_version` held. Each is a row its shard held when the main pass
+  read it. When `k` of them score at or over the cap, ties included, a row
+  the cap filtered out scores under all `k` and cannot be in the answer,
+  whatever rows the cap was first measured on. A stream also needs them at or
+  over the highest floor its run shared. What a walk that ended at the cap
+  did not reach is a matter of recall, as under any floor. With fewer than
+  `k` such rows the main pass runs again as `LOCAL_ONLY`, a stream with a
+  fresh collector, within the request's one deadline, and the response says
+  so (`SearchResponse.seeded_cap_dropped`, with `floor_prune_mode =
+  LOCAL_ONLY`). Appended rows leave the seed's rows standing, so they alone
+  never cause a second run. The answer is the same on every run only while
+  every shard answers both passes over the same rows: a cap measured without
+  a lost shard's rows can differ, and the request then answers with a WARN
+  status (or fails when partial results are not allowed) rather than claiming
+  the same answer. The cap is a row
   floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
   `collapse_parents` and an exact fp32 scan. The cap costs a little recall:
   on the four-shard, 3,000-rows-per-shard test fleet at `k = 200`, forty
   queries held 7,992 of the 8,000 true top rows with the cap against 7,999
   without it, and eight 25,000-row shards at `k = 1000` measured recall
   0.9946 against 0.9999.
-  The second run costs time where rows change often. On eight 25,000-row
-  shards in one four-core process, with rows replaced one per commit, the
-  mean streamed answer took (`cargo test --release --test hnsw
-  seeded_update_cost -- --ignored --nocapture`):
+  A second run costs the time of both passes. On eight 25,000-row shards in
+  one four-core process, with rows replaced one per commit, the mean streamed
+  answer took (`cargo test --release --test hnsw seeded_update_cost --
+  --ignored --nocapture`; 150 queries a mode at `k` 1,000, 50 at 10,000):
 
   | commits/s, whole fleet | ran again, `k` 1,000 | `LOCAL_ONLY` | `SEEDED_CAP` | ran again, `k` 10,000 | `LOCAL_ONLY` | `SEEDED_CAP` |
   |---:|---:|---:|---:|---:|---:|---:|
-  | 0 | 0% | 21.5 ms | 6.0 ms | 0% | 153.6 ms | 19.2 ms |
-  | 10 | 5% | 44.6 ms | 11.0 ms | 2% | 138.7 ms | 21.4 ms |
-  | 50 | 25% | 47.7 ms | 20.7 ms | 22% | 160.6 ms | 50.9 ms |
-  | 100 | 45% | 43.8 ms | 29.7 ms | 90% | 153.9 ms | 165.2 ms |
-  | 200 | 88% | 42.1 ms | 49.3 ms | 98% | 143.8 ms | 165.5 ms |
-  | 400 | 100% | 38.9 ms | 54.1 ms | 100% | 152.2 ms | 187.0 ms |
+  | 0 | 0% | 22.1 ms | 6.7 ms | 0% | 169.3 ms | 20.9 ms |
+  | 10 | 0% | 45.8 ms | 9.1 ms | 0% | 162.4 ms | 20.6 ms |
+  | 50 | 0% | 48.6 ms | 9.1 ms | 6% | 157.5 ms | 29.6 ms |
+  | 100 | 0% | 46.6 ms | 9.1 ms | 4% | 189.1 ms | 29.8 ms |
+  | 200 | 2% | 47.8 ms | 10.3 ms | 10% | 173.1 ms | 41.2 ms |
+  | 400 | 0% | 47.5 ms | 9.2 ms | 14% | 165.1 ms | 43.1 ms |
 
-  So from about 100 to 200 commits a second `LOCAL_ONLY` is the faster mode
-  there, and `SEEDED_CAP`'s slowest answers are slower than `LOCAL_ONLY`'s
-  from 100 commits a second at either `k`.
+  The queries that ran again are the slow ones: at `k` 10,000 and 200 commits
+  a second the 95th percentile was 206 ms under `SEEDED_CAP` and 214 ms under
+  `LOCAL_ONLY`, and at 400 it was 177 ms and 193 ms.
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays

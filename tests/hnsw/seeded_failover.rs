@@ -162,9 +162,10 @@ async fn a_replica_that_answered_the_seed_and_then_fails_leaves_no_seed_row_besi
     copies.replica.refuse("StreamSearch", Code::Unavailable);
     let told = copies.seeded().await;
     assert_eq!(copies.replica.calls("StreamSearch"), 1);
-    // Once for the replica that failed, and once more without the seed.
-    assert_eq!(copies.primary.calls("StreamSearch"), 2);
-    assert!(told.seeded_cap_dropped);
+    // Once for the replica that failed, and once more without the seed when
+    // the primary's rows did not prove the cap.
+    let scans = 1 + usize::from(told.seeded_cap_dropped);
+    assert_eq!(copies.primary.calls("StreamSearch"), scans);
     copies.assert_one_copy("primary scanned", &told, false);
     let failover = QueryIssueReason::ReplicaFailover as i32;
     let seed = QueryStage::DenseSeed as i32;
