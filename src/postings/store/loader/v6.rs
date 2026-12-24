@@ -74,7 +74,7 @@ impl Bm25Store {
         Ok(Self {
             fields,
             texts,
-            lineages,
+            lineages: crate::postings::parent_rows::LineageColumn::from_rows(lineages),
             columns,
             sources,
         })
