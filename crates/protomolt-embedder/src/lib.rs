@@ -4,7 +4,7 @@
 //! defines: HF-tokenizers `BertNormalizer` + `BertPreTokenizer` semantics,
 //! greedy longest-match WordPiece, mean pool, L2 normalize. There is no
 //! neural runtime and no network: the model is an mmapped `[vocab x dim]`
-//! f32 table plus its `tokenizer.json`, loaded from a directory in the
+//! F32 or F16 table plus its `tokenizer.json`, loaded from a directory in the
 //! layout `deploy/court-e2e/model/download_model.sh` fetches.
 //!
 //! Contract notes that are NOT written down upstream and were learned by
@@ -44,6 +44,7 @@
 //! different persisted contract (term identity); this crate serves vector
 //! identity, and each must match its own oracle.
 
+mod element;
 mod load;
 #[cfg(test)]
 mod tests;
@@ -74,8 +75,8 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// A loaded Model2Vec model: WordPiece vocabulary plus the mmapped f32
-/// table. The table never fully loads; pages are clean and evictable, which
+/// A loaded Model2Vec model: WordPiece vocabulary plus the mmapped F32 or
+/// F16 table. The table never fully loads; pages are clean and evictable, which
 /// is what a mobile host wants from a 100 MB-class asset.
 ///
 /// Row resolution is string-keyed: `vocab` maps each piece to its table row,
@@ -90,6 +91,7 @@ pub struct StaticEmbedder {
     table: memmap2::Mmap,
     weights: Option<Vec<f32>>,
     data_offset: usize,
+    element: element::Element,
     dim: usize,
     rows: usize,
 }
@@ -136,7 +138,7 @@ impl StaticEmbedder {
         if ids.is_empty() {
             return None;
         }
-        let stride = self.dim * 4;
+        let stride = self.dim * self.element.size();
         let mut acc = vec![0.0f64; self.dim];
         for &id in &ids {
             let w = self
@@ -144,10 +146,12 @@ impl StaticEmbedder {
                 .as_ref()
                 .map_or(1.0, |ws| f64::from(ws[id as usize]));
             let at = self.data_offset + id as usize * stride;
-            let row = &self.table[at..at + stride];
-            for (a, chunk) in acc.iter_mut().zip(row.as_chunks::<4>().0) {
-                *a += w * f64::from(f32::from_le_bytes(*chunk));
-            }
+            let mut cells = acc.iter_mut();
+            self.element.for_each(&self.table[at..at + stride], |v| {
+                if let Some(a) = cells.next() {
+                    *a += w * f64::from(v);
+                }
+            });
         }
         let n = ids.len() as f64;
         let norm = acc.iter().map(|v| (v / n).powi(2)).sum::<f64>().sqrt();
