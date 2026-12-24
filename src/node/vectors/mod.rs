@@ -143,6 +143,9 @@ impl NodeServiceImpl {
                 .map_err(|e| Status::invalid_argument(format!("invalid backend config: {e}")))
         };
         let mut guard = write_shard(&self.state);
+        if guard.index.is_none() {
+            self.check_ingest_fence()?;
+        }
         guard.check_index_owned_write()?;
         self.check_bound_store_width(&guard, dim)?;
         let result = match guard.index.as_ref() {
@@ -162,7 +165,6 @@ impl NodeServiceImpl {
                 ))
             }
             None => {
-                self.check_ingest_fence()?;
                 let built = build()?;
                 let adopted = Self::adopt_layout(guard.bm25.as_ref(), built)?;
                 guard.advance_stats_epoch();
