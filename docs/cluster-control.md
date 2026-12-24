@@ -219,7 +219,9 @@ no longer holds re-registers; a renewal that fails keeps the last
 granted length); every served shard is reported on the timer, after
 every flush, and right after registration — rows (the larger of the
 vector and document tips), tombstones, bytes on disk, immutable
-segments, generation, scoring and analysis fingerprints, ready; the
+segments, generation, scoring and analysis fingerprints (one per text
+field: zeros while no row uses it, and `unnamed` for text whose rows name
+no analyzer, so that text is not taken for an unused field), ready; the
 worker reads the plan every reconcile interval and executes the actions
 whose `target_node_id` is this node, in plan order. A shard report names
 the listener serving that shard; the lease owner vouches for its
