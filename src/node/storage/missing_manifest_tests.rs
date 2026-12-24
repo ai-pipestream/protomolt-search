@@ -231,6 +231,64 @@ async fn a_manifest_lost_before_the_first_flush_refuses_before_the_log() {
     .unwrap();
 }
 
+/// What an older version left when its node was killed in a shard's very
+/// first write: a segment, no manifest and no live-doc overlay. No flush
+/// reported its rows as saved. With the segments moved aside, as the refusal
+/// says, the shard opens empty and takes the rows again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_segment_without_a_manifest_opens_once_it_is_moved_aside() {
+    tokio::task::spawn_blocking(|| {
+        for wal in [true, false] {
+            let config = sealed_and_never_flushed(wal, 1);
+            let index_path = config.index_path.clone().unwrap();
+            assert!(!live_docs_sidecar_path(&index_path).exists());
+            std::fs::remove_file(manifest_of(&config)).unwrap();
+            let segments = segments_root(&index_path).join("segments");
+            let refusal = refusal_of(&config);
+            let advice = format!("move {} aside", segments.display());
+            assert!(refusal.contains(&advice), "{refusal}");
+
+            std::fs::rename(&segments, set_aside(&segments)).unwrap();
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            assert_eq!(served_texts(&node).len(), 0);
+            flush_rows(&node, "again", 4);
+            drop(node);
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            assert_eq!(served_texts(&node).len(), 4);
+            drop(node);
+            remove_shard(&config);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// The same advice followed on a shard that did flush, and lost its
+/// manifest: the open still refuses, cuts nothing from the log, and with
+/// everything back in its place serves every row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flushed_segment_moved_aside_is_still_refused() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("moved-aside");
+        flush_rows(&node, "row", 6);
+        drop(node);
+        let before = shard_files(shard_dir(&config));
+        let manifest = manifest_of(&config);
+        let kept = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        let segments = manifest.with_file_name("segments");
+        std::fs::rename(&segments, set_aside(&segments)).unwrap();
+        let refusal = refusal_of(&config);
+        assert!(refusal.contains("covers 6 sealed rows"), "{refusal}");
+        std::fs::rename(set_aside(&segments), &segments).unwrap();
+        std::fs::write(&manifest, kept).unwrap();
+        assert_eq!(shard_files(shard_dir(&config)), before, "nothing changes");
+        serves_and_compacts_every_row(&config);
+    })
+    .await
+    .unwrap();
+}
+
 /// The manifest goes while the node runs: its next flush refuses and keeps
 /// every segment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

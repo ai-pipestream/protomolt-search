@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 
+/// The name of the first segment a shard ever seals.
+const FIRST_SEAL: &str = "seg-00000001";
+
 /// Put an empty manifest in place if the catalog at `root` has none.
 pub(super) fn begin_catalog(root: &Path) -> Result<(), String> {
     match SegmentCatalog::read_manifest(root)? {
@@ -82,9 +85,26 @@ pub(super) fn missing_manifest(root: &Path) -> Result<Option<SegmentSetManifest>
     if manifest.is_none() && !sealed.is_empty() {
         return Err(format!(
             "{} is missing but the catalog holds segments {sealed:?}; restore the manifest from \
-             a snapshot or a backup",
-            SegmentCatalog::manifest_path(root).display()
+             a snapshot or a backup{}",
+            SegmentCatalog::manifest_path(root).display(),
+            unless_none_was_there(root, &sealed)
         ));
     }
     Ok(manifest)
+}
+
+/// Older versions staged a shard's first segment without a manifest, so one
+/// that died there left none to restore. Any other segment tells that a
+/// manifest was there, or that a source publication wrote it: its operator
+/// is not told to put published segments aside.
+fn unless_none_was_there(root: &Path, sealed: &[String]) -> String {
+    if sealed != [FIRST_SEAL] {
+        return String::new();
+    }
+    format!(
+        ". If there is none because this shard never finished a flush or a seal, a write that \
+         an older version began died here: copy the shard's files, move {} aside, start the \
+         node and ingest again",
+        root.join("segments").display()
+    )
 }

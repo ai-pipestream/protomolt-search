@@ -19,6 +19,12 @@ fn catalog_with_segments(data: &Fixture, count: u64) -> (PathBuf, SegmentCatalog
     (root, catalog, manifest)
 }
 
+/// Whether the refusal says to go on without the segments, as only a shard
+/// that never had a manifest may.
+fn advises_moving(refusal: &str, root: &Path) -> bool {
+    refusal.contains(&format!("move {} aside", root.join("segments").display()))
+}
+
 /// Every step the first write of a catalog can die behind: the catalog
 /// opens, and the write runs again and leaves nothing else.
 #[test]
@@ -71,12 +77,28 @@ fn published_segments_whose_manifest_is_lost_are_kept() {
                 let named = format!("{} is missing", manifest.display());
                 assert!(refusal.contains(&named), "{name}: {refusal}");
                 assert!(refusal.contains("seg-00000001"), "{name}: {refusal}");
+                // Two segments: a manifest was there, whatever became of it.
+                assert_eq!(advises_moving(&refusal, &root), count == 1, "{refusal}");
             }
             assert!(!manifest.exists(), "{name}: no other took its place");
             std::fs::write(&manifest, &kept).unwrap();
             let all: Vec<u64> = (0..count * 2).collect();
             assert_eq!(ids(&OpenedSegmentSet::open(root).unwrap()), all, "{name}");
         }
+    }
+}
+
+/// A segment that is not a shard's first seal may hold published rows: the
+/// refusal asks for the manifest and nothing else.
+#[test]
+fn only_a_first_seal_is_said_to_have_no_manifest() {
+    for id in ["seg-00000002", "source-0-1-0", "cmp-000001-0000"] {
+        let data = publication_fixture(&format!("lost-{id}"), &["one", "two"]);
+        let root = data.root.join("catalog");
+        std::fs::create_dir_all(SegmentCatalog::segment_dir(&root, id)).unwrap();
+        let refusal = SegmentCatalog::read_manifest(&root).unwrap_err();
+        assert!(refusal.contains("restore the manifest"), "{refusal}");
+        assert!(!advises_moving(&refusal, &root), "{refusal}");
     }
 }
 
