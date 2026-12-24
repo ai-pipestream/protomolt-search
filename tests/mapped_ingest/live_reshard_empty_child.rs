@@ -1,16 +1,20 @@
 //! A live reshard of a bound source that gives a child no baseline row: the
 //! Bind record is below the cutoff, so the tail never carries it, and the
-//! child must come out of the baseline bound like the source.
+//! child must come out of the baseline bound like the source. So must the
+//! empty leaf of an offline placement tree split.
 
 use super::live_and_replay_reshard::{
-    map_shard, serve_coordinator, spawn_live_reshard_children, split_mapped_baseline,
-    write_live_map, NodeTask,
+    map_shard, mock_analyzer, serve_coordinator, spawn_live_reshard_children,
+    split_mapped_baseline, write_live_map, NodeTask,
 };
 use super::*;
 
 use pipestream_search::coordinator::stable_routing_hash;
+use pipestream_search::harness::start_opened_node;
 use pipestream_search::node::{segments_root, NodeServiceImpl};
+use pipestream_search::placement::{PlacementNodeConfig, PlacementTreeConfig};
 use pipestream_search::postings::StoredBinding;
+use pipestream_search::reshard::split_placement_tree_logs;
 use pipestream_search::segments::SegmentCatalog;
 
 /// A document and the child, 0 or 1, its stable key routes to.
@@ -113,6 +117,12 @@ struct Reshard {
 
 impl Reshard {
     async fn cut(name: &str, analysis: String, documents: &[Routed]) -> Self {
+        Self::cut_from(name, case_node_config(analysis), documents).await
+    }
+
+    /// [`Self::cut`] from a source under `settings`.
+    async fn cut_from(name: &str, settings: NodeConfig, documents: &[Routed]) -> Self {
+        let analysis = settings.analysis_addr.clone().unwrap();
         let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("tvmapped_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -122,7 +132,7 @@ impl Reshard {
             index_path: Some(source_path.clone()),
             wal: true,
             wal_buckets: 8,
-            ..case_node_config(analysis.clone())
+            ..settings
         })
         .await;
         seed_calibration(&source).await;
@@ -269,8 +279,9 @@ async fn an_empty_child_stays_bound_through_restarts_and_a_retried_tail() {
     };
     let empty = empty.vector_path.clone();
     for _ in 0..2 {
-        drop(NodeServiceImpl::open(config.clone(), None).unwrap());
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(logged_binding(&empty), Some(expected_binding()));
+        drop(node);
     }
     let state = reshard.start_tail().await;
     write_documents(&mut reshard.source_client, &[(2, 0), (3, 1)]).await;
@@ -297,5 +308,72 @@ async fn an_empty_child_stays_bound_through_restarts_and_a_retried_tail() {
         .await
         .expect("the child that started empty takes a mapped write");
     assert_eq!(written.added, 1);
+    reshard.finish();
+}
+
+/// Split the source offline by year; the default leaf gets all its rows.
+fn split_by_year(reshard: &Reshard) -> Vec<ChildImage> {
+    let node = |name: &str, cel: Option<&str>| PlacementNodeConfig {
+        name: name.into(),
+        cel: cel.map(str::to_string),
+        shards: 1,
+        ..Default::default()
+    };
+    let tree = PlacementTreeConfig {
+        column: "leaf".into(),
+        level_bits: 4,
+        nodes: vec![node("recent", Some("year >= 2000")), node("old", None)],
+    };
+    let source = pipestream_search::wal::wal_dir(&reshard.root.join("source.tv"));
+    split_placement_tree_logs(
+        &[resolve_gen(&source).unwrap()],
+        &tree,
+        &reshard.root.join("leaves"),
+        &[0, 10_000],
+        None,
+        Default::default(),
+        mock_analyzer(&reshard.analysis).as_mut(),
+    )
+    .unwrap()
+    .images
+    .children
+}
+
+/// A placement tree split has no tail that could bind its leaves later: one
+/// without rows would take whatever mapping is written to it first, and
+/// refuse the source's from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tree_leaf_without_rows_takes_the_sources_mapping_and_no_other() {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let mut settings = case_node_config(analysis);
+    settings.integer_fields.push("leaf".into());
+    // The other mapping lands the title in a field of its own.
+    settings.bm25_fields.push("title".into());
+    let mut reshard = Reshard::cut_from("tree_empty_leaf", settings.clone(), ONE_SIDED).await;
+    let leaves = split_by_year(&reshard);
+    let rows: Vec<_> = leaves.iter().map(|leaf| leaf.num_documents).collect();
+    assert_eq!(rows, [0, 2]);
+
+    let (empty, task) = start_opened_node(NodeConfig {
+        index_path: Some(leaves[0].vector_path.clone()),
+        wal: true,
+        ..settings
+    })
+    .await;
+    reshard.tasks.push(task);
+    let empty = &empty;
+    let other = MappedBind {
+        body_path: "meta.author".into(),
+        ..bind()
+    };
+    let refusal = send(empty, other, vec![]).await.unwrap_err();
+    assert!(
+        refusal.message().contains("bound to another mapping"),
+        "{refusal}"
+    );
+    seed_calibration(empty).await;
+    let written = send(empty, bind(), vec![doc(2).encode()]).await.unwrap();
+    assert_eq!(written.added, 1);
+    assert_bound(&leaves);
     reshard.finish();
 }

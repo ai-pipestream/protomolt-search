@@ -236,7 +236,7 @@ pub fn split_placement_logs_with(
         }
     }
     Ok(PlacementReshardOutput {
-        images: inputs.seal(out)?,
+        images: inputs.seal(out, request.vectors_only)?,
         source_cutoffs,
         ranges: request.children.to_vec(),
         default_child: request.default_child,

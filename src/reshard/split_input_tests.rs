@@ -1,13 +1,52 @@
-//! The inputs of a split of a source that is still taking writes.
+//! What a split or a merge makes of the binding of its inputs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::split_inputs::{replay_clocked, SplitInputs};
-use crate::pb::wal::{wal_record, LoggedBinding};
+use super::split_inputs::{replay_clocked, SplitInputs, BEFORE_CUTOFF};
+use super::*;
+use crate::pb::wal::wal_record::Op;
+use crate::pb::wal::{LoggedAddVectors, LoggedBinding};
+use crate::pb::AddVectorsRequest;
+use crate::placement::{PlacementNodeConfig, PlacementTreeConfig};
 use crate::postings::StoredBinding;
+use crate::segments::SegmentCatalog;
 use crate::wal::WalWriter;
 
+/// A directory of one test's own, removed with it.
 struct Directory(PathBuf);
+
+impl Directory {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "reshard-binding-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    /// A shard's log holding `records`, named and numbered by `shard`.
+    fn log(&self, shard: u64, records: Vec<Op>) -> WalWriter {
+        let config = crate::node::NodeConfig {
+            slot_offset: 100 * shard,
+            ..Default::default()
+        };
+        let mut manifest = crate::node::wal_manifest(None, &config, 0, (0, 0));
+        manifest.dim = 8;
+        let backend = crate::vector::embedded_turbovec_config(4, &[0.0; 8], &[1.0; 8]).unwrap();
+        manifest.set_backend_config(backend);
+        let mut log = WalWriter::create(&self.0.join(format!("log-{shard}")), manifest).unwrap();
+        for record in records {
+            log.append(record).unwrap();
+        }
+        log.flush().unwrap();
+        log
+    }
+}
 
 impl Drop for Directory {
     fn drop(&mut self) {
@@ -15,39 +54,167 @@ impl Drop for Directory {
     }
 }
 
-/// The cutoff tells the live tail to start past the Bind record, so the
-/// children must get the binding from the baseline.
-#[test]
-fn a_bind_logged_while_the_split_starts_is_in_the_baseline() {
-    let dir = Directory(
-        std::env::temp_dir().join(format!("reshard-late-binding-{}", std::process::id())),
-    );
-    let _ = std::fs::remove_dir_all(&dir.0);
-    let config = crate::node::NodeConfig::default();
-    let mut manifest = crate::node::wal_manifest(None, &config, 0, (0, 0));
-    manifest.dim = 8;
-    let backend = crate::vector::embedded_turbovec_config(4, &[0.0; 8], &[1.0; 8]).unwrap();
-    manifest.set_backend_config(backend);
-    let mut log = WalWriter::create(&dir.0, manifest).unwrap();
-    log.flush().unwrap();
-    let gens = [log.dir().to_path_buf()];
-
-    let mut inputs = SplitInputs::check(&gens, "stable split", false).unwrap();
-    assert_eq!(inputs.binding, None);
-    log.append(wal_record::Op::Bind(LoggedBinding {
+fn binding() -> StoredBinding {
+    StoredBinding {
         plan_fingerprint: "plan".into(),
         body_path: "body".into(),
         ..Default::default()
-    }))
+    }
+}
+
+/// The record a shard bound to [`binding`] holds.
+fn bind() -> Op {
+    Op::Bind(LoggedBinding {
+        plan_fingerprint: "plan".into(),
+        body_path: "body".into(),
+        ..Default::default()
+    })
+}
+
+/// Row 0 as its vector alone, under a stable key.
+fn vector() -> Op {
+    Op::AddVectors(LoggedAddVectors {
+        first_id: 0,
+        batch: Some(AddVectorsRequest {
+            materialized_rows: Vec::new(),
+            vectors: vec![0.5; 8],
+            dim: 8,
+        }),
+        stable_routing_keys: vec![b"row".to_vec()],
+    })
+}
+
+/// Two children from each of the splits that replay the log into images.
+fn flat_splits(
+    gens: &[PathBuf],
+    out: &Path,
+    vectors_only: bool,
+) -> Vec<(&'static str, Vec<ChildImage>)> {
+    let analyze: &mut Analyzer = &mut |_| Err("these logs hold no document".to_string());
+    let (hash_dir, stable_dir) = (out.join("hash"), out.join("stable"));
+    let request = |out_dir| {
+        SplitRequest::new(gens, 2, out_dir)
+            .slot_stride(100)
+            .vectors_only(vectors_only)
+    };
+    let hash = split_logs_with(&request(&hash_dir), analyze).unwrap();
+    let stable = split_stable_logs_with(&request(&stable_dir), analyze).unwrap();
+    let halves = [(0, u64::MAX / 2), (u64::MAX / 2 + 1, u64::MAX)];
+    let ranged_dir = out.join("ranged");
+    let ranged = split_stable_logs_ranged(
+        gens,
+        &halves,
+        &ranged_dir,
+        &[0, 100],
+        vectors_only,
+        None,
+        analyze,
+    )
     .unwrap();
-    log.flush().unwrap();
+    let leaves = [1, 2].map(|code| PlacementChild { lo: code, hi: code });
+    let placement_dir = out.join("placement");
+    let placement = PlacementSplitRequest::new(gens, "leaf", &leaves, &placement_dir, &[0, 100])
+        .default_child(Some(1))
+        .vectors_only(vectors_only);
+    let placement = split_placement_logs_with(&placement, analyze).unwrap();
+    vec![
+        ("hash", hash.children),
+        ("stable key", stable.images.children),
+        ("ranged", ranged.images.children),
+        ("placement", placement.images.children),
+    ]
+}
+
+/// The two leaves of a placement tree.
+fn tree_split(gens: &[PathBuf], out: &Path) -> Vec<ChildImage> {
+    let leaf = |name: &str, cel: Option<&str>| PlacementNodeConfig {
+        name: name.into(),
+        cel: cel.map(str::to_string),
+        shards: 1,
+        ..Default::default()
+    };
+    let tree = PlacementTreeConfig {
+        column: "leaf".into(),
+        level_bits: 4,
+        nodes: vec![leaf("recent", Some("year >= 2000")), leaf("old", None)],
+    };
+    let analyze: &mut Analyzer = &mut |_| Err("these logs hold no document".to_string());
+    let options = TreeSplitOptions::default();
+    split_placement_tree_logs(gens, &tree, out, &[0, 100], None, options, analyze)
+        .unwrap()
+        .images
+        .children
+}
+
+fn merged(gens: &[PathBuf], out: &Path, vectors_only: bool) -> Vec<ChildImage> {
+    let analyze: &mut Analyzer = &mut |_| Err("these logs hold no document".to_string());
+    merge(gens, out, None, vectors_only, None, analyze)
+        .unwrap()
+        .children
+}
+
+/// The binding in the catalog each child serves.
+fn bindings(children: &[ChildImage]) -> Vec<Option<StoredBinding>> {
+    children
+        .iter()
+        .map(|child| {
+            let catalog = SegmentCatalog::open(&child.exact_vector_path).unwrap();
+            catalog.snapshot().binding().cloned()
+        })
+        .collect()
+}
+
+#[test]
+fn every_child_of_bound_inputs_without_rows_is_bound() {
+    let dir = Directory::new();
+    let gens = [0, 1].map(|shard| dir.log(shard, vec![bind()]).dir().to_path_buf());
+    let mut outputs = flat_splits(&gens[..1], &dir.0, false);
+    outputs.push((
+        "placement tree",
+        tree_split(&gens[..1], &dir.0.join("tree")),
+    ));
+    for (split, children) in outputs {
+        let bound = vec![Some(binding()); 2];
+        assert_eq!(bindings(&children), bound, "{split}");
+    }
+    let children = merged(&gens, &dir.0.join("merged"), false);
+    assert_eq!(bindings(&children), vec![Some(binding())]);
+}
+
+/// The child with the vector is unbound: no store came along to carry the
+/// binding. Its sibling must take the same documents afterwards.
+#[test]
+fn the_children_of_a_split_without_the_documents_are_all_unbound() {
+    let dir = Directory::new();
+    let gens = [dir.log(0, vec![bind(), vector()]).dir().to_path_buf()];
+    for (split, children) in flat_splits(&gens, &dir.0, true) {
+        let mut rows: Vec<u64> = children.iter().map(|child| child.num_vectors).collect();
+        rows.sort_unstable();
+        assert_eq!(rows, vec![0, 1], "{split}");
+        assert_eq!(bindings(&children), vec![None, None], "{split}");
+    }
+    let gens = [2, 3].map(|shard| dir.log(shard, vec![bind()]).dir().to_path_buf());
+    let children = merged(&gens, &dir.0.join("merged"), true);
+    assert_eq!(bindings(&children), vec![None]);
+}
+
+/// A source that still takes writes is bound after its inputs were checked
+/// and before the split has its cutoff. The cutoff tells the live tail to
+/// start past the Bind record, so the children must get the binding from
+/// the baseline.
+#[test]
+fn a_bind_logged_before_the_cutoff_is_in_the_baseline() {
+    let dir = Directory::new();
+    let mut log = dir.log(0, Vec::new());
+    let gens = [log.dir().to_path_buf()];
+    let mut inputs = SplitInputs::check(&gens, "stable split", false).unwrap();
+    assert_eq!(inputs.binding, None);
+    BEFORE_CUTOFF.set(Some(Box::new(move || {
+        log.append(bind()).unwrap();
+        log.flush().unwrap();
+    })));
 
     let (_, cutoffs) = replay_clocked(&mut inputs, &gens, false).unwrap();
     assert_eq!(cutoffs[0].high_watermark, 1, "the Bind is below the cutoff");
-    let bound = StoredBinding {
-        plan_fingerprint: "plan".into(),
-        body_path: "body".into(),
-        ..Default::default()
-    };
-    assert_eq!(inputs.binding, Some(bound));
+    assert_eq!(inputs.binding, Some(binding()));
 }

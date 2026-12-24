@@ -60,9 +60,14 @@ impl SplitInputs {
         }
     }
 
-    /// The built children as sealed catalogs, bound like the inputs.
-    pub(super) fn seal(&self, children: Vec<ChildImage>) -> Result<ReshardOutput, String> {
-        let binding = self.binding.as_ref();
+    /// The built children as sealed catalogs, bound like the inputs unless
+    /// the replay left the documents behind.
+    pub(super) fn seal(
+        &self,
+        children: Vec<ChildImage>,
+        vectors_only: bool,
+    ) -> Result<ReshardOutput, String> {
+        let binding = self.binding.as_ref().filter(|_| !vectors_only);
         sealed(&self.manifest, binding, self.next_generation()?, children)
     }
 
@@ -117,6 +122,25 @@ pub(super) fn create_out_dir(out_dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("mkdir {}: {error}", out_dir.display()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once on this thread, right before its next replay fixes the
+    /// clock of an input.
+    pub(super) static BEFORE_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The clock the log of `gen` has reached.
+fn reached_clock(gen: &Path) -> Result<u64, String> {
+    #[cfg(test)]
+    if let Some(step) = BEFORE_CUTOFF.take() {
+        step();
+    }
+    let clocked = wal::read_clocked_records(gen, 0)
+        .map_err(|error| format!("clocked replay {}: {error}", gen.display()))?;
+    Ok(clocked.last().map_or(0, |record| record.clock))
+}
+
 /// Every input replayed whole into one replay, with the clock each
 /// input's log had reached: a live catch-up resumes strictly after it.
 /// A source that still takes writes can bind after `inputs` was checked,
@@ -130,11 +154,9 @@ pub(super) fn replay_clocked(
     let mut replay = Replay::default();
     for gen in gens {
         let current = read_gen_manifest(gen)?;
-        let clocked = wal::read_clocked_records(gen, 0)
-            .map_err(|error| format!("clocked replay {}: {error}", gen.display()))?;
         cutoffs.push(WalCutoff {
             generation: current.generation,
-            high_watermark: clocked.last().map_or(0, |record| record.clock),
+            high_watermark: reached_clock(gen)?,
         });
         replay_buckets(
             gen,

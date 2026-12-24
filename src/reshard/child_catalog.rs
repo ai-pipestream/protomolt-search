@@ -13,7 +13,10 @@ use super::{ChildImage, ReshardOutput};
 /// segment; the image then names the catalog the way a tree split's
 /// segmented child does: `vector_path` is the child's index path,
 /// `exact_vector_path` its catalog root, and no loose sidecar remains.
-/// `binding` is the inputs' mapped-plan binding.
+/// `binding` is the inputs' mapped-plan binding, for the children without
+/// rows: the others carry it in their document store. A run that left the
+/// documents behind has no such store, so it passes `None` and its children
+/// all take the same documents afterwards.
 pub(super) fn sealed(
     manifest: &crate::wal::WalManifest,
     binding: Option<&StoredBinding>,
