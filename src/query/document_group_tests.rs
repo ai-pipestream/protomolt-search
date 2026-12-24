@@ -198,6 +198,24 @@ fn a_fused_selection_adds_chunks_with_leg_signals_and_no_score() {
     assert_eq!(g.document_chunks, 4);
 }
 
+/// A fused selection puts a chunk of both legs before one of a single leg at
+/// the same score, whatever their doc ids: the page's representative leads.
+#[test]
+fn tied_fused_pool_chunks_keep_the_selections_order() {
+    let mut both = pool_hit(29, 0.5);
+    both.signals = vec![signal("v", 0.8), signal("t", 2.0)];
+    let mut dense = pool_hit(5, 0.5);
+    dense.signals = vec![signal("v", 1.0)];
+    let mut g = group(vec![both, dense]);
+    let s = ChunkScores::hybrid(
+        ("v", leg(&[(5, 1.0), (29, 0.8), (3, 0.9)])),
+        ("t", leg(&[(29, 2.0)])),
+    );
+    let chunks = [(3, 0), (5, 10), (29, 20)];
+    complete(&mut g, 1, whole(&chunks), &s, DocumentChunkOrder::Score).unwrap();
+    assert_eq!(listed(&g), vec![(29, 1, true), (5, 2, true), (3, 3, false)]);
+}
+
 #[test]
 fn a_fused_pool_chunk_is_checked_leg_by_leg() {
     // Only the legs the selection reported are compared.

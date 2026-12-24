@@ -156,8 +156,10 @@ async fn fused_documents_list_every_chunk_with_each_legs_own_signal() {
     let dense = scores_by_row(&every_score(&fleet, dense_leaf(&fleet.qvec)).await);
     let lexical = scores_by_row(&every_score(&fleet, lexical_leaf("zebra")).await);
     let mut added = 0;
-    // Shallow pools, so most of each document's chunks lie outside them.
-    for (k, pool) in [(1, 3), (2, 8)] {
+    // Shallow pools, so most of each document's chunks lie outside them. In
+    // the blend's pool of five, a chunk of both legs ties with one of the
+    // same document that only the dense leg holds.
+    for (k, pool) in [(1, 3), (2, 5), (2, 8)] {
         for (name, strategy) in fused_strategies() {
             let selection = composite(&fleet, SelectionOperator::Or, strategy);
             let plain = plain_collapse(&fleet, selection.clone(), k, pool).await;

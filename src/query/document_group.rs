@@ -91,7 +91,7 @@ pub(super) fn complete(
             scored: score.is_some(),
         });
     }
-    order(&mut listed, chunk_order);
+    order(&mut listed, chunk_order, scores.fused());
     group.hits = listed
         .into_iter()
         .enumerate()
@@ -109,7 +109,10 @@ pub(super) fn complete(
     Ok(())
 }
 
-fn order(listed: &mut [Listed], order: DocumentChunkOrder) {
+/// Sorts a document's chunks. A fused selection breaks ties by more than
+/// the doc id, so its pool chunks, the only scored ones, keep the order they
+/// came in.
+fn order(listed: &mut [Listed], order: DocumentChunkOrder, fused: bool) {
     match order {
         DocumentChunkOrder::Position => listed.sort_by(|a, b| {
             a.span_start
@@ -117,6 +120,7 @@ fn order(listed: &mut [Listed], order: DocumentChunkOrder) {
                 .then(a.hit.doc_id.cmp(&b.hit.doc_id))
         }),
         _ => listed.sort_by(|a, b| match (a.scored, b.scored) {
+            (true, true) if fused => Ordering::Equal,
             (true, true) => by_score(&a.hit, &b.hit),
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,

@@ -793,8 +793,10 @@ defines a score only inside the pool: RRF needs a leg rank and a blend
 normalizes over the retained set. A chunk added by expansion therefore
 carries one signal per leg that can score it (the dense leg's native score,
 the lexical leg's BM25) and score 0, and the group leaves
-`pool_missed_best_chunk` and `best_chunk_score` unset. In `SCORE` order the
-pool chunks lead in fused order and the added chunks follow by doc id; a
+`pool_missed_best_chunk` and `best_chunk_score` unset. That includes a leg the
+fusion disables with weight 0, which gives the pool chunks no signal. In
+`SCORE` order the pool chunks lead in fused order, ties included, so the
+document's representative comes first, and the added chunks follow by doc id; a
 caller that wants them ranked can combine the leg signals itself. A
 cascade is refused, because a chunk outside its pool never passed the gate.
 
