@@ -41,8 +41,46 @@ env:
   FEATURES: raft,tls,fault-injection
 
 jobs:
-  suites:
+  # Forgejo queues every run of a concurrency group and runs them in
+  # order; it has no GitHub-style "replace the pending run" for
+  # cancel-in-progress: false. So when a queued push run for main finally
+  # starts, this job asks where main is now. If main has moved past this
+  # commit, the suites job is skipped (shown as skipped, never as passed)
+  # and the queue moves on to the newer push. A run already in progress
+  # is never cancelled. Pull requests, the schedule and manual runs
+  # always build.
+  current:
     if: ${{ github.server_url != 'https://github.com' }}
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.main.outputs.build }}
+    steps:
+      - name: Is this push still the tip of main?
+        id: main
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != push ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tip=$(git -c "http.extraHeader=Authorization: token $TOKEN" ls-remote \
+            "${{ github.server_url }}/${{ github.repository }}.git" refs/heads/main | cut -f1)
+          if [ -z "$tip" ]; then
+            echo "::error::could not read the tip of main"
+            exit 1
+          fi
+          if [ "$tip" = "${{ github.sha }}" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main is at $tip now, past ${{ github.sha }}; skipping this superseded run"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  suites:
+    needs: current
+    if: ${{ github.server_url != 'https://github.com' && needs.current.outputs.build == 'true' }}
     # The library tests include the AVX-512 VBMI/VNNI dense kernels, as in
     # rust-ci.
     runs-on: avx512
