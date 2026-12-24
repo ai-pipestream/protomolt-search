@@ -12,7 +12,7 @@ use crate::vector::{
 use super::distance::{self, prefetch};
 use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
-use super::stream_hook::StreamHook;
+use super::stream_hook::{LocalTop, StreamHook};
 use super::{HnswIndex, EF_FLOOR, HNSW};
 
 /// Rows the enumerate regime streams between polls of the control.
@@ -57,6 +57,30 @@ struct StreamTotals {
     enumerated_part: bool,
 }
 
+impl StreamTotals {
+    fn into_summary(
+        self,
+        query_count: usize,
+        (completed, end_reason): (bool, VectorStreamEndReason),
+        parts: PartCounts,
+        local_kth: Option<f32>,
+    ) -> VectorStreamSummary {
+        VectorStreamSummary {
+            query_count,
+            emitted: self.emitted,
+            units_scanned: self.units,
+            completed,
+            end_reason,
+            parts,
+            regimes: self.regimes,
+            tail_enumerated_rows: self.tail_enumerated_rows,
+            patience_stopped: self.patience_stopped,
+            floor_pruned: self.floor_pruned,
+            local_kth,
+        }
+    }
+}
+
 impl HnswIndex {
     /// Score one chunk of at most `STREAM_POLL_ROWS` rows into `hook`,
     /// prefetching the rows `ahead`, and poll the control after a full
@@ -77,7 +101,7 @@ impl HnswIndex {
         for &node in &ahead[..ahead.len().min(batch)] {
             prefetch(view.row(node), lines);
         }
-        if (*hook.floor).is_finite() {
+        if hook.prefilter_floor().is_finite() {
             let mut simd_scores = [0.0f32; STREAM_POLL_ROWS];
             view.kernel.score_nodes(
                 hook.query,
@@ -93,11 +117,12 @@ impl HnswIndex {
                 }
                 *total += 1;
                 let inv = view.inv_norm[node as usize];
+                let prefilter = hook.prefilter_floor();
                 let keep = !(inv > 0.0 && inv.is_finite())
-                    || !(*hook.floor).is_finite()
+                    || !prefilter.is_finite()
                     || f64::from(simd_score)
                         + distance::kernel_row_slack(view.dim, slack_per_norm, inv)
-                        >= f64::from(*hook.floor);
+                        >= f64::from(prefilter);
                 if keep {
                     hook.scored(node, simd_score, view.row(node));
                 }
@@ -118,8 +143,8 @@ impl HnswIndex {
     }
 
     /// The enumerate regime of a stream: every allowed row `skip` does not
-    /// name, in row order. When a finite floor is active (from a prior
-    /// segment's `minimum_score` or a mid-stream `RaiseFloor`), chunks of
+    /// name, in row order. When a finite prefilter floor is active (see
+    /// [`StreamHook::prefilter_floor`]), chunks of
     /// `STREAM_POLL_ROWS` rows are pre-filtered with the SIMD kernel using
     /// the exact error bound before invoking the scalar scorer; when no
     /// floor is active yet, rows go directly to the scalar scorer to avoid
@@ -215,7 +240,7 @@ impl HnswIndex {
             let (rows, done) = self.stream_rows(allow, |_| false, hook);
             return QueryOutcome::enumerated(plan.regime, rows, done);
         }
-        let patience = plan.patience(ef, *hook.floor);
+        let patience = plan.patience(ef, hook.prune);
         let (_, stats, walk) = self.walk_plan(hook.query, ef, patience, plan, scratch, hook);
         let walked = stats.scored as usize;
         match (walk, plan.allow) {
@@ -320,15 +345,26 @@ impl HnswIndex {
         };
         let plan = self.plan(ef, &effective_options)?;
         let n2r = self.node_to_row_slice();
+        let prune = effective_options.prune_floor.unwrap_or(f32::NEG_INFINITY);
         let mut floor = effective_options.minimum_score.unwrap_or(f32::NEG_INFINITY);
+        let mut local_kth = None;
         let mut totals = StreamTotals::default();
         let mut stopped = false;
         let mut end_reason = VectorStreamEndReason::Unspecified;
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
-                let mut hook = StreamHook::new(index, query, n2r, &mut floor, sink, control);
+                let local = local_top_k(&effective_options, query_count).map(LocalTop::new);
+                let mut hook = StreamHook::new(
+                    (index, query),
+                    n2r,
+                    (prune, &mut floor),
+                    local,
+                    sink,
+                    control,
+                );
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 hook.flush();
+                local_kth = hook.local.as_ref().and_then(LocalTop::kth);
                 totals.enumerated_part |= outcome.enumerated_part;
                 if outcome.budget_handoff {
                     totals.regimes.count_budget_handoff();
@@ -349,17 +385,15 @@ impl HnswIndex {
             end_reason = VectorStreamEndReason::Exhausted;
         }
         let parts = self.part_summary(query_count, !stopped, &plan, totals.enumerated_part);
-        Ok(VectorStreamSummary {
-            query_count,
-            emitted: totals.emitted,
-            units_scanned: totals.units,
-            completed: !stopped,
-            end_reason,
-            parts,
-            regimes: totals.regimes,
-            tail_enumerated_rows: totals.tail_enumerated_rows,
-            patience_stopped: totals.patience_stopped,
-            floor_pruned: totals.floor_pruned,
-        })
+        Ok(totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth))
     }
+}
+
+/// The rank of the local floor a single-query pruning stream tracks for
+/// the shard's later segments; `None` when nothing will read it.
+fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<usize> {
+    options
+        .floor_prune
+        .filter(|spec| spec.enabled && spec.floor_k > 0 && query_count == 1)
+        .map(|spec| spec.floor_k)
 }

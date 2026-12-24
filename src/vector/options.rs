@@ -161,7 +161,14 @@ impl FloorPruneSpec {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VectorSearchOptions<'a> {
     pub allow: Option<Mask<'a>>,
+    /// Filters what the search returns or emits. It may be a live floor that
+    /// rises with the timing of other shards, so no walk ever prunes against
+    /// it: it changes which rows leave, never which rows a walk reaches.
     pub minimum_score: Option<f32>,
+    /// The floor a pruning walk may cut against: one that depends only on
+    /// the request and this shard's data, such as the local `k`-th best of
+    /// the segments already searched. It also filters, like `minimum_score`.
+    pub prune_floor: Option<f32>,
     /// How many candidates the request asked the provider to consider: the
     /// beam a configured-ANN provider walks to. A streaming search on such
     /// a provider refuses without it; exhaustive providers ignore it.
@@ -210,6 +217,20 @@ impl<'a> VectorSearchOptions<'a> {
     pub fn with_minimum_score(mut self, score: f32) -> Self {
         self.minimum_score = Some(score);
         self
+    }
+
+    pub fn with_prune_floor(mut self, score: f32) -> Self {
+        self.prune_floor = Some(score);
+        self
+    }
+
+    /// The floor every returned or emitted row meets: the higher of
+    /// `minimum_score` and `prune_floor`.
+    pub fn result_floor(&self) -> Option<f32> {
+        match (self.minimum_score, self.prune_floor) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn with_initial_threshold(self, score: f32) -> Self {

@@ -1591,11 +1591,14 @@ message StartShardSearch {
   // `patience_early_stop` capability refuses them by name.
   optional uint32 patience_saturation_ppm = 10;
   optional uint32 patience_hops = 11;
-  // Shared-floor candidate pruning controls (#72; docs/hnsw.md, "Floor
-  // pruning"): whether monotone floor pruning is active on this scan, the
-  // rank `k` of the broadcast floor, this shard's eligible row share `p` in
-  // parts per million (0..=1,000,000), and the optional clamp parameters
-  // `g` (0..=1,000,000) and `clampMin` in `max(clampMin, ceil((1 - g) * gateK))`.
+  // Floor pruning controls (#72; docs/hnsw.md, "Shared floor pruning"):
+  // whether monotone floor pruning is active on this scan, the rank `k` of
+  // the shard's local floor, this shard's eligible row share `p` in parts per
+  // million (0..=1,000,000), and the optional clamp parameters `g`
+  // (0..=1,000,000) and `clampMin` in `max(clampMin, ceil((1 - g) * gateK))`.
+  // A walk prunes only against the shard's own deterministic floor, the local
+  // `k`-th of the segments it has already searched; a broadcast floor
+  // (`FloorUpdate`) filters what the shard sends and never prunes a walk.
   optional bool floor_prune = 12;
   optional uint32 floor_k = 13;
   optional uint32 floor_share_ppm = 14;

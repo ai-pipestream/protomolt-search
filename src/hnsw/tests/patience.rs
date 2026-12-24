@@ -169,10 +169,10 @@ fn the_ascent_gate_waits_for_a_floor(
     plain: &Answer,
     ascent_delayed: &mut usize,
 ) {
-    // Ascent gate: without a floor (`minimum_score = None`), a huge
-    // `ascent_gate` is ignored; with a finite floor (`minimum_score = Some`),
-    // `ascent_gate` suppresses patience until that many local allowed rows
-    // have been scored.
+    // Ascent gate: without a prune floor, a huge `ascent_gate` is ignored;
+    // with a finite prune floor, `ascent_gate` suppresses patience until that
+    // many local allowed rows have been scored. A live `minimum_score` is not
+    // a prune floor: it leaves the walk, and so patience, as it was.
     let gated_spec = PatienceSpec {
         saturation: 0.95,
         saturation_ppm: None,
@@ -194,10 +194,25 @@ fn the_ascent_gate_waits_for_a_floor(
             10,
             256,
             VectorSearchOptions::new()
+                .with_prune_floor(-1.0e6)
+                .with_patience(gated_spec),
+        )
+        .unwrap();
+    let (_, live_floor_ans) = index
+        .search_with_stats(
+            q,
+            10,
+            256,
+            VectorSearchOptions::new()
                 .with_minimum_score(-1.0e6)
                 .with_patience(gated_spec),
         )
         .unwrap();
+    assert_eq!(live_floor_ans.stats, no_floor_ans.stats);
+    assert_eq!(
+        live_floor_ans.patience_stopped,
+        no_floor_ans.patience_stopped
+    );
     assert!(!with_floor_ans.patience_stopped);
     assert_eq!(with_floor_ans.stats.hops, plain.stats.hops);
     if no_floor_ans.patience_stopped {

@@ -149,7 +149,7 @@ fn unary_digests(index: &HnswIndex, tied: &Tied) -> Vec<(&'static str, u64)> {
         ("patience", new().with_patience(patience)),
         (
             "floor-prune",
-            new().with_minimum_score(12.0).with_floor_prune(prune),
+            new().with_prune_floor(12.0).with_floor_prune(prune),
         ),
     ];
     asks.into_iter()

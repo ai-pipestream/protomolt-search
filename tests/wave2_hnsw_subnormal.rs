@@ -97,7 +97,7 @@ fn subnormal_min_score_is_not_falsely_pruned_in_enumerate_or_floor_prune_search(
             1,
             VectorSearchOptions::new()
                 .with_candidate_depth(64)
-                .with_minimum_score(exact_target)
+                .with_prune_floor(exact_target)
                 .with_floor_prune(FloorPruneSpec {
                     enabled: true,
                     floor_k: 1,
