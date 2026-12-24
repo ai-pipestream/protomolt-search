@@ -75,11 +75,7 @@ fn bind() -> Op {
 fn vector() -> Op {
     Op::AddVectors(LoggedAddVectors {
         first_id: 0,
-        batch: Some(AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            vectors: vec![0.5; 8],
-            dim: 8,
-        }),
+        batch: Some(AddVectorsRequest::vectors_only(vec![0.5; 8], 8)),
         stable_routing_keys: vec![b"row".to_vec()],
     })
 }

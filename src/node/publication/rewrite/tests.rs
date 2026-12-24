@@ -48,10 +48,33 @@ fn analyzed(id: u32) -> AnalyzedDoc {
     }
 }
 
+/// Document `id`'s lineage: two chunks to a parent.
+fn lineage(id: u32) -> crate::postings::DocLineage {
+    crate::postings::DocLineage {
+        parent_id: 100 + u64::from(id / 2),
+        group_id: 9,
+        span_start: id,
+        span_end: id + 7,
+    }
+}
+
+/// Document `id`'s vector span in `"red red"`: one word or the other.
+fn span(id: u32) -> (u32, u32) {
+    if id.is_multiple_of(2) {
+        (0, 3)
+    } else {
+        (4, 7)
+    }
+}
+
 /// Row `row` of a source segment: document `id` with a value in every typed
-/// column kind, so each kind crosses the rebuild.
-fn add_row(store: &mut Bm25Store, row: u32, id: u32) {
-    store.add_document(row, "red red".into(), analyzed(id));
+/// column kind, so each kind crosses the rebuild, and its lineage and,
+/// with a vector, its vector's source span.
+fn add_row(store: &mut Bm25Store, row: u32, id: u32, has_vector: bool) {
+    store.add_document_with_lineage(row, "red red".into(), analyzed(id), Some(lineage(id)));
+    if has_vector {
+        store.set_vector_span("vector", row, span(id)).unwrap();
+    }
     let identity = DocumentIdentity {
         document_key: format!("key-{id}").into_bytes(),
         version: 7,
@@ -102,7 +125,7 @@ impl Inputs<'_> {
         let mut live = LiveDocs::default();
         for row in 0..count {
             let id = base + row;
-            add_row(&mut store, row, id);
+            add_row(&mut store, row, id, has_vectors);
             vectors.extend((0..8).map(|d| (id as f32 + d as f32) / 8.0));
             if id == 1 {
                 live.delete(row as usize);
@@ -191,7 +214,41 @@ fn output_sources<'a>(
         .collect()
 }
 
+/// Every live row of `after` keeps its lineage, its place in its
+/// parent's rows, and, in a segment with vectors, its vector's span.
+/// The rows are found by identity: the rebuild drops the deleted row and
+/// renumbers the rest.
+fn assert_lineage_and_spans(after: &OpenedSegmentSet) -> usize {
+    let mut checked = 0;
+    for index in 0..after.len() {
+        let reader = after.bm25(index);
+        let has_vectors = after.exact_vectors(index).is_some();
+        for row in 0..reader.next_doc_id() {
+            let Some(identity) = reader.document_identity(row) else {
+                continue;
+            };
+            let key = String::from_utf8(identity.document_key).unwrap();
+            let id: u32 = key.strip_prefix("key-").unwrap().parse().unwrap();
+            let expected = lineage(id);
+            assert_eq!(Bm25Index::lineage(reader, row), Some(expected), "id {id}");
+            assert!(
+                reader.parent_rows(expected.parent_id).contains(&row),
+                "id {id}: row {row} missing from its parent's rows"
+            );
+            let want = has_vectors.then(|| span(id));
+            assert_eq!(reader.vector_span("vector", row), want, "id {id}");
+            checked += 1;
+        }
+        let parents: usize = (100..106)
+            .map(|parent| reader.parent_rows(parent).len())
+            .sum();
+        assert_eq!(parents as u32, reader.next_doc_id(), "segment {index}");
+    }
+    checked
+}
+
 fn assert_rebuilt(before: &OpenedSegmentSet, after: &OpenedSegmentSet) {
+    assert_eq!(assert_lineage_and_spans(after), 8);
     assert_eq!(after.bm25(1).unsigned_integer_value(0, 0), Some(0));
     assert_eq!(after.bm25(1).unsigned_integer_value(0, 1), None);
     assert_eq!(
