@@ -5,8 +5,8 @@
 use super::*;
 use crate::pb::{StreamIdentities, StreamIdentity, StreamIdentityLimits, StreamIdentityReady};
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
-const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::first(1);
 
 fn ready() -> StreamSearchResponse {
     let scan = match certified_scan(1).payload {

@@ -32,14 +32,14 @@ async fn primary_won_then_failed_over(
     let (racer, _asked) = run.fanout.race_stand_in(1);
     shards
         .replies
-        .send((CopyTag::primary(1), Ok(Some(one_row(7, 0.90, b"doc-a")))))
+        .send((CopyTag::first(1), Ok(Some(one_row(7, 0.90, b"doc-a")))))
         .await
         .unwrap();
     let delivery = run.fanout.next_delivery().await.unwrap();
     run.inbound(coordinator, delivery).unwrap();
     assert!(!run.fanout.racing(1), "the primary's row decided the race");
     let fresh = run.fanout.answer_with_replica(1);
-    run.set_primary_aside(1, &Status::unavailable("primary went away"));
+    run.set_rows_aside(1, &Status::unavailable("primary went away"));
     assert_ne!(racer, fresh);
     (racer, fresh)
 }
@@ -81,8 +81,8 @@ async fn a_stopped_racers_leftover_row_is_not_taken_for_the_fresh_replicas() {
     for (tag, reply) in [
         (fresh, one_row(71, 0.90, b"doc-a")),
         (fresh, certified_scan(1)),
-        (CopyTag::primary(0), one_row(1, 0.85, b"doc-0")),
-        (CopyTag::primary(0), certified_scan(1)),
+        (CopyTag::first(0), one_row(1, 0.85, b"doc-0")),
+        (CopyTag::first(0), certified_scan(1)),
     ] {
         shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
     }
@@ -110,7 +110,7 @@ async fn a_stopped_racers_leftover_summary_certifies_nothing() {
     // and the shard is reported lost, not certified.
     for (tag, reply) in [
         (fresh, Err(Status::unavailable("replica went away"))),
-        (CopyTag::primary(0), Ok(Some(certified_scan(0)))),
+        (CopyTag::first(0), Ok(Some(certified_scan(0)))),
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }

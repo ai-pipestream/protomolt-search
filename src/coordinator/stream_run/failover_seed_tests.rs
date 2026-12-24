@@ -9,7 +9,7 @@ use super::*;
 use crate::coordinator::vector_fanout::ShardDone;
 use crate::pb::{FloorPruneMode, ScoredHit, SearchShardDone};
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn seeded_filters(cap: f32) -> RequestFilters {
@@ -37,25 +37,33 @@ fn seed_rows(shard: u32, rows: &[(u64, f32, &[u8])]) -> ShardDone {
     (shard, 0.0, done)
 }
 
-/// A seeded run of k = 3: the seed found doc-0 on shard 0 and doc-a and
-/// doc-b on shard 1, so the cap sits just under doc-b. Shard 1's primary
-/// then fails before its stream sends anything.
-fn seeded_then_failed_over(filters: &RequestFilters) -> (StreamRun<'_>, Shards) {
-    let (mut run, shards) = two_shard_run(StreamQuery {
+fn seeded_query(filters: &RequestFilters) -> StreamQuery<'_> {
+    StreamQuery {
         request_id: "seeded-failover",
         vector: &[1.0],
         k: 3,
         initial_floor: None,
         filters,
         collapse: false,
-    });
-    let seed = [
+    }
+}
+
+/// doc-0 on shard 0, doc-a and doc-b on shard 1.
+fn found_by_the_primaries() -> [ShardDone; 2] {
+    [
         seed_rows(0, &[(1, 0.85, b"doc-0")]),
         seed_rows(1, &[(7, 0.90, b"doc-a"), (8, 0.80, b"doc-b")]),
-    ];
-    run.collector.seed(&seed, 3).unwrap();
+    ]
+}
+
+/// A seeded run of k = 3: the seed found doc-0 on shard 0 and doc-a and
+/// doc-b on shard 1, so the cap sits just under doc-b. Shard 1's primary
+/// then fails before its stream sends anything.
+fn seeded_then_failed_over(filters: &RequestFilters) -> (StreamRun<'_>, Shards) {
+    let (mut run, shards) = two_shard_run(seeded_query(filters));
+    run.collector.seed(&found_by_the_primaries(), 3).unwrap();
     run.fanout.answer_with_replica(1);
-    run.set_primary_aside(1, &Status::unavailable("primary went away"));
+    run.set_rows_aside(1, &Status::unavailable("primary went away"));
     assert_eq!(run.completion.floors_sent, 0);
     (run, shards)
 }
@@ -133,4 +141,85 @@ async fn seed_rows_dropped_with_a_replica_that_failed_after_sending_say_the_answ
             (QueryIssueReason::PrunedByDroppedRows as i32, Some(1)),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_replica_whose_walk_misses_a_seed_row_leaves_an_answer_that_says_it_is_short() {
+    let coordinator = scoped(true);
+    let filters = seeded_filters(0.80_f32.next_down());
+    let (mut run, shards) = seeded_then_failed_over(&filters);
+    // The replica finishes its scan without doc-b, which its primary's
+    // seed walk had found and the cap was measured from.
+    for (tag, reply) in [
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(0)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(
+        ids(&result),
+        vec![(70, b"doc-a".to_vec()), (1, b"doc-0".to_vec())]
+    );
+    let outcome = coordinator.request_outcome().unwrap();
+    let reasons: Vec<_> = outcome.issues.iter().map(|issue| issue.reason).collect();
+    assert_eq!(
+        reasons,
+        vec![
+            QueryIssueReason::ReplicaFailover as i32,
+            QueryIssueReason::PrunedByDroppedRows as i32,
+        ]
+    );
+}
+
+/// The primary's seed rows, and a replica that races its silent stream.
+/// Whether the replica wins with a row or because the primary fails, the
+/// shard's rows are the replica's alone.
+#[tokio::test]
+async fn a_replica_that_wins_a_race_leaves_no_seed_row_of_the_primary_beside_its_own() {
+    for primary_fails in [false, true] {
+        let coordinator = scoped(true);
+        let filters = seeded_filters(0.80_f32.next_down());
+        let (mut run, shards) = two_shard_run_over(seeded_query(&filters), 16);
+        run.collector.seed(&found_by_the_primaries(), 3).unwrap();
+        let (racer, _asked) = run.fanout.race_stand_in(1);
+        if primary_fails {
+            let away = Err(Status::unavailable("primary went away"));
+            shards
+                .replies
+                .send((CopyTag::first(1), away))
+                .await
+                .unwrap();
+        }
+        for (tag, reply) in [
+            (racer, one_row(70, 0.90, b"doc-a")),
+            (racer, one_row(80, 0.80, b"doc-b")),
+            (racer, certified_scan(2)),
+            (PRIMARY_OF_0, certified_scan(0)),
+        ] {
+            shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+        }
+        run.collect(&coordinator).await.unwrap();
+        let result = run.finish(&coordinator).await.unwrap();
+        assert_eq!(
+            ids(&result),
+            vec![
+                (70, b"doc-a".to_vec()),
+                (1, b"doc-0".to_vec()),
+                (80, b"doc-b".to_vec()),
+            ],
+            "primary_fails={primary_fails}"
+        );
+        let outcome = coordinator.request_outcome().unwrap();
+        let reasons: Vec<_> = outcome.issues.iter().map(|issue| issue.reason).collect();
+        let failover = QueryIssueReason::ReplicaFailover as i32;
+        let expected = if primary_fails {
+            vec![failover]
+        } else {
+            vec![]
+        };
+        assert_eq!(reasons, expected, "primary_fails={primary_fails}");
+    }
 }

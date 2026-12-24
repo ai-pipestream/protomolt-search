@@ -83,8 +83,8 @@ impl StreamRun<'_> {
 
     /// A delivery from the copy that answers for its shard or the replica
     /// racing it; the fan-out dropped what a stopped or replaced copy had
-    /// queued (`copy_tag.rs`). The replica's first delivery ends the wait
-    /// on the primary's rows set aside.
+    /// queued (`copy_tag.rs`). After a failover the first delivery ends the
+    /// wait on the rows set aside.
     fn route(&mut self, role: CopyRole, inbound: Inbound) -> Option<Inbound> {
         let shard = inbound.shard();
         match role {
@@ -97,9 +97,7 @@ impl StreamRun<'_> {
         }
         if matches!(inbound, Inbound::Message(..)) {
             self.completion.heard[shard] = true;
-            if self.completion.by_replica[shard] {
-                self.completion.stashed[shard] = None;
-            }
+            self.completion.stashed[shard] = None;
         }
         Some(inbound)
     }
@@ -107,38 +105,38 @@ impl StreamRun<'_> {
     /// A delivery while `shard`'s replica races its primary. A message
     /// decides the race for the copy that sent it. A copy that fails leaves
     /// the shard to the other: the primary's failure is then a failover, as
-    /// on the unary route, unless it refused the request itself.
+    /// on the unary route, unless it refused the request itself. Seed rows
+    /// the primary had found are set aside when the replica wins.
     fn race(&mut self, shard: usize, from_replica: bool, inbound: Inbound) -> Option<Inbound> {
-        let completion = &mut self.completion;
         match (from_replica, inbound) {
             (false, Inbound::Failed(_, error))
                 if crate::query_status::replica_may_answer(&error) =>
             {
                 self.fanout.replica_won(shard);
-                completion.by_replica[shard] = true;
-                completion.failed_over[shard] = Some(error);
+                self.set_rows_aside(shard, &error);
                 None
             }
             (false, inbound) => {
                 self.fanout.primary_won(shard);
-                completion.heard[shard] = matches!(inbound, Inbound::Message(..));
+                self.completion.heard[shard] = matches!(inbound, Inbound::Message(..));
                 Some(inbound)
             }
             (true, inbound @ Inbound::Message(..)) => {
                 self.fanout.replica_won(shard);
-                completion.by_replica[shard] = true;
-                completion.heard[shard] = true;
+                self.completion.by_replica[shard] = true;
+                self.completion.heard[shard] = true;
+                self.take_rows(shard);
                 Some(inbound)
             }
             (true, Inbound::Failed(_, error)) => {
                 self.fanout.primary_won(shard);
-                completion.replica_error[shard] = Some(error);
+                self.completion.replica_error[shard] = Some(error);
                 None
             }
             (true, Inbound::Closed(_)) => {
                 self.fanout.primary_won(shard);
                 let closed = Status::internal("the replica closed its stream before answering");
-                completion.replica_error[shard] = Some(closed);
+                self.completion.replica_error[shard] = Some(closed);
                 None
             }
         }
@@ -174,9 +172,9 @@ impl StreamRun<'_> {
         self.go_on_without(coordinator, shard, error)
     }
 
-    /// Ask the replica of a primary that failed while it was still
+    /// Ask the other copy of a shard whose copy failed while it was still
     /// scanning, as the unary fan-out does: not for a refusal, and only
-    /// once. The replica starts at the floor shared so far.
+    /// once. That copy starts at the floor shared so far.
     fn fail_over(&mut self, shard: usize, error: &Status) -> bool {
         let asked = self.completion.scanning(shard)
             && self.completion.failed_over[shard].is_none()
@@ -184,35 +182,44 @@ impl StreamRun<'_> {
             && crate::query_status::replica_may_answer(error)
             && self.fanout.fail_over(shard, self.completion.last_floor);
         if asked {
-            self.set_primary_aside(shard, error);
+            self.set_rows_aside(shard, error);
         }
         asked
     }
 
-    /// The replica answers for `shard` from now on: the primary's rows are
-    /// set aside, with whether they had raised a floor the other shards
-    /// pruned under: one already shared, or a seeded cap, which the seed
-    /// rows held here (among them this shard's) set before any stream
-    /// opened.
-    pub(super) fn set_primary_aside(&mut self, shard: usize, error: &Status) {
+    /// `shard`'s other copy answers for it from now on: the rows held from
+    /// the copy that failed are set aside, with whether they had raised a
+    /// floor the other shards pruned under: one already shared, or a seeded
+    /// cap, which the seed rows held here (among them this shard's) set
+    /// before any stream opened.
+    pub(super) fn set_rows_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
-        self.completion.by_replica[shard] = true;
-        let stash = self.collector.take_shard(shard);
-        let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
-        self.completion.pruned_with[shard] = !stash.is_empty() && pruned_others;
+        self.completion.by_replica[shard] = !self.completion.by_replica[shard];
+        let stash = self.take_rows(shard);
         self.completion.stashed[shard] = Some(stash);
     }
 
-    /// The error a shard ends with: a replica's failure, or its timeout,
-    /// is weighed with the primary's failure that sent the fan-out to it.
+    /// Take the rows held for `shard` out of the collector, noting whether
+    /// they had raised a floor the other shards pruned under.
+    fn take_rows(&mut self, shard: usize) -> Stash {
+        let taken = self.collector.take_shard(shard);
+        let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
+        self.completion.pruned_with[shard] = !taken.is_empty() && pruned_others;
+        taken
+    }
+
+    /// The error a shard ends with: a copy's failure, or its timeout, is
+    /// weighed with the failure of the copy asked before it.
     fn copy_error(&self, shard: usize, error: &Status) -> Status {
-        let shard_id = shard as u32;
         match (
             &self.completion.failed_over[shard],
             &self.completion.replica_error[shard],
         ) {
-            (Some(primary), _) => crate::query_status::both_failed(shard_id, primary, error),
-            (None, Some(replica)) => crate::query_status::both_failed(shard_id, error, replica),
+            (Some(replica), _) if !self.completion.by_replica[shard] => {
+                crate::query_status::both_failed(shard as u32, error, replica)
+            }
+            (Some(primary), _) => crate::query_status::both_failed(shard as u32, primary, error),
+            (None, Some(replica)) => crate::query_status::both_failed(shard as u32, error, replica),
             (None, None) => error.clone(),
         }
     }
@@ -231,8 +238,8 @@ impl StreamRun<'_> {
         if !self.completion.scanning(shard) || !coordinator.fanout_terms().may_lose(&error) {
             return Err(shard_failure(shard, &error));
         }
-        // A replica that failed before sending anything leaves the answer
-        // the rows its primary had sent.
+        // A copy that failed before sending anything leaves the answer the
+        // rows held from the copy asked before it.
         if let Some(stash) = self.completion.stashed[shard].take() {
             self.collector.restore(stash, self.query.k)?;
             self.completion.pruned_with[shard] = false;

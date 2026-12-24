@@ -9,11 +9,11 @@ use super::*;
 /// real replica: the replica's deliveries are the test's.
 fn fail_over_shard_1(run: &mut StreamRun<'_>) {
     run.fanout.answer_with_replica(1);
-    run.set_primary_aside(1, &Status::unavailable("primary went away"));
+    run.set_rows_aside(1, &Status::unavailable("primary went away"));
 }
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
-const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::first(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn query(filters: &RequestFilters) -> StreamQuery<'_> {

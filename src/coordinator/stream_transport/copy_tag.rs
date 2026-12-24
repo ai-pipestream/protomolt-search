@@ -1,19 +1,20 @@
 //! Which copy of which shard a delivery on the merged lane comes from.
 //!
 //! A shard can open more than one copy's stream in one fan-out: its primary
-//! (copy 0), a replica raced beside a slow primary, and, when a primary that
-//! won that race fails later, a fresh replica stream. Each copy reads into
-//! the merged lane under its own [`CopyTag`], never a bare index. Stopping a
-//! copy aborts its reader, but what it had already queued stays in the
-//! lane. Only the fan-out reads a tag: it drops what a stopped or replaced
-//! copy had queued, so a leftover never passes for a later copy's, and
-//! hands consumers an [`Inbound`] that names the shard itself, so a tag
-//! cannot be used where a shard index is meant.
+//! (copy 0; the replica, for a shard scanned on its replica since the seed
+//! pass of a `SEEDED_CAP` search), a replica raced beside a slow primary,
+//! and, when a primary that won that race fails later, a fresh replica
+//! stream. Each copy reads into the merged lane under its own [`CopyTag`],
+//! never a bare index. Stopping a copy aborts its reader, but what it had
+//! already queued stays in the lane. Only the fan-out reads a tag: it drops
+//! what a stopped or replaced copy had queued, so a leftover never passes for
+//! a later copy's, and hands consumers an [`Inbound`] that names the shard
+//! itself, so a tag cannot be used where a shard index is meant.
 
 use super::*;
 
 /// The copy a delivery comes from: its shard, and which of the shard's
-/// copies it is (0 is the primary; replicas count up as they are opened).
+/// copies it is (0 is the first one opened; later ones count up).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CopyTag {
     shard: usize,
@@ -21,12 +22,14 @@ pub(crate) struct CopyTag {
 }
 
 impl CopyTag {
-    /// `shard`'s primary.
-    pub(crate) const fn primary(shard: usize) -> Self {
+    /// The copy `shard`'s stream opens on: its primary, unless the shard is
+    /// scanned on its replica.
+    pub(crate) const fn first(shard: usize) -> Self {
         Self { shard, copy: 0 }
     }
 
-    /// The first replica copy `shard` opens.
+    /// The copy opened after the first: the replica of a shard whose
+    /// primary was opened first.
     #[cfg(test)]
     pub(crate) const fn replica(shard: usize) -> Self {
         Self { shard, copy: 1 }
@@ -41,8 +44,8 @@ impl CopyTag {
 /// One delivery as a copy's reader sends it to the merged lane.
 pub(crate) type CopyDelivery = (CopyTag, Result<Option<StreamSearchResponse>, Status>);
 
-/// Per shard: how many replica streams it has opened, and which copy
-/// answers for it now (0 is the primary).
+/// Per shard: how many streams it has opened after the first, and
+/// which copy answers for it now (0 is the first).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ShardCopies {
     opened: usize,

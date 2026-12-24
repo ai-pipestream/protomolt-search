@@ -129,7 +129,7 @@ async fn prune_below_the_floor(
         };
         if update.floor > score {
             replies
-                .send((CopyTag::primary(1), Ok(Some(certified_scan(0)))))
+                .send((CopyTag::first(1), Ok(Some(certified_scan(0)))))
                 .await
                 .unwrap();
             pruned.send(update.floor).unwrap();
@@ -178,7 +178,7 @@ async fn run_until_shard_a_times_out(
     let row = one_row(7, 0.95, b"doc-7");
     shards
         .replies
-        .send((CopyTag::primary(0), Ok(Some(row))))
+        .send((CopyTag::first(0), Ok(Some(row))))
         .await
         .unwrap();
     let started = tokio::time::Instant::now();
@@ -303,12 +303,12 @@ async fn a_shard_error_that_is_not_about_availability_fails_even_a_lenient_reque
         let row = one_row(7, 0.95, b"doc-7");
         shards
             .replies
-            .send((CopyTag::primary(0), Ok(Some(row))))
+            .send((CopyTag::first(0), Ok(Some(row))))
             .await
             .unwrap();
         shards
             .replies
-            .send((CopyTag::primary(1), Err(fatal.clone())))
+            .send((CopyTag::first(1), Err(fatal.clone())))
             .await
             .unwrap();
         let error = run.collect(&coordinator).await.unwrap_err();
@@ -334,10 +334,7 @@ async fn flood_the_lane(
     let mut next = 0u64;
     while (next as usize) < FLOOD {
         let row = one_row(next, 0.5, &next.to_le_bytes());
-        if replies
-            .try_send((CopyTag::primary(0), Ok(Some(row))))
-            .is_ok()
-        {
+        if replies.try_send((CopyTag::first(0), Ok(Some(row)))).is_ok() {
             next += 1;
             sent.store(next as usize, std::sync::atomic::Ordering::Relaxed);
             continue;
@@ -365,7 +362,7 @@ async fn a_shard_that_keeps_sending_rows_past_the_shard_timeout_has_timed_out() 
     let done = certified_scan(0);
     shards
         .replies
-        .send((CopyTag::primary(1), Ok(Some(done))))
+        .send((CopyTag::first(1), Ok(Some(done))))
         .await
         .unwrap();
     let (full_tx, full_rx) = oneshot::channel();
@@ -438,7 +435,7 @@ async fn a_certificate_that_was_delivered_before_the_shard_timeout_counts() {
         let done = certified_scan(0);
         shards
             .replies
-            .try_send((CopyTag::primary(shard), Ok(Some(done))))
+            .try_send((CopyTag::first(shard), Ok(Some(done))))
             .unwrap();
     }
     tokio::time::sleep(SHARD_TIMEOUT + Duration::from_millis(1)).await;

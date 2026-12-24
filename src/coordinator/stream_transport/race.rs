@@ -2,13 +2,14 @@
 //!
 //! When a primary has sent nothing by the hedge delay, its replica is opened
 //! beside it with the primary's own Start (`failover.rs`), its deliveries
-//! tagged as its own copy's (`copy_tag.rs`). The race is decided by the first message either copy
-//! sends: that copy answers for the shard and the other is stopped. No row
-//! is kept before the race is decided, so a shard's rows come from one copy
-//! only, as after a failover. A copy that fails while racing leaves the
-//! shard to the other. A primary that won and fails later fails over to a
-//! fresh replica stream, as one that was never raced does; that stream is a
-//! new copy, so what the stopped racer had queued is not taken for its.
+//! tagged as its own copy's (`copy_tag.rs`). The race is decided by the first
+//! message either copy sends: that copy answers for the shard and the other
+//! is stopped. No row is kept before the race is decided, so a shard's rows
+//! come from one copy only, as after a failover. A copy that fails while
+//! racing leaves the shard to the other. A primary that won and fails later
+//! fails over to a fresh replica stream, as one that was never raced does;
+//! that stream is a new copy, so what the stopped racer had queued is not
+//! taken for its.
 
 use super::*;
 
@@ -25,7 +26,7 @@ impl StreamFanout {
         let Some(failover) = self.failovers[shard].clone() else {
             return false;
         };
-        let replica = self.open_replica(shard, failover, floor);
+        let replica = self.open_copy(shard, failover, floor);
         self.races[shard] = Some(replica);
         true
     }

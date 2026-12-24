@@ -11,6 +11,11 @@ use crate::pb::{FloorPruneMode, QueryStage};
 pub(super) struct SeededStream {
     filters: RequestFilters,
     pub(super) replies: Vec<ShardDone>,
+    /// Shards whose replica answered the seed. A row id is one copy's own
+    /// number for the row, so the streams scan those shards on the replica
+    /// too: the primary would send the same documents under other ids. It
+    /// is the copy such a shard fails over to, its seed rows then set aside.
+    pub(super) by_replica: Vec<u32>,
     pub(super) cap: Option<f32>,
 }
 
@@ -48,6 +53,7 @@ impl CoordinatorServiceImpl {
         Ok(Some(SeededStream {
             filters,
             replies: seed.replies,
+            by_replica: seed.by_replica,
             cap: seed.cap,
         }))
     }
