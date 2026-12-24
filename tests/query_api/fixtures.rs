@@ -157,13 +157,17 @@ pub(crate) struct FaultyFleet {
 
 impl FaultyFleet {
     pub(crate) async fn start() -> Self {
+        Self::start_with_identities(false).await
+    }
+
+    pub(crate) async fn start_with_identities(identities: bool) -> Self {
         let analysis = TURBO_ANALYSIS_BACKEND;
-        let spec_0 = fleet_shard_spec(0, false, analysis);
+        let spec_0 = fleet_shard_spec(0, identities, analysis);
         let node_0 = NodeServiceImpl::new(None, spec_0.config.clone());
         let shard_0_calls = Faults::default();
         let (link_0, shard_0) = serve_faulty_in_process(node_0, shard_0_calls.clone());
         load_linked_shard(link_0.clone(), spec_0).await;
-        let spec = fleet_shard_spec(1, false, analysis);
+        let spec = fleet_shard_spec(1, identities, analysis);
         let node = NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
         let (faulty_link, faulty) = serve_faulty_in_process(node.clone(), faults.clone());

@@ -6578,12 +6578,15 @@ message QueryGroup {
   // Whether `hits` provably lists the group's best inner_hits: true
   // when the group holds at least inner_hits hits in the candidate
   // pool, or when the pool reached the end of the selection; false
-  // when a full pool was cut before the group could show more.
+  // when a full pool was cut before the group could show more. Always
+  // false in a partial answer: a missing shard may hold more of the group.
   bool complete = 3;
   // The group's hits in the candidate pool.
   uint32 pool_hits = 4;
-  // Document mode: the document's admitted chunks over every shard, which
-  // `hits` lists in full (`complete` is then always true).
+  // Document mode: the chunks `hits` lists. When every shard answered they
+  // are all of the document's admitted chunks and `complete` is true. In a
+  // partial answer they are those of the shards that answered, and
+  // `complete` is false: a missing shard may hold more.
   uint32 document_chunks = 5;
   // Document mode: a chunk outside the candidate pool outscores the
   // document's representative under the leaf's own scorer. Only an
