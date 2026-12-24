@@ -35,11 +35,12 @@ impl StreamRun<'_> {
         Ok(())
     }
 
-    fn inbound(
+    pub(super) fn inbound(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         inbound: Inbound,
     ) -> Result<(), Status> {
+        let inbound = self.route(inbound);
         match inbound {
             // A shard the query went on without may still have messages
             // queued; nothing it says counts any more.
@@ -67,6 +68,17 @@ impl StreamRun<'_> {
         }
     }
 
+    /// A delivery from the copy that answers for its shard (the fan-out
+    /// drops the rest, `copy_tag.rs`). After a failover the first
+    /// delivery ends the wait on the rows set aside.
+    fn route(&mut self, inbound: Inbound) -> Inbound {
+        let shard = inbound.shard();
+        if matches!(inbound, Inbound::Message(..)) {
+            self.completion.stashed[shard] = None;
+        }
+        inbound
+    }
+
     /// A shard failed. It is marked here, whatever the request then does
     /// about it: a later stage may fail the query before the request is
     /// told which shards it went on without.
@@ -76,14 +88,61 @@ impl StreamRun<'_> {
         shard: usize,
         error: Status,
     ) -> Result<(), Status> {
+        if self.fail_over(shard, &error) {
+            return Ok(());
+        }
+        let error = self.copy_error(shard, &error);
         coordinator.shard_failed(shard, &error);
         self.go_on_without(coordinator, shard, error)
     }
 
+    /// Ask the other copy of a shard whose copy failed while it was still
+    /// scanning, as the unary fan-out does: not for a refusal, and only
+    /// once. That copy starts at the floor shared so far.
+    fn fail_over(&mut self, shard: usize, error: &Status) -> bool {
+        let asked = self.completion.scanning(shard)
+            && self.completion.failed_over[shard].is_none()
+            && crate::query_status::replica_may_answer(error)
+            && self.fanout.fail_over(shard, self.completion.last_floor);
+        if asked {
+            self.set_rows_aside(shard, error);
+        }
+        asked
+    }
+
+    /// `shard`'s other copy answers for it from now on: the rows held from
+    /// the copy that failed are set aside, with whether they had raised a
+    /// floor the other shards pruned under: one already shared, or a seeded
+    /// cap, which the seed rows held here (among them this shard's) set
+    /// before any stream opened.
+    pub(super) fn set_rows_aside(&mut self, shard: usize, error: &Status) {
+        self.completion.failed_over[shard] = Some(error.clone());
+        self.completion.by_replica[shard] = !self.completion.by_replica[shard];
+        let stash = self.collector.take_shard(shard);
+        let pruned_others = self.completion.floors_sent > 0 || self.seeded_cap().is_some();
+        self.completion.pruned_with[shard] = !stash.is_empty() && pruned_others;
+        self.completion.stashed[shard] = Some(stash);
+    }
+
+    /// The error a shard ends with: a copy's failure, or its timeout, is
+    /// weighed with the failure of the copy asked before it.
+    fn copy_error(&self, shard: usize, error: &Status) -> Status {
+        let Some(first) = &self.completion.failed_over[shard] else {
+            return error.clone();
+        };
+        let (primary, replica) = if self.completion.by_replica[shard] {
+            (first, error)
+        } else {
+            (error, first)
+        };
+        crate::query_status::both_failed(shard as u32, primary, replica)
+    }
+
     /// Go on without a failed shard when the request allows that for this
-    /// error and the shard was still scanning; the rows it had sent stay in
-    /// the collector, because floors derived from them have already pruned
-    /// the other shards. The query fails with the error otherwise.
+    /// error and the shard was still scanning; the rows its answering copy
+    /// had sent stay in the collector, because floors derived from them have
+    /// already pruned the other shards. The query fails with the error
+    /// otherwise.
     fn go_on_without(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -92,6 +151,12 @@ impl StreamRun<'_> {
     ) -> Result<(), Status> {
         if !self.completion.scanning(shard) || !coordinator.fanout_terms().may_lose(&error) {
             return Err(shard_failure(shard, &error));
+        }
+        // A copy that failed before sending anything leaves the answer the
+        // rows held from the copy asked before it.
+        if let Some(stash) = self.completion.stashed[shard].take() {
+            self.collector.restore(stash, self.query.k)?;
+            self.completion.pruned_with[shard] = false;
         }
         self.fanout.leave_out(shard);
         self.completion.lose(shard, error, self.started.elapsed());
@@ -117,7 +182,8 @@ impl StreamRun<'_> {
             }
         }
         for shard in self.mark_late(coordinator, &error, None) {
-            self.go_on_without(coordinator, shard, error.clone())?;
+            let error = self.copy_error(shard, &error);
+            self.go_on_without(coordinator, shard, error)?;
         }
         Ok(())
     }
@@ -134,7 +200,7 @@ impl StreamRun<'_> {
             .filter(|shard| Some(*shard) != ended && self.completion.scanning(*shard))
             .collect();
         for shard in &late {
-            coordinator.shard_failed(*shard, error);
+            coordinator.shard_failed(*shard, &self.copy_error(*shard, error));
         }
         late
     }
