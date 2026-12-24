@@ -19,7 +19,11 @@ mod append;
 mod batch;
 mod binding;
 mod cutover;
+#[cfg(test)]
+mod half_row_tests;
 mod live;
+#[cfg(test)]
+mod live_fixture;
 mod sync;
 #[cfg(test)]
 mod tests;
