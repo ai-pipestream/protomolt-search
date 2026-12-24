@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
-use super::{NodeAgent, PlacedShard, ServedShard};
+use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
     /// Reopen and serve every shard the worker placed under the data
@@ -68,7 +68,8 @@ impl NodeAgent {
         };
         let host = &self.inner.config.advertise_host;
         let addr = format!("{scheme}://{host}:{}", bound.port());
-        let server = self.spawn_server(node.clone(), listener)?;
+        let connections = connections::ConnectionCloser::new();
+        let server = self.spawn_server(node.clone(), connections.incoming(listener))?;
         // After the server, which can refuse: a lane without a shard
         // would hold the port's UDP side for the life of the process.
         let signal_lane = node.spawn_floor_listener(bound);
@@ -85,6 +86,7 @@ impl NodeAgent {
             hash_range: Some((placed.hash_lo, placed.hash_hi)),
             placed: Some(placed),
             server: Some(server),
+            connections: Some(connections),
             signal_lane,
         };
         self.shards().insert(shard.shard_id.clone(), shard);
@@ -160,7 +162,9 @@ impl NodeAgent {
     fn spawn_server(
         &self,
         node: NodeServiceImpl,
-        listener: tokio::net::TcpListener,
+        incoming: impl tokio_stream::Stream<Item = std::io::Result<connections::ClosableStream>>
+            + Send
+            + 'static,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
         let max = self.inner.config.max_message_bytes;
         let builder = match &self.inner.config.tls {
@@ -176,7 +180,7 @@ impl NodeAgent {
             .initial_stream_window_size(crate::H2_STREAM_WINDOW)
             .initial_connection_window_size(crate::H2_CONN_WINDOW)
             .add_service(NodeServiceImpl::into_server(node, max))
-            .serve_with_incoming(crate::harness::nodelay_incoming(listener));
+            .serve_with_incoming(incoming);
         Ok(tokio::spawn(async move {
             if let Err(e) = server.await {
                 eprintln!("replica listener ended: {e}");
@@ -199,9 +203,14 @@ impl NodeAgent {
 
 impl ServedShard {
     /// Stop serving a shard that was taken out of the served ones. Its
-    /// listener and its signal lane are closed when this returns, so the
-    /// next shard can take both sockets of its port at once.
+    /// listener, its accepted connections and its signal lane are closed
+    /// when this returns, so the next shard can take both sockets of its
+    /// port at once, and a client connected before gets a transport error
+    /// rather than an answer from the shard that is gone.
     pub(super) async fn stop(self) {
+        if let Some(connections) = &self.connections {
+            connections.close();
+        }
         for task in [self.server, self.signal_lane].into_iter().flatten() {
             task.abort();
             // The aborted task owns its socket, which is closed once the

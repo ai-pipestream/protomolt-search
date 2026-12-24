@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio_stream::Iter;
 use tonic::metadata::MetadataValue;
 use tonic::Request;
@@ -20,6 +22,7 @@ use crate::pb::{
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
 use super::super::host::{node_health, rows_of};
+use super::super::placed::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
 
@@ -30,6 +33,10 @@ const DIM: usize = 8;
 const MEBI: u64 = 1 << 20;
 const ROWS: u64 = 8;
 const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
+/// The preface of an HTTP/2 client and its empty SETTINGS frame.
+const HTTP2_CLIENT_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+/// Far above the time a closed connection takes to end.
+const HANG: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
     NodeConfig {
@@ -227,6 +234,24 @@ async fn a_split_whose_record_lags_its_placed_children_goes_on() {
     let dir = directory("lagging-record");
     let agent = agent_with_a_lagging_record(&dir).await;
     assert_goes_on(&agent, "before the record").await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A client that reached a child before the split replaced it must not
+/// keep the child that is gone: its connection ends. The server's first
+/// bytes say that it has accepted the connection.
+#[tokio::test]
+async fn a_replaced_child_closes_the_connections_it_accepted() {
+    let dir = directory("replaced-connection");
+    let agent = agent_with_a_lagging_record(&dir).await;
+    let port = listener_port(&agent.shard_addr(CHILDREN[0]).unwrap()).unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    client.write_all(HTTP2_CLIENT_START).await.unwrap();
+    client.read_u8().await.unwrap();
+    assert_goes_on(&agent, "before the record").await;
+    let rest = tokio::time::timeout(HANG, client.read_to_end(&mut Vec::new())).await;
+    assert!(rest.is_ok(), "the replaced child still holds its client");
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
