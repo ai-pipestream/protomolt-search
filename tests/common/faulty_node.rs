@@ -104,7 +104,8 @@ impl Faults {
             .insert("SearchShard", Fault::FloorFirst(fault));
     }
 
-    async fn wait_for_calls(&self, rpc: &str, calls: usize) {
+    /// Wait until `calls` calls of `rpc` have arrived.
+    pub async fn wait_for_calls(&self, rpc: &str, calls: usize) {
         loop {
             let arrival = self.arrived.notified();
             if self.calls(rpc) >= calls {

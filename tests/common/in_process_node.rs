@@ -9,7 +9,9 @@
 //! has answered.
 
 use std::convert::Infallible;
+use std::fmt::Debug;
 use std::future::Future;
+use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
 use pipestream_search::link::NodeLink;
@@ -62,5 +64,30 @@ pub async fn after<T>(wait_ms: u32, call: impl Future<Output = T>) -> T {
     let asked = tokio::time::Instant::now();
     let answer = call.await;
     assert_eq!(asked.elapsed().as_millis(), u128::from(wait_ms));
+    answer
+}
+
+/// What `call` came to, when it waits out `timeout` for a peer that says
+/// nothing, in a test some of whose peers are behind sockets. The clock runs
+/// until `asked` says that the silent peer has the call; then it is paused
+/// and the timeout runs out at once. So `timeout` can leave everything
+/// before that call all the time it needs without making the test wait.
+/// Only on a current-thread runtime.
+pub async fn timed_out<T: Debug>(
+    timeout: Duration,
+    asked: impl Future<Output = ()>,
+    call: impl Future<Output = T>,
+) -> T {
+    let started = tokio::time::Instant::now();
+    tokio::pin!(call);
+    tokio::select! {
+        early = &mut call => panic!("ended before the silent peer was asked: {early:?}"),
+        () = asked => tokio::time::pause(),
+    }
+    let answer = call.await;
+    tokio::time::resume();
+    let waited = started.elapsed();
+    let once = timeout..2 * timeout;
+    assert!(once.contains(&waited), "waited {waited:?}");
     answer
 }
