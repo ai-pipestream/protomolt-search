@@ -92,17 +92,34 @@ impl ProfileData {
     pub(crate) fn shard_index(&self, shard: usize) -> VectorIndex {
         let rows = self.shard_rows(shard);
         let cached = std::env::var("PROFILE_CACHE").ok().map(|dir| {
-            let key = format!(
-                "{:016x}-{}-{shard}.hnsw",
-                fingerprint(rows),
-                rows.len() / self.dim
-            );
+            let (m, efc) = graph_params();
+            let key = if (m, efc) == (16, 200) {
+                format!(
+                    "{:016x}-{}-{shard}.hnsw",
+                    fingerprint(rows),
+                    rows.len() / self.dim
+                )
+            } else {
+                format!(
+                    "{:016x}-{}-{shard}-m{m}-efc{efc}.hnsw",
+                    fingerprint(rows),
+                    rows.len() / self.dim
+                )
+            };
             PathBuf::from(dir).join(key)
         });
         if let Some(path) = cached.as_ref().filter(|p| p.exists()) {
             return VectorIndex::load(HNSW, path).unwrap();
         }
-        let mut index = VectorIndex::create(HNSW, self.dim, 8).unwrap();
+        let (m, ef_construction) = graph_params();
+        let config = pipestream_search::hnsw::HnswConfig {
+            m,
+            ef_construction,
+            ..Default::default()
+        };
+        let mut index = pipestream_search::hnsw::HnswIndex::new(self.dim, config)
+            .unwrap()
+            .into_index();
         index.add(rows, self.dim).unwrap();
         index.prepare().unwrap();
         if let Some(path) = cached {
@@ -125,6 +142,15 @@ impl ProfileData {
         scored.truncate(k);
         scored
     }
+}
+
+/// The graph's links: `PROFILE_HNSW_M` (default 16) and
+/// `PROFILE_HNSW_EFC` (construction beam, default 200).
+fn graph_params() -> (u32, u32) {
+    (
+        env_usize("PROFILE_HNSW_M", 16) as u32,
+        env_usize("PROFILE_HNSW_EFC", 200) as u32,
+    )
 }
 
 /// A cheap fingerprint of a shard's rows, for the cache key.

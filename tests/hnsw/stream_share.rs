@@ -98,19 +98,41 @@ fn stream_profile_oracle() {
     let queries = data.queries.clone();
     println!("shard 0 ({shard_end} rows) of {shards}, {}", data.label);
     println!("k | floor | rows scored | rows sent | ms | recall of shard share");
-    for k in [100usize, 1_000, 10_000] {
-        for oracle in [false, true] {
+    // PROFILE_FLOOR_RANK: the preset cutoff is the global (k*rank)-th, a
+    // margin below the k-th. PROFILE_BEAMS: unpruned beams, as fractions
+    // of k, to compare at equal recall.
+    let rank: f64 = std::env::var("PROFILE_FLOOR_RANK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let beams: Vec<f64> = std::env::var("PROFILE_BEAMS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|b| b.parse().ok()).collect())
+        .unwrap_or_default();
+    let ks: Vec<usize> = std::env::var("PROFILE_KS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|b| b.parse().ok()).collect())
+        .unwrap_or_else(|| vec![100, 1_000, 10_000]);
+    println!("cutoff at global rank k*{rank}");
+    for k in ks {
+        let runs: Vec<(Option<f64>, bool)> = [(None, false), (None, true)]
+            .into_iter()
+            .chain(beams.iter().map(|&b| (Some(b), false)))
+            .collect();
+        for (beam, oracle) in runs {
             let (mut scored, mut sent, mut ms, mut recall) = (0usize, 0usize, 0.0, 0.0);
             for q in queries.chunks_exact(dim) {
-                let all = data.exact_top(q, k);
-                let kth = all[k - 1].1;
-                let share: HashSet<i64> = all
+                let cut = ((k as f64 * rank).ceil() as usize).max(k);
+                let all = data.exact_top(q, cut);
+                let kth = all[cut - 1].1;
+                let share: HashSet<i64> = all[..k]
                     .iter()
                     .filter(|(i, _)| (*i as usize) < shard_end)
                     .map(|(i, _)| *i as i64)
                     .collect();
+                let depth = beam.map_or(k, |b| ((k as f64 * b).ceil() as usize).max(16));
                 let mut options = VectorSearchOptions::new()
-                    .with_candidate_depth(k)
+                    .with_candidate_depth(depth)
                     .with_floor_prune(FloorPruneSpec {
                         enabled: true,
                         floor_k: k,
@@ -143,7 +165,11 @@ fn stream_profile_oracle() {
             let n = queries_n as f64;
             println!(
                 "{k} | {} | {:.0} | {:.0} | {:.2} | {:.4}",
-                if oracle { "exact global k-th" } else { "none" },
+                match (beam, oracle) {
+                    (Some(b), _) => format!("none, beam k*{b}"),
+                    (None, true) => "exact global cutoff".to_string(),
+                    (None, false) => "none".to_string(),
+                },
                 scored as f64 / n,
                 sent as f64 / n,
                 ms / n,
