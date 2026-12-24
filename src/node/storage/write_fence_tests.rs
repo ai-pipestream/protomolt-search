@@ -91,3 +91,25 @@ async fn the_fence_waits_for_a_write_under_way() {
     drop(node);
     remove_shard(&config);
 }
+
+/// A split copies appends only. A delete that lands right before the fence
+/// leaves the shard open: a fence that no split could ever finish would
+/// refuse every later write, across restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_with_a_deleted_row_is_not_fenced_for_a_split() {
+    let (config, node) = loaded("fence-deleted").await;
+    NodeService::delete_documents(&node, delete_request(1))
+        .await
+        .unwrap();
+    let refusal = node
+        .fence_undeleted("split of s0 into s0-0 and s0-1".into())
+        .await
+        .unwrap_err();
+    assert!(refusal.contains("1 row(s) were deleted"), "{refusal}");
+    NodeService::delete_documents(&node, delete_request(2))
+        .await
+        .unwrap();
+    assert_eq!(served_texts(&node).len(), 2);
+    drop(node);
+    remove_shard(&config);
+}

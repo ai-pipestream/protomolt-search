@@ -241,8 +241,8 @@ impl NodeAgent {
         split
             .source
             .node
-            .fence_writes(split.state.fence_reason())
-            .await;
+            .fence_undeleted(split.state.fence_reason())
+            .await?;
         if !split.state.fenced {
             split.state.fenced = true;
             split.save()?;

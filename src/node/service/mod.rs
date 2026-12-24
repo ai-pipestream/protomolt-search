@@ -303,6 +303,24 @@ impl NodeServiceImpl {
         drop(self.mutation_gate.write().await);
     }
 
+    /// [`Self::fence_writes`] for a split, which copies appends only: a
+    /// shard with a deleted row is not fenced. The split could never finish,
+    /// and its fence, which holds across restarts, would refuse every later
+    /// write and the compaction that could help. The deletes are counted
+    /// under the gate, so none lands between the count and the fence.
+    pub async fn fence_undeleted(&self, reason: String) -> Result<(), String> {
+        let _writes = self.mutation_gate.write().await;
+        let deleted = read_shard(&self.state).live_docs.deleted_count();
+        if deleted != 0 {
+            return Err(format!(
+                "{deleted} row(s) were deleted while the shard was splitting, and a live split \
+                 moves appends only; the shard goes on taking writes"
+            ));
+        }
+        self.fence_ingest(reason);
+        Ok(())
+    }
+
     /// The gate a write holds while it changes the shard, taken before the
     /// fence check so that [`Self::fence_writes`] waits for it: a write
     /// cannot pass the check, pause, and land after the fence went up.
