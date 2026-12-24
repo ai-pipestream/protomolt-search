@@ -50,7 +50,63 @@ pub fn check_data_dir_layout(data_dir: &Path) -> Result<(), String> {
     if found.is_empty() {
         return Ok(());
     }
-    Err(describe(data_dir, &found))
+    Err(describe(data_dir, &only_certain_moves(found)))
+}
+
+/// `found` with each move that is not certain turned into an entry
+/// without a command: a directory whose name is not the shard id its
+/// record holds (a copy such as `backup-s0`), a target already on disk,
+/// and a target that more than one entry would move to. Run as printed,
+/// the second `mv` onto one target puts the first directory in service
+/// and the second inside it.
+fn only_certain_moves(found: Vec<Found>) -> Vec<Found> {
+    let mut targets = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+    for item in &found {
+        if let Found::Move { from, to } = item {
+            targets.entry(to.clone()).or_default().push(from.clone());
+        }
+    }
+    found
+        .into_iter()
+        .map(|item| {
+            let Found::Move { from, to } = item else {
+                return item;
+            };
+            match uncertain(&from, &to, &targets[&to]) {
+                Some(why) => Found::Unknown { path: from, why },
+                None => Found::Move { from, to },
+            }
+        })
+        .collect()
+}
+
+/// Why the move of `from` to `to` is not certain, if it is not.
+fn uncertain(from: &Path, to: &Path, claimants: &[PathBuf]) -> Option<String> {
+    let shard_id = to.file_name()?.to_string_lossy();
+    if from.file_name()?.to_string_lossy() != shard_id {
+        return Some(format!(
+            "its placed.toml names shard {shard_id:?}, not the directory's own name; it may be \
+             a copy of that shard"
+        ));
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Some(format!(
+            "its new place {} already exists; compare the two and keep one",
+            to.display()
+        ));
+    }
+    let others: Vec<String> = claimants
+        .iter()
+        .filter(|other| other.as_path() != from)
+        .map(|other| other.display().to_string())
+        .collect();
+    if others.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} also records shard {shard_id:?} of this collection; keep one",
+        others.join(", ")
+    ))
 }
 
 /// What the old layout left at `<data_dir>/<name>`, if anything.
@@ -59,11 +115,7 @@ fn inspect(data_dir: &Path, name: &str) -> Result<Vec<Found>, String> {
     let meta =
         std::fs::symlink_metadata(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() {
-        // A link in the data directory is not of the new layout either.
-        return Ok(vec![Found::Unknown {
-            why: "a link; the program does not follow it to decide where it goes".to_string(),
-            path,
-        }]);
+        return linked(name, path);
     }
     if !meta.is_dir() {
         return Ok(Vec::new());
@@ -100,6 +152,35 @@ fn inspect(data_dir: &Path, name: &str) -> Result<Vec<Found>, String> {
     Ok(vec![Found::Unknown {
         why: "markers of configured shards a split took out of service; they do not name a \
               collection"
+            .to_string(),
+        path,
+    }])
+}
+
+/// A link at `<data_dir>/<name>`: listed, without a command, when it
+/// leads to a directory of the old layout (a placed shard, split staging
+/// or the markers), since moving a relative link leaves it dangling. A
+/// link to anything else, a collection root on another disk included,
+/// is not of the old layout.
+fn linked(name: &str, path: PathBuf) -> Result<Vec<Found>, String> {
+    if !std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let old = match PlacedShard::load(&path) {
+        Ok(Some(_)) => true,
+        Ok(None) => {
+            name != UNNAMED_ROOT
+                && name != NAMED_ROOTS
+                && (name.ends_with(".split") || name == RETIRED_DIR)
+        }
+        Err(error) => return Err(error),
+    };
+    if !old {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Found::Unknown {
+        why: "a link to a directory of the old layout; move the directory it leads to, then \
+              remove the link"
             .to_string(),
         path,
     }])

@@ -27,13 +27,34 @@ async fn reconcile_collection(addr: &str, collection: &str) -> ClusterPlan {
         .into_inner()
 }
 
+/// A source shard behind a plane that plans its split.
+struct Ready {
+    agent: NodeAgent,
+    coordinator: CoordinatorServiceImpl,
+    control: String,
+    /// What a restarted agent is built from.
+    config: NodeAgentConfig,
+    node: NodeServiceImpl,
+    addr: String,
+}
+
+impl Ready {
+    /// A new agent over the same source and data directory, as after a
+    /// restart of the node.
+    fn agent_again(&self) -> NodeAgent {
+        let source = ServedShard::configured(
+            "s0",
+            self.node.clone(),
+            self.addr.clone(),
+            Some((0, u64::MAX)),
+        );
+        NodeAgent::new(self.config.clone(), vec![source])
+    }
+}
+
 /// The source shard of `collection`, loaded and flushed, behind a plane
 /// that plans its split, and an agent over the shared data directory.
-async fn split_ready(
-    dir: &std::path::Path,
-    data_dir: &std::path::Path,
-    collection: &str,
-) -> (NodeAgent, CoordinatorServiceImpl, String) {
+async fn split_ready(dir: &std::path::Path, data_dir: &std::path::Path, collection: &str) -> Ready {
     let node =
         NodeServiceImpl::open(collection_shard(dir.join("shard"), collection), None).unwrap();
     let (addr, _handle) = serve_node(node.clone()).await;
@@ -66,8 +87,8 @@ async fn split_ready(
         template: collection_shard(PathBuf::new(), collection),
         ..agent_config(dir, &control, &addr)
     };
-    let configured = ServedShard::configured("s0", node, addr, Some((0, u64::MAX)));
-    let agent = NodeAgent::new(config, vec![configured]);
+    let source = ServedShard::configured("s0", node.clone(), addr.clone(), Some((0, u64::MAX)));
+    let agent = NodeAgent::new(config.clone(), vec![source]);
     agent.register().await.unwrap();
     assert_eq!(agent.report_all().await.unwrap(), 1);
     let plan = reconcile_collection(&control, collection).await;
@@ -75,7 +96,14 @@ async fn split_ready(
         .actions
         .iter()
         .any(|a| a.kind == PlacementActionKind::SplitShard as i32 && a.shard_id == "s0"));
-    (agent, coordinator, control)
+    Ready {
+        agent,
+        coordinator,
+        control,
+        config,
+        node,
+        addr,
+    }
 }
 
 async fn control_for(
@@ -112,7 +140,12 @@ async fn collections_split_a_shard_of_one_id_on_one_node_at_once() {
     for (i, collection) in COLLECTIONS.iter().enumerate() {
         let dir = root.join(format!("c{i}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let (agent, coordinator, control) = split_ready(&dir, &data_dir, collection).await;
+        let Ready {
+            agent,
+            coordinator,
+            control,
+            ..
+        } = split_ready(&dir, &data_dir, collection).await;
         let want = signature(&coordinator).await;
         ready.push((collection, agent, coordinator, control, want));
     }
@@ -161,4 +194,84 @@ async fn collections_split_a_shard_of_one_id_on_one_node_at_once() {
                 .is_file());
         }
     }
+}
+
+/// A split cut off right before it completes, with its files put back
+/// in the old shared layout: the printed commands, then the documented
+/// step for the staging (move it to `<root>/splits/<shard_id>`), and the
+/// split finishes with the same scores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_split_finishes_after_the_documented_moves() {
+    let root = tempdir("split-old-layout");
+    let data_dir = root.join("a-data");
+    let dir = root.join("c0");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ready = split_ready(&dir, &data_dir, "books").await;
+    let want = signature(&ready.coordinator).await;
+    // The node goes away right before the split completes: the hook
+    // says it was reached, then never returns.
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&reached);
+    let hang = move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        signal.notify_one();
+        Box::pin(std::future::pending())
+    };
+    ready.agent.set_before_complete(Some(Arc::new(hang)));
+    tokio::select! {
+        result = ready.agent.run_once() => panic!("the split ended before the cut: {result:?}"),
+        () = reached.notified() => {}
+    }
+    ready.agent.stop();
+    let d = data_dir.display();
+    sh(format!(
+        "cd '{d}'\nmv collection/books/shards/* .\nmv collection/books/splits/s0 s0.split\n\
+         rm -r collection\n"
+    ));
+    let agent = ready.agent_again();
+    let error = agent.open_placed().await.unwrap_err();
+    let staging = format!(
+        "{}: staging of a split",
+        data_dir.join("s0.split").display()
+    );
+    assert!(error.contains(&staging), "{error}");
+    sh(printed_commands(&error));
+    sh(format!(
+        "cd '{d}'\nmkdir -p collection/books/splits\nmv s0.split collection/books/splits/s0\n"
+    ));
+    let agent = ready.agent_again();
+    let mut opened = agent.open_placed().await.unwrap();
+    opened.sort();
+    assert_eq!(opened, ["s0-0", "s0-1"]);
+    agent.register().await.unwrap();
+    let ran = tokio::time::timeout(Duration::from_secs(20), agent.run_once()).await;
+    ran.expect("the split goes on").unwrap();
+    let completed = agent
+        .stats()
+        .splits_completed
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(completed, 1);
+    assert_eq!(signature(&ready.coordinator).await, want);
+    let plan = reconcile_collection(&ready.control, "books").await;
+    assert!(plan.replicas.iter().all(|r| r.shard_id != "s0"));
+    let rows: u64 = plan.replicas.iter().map(|r| r.rows).sum();
+    assert_eq!(rows, DOCS as u64);
+    agent.stop();
+}
+
+fn sh(commands: impl AsRef<str>) {
+    let commands = commands.as_ref();
+    let status = std::process::Command::new("/bin/sh")
+        .arg("-ec")
+        .arg(commands)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{commands}");
+}
+
+/// The commands the old-layout error prints.
+fn printed_commands(error: &str) -> String {
+    let (_, after) = error
+        .split_once("With the node stopped, run:\n")
+        .expect(error);
+    after.split("\n\n").next().unwrap().to_string()
 }

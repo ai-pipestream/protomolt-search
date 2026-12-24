@@ -181,3 +181,107 @@ async fn an_unreadable_entry_under_shards_fails_the_open() {
     assert!(error.contains("is not a directory"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A copy of a shard beside it, and a shard already in its new place:
+/// no command for either, so running the printed ones cannot put the
+/// copy in service with the live shard inside it.
+#[test]
+fn two_records_of_one_shard_get_no_command() {
+    for (case, dirs) in [
+        ("a copy beside it", ["backup-s0", "s0"]),
+        ("one already moved", ["collection/books/shards/s0", "s0"]),
+    ] {
+        let dir = data_dir("two-records");
+        for name in dirs {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            placement("s0", "books").write(&dir.join(name)).unwrap();
+        }
+        let error = super::check_data_dir_layout(&dir).unwrap_err();
+        assert!(!error.contains("With the node stopped"), "{case}: {error}");
+        let listed = |path: &str, why: &str| {
+            let line = format!("{}: ", dir.join(path).display());
+            let found = error.lines().find(|l| l.starts_with(&line));
+            assert!(
+                found.is_some_and(|l| l.contains(why)),
+                "{case}: {path} {why:?} in {error}"
+            );
+        };
+        // The documented step: keep the copy the shard id names, remove
+        // the other, then the move is printed and runs.
+        if case == "a copy beside it" {
+            listed("backup-s0", "not the directory's own name");
+            listed("s0", "backup-s0 also records shard \"s0\"");
+            std::fs::remove_dir_all(dir.join("backup-s0")).unwrap();
+        } else {
+            listed("s0", "already exists");
+            std::fs::remove_dir_all(dir.join("collection/books/shards/s0")).unwrap();
+        }
+        std::fs::write(dir.join("s0/kept"), b"").unwrap();
+        let error = super::check_data_dir_layout(&dir).unwrap_err();
+        run_shell(&printed_commands(&error));
+        assert_eq!(super::check_data_dir_layout(&dir), Ok(()), "{case}");
+        assert!(
+            dir.join("collection/books/shards/s0/kept").is_file(),
+            "{case}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Links: one to a placed shard is listed without a command; a
+/// collection root on another disk and an unrelated link do not stop the
+/// start.
+#[test]
+fn only_links_into_the_old_layout_are_listed() {
+    let dir = data_dir("links");
+    let other = data_dir("links-other-disk");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::os::unix::fs::symlink(&other, dir.join("collection")).unwrap();
+    std::os::unix::fs::symlink(&other, dir.join("logs")).unwrap();
+    std::os::unix::fs::symlink("nowhere", dir.join("dangling")).unwrap();
+    assert_eq!(super::check_data_dir_layout(&dir), Ok(()));
+    std::fs::create_dir_all(other.join("old-s0")).unwrap();
+    placement("s0", "books")
+        .write(&other.join("old-s0"))
+        .unwrap();
+    std::os::unix::fs::symlink(other.join("old-s0"), dir.join("s0")).unwrap();
+    let error = super::check_data_dir_layout(&dir).unwrap_err();
+    let line = format!(
+        "{}: a link to a directory of the old layout",
+        dir.join("s0").display()
+    );
+    assert!(error.contains(&line), "{error}");
+    assert!(!error.contains("With the node stopped"), "{error}");
+    let _ = (
+        std::fs::remove_dir_all(&dir),
+        std::fs::remove_dir_all(&other),
+    );
+}
+
+/// A path with a single quote is printed as one shell word that the
+/// shell runs as printed.
+#[test]
+fn a_quote_in_a_path_survives_the_shell() {
+    let dir = data_dir("quote").join("it's data");
+    std::fs::create_dir_all(dir.join("s0")).unwrap();
+    placement("s0", "books").write(&dir.join("s0")).unwrap();
+    let error = super::check_data_dir_layout(&dir).unwrap_err();
+    run_shell(&printed_commands(&error));
+    assert!(dir.join("collection/books/shards/s0/placed.toml").is_file());
+    assert_eq!(super::check_data_dir_layout(&dir), Ok(()));
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+/// The offline slot-limit step refuses the old layout and writes nothing.
+#[test]
+fn the_slot_limit_step_refuses_the_old_layout() {
+    let dir = data_dir("slot-limit-old-layout");
+    std::fs::create_dir_all(dir.join("s0")).unwrap();
+    placement("s0", "books").write(&dir.join("s0")).unwrap();
+    let before = file_sizes(&dir);
+    let error = super::set_placed_slot_limit(&dir, "books", "s0", 8192).unwrap_err();
+    assert!(error.contains("old shared layout"), "{error}");
+    assert_eq!(file_sizes(&dir), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

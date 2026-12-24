@@ -274,11 +274,12 @@ leases stated it sends none. Against such a plane:
 The error lists everything of the old layout in the data directory and
 moves nothing. It prints shell commands (`mkdir -p` for the parents,
 then one `mv` each) only where the move is certain: a real directory
-whose `placed.toml` names its collection, going to
-`<root>/shards/<shard_id>` outside itself. Run them with the node
-stopped.
+named by the shard id its `placed.toml` records, going to
+`<root>/shards/<shard_id>`, where that target is not on disk yet, is
+outside the directory and no other entry would move there. Run them
+with the node stopped.
 
-Everything else is listed with the reason its place cannot be told:
+Everything else is listed with the reason, and no command:
 
 - `<data-dir>/retired/`: the markers of configured shards a split took
   out of service. A marker names no collection, and two collections can
@@ -286,12 +287,22 @@ Everything else is listed with the reason its place cannot be told:
   shard. Each marker `<data-dir>/retired/<shard_id>` belongs to the
   collection whose configuration lists that configured shard; move it to
   `<root>/retired/<shard_id>` of that collection. A marker left out lets
-  the split-out shard serve and report again.
+  the split-out shard serve again.
 - `<data-dir>/<shard_id>.split/`: the staging of a split that had not
-  finished. Delete it; the plane plans the split again.
-- A link in the data directory, and a placed shard named `unnamed` or
-  `collection` (its new place is inside it): move the directory the link
-  names, or move the shard aside under another name first, then to its
+  finished. Move it to `<root>/splits/<shard_id>` of the collection the
+  source shard belongs to; the split goes on from it at the next tick.
+  Without it, a split whose children were already placed cannot go on.
+- A directory whose name is not the shard id its `placed.toml` records
+  (a copy such as `backup-s0`), two directories that record the same
+  shard, and a shard whose new place already exists: keep one copy (the
+  one the shard id names served before) and remove the other; the move
+  of the kept one is then printed.
+- A link to a directory of the old layout: move the directory it leads
+  to, then remove the link (a moved relative link leads nowhere). A
+  link to anything else, such as a collection root on another disk, is
+  not of the old layout.
+- A placed shard named `unnamed` or `collection` (its new place is
+  inside it): move it aside under another name first, then to its
   `<root>/shards/<shard_id>`.
 
 When the right place is in doubt, remove the shard's files and rebuild
