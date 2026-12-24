@@ -75,7 +75,18 @@ impl CoordinatorServiceImpl {
                     self.stats_cache.invalidate_all();
                     fresh = true;
                 }
-                other => return other,
+                Ok(hits) => {
+                    if let Some(scope) = &self.request_scope {
+                        scope.set_lexical_basis(super::request_scope::LexicalBasis {
+                            terms,
+                            analysis_fingerprint,
+                            global,
+                            claims,
+                        });
+                    }
+                    return Ok(hits);
+                }
+                Err(error) => return Err(error),
             }
         }
     }

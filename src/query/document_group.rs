@@ -17,6 +17,16 @@ struct Listed {
     scored: bool,
 }
 
+/// What expansion read for one document: its admitted chunks from the
+/// shards that answered, and whether every shard answered.
+pub(super) struct Expanded<'a> {
+    /// `(doc_id, span_start)` from the shards that answered.
+    pub(super) chunks: &'a [(u64, u32)],
+    /// False when a shard was lost: the document may hold chunks no shard
+    /// listed, and its group reports `complete` = false.
+    pub(super) whole: bool,
+}
+
 /// Score descending, ties by doc id: the selection's own order.
 fn by_score(a: &QueryHit, b: &QueryHit) -> Ordering {
     b.score.total_cmp(&a.score).then(a.doc_id.cmp(&b.doc_id))
@@ -30,11 +40,12 @@ fn by_score(a: &QueryHit, b: &QueryHit) -> Ordering {
 pub(super) fn complete(
     group: &mut QueryGroup,
     parent: u64,
-    chunks: &[(u64, u32)],
+    expanded: Expanded<'_>,
     scores: &HashMap<u64, f32>,
     chunk_order: DocumentChunkOrder,
     leaf: &str,
 ) -> Result<(), Status> {
+    let chunks = expanded.chunks;
     if chunks.is_empty() {
         return Err(Status::failed_precondition(format!(
             "document mode: selected document {parent} came back with no admitted chunks"
@@ -95,8 +106,8 @@ pub(super) fn complete(
             ..l.hit
         })
         .collect();
-    group.document_chunks = chunks.len() as u32;
-    group.complete = true;
+    group.document_chunks = group.hits.len() as u32;
+    group.complete = expanded.whole;
     group.pool_missed_best_chunk = missed;
     group.best_chunk_score = best;
     Ok(())

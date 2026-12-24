@@ -210,6 +210,7 @@ impl VectorProvider for DupStreamProvider {
             block_base: 0,
             scores: &scores,
             slots: &slots,
+            opportunistic: false,
         });
         Ok(VectorStreamSummary {
             query_count: 1,

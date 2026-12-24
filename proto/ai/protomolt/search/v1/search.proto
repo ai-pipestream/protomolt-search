@@ -2250,6 +2250,14 @@ message AddVectorsRequest {
   // by WAL replay and replication so derived float bits are never recomputed.
   // Writers must negotiate HealthResponse.multi_res_vector_version >= 1.
   repeated bytes materialized_rows = 3;
+  // The source span of each vector, in order: UTF-8 byte offsets into the
+  // stored body text of the row the vector lands on. Not yet required: a
+  // batch without spans is accepted for now, and a later change makes them
+  // required on every shard that stores documents. A batch that sends
+  // spans must send one per vector, and is refused if a span is empty,
+  // reversed, past the row's text, or off a character boundary. A
+  // vector-only shard (no document store) must not receive spans.
+  repeated OffsetSpan source_spans = 4;
 }
 
 // Terminal response of an `AddVectors` stream.
@@ -6547,12 +6555,15 @@ message QueryGroup {
   // Whether `hits` provably lists the group's best inner_hits: true
   // when the group holds at least inner_hits hits in the candidate
   // pool, or when the pool reached the end of the selection; false
-  // when a full pool was cut before the group could show more.
+  // when a full pool was cut before the group could show more. Always
+  // false in a partial answer: a missing shard may hold more of the group.
   bool complete = 3;
   // The group's hits in the candidate pool.
   uint32 pool_hits = 4;
-  // Document mode: the document's admitted chunks over every shard, which
-  // `hits` lists in full (`complete` is then always true).
+  // Document mode: the chunks `hits` lists. When every shard answered they
+  // are all of the document's admitted chunks and `complete` is true. In a
+  // partial answer they are those of the shards that answered, and
+  // `complete` is false: a missing shard may hold more.
   uint32 document_chunks = 5;
   // Document mode: a chunk outside the candidate pool outscores the
   // document's representative under the leaf's own scorer. Only an

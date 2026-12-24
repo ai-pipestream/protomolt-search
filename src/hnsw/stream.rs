@@ -373,7 +373,10 @@ impl HnswIndex {
                 }
                 totals.units += outcome.scored;
                 totals.emitted += hook.emitted;
-                if !outcome.completed || hook.stopped {
+                // A stop past the last query's deterministic end cut only
+                // opportunistic rows: every deterministic row was sent.
+                let late_stop = hook.opportunistic && index + 1 == query_count;
+                if !outcome.completed || (hook.stopped && !late_stop) {
                     stopped = true;
                     end_reason = VectorStreamEndReason::Abandoned;
                     break;

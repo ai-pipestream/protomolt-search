@@ -17,7 +17,7 @@ const TAIL_ROWS: usize = 150;
 const K: usize = 10;
 const DEPTH: usize = 32;
 /// Floor schedules tried per query and path.
-const SCHEDULES: u64 = 24;
+pub(super) const SCHEDULES: u64 = 24;
 
 /// The most aggressive pruning the spec allows, so that later segments
 /// prune against the local floor of the earlier ones.
@@ -30,7 +30,7 @@ const PRUNE: FloorPruneSpec = FloorPruneSpec {
 };
 
 /// Three linked segments and an unlinked live tail.
-fn segmented_shard(tag: &str) -> (SegmentedProvider, Vec<f32>, PathBuf) {
+pub(super) fn segmented_shard(tag: &str) -> (SegmentedProvider, Vec<f32>, PathBuf) {
     let total = SEGMENT_ROWS * SEGMENTS + TAIL_ROWS;
     let (vectors, queries) = corpus_with_queries(total, 8, DIM, 0x2510);
     let dir = temp_dir(tag);
@@ -102,10 +102,12 @@ fn unary_live_floor_only_filters(provider: &SegmentedProvider, query: &[f32], rn
 
 /// One stream under a floor schedule: the rows it emitted, its summary and
 /// the last floor raised.
-struct Streamed {
-    emitted: BTreeMap<i64, u32>,
-    summary: VectorStreamSummary,
-    last_floor: f32,
+pub(super) struct Streamed {
+    pub(super) emitted: BTreeMap<i64, u32>,
+    /// The rows of batches tagged opportunistic.
+    pub(super) opportunistic: BTreeMap<i64, u32>,
+    pub(super) summary: VectorStreamSummary,
+    pub(super) last_floor: f32,
 }
 
 /// Raises the live floor to the next of `floors` at seeded random polls
@@ -133,13 +135,14 @@ impl Schedule<'_> {
 
 /// Stream `query` with `options` under `floors` and a seeded schedule;
 /// `None` never raises the floor.
-fn stream(
+pub(super) fn stream(
     provider: &impl VectorProvider,
     query: &[f32],
     options: VectorSearchOptions<'_>,
     floors: Option<(&[f32], &mut Rng)>,
 ) -> Streamed {
     let mut emitted = BTreeMap::new();
+    let mut opportunistic = BTreeMap::new();
     let (floors, rng) = match floors {
         Some((floors, rng)) => (floors, Some(rng)),
         None => (&[][..], None),
@@ -155,9 +158,14 @@ fn stream(
             query,
             options,
             &mut |batch| {
+                let kept = if batch.opportunistic {
+                    &mut opportunistic
+                } else {
+                    &mut emitted
+                };
                 for (&slot, &score) in batch.slots.iter().zip(batch.scores) {
                     assert!(
-                        emitted.insert(slot, score.to_bits()).is_none(),
+                        kept.insert(slot, score.to_bits()).is_none(),
                         "row {slot} twice"
                     );
                 }
@@ -167,8 +175,12 @@ fn stream(
         )
         .unwrap();
     assert!(summary.completed);
+    for slot in opportunistic.keys() {
+        assert!(!emitted.contains_key(slot), "row {slot} in both");
+    }
     Streamed {
         emitted,
+        opportunistic,
         summary,
         last_floor: schedule.into_inner().last_floor,
     }
@@ -220,7 +232,7 @@ fn streams_reach_the_same_rows_under_any_schedule(
 
 /// The best `4 K` distinct scores a stream emitted, lowest first: floors
 /// from below the stream's `k`-th to its best row.
-fn top_scores(streamed: &Streamed) -> Vec<f32> {
+pub(super) fn top_scores(streamed: &Streamed) -> Vec<f32> {
     let mut floors: Vec<f32> = streamed
         .emitted
         .values()
@@ -323,4 +335,35 @@ fn an_enumerated_streams_local_kth_does_not_depend_on_the_live_floor() {
             );
         }
     }
+}
+
+/// A direct unary walk, with no segments in between: a live floor anywhere
+/// from below its k-th to above its best only filters the answer, and the
+/// walk scores the same rows and takes the same hops.
+#[test]
+fn a_live_floor_never_steers_a_direct_unary_walk() {
+    let (vectors, queries) = corpus_with_queries(SEGMENT_ROWS * SEGMENTS, 8, DIM, 0x2515);
+    let index = built(&vectors, DIM, BuildMode::FixedOrder);
+    let mut rng = Rng(0x2516);
+    let mut pruned = 0u32;
+    for query in queries.as_chunks::<DIM>().0 {
+        let unpruned = index.search(query, K, pruning()).unwrap();
+        let prune = unpruned.scores_for_query(0)[K - 1];
+        let options = || pruning().with_prune_floor(prune);
+        let (base, base_answer) = index.search_with_stats(query, K, DEPTH, options()).unwrap();
+        pruned += u32::from(base_answer.floor_pruned);
+        let highest = unpruned.scores_for_query(0)[0];
+        let lowest = prune;
+        for _ in 0..SCHEDULES {
+            let live = lowest - 0.05 + (highest - lowest + 0.1) * rng.unit() as f32;
+            let (hits, answer) = index
+                .search_with_stats(query, K, DEPTH, options().with_minimum_score(live))
+                .unwrap();
+            let expected: Vec<(u32, f32)> =
+                base.iter().copied().filter(|&(_, s)| s >= live).collect();
+            assert_eq!(hits, expected, "live floor {live}");
+            assert_eq!(answer, base_answer, "live floor {live}");
+        }
+    }
+    assert!(pruned > 0, "no walk pruned, so nothing was tested");
 }

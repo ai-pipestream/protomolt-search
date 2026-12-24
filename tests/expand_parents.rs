@@ -58,11 +58,10 @@ async fn append(client: &mut NodeServiceClient<Channel>, chunks: &[Chunk], vecto
             .await
             .unwrap();
         client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest {
-                materialized_rows: Vec::new(),
-                dim: 16,
-                vectors: vector.to_vec(),
-            }]))
+            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+                vector.to_vec(),
+                16,
+            )]))
             .await
             .unwrap();
     }
@@ -266,6 +265,8 @@ async fn the_coordinator_gathers_a_parent_split_across_shards() {
         .expand_parents(&[10, 12, 77], &RequestFilters::default(), 8)
         .await
         .unwrap();
+    assert!(documents.whole);
+    let documents = documents.documents;
     assert_eq!(
         documents[&10].chunks,
         vec![(0, 40), (2, 20), (4, 0), (1000, 60), (1002, 80)]
@@ -290,7 +291,8 @@ async fn the_coordinator_gathers_a_parent_split_across_shards() {
     let documents = coordinator
         .expand_parents(&[10], &filtered, 8)
         .await
-        .unwrap();
+        .unwrap()
+        .documents;
     assert_eq!(documents[&10].chunks, vec![(2, 20)]);
     let unknown = RequestFilters {
         tree: Some(filter("missing == 'x'")),
@@ -414,11 +416,10 @@ async fn expansion_matches_the_lineage_oracle_through_seal_compaction_and_reopen
 /// Adds one vector with no document: slot 6, which is its own parent.
 async fn add_vector_only_row(client: &mut NodeServiceClient<Channel>, seed: u64) {
     client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
-            materialized_rows: Vec::new(),
-            dim: 16,
-            vectors: common::unit_vectors(1, 16, seed),
-        }]))
+        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            common::unit_vectors(1, 16, seed),
+            16,
+        )]))
         .await
         .unwrap();
 }

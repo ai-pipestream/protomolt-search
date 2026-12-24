@@ -2,8 +2,13 @@
 //! warning, fleet health that says so until the primary is seen well
 //! again, and no paging across the warning. And the failures a replica is
 //! not asked about.
+//!
+//! On a paused clock, which moves on only when the runtime has nothing left
+//! to do: a shard timeout runs out once every copy that answers has
+//! answered, however slow the machine is.
 
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::pb::{
     ClusterHealthRequest, HealthStatus, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage,
     QueryStatus, ScoredHit, SearchRequest,
@@ -50,7 +55,7 @@ pub(crate) async fn health(
 pub(crate) const WELL: (bool, HealthStatus, QueryIssueReason) =
     (true, HealthStatus::Ok, QueryIssueReason::Unspecified);
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_replica_answers_for_a_failed_primary_with_every_row_under_a_warning() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.replicated();
@@ -98,7 +103,7 @@ async fn a_replica_answers_for_a_failed_primary_with_every_row_under_a_warning()
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn fleet_health_warns_of_a_failover_until_a_probe_and_a_query_find_the_primary_well() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.replicated();
@@ -136,7 +141,7 @@ async fn fleet_health_warns_of_a_failover_until_a_probe_and_a_query_find_the_pri
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn fleet_health_warns_of_a_shard_a_query_went_on_without_until_it_is_seen_well() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
@@ -144,7 +149,7 @@ async fn fleet_health_warns_of_a_shard_a_query_went_on_without_until_it_is_seen_
         query(
             &coordinator,
             QueryRequest {
-                shard_timeout_ms: Some(300),
+                shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
                 ..dense_page(&fleet.qvec, 8, "")
             },
         )
@@ -157,16 +162,16 @@ async fn fleet_health_warns_of_a_shard_a_query_went_on_without_until_it_is_seen_
         QueryIssueReason::ShardUnavailable,
     );
     let timed_out = (true, HealthStatus::Warn, QueryIssueReason::ShardTimeout);
-    for (fleet_status, shard) in [
-        (HealthStatus::Critical, unavailable),
-        (HealthStatus::Warn, timed_out),
+    for (fleet_status, shard, wait) in [
+        (HealthStatus::Critical, unavailable, 0),
+        (HealthStatus::Warn, timed_out, SHARD_TIMEOUT_MS),
     ] {
         if shard == unavailable {
             fleet.faults.take_down(tonic::Code::Unavailable);
         } else {
             fleet.faults.hang("SearchShard");
         }
-        let partial = ask().await.unwrap();
+        let partial = after(wait, ask()).await.unwrap();
         assert_eq!(partial.status, QueryStatus::Warn as i32, "{shard:?}");
         assert_eq!(partial.issues[0].reason, shard.2 as i32);
         assert_eq!(
@@ -184,7 +189,7 @@ async fn fleet_health_warns_of_a_shard_a_query_went_on_without_until_it_is_seen_
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_cursor_neither_starts_from_nor_continues_onto_a_page_served_under_a_warning() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.replicated();
@@ -239,7 +244,7 @@ async fn ask_of(
 ) -> Result<Told, tonic::Status> {
     if route == "query" {
         let request = QueryRequest {
-            shard_timeout_ms: Some(300),
+            shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
             ..dense_page(&fleet.qvec, 8, "")
         };
         let answer = query(coordinator, request).await?;
@@ -250,7 +255,7 @@ async fn ask_of(
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
         k: 8,
         vector: fleet.qvec.clone(),
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
     let answer = coordinator
@@ -262,7 +267,7 @@ async fn ask_of(
     Ok((answer.status, rows, answer.coverage, answer.issues))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_replica_answers_for_a_primary_whose_call_breaks_or_fails_on_its_own() {
     let fleet = FaultyFleet::start().await;
     for (route, rpc, stage) in ROUTES {
@@ -275,7 +280,7 @@ async fn a_replica_answers_for_a_primary_whose_call_breaks_or_fails_on_its_own()
                 None => fleet.faults.break_in_transit(rpc),
                 Some(code) => fleet.faults.refuse(rpc, code),
             }
-            let (status, rows, covered, issues) = ask(&fleet, route).await.unwrap();
+            let (status, rows, covered, issues) = after(0, ask(&fleet, route)).await.unwrap();
             fleet.faults.heal();
             let case = format!("{route}, {fault:?}");
             assert_eq!(status, QueryStatus::Warn as i32, "{case}");
@@ -293,7 +298,7 @@ async fn a_replica_answers_for_a_primary_whose_call_breaks_or_fails_on_its_own()
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_replica_unasked() {
     let fleet = FaultyFleet::start().await;
     for (route, rpc, _) in ROUTES {
@@ -307,7 +312,7 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_r
             Code::FailedPrecondition,
         ] {
             fleet.faults.refuse(rpc, code);
-            let refused = ask(&fleet, route).await.unwrap_err();
+            let refused = after(0, ask(&fleet, route)).await.unwrap_err();
             fleet.faults.heal();
             assert_eq!(refused.code(), code, "{route}: {refused}");
             assert_eq!(asked(), 0, "{route}, {code:?}");
@@ -315,7 +320,8 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_r
         // A primary that says nothing runs out the shard timeout its
         // replica shares with it.
         fleet.faults.hang(rpc);
-        let (status, rows, _, issues) = ask(&fleet, route).await.unwrap();
+        let answer = after(SHARD_TIMEOUT_MS, ask(&fleet, route)).await;
+        let (status, rows, _, issues) = answer.unwrap();
         fleet.faults.heal();
         assert_eq!(status, QueryStatus::Warn as i32, "{route}");
         assert!(rows.len() < well.1.len(), "{route}: shard 1's rows");
@@ -351,7 +357,7 @@ fn the_bad_copys_error(answer: &Result<Told, tonic::Status>) -> bool {
     error.code() == Code::DataLoss && both
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn an_error_of_the_primary_stands_when_its_replica_never_answers() {
     let fleet = FaultyFleet::start().await;
     // The shard call of a plain search, the version read of a `Query`,
@@ -366,7 +372,7 @@ async fn an_error_of_the_primary_stands_when_its_replica_never_answers() {
     for (route, rpc) in calls {
         fleet.faults.refuse(rpc, Code::DataLoss);
         fleet.steady_calls.hang(rpc);
-        let answer = ask(&fleet, route).await;
+        let answer = after(SHARD_TIMEOUT_MS, ask(&fleet, route)).await;
         fleet.faults.heal();
         fleet.steady_calls.heal();
         if !the_bad_copys_error(&answer) {
@@ -379,7 +385,7 @@ async fn an_error_of_the_primary_stands_when_its_replica_never_answers() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn an_error_of_a_hedged_replica_stands_when_its_primary_never_answers() {
     use pipestream_search::coordinator::FanoutLimits;
     let fleet = FaultyFleet::start().await;
@@ -394,7 +400,7 @@ async fn an_error_of_a_hedged_replica_stands_when_its_primary_never_answers() {
         let asked = fleet.steady_calls.calls(rpc);
         fleet.faults.hang(rpc);
         fleet.steady_calls.refuse(rpc, Code::DataLoss);
-        let answer = ask_of(&coordinator, &fleet, route).await;
+        let answer = after(SHARD_TIMEOUT_MS, ask_of(&coordinator, &fleet, route)).await;
         fleet.faults.heal();
         fleet.steady_calls.heal();
         assert!(fleet.steady_calls.calls(rpc) > asked, "{rpc}: hedged");
@@ -408,18 +414,18 @@ async fn an_error_of_a_hedged_replica_stands_when_its_primary_never_answers() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn fleet_health_warns_of_a_shard_whose_timeout_failed_a_query() {
     let fleet = FaultyFleet::start().await;
     let strict = QueryRequest {
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         allow_partial_results: Some(false),
         ..dense_page(&fleet.qvec, 8, "")
     };
     for (search_rpc, streamed) in [("SearchShard", false), ("StreamSearch", true)] {
         let coordinator = fleet.coordinator().with_stream_search(streamed);
         fleet.faults.hang(search_rpc);
-        let error = query(&coordinator, strict.clone())
+        let error = after(SHARD_TIMEOUT_MS, query(&coordinator, strict.clone()))
             .await
             .expect_err("no partial answer was accepted");
         fleet.faults.heal();
