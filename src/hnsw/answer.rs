@@ -170,6 +170,32 @@ impl HnswIndex {
         with_view!(self, |view| view.walk(query, ef, steering, scratch, hook))
     }
 
+    /// Take up the opportunistic phase of a walk of `query` under `plan`
+    /// that suspended it, reporting to `hook`: the phase's work.
+    pub(super) fn resume_plan<H: Hook>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        plan: &Plan<'_>,
+        suspended: graph::Suspended,
+        scratch: &mut graph::Scratch,
+        hook: &mut H,
+    ) -> SearchStats {
+        let floor_prune = plan.floor_prune(if plan.floor_prune_gate.is_some() {
+            self.slack_per_norm(query)
+        } else {
+            0.0
+        });
+        let steering = graph::Steering {
+            filter: plan.filter(),
+            patience: plan.patience(ef),
+            floor_prune,
+        };
+        let (stats, _) = with_view!(self, |view| view
+            .resume_walk(query, ef, steering, suspended, scratch, hook));
+        stats
+    }
+
     /// One query under a plan: up to `k` `(row, score)` best first, the
     /// opportunistic rows past them, and how it was answered.
     pub(super) fn answer(

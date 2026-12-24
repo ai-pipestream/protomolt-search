@@ -73,6 +73,51 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         (scratch.drain_results(), stats, walk)
     }
 
+    /// Take up the opportunistic phase of a layer-0 walk that `steering`
+    /// (deferring it) suspended at its deterministic end, on the beam that
+    /// walk ran: the walk's outcome stays the deterministic one.
+    pub(in crate::hnsw) fn resume_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        ef: usize,
+        steering: Steering<'_>,
+        suspended: super::Suspended,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> (SearchStats, Walk) {
+        let mut stats = SearchStats::default();
+        let mut search = LayerSearch {
+            q,
+            ef,
+            layer: 0,
+            allow: None,
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            locks: None,
+        };
+        let walk = match steering.filter {
+            Filter::Aware { allow, budget, .. } if suspended.aware => {
+                let request = AwareSearch {
+                    q,
+                    ef,
+                    allow,
+                    visit_budget: budget,
+                    patience: steering.patience,
+                    floor_prune: steering.floor_prune,
+                };
+                self.resume_layer_aware(&request, suspended, scratch, hook, &mut stats)
+            }
+            // A filter-aware walk the far probe routed plain ran the plain
+            // beam over the mask.
+            Filter::Plain(allow) | Filter::Aware { allow, .. } => {
+                search.allow = Some(allow);
+                self.resume_layer(&search, suspended, scratch, hook, &mut stats)
+            }
+            Filter::None => self.resume_layer(&search, suspended, scratch, hook, &mut stats),
+        };
+        (stats, walk)
+    }
+
     /// Score the entry and descend greedily to its best neighbor at layer 1.
     fn descend(&self, q: &[f32], scratch: &mut Scratch, stats: &mut SearchStats) -> Scored {
         let mut ep = Scored {

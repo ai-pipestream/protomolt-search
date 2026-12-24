@@ -55,6 +55,7 @@ fn a_shared_pass_counts_once() {
             patience: None,
             floor_prune: None,
             prune_floor: None,
+            opportunistic_hops: None,
         })
         .collect();
     let mut observed_bytes = 0u64;
@@ -76,11 +77,11 @@ fn a_shared_pass_counts_once() {
         "the pass is counted once"
     );
     assert_eq!(
-        observed_calls, results[0].1.chunk_calls,
+        observed_calls, results[0].stats.chunk_calls,
         "one observation per kernel call"
     );
-    for (_, stats) in &results {
-        assert_eq!(stats.bytes_scanned, n as u64 * row_bytes);
+    for answer in &results {
+        assert_eq!(answer.stats.bytes_scanned, n as u64 * row_bytes);
     }
 }
 
@@ -368,6 +369,7 @@ fn mixed_staged_and_exhaustive_batch_preserves_tie_completeness_and_indices() {
             patience: None,
             floor_prune: None,
             prune_floor: None,
+            opportunistic_hops: None,
         },
         BatchQuery {
             vector: &query,
@@ -379,6 +381,7 @@ fn mixed_staged_and_exhaustive_batch_preserves_tie_completeness_and_indices() {
             patience: None,
             floor_prune: None,
             prune_floor: None,
+            opportunistic_hops: None,
         },
     ];
     let mut floor_polled = Vec::new();
@@ -397,13 +400,13 @@ fn mixed_staged_and_exhaustive_batch_preserves_tie_completeness_and_indices() {
         },
     );
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0].0.len(), k);
+    assert_eq!(results[0].hits.len(), k);
     assert_eq!(
-        results[1].0.len(),
+        results[1].hits.len(),
         6,
         "exhaustive query must keep all 6 boundary ties"
     );
-    assert!(results[1].0.windows(2).all(|w| w[0].slot < w[1].slot));
+    assert!(results[1].hits.windows(2).all(|w| w[0].slot < w[1].slot));
     assert!(floor_polled.contains(&0) && floor_polled.contains(&1));
     assert!(floor_published.contains(&0) && floor_published.contains(&1));
 }

@@ -142,6 +142,11 @@ async fn read_validated_stream_start(
         start.floor_prune,
         (start.collapse_parents, start.exact_fp32_scan),
     )?;
+    check_opportunistic_hops(
+        start.max_opportunistic_hops,
+        start.floor_prune,
+        start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
+    )?;
     if start.inline_identities && start.collapse_parents {
         return Err(Status::invalid_argument(
             "collapse streams do not carry inline identities",

@@ -54,7 +54,29 @@ impl Visited {
     pub(super) fn contains(&self, node: u32) -> bool {
         self.words[(node >> 6) as usize] & (1u64 << (node & 63)) != 0
     }
+
+    /// The marked rows, as the nonzero words and their bits.
+    pub(super) fn marks(&self) -> Marks {
+        Marks(
+            self.touched[..self.dirty]
+                .iter()
+                .map(|&at| (at, self.words[at as usize]))
+                .collect(),
+        )
+    }
+
+    /// Mark the rows of `marks` in a set [`Self::reset`] just cleared.
+    pub(super) fn restore(&mut self, marks: &Marks) {
+        for &(at, bits) in &marks.0 {
+            self.touched[self.dirty] = at;
+            self.dirty += usize::from(self.words[at as usize] == 0);
+            self.words[at as usize] |= bits;
+        }
+    }
 }
+
+/// The rows a walk reached, kept so that a later walk can go on from them.
+pub(in crate::hnsw) struct Marks(Vec<(u32, u64)>);
 
 #[cfg(test)]
 mod tests {

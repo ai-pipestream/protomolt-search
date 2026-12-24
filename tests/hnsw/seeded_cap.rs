@@ -121,7 +121,7 @@ async fn seed_rows(coordinator: &CoordinatorServiceImpl, q: &[f32]) -> Vec<(u64,
 
 /// Timings that change which shard answers first and when its rows and
 /// floors arrive.
-fn timings() -> Vec<(&'static str, Option<(bool, Duration)>)> {
+pub(super) fn timings() -> Vec<(&'static str, Option<(bool, Duration)>)> {
     vec![
         ("no slow shard", None),
         (
@@ -139,7 +139,7 @@ fn timings() -> Vec<(&'static str, Option<(bool, Duration)>)> {
     ]
 }
 
-fn apply(faults: &Faults, timing: Option<(bool, Duration)>) {
+pub(super) fn apply(faults: &Faults, timing: Option<(bool, Duration)>) {
     faults.heal();
     for rpc in ["SearchShard", "StreamSearch"] {
         match timing {

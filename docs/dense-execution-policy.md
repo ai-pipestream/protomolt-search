@@ -150,8 +150,9 @@ every run only while every shard answers; a shard lost during the seed pass
 is reported as a WARN under `QUERY_STAGE_DENSE_SEED`. The seed's depth decides
 how many of the best rows are found, and the same depth finds fewer the more
 rows a shard holds (`docs/hnsw.md` has the numbers by shard size);
-`seed_depth_percent` sets it. No point sets either; a request asks for them
-alongside `floor_prune = true`.
+`seed_depth_percent` sets it. `BOUNDED_SHARED` adds a bounded walk past each
+deterministic end and returns what it finds tagged `opportunistic`. No point
+sets any of these; a request asks for them alongside `floor_prune = true`.
 
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,
 `staged = false`); `AUTO` there serves single-leaf `FP32` exhaustively from

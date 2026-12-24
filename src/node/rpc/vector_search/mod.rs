@@ -64,6 +64,8 @@ pub(super) fn collect_rerank_candidates(
 
 pub(super) struct DonePayload {
     pub hits: Vec<(u32, f32, u64)>,
+    /// `(slot, score)` of the rows found past the walks' deterministic end.
+    pub opportunistic: Vec<(u32, f32)>,
     pub stats: ScanStats,
     pub identities: crate::source_archive::IdentitySnapshot,
     pub rerank_candidates: HashMap<u32, crate::pb::RerankCandidatePayload>,
@@ -86,6 +88,11 @@ impl From<ScanOutcome> for DonePayload {
                 .into_iter()
                 .map(|h| (h.slot, h.score, 0))
                 .collect(),
+            opportunistic: outcome
+                .opportunistic
+                .into_iter()
+                .map(|h| (h.slot, h.score))
+                .collect(),
             stats: outcome.stats,
             identities: outcome.identities,
             rerank_candidates: outcome.rerank_candidates,
@@ -102,7 +109,19 @@ pub(super) fn build_search_shard_done(
     mut payload: DonePayload,
 ) -> SearchShardDone {
     let stats = payload.stats;
+    let opportunistic_hits = payload
+        .opportunistic
+        .into_iter()
+        .map(|(slot, score)| ScoredHit {
+            vector_id: slot_offset + u64::from(slot),
+            score,
+            identity: payload.identities.identity(slot),
+            opportunistic: true,
+            ..Default::default()
+        })
+        .collect();
     SearchShardDone {
+        opportunistic_hits,
         hits: payload
             .hits
             .into_iter()
@@ -112,6 +131,7 @@ pub(super) fn build_search_shard_done(
                 parent_id,
                 identity: payload.identities.identity(slot),
                 rerank_candidate: payload.rerank_candidates.remove(&slot),
+                ..Default::default()
             })
             .collect(),
         stats: Some(proto_scan_stats(stats)),

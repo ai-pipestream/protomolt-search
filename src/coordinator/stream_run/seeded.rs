@@ -9,7 +9,7 @@ use super::*;
 use crate::coordinator::vector_fanout::{
     CopiesAsked, Seed, ShardDone, VectorAsk, PASSES_UNDER_A_CAP,
 };
-use crate::pb::{FloorPruneMode, QueryStage};
+use crate::pb::QueryStage;
 
 /// What a seed pass adds to the finished answer beside its rows.
 pub(super) struct SeedPart {
@@ -147,9 +147,9 @@ impl CoordinatorServiceImpl {
         Ok(result)
     }
 
-    /// The seed pass of a request that asks for `SEEDED_CAP`.
+    /// The seed pass of a request whose floor mode measures a cap.
     pub(super) async fn stream_seed(&self, query: StreamQuery<'_>) -> Result<Option<Seed>, Status> {
-        if query.filters.floor_prune_mode != FloorPruneMode::SeededCap {
+        if !query.filters.measures_cap() {
             return Ok(None);
         }
         let ask = VectorAsk {
@@ -179,6 +179,7 @@ fn seed_batch(hits: &[crate::pb::ScoredHit]) -> crate::pb::StreamSearchBatch {
             .iter()
             .map(|hit| hit.identity.clone().unwrap_or_default())
             .collect(),
+        opportunistic: false,
     }
 }
 

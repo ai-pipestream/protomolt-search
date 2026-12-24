@@ -187,6 +187,7 @@ impl ParentCollector {
                 score: agg.best_score,
                 parent_id: parent,
                 rerank_candidate: None,
+                ..Default::default()
             });
             let mut chunks: Vec<(u64, f32)> = agg
                 .chunks
@@ -205,6 +206,7 @@ impl ParentCollector {
                         score,
                         parent_id: parent,
                         rerank_candidate: None,
+                        ..Default::default()
                     })
                     .collect(),
             });

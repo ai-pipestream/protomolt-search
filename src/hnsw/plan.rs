@@ -34,6 +34,9 @@ pub(super) struct Plan<'a> {
     /// Expansions past the deterministic walk's floor stop
     /// (`VectorSearchOptions::opportunistic_hops`).
     pub(super) opportunistic_hops: Option<usize>,
+    /// Suspend the opportunistic phase at the deterministic end instead of
+    /// running it (`FloorPrune::defer_opportunistic`).
+    pub(super) defer_opportunistic: bool,
 }
 
 impl Plan<'_> {
@@ -46,6 +49,7 @@ impl Plan<'_> {
         patience: PatienceSpec::OFF,
         floor_prune_gate: None,
         opportunistic_hops: None,
+        defer_opportunistic: false,
     };
 
     /// An unfiltered walk over `eligible` rows.
@@ -102,6 +106,7 @@ impl Plan<'_> {
                 gate,
                 slack_per_norm,
                 opportunistic_hops: self.opportunistic_hops,
+                defer_opportunistic: self.defer_opportunistic,
             },
             None => FloorPrune::OFF,
         }
@@ -296,6 +301,7 @@ impl HnswIndex {
             patience,
             floor_prune_gate,
             opportunistic_hops,
+            defer_opportunistic: false,
         })
     }
 

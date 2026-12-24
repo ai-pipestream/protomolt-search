@@ -40,6 +40,10 @@ pub struct RequestFilters {
     /// Per shard, the version an earlier pass read, whose rows the answer is
     /// to account for (`StartShardSearch.rows_since`).
     pub rows_since: RowsSince,
+    /// How far each walk may go on past its deterministic end
+    /// (`StartShardSearch.max_opportunistic_hops`); a result lists what it
+    /// found apart from its hits.
+    pub max_opportunistic_hops: Option<u32>,
     pub include_rerank_candidate: bool,
     /// Filter routing and whole-set enumeration forwarded to the shards
     /// (`StartShardSearch.filter_strategy` / `enumerate_all`).
@@ -108,6 +112,12 @@ impl RequestFilters {
         since.cloned().unwrap_or_default()
     }
 
+    /// Whether a seed pass measures a cap for this fan-out.
+    pub(super) fn measures_cap(&self) -> bool {
+        use crate::pb::FloorPruneMode::{BoundedShared, SeededCap};
+        matches!(self.floor_prune_mode, SeededCap | BoundedShared)
+    }
+
     /// Compile a request's filter surface, validating both families.
     pub(crate) fn compile(geo: &[crate::pb::GeoFilter], cel: &str) -> Result<Self, Status> {
         crate::node::validate_geo_filters(geo)?;
@@ -133,6 +143,7 @@ impl RequestFilters {
             seed_depth_percent: None,
             prune_floor: None,
             rows_since: RowsSince::default(),
+            max_opportunistic_hops: None,
             include_rerank_candidate: false,
             exact_fp32_scan: false,
         })

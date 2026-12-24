@@ -72,6 +72,7 @@ pub use merge::{MergeStats, MergeStrategy, SegmentMergeInput, JOIN_DOMINATION_K}
 pub use reorder::LocalityMetrics;
 pub use reorder::NodeMap;
 pub use rows::{RowSource, RowSourceIdentity};
+pub(crate) use stream::DeferredWalks;
 
 use crate::vector::{FilterRegime, VectorBackendConfig, VectorError, VectorIndex, VectorProvider};
 

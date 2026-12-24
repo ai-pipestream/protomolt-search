@@ -51,6 +51,7 @@ fn bq<'a>(vector: &'a [f32], k: usize, keep_ties: bool, allow: Option<Mask<'a>>)
         patience: None,
         floor_prune: None,
         prune_floor: None,
+        opportunistic_hops: None,
     }
 }
 
@@ -192,11 +193,13 @@ fn single_and_multi_segment_scanned_batch_bitwise_and_tie_parity() {
                 bq(&q_other, 7, false, Some(Mask::Bits(&bits))),
             ];
             let res = chunked_topk_batch(t, &qs, cb, &mut |_| None, &mut |_, _| true);
-            assert_eq!(hit_bits(&res[0].0), oracle(t, &tied_q, 4, true, None));
-            assert!(res[0].0.len() >= 7 && res[0].0.windows(2).all(|w| w[0].slot < w[1].slot));
-            assert_eq!(hit_bits(&res[1].0), oracle(t, &tied_q, 4, false, None));
+            assert_eq!(hit_bits(&res[0].hits), oracle(t, &tied_q, 4, true, None));
+            assert!(
+                res[0].hits.len() >= 7 && res[0].hits.windows(2).all(|w| w[0].slot < w[1].slot)
+            );
+            assert_eq!(hit_bits(&res[1].hits), oracle(t, &tied_q, 4, false, None));
             assert_eq!(
-                hit_bits(&res[2].0),
+                hit_bits(&res[2].hits),
                 oracle(t, &q_other, 7, false, Some(&flags))
             );
         }

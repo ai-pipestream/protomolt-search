@@ -24,8 +24,9 @@ pub fn chunked_topk(
         patience: None,
         floor_prune: None,
         prune_floor: None,
+        opportunistic_hops: None,
     }];
-    chunked_topk_batch(
+    let answer = chunked_topk_batch(
         scan.index,
         &q,
         scan.chunk_blocks,
@@ -33,7 +34,8 @@ pub fn chunked_topk(
         &mut |_, f| pub_floor(f),
     )
     .pop()
-    .expect("one query in, one result out")
+    .expect("one query in, one result out");
+    (answer.hits, answer.stats)
 }
 
 /// Scan `index` for several queries' top-k in one streaming pass per mask
@@ -45,7 +47,7 @@ pub fn chunked_topk_batch(
     chunk_blocks: usize,
     ext: &mut dyn FnMut(usize) -> Option<f32>,
     pub_floor: &mut dyn FnMut(usize, f32) -> bool,
-) -> Vec<(Vec<ChunkHit>, ScanStats)> {
+) -> Vec<BatchAnswer> {
     chunked_topk_batch_observed(index, queries, chunk_blocks, ext, pub_floor, &mut |_| {})
 }
 
@@ -57,11 +59,11 @@ pub fn chunked_topk_batch_observed(
     ext: &mut dyn FnMut(usize) -> Option<f32>,
     pub_floor: &mut dyn FnMut(usize, f32) -> bool,
     observe: &mut dyn FnMut(ScanPass),
-) -> Vec<(Vec<ChunkHit>, ScanStats)> {
+) -> Vec<BatchAnswer> {
     let n = index.len();
     let max_k = queries.iter().map(|q| q.k).max().unwrap_or(0);
     if n == 0 || queries.is_empty() || max_k == 0 {
-        return vec![(Vec::new(), ScanStats::default()); queries.len()];
+        return vec![BatchAnswer::default(); queries.len()];
     }
     for q in queries {
         if let Some(a) = q.allow {
@@ -75,7 +77,7 @@ pub fn chunked_topk_batch_observed(
     if exhaustive && !queries.iter().any(|q| q.controls.staged) {
         return scanned_batch(index, queries, chunk_blocks, ext, pub_floor, observe);
     }
-    let mut out = vec![(Vec::new(), ScanStats::default()); queries.len()];
+    let mut out = vec![BatchAnswer::default(); queries.len()];
     let (mut scan_idx, mut scan_q) = (Vec::new(), Vec::new());
     for (qi, q) in queries.iter().enumerate() {
         if !exhaustive || q.controls.staged {
@@ -108,7 +110,7 @@ fn scanned_batch(
     external: &mut dyn FnMut(usize) -> Option<f32>,
     publish: &mut dyn FnMut(usize, f32) -> bool,
     observe: &mut dyn FnMut(ScanPass),
-) -> Vec<(Vec<ChunkHit>, ScanStats)> {
+) -> Vec<BatchAnswer> {
     let mut cb = ScanCallbacks {
         external,
         publish,
@@ -204,7 +206,7 @@ struct BatchState<'a, 'q> {
     row_bytes: u64,
     heaps: Vec<Vec<ChunkHit>>,
     spares: Vec<Vec<ChunkHit>>,
-    out: Vec<(Vec<ChunkHit>, ScanStats)>,
+    out: Vec<BatchAnswer>,
     floors: Vec<f32>,
     next_retire: usize,
     seeded_chunk: Option<usize>,
@@ -225,7 +227,7 @@ impl<'a, 'q> BatchState<'a, 'q> {
             row_bytes: index_row_bytes(index),
             heaps: queries.iter().map(|q| Vec::with_capacity(q.k)).collect(),
             spares: vec![Vec::new(); queries.len()],
-            out: vec![(Vec::new(), ScanStats::default()); queries.len()],
+            out: vec![BatchAnswer::default(); queries.len()],
             floors: queries
                 .iter()
                 .map(|q| q.prune_floor.unwrap_or(f32::NEG_INFINITY))
@@ -263,7 +265,7 @@ impl<'a, 'q> BatchState<'a, 'q> {
                 if let Some(f) = ext(qi).filter(|f| !f.is_nan()) {
                     floor = floor.max(f);
                     if f != f32::NEG_INFINITY {
-                        self.out[qi].1.floor_updates_applied += 1;
+                        self.out[qi].stats.floor_updates_applied += 1;
                     }
                 }
                 let k = self.queries[qi].k;
@@ -352,7 +354,7 @@ impl<'a, 'q> BatchState<'a, 'q> {
                         !take
                     });
                     let q = &self.queries[qi];
-                    let stats = &mut self.out[qi].1;
+                    let stats = &mut self.out[qi].stats;
                     stats.chunk_calls += 1;
                     stats.bytes_scanned += pass.bytes;
                     stats.scan_nanos += pass.nanos;
@@ -376,14 +378,14 @@ impl<'a, 'q> BatchState<'a, 'q> {
         }
     }
 
-    fn finish(mut self, index: &VectorIndex) -> Vec<(Vec<ChunkHit>, ScanStats)> {
+    fn finish(mut self, index: &VectorIndex) -> Vec<BatchAnswer> {
         for (qi, heap) in self.heaps.into_iter().enumerate() {
             if self.queries[qi].k > 0 {
                 let (total, skipped) = index.part_counts(self.queries[qi].allow);
-                let p = &mut self.out[qi].1.parts;
+                let p = &mut self.out[qi].stats.parts;
                 (p.total, p.skipped, p.scanned) = (total, skipped, total.saturating_sub(skipped));
             }
-            self.out[qi].0 = heap;
+            self.out[qi].hits = heap;
         }
         self.out
     }
@@ -396,10 +398,10 @@ fn searched_one(
     floor: Option<f32>,
     observe: &mut dyn FnMut(ScanPass),
     mut publish_floor: impl FnMut(f32) -> bool,
-) -> (Vec<ChunkHit>, ScanStats) {
+) -> BatchAnswer {
     let mut stats = ScanStats::default();
     if query.k == 0 {
-        return (Vec::new(), stats);
+        return BatchAnswer::default();
     }
     let mut options = VectorSearchOptions::new().with_candidate_depth(query.k);
     options.allow = query.allow;
@@ -413,6 +415,7 @@ fn searched_one(
     }
     (options.patience, options.floor_prune) = (query.patience, query.floor_prune);
     options.prune_floor = query.prune_floor;
+    options.opportunistic_hops = query.opportunistic_hops;
     if let Some(floor) = floor.filter(|f| !f.is_nan() && *f != f32::NEG_INFINITY) {
         options = options.with_minimum_score(floor);
         stats.floor_updates_applied = 1;
@@ -443,5 +446,15 @@ fn searched_one(
             stats.floors_published += 1;
         }
     }
-    (hits, stats)
+    let opportunistic = results.opportunistic_for_query(0).iter();
+    BatchAnswer {
+        hits,
+        opportunistic: opportunistic
+            .map(|&(slot, score)| ChunkHit {
+                slot: slot as u32,
+                score,
+            })
+            .collect(),
+        stats,
+    }
 }

@@ -118,12 +118,7 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let mut filters = search_filters(&req, k)?;
-        if exact_fp32_scan && filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
-            return Err(Status::invalid_argument(
-                "floor_prune_mode SEEDED_CAP prunes a walk and cannot be combined with \
-                 an exact fp32 scan",
-            ));
-        }
+        check_floor_mode(&filters, exact_fp32_scan)?;
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
         let rows = if !self.has_clustered_vectors() {
@@ -198,6 +193,7 @@ impl CoordinatorServiceImpl {
                     score,
                     parent_id: 0,
                     rerank_candidate: None,
+                    ..Default::default()
                 })
                 .collect();
             (hits, Vec::new(), 0.0, false, result.shards_skipped)
@@ -249,7 +245,7 @@ impl CoordinatorServiceImpl {
             .await?
         };
         let exec = self.evidence_from_fanout(&result, rows);
-        Ok((unary_search_response(request_id, result), exec))
+        Ok((unary_search_response(request_id, result, filters), exec))
     }
 
     /// Document mode on a streaming coordinator aggregates parents here
@@ -280,7 +276,8 @@ impl CoordinatorServiceImpl {
             rows,
             run.shards_floor_pruned,
         );
-        let mut response = stream_search_response(request_id, &run.summaries, run.hits);
+        let hits = response_hits(filters, run.hits, run.opportunistic);
+        let mut response = stream_search_response(request_id, &run.summaries, hits);
         response.shards_floor_pruned = run.shards_floor_pruned;
         response.seeded_cap_dropped = run.seeded_cap_dropped;
         response.seeded_cap_lowered = run.seeded_cap_lowered;
@@ -323,6 +320,7 @@ fn raw_search_controls(req: &SearchRequest) -> crate::dense_execution::RawDenseC
         floor_clamp_min: req.floor_clamp_min,
         floor_prune_mode: req.floor_prune_mode,
         seed_depth_percent: req.seed_depth_percent,
+        max_opportunistic_hops: req.max_opportunistic_hops,
     }
 }
 
@@ -343,20 +341,62 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
         .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
     filters.seed_depth_percent = req.seed_depth_percent;
+    filters.max_opportunistic_hops = req.max_opportunistic_hops;
     filters.include_rerank_candidate = req.include_rerank_candidate;
     Ok(filters)
 }
 
-/// The mode the rows of a pruning request were found under.
+/// Refuse a floor mode where the scan does not prune, or does not carry
+/// what the request asks for.
+fn check_floor_mode(filters: &RequestFilters, exact_fp32_scan: bool) -> Result<(), Status> {
+    if exact_fp32_scan && filters.measures_cap() {
+        let name = match filters.floor_prune_mode {
+            FloorPruneMode::BoundedShared => "BOUNDED_SHARED",
+            _ => "SEEDED_CAP",
+        };
+        return Err(Status::invalid_argument(format!(
+            "floor_prune_mode {name} prunes a walk and cannot be combined with an exact fp32 scan"
+        )));
+    }
+    if filters.include_rerank_candidate && filters.max_opportunistic_hops.is_some() {
+        return Err(Status::invalid_argument(
+            "floor_prune_mode BOUNDED_SHARED returns rows without rerank candidates and \
+             cannot be combined with include_rerank_candidate",
+        ));
+    }
+    Ok(())
+}
+
+/// The mode the rows of a pruning request were found under. The look past
+/// each walk's end runs with a cap and without.
 fn floor_mode_run(asked: FloorPruneMode, cap_dropped: bool) -> FloorPruneMode {
     match asked {
+        FloorPruneMode::BoundedShared => FloorPruneMode::BoundedShared,
         FloorPruneMode::SeededCap if !cap_dropped => FloorPruneMode::SeededCap,
         _ => FloorPruneMode::LocalOnly,
     }
 }
 
+/// A response's `hits`: the top k, and under `BOUNDED_SHARED` its ranks and
+/// the tagged rows beside it.
+fn response_hits(
+    filters: &RequestFilters,
+    hits: Vec<ScoredHit>,
+    opportunistic: Vec<ScoredHit>,
+) -> Vec<ScoredHit> {
+    if filters.floor_prune_mode == FloorPruneMode::BoundedShared {
+        super::opportunistic::ranked(hits, opportunistic)
+    } else {
+        hits
+    }
+}
+
 /// The unary fan-out's response: hits plus the shards' summed scan stats.
-fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResponse {
+fn unary_search_response(
+    request_id: String,
+    result: FanoutResult,
+    filters: &RequestFilters,
+) -> SearchResponse {
     let (segments_total, segments_skipped) =
         result
             .shard_stats
@@ -390,7 +430,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         segments_total,
         segments_skipped,
         request_id,
-        hits: result.hits,
+        hits: response_hits(filters, result.hits, result.opportunistic),
         groups: Vec::new(),
         chunk_floor: 0.0,
         parents_colocated: result.parents_colocated,
@@ -490,3 +530,7 @@ impl CoordinatorServiceImpl {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "rpc_query_tests.rs"]
+mod tests;

@@ -99,6 +99,7 @@ fn build_stream_options<'a>(
     if let Some(floor) = start.prune_floor {
         options = options.with_prune_floor(floor);
     }
+    options.opportunistic_hops = start.max_opportunistic_hops.map(|hops| hops as usize);
     let mut floor_now = f32::NEG_INFINITY;
     if share_floors {
         if let Some(f) = start.initial_floor {
@@ -146,7 +147,11 @@ fn pack_stream_batch(
             identities.push(snapshot.identity(slot as u32).unwrap_or_default());
         }
     }
-    StreamSearchBatch { hits, identities }
+    StreamSearchBatch {
+        hits,
+        identities,
+        opportunistic: batch.opportunistic,
+    }
 }
 
 pub(super) fn poll_stream_control(

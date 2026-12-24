@@ -223,6 +223,7 @@ pub(super) fn run_exact_fp32_shard_scan(
         acc.heap.iter().map(|h| h.slot),
     );
     Ok(DonePayload {
+        opportunistic: Vec::new(),
         hits: acc.heap.into_iter().map(|h| (h.slot, h.score, 0)).collect(),
         stats: acc.stats,
         identities,

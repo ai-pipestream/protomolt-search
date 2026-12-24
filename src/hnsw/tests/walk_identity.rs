@@ -341,6 +341,7 @@ fn regime_digest(fx: &Pinned, regime: &Regime, ends: &mut Vec<Walk>) -> u64 {
             gate: 8,
             slack_per_norm: kernel_dot_slack_per_norm(fx.dim, q),
             opportunistic_hops: None,
+            defer_opportunistic: false,
         };
         for &ef in regime.efs {
             tape.floor = floor.unwrap_or(f32::NEG_INFINITY);

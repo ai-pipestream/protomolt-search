@@ -22,6 +22,7 @@ fn parent_row(id: u64) -> StreamSearchResponse {
     reply(Payload::Batch(StreamSearchBatch {
         hits,
         identities: Vec::new(),
+        ..Default::default()
     }))
 }
 

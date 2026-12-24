@@ -73,7 +73,7 @@ fn a_pass_in_which_a_graph_walk_ended_at_the_floor_or_on_patience_does_not_stand
 /// A pass over `N` shards whose terminal replies are `replies`, with the
 /// raises its copies recorded.
 fn pass<const N: usize>(replies: Vec<ShardReply>, raised: [Raised; N]) -> ShardDispatch {
-    let (done_tx, done_rx) = mpsc::channel(replies.len());
+    let (done_tx, done_rx) = mpsc::channel(replies.len().max(1));
     let active = replies.len();
     for reply in replies {
         done_tx.try_send(reply).expect("room for every reply");
@@ -96,6 +96,35 @@ fn pass<const N: usize>(replies: Vec<ShardReply>, raised: [Raised; N]) -> ShardD
         answered_by: AnsweredBy::new(),
         stage: QueryStage::Dense,
     }
+}
+
+/// A tagged row takes its place beside the answer only where the request
+/// bounded the work that finds one.
+#[test]
+fn an_opportunistic_row_nobody_asked_for_fails_the_query() {
+    let tagged = ScoredHit {
+        vector_id: 7,
+        score: 0.7,
+        opportunistic: true,
+        ..Default::default()
+    };
+    let answers = || {
+        let (shard, _, answer) = answered(0, &[0.9, 0.5], (0, 0));
+        let mut done = answer.done;
+        done.opportunistic_hits = vec![tagged.clone()];
+        vec![(shard, 0.0, done)]
+    };
+    let scan = || pass(Vec::new(), [Raised::default()]);
+    let unbounded = RequestFilters::default();
+    let refused = best_rows(scan(), answers(), 2, &unbounded).err().unwrap();
+    assert_eq!(refused.code(), tonic::Code::Internal);
+    let bounded = RequestFilters {
+        max_opportunistic_hops: Some(4),
+        ..Default::default()
+    };
+    let answer = best_rows(scan(), answers(), 2, &bounded).unwrap();
+    assert_eq!(answer.hits.len(), 2);
+    assert_eq!(answer.opportunistic, [tagged]);
 }
 
 /// Shard 0 answers 0.9 and 0.5 through its primary. Shard 1's primary

@@ -1622,6 +1622,13 @@ message StartShardSearch {
   // returned rows. Absent = none. Requires `floor_prune = true`; a NaN or
   // infinite value is refused.
   optional float prune_floor = 25;
+  // How many more candidates each layer-0 walk may expand after its
+  // deterministic end, looking for rows the pruning skipped. What it finds
+  // is tagged `opportunistic` and reported apart. Absent = none. Requires
+  // `floor_prune = true`; 0 is refused, and so are `collapse_parents`,
+  // `exact_fp32_scan` and `include_rerank_candidate`, which do not carry
+  // the tag.
+  optional uint32 max_opportunistic_hops = 27;
   // When true, each returned ScoredHit carries inline stored text, lineage,
   // and stored sentence spans so Stage-2 reranking and highlighting run in a
   // single retrieval pass without a follow-up GetDocuments RPC (#105).
@@ -1710,6 +1717,11 @@ message SearchShardDone {
   // held at `rows_since` and does not name here is still live, under the
   // same id. Absent proves nothing.
   RowsRetired rows_retired = 10;
+  // The rows found past the deterministic end of this shard's walks
+  // (`StartShardSearch.max_opportunistic_hops`), each tagged
+  // `opportunistic`, score descending, ties by vector id. None of them is
+  // in `hits`, and no floor this shard published counts them.
+  repeated ScoredHit opportunistic_hits = 11;
 }
 
 // The rows of one shard that were deleted or replaced between two reads.
@@ -1818,6 +1830,15 @@ message ScoredHit {
   DocumentIdentity identity = 4;
   // Present when requested via `include_rerank_candidate`.
   RerankCandidatePayload rerank_candidate = 5;
+  // Found by the bounded extra work a walk does past its deterministic end
+  // (`max_opportunistic_hops`), so whether the row is here can depend on
+  // timing. Rows without the tag are the answer the request gets on every
+  // run.
+  bool opportunistic = 6;
+  // On `SearchResponse.hits` under FLOOR_PRUNE_MODE_BOUNDED_SHARED, the
+  // row's place, from 1, among the untagged rows; 0 on an `opportunistic`
+  // row and everywhere else.
+  uint32 baseline_rank = 7;
 }
 
 // One message on the client-to-shard leg of `StreamSearch`.
@@ -1923,6 +1944,9 @@ message StartStreamSearch {
   optional uint32 floor_clamp_min = 18;
   // As `StartShardSearch.prune_floor`.
   optional float prune_floor = 28;
+  // As `StartShardSearch.max_opportunistic_hops`; the rows arrive in
+  // batches tagged `StreamSearchBatch.opportunistic`.
+  optional uint32 max_opportunistic_hops = 31;
   // When true, `StreamIdentity` responses also carry `rerank_candidate` for
   // each selected winner (#105).
   bool include_rerank_candidate = 19;
@@ -2071,6 +2095,11 @@ message StreamSearchBatch {
   // no imported identity. A receiver can therefore keep a row and its
   // identity from a shard whose stream never reaches its summary.
   repeated DocumentIdentity identities = 2;
+  // Every row of this batch was found past the deterministic end of the
+  // walk that scored it (`StartStreamSearch.max_opportunistic_hops`). A
+  // receiver keeps such rows apart: they take no place in a top k and
+  // raise no floor. A node sends all its untagged rows first.
+  bool opportunistic = 3;
 }
 
 // What the scan did; terminal message of a `StreamSearch` stream.
@@ -2483,8 +2512,9 @@ message InstallSnapshotFromRequest {
 // Which deterministic floor an HNSW walk may prune against when
 // `floor_prune = true` (docs/hnsw.md, "Shared floor pruning"). In every mode
 // the floor other shards raise while the search runs only filters which rows
-// a shard sends back: it never changes which rows a walk reaches, so the same
-// request returns the same rows on every run.
+// a shard sends back: it never changes which rows a walk reaches before its
+// deterministic end, so the same request returns the same rows on every run,
+// apart from rows tagged `opportunistic`.
 enum FloorPruneMode {
   // The same as FLOOR_PRUNE_MODE_LOCAL_ONLY.
   FLOOR_PRUNE_MODE_UNSPECIFIED = 0;
@@ -2504,6 +2534,15 @@ enum FloorPruneMode {
   // partial results are not allowed. The cap is a row floor: refused with
   // `collapse_parents` and with an exact fp32 scan.
   FLOOR_PRUNE_MODE_SEEDED_CAP = 2;
+  // SEEDED_CAP, then a bounded look past each walk's deterministic end for
+  // rows the pruning skipped. `hits` holds exactly the SEEDED_CAP rows,
+  // ranked by `baseline_rank`, plus every row the extra work found that
+  // scores at or above the last of them, tagged `opportunistic`, in one
+  // list by score. Dropping the tagged rows leaves the SEEDED_CAP answer.
+  // Which tagged rows arrive can depend on timing. Requires
+  // `max_opportunistic_hops`; refused where SEEDED_CAP is, and with
+  // `include_rerank_candidate`.
+  FLOOR_PRUNE_MODE_BOUNDED_SHARED = 3;
 }
 
 message SearchRequest {
@@ -2567,8 +2606,13 @@ message SearchRequest {
   // rows a shard is expected to give the answer with a wide margin (`gateK`),
   // and never past `k`. Deeper finds more of the best rows and takes longer;
   // at `k` a shard is searched as deep as LOCAL_ONLY searches it. At least
-  // 100, which absent means. Requires `floor_prune_mode = SEEDED_CAP`.
+  // 100, which absent means. Requires SEEDED_CAP or
+  // BOUNDED_SHARED.
   optional uint32 seed_depth_percent = 27;
+  // The most candidates each walk may expand past its deterministic end.
+  // Required, and at least 1, with BOUNDED_SHARED; refused with any other
+  // mode.
+  optional uint32 max_opportunistic_hops = 28;
   // Requests inline Stage-1 `RerankCandidatePayload` on each returned `ScoredHit`
   // so coordinator Stage-2 reranking and highlighting run in a single pass (#105).
   bool include_rerank_candidate = 17;
@@ -2603,7 +2647,9 @@ message SearchResponse {
   // Echoes `SearchRequest.request_id` (or the assigned one).
   string request_id = 1;
   // Global top-k: score descending, ties broken by stable vector id. Fewer
-  // than k entries when the whole corpus holds fewer than k vectors.
+  // than k entries when the whole corpus holds fewer than k vectors. Only
+  // FLOOR_PRUNE_MODE_BOUNDED_SHARED adds rows beyond the k, each tagged
+  // `opportunistic`.
   repeated ScoredHit hits = 2;
   // Document-mode only (`collapse_parents` on a coordinator running the
   // streaming path): one group per returned parent, parallel to `hits`
@@ -2663,10 +2709,12 @@ message SearchResponse {
   repeated ShardQueryStats shard_stats = 16;
   // The mode the returned rows were found under, for a request with
   // `floor_prune = true`; UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
-  // a SEEDED_CAP request was dropped (below). SEEDED_CAP says the seed pass
-  // ran, not that it found the `k` rows a cap needs.
+  // a SEEDED_CAP request was dropped (below). A BOUNDED_SHARED request keeps
+  // its name then: it still looks past the end of each walk. SEEDED_CAP says
+  // the seed pass ran, not that it found the `k` rows a cap needs.
   FloorPruneMode floor_prune_mode = 17;
-  // True when a SEEDED_CAP request ran its main pass again without a cap.
+  // True when a SEEDED_CAP or BOUNDED_SHARED request ran its main pass again
+  // without a cap.
   // The seed pass's rows hold for the shard copy and the rows they were read
   // from (`SearchShardDone.rows_version`). Rows that were deleted or replaced
   // since are set aside. The cap is dropped when a shard cannot account for
@@ -2674,8 +2722,8 @@ message SearchResponse {
   // it was lost. It is also dropped when `k` rows at or over it cannot be
   // shown twice (below).
   bool seeded_cap_dropped = 18;
-  // True when a SEEDED_CAP request ran its main pass a second time under a
-  // lower cap: rows went away between the passes, and fewer than `k` of the
+  // True when a SEEDED_CAP or BOUNDED_SHARED request ran its main pass a
+  // second time under a lower cap: rows went away between the passes, and fewer than `k` of the
   // others scored at or over the first cap, so a row it pruned could have
   // belonged in the answer. The second cap was measured on the seed rows that
   // were left.
