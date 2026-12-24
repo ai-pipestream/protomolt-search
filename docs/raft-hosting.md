@@ -188,7 +188,12 @@ library a validated image only (`RaftTransportService::stage`,
   reads the core's current vote through its request queue, rather than a
   cached reply or the metrics watch. Conflicting bytes or identity do
   not reuse the receipt, and a transfer restarted at offset zero must
-  validate its received bytes again. A retry waits at most the existing
+  validate its received bytes again. If a snapshot with the same metadata
+  is already installed, that is their length and digest only: bytes with
+  the digest its id names are the bytes whose content was checked then,
+  and the copy is neither synced nor installed. A
+  sender that missed the answer is thus not made to wait for a long check
+  each time it starts over. A retry waits at most the existing
   `snapshot_idle_timeout_ms`; a failed or discarded receive records no
   successful installation, and leaves the receipt of an installation
   before it in force. This does not bypass OpenRaft's own safe

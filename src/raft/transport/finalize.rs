@@ -17,17 +17,20 @@ struct Finalizer {
     completion: Arc<SnapshotCompletion>,
     /// How often a step still under way is logged.
     report_every: Duration,
+    /// An image of this snapshot is installed already.
+    installed: bool,
 }
 
 impl RaftTransportService {
     /// Begin the finalization of a claimed image. The completion records its
     /// outcome, for the call that brought the final chunk and for its
-    /// retries.
+    /// retries. `installed`: see [`ClaimedReceive::verify_and_into_snapshot`].
     pub(super) fn finalize(
         &self,
         claimed: ClaimedReceive,
         meta: SnapshotMeta<NodeId, BasicNode>,
         vote: openraft::Vote<NodeId>,
+        installed: bool,
     ) -> Arc<SnapshotCompletion> {
         let completion = Arc::new(SnapshotCompletion::new());
         let finalizer = Finalizer {
@@ -36,6 +39,7 @@ impl RaftTransportService {
             staging: Arc::clone(&self.staging),
             completion: Arc::clone(&completion),
             report_every: self.idle,
+            installed,
         };
         tokio::spawn(finalizer.run(claimed, meta, vote));
         completion
@@ -99,12 +103,12 @@ impl Finalizer {
         claimed: ClaimedReceive,
         meta: SnapshotMeta<NodeId, BasicNode>,
     ) -> Result<SnapshotFile, Status> {
-        let staging = Arc::clone(&self.staging);
-        tokio::task::spawn_blocking(move || claimed.verify_and_into_snapshot(&staging, &meta))
-            .await
-            .map_err(|error| {
-                Status::internal(format!("snapshot verification task failed: {error}"))
-            })?
+        let (staging, installed) = (Arc::clone(&self.staging), self.installed);
+        tokio::task::spawn_blocking(move || {
+            claimed.verify_and_into_snapshot(&staging, &meta, installed)
+        })
+        .await
+        .map_err(|error| Status::internal(format!("snapshot verification task failed: {error}")))?
     }
 
     /// Hand a validated image to the library. It applies its own term and

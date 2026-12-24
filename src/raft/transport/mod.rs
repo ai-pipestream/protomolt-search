@@ -184,6 +184,12 @@ impl FinalReceipts {
         (receipt.chunk == *chunk).then_some(&receipt.completion)
     }
 
+    /// This member installed the snapshot `meta` names.
+    fn has_installed(&self, meta: &SnapshotMeta<NodeId, BasicNode>) -> bool {
+        let mut receipts = self.latest.iter().chain(&self.installed);
+        receipts.any(|receipt| receipt.chunk.meta == *meta && receipt.completion.succeeded())
+    }
+
     /// The finalization of the snapshot `rpc` belongs to is under way.
     fn finalizing(&self, from: NodeId, rpc: &InstallSnapshotRequest<ControlRaft>) -> bool {
         self.latest.as_ref().is_some_and(|receipt| {

@@ -105,6 +105,19 @@ impl Seeding {
         answer.map(|_| ())
     }
 
+    /// Send the whole image, each chunk as `change` leaves it.
+    async fn send_image(
+        &self,
+        change: impl Fn(&mut RaftInstallSnapshotRequest),
+    ) -> Result<(), tonic::Status> {
+        for offset in (0..self.image.len()).step_by(raft_kit::CHUNK_BYTES) {
+            let mut chunk = self.chunk(offset);
+            change(&mut chunk);
+            self.send(chunk).await?;
+        }
+        Ok(())
+    }
+
     /// Send the whole image, and go away once its finalization has reached
     /// `gate` and the member has dropped the call.
     async fn send_and_leave(&self, gate: impl std::future::Future<Output = ()>) {
@@ -204,6 +217,44 @@ async fn a_member_that_verifies_longer_than_a_chunk_may_take_is_seeded() {
     assert!(!member.awaiting_snapshot().unwrap());
     assert!(raft_kit::core_running(member));
     seeding.cluster.shutdown().await;
+}
+
+/// A sender that missed the answer begins an installed snapshot again. Its
+/// content was checked then, and checking it again could outlast the sender
+/// again, without end. Bytes that match the digest in the snapshot's id are
+/// those already checked; other bytes are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_copy_of_an_installed_image_is_answered_after_its_digest() {
+    let _serial = serial();
+    let seeding = Seeding::new("second-copy").await;
+    seeding.send_image(|_| {}).await.unwrap();
+    let held = seeding.member().arm_snapshot_verify_gate();
+    let second = seeding.send_image(|_| {}).await;
+    second.expect("its content is not checked again");
+
+    for changed_chunk in [0, seeding.final_chunk().offset] {
+        let changed = seeding.send_image(|chunk| {
+            if chunk.offset == changed_chunk {
+                chunk.data[0] ^= 1;
+            }
+        });
+        let refused = changed.await.expect_err("one byte differs");
+        assert_eq!(refused.code(), Code::DataLoss, "{refused}");
+        assert!(refused.message().contains("digest differs"), "{refused}");
+    }
+
+    // The same bytes under other metadata: what they hold is compared with
+    // it.
+    held.release();
+    let other_membership = seeding.send_image(|chunk| {
+        let meta = chunk.meta.as_mut().unwrap();
+        meta.membership.as_mut().unwrap().log_id = None;
+    });
+    let refused = other_membership
+        .await
+        .expect_err("the image holds another membership");
+    assert!(refused.message().contains("membership"), "{refused}");
+    seeding.assert_installed().await;
 }
 
 /// A check that nobody waits for does not hold up a shutdown, and what it

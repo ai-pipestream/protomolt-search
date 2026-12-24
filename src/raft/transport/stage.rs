@@ -52,11 +52,13 @@ impl RaftTransportService {
     /// One transfer at a time: a chunk of another id from the same peer or
     /// under a higher vote supersedes the transfer in progress, an idle
     /// transfer is dropped, and anything else waits. The final chunk of a
-    /// transfer as long as announced starts its finalization.
-    pub(super) async fn stage(
+    /// transfer as long as announced starts its finalization, which
+    /// `installed` is for.
+    async fn stage(
         &self,
         from: NodeId,
         rpc: InstallSnapshotRequest<ControlRaft>,
+        installed: bool,
     ) -> Result<Staged, Status> {
         let announced = self.check_announced(from, &rpc)?;
         let now = std::time::Instant::now();
@@ -86,6 +88,7 @@ impl RaftTransportService {
             claimed,
             complete.meta,
             complete.vote,
+            installed,
         )))
     }
 
@@ -286,7 +289,7 @@ impl RaftTransportService {
                 )));
             }
             drop(receipts);
-            return self.stage(from, rpc).await;
+            return self.stage(from, rpc, false).await;
         };
         if let Some(completion) = receipts.of(&chunk) {
             let restarted = self.transfer.lock().await.as_ref().is_some_and(|active| {
@@ -296,7 +299,8 @@ impl RaftTransportService {
                 return Ok(Staged::Replay(Arc::clone(completion)));
             }
         }
-        let staged = self.stage(from, rpc).await?;
+        let installed = receipts.has_installed(&rpc.meta);
+        let staged = self.stage(from, rpc, installed).await?;
         if let Staged::Finalizing(completion) = &staged {
             receipts.begin(FinalReceipt {
                 chunk,

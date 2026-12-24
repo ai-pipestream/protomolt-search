@@ -121,16 +121,25 @@ impl tokio::io::AsyncSeek for SnapshotFile {
 }
 
 impl ClaimedReceive {
+    /// The claimed image as a snapshot for the Raft core, once it passed
+    /// every check. If an image of this very `meta` is `installed` already,
+    /// one with the bytes the meta names holds nothing new: the core is
+    /// asked only to answer, and installs it no second time. Its content is
+    /// then neither checked again nor made durable, and it is not marked
+    /// verified, so an installation would start with the whole check.
     pub(crate) fn verify_and_into_snapshot(
         mut self,
         staging: &SnapshotStaging,
         meta: &SnapshotMeta<NodeId, BasicNode>,
+        installed: bool,
     ) -> Result<SnapshotFile, Status> {
-        self.file
-            .sync_all()
-            .map_err(|error| Status::internal(format!("snapshot receive: {error}")))?;
-        staging.verify(&self.receive.receive.dir, meta)?;
-        self.receive.receive.verified = Some(meta.snapshot_id.clone());
+        let dir = &self.receive.receive.dir;
+        if installed {
+            staging.verify_bytes(dir, meta)?;
+        } else {
+            staging.verify(dir, meta)?;
+            self.receive.receive.verified = Some(meta.snapshot_id.clone());
+        }
         Ok(SnapshotFile {
             file: tokio::fs::File::from_std(self.file),
             receive: Some(self.receive),
