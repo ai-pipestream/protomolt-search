@@ -16,6 +16,7 @@ use super::columns::{
     merge_analysis_fingerprint, validate_text_field_names, ColumnKind, ColumnSet, StoredBinding,
     StoredDerived,
 };
+use super::parent_rows::LineageColumn;
 #[cfg(doc)]
 use super::Bm25Index;
 use super::{DocLineage, Posting};
@@ -88,7 +89,7 @@ pub struct Bm25Store {
     pub(in crate::postings) texts: Vec<Option<String>>,
     /// Per-document lineage, parallel to `texts` (`None` when the
     /// document was ingested without lineage).
-    pub(in crate::postings) lineages: Vec<Option<DocLineage>>,
+    pub(in crate::postings) lineages: LineageColumn,
     /// Per-document typed column tables and inline binding/derived metadata.
     pub(in crate::postings) columns: ColumnSet,
     sources: crate::source_archive::SourceArchive,
@@ -99,7 +100,7 @@ impl Default for Bm25Store {
         Self {
             fields: vec![FieldStore::new("body")],
             texts: Vec::new(),
-            lineages: Vec::new(),
+            lineages: LineageColumn::default(),
             columns: ColumnSet::default(),
             sources: Default::default(),
         }
@@ -172,7 +173,7 @@ impl Bm25Store {
         Self {
             fields: names.iter().map(|n| FieldStore::new(n)).collect(),
             texts: Vec::new(),
-            lineages: Vec::new(),
+            lineages: LineageColumn::default(),
             columns: ColumnSet::default(),
             sources: Default::default(),
         }
@@ -350,6 +351,11 @@ impl Bm25Store {
 
     /// The lineage of a document, if it was ingested with one.
     pub fn lineage(&self, doc_id: u32) -> Option<DocLineage> {
-        self.lineages.get(doc_id as usize).copied().flatten()
+        self.lineages.get(doc_id as usize)
+    }
+
+    /// The rows whose lineage names `parent`, ascending.
+    pub fn parent_rows(&self, parent: u64) -> &[u32] {
+        self.lineages.parent_rows(parent)
     }
 }

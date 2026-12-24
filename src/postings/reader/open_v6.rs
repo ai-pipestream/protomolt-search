@@ -69,6 +69,7 @@ impl Bm25Reader {
             derived: cols.derived,
             source_section: cols.source_section,
             lineage_index: std::sync::OnceLock::new(),
+            parent_index: std::sync::OnceLock::new(),
             integrity: table,
             facet_rows: std::sync::OnceLock::new(),
             number_rows: SortedNumbers::default(),

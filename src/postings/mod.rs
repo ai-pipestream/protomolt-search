@@ -28,6 +28,7 @@ mod codec;
 mod columns;
 mod format;
 mod index;
+mod parent_rows;
 mod reader;
 mod section_writer;
 mod spill;

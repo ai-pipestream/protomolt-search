@@ -33,6 +33,14 @@ impl Bm25Shard {
         }
     }
 
+    /// Call `f` with every row whose lineage names `parent`, ascending.
+    pub(in crate::node) fn visit_parent_rows(&self, parent: u64, f: &mut dyn FnMut(u32)) {
+        match self {
+            Bm25Shard::Building(s) => s.parent_rows(parent).iter().for_each(|&row| f(row)),
+            Bm25Shard::Segmented(g) => g.visit_parent_rows(parent, f),
+        }
+    }
+
     pub(in crate::node) fn doc_count(&self) -> u64 {
         match self {
             Bm25Shard::Building(s) => s.doc_count(),

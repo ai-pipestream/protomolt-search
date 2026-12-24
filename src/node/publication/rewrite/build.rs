@@ -117,20 +117,22 @@ impl Cut {
             field.check_positions().map_err(failure)?;
             field.check_sentences().map_err(failure)?;
         }
-        self.store.add_document_with_lineage(
-            id,
-            std::mem::take(&mut doc.text),
-            AnalyzedDoc {
-                fields: row.fields,
-                ..Default::default()
-            },
-            doc.lineage.take().map(|l| crate::postings::DocLineage {
-                parent_id: l.parent_id,
-                group_id: l.group_id,
-                span_start: l.span_start,
-                span_end: l.span_end,
-            }),
-        );
+        self.store
+            .try_add_document_with_lineage(
+                id,
+                std::mem::take(&mut doc.text),
+                AnalyzedDoc {
+                    fields: row.fields,
+                    ..Default::default()
+                },
+                doc.lineage.take().map(|l| crate::postings::DocLineage {
+                    parent_id: l.parent_id,
+                    group_id: l.group_id,
+                    span_start: l.span_start,
+                    span_end: l.span_end,
+                }),
+            )
+            .map_err(failure)?;
         restore_values(&mut self.store, id, &doc, tables)?;
         if let Some((field, span)) = row.span {
             self.store
