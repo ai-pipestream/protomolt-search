@@ -8,7 +8,7 @@ use pipestream_search::pb::ShardReplicaState;
 
 const S1_SLOT_OFFSET: u64 = 1 << 20;
 
-fn key_hash(i: usize) -> u64 {
+pub(super) fn key_hash(i: usize) -> u64 {
     stable_routing_hash(format!("case-{i}").as_bytes())
 }
 
@@ -33,17 +33,17 @@ fn shard_of(i: usize) -> usize {
     usize::from(key_hash(i) > ranges()[0].1)
 }
 
-/// Two configured shards on one node, the coordinator over both, the
-/// plane, and the node's agent.
-struct Fleet {
+/// Configured shards on one node, the coordinator over them, the plane,
+/// and the node's agent.
+pub(super) struct Fleet {
     nodes: Vec<NodeServiceImpl>,
-    addrs: Vec<String>,
+    pub(super) addrs: Vec<String>,
     coordinator: CoordinatorServiceImpl,
-    control_addr: String,
-    agent: NodeAgent,
+    pub(super) control_addr: String,
+    pub(super) agent: NodeAgent,
 }
 
-async fn open_shard(index_path: PathBuf, slot_offset: u64) -> (NodeServiceImpl, String) {
+pub(super) async fn open_shard(index_path: PathBuf, slot_offset: u64) -> (NodeServiceImpl, String) {
     let node = NodeServiceImpl::open(
         NodeConfig {
             slot_offset,
@@ -69,22 +69,34 @@ async fn open_shard(index_path: PathBuf, slot_offset: u64) -> (NodeServiceImpl, 
 /// The fleet with documents `0..DOCS` flushed on the shards their keys
 /// route to. The plane splits a primary above `split_rows` rows.
 async fn two_shard_fleet(dir: &std::path::Path, split_rows: u64) -> Fleet {
-    let (node0, addr0) = open_shard(dir.join("a/s0/shard"), 0).await;
-    let (node1, addr1) = open_shard(dir.join("a/s1/shard"), S1_SLOT_OFFSET).await;
-    let addrs = vec![addr0, addr1];
+    let shards = vec![
+        open_shard(dir.join("a/s0/shard"), 0).await,
+        open_shard(dir.join("a/s1/shard"), S1_SLOT_OFFSET).await,
+    ];
     for i in 0..DOCS {
-        ingest_keyed(&addrs[shard_of(i)], i).await.unwrap();
+        ingest_keyed(&shards[shard_of(i)].1, i).await.unwrap();
     }
-    for addr in &addrs {
+    for (_, addr) in &shards {
         client(addr).await.flush(FlushRequest {}).await.unwrap();
     }
+    fleet_of(dir, shards, &ranges(), split_rows).await
+}
+
+/// The fleet of `shards`, named `s0`, `s1` and so on, with their `ranges`.
+pub(super) async fn fleet_of(
+    dir: &std::path::Path,
+    shards: Vec<(NodeServiceImpl, String)>,
+    ranges: &[(u64, u64)],
+    split_rows: u64,
+) -> Fleet {
+    let (nodes, addrs): (Vec<_>, Vec<_>) = shards.into_iter().unzip();
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
         .with_topology_generation(1)
-        .with_hot_topology(ranges().into_iter().map(Some).collect())
+        .with_hot_topology(ranges.iter().copied().map(Some).collect())
         .unwrap();
     let policy = ControlPolicy {
         lease_ms: 60_000,
@@ -102,12 +114,14 @@ async fn two_shard_fleet(dir: &std::path::Path, split_rows: u64) -> Fleet {
     let control_addr =
         serve_control(ClusterControlService::new(plane).with_coordinator(coordinator.clone()))
             .await;
-    let nodes = vec![node0, node1];
-    let served = ["s0", "s1"]
-        .into_iter()
-        .zip(nodes.iter().zip(&addrs).zip(ranges()))
-        .map(|(id, ((node, addr), range))| {
-            ServedShard::configured(id, node.clone(), addr.clone(), Some(range))
+    let served = nodes
+        .iter()
+        .zip(&addrs)
+        .zip(ranges)
+        .enumerate()
+        .map(|(i, ((node, addr), range))| {
+            let id = format!("s{i}");
+            ServedShard::configured(&id, node.clone(), addr.clone(), Some(*range))
         })
         .collect();
     let agent = NodeAgent::new(agent_config(dir, &control_addr, &addrs[0]), served);
@@ -120,7 +134,7 @@ async fn two_shard_fleet(dir: &std::path::Path, split_rows: u64) -> Fleet {
     }
 }
 
-fn primaries(plan: &ClusterPlan, prefix: &str) -> Vec<ShardReplicaState> {
+pub(super) fn primaries(plan: &ClusterPlan, prefix: &str) -> Vec<ShardReplicaState> {
     let mut found: Vec<_> = plan
         .replicas
         .iter()

@@ -110,6 +110,27 @@ async fn a_vector_that_is_not_of_the_waiting_document_is_refused() {
     );
 }
 
+/// Both keys route to the one child. It would log the two parts of the row
+/// under different keys, and no reshard of the child could place the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_whose_parts_have_different_keys_is_refused() {
+    let child = Shard::start("two-keys").await;
+    let state = empty_reshard("unused", &[&child.addr]);
+    let vector_of_another_key = wal_record::Op::AddVectors(LoggedAddVectors {
+        first_id: 0,
+        batch: Some(vector(0)),
+        stable_routing_keys: vec![key(1)],
+    });
+    let records = vec![add_document(0), vector_of_another_key];
+    let refusal = round(&state, records, 1).await.unwrap_err();
+    assert!(
+        refusal.contains("the vector at id 0") && refusal.contains("different stable keys"),
+        "{refusal}"
+    );
+    let health = health_of(&child.addr, "child").await.unwrap();
+    assert_eq!((health.num_vectors, health.document_slots), (0, 0));
+}
+
 /// Here no other row shows it: each child gets a row of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_row_whose_parts_go_to_two_children_is_refused() {
