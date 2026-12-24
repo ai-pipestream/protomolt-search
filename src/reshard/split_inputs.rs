@@ -214,6 +214,9 @@ pub(super) fn distribute(
         if let Some(row) = replay.retained.remove(&id) {
             child.retained.insert(id, row);
         }
+        if let Some(span) = replay.spans.remove(&id) {
+            child.spans.insert(id, span);
+        }
         if let Some(key) = key {
             child.stable_keys.insert(id, key.clone());
         }
