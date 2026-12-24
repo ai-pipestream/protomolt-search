@@ -31,9 +31,26 @@ An append retry with the same segment id verifies its generation, positional
 range, backend, partition metadata, and hashes of both its source and published
 artifacts. It then republishes the same manifest to reaffirm durability,
 without adding duplicate rows or advancing the epoch. Changed content refuses.
-An existing staged directory absent from the manifest requires recovery; it
-is never adopted on its name alone. Compaction recovery continues to use its
-commit marker and rollback protocol.
+Compaction recovery continues to use its commit marker and rollback
+protocol.
+
+A process that dies between staging a segment and publishing it leaves a
+directory the manifest does not name: under the segment's id, or under a
+private name (`.tmp-<id>-<pid>-<generation>`) before the rename. It is never
+adopted: the next append or row update that writes the id removes it, logs
+its path and stages the segment anew from its own rows. It does so only for a
+directory that nothing refers to:
+
+- the manifest on disk is the one this catalog holds, belongs to the owner
+  that is writing, and does not name the segment;
+- the manifest copy a compaction cutover keeps for its rollback, where there
+  is one, does not name it either;
+- no running write is staging it. A write locks the directory it stages from
+  its creation until the manifest names it or the write gives up. The lock
+  goes with its process, and every process on the machine sees it.
+
+Otherwise the write refuses, naming the directory and the reason, and removes
+nothing. So does one that finds something other than a directory there.
 
 These guarantees concern segment publication. They do not yet publish a
 logical document version and all its projected rows as one transaction.

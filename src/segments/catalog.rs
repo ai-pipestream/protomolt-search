@@ -195,25 +195,22 @@ impl SegmentCatalog {
             .update
             .lock()
             .map_err(|_| "segment update lock poisoned".to_string())?;
-        self.check_disk_identity()?;
+        self.check_source_owner(None)?;
         validate_segment_id(source.segment_id)?;
         if Self::segment_dir(&self.root, source.segment_id).exists() {
-            let manifest = Self::read_manifest(&self.root)?.ok_or_else(|| {
-                "existing staged segment is not published; recovery is required".to_string()
-            })?;
-            let held = manifest
+            let manifest = Self::read_manifest(&self.root)?.unwrap_or_default();
+            let published = manifest
                 .segments
                 .iter()
-                .find(|segment| segment.segment_id == source.segment_id)
-                .ok_or_else(|| {
-                    "existing staged segment is not published; recovery is required".to_string()
-                })?;
-            verify_retry_source(&self.root, &source, held)?;
-            // Reaffirm durability even if the first attempt failed after rename.
-            // Opening reuses unchanged segments and validates any newly adopted ones.
-            return self.publish(manifest);
+                .find(|segment| segment.segment_id == source.segment_id);
+            if let Some(held) = published {
+                verify_retry_source(&self.root, &source, held)?;
+                // Reaffirm durability even if the first attempt failed after rename.
+                // Opening reuses unchanged segments and validates any newly adopted ones.
+                return self.publish(manifest);
+            }
         }
-        let metadata = stage_segment(&self.root, source)?;
+        let (metadata, _claim) = stage_over_leftovers(&self.root, source)?;
         let current = self.snapshot();
         let mut manifest = current.published_manifest();
         manifest.epoch = manifest

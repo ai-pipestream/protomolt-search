@@ -86,11 +86,19 @@ pub(super) fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<(
             .and_then(|_| file.sync_all())
             .map_err(|error| format!("write {}: {error}", temp.display()))?;
     }
+    #[cfg(test)]
+    let set = path.file_name().is_some_and(|name| name == SET_FILE);
+    #[cfg(test)]
+    if set {
+        write_steps::reached(write_steps::Step::ManifestWritten);
+    }
     std::fs::rename(&temp, path).map_err(|error| format!("replace {}: {error}", path.display()))?;
     #[cfg(test)]
-    if path.file_name().is_some_and(|name| name == SET_FILE)
-        && FAIL_SET_SYNC.with(|fail| fail.replace(false))
-    {
+    if set {
+        write_steps::reached(write_steps::Step::ManifestRenamed);
+    }
+    #[cfg(test)]
+    if set && FAIL_SET_SYNC.with(|fail| fail.replace(false)) {
         return Err("injected directory sync failure after manifest rename".into());
     }
     std::fs::File::open(parent)

@@ -8,7 +8,8 @@ use super::*;
 /// A compaction stages its dense outputs this way while the live set
 /// keeps serving. On any failure every directory
 /// this call created is removed. A source whose directory already exists
-/// refuses by name rather than adopting it.
+/// refuses by name rather than adopting it. No claim outlasts the call: the
+/// caller's commit marker, not a later append, removes outputs it leaves.
 pub fn stage_segments(
     root: &Path,
     sources: Vec<SegmentSource<'_>>,
@@ -18,7 +19,7 @@ pub fn stage_segments(
     let mut staged = Vec::with_capacity(sources.len());
     for source in sources {
         match stage_segment(root, source) {
-            Ok(metadata) => staged.push(metadata),
+            Ok((metadata, _)) => staged.push(metadata),
             Err(error) => {
                 cleanup_staged(root, &staged);
                 return Err(error);
@@ -134,21 +135,32 @@ pub(super) fn verify_retry_source(
     Ok(())
 }
 
+/// Stage a segment whose place only a write that died can still occupy, and
+/// clear that first. The caller holds the catalog's update lock and has
+/// checked that this catalog's owner is the one writing.
+pub(super) fn stage_over_leftovers(
+    root: &Path,
+    source: SegmentSource<'_>,
+) -> Result<(SegmentMetadata, StageClaim), String> {
+    validate_segment_id(source.segment_id)?;
+    clear_leftovers(root, source.segment_id)?;
+    stage_segment(root, source)
+}
+
+/// Stage one segment under its final name. The caller keeps the claim until
+/// it has published the segment or removed it again.
 pub(super) fn stage_segment(
     root: &Path,
     source: SegmentSource<'_>,
-) -> Result<SegmentMetadata, String> {
+) -> Result<(SegmentMetadata, StageClaim), String> {
     validate_segment_id(source.segment_id)?;
     let final_dir = root.join("segments").join(source.segment_id);
     if final_dir.exists() {
         return Err(format!("segment {:?} already exists", source.segment_id));
     }
-    let temp_dir = root.join("segments").join(format!(
-        ".tmp-{}-{}-{}",
-        source.segment_id,
-        std::process::id(),
-        source.generation
-    ));
+    let temp_dir = root
+        .join("segments")
+        .join(private_stage(source.segment_id, source.generation));
     // Maintenance stages outside the publication fence. Another build may
     // already own this directory; only exclusive creation permits cleanup.
     std::fs::create_dir(&temp_dir).map_err(|error| {
@@ -157,11 +169,15 @@ pub(super) fn stage_segment(
             temp_dir.display()
         )
     })?;
+    let claim = StageClaim::take(&temp_dir)?
+        .ok_or_else(|| format!("another write took over {}", temp_dir.display()))?;
+    #[cfg(test)]
+    write_steps::reached(write_steps::Step::Made);
     let result = stage_into(root, &source, &temp_dir, &final_dir);
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
-    result
+    result.map(|metadata| (metadata, claim))
 }
 
 /// The artifact records of the copies in a private stage.
@@ -187,6 +203,8 @@ fn stage_into(
     final_dir: &Path,
 ) -> Result<SegmentMetadata, String> {
     let artifacts = copy_source_artifacts(source, temp_dir)?;
+    #[cfg(test)]
+    write_steps::reached(write_steps::Step::Copied);
     let images = open_staged_images(source, temp_dir)?;
     let multi_res = stage_retained(source, temp_dir, &images)?;
     let metadata = staged_metadata(source, artifacts, multi_res, &images)?;
@@ -194,6 +212,8 @@ fn stage_into(
     std::fs::File::open(temp_dir)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync stage {}: {error}", temp_dir.display()))?;
+    #[cfg(test)]
+    write_steps::reached(write_steps::Step::Recorded);
     std::fs::rename(temp_dir, final_dir).map_err(|error| {
         format!(
             "publish segment stage {} -> {}: {error}",
@@ -201,6 +221,8 @@ fn stage_into(
             final_dir.display()
         )
     })?;
+    #[cfg(test)]
+    write_steps::reached(write_steps::Step::Renamed);
     std::fs::File::open(root.join("segments"))
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync segment directory: {error}"))?;
