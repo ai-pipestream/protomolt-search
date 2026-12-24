@@ -345,6 +345,9 @@ pub(crate) mod segment_staging_hook {
         /// In any flush of the shard: once its rows are sealed, with no
         /// lock held.
         FlushSealed,
+        /// Of the rows that the log kept in a stop, once the documents are
+        /// back, before their vectors, with no lock held.
+        DocumentsBack,
     }
 
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;

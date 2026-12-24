@@ -78,6 +78,10 @@ impl Fixture {
         let mut guard = write_shard(&self.node.state);
         guard.wal.as_mut().expect("a logged shard").flush().unwrap();
         drop(guard);
+        self.reopened()
+    }
+
+    fn reopened(self) -> (NodeServiceImpl, PathBuf) {
         let config = self.config.clone();
         let directory = self.crash();
         (NodeServiceImpl::open(config, None).unwrap(), directory)
@@ -214,36 +218,41 @@ async fn the_seal_of_a_full_tail_leaves_a_row_open() {
     }
 }
 
+/// Rows in the snapshot and rows it lacks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_export_refuses_an_open_row_and_leaves_it() {
-    let fixture = Fixture::new();
-    let export = |name: &str| {
-        let repository = fixture.directory.join(name);
-        fixture.node.export_snapshot_blocking(&repository)
-    };
-    fixture.whole_row();
-    fixture.document();
-    export("two-documents-one-vector").unwrap_err();
-    fixture.vector().unwrap();
-    export("whole-rows").unwrap();
-    fixture.document();
-    let refused = export("one-document").unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(refused.message().contains("a Flush call"), "{refused}");
-    fixture.vector().unwrap();
-    export("whole-again").unwrap();
-    fixture.document();
-    fixture.node.flush_index().unwrap();
-    fixture.document();
-    export("documents-that-get-no-vector").unwrap();
-    assert_eq!(fixture.sealed_rows(), 5);
+async fn an_export_leaves_an_open_row_in_place() {
+    for wal in [true, false] {
+        let fixture = Fixture::logging(wal);
+        let export = |name: &str| {
+            let repository = fixture.directory.join(name);
+            let exported = fixture.node.export_snapshot_blocking(&repository).unwrap();
+            let manifest = exported.manifest.unwrap();
+            assert_eq!(manifest.vector_rows, manifest.document_rows);
+            (manifest.document_rows, manifest.unsealed_rows)
+        };
+        fixture.document();
+        assert_eq!(export("one-document"), (0, 1), "log: {wal}");
+        fixture.vector().unwrap();
+        assert_eq!(export("whole-row"), (1, 0), "log: {wal}");
+        fixture.whole_row();
+        fixture.document();
+        assert_eq!(export("three-documents-two-vectors"), (1, 2), "log: {wal}");
+        fixture.vector().unwrap();
+        assert_eq!(export("whole-again"), (3, 0), "log: {wal}");
+        fixture.document();
+        fixture.node.flush_index().unwrap();
+        fixture.document();
+        let every_row = (5, 0);
+        assert_eq!(export("no-vector-to-come"), every_row, "log: {wal}");
+    }
 }
 
+/// Without a log there is nothing to keep the rows in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shutdown_leaves_an_open_row_and_says_so() {
+async fn a_shutdown_without_a_log_leaves_an_open_row_and_says_so() {
     // The shard holds a vector in a sealed row, in an unsealed one, or both.
     for (sealed, unsealed) in [(1, 0), (0, 1), (1, 1)] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::logging(false);
         for _ in 0..sealed {
             fixture.whole_row();
             fixture.node.flush_index().unwrap();
@@ -254,7 +263,7 @@ async fn a_shutdown_leaves_an_open_row_and_says_so() {
         fixture.document();
         let (_, left) = fixture.node.flush_before_exit().unwrap();
         assert_eq!(left, 1 + unsealed);
-        let (node, directory) = fixture.reopened_after_a_crash();
+        let (node, directory) = fixture.reopened();
         assert_eq!(physical_rows(&read_shard(&node.state)), sealed);
         let vector = crate::harness::unit_vectors(1, DIM, 3);
         append_row(&node, "after the start".to_string(), Some(vector));
@@ -266,12 +275,12 @@ async fn a_shutdown_leaves_an_open_row_and_says_so() {
 
 /// Documents may be all that such a shard was to hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shutdown_keeps_the_documents_of_a_shard_without_vectors() {
-    let fixture = Fixture::new();
+async fn a_shutdown_without_a_log_keeps_the_documents_of_a_shard_without_vectors() {
+    let fixture = Fixture::logging(false);
     fixture.document();
     fixture.document();
     assert_eq!(fixture.node.flush_before_exit().unwrap().1, 0);
-    let (node, directory) = fixture.reopened_after_a_crash();
+    let (node, directory) = fixture.reopened();
     assert_eq!(physical_rows(&read_shard(&node.state)), 2);
     drop(node);
     std::fs::remove_dir_all(&directory).unwrap();

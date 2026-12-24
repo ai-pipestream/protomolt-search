@@ -9,6 +9,9 @@
 //! the wire, not just prebuilt indexes. Then one node is SIGTERMed (proving
 //! save-on-shutdown persistence) and restarted, and the search is
 //! re-verified against the reloaded shard.
+//!
+//! A second scenario ends the process between the two calls of one row, its
+//! document and its vector.
 
 mod common;
 
@@ -18,7 +21,10 @@ use std::time::{Duration, Instant};
 
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
-use pipestream_search::pb::{AddVectorsRequest, FlushRequest, SearchRequest};
+use pipestream_search::pb::{
+    AddDocumentsRequest, AddVectorsRequest, FlushRequest, GetDocumentsRequest, HealthRequest,
+    SearchRequest,
+};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -32,11 +38,15 @@ struct Proc(Child);
 
 impl Proc {
     fn spawn(args: &[String]) -> Self {
+        Self::spawn_reporting(args, Stdio::null())
+    }
+
+    fn spawn_reporting(args: &[String], stderr: impl Into<Stdio>) -> Self {
         Proc(
             Command::new(BIN)
                 .args(args)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(stderr)
                 .spawn()
                 .expect("spawn pipestream-search"),
         )
@@ -276,4 +286,69 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     drop(proc0);
     drop(proc1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The document is not lost with the process that took it: the next one has
+/// it back on its own, and its vector joins it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_finds_its_vector_in_the_next_process() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("turbovec_mp_row_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let index = dir.join("shard.tv");
+    let mut args = node_args(free_port(), &index, 0);
+    args.push("--analysis-addr=native".into());
+    let node = args[1].replace("--node-listen=", "http://");
+    let reports = dir.join("reports.txt");
+
+    let first = Proc::spawn_reporting(&args, std::fs::File::create(&reports).unwrap());
+    wait_ready(node.trim_start_matches("http://")).await;
+    let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    let document = AddDocumentsRequest {
+        text: "one row in two calls".into(),
+        ..Default::default()
+    };
+    let documents = tokio_stream::iter([document]);
+    let added = client.add_documents(documents).await.unwrap().into_inner();
+    assert_eq!((added.first_id, added.added), (0, 1));
+    drop(client);
+    first.terminate();
+    let report = std::fs::read_to_string(&reports).unwrap();
+    let kept = "shutdown: 1 rows are kept in the log";
+    assert!(report.contains(kept), "{report}");
+
+    let second = Proc::spawn(&args);
+    wait_ready(node.trim_start_matches("http://")).await;
+    let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+        assert_eq!(health.document_slots, 1, "counted from the start on");
+        if health.bm25_docs == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no write asked for it");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = add_vectors_in_one_call(&mut client, unit_vectors(1, DIM, 0x9C33_2000)).await;
+    assert_eq!(row, 0);
+    let request = GetDocumentsRequest {
+        doc_ids: vec![row],
+        ..Default::default()
+    };
+    let read = client.get_documents(request).await.unwrap().into_inner();
+    assert_eq!(read.documents[0].text, "one row in two calls");
+    drop(client);
+    drop(second);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The row the vectors went to.
+async fn add_vectors_in_one_call(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    vectors: Vec<f32>,
+) -> u64 {
+    let request = AddVectorsRequest::vectors_only(vectors, 0);
+    let added = client.add_vectors(tokio_stream::iter([request])).await;
+    added.unwrap().into_inner().first_id
 }

@@ -27,6 +27,15 @@ impl Fixture {
 
     /// A shard that seals its tail once it holds `rows` rows.
     fn sealing_at(rows: u32) -> Self {
+        Self::with(|config| config.seal_tail_docs = rows)
+    }
+
+    /// A shard with a log, or without one.
+    fn logging(wal: bool) -> Self {
+        Self::with(|config| config.wal = wal)
+    }
+
+    fn with(change: impl FnOnce(&mut NodeConfig)) -> Self {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -39,13 +48,13 @@ impl Fixture {
         let sample = crate::harness::unit_vectors(32, DIM, 19);
         let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, DIM, 4, &sample).unwrap();
         let index = VectorIndex::from_backend_config(DIM, &backend).unwrap();
-        let config = NodeConfig {
+        let mut config = NodeConfig {
             index_path: Some(directory.join("shard.vector")),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             wal: true,
-            seal_tail_docs: rows,
             ..Default::default()
         };
+        change(&mut config);
         Self {
             node: NodeServiceImpl::new(Some(index), config.clone()),
             config,

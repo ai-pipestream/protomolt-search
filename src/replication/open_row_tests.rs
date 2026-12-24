@@ -1,9 +1,10 @@
 //! A row whose document is on the source and whose vector is not, met by a
 //! reader of the source's log. The source stays able to take the vector.
 
-use super::live_fixture::{empty_reshard, Shard};
+use super::live_fixture::{empty_reshard, health, Shard};
 use super::{catch_up_children_once, health_of, sync_once, LiveReshardState, ReplicaCursor};
-use crate::pb::FlushRequest;
+use crate::pb::install_snapshot_from_request::Source;
+use crate::pb::{DeleteDocumentsRequest, FlushRequest, InstallSnapshotFromRequest};
 use crate::replication::cutover::require_every_row;
 
 /// Rows of the shard by their vectors and by their documents.
@@ -91,4 +92,65 @@ async fn a_replica_leaves_a_row_of_its_primary_open() {
     sync_once(&cursor).await.unwrap();
     assert_eq!(rows(&replica).await, (2, 2));
     assert_eq!(replica.slot_of_vector(1).await, Some(1));
+}
+
+async fn delete(shard: &mut Shard, row: u64) {
+    let request = DeleteDocumentsRequest {
+        doc_ids: vec![row],
+        expected_wal_generation: None,
+    };
+    shard.client.delete_documents(request).await.unwrap();
+}
+
+/// Rows, live rows and deleted rows of a shard with whole rows alone.
+async fn whole_rows(shard: &Shard) -> (u64, u64, u64) {
+    let health = health(shard).await;
+    assert_eq!(health.num_vectors, health.document_slots);
+    (health.num_vectors, health.live_docs, health.deleted_docs)
+}
+
+/// The snapshot says how many rows it lacks. The log brings them to a copy
+/// of it, and the delete that waits behind the open row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_export_leaves_an_open_row_out_and_says_so() {
+    let mut source = Shard::start("export-source").await;
+    for row in 0..3 {
+        add_row(&mut source, row).await;
+    }
+    delete(&mut source, 0).await;
+    source.client.flush(FlushRequest {}).await.unwrap();
+    add_row(&mut source, 3).await;
+    source.add_document(4, "text of row 4".to_string()).await;
+    delete(&mut source, 1).await;
+
+    let (repository, exported) = source.export("repository").await;
+    assert_eq!((exported.vector_rows, exported.document_rows), (3, 3));
+    assert_eq!((exported.live_rows, exported.unsealed_rows), (2, 2));
+    let end = health(&source).await.wal_high_watermark;
+    assert!(exported.wal_high_watermark < end);
+
+    let mut copy = Shard::without_vectors("export-copy").await;
+    let request = InstallSnapshotFromRequest {
+        source: Some(Source::Directory(repository.display().to_string())),
+        ..Default::default()
+    };
+    copy.client.install_snapshot_from(request).await.unwrap();
+    assert_eq!(whole_rows(&copy).await, (3, 2, 1));
+    let cursor = ReplicaCursor {
+        primary: source.addr.clone(),
+        replica: copy.addr.clone(),
+        wal_generation: exported.wal_generation,
+        clock: exported.wal_high_watermark,
+    };
+    let cursor = sync_once(&cursor).await.unwrap();
+    assert_eq!(whole_rows(&copy).await, (3, 2, 1));
+    source.add_vector(4).await;
+    sync_once(&cursor).await.unwrap();
+    assert_eq!(whole_rows(&copy).await, (5, 3, 2));
+    assert_eq!(copy.slot_of_vector(4).await, Some(4));
+
+    let (_, exported) = source.export("whole").await;
+    assert_eq!((exported.document_rows, exported.live_rows), (5, 3));
+    assert_eq!(exported.unsealed_rows, 0);
+    assert_eq!(exported.wal_high_watermark, end + 2, "the vector, the seal");
 }
