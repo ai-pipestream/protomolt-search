@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::config::{half_the_processors, resolved_rerank_parallel};
 
 const DIM: usize = 8;
 /// Rows that fill more lanes than any pool here has.
@@ -56,6 +57,16 @@ async fn requests_side_by_side_share_the_lanes() {
         "the freed lane is the fifth's"
     );
     fifth.await.unwrap();
+}
+
+/// The default is half the processors, and a machine of any size has a lane.
+#[test]
+fn the_default_is_half_the_processors_rounded_up() {
+    let lanes = [1, 2, 3, 4, 5, 8, 128].map(half_the_processors);
+    assert_eq!(lanes, [1, 1, 2, 2, 3, 4, 64]);
+    let processors = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(resolved_rerank_parallel(0), half_the_processors(processors));
+    assert_eq!(resolved_rerank_parallel(7), 7);
 }
 
 /// One query scans every shard of a process at once, on the same processors.
