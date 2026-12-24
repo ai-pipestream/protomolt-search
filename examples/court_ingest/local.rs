@@ -24,6 +24,8 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     let (sidecar_child, analysis_addr) = start_analysis(sidecar_port).await?;
 
     let embedding = pipestream_search::security::embedding_flags(dim)?;
+    let record = court::Provenance::read(std::path::Path::new(&embeddings_path))?;
+    court::check_model(record.as_ref(), &embedding.model, "each in-process node")?;
     let per = m / n_shards;
     let (node_addrs, node_handles) =
         start_shards(n_shards, per, &embedding, &out_dir, &analysis_addr).await;
@@ -265,23 +267,25 @@ async fn ingest_block(
                 .await
                 .unwrap();
         }
+        let spans: Result<Vec<OffsetSpan>, String> = block
+            .iter()
+            .map(|(chunk, _)| court::whole_body_span(chunk.chunk_id, &chunk.text))
+            .collect();
         let vectors: Vec<f32> = block.into_iter().flat_map(|(_, v)| v).collect();
-        (vectors, dim)
+        (vectors, spans.unwrap(), dim)
     });
     let docs = client
         .add_documents(ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner();
-    let (vectors, dim) = feeder.await.unwrap();
+    let (vectors, spans, dim) = feeder.await.unwrap();
     assert_eq!(docs.added as usize, n);
     let t0 = Instant::now();
     let (tx, rx) = mpsc::channel(8);
     let vf = tokio::spawn(async move {
-        for batch in vectors.chunks(512 * dim) {
-            tx.send(AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
-                .await
-                .unwrap();
+        for batch in court::vector_batches(&vectors, &spans, dim, 512).unwrap() {
+            tx.send(batch).await.unwrap();
         }
     });
     let vecs = client

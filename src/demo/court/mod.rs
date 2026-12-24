@@ -1,13 +1,17 @@
 //! Court-opinion pipeline support: NDJSON opinion records, sentence-aware
 //! chunking with a contiguity invariant, and the streamable/resumable
 //! chunk and embedding file formats used by the `court_chunks`,
-//! `court_embed`, and `court_ingest` binaries.
+//! `court_embed`, `court_reembed` and `court_ingest` binaries.
 
 mod assemble;
 mod files;
 mod plan;
+mod reembed;
+#[cfg(test)]
+mod reembed_tests;
 #[cfg(test)]
 mod tests;
+mod vectors;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +21,8 @@ pub use files::{
     EmbeddingWriter, EMBEDDINGS_MAGIC,
 };
 pub use plan::{check_vector, cosine, plan_chunks, pool_block_vectors, ChunkPlan, ChunkSource};
+pub use reembed::{embed_batch, embed_chunk, Embed, Provenance};
+pub use vectors::{check_model, vector_batches, whole_body_span};
 
 /// One line of the opinions NDJSON corpus. Ids arrive as quoted strings
 /// in the source data.
