@@ -4,6 +4,7 @@ mod access;
 mod aggregate_fanout;
 mod aggregate_plan;
 mod boolean;
+mod boolean_phrase;
 mod boost;
 mod browse;
 mod builders;
@@ -84,6 +85,7 @@ mod vector_fanout;
 mod vector_field_read_tests;
 mod vector_rows;
 
+pub(crate) use boolean_phrase::PhraseClause;
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
 #[doc(hidden)]

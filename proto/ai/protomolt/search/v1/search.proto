@@ -6068,7 +6068,8 @@ message LexicalQuery {
   repeated ScoreStage score_stages = 3;
   // Ordered-window constraint over the analyzed terms
   // (docs/phrase-proximity.md); served on the single lexical leaf through
-  // Bm25Search's phrase route, refused by name elsewhere until certified.
+  // Bm25Search's phrase route and on a lexical clause of BooleanQuery,
+  // refused by name elsewhere until certified.
   PhraseMatch phrase = 4;
   // Term prefixes expanded in the field's dictionary
   // (docs/prefix-terms.md); served on the single lexical leaf.
@@ -8854,6 +8855,12 @@ message BooleanPlanLexical {
   float k1 = 5;
   float b = 6;
   repeated ScoreStage score_stages = 7;
+  // The lexical field the terms are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string field = 9;
+  // Positional phrase constraint over `terms`: a member holds one of the
+  // terms and passes the window. Same contract as Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 10;
 }
 
 // A dense clause: the universe of rows with a vector. Scored with the
