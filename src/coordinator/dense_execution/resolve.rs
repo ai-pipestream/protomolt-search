@@ -132,7 +132,7 @@ impl CoordinatorServiceImpl {
         }
         let (decision, transport) = match self.fixed_transport(key.route_mode) {
             Some(transport) => (
-                self.decide(request, &facts, key, transport.streams())
+                self.decide(request, &facts, key, transport.streams(), &mut None)
                     .await?,
                 transport,
             ),
@@ -236,18 +236,22 @@ impl CoordinatorServiceImpl {
 
     /// Plan a request for one transport: through the policy for an AUTO
     /// request when one is installed, by the built-in planner otherwise.
+    /// `selectivity` carries the filter selectivity across the plans of
+    /// one request: it is measured (a fleet-wide membership fan-out) at
+    /// most once, however many transports the request is planned for.
     pub(super) async fn decide(
         &self,
         request: DenseRequest,
         facts: &DenseProviderFacts,
         key: DenseRequestKey<'_>,
         streaming: bool,
+        selectivity: &mut Option<u32>,
     ) -> Result<PolicyDecision, Status> {
         let caps = facts.caps(streaming);
         let policy = self.dense_execution_policy.current();
         match (policy.as_deref(), request.mode) {
             (Some(policy), crate::pb::DenseExecutionMode::Auto) => {
-                self.decide_auto(policy, request, facts, &caps, key, streaming)
+                self.decide_auto(policy, request, facts, key, streaming, selectivity)
                     .await
             }
             _ => Ok(PolicyDecision {
@@ -264,10 +268,11 @@ impl CoordinatorServiceImpl {
         policy: &DenseExecutionPolicy,
         request: DenseRequest,
         facts: &DenseProviderFacts,
-        caps: &ProviderCaps,
         key: DenseRequestKey<'_>,
         streaming: bool,
+        selectivity: &mut Option<u32>,
     ) -> Result<PolicyDecision, Status> {
+        let caps = &facts.caps(streaming);
         let slot = &self.dense_execution_policy;
         if let Err(drift) = check_policy_drift(policy, facts) {
             return auto_drift_fallback(slot, request, caps, drift, 0);
@@ -275,9 +280,15 @@ impl CoordinatorServiceImpl {
         if let Some(reason) = unmeasured_route(key) {
             return unqualified(request, caps, reason.to_string(), 0);
         }
-        let selectivity_ppm = self
-            .dense_filter_selectivity(key.filters, facts.rows)
-            .await?;
+        let selectivity_ppm = match *selectivity {
+            Some(ppm) => ppm,
+            None => {
+                let ppm = self
+                    .dense_filter_selectivity(key.filters, facts.rows)
+                    .await?;
+                *selectivity.insert(ppm)
+            }
+        };
         let shape = if streaming {
             crate::pb::DenseExecutionShape::Streaming
         } else {

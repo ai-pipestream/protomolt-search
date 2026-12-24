@@ -423,6 +423,8 @@ async fn tombstone_replacement_and_append_fail_auto_closed_to_exhaustive() {
 mod composite_shapes;
 #[path = "dense_policy_v2/selectivity_bitmaps.rs"]
 mod selectivity_bitmaps;
+#[path = "dense_policy_v2/selectivity_once.rs"]
+mod selectivity_once;
 #[path = "dense_policy_v2/staged_drift.rs"]
 mod staged_drift;
 #[path = "dense_policy_v2/unmeasured_routes.rs"]

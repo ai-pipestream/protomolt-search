@@ -85,13 +85,19 @@ impl CoordinatorServiceImpl {
         facts: &DenseProviderFacts,
         key: DenseRequestKey<'_>,
     ) -> Result<(PolicyDecision, DenseTransport), Status> {
-        let streamed = self.decide(request, facts, key, true).await?;
+        // Both plans see the same filter, so it is measured once.
+        let mut selectivity = None;
+        let streamed = self
+            .decide(request, facts, key, true, &mut selectivity)
+            .await?;
         if streamed.qualified.is_some() || streamed.drifted {
             // A drifted policy qualifies nothing on either route; asking
             // the unary route too would count the drift twice.
             return Ok((streamed, DenseTransport::Streaming));
         }
-        let unary = self.decide(request, facts, key, false).await?;
+        let unary = self
+            .decide(request, facts, key, false, &mut selectivity)
+            .await?;
         let transport = if unary.qualified.is_some() {
             DenseTransport::Unary(DenseUnaryReason::UnaryPolicyPoint)
         } else if plan_is_staged(&unary.plan) {
