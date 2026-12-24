@@ -19,10 +19,12 @@
 //! gaps — at the price of needing globally comparable scores per leg.
 
 mod blend;
+mod cut;
 #[cfg(test)]
 mod tests;
 
 pub use blend::{blend_fuse, Combination, Normalization};
+pub(crate) use cut::LegCut;
 
 /// The default RRF constant (the value used in the RRF literature).
 pub const DEFAULT_RRF_K: f64 = 60.0;
@@ -113,12 +115,11 @@ pub fn rrf_fuse(legs: &[Leg], rrf_k: f64, depth: usize) -> Vec<FusedHit> {
 /// GLOBAL ranked list by raw score, returning `(doc_id, score,
 /// global_rank)` with 1-based ranks.
 ///
-/// Tie-break: score descending, then shard index ascending, then doc id
-/// ascending — a total order, so the merge is deterministic and
-/// independent of shard arrival order. This is what makes the
-/// GLOBAL_RANK fusion mode exactly reproducible: every coordinator (and
-/// the monolithic single-shard path) derives identical global ranks from
-/// identical leg contents.
+/// Tie-break: score descending, then doc id ascending, the order in which
+/// a shard cuts its own leg. Which shard holds a row does not matter, so
+/// the best `leg_k` rows are the same rows however the rows are split, and
+/// every coordinator (and the monolithic single-shard path) derives
+/// identical global ranks from identical leg contents.
 pub fn merge_legs_by_score(shard_legs: Vec<(u32, Vec<(u64, f64)>)>) -> Vec<(u64, f64, u32)> {
     let mut all: Vec<(u64, u32, f64)> = shard_legs
         .into_iter()
@@ -127,10 +128,11 @@ pub fn merge_legs_by_score(shard_legs: Vec<(u32, Vec<(u64, f64)>)>) -> Vec<(u64,
                 .map(move |(doc_id, score)| (doc_id, shard, score))
         })
         .collect();
+    // The shard index only orders two copies of one doc id.
     all.sort_by(|a, b| {
         b.2.total_cmp(&a.2)
-            .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
     });
     // Competition ranking (tied scores share a rank; ranks skip after a
     // tie) — layout-invariant, see rrf_fuse's doc comment.

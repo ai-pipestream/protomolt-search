@@ -162,7 +162,7 @@ This is the standard, layout-invariant reciprocal rank fusion (RRF) mode.
    returning the top $k_{\text{leg}}$ raw hits per leg.
 2. **Global Merge & Total Order**: The coordinator merges each leg across shards
    into a single ranked sequence sorted deterministically by:
-   $$\text{Total Order: } (\text{score } \downarrow, \text{shard\_id } \uparrow, \text{doc\_id } \uparrow)$$
+   $$\text{Total Order: } (\text{score } \downarrow, \text{doc\_id } \uparrow)$$
    Each merged leg is then cut to its best $k_{\text{leg}}$ rows: what the shards
    sent below that depends on how the rows are split between them.
 3. **Competition Ranking**: Tied raw scores share the exact same rank:
@@ -182,7 +182,10 @@ distances:
 
 1. **Tie-Complete Truncation**: Each leg is truncated to $k_{\text{leg}}$, including the
    full boundary tie group so truncation is score-defined rather than
-   layout-defined.
+   layout-defined. Each shard sends every row of the tie at its own cut
+   (`ShardLegsRequest.tie_complete`). A shard where more than 1,048,576 rows
+   tie there refuses the search with `FAILED_PRECONDITION`, which names the leg;
+   it never leaves tied rows out.
 2. **Retained-Set Normalization**: Normalization ($\text{MinMax}$ or $\text{Z-Score}$)
    is calculated strictly over the retained set:
    $$\text{MinMax}(s) = \frac{s - s_{\min}}{s_{\max} - s_{\min}}, \quad \text{ZScore}(s) = \frac{s - \mu}{\sigma}$$

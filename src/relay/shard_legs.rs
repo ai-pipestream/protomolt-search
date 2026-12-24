@@ -114,8 +114,8 @@ async fn shard_legs_shares(
 
 /// Raw per-leg lists: the parent merges them by score across its shards,
 /// and the union of the children's lists holds the subtree's top of each
-/// leg. Competition ranks at the parent make the order of equal scores
-/// immaterial. Under a read context every child must answer a receipt
+/// leg, with every tie at its end when the parent asked for those. The
+/// parent orders equal scores by doc id. Under a read context every child must answer a receipt
 /// bound to the same vector field; without one, none may.
 fn merge_leg_shares(
     req: &ShardLegsRequest,

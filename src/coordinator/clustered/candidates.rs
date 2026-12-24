@@ -4,6 +4,7 @@ use std::collections::{BinaryHeap, HashSet};
 
 use super::*;
 use crate::clustered_turbovec::ClusteredCandidate;
+use crate::fusion::LegCut;
 
 pub(super) fn require_finite(candidate: &ClusteredCandidate) -> Result<(), Status> {
     if !candidate.score.is_finite() {
@@ -99,8 +100,11 @@ impl TopKCollector {
 
 /// One local top-k heap per product shard over a single provider stream.
 struct LocalLegs {
-    k: usize,
+    cut: LegCut,
     heaps: Vec<BinaryHeap<StreamHeapEntry>>,
+    /// Per shard, the rows outside its heap that tie the heap's last one;
+    /// kept when `cut` keeps ties.
+    tied: Vec<Vec<MergedHit>>,
     active: HashSet<u32>,
     labels: HashSet<u64>,
     last_floor: f32,
@@ -114,9 +118,13 @@ impl LocalLegs {
         batch: Vec<ClusteredCandidate>,
     ) -> Result<Option<f32>, Status> {
         let Self {
-            k, heaps, active, ..
+            cut,
+            heaps,
+            tied,
+            active,
+            ..
         } = self;
-        let k = *k;
+        let k = cut.k;
         for candidate in batch {
             require_finite(&candidate)?;
             if !self.labels.insert(candidate.label) {
@@ -131,15 +139,21 @@ impl LocalLegs {
                 shard: shard as u32,
                 score: candidate.score,
             });
-            if heaps[shard].len() < k {
-                heaps[shard].push(entry);
-            } else if cmp_hits(
-                &entry.0,
-                &heaps[shard].peek().expect("local heap is full").0,
-            ) == std::cmp::Ordering::Less
-            {
-                heaps[shard].pop();
-                heaps[shard].push(entry);
+            heaps[shard].push(entry);
+            if heaps[shard].len() <= k {
+                continue;
+            }
+            let out = heaps[shard].pop().expect("local heap is over full").0;
+            if cut.max_ties.is_none() {
+                continue;
+            }
+            let last = heaps[shard].peek().expect("local heap is full").0.score;
+            if tied[shard].first().is_some_and(|row| row.score != last) {
+                tied[shard].clear();
+            }
+            if out.score == last {
+                tied[shard].push(out);
+                cut.check("vector", k + tied[shard].len())?;
             }
         }
         if !active.is_empty() && active.iter().all(|&shard| heaps[shard as usize].len() == k) {
@@ -165,8 +179,9 @@ impl LocalLegs {
 
     fn finish(self) -> Vec<Vec<(u64, f64)>> {
         let mut result = vec![Vec::new(); self.heaps.len()];
-        for (shard, heap) in self.heaps.into_iter().enumerate() {
+        for (shard, (heap, tied)) in self.heaps.into_iter().zip(self.tied).enumerate() {
             let mut hits: Vec<MergedHit> = heap.into_iter().map(|entry| entry.0).collect();
+            hits.extend(tied);
             hits.sort_by(cmp_hits);
             result[shard] = hits
                 .into_iter()
@@ -244,22 +259,23 @@ impl CoordinatorServiceImpl {
         &self,
         request_id: &str,
         vector: &[f32],
-        k: u32,
+        cut: LegCut,
         filters: &RequestFilters,
         ranges: &[ProductLabelRange],
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<Vec<(u64, f64)>>, Status> {
-        if k == 0 {
+        if cut.k == 0 {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
         }
         let mut stream = self
             .open_clustered_stream(request_id, vector, filters, mask, None)
             .await?;
         let mut legs = LocalLegs {
-            k: k as usize,
+            cut,
             heaps: (0..self.node_addrs.len())
-                .map(|_| BinaryHeap::with_capacity(k as usize + 1))
+                .map(|_| BinaryHeap::with_capacity(cut.k + 1))
                 .collect(),
+            tied: vec![Vec::new(); self.node_addrs.len()],
             active: ranges.iter().map(|range| range.shard).collect(),
             labels: HashSet::new(),
             last_floor: f32::NEG_INFINITY,
@@ -282,5 +298,61 @@ impl CoordinatorServiceImpl {
             )));
         }
         Ok(legs.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Labels 0 to 9 on shard 0 and 10 to 19 on shard 1, offered in batches
+    /// of three; the score says which third of its shard a label is in.
+    fn legs(cut: LegCut) -> Result<Vec<Vec<(u64, f64)>>, Status> {
+        let ranges = [0, 1].map(|shard| ProductLabelRange {
+            shard,
+            start: u64::from(shard) * 10,
+            end: u64::from(shard + 1) * 10,
+        });
+        let mut legs = LocalLegs {
+            cut,
+            heaps: vec![BinaryHeap::new(), BinaryHeap::new()],
+            tied: vec![Vec::new(); 2],
+            active: HashSet::from([0, 1]),
+            labels: HashSet::new(),
+            last_floor: f32::NEG_INFINITY,
+        };
+        // Neither the best rows nor the lowest labels come first.
+        let labels: Vec<u64> = (0..20).map(|at| at * 7 % 20).collect();
+        for batch in labels.chunks(3) {
+            let batch = batch.iter().map(|&label| ClusteredCandidate {
+                label,
+                score: [1.0, 3.0, 2.0][(label % 3) as usize],
+            });
+            legs.offer(&ranges, batch.collect())?;
+        }
+        Ok(legs.finish())
+    }
+
+    #[test]
+    fn a_local_leg_keeps_or_leaves_out_the_ties_at_its_end() {
+        let labels = |cut| {
+            let legs = legs(cut).unwrap().into_iter();
+            legs.map(|leg| leg.into_iter().map(|row| row.0).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let cut = |k, max_ties| LegCut { k, max_ties };
+        // Shard 0: 1 4 7 score 3, 2 5 8 score 2. Shard 1: 10 13 16 19 and
+        // 11 14 17.
+        assert_eq!(labels(cut(1, None)), [vec![1], vec![10]]);
+        assert_eq!(
+            labels(cut(1, Some(3))),
+            [vec![1, 4, 7], vec![10, 13, 16, 19]]
+        );
+        assert_eq!(
+            labels(cut(5, Some(3))),
+            [vec![1, 4, 7, 2, 5, 8], vec![10, 13, 16, 19, 11, 14, 17]]
+        );
+        let refused = legs(cut(1, Some(2))).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     }
 }

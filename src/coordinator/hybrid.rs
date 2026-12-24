@@ -151,10 +151,12 @@ impl CoordinatorServiceImpl {
             if !two_level && query.legs().vector_weight == 0.0 {
                 return Ok(vec![Vec::new(); self.node_addrs.len()]);
             }
+            // The leg of a two-level round is cut where it is fused.
+            let tie_complete = !two_level && query.legs().cut_is_tie_complete();
             self.clustered_local_vector_legs(
                 query.input().request_id(),
                 query.input().vector(),
-                query.legs().leg_k,
+                fusion::LegCut::raw(query.legs().leg_k as usize, tie_complete),
                 query.input().filters(),
                 &ranges,
                 mask,

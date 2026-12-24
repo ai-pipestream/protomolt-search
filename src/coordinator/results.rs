@@ -24,6 +24,14 @@ pub struct HybridLegs {
     pub min_vector_score: f32,
 }
 
+impl HybridLegs {
+    /// Whether `leg_k` cuts a leg by score alone and keeps every row that
+    /// ties the last one.
+    pub(super) fn cut_is_tie_complete(self) -> bool {
+        self.fusion_mode == FusionMode::ScoreBlend
+    }
+}
+
 /// Build wire leg payloads, omitting `vector` or `(terms, dfs)` when that leg's
 /// weight is zero so shards skip the disabled leg's scan altogether.
 pub(super) fn leg_payloads(

@@ -1,5 +1,6 @@
 //! Fused lexical/vector leg execution and hybrid shard scoring.
 
+use crate::fusion::LegCut;
 use crate::node::*;
 
 /// Raw leg hits as `(global_doc_id, raw_score)`, score-descending.
@@ -35,7 +36,7 @@ pub(in crate::node) struct LegCompute<'a> {
     pub(in crate::node) global_total_doc_length: u64,
     pub(in crate::node) global_doc_frequencies: &'a [u32],
     pub(in crate::node) params: Bm25Params,
-    pub(in crate::node) k: usize,
+    pub(in crate::node) cut: LegCut,
     pub(in crate::node) expected_stats_epoch: u64,
     pub(in crate::node) expected_stats_incarnation: &'a [u8],
     pub(in crate::node) filters: &'a LegFilters<'a>,
@@ -65,7 +66,7 @@ impl NodeServiceImpl {
         guard.check_stats_epoch(req.expected_stats_epoch, req.expected_stats_incarnation)?;
         let (geo_columns_known, filter_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), req.filters.geo, req.filters.tree);
-        let slots = if req.k > 0 && !req.vector.is_empty() {
+        let slots = if req.cut.k > 0 && !req.vector.is_empty() {
             guard.index.as_ref().map_or(0, VectorIndex::len)
         } else {
             0
@@ -79,11 +80,11 @@ impl NodeServiceImpl {
             self.knobs.segment_pruning(),
         )?;
 
-        let (vector_leg, vector_scan) = if req.k > 0 && !req.vector.is_empty() {
+        let (vector_leg, vector_scan) = if req.cut.k > 0 && !req.vector.is_empty() {
             self.vector_leg(
                 &guard,
                 req.vector,
-                req.k,
+                req.cut,
                 allow.as_ref(),
                 prune,
                 req.vector_controls,
@@ -92,7 +93,7 @@ impl NodeServiceImpl {
             (Vec::new(), None)
         };
         let bm25_leg = match guard.bm25.as_ref() {
-            Some(store) if req.k > 0 && !req.terms.is_empty() => {
+            Some(store) if req.cut.k > 0 && !req.terms.is_empty() => {
                 let stats = bm25::CorpusStats {
                     doc_count: req.global_doc_count,
                     total_doc_length: req.global_total_doc_length,
@@ -104,7 +105,7 @@ impl NodeServiceImpl {
                     &stats,
                     req.params,
                     doc_filter.as_ref(),
-                    req.k,
+                    req.cut,
                 )?
             }
             _ => Vec::new(),
@@ -125,16 +126,17 @@ impl NodeServiceImpl {
         })
     }
 
-    /// The vector leg: top-k over the shard's index under `allow` and `ctl`.
+    /// The vector leg: the shard's best rows under `allow` and `ctl`.
     fn vector_leg(
         &self,
         guard: &ShardState,
         vector: &[f32],
-        k: usize,
+        cut: LegCut,
         allow: Option<&crate::boolean_bits::Bits>,
         prune: crate::segment_prune::PruneStats,
         ctl: VectorLegControls,
     ) -> Result<(RawLeg, Option<ShardScanStats>), Status> {
+        let k = cut.k;
         let Some(index) = guard.index.as_ref() else {
             return Ok((Vec::new(), None));
         };
@@ -171,7 +173,7 @@ impl NodeServiceImpl {
         let queries = [BatchQuery {
             vector,
             k,
-            keep_ties: false,
+            keep_ties: cut.max_ties.is_some(),
             allow: allow.map(crate::vector::Mask::Bits),
             enumerate_max_rows: ctl.enumerate_max_rows.map(|r| r as usize),
             controls,
@@ -188,6 +190,7 @@ impl NodeServiceImpl {
         )
         .pop()
         .expect("one query in, one result out");
+        cut.check("vector", hits.len())?;
         scan_stats.segments_total = prune.segments_total;
         scan_stats.segments_skipped = prune.segments_skipped;
         observe_scan(scan_stats.bytes_scanned, scan_stats.scan_nanos);
@@ -211,7 +214,7 @@ impl NodeServiceImpl {
         stats: &bm25::CorpusStats,
         params: Bm25Params,
         doc_filter: Option<&crate::filter::DocFilter<'_>>,
-        k: usize,
+        cut: LegCut,
     ) -> Result<RawLeg, Status> {
         let index = store.as_index();
         let numeric_read = ShardNumericRead(store);
@@ -223,8 +226,8 @@ impl NodeServiceImpl {
             params,
             filter,
             self.config.block_max,
-            k,
-        );
+            cut,
+        )?;
         Ok(docs
             .into_iter()
             .map(|d| (self.config.slot_offset + u64::from(d.doc_id), d.score))
@@ -287,7 +290,8 @@ impl NodeServiceImpl {
             global_total_doc_length: req.global_total_doc_length,
             global_doc_frequencies: &req.global_doc_frequencies,
             params: params_from(req.k1, req.b)?,
-            k,
+            // The shard fuses these legs itself.
+            cut: LegCut { k, max_ties: None },
             expected_stats_epoch: req.expected_stats_epoch,
             expected_stats_incarnation: &req.expected_stats_incarnation,
             filters: &LegFilters {
@@ -379,18 +383,41 @@ fn score_bm25_leg(
     params: Bm25Params,
     filter: bm25::FilterCtx<'_>,
     block_max: bool,
-    k: usize,
-) -> Vec<bm25::ScoredDoc> {
-    let request = bm25::TopK::new(k)
-        .filter(filter)
-        .block_max(block_max)
-        .include_offsets(false);
-    bm25::top_k(index, terms, stats, params, request)
+    cut: LegCut,
+) -> Result<Vec<bm25::ScoredDoc>, Status> {
+    let best = |k: usize, floor: f64| {
+        let request = bm25::TopK::new(k)
+            .floor(floor)
+            .filter(filter)
+            .block_max(block_max)
+            .include_offsets(false);
+        bm25::top_k(index, terms, stats, params, request)
+    };
+    let Some(max_ties) = cut.max_ties else {
+        return Ok(best(cut.k, f64::NEG_INFINITY));
+    };
+    // One row more says whether a tie goes on past the cut.
+    let mut docs = best(cut.k + 1, f64::NEG_INFINITY);
+    let Some(next) = docs.get(cut.k) else {
+        return Ok(docs);
+    };
+    // Rows tie as the coordinator sees them: by the score on the wire.
+    let last = docs[cut.k - 1].score as f32;
+    if (next.score as f32) < last {
+        docs.truncate(cut.k);
+        return Ok(docs);
+    }
+    // A score that rounds to `last` is above the next lower wire score.
+    let floor = f64::from(last.next_down());
+    docs = best(cut.k + max_ties + 1, floor);
+    docs.retain(|doc| doc.score as f32 >= last);
+    cut.check("lexical", docs.len())?;
+    Ok(docs)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::score_bm25_leg;
+    use super::{score_bm25_leg, LegCut};
     use crate::bm25::{Bm25Params, CorpusStats};
     use crate::postings::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -442,9 +469,34 @@ mod tests {
         };
         for target in [&store as &dyn Bm25Index, &reader as &dyn Bm25Index] {
             let spy = OffsetSpy(target, AtomicUsize::new(0));
-            let hits = score_bm25_leg(&spy, &terms, &stats, Bm25Params::default(), None, true, 5);
-            assert_eq!((hits.len(), spy.1.load(Ordering::Relaxed)), (5, 0));
-            assert!(hits.iter().all(|h| h.term_offsets.is_empty()));
+            // Frequency 3 comes every third document, and all lengths are
+            // equal, so 53 documents tie for the best score.
+            for (k, max_ties, len) in [
+                (5, None, Some(5)),
+                (5, Some(48), Some(53)),
+                (5, Some(47), None),
+                (53, Some(0), Some(53)),
+                (54, Some(52), Some(106)),
+                (54, Some(51), None),
+                (200, Some(0), Some(160)),
+            ] {
+                for block_max in [false, true] {
+                    let params = Bm25Params::default();
+                    let cut = LegCut { k, max_ties };
+                    let leg = score_bm25_leg(&spy, &terms, &stats, params, None, block_max, cut);
+                    assert_eq!(spy.1.load(Ordering::Relaxed), 0);
+                    let (Some(len), Ok(hits)) = (len, &leg) else {
+                        let refused = leg.expect_err("a tie of more rows than allowed");
+                        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+                        assert!(refused.message().contains("lexical leg"), "{refused}");
+                        assert_eq!(len, None, "{cut:?}");
+                        continue;
+                    };
+                    assert_eq!(hits.len(), len, "{cut:?}");
+                    assert!(hits.iter().all(|h| h.term_offsets.is_empty()));
+                    assert!(hits.iter().take(53).all(|h| h.doc_id % 3 == 2));
+                }
+            }
         }
         let _ = std::fs::remove_file(&path);
     }

@@ -2,12 +2,14 @@
 
 use super::*;
 use common::fanout::hybrid;
+use pipestream_search::harness::start_relay;
 use pipestream_search::pb::HybridHit;
 
-/// The same twelve documents, with the same ids, in one shard and in three.
+/// The same twelve documents, with the same ids, in one shard, in three, in
+/// the same three in reverse order, and with two of them behind a relay.
 struct Layouts {
-    several: CoordinatorServiceImpl,
     one: CoordinatorServiceImpl,
+    several: [(&'static str, CoordinatorServiceImpl); 3],
     tasks: Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
 }
 
@@ -33,22 +35,39 @@ impl Layouts {
             CoordinatorServiceImpl::new(addrs).with_bm25(analysis, Default::default())
         };
         let one = over(addrs.split_off(N_SHARDS));
-        let several = over(addrs);
+        let reversed: Vec<String> = addrs.iter().rev().cloned().collect();
+        // The first and last shard behind a relay that stands before the
+        // middle one: neither the shard nor the arrival order is the ids'.
+        let ends = vec![addrs[2].clone(), addrs[0].clone()];
+        let (relay, _service, task) = start_relay(ends).await;
+        tasks.push(task);
+        let relayed = vec![relay, addrs[1].clone()];
         Self {
-            several,
             one,
+            several: [
+                ("in order", over(addrs)),
+                ("reversed", over(reversed)),
+                ("relayed", over(relayed)),
+            ],
             tasks,
         }
     }
 
     /// The hits for "zebra", which are the same, in the same order, with
-    /// the same ranks and score bits, on both layouts.
+    /// the same ranks and score bits, on every layout.
     async fn same(&self, query: &[f32], k: u32, legs: HybridLegs) -> Vec<HybridHit> {
-        let got = hybrid(&self.several, "several", "zebra", query, k, legs).await;
         let want = hybrid(&self.one, "one", "zebra", query, k, legs).await;
-        let (got, want) = (got.unwrap().0, want.unwrap().0);
-        let mode = legs.fusion_mode;
-        assert_eq!(told(&got), told(&want), "{mode:?}, k {k}, {}", legs.leg_k);
+        let want = want.unwrap().0;
+        for (layout, coordinator) in &self.several {
+            let got = hybrid(coordinator, layout, "zebra", query, k, legs).await;
+            let mode = (legs.fusion_mode, legs.normalization, legs.combination);
+            assert_eq!(
+                told(&got.unwrap().0),
+                told(&want),
+                "{layout}: {mode:?}, k {k}, {}",
+                legs.leg_k
+            );
+        }
         want
     }
 
@@ -73,27 +92,42 @@ fn told(hits: &[HybridHit]) -> Vec<Told> {
     hits.iter().map(told).collect()
 }
 
-/// Four vectors and three texts between twelve documents, so each leg is
-/// made of tie groups that span the shards. Every depth cuts the legs
-/// somewhere else, most of them inside a tie.
+/// Two vectors and three texts between twelve documents, so each leg is
+/// made of tie groups that span the shards and repeat inside one. Every
+/// depth cuts the legs somewhere else, most of them inside a tie.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn global_rank_cuts_tied_legs_alike_on_one_shard_and_on_several() {
+async fn tied_legs_are_cut_alike_on_one_shard_and_on_several() {
     let (analysis, mock) = start_mock_analysis().await;
-    let distinct = unit_vectors(4, DIM, 0x5480_0001);
+    let distinct = unit_vectors(2, DIM, 0x5480_0001);
     let texts: Vec<String> = (0..N_DOCS)
         .map(|doc| ["zebra zebra plains", "zebra on plains", "some other text"][doc % 3].into())
         .collect();
-    let layouts = Layouts::start(&analysis, &texts, &distinct.repeat(N_SHARDS)).await;
-    for leg_k in 1..=N_DOCS as u32 {
-        let legs = HybridLegs {
-            leg_k,
-            ..legs_default()
-        };
-        for k in [1, leg_k.div_ceil(2), leg_k] {
-            let hits = layouts.same(&distinct[..DIM], k, legs).await;
-            assert_eq!(hits.len(), k as usize);
+    let layouts = Layouts::start(&analysis, &texts, &distinct.repeat(N_DOCS / 2)).await;
+    for legs in [
+        legs_default(),
+        legs_blend(Normalization::MinMax, Combination::Arithmetic),
+        legs_blend(Normalization::ZScore, Combination::Arithmetic),
+        legs_blend(Normalization::MinMax, Combination::Geometric),
+        legs_blend(Normalization::None, Combination::Harmonic),
+    ] {
+        for leg_k in 1..=N_DOCS as u32 {
+            let legs = HybridLegs { leg_k, ..legs };
+            for k in [1, leg_k.div_ceil(2), leg_k] {
+                let hits = layouts.same(&distinct[..DIM], k, legs).await;
+                assert_eq!(hits.len(), k as usize);
+            }
         }
     }
+    // A blend's leg goes on to the end of its tie: six rows share the best
+    // vector and four the best text.
+    let blend = HybridLegs {
+        leg_k: 1,
+        ..legs_blend(Normalization::MinMax, Combination::Arithmetic)
+    };
+    let hits = layouts.same(&distinct[..DIM], N_DOCS as u32, blend).await;
+    let in_leg = |rank: fn(&HybridHit) -> Option<u32>| hits.iter().filter_map(rank).count();
+    assert_eq!(in_leg(|hit| hit.vector_rank), 6);
+    assert_eq!(in_leg(|hit| hit.bm25_rank), 4);
     layouts.stop();
     mock.abort();
 }
