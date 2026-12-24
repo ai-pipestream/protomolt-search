@@ -14,6 +14,8 @@ mod build_tests;
 mod place;
 #[cfg(test)]
 mod retry_tests;
+#[cfg(test)]
+mod unfinished_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
