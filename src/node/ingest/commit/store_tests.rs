@@ -105,3 +105,23 @@ fn a_field_missing_its_sentence_spans_is_refused_and_writes_nothing() {
     commit(&mut shard, 0, &request("plain", 1, 7, "red"), spanned).unwrap();
     assert_eq!(store(&shard).next_doc_id(), 1);
 }
+
+#[test]
+fn a_positional_field_missing_its_positions_is_refused_and_writes_nothing() {
+    let mut shard = heap_shard(Bm25Store::new().with_positions(&["body"]));
+    let refusal = commit(&mut shard, 0, &request("plain", 1, 7, "red"), body()).unwrap_err();
+    assert_eq!(refusal.code(), tonic::Code::Internal);
+    assert_eq!(
+        refusal.message(),
+        "ingest row 0: field \"body\" keeps positions but the document carried none"
+    );
+    let held = store(&shard);
+    assert_eq!(held.next_doc_id(), 0);
+    assert!(held.parent_rows(7).is_empty());
+    assert!(held.protobuf_source(0).unwrap().is_none());
+    // The same row with its positions is then accepted at the same id.
+    let positioned =
+        AnalyzedDoc::body_positioned(vec![("rust".into(), 1, vec![(0, 4)])], vec![vec![0]], 1);
+    commit(&mut shard, 0, &request("plain", 1, 7, "red"), positioned).unwrap();
+    assert_eq!(store(&shard).next_doc_id(), 1);
+}
