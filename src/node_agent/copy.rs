@@ -68,8 +68,8 @@ impl NodeAgent {
             }
         }
         Err(format!(
-            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds; continuing \
-             next tick",
+            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds, or has a \
+             document that still waits for its vector; continuing next tick",
             source.addr
         ))
     }

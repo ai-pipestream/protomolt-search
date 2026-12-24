@@ -130,7 +130,8 @@ pub struct SplitState {
     pub built: bool,
     /// The live tail cursor into the children.
     pub live: Option<crate::replication::LiveReshardState>,
-    /// The source's ingest is fenced (re-applied after a restart).
+    /// The source's ingest is fenced (re-applied after a restart, and taken
+    /// off while a document of the source waits for its vector).
     pub fenced: bool,
     pub completed: bool,
 }

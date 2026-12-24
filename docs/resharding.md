@@ -122,15 +122,12 @@ acknowledged. A flush that synced one generation of the log and finds
 another at its end, because a compaction cutover or a snapshot install
 swapped it meanwhile, answers `ABORTED`, and the caller retries (the
 same from `ReadWal`, whose first step is that flush). `ReadWal` flushes first
-whenever the log runs past the marker in force, so on a quiet shard it
-hands out nothing a reopen would cut. A record a writer logs while that
-flush runs, or after it once the record has reached the file (it is
-larger than the write buffer, or a seal wrote the buffer out), can
-still be handed out ahead of the flush that makes it durable. While the
-tail is caught mid-row (documents ahead of their vectors with some
-vectors present) the flush, and `ReadWal` with it, refuses naming the
-tail's counts; a tail of documents alone is sealed without vectors, as
-a `Flush` call seals it.
+whenever the log runs past the marker in force, and then hands out the log up
+to that marker and the counts of the rows sealed there, so a reader never
+gets a record that a reopen would cut. Its flush seals no document whose
+vector may still come. Such a row stays in the tail with the rows beside it,
+and the reader gets them with a later call: once the vector is there, or
+once a `Flush` call has sealed the document without one.
 
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open
@@ -427,14 +424,11 @@ ranges, or mismatched scoring fingerprints fail loudly.
    old generation and the source's hash range from it, and the children must
    tile that range.
 
-   A child gets whole rows. The document of a row waits for its vector until
-   the source has sealed it without one, so a round that ends while a writer
-   is between the two records the point before that row, and the next round
-   goes on from there. Each round starts with a flush of the source, though.
-   When every unsealed row there is a document without its vector, the flush
-   seals those documents alone, and the source then refuses their vectors
-   and every later one. Do not start a round while a client is between the
-   two calls of a row and nothing else is unsealed.
+   A child gets whole rows. A round that runs while a writer is between the
+   document of a row and its vector leaves the row open at the source and
+   ends before it, and the next round goes on from there. When no vector is
+   to come, call `Flush` on the source: it seals the document without one,
+   and the children take it that way.
 
    Rows that have only a vector or only a document keep their place among
    the others. A round flushes each child once, however often the source
@@ -453,9 +447,11 @@ ranges, or mismatched scoring fingerprints fail loudly.
    one) refuses before anything is frozen. The freeze does not reach a
    client that writes to the source node itself. When such a write lands
    after the final prefix was read, the cutover refuses, releases the freeze
-   and keeps generation 7; stop that client and cut over again. After a
-   delete or a replacement no further round is accepted, so build the
-   children again from a new baseline (steps 1 to 3):
+   and keeps generation 7; stop that client and cut over again. It refuses
+   the same way while a document of the source waits for its vector, and
+   names the counts: send the vector or call `Flush` first. After a delete
+   or a replacement no further round is accepted, so build the children
+   again from a new baseline (steps 1 to 3):
 
    ```bash
    cargo run --release --example live_reshard -- cutover \

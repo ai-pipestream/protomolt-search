@@ -179,11 +179,21 @@ fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
     if cfg.save_on_shutdown {
         for node in node_services {
             match node.flush_before_exit() {
-                Ok((resp, _)) if resp.written => eprintln!(
-                    "shutdown: flushed {} vectors to {}",
-                    resp.num_vectors, resp.path
-                ),
-                Ok(_) => {}
+                Ok((resp, left)) => {
+                    if resp.written {
+                        eprintln!(
+                            "shutdown: flushed {} vectors to {}",
+                            resp.num_vectors, resp.path
+                        );
+                    }
+                    if left > 0 {
+                        eprintln!(
+                            "shutdown: {left} rows are not saved in {}: the last of them has a \
+                             document and no vector yet; send them again after the start",
+                            resp.path
+                        );
+                    }
+                }
                 Err(e) => eprintln!("shutdown: flush failed: {e}"),
             }
         }

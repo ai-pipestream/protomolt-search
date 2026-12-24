@@ -94,7 +94,7 @@ fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
 /// The durable row prefix: rows the sealed catalog owns, never the
 /// volatile heap tail. A frozen-but-unpublished part is not durable
 /// either, so its base bounds the prefix while one exists.
-fn sealed_rows(guard: &ShardState) -> u64 {
+pub(in crate::node) fn sealed_rows(guard: &ShardState) -> u64 {
     match guard.bm25.as_ref() {
         Some(Bm25Shard::Segmented(shard)) => u64::from(
             shard
@@ -185,18 +185,9 @@ fn tail_is_clear(guard: &ShardState) -> bool {
 }
 
 impl NodeServiceImpl {
-    /// The flush of an orderly shutdown, and how many rows it had to leave.
-    pub fn flush_before_exit(&self) -> Result<(FlushResponse, u64), Status> {
-        let flushed = self.flush_index()?;
-        let guard = read_shard(&self.state);
-        let left = match self.config.index_path {
-            Some(_) => physical_rows(&guard).saturating_sub(sealed_rows(&guard)),
-            None => 0,
-        };
-        Ok((flushed, left))
-    }
-
-    /// Persist the index to its configured path, if any. Shared by `Flush` and shutdown.
+    /// The `Flush` call: persist the index to its configured path, if any.
+    /// Its caller says that every row is as it is meant to be, so documents
+    /// that have no vectors by now are sealed without them.
     pub fn flush_index(&self) -> Result<FlushResponse, Status> {
         self.flush_index_with(TailSeal::Any)
     }
@@ -209,6 +200,46 @@ impl NodeServiceImpl {
         self.flush_index_with(TailSeal::Deferred)
     }
 
+    /// The flush a reader of the log starts, so that whole rows reach the
+    /// log's durable part. Nobody asked for it on the shard's own behalf: a
+    /// row that lacks its vector stays open, and no delete is reported.
+    pub(in crate::node) fn flush_whole_rows(&self) -> Result<(), Status> {
+        self.flush_index_with(TailSeal::Deferred).map(|_| ())
+    }
+
+    /// The flush ahead of a snapshot export, which copies sealed rows only
+    /// and refuses while one is still open.
+    pub(in crate::node) fn flush_for_export(&self) -> Result<(), Status> {
+        self.flush_index_with(TailSeal::Aligned).map(|_| ())
+    }
+
+    /// The flush of an orderly shutdown, and how many rows it had to leave.
+    /// A row that lacks its vector goes with the process, as after a crash:
+    /// sealed as it is, it would end vector ingest on the shard for good. A
+    /// shard that has not held one vector keeps its documents. They may be
+    /// all it was to hold, and there is nothing else on it to lose.
+    pub fn flush_before_exit(&self) -> Result<(FlushResponse, u64), Status> {
+        let holds_vectors = {
+            let guard = read_shard(&self.state);
+            let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+            provider.is_some_and(|provider| {
+                let set = provider.snapshot();
+                !provider.tail().is_empty() || (0..set.len()).any(|i| set.vector(i).is_some())
+            })
+        };
+        let mode = match holds_vectors {
+            true => TailSeal::Deferred,
+            false => TailSeal::Any,
+        };
+        let flushed = self.flush_index_with(mode)?;
+        let guard = read_shard(&self.state);
+        let left = match self.config.index_path {
+            Some(_) => physical_rows(&guard).saturating_sub(sealed_rows(&guard)),
+            None => 0,
+        };
+        Ok((flushed, left))
+    }
+
     fn flush_index_with(&self, mode: TailSeal) -> Result<FlushResponse, Status> {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
@@ -216,7 +247,7 @@ impl NodeServiceImpl {
         let (generation, acknowledged) = self.sync_wal_before_images()?;
         #[cfg(test)]
         segment_staging_hook::run_in_flush(Point::FlushSynced, self, &config_path)?;
-        // The seal writes its segment with the lock free (see `seal_tail`);
+        // The seal writes its segment with the lock free (see `seal_tail_with`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
         // A part a failed seal left frozen went first, under a marker older

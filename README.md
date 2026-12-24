@@ -1155,7 +1155,9 @@ search**:
 `index` path, original FP32 rows to `<index>.exact`, and the live-row overlay
 to `<index>.live`, then reopens the exact sidecar through mmap.
 `save_on_shutdown = true` (the
-default) flushes on SIGINT/SIGTERM. A shard whose index path does not
+default) flushes on SIGINT/SIGTERM. A row whose vector has not come by then
+is not saved, nor are the unsealed rows beside it, and the node says how many
+rows that are ([docs/mutations.md](docs/mutations.md)). A shard whose index path does not
 exist at startup starts empty; after ingest + flush (or graceful
 shutdown), a restart with the same config comes back with all vectors
 and the provider configuration. An empty but configured shard also persists

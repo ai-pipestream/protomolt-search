@@ -383,7 +383,11 @@ the same split:
    (`NodeServiceImpl::fence_ingest`; every later ingest stream refuses
    `FAILED_PRECONDITION` naming the children and the action, queries
    keep answering), the tail runs once more, and the source's watermark
-   must not move past it. The fenced source is reported so the plane's
+   must not move past it. The fence would also hold off the vector of a
+   document that a client has just sent. While the source has such a
+   document it is not fenced, and a fence that went up between the two
+   calls comes off again; the next tick goes on. When no vector is to
+   come, call `Flush` on the source. The fenced source is reported so the plane's
    record carries its final counts, and the children's rows are checked
    against them here as well.
 5. Complete: `CompletePlacementAction` with the children as ready

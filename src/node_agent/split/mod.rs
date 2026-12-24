@@ -238,19 +238,26 @@ impl NodeAgent {
     /// Fence the source and drain the last records: with no append able
     /// to land, the children's rows are the source's rows. Returns the
     /// fenced source's health.
+    ///
+    /// The fence also holds off the vector of a document that is there. No
+    /// child could get that vector later, so a source with such a row is
+    /// not fenced, and gets its ingest back when the fence cut a row in two.
     async fn fence_and_drain(&self, split: &mut Split<'_>) -> Result<HealthResponse, String> {
         let action = split.action;
-        split.source.node.fence_ingest(format!(
+        let fence = format!(
             "shard {:?} is splitting into {} (action {}); retry against the new topology",
             action.shard_id,
             split.state.child_names(),
             action.action_id
-        ));
+        );
+        self.refuse_an_open_row(split, &fence)?;
+        split.source.node.fence_ingest(fence.clone());
         if !split.state.fenced {
             split.state.fenced = true;
             split.save()?;
         }
         let live = self.tail_once(split).await?;
+        self.refuse_an_open_row(split, &fence)?;
         let source = node_health(&split.source.addr).await?;
         if source.wal_high_watermark != live.source_clock {
             return Err(format!(
@@ -259,6 +266,24 @@ impl NodeAgent {
             ));
         }
         Ok(source)
+    }
+
+    /// Refuse a source whose last document still waits for its vector, and
+    /// take `fence` off it, from this tick or an earlier one.
+    fn refuse_an_open_row(&self, split: &mut Split<'_>, fence: &str) -> Result<(), String> {
+        if !split.source.node.has_open_row() {
+            return Ok(());
+        }
+        split.source.node.lift_ingest_fence(fence);
+        if split.state.fenced {
+            split.state.fenced = false;
+            split.save()?;
+        }
+        Err(format!(
+            "a document of the source {:?} has no vector yet, so its ingest stays open; \
+             continuing next tick. If no vector is to come, call Flush on the shard",
+            split.action.shard_id
+        ))
     }
 
     /// The children as primaries at the target generation, once they are

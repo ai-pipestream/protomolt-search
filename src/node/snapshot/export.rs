@@ -209,7 +209,7 @@ impl NodeServiceImpl {
                 directory.display()
             )));
         }
-        self.flush_index()?;
+        self.flush_for_export()?;
         let started = std::time::Instant::now();
         // Attempt 1 is lock-free. A seal writes with the shard lock free,
         // so steady ingest can dirty a fresh tail during every seal and
@@ -220,7 +220,7 @@ impl NodeServiceImpl {
             Some(copy) => copy,
             None => {
                 let _mutation = self.mutation_gate.blocking_write();
-                self.flush_index()?;
+                self.flush_for_export()?;
                 self.export_if_flushed(&index_path, directory)?.ok_or_else(|| {
                     Status::aborted(
                         "shard stayed dirty under an ingest drain; a snapshot copies a                          flushed generation, retry when ingest pauses",

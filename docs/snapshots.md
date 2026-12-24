@@ -49,7 +49,9 @@ to the same digest as the file it was written from.
 mutation and catalog publication wait. After acquiring both locks, export
 checks an internal flag proving the current state was flushed and, when a WAL
 exists, that it is clean. A write between flush and copy or a fresh unsealed
-tail triggers another flush, up to eight attempts, then `ABORTED`. The same
+tail triggers another flush, up to eight attempts, then `ABORTED`. A document
+whose vector has not come refuses the export with `FAILED_PRECONDITION`: send
+the vector, or call `Flush` to seal the document without one. The same
 check protects shards without WAL; their cutoff is zero with
 `wal_clocked=false`. `copy_millis` includes lock acquisition and any additional flush retries.
 Budget one read plus one write of the generation at the disk's copy rate.

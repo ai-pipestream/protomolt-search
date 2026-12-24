@@ -207,8 +207,8 @@ for it. What it answers depends on where the run is:
   deletes logged after the first of them are in the rewritten log past its
   durable point: a crash reopens the shard without them, rows a flush
   before the cutover had acknowledged included. A delete or a replacement
-  that a flush acknowledged during the run (a `Flush`, or the flush
-  `ReadWal` and a snapshot export begin with) is not put at that risk:
+  that a flush acknowledged during the run (a `Flush`, or the flush a
+  snapshot export begins with) is not put at that risk:
   when one sits behind those rows, the closing flush answers
   `FAILED_PRECONDITION` and the cutover stays pending. The shard serves
   the compacted rows, and the next `Flush` that seals the tail completes
@@ -218,9 +218,9 @@ for it. What it answers depends on where the run is:
   cutover refuses `ReadWal`, a snapshot install and another compaction,
   and the run's work directory stays to be removed by hand, as after any
   failure of a run with a WAL. Beside a writer that splits rows over two
-  calls and deletes rows, with a replica polling `ReadWal` or a periodic
-  `Flush`, a run ends this way about as often as the cutover finds the
-  writer between its two calls.
+  calls and deletes rows, with a periodic `Flush` or snapshot export, a
+  run ends this way about as often as the cutover finds the writer
+  between its two calls.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
@@ -229,6 +229,24 @@ for it. What it answers depends on where the run is:
   same request runs once the vectors have landed. A writer that
   appends in two calls has to be at a row boundary whenever such a run
   seals; mapped ingest appends both legs under one lock and is never caught.
+
+Every other flush meets such a row too. A shard that sealed a document
+without its vector takes no vectors any more, so only a `Flush` call does
+that. Its caller says that the rows are as they are meant to be:
+
+| Flush | A document that still waits for its vector |
+| --- | --- |
+| `Flush` | sealed without a vector when no unsealed row has one, else refused naming the counts |
+| the seal of a full tail (`--seal-tail-docs`) | stays open; the tail seals after the call that completes the row |
+| `ReadWal`, so a round of a live reshard or of a replica | stays open; the log is handed out up to the last sealed row |
+| `ExportSnapshot`, and a copy of a shard to another node | refused naming the counts; the copy needs every row sealed |
+| an orderly shutdown with `--save-on-shutdown` | not saved, like the unsealed rows beside it; the node says how many rows that are. A shard that holds no vector at all saves its documents |
+
+Once a `Flush` call has sealed a document without its vector, the shard's
+later documents wait for none. A client that adds documents without vectors
+to a shard that can take some therefore calls `Flush` once, after the first
+of them. Until then no reshard, replica or snapshot gets them, and an
+orderly shutdown does not save them beside a vector.
 
 ### Why the log is rewritten
 
