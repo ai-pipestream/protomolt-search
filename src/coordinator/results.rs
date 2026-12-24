@@ -125,9 +125,12 @@ pub struct FanoutResult {
     /// fewer than k rows and proved no cap.
     pub seeded_cap: Option<f32>,
     /// Whether a main pass that pruned under a seeded cap was dropped, and
-    /// the standing one ran as `LOCAL_ONLY`: some shard's rows were not the
-    /// ones the cap was measured on any more.
+    /// the standing one ran as `LOCAL_ONLY`: some shard could not account for
+    /// the rows the cap was measured on, or the lower cap did not hold either.
     pub seeded_cap_dropped: bool,
+    /// Whether the first main pass was dropped and the standing one ran under
+    /// a lower cap: rows the first was measured on went away.
+    pub seeded_cap_lowered: bool,
 }
 
 impl FanoutResult {
@@ -188,6 +191,8 @@ pub struct StreamFanoutResult {
     pub seeded_cap: Option<f32>,
     /// As [`FanoutResult::seeded_cap_dropped`].
     pub seeded_cap_dropped: bool,
+    /// As [`FanoutResult::seeded_cap_lowered`].
+    pub seeded_cap_lowered: bool,
 }
 
 /// Heap wrapper whose `Ord` IS the merge's total order ([`cmp_hits`]:

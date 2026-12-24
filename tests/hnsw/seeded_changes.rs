@@ -244,6 +244,7 @@ async fn changed(route: Route, change: Change, q: u64) -> (SearchResponse, Searc
         calls if calls == undisturbed + 1 => Ran::Lowered,
         calls => panic!("{name}: {calls} calls"),
     };
+    assert_eq!(answer.seeded_cap_lowered, ran == Ran::Lowered, "{name}");
     check_whole(&name, &answer);
     check_cap(&name, &answer, ran == Ran::Dropped);
     let local = search(&coordinator, local_only(&ask)).await;

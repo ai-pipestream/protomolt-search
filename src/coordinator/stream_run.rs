@@ -37,6 +37,8 @@ pub(super) struct StreamRunResult {
     /// Whether the fan-out that pruned under it was dropped and this one
     /// ran as `LOCAL_ONLY`.
     pub seeded_cap_dropped: bool,
+    /// Whether the rows stand on a second run, under a lower cap.
+    pub seeded_cap_lowered: bool,
 }
 
 impl StreamRunResult {
@@ -52,6 +54,7 @@ impl StreamRunResult {
             skipped: None,
             seeded_cap: None,
             seeded_cap_dropped: false,
+            seeded_cap_lowered: false,
         }
     }
 }

@@ -31,6 +31,9 @@ pub struct RequestFilters {
     /// Which deterministic floor a pruning walk cuts against; only a
     /// root coordinator reads it.
     pub floor_prune_mode: crate::pb::FloorPruneMode,
+    /// How deep a `SEEDED_CAP` seed pass looks, as
+    /// `SearchRequest.seed_depth_percent`.
+    pub seed_depth_percent: Option<u32>,
     /// A deterministic floor forwarded to the shards
     /// (`StartShardSearch.prune_floor`): a seeded cap, or a parent's.
     pub prune_floor: Option<f32>,
@@ -127,6 +130,7 @@ impl RequestFilters {
             floor_greediness_ppm: None,
             floor_clamp_min: None,
             floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
+            seed_depth_percent: None,
             prune_floor: None,
             rows_since: RowsSince::default(),
             include_rerank_candidate: false,

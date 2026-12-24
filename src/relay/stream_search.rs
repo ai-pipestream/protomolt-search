@@ -129,6 +129,7 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
         floor_greediness_ppm: start.floor_greediness_ppm,
         floor_clamp_min: start.floor_clamp_min,
         floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
+        seed_depth_percent: None,
         prune_floor: start.prune_floor,
         rows_since: super::rows_versions::by_child(&start.rows_since),
         include_rerank_candidate: start.include_rerank_candidate,

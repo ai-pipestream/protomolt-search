@@ -120,7 +120,7 @@ impl CoordinatorServiceImpl {
         mut seed: Seed,
     ) -> Result<StreamRunResult, Status> {
         let mut on_replica = seed.on_replica();
-        for _ in 0..PASSES_UNDER_A_CAP {
+        for pass in 0..PASSES_UNDER_A_CAP {
             let filters = seed.filters(query.filters);
             let under_cap = StreamQuery {
                 filters: &filters,
@@ -132,6 +132,7 @@ impl CoordinatorServiceImpl {
             if let Joined::Proven(part) = joined {
                 let mut result = run.finish(self).await?;
                 part.complete(&mut result);
+                result.seeded_cap_lowered = pass > 0;
                 return Ok(result);
             }
             on_replica = run.drop_answer(self);

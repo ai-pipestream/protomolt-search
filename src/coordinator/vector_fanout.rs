@@ -440,5 +440,6 @@ pub(super) fn best_rows(
         parents_colocated: false,
         seeded_cap: None,
         seeded_cap_dropped: false,
+        seeded_cap_lowered: false,
     })
 }

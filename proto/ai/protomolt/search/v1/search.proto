@@ -2554,6 +2554,12 @@ message SearchRequest {
   // Which deterministic floor a pruning walk may cut against. Requires
   // `floor_prune = true` unless it is UNSPECIFIED.
   FloorPruneMode floor_prune_mode = 26;
+  // How deep the SEEDED_CAP seed pass looks in each shard, in percent of the
+  // rows a shard is expected to give the answer with a wide margin (`gateK`),
+  // and never past `k`. Deeper finds more of the best rows and takes longer;
+  // at `k` a shard is searched as deep as LOCAL_ONLY searches it. At least
+  // 100, which absent means. Requires `floor_prune_mode = SEEDED_CAP`.
+  optional uint32 seed_depth_percent = 27;
   // Requests inline Stage-1 `RerankCandidatePayload` on each returned `ScoredHit`
   // so coordinator Stage-2 reranking and highlighting run in a single pass (#105).
   bool include_rerank_candidate = 17;
@@ -2651,15 +2657,20 @@ message SearchResponse {
   // a SEEDED_CAP request was dropped (below). SEEDED_CAP says the seed pass
   // ran, not that it found the `k` rows a cap needs.
   FloorPruneMode floor_prune_mode = 17;
-  // True when a SEEDED_CAP request ran its main pass again without the cap.
+  // True when a SEEDED_CAP request ran its main pass again without a cap.
   // The seed pass's rows hold for the shard copy and the rows they were read
-  // from (`SearchShardDone.rows_version`). When the main pass reads another
-  // copy of a shard, or a copy on which rows were deleted, replaced or
-  // numbered anew in between, or loses the shard, that shard's seed rows are
-  // not used. The cap is dropped when fewer than `k` of the rows that are
-  // left score at or over it: only then could a row it pruned belong in the
-  // answer.
+  // from (`SearchShardDone.rows_version`). Rows that were deleted or replaced
+  // since are set aside. The cap is dropped when a shard cannot account for
+  // its rows: another copy answered, the shard was restarted or compacted, or
+  // it was lost. It is also dropped when `k` rows at or over it cannot be
+  // shown twice (below).
   bool seeded_cap_dropped = 18;
+  // True when a SEEDED_CAP request ran its main pass a second time under a
+  // lower cap: rows went away between the passes, and fewer than `k` of the
+  // others scored at or over the first cap, so a row it pruned could have
+  // belonged in the answer. The second cap was measured on the seed rows that
+  // were left.
+  bool seeded_cap_lowered = 19;
 }
 
 // One parent document's chunks in a document-mode search response.

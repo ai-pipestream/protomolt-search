@@ -130,10 +130,9 @@ with fewer than `k` rows above the floor for it carries the same issue, also
 when a row from below the floor took the free place. On either route the
 main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
 its seed pass first, primary or replica, so the seed's rows and the scanned
-rows carry one copy's ids. If the other copy answers after all, the seed's
-rows of that shard stay out of the answer, and the pass runs again without
-the cap when the rows that are left do not prove it (`docs/hnsw.md`). A
-request that refuses a partial answer fails. The streamed route has no hedge yet: a slow
+rows carry one copy's ids. If the other copy answers after all, the pass
+runs again without anything of the seed's (`docs/hnsw.md`). A request that
+refuses a partial answer fails. The streamed route has no hedge yet: a slow
 primary is waited for until the shard timeout, and then the shard is lost.
 The backend read that opens a `Search` asks the replica of a primary that
 fails on its own too, without a hedge, and reports the failover under

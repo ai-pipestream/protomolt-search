@@ -24,26 +24,38 @@ fn done(shard: u32, rows: &[(u64, f32)]) -> ShardDone {
 fn seed_depth_is_the_ascent_gate_of_the_largest_share() {
     // Four equal shards: k p = 250, margin 16 sqrt(250 * 0.75) = 219.09.
     let even = [Some(250_000); 4];
-    assert_eq!(seed_depth(1_000, &even), 470);
+    assert_eq!(seed_depth(1_000, &even, 100), 470);
     // The largest share decides.
-    assert_eq!(seed_depth(1_000, &[Some(100_000), Some(900_000)]), 1_000);
+    assert_eq!(
+        seed_depth(1_000, &[Some(100_000), Some(900_000)], 100),
+        1_000
+    );
     // One shard holding everything asks the whole k.
-    assert_eq!(seed_depth(10, &[Some(1_000_000)]), 10);
+    assert_eq!(seed_depth(10, &[Some(1_000_000)], 100), 10);
 }
 
 #[test]
 fn seed_depth_counts_an_unknown_share_as_everything() {
-    assert_eq!(seed_depth(64, &[Some(10_000), None]), 64);
-    assert_eq!(seed_depth(64, &[]), 64);
+    assert_eq!(seed_depth(64, &[Some(10_000), None], 100), 64);
+    assert_eq!(seed_depth(64, &[], 100), 64);
 }
 
 #[test]
 fn seed_depth_stays_within_one_and_k() {
-    assert_eq!(seed_depth(0, &[Some(500_000)]), 0);
-    assert_eq!(seed_depth(5, &[Some(0)]), 1);
+    assert_eq!(seed_depth(0, &[Some(500_000)], 100), 0);
+    assert_eq!(seed_depth(5, &[Some(0)], 100), 1);
     // A million rows asked of a shard holding one row in a million: k p = 1,
     // plus sixteen standard deviations of one.
-    assert_eq!(seed_depth(1_000_000, &[Some(1)]), 17);
+    assert_eq!(seed_depth(1_000_000, &[Some(1)], 100), 17);
+}
+
+#[test]
+fn a_deeper_seed_multiplies_the_gate_up_to_k() {
+    let even = [Some(250_000); 4];
+    assert_eq!(seed_depth(1_000, &even, 150), 705);
+    assert_eq!(seed_depth(1_000, &even, 200), 940);
+    assert_eq!(seed_depth(1_000, &even, 300), 1_000);
+    assert_eq!(seed_depth(1_000, &even, u32::MAX), 1_000);
 }
 
 #[test]

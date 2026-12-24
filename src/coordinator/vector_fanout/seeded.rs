@@ -9,7 +9,7 @@
 //! never dropped: the seed rows join the main pass's rows before the
 //! final merge, so the answer holds at least the k rows the cap was
 //! measured from. Where a shard's rows changed between the passes, its seed
-//! rows stay out and the cap is proven again from the rows at hand.
+//! rows that went stay out and the rest have to prove the cap.
 
 use std::collections::HashSet;
 
@@ -19,11 +19,13 @@ use crate::pb::{FloorPruneMode, QueryStage};
 
 /// The rows each shard's seed walk returns: the ascent gate's depth for
 /// the largest share any shard holds, `ceil(k p + 16 sqrt(k p (1 - p)))`,
-/// within `1..=k`. A shard holding share `p` of the rows holds about
+/// times `percent` in a hundred, within `1..=k`. A shard holding share `p` of the rows holds about
 /// `k p` of the global top k, and the margin of sixteen standard
 /// deviations makes a shard that holds more than its depth vanishingly
-/// rare. An unknown share counts as the whole fleet.
-pub(super) fn seed_depth(k: u32, shares: &[Option<u32>]) -> u32 {
+/// rare. That is about the depth's size, not about what a graph walk of that
+/// width finds, which is what a higher `percent` buys. An unknown share
+/// counts as the whole fleet.
+pub(super) fn seed_depth(k: u32, shares: &[Option<u32>], percent: u32) -> u32 {
     if k == 0 {
         return 0;
     }
@@ -34,7 +36,8 @@ pub(super) fn seed_depth(k: u32, shares: &[Option<u32>]) -> u32 {
         .unwrap_or(1_000_000);
     let p = (f64::from(ppm) / 1_000_000.0).clamp(0.0, 1.0);
     let kf = f64::from(k);
-    let depth = (kf * p + 16.0 * (kf * p * (1.0 - p)).sqrt()).ceil();
+    let gate = (kf * p + 16.0 * (kf * p * (1.0 - p)).sqrt()).ceil();
+    let depth = (gate * f64::from(percent) / 100.0).ceil();
     (depth as u32).clamp(1, k)
 }
 
@@ -179,7 +182,9 @@ impl CoordinatorServiceImpl {
         ask: &VectorAsk<'_>,
     ) -> Result<Seed, Status> {
         self.ensure_shard_vector_rows().await?;
-        let depth = seed_depth(ask.k, &self.shard_floor_share_ppms(ask.filters, None));
+        let shares = self.shard_floor_share_ppms(ask.filters, None);
+        let percent = ask.filters.seed_depth_percent.unwrap_or(100);
+        let depth = seed_depth(ask.k, &shares, percent);
         let mut filters = ask.filters.clone();
         filters.floor_prune = Some(false);
         // A shard refuses the gate's controls on a scan that does not prune.
@@ -220,7 +225,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<FanoutResult, Status> {
         let mut seed = self.seed_pass(ask).await?;
         let mut dropped = DroppedPasses::after_seed(seed.hedges);
-        for _ in 0..PASSES_UNDER_A_CAP {
+        for pass in 0..PASSES_UNDER_A_CAP {
             let filters = seed.filters(ask.filters);
             let main = VectorAsk {
                 filters: &filters,
@@ -239,6 +244,7 @@ impl CoordinatorServiceImpl {
                     dropped.carry_into(&mut scan);
                     let mut result = best_rows(scan, replies, ask.k, ask.filters)?;
                     result.seeded_cap = seed.cap;
+                    result.seeded_cap_lowered = pass > 0;
                     return Ok(result);
                 }
             }

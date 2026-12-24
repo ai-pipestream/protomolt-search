@@ -3,8 +3,8 @@
 //! The ones a shard says went since stay out. A shard that failed over cannot
 //! say: its seed rows were its primary's, under the primary's own ids.
 
-use super::*;
 use super::seeded::Joined;
+use super::*;
 use crate::coordinator::vector_fanout::{Seed, ShardDone};
 use crate::pb::{FloorPruneMode, RowsRetired, ScoredHit, SearchShardDone};
 
