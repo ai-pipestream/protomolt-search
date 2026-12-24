@@ -37,7 +37,7 @@ pub(in crate::node) fn bm25_scoring_fingerprint(start: &Bm25Start) -> String {
         Bm25Start::Phrase(_, phrase) => {
             prost::Message::encode_to_vec(&crate::pb::Bm25PhraseQueryRequest {
                 query: Some(canonical),
-                ..phrase.clone()
+                ..phrase.as_ref().clone()
             })
         }
     };

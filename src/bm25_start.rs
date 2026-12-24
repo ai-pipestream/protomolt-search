@@ -12,7 +12,7 @@ pub(crate) enum Bm25Start {
     Query(Bm25QueryRequest),
     /// The phrase request with its `query` taken out, so its presence is
     /// settled once.
-    Phrase(Bm25QueryRequest, Bm25PhraseQueryRequest),
+    Phrase(Bm25QueryRequest, Box<Bm25PhraseQueryRequest>),
 }
 
 impl Bm25Start {
@@ -33,7 +33,7 @@ impl Bm25Start {
             .query
             .take()
             .ok_or_else(|| Status::invalid_argument("phrase query is missing its BM25 query"))?;
-        Ok(Self::Phrase(query, phrase))
+        Ok(Self::Phrase(query, Box::new(phrase)))
     }
 
     pub(crate) fn query(&self) -> &Bm25QueryRequest {
@@ -53,7 +53,7 @@ impl Bm25Start {
             Self::Query(query) => Payload::Start(query),
             Self::Phrase(query, phrase) => Payload::PhraseStart(Bm25PhraseQueryRequest {
                 query: Some(query),
-                ..phrase
+                ..*phrase
             }),
         };
         Bm25QueryStreamRequest {

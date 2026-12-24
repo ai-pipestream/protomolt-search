@@ -260,11 +260,11 @@ impl CoordinatorServiceImpl {
             let start = match round.phrase {
                 Some((leg, weights, _)) => Bm25Start::Phrase(
                     request,
-                    crate::pb::Bm25PhraseQueryRequest {
+                    Box::new(crate::pb::Bm25PhraseQueryRequest {
                         query: None,
                         phrase_leg: leg as u32,
                         phrase_term_weights: weights.to_vec(),
-                    },
+                    }),
                 ),
                 None => Bm25Start::Query(request),
             };
@@ -354,7 +354,7 @@ impl ShardRound {
             Bm25Start::Phrase(query, phrase) => {
                 let request = crate::pb::Bm25PhraseQueryRequest {
                     query: Some(query),
-                    ..phrase
+                    ..*phrase
                 };
                 let call = self.client.bm25_phrase_query(request);
                 self.asked.answer("BM25 phrase query", call).await
