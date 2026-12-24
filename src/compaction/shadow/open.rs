@@ -259,6 +259,7 @@ impl NodeServiceImpl {
                 vector_field: self.config.vector_field.clone(),
                 vector_embedding: self.config.vector_embedding.clone(),
                 stats_epoch: 0,
+                rows_revision: 0,
                 files_current: false,
                 stats_incarnation: Default::default(),
                 pending_compaction: None,

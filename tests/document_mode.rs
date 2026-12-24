@@ -23,6 +23,8 @@ use cluster::{start_shard, ShardGuard, ShardSpec};
 
 #[path = "document_mode/hnsw.rs"]
 mod hnsw;
+#[path = "document_mode/hybrid.rs"]
+mod hybrid;
 #[path = "document_mode/refusals.rs"]
 mod refusals;
 #[path = "document_mode/scenarios.rs"]

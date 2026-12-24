@@ -1696,6 +1696,13 @@ message SearchShardDone {
   QueryStatus status = 6;
   QueryCoverage coverage = 7;
   repeated QueryIssue issues = 8;
+  // Names the shard copy that answered and the state of its rows, read
+  // under the scan's own lock. Two answers with equal, nonempty values came
+  // from one copy in one lifetime, between which no row was deleted,
+  // replaced or numbered anew; rows may have been appended. Opaque. A relay
+  // combines its children's, and leaves it empty when any child it asked
+  // gave none or was left out. Empty proves nothing.
+  bytes rows_version = 9;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -2062,7 +2069,9 @@ message StreamSearchSummary {
   repeated bool geo_columns_known = 5;
   repeated bool filter_columns_known = 6;
   // Provider score-space identity for this exact generation. Every shard in
-  // one successful stream must report the same non-empty fingerprint.
+  // one successful stream must report the same non-empty fingerprint. Empty
+  // only in a relay's WARN summary whose coverage has no complete shard: a
+  // finished scan names the score space, and there was none.
   string scoring_fingerprint = 7;
   // Sealed segments in this shard's snapshot, and how many of them the
   // request ruled out from their summaries without opening them
@@ -2102,6 +2111,8 @@ message StreamSearchSummary {
   // Collapse streams only: whether every row this scan could score carries
   // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
   bool parents_colocated = 25;
+  // As `SearchShardDone.rows_version`.
+  bytes rows_version = 29;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2606,6 +2617,18 @@ message SearchResponse {
   repeated QueryIssue issues = 15;
   // Present when the request set `include_shard_stats`.
   repeated ShardQueryStats shard_stats = 16;
+  // The mode the returned rows were found under, for a request with
+  // `floor_prune = true`; UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
+  // a SEEDED_CAP request was dropped (below). SEEDED_CAP says the seed pass
+  // ran, not that it found the `k` rows a cap needs.
+  FloorPruneMode floor_prune_mode = 17;
+  // True when a SEEDED_CAP request ran its main pass again without the cap.
+  // The cap and the seed pass's rows hold for the shard copy and the rows
+  // they were read from (`SearchShardDone.rows_version`). When the main pass
+  // reads another copy of a shard, or a copy on which rows were deleted,
+  // replaced or numbered anew in between, or loses the shard, nothing of
+  // the seed pass is used.
+  bool seeded_cap_dropped = 18;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -4836,7 +4859,8 @@ enum FusionMode {
   // is EXACTLY the monolithic result for k <= leg_k: any doc in the true
   // global top-leg_k of a leg is in its shard's local top-leg_k (local
   // rank <= global rank), so the union of shard lists contains the exact
-  // global top-leg_k and merging by score reconstructs it.
+  // global top-leg_k and merging by score reconstructs it. Rows that tie
+  // where a leg is cut stay in ascending doc id, whichever shard holds them.
   FUSION_MODE_GLOBAL_RANK = 1;
 
   // Fallback for incomparable scores: each shard RRF-fuses its legs
@@ -4869,6 +4893,8 @@ enum FusionMode {
   // weighted by vector_weight/bm25_weight. Rank-free: score GAPS
   // survive fusion — a runaway leg leader stays far ahead where RRF
   // compresses every gap to the fixed distance between adjacent ranks.
+  // A shard sends every row that ties its leg_k-th, and refuses the search
+  // when more do than ShardLegsRequest.tie_complete allows.
   // Requires globally comparable scores per leg, same as GLOBAL_RANK.
   FUSION_MODE_SCORE_BLEND = 4;
 
@@ -5304,8 +5330,8 @@ message HybridHit {
 message HybridSearchResponse {
   // Echoes the request id (or the assigned one).
   string request_id = 1;
-  // Global fused top-k: coordinator-level RRF score descending, ties by
-  // shard then doc id. Populated for FUSION_MODE_GLOBAL_RANK and
+  // Global fused top-k: coordinator-level RRF score descending, ties by the
+  // number of legs that hold the doc, then doc id. Populated for FUSION_MODE_GLOBAL_RANK and
   // FUSION_MODE_TWO_LEVEL.
   repeated HybridHit hits = 2;
   // Cascade top-k (BM25 rerank order; pool beyond k is truncated here).
@@ -5381,6 +5407,13 @@ message ShardLegsRequest {
   optional uint32 floor_greediness_ppm = 23;
   optional uint32 floor_clamp_min = 24;
   bool staged_selection = 25;
+  // When true, each leg also carries every row that ties its `k`-th, so a
+  // leg may exceed `k` by the size of that tie, as with
+  // `StartShardSearch.tie_complete`. FUSION_MODE_SCORE_BLEND sets it: its cut
+  // is score-defined and must see every tied row of every shard. A shard
+  // where more than 1,048,576 rows tie the `k`-th refuses the call
+  // (FAILED_PRECONDITION naming the leg) instead of leaving any out.
+  bool tie_complete = 28;
 }
 
 // One raw leg hit.
@@ -6565,16 +6598,19 @@ message QueryGroup {
   // partial answer they are those of the shards that answered, and
   // `complete` is false: a missing shard may hold more.
   uint32 document_chunks = 5;
-  // Document mode: a chunk outside the candidate pool outscores the
-  // document's representative under the leaf's own scorer. Only an
-  // approximate selection can miss a chunk that way; the document keeps the
-  // rank its representative earned, and this says the pool missed better.
-  bool pool_missed_best_chunk = 6;
-  // Document mode: the best score any of the document's chunks has under
-  // the leaf, so a caller can re-sort documents by it. Above the
-  // representative's score exactly when `pool_missed_best_chunk` is set by
-  // a strictly better score.
-  float best_chunk_score = 7;
+  // Document mode on a single leaf: a chunk outside the candidate pool
+  // outscores the document's representative under the leaf's own scorer.
+  // Only an approximate selection can miss a chunk that way; the document
+  // keeps the rank its representative earned, and this says the pool missed
+  // better. Absent on a fused (hybrid) selection, where a chunk outside the
+  // pool has no fused score to compare, and outside document mode.
+  optional bool pool_missed_best_chunk = 6;
+  // Document mode on a single leaf: the best score any of the document's
+  // chunks has under the leaf, so a caller can re-sort documents by it.
+  // Above the representative's score exactly when `pool_missed_best_chunk`
+  // is set by a strictly better score. Absent when
+  // `pool_missed_best_chunk` is.
+  optional float best_chunk_score = 7;
 }
 
 // Describes the evidence used to choose a depth, not a per-query recall
@@ -6986,9 +7022,11 @@ message QueryHit {
   // disclosure is denied; doc_id remains a generation-local locator.
   DocumentIdentity identity = 12;
   // Document mode, on group hits: whether the chunk was in the selection's
-  // candidate pool. A chunk added by expansion is false; its score is the
-  // leaf's score for it, and 0 with no signal when the leaf cannot score it
-  // (no vector, or no matching term).
+  // candidate pool. A chunk added by expansion is false and carries one
+  // signal per leaf that can score it (none without a vector or a matching
+  // term). On a single leaf its score is that leaf's score, or 0 when the
+  // leaf cannot score it; on a fused (hybrid) selection its score is always
+  // 0, because fusion defines a score only inside the pool.
   bool in_pool = 13;
 }
 
