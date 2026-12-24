@@ -240,7 +240,7 @@ impl HnswIndex {
             let (rows, done) = self.stream_rows(allow, |_| false, hook);
             return QueryOutcome::enumerated(plan.regime, rows, done);
         }
-        let patience = plan.patience(ef, hook.prune);
+        let patience = plan.patience(ef);
         let (_, stats, walk) = self.walk_plan(hook.query, ef, patience, plan, scratch, hook);
         let walked = stats.scored as usize;
         match (walk, plan.allow) {

@@ -71,7 +71,7 @@ impl Plan<'_> {
         }
     }
 
-    pub(super) fn patience(&self, k: usize, floor: f32) -> Patience {
+    pub(super) fn patience(&self, k: usize) -> Patience {
         if self.patience.patience == 0 {
             return Patience::OFF;
         }
@@ -88,7 +88,6 @@ impl Plan<'_> {
                 .patience
                 .ascent_gate
                 .max(self.floor_prune_gate.unwrap_or(0)),
-            floor_active: floor.is_finite(),
         }
     }
 

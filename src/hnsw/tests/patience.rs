@@ -83,7 +83,6 @@ fn the_walk_patience_shapes_are_constructible() {
         hops: 7,
         top_k: 100,
         ascent_gate: 0,
-        floor_active: false,
     };
     let p99_ppm = super::super::graph::Patience {
         saturation: 0.99,
@@ -91,7 +90,6 @@ fn the_walk_patience_shapes_are_constructible() {
         hops: 7,
         top_k: 100,
         ascent_gate: 0,
-        floor_active: false,
     };
     let p95_10 = super::super::graph::Patience {
         saturation: 0.95,
@@ -99,7 +97,6 @@ fn the_walk_patience_shapes_are_constructible() {
         hops: 7,
         top_k: 10,
         ascent_gate: 0,
-        floor_active: false,
     };
     let p90_10 = super::super::graph::Patience {
         saturation: 0.90,
@@ -107,7 +104,6 @@ fn the_walk_patience_shapes_are_constructible() {
         hops: 7,
         top_k: 10,
         ascent_gate: 0,
-        floor_active: false,
     };
     let _ = (p99, p99_ppm, p95_10, p90_10);
 }
@@ -163,61 +159,50 @@ fn the_top_k_window_stops_early(
     }
 }
 
-fn the_ascent_gate_waits_for_a_floor(
+fn the_ascent_gate_holds_with_or_without_a_floor(
     index: &HnswIndex,
     q: &[f32],
     plain: &Answer,
     ascent_delayed: &mut usize,
 ) {
-    // Ascent gate: without a prune floor, a huge `ascent_gate` is ignored;
-    // with a finite prune floor, `ascent_gate` suppresses patience until that
-    // many local allowed rows have been scored. A live `minimum_score` is not
-    // a prune floor: it leaves the walk, and so patience, as it was.
-    let gated_spec = PatienceSpec {
+    // Ascent gate: `ascent_gate` suppresses patience until that many local
+    // allowed rows have been scored, whatever floor the search has: none, a
+    // prune floor, or a live `minimum_score`. A gate no walk can reach keeps
+    // every walk to its plain end.
+    let ungated = PatienceSpec {
         saturation: 0.95,
         saturation_ppm: None,
         patience: 3,
-        ascent_gate: 100_000,
+        ascent_gate: 0,
         window: PatienceWindow::TopK,
     };
-    let (_, no_floor_ans) = index
-        .search_with_stats(
-            q,
-            10,
-            256,
-            VectorSearchOptions::new().with_patience(gated_spec),
-        )
-        .unwrap();
-    let (_, with_floor_ans) = index
-        .search_with_stats(
-            q,
-            10,
-            256,
-            VectorSearchOptions::new()
-                .with_prune_floor(-1.0e6)
-                .with_patience(gated_spec),
-        )
-        .unwrap();
-    let (_, live_floor_ans) = index
-        .search_with_stats(
-            q,
-            10,
-            256,
-            VectorSearchOptions::new()
-                .with_minimum_score(-1.0e6)
-                .with_patience(gated_spec),
-        )
-        .unwrap();
-    assert_eq!(live_floor_ans.stats, no_floor_ans.stats);
-    assert_eq!(
-        live_floor_ans.patience_stopped,
-        no_floor_ans.patience_stopped
+    let gated = PatienceSpec {
+        ascent_gate: 100_000,
+        ..ungated
+    };
+    let search =
+        |options: VectorSearchOptions<'_>| index.search_with_stats(q, 10, 256, options).unwrap().1;
+    let ungated_ans = search(VectorSearchOptions::new().with_patience(ungated));
+    let no_floor_ans = search(VectorSearchOptions::new().with_patience(gated));
+    let prune_floor_ans = search(
+        VectorSearchOptions::new()
+            .with_prune_floor(-1.0e6)
+            .with_patience(gated),
     );
-    assert!(!with_floor_ans.patience_stopped);
-    assert_eq!(with_floor_ans.stats.hops, plain.stats.hops);
-    if no_floor_ans.patience_stopped {
+    let live_floor_ans = search(
+        VectorSearchOptions::new()
+            .with_minimum_score(-1.0e6)
+            .with_patience(gated),
+    );
+    for floored in [&prune_floor_ans, &live_floor_ans] {
+        assert_eq!(floored.stats, no_floor_ans.stats);
+        assert_eq!(floored.patience_stopped, no_floor_ans.patience_stopped);
+    }
+    assert!(!no_floor_ans.patience_stopped);
+    assert_eq!(no_floor_ans.stats.hops, plain.stats.hops);
+    if ungated_ans.patience_stopped {
         *ascent_delayed += 1;
-        assert!(no_floor_ans.stats.hops < with_floor_ans.stats.hops);
+        assert!(ungated_ans.stats.hops < no_floor_ans.stats.hops);
     }
 }
 
@@ -232,8 +217,8 @@ fn patience_early_stop_and_ascent_gate_behave_exact() {
     invalid_saturation_is_refused(&fx);
     the_walk_patience_shapes_are_constructible();
     // Exercise both Beam and TopK windows at a wide beam (`ef = 256`) and verify
-    // early stopping reduces hops/scored work and respects the ascent gate when
-    // a finite floor is active.
+    // early stopping reduces hops/scored work and respects the ascent gate
+    // with or without a floor.
     let mut stopped_beam = 0usize;
     let mut stopped_topk = 0usize;
     let mut ascent_delayed = 0usize;
@@ -243,7 +228,7 @@ fn patience_early_stop_and_ascent_gate_behave_exact() {
             .unwrap();
         the_beam_window_stops_early(index, q, &plain, &mut stopped_beam);
         the_top_k_window_stops_early(index, q, &plain, &mut stopped_topk);
-        the_ascent_gate_waits_for_a_floor(index, q, &plain, &mut ascent_delayed);
+        the_ascent_gate_holds_with_or_without_a_floor(index, q, &plain, &mut ascent_delayed);
     }
     assert!(
         stopped_beam > 0,
@@ -255,6 +240,6 @@ fn patience_early_stop_and_ascent_gate_behave_exact() {
     );
     assert!(
         ascent_delayed > 0,
-        "expected floor-gated ascent_gate to suppress premature patience stops"
+        "expected ascent_gate to suppress premature patience stops"
     );
 }

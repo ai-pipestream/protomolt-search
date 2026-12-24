@@ -136,9 +136,11 @@ The floor the shards share (`share_floors`, on by default) never steers a
 walk: it only filters which rows a shard sends back. Pruning inside the walk
 runs only when a request asks for it (`floor_prune`), and no point can; even
 then it reads only the shard's own deterministic floor (`docs/hnsw.md`,
-"Shared floor pruning"). Patience's ascent gate reads that same floor, so a
-point with patience stops each walk at the same hop on every run, however the
-shared floor's arrival is timed.
+"Shared floor pruning"). Patience's ascent gate reads no floor at all: it
+holds on every walk that has one (`docs/hnsw.md`, "Patience"), so a point
+with patience stops each walk at the same hop on every run, however the
+shared floor's arrival is timed. Before, the gate held only once a floor was
+active, which in a fan-out meant only when the shared floor arrived early.
 
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,
 `staged = false`); `AUTO` there serves single-leaf `FP32` exhaustively from

@@ -8,7 +8,7 @@ use super::unlinked::SegmentStage;
 use super::*;
 use crate::segmented_vectors::SegmentedProvider;
 use crate::segments::{SegmentCatalog, VectorLoad};
-use crate::vector::{FloorPruneSpec, VectorStreamSummary};
+use crate::vector::{FloorPruneSpec, PatienceSpec, PatienceWindow, VectorStreamSummary};
 
 const DIM: usize = 24;
 const SEGMENT_ROWS: usize = 600;
@@ -131,11 +131,12 @@ impl Schedule<'_> {
     }
 }
 
-/// Stream `query` under `floors` and a seeded schedule; `None` never
-/// raises the floor.
+/// Stream `query` with `options` under `floors` and a seeded schedule;
+/// `None` never raises the floor.
 fn stream(
-    provider: &SegmentedProvider,
+    provider: &impl VectorProvider,
     query: &[f32],
+    options: VectorSearchOptions<'_>,
     floors: Option<(&[f32], &mut Rng)>,
 ) -> Streamed {
     let mut emitted = BTreeMap::new();
@@ -152,7 +153,7 @@ fn stream(
     let summary = provider
         .search_streaming_controlled(
             query,
-            pruning(),
+            options,
             &mut |batch| {
                 for (&slot, &score) in batch.slots.iter().zip(batch.scores) {
                     assert!(
@@ -177,21 +178,15 @@ fn stream(
 /// keep the same local floor, every emitted row is a baseline row with the
 /// baseline score, and every baseline row at or above the last floor leaves.
 fn streams_reach_the_same_rows_under_any_schedule(
-    provider: &SegmentedProvider,
+    provider: &impl VectorProvider,
     query: &[f32],
+    options: impl Fn() -> VectorSearchOptions<'static>,
     rng: &mut Rng,
-) -> u32 {
-    let baseline = stream(provider, query, None);
-    let mut floors: Vec<f32> = baseline
-        .emitted
-        .values()
-        .map(|&bits| f32::from_bits(bits))
-        .collect();
-    floors.sort_by(f32::total_cmp);
-    floors.dedup();
-    let floors = &floors[floors.len().saturating_sub(4 * K)..];
+) -> VectorStreamSummary {
+    let baseline = stream(provider, query, options(), None);
+    let floors = top_scores(&baseline);
     for schedule in 0..SCHEDULES {
-        let run = stream(provider, query, Some((floors, rng)));
+        let run = stream(provider, query, options(), Some((&floors, rng)));
         let at = format!("schedule {schedule}, last floor {}", run.last_floor);
         assert_eq!(
             run.summary.units_scanned, baseline.summary.units_scanned,
@@ -202,6 +197,10 @@ fn streams_reach_the_same_rows_under_any_schedule(
             "{at}"
         );
         assert_eq!(run.summary.end_reason, baseline.summary.end_reason, "{at}");
+        assert_eq!(
+            run.summary.patience_stopped, baseline.summary.patience_stopped,
+            "{at}"
+        );
         assert_eq!(
             run.summary.local_kth.map(f32::to_bits),
             baseline.summary.local_kth.map(f32::to_bits),
@@ -216,7 +215,20 @@ fn streams_reach_the_same_rows_under_any_schedule(
             }
         }
     }
-    baseline.summary.floor_pruned
+    baseline.summary
+}
+
+/// The best `4 K` distinct scores a stream emitted, lowest first: floors
+/// from below the stream's `k`-th to its best row.
+fn top_scores(streamed: &Streamed) -> Vec<f32> {
+    let mut floors: Vec<f32> = streamed
+        .emitted
+        .values()
+        .map(|&bits| f32::from_bits(bits))
+        .collect();
+    floors.sort_by(f32::total_cmp);
+    floors.dedup();
+    floors.split_off(floors.len().saturating_sub(4 * K))
 }
 
 #[test]
@@ -226,11 +238,89 @@ fn live_floors_filter_what_leaves_and_never_steer_the_walk() {
     let mut pruned_walks = 0u32;
     for query in queries.as_chunks::<DIM>().0 {
         unary_live_floor_only_filters(&provider, query, &mut rng);
-        pruned_walks += streams_reach_the_same_rows_under_any_schedule(&provider, query, &mut rng);
+        let summary =
+            streams_reach_the_same_rows_under_any_schedule(&provider, query, pruning, &mut rng);
+        pruned_walks += summary.floor_pruned;
     }
     assert!(
         pruned_walks > 0,
         "no later segment pruned against the local floor, so nothing was tested"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Patience whose ascent gate binds: a walk may not count saturated hops
+/// before it has scored far more rows than its beam holds.
+const GATED_PATIENCE: PatienceSpec = PatienceSpec {
+    saturation: 0.9,
+    saturation_ppm: None,
+    patience: 2,
+    ascent_gate: 96,
+    window: PatienceWindow::TopK,
+};
+
+fn gated_patience() -> VectorSearchOptions<'static> {
+    VectorSearchOptions::new()
+        .with_candidate_depth(DEPTH)
+        .with_patience(GATED_PATIENCE)
+}
+
+/// Streamed patience never reads the live floor: its ascent gate holds the
+/// same way whether a floor arrives early, late or never, so every walk
+/// stops at the same hop under any schedule.
+#[test]
+fn streamed_patience_stops_at_the_same_hop_under_any_floor_schedule() {
+    let (provider, queries, dir) = segmented_shard("live-floor-patience");
+    let mut rng = Rng(0x2512);
+    let mut stopped = 0u32;
+    for query in queries.as_chunks::<DIM>().0 {
+        let summary = streams_reach_the_same_rows_under_any_schedule(
+            &provider,
+            query,
+            gated_patience,
+            &mut rng,
+        );
+        stopped += summary.patience_stopped;
+    }
+    assert!(
+        stopped > 0,
+        "no walk stopped on patience, so nothing was tested"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An enumerated stream that tracks its own k-th for later parts scores
+/// every row at or above the prune floor, whatever the live floor lets
+/// out: its local k-th never depends on when a floor arrived.
+#[test]
+fn an_enumerated_streams_local_kth_does_not_depend_on_the_live_floor() {
+    let (vectors, queries) = corpus_with_queries(TAIL_ROWS * 4, 8, DIM, 0x2513);
+    let mut tail = HnswIndex::new(DIM, config(BuildMode::FixedOrder)).unwrap();
+    tail.add(&vectors, DIM).unwrap();
+    assert!(!tail.is_graph_linked(), "an unlinked tail enumerates");
+    let mut rng = Rng(0x2514);
+    for query in queries.as_chunks::<DIM>().0 {
+        let baseline = stream(&tail, query, pruning(), None);
+        let kth = baseline.summary.local_kth.expect("the tail holds k rows");
+        // Floors above the tail's own k-th: a prefilter that read them
+        // would keep rows between the k-th and the floor from the count.
+        let floors: Vec<f32> = top_scores(&baseline)
+            .into_iter()
+            .filter(|&floor| floor > kth)
+            .collect();
+        assert!(!floors.is_empty());
+        for schedule in 0..SCHEDULES {
+            let run = stream(&tail, query, pruning(), Some((&floors, &mut rng)));
+            let at = format!("schedule {schedule}, last floor {}", run.last_floor);
+            assert_eq!(
+                run.summary.local_kth.map(f32::to_bits),
+                Some(kth.to_bits()),
+                "{at}"
+            );
+            assert_eq!(
+                run.summary.units_scanned, baseline.summary.units_scanned,
+                "{at}"
+            );
+        }
+    }
 }

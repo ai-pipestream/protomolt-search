@@ -42,7 +42,8 @@ pub struct PatienceSpec {
     /// the layer-0 walk early (`0` disables patience).
     pub patience: u32,
     /// Minimum local allowed rows scored at layer 0 before patience may count
-    /// when a finite score floor is active (the ascent gate).
+    /// (the ascent gate). It holds whatever floor the search has or lacks,
+    /// so a walk stops at the same hop on every run.
     pub ascent_gate: usize,
     /// Result window over which survival is measured.
     pub window: PatienceWindow,
@@ -140,9 +141,9 @@ impl FloorPruneSpec {
         }
     }
 
-    /// Conservative ascent gate (`g = 0`) for guarding patience
-    /// early stopping when a finite score floor is active, even when floor
-    /// candidate pruning itself is disabled (`enabled == false`).
+    /// Conservative ascent gate (`g = 0`) for guarding patience early
+    /// stopping, even when floor candidate pruning itself is disabled
+    /// (`enabled == false`).
     pub fn ascent_gate(self, local_eligible: usize) -> usize {
         if self.floor_k == 0 || local_eligible == 0 {
             return 0;

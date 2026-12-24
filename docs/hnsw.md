@@ -537,10 +537,16 @@ per-hop heap allocations (#95):
   `ef - lost >= ceil(saturation_ppm · ef / 1,000,000)` holds for
   `patience_hops` consecutive expansions, the walk ends early (`Walk::Patience`)
   and increments `patience_stopped`.
-- **Ascent gate under a floor.** When a finite prune floor is active, patience
-  never counts until at least `max(ef, ascent_gate)` allowed rows have been
-  scored locally at layer 0, so a cold entry point ascending toward the query
-  neighborhood cannot be cut short before reaching the target basin (#72).
+- **Ascent gate.** Patience never counts until at least `max(ef, ascent_gate)`
+  allowed rows have been scored locally at layer 0, so a cold entry point
+  ascending toward the query neighborhood cannot be cut short before reaching
+  the target basin (#72). The gate is the larger of the caller's
+  `ascent_gate` and `gateK` of the request's `floor_k` and share, and it
+  holds whether or not the search has a floor. It used to hold only once a
+  finite floor was active; in a fan-out that floor was the shared one, so a
+  walk waited for the gate only when that floor arrived early, and the same
+  query stopped at different hops from run to run. Holding it always takes
+  the slower, higher-recall side of that race every time.
 - **Determinism when off.** With `patience == 0` (the default on `BALANCED`
   walks), zero extra heap operations run and a
   `FIXED_ORDER` walk visits the exact same nodes bit for bit.

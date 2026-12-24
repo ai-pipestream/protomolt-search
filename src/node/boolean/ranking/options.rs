@@ -136,7 +136,7 @@ pub(in crate::node) fn check_floor_prune_options(
     if !requested {
         // When `floor_k` and `floor_share_ppm` are supplied without enabling
         // floor pruning, carry them with `enabled = false` on graph providers
-        // so patience early-stop still enforces the shared-floor ascent gate.
+        // so patience early-stop still enforces the expected-share ascent gate.
         if let Some(k) = floor_k.filter(|&k| k > 0) {
             let descriptor = index.descriptor();
             if descriptor

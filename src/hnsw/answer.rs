@@ -169,7 +169,7 @@ impl HnswIndex {
             let (hits, stats) = self.enumerate(query, k, allow, floor);
             return (hits, Answer::of(plan.regime, stats));
         }
-        let patience = plan.patience(k, floors.prune);
+        let patience = plan.patience(k);
         let mut hook = FloorHook(floors.prune);
         let (hits, mut stats, walk) = self.walk_plan(query, ef, patience, plan, scratch, &mut hook);
         match (walk, plan.allow) {
