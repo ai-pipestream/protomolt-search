@@ -14,6 +14,10 @@ message QueryCursorEnvelope {
   // Format 2: SHA-256 of QueryReadSet. Kept separate so request, authorization
   // and topology mismatches can be rejected before contacting any shard.
   bytes read_versions_sha256 = 4;
+  // Format 3: when the first page's query ran, in seconds since 1970 in UTC.
+  // Every later page reads "today" or "last week" in the query's text against
+  // it, so all pages have the same filters.
+  int64 moment_seconds = 5;
 }
 
 // The server derives this from its resolved request and authorization decision.

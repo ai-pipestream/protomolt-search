@@ -22,6 +22,9 @@ fn context() -> QueryCursorContext {
         ..Default::default()
     }
 }
+/// When the requests of these tests come.
+const NOW: QueryMoment = QueryMoment(1_798_099_200);
+
 fn issued(signer: Arc<CursorSigner>) -> String {
     let mut binding = CursorBinding::prepare(
         signer,
@@ -30,6 +33,7 @@ fn issued(signer: Arc<CursorSigner>) -> String {
             ..Default::default()
         },
         context(),
+        NOW,
     )
     .unwrap();
     let mut response = QueryResponse {
@@ -53,7 +57,7 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
         StatsClaim::required(3, &[7; 32]).unwrap(),
         StatsClaim::required(4, &[9; 32]).unwrap(),
     ];
-    let mut binding = CursorBinding::prepare(signer.clone(), &mut query(), context()).unwrap();
+    let mut binding = CursorBinding::prepare(signer.clone(), &mut query(), context(), NOW).unwrap();
     let mut response = QueryResponse {
         next_cursor: "tvq1:2:00000000:7".into(),
         ..Default::default()
@@ -65,7 +69,7 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
     binding.bind_read_versions(&claims).unwrap();
     binding.finish(&mut response).unwrap();
     let token = signer.open(&response.next_cursor).unwrap();
-    assert_eq!(token.format_version, 2);
+    assert_eq!(token.format_version, 3);
     assert_eq!(token.read_versions_sha256.len(), 32);
     assert!(!token
         .encode_to_vec()
@@ -85,11 +89,36 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
         let mut request = query();
         request.cursor = response.next_cursor.clone();
         // Static context still validates without contacting a shard.
-        let mut resumed = CursorBinding::prepare(signer.clone(), &mut request, context()).unwrap();
+        let mut resumed =
+            CursorBinding::prepare(signer.clone(), &mut request, context(), NOW).unwrap();
         assert_eq!(
             resumed.bind_read_versions(&versions).is_ok(),
             versions == claims
         );
+    }
+}
+
+#[test]
+fn every_page_runs_at_the_moment_of_the_first() {
+    let signer = Arc::new(CursorSigner::from_key([7; 32]));
+    let mut cursor = String::new();
+    for later in [0, 60, 86_400] {
+        let mut request = QueryRequest {
+            k: 2,
+            cursor,
+            ..Default::default()
+        };
+        let now = QueryMoment(NOW.0 + later);
+        let mut binding =
+            CursorBinding::prepare(signer.clone(), &mut request, context(), now).unwrap();
+        assert_eq!(binding.moment(), NOW, "{later} seconds later");
+        let mut response = QueryResponse {
+            next_cursor: "tvq1:2:00000000:7".into(),
+            ..Default::default()
+        };
+        binding.bind_read_versions(&[]).unwrap();
+        binding.finish(&mut response).unwrap();
+        cursor = response.next_cursor;
     }
 }
 
@@ -105,7 +134,7 @@ fn boundary_is_integrity_protected_and_metadata_is_not_a_credential() {
         required_topology_generation: 9,
         ..Default::default()
     };
-    CursorBinding::prepare(signer.clone(), &mut request, context()).unwrap();
+    CursorBinding::prepare(signer.clone(), &mut request, context(), NOW).unwrap();
     assert_eq!(request.cursor, "tvq1:2:00000000:7");
     for position in [PREFIX.len(), token.len() - 1] {
         let mut corrupt = token.clone().into_bytes();
@@ -132,7 +161,8 @@ fn boundary_is_integrity_protected_and_metadata_is_not_a_credential() {
             cursor: token.clone(),
             ..Default::default()
         },
-        anonymous
+        anonymous,
+        NOW
     )
     .is_err());
     let other = CursorSigner::from_key([8; 32]);
@@ -174,6 +204,7 @@ fn every_authority_and_route_component_is_bound() {
                 ..Default::default()
             },
             ctx,
+            NOW,
         );
         assert!(
             matches!(result, Err(error) if error.code() == Code::FailedPrecondition),
@@ -204,15 +235,16 @@ fn decoder_refuses_old_malformed_oversized_and_noncanonical_tokens() {
         Code::InvalidArgument
     );
     let envelope = QueryCursorEnvelope {
-        format_version: 2,
+        format_version: 3,
         read_versions_sha256: vec![2; 32],
         context_sha256: vec![1; 32],
         boundary: "b".into(),
+        moment_seconds: NOW.0,
     };
     for change in 0..5 {
         let mut envelope = envelope.clone();
         match change {
-            0 => envelope.format_version = 1,
+            0 => envelope.format_version = 2,
             1 => envelope.context_sha256.pop().map(|_| ()).unwrap(),
             2 => envelope.boundary.clear(),
             4 => {

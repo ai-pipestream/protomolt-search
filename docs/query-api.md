@@ -724,6 +724,35 @@ for leave the searched text, and every other word stays in it. A phrase that
 names no value to filter by stays too: "for 3 days" is no interval, and a time
 of day without a day ("3pm") no instant.
 
+Relative dates ("today", "last week", "2 hours ago") count from the moment the
+coordinator gets the query, on its own clock and in UTC. It reads the clock once
+per query. Relays and shards get the finished filter and read no clock, and the
+page token carries the moment, so a page fetched after midnight has the dates of
+the first page. With the query at 10:30 on Wednesday, January 15, 2025:
+
+| Phrase | From | Up to, not including |
+|---|---|---|
+| "today" | January 15 | January 16 |
+| "last week", from Monday to Sunday | January 6 | January 13 |
+| "last Monday", the one in last week | January 6 | January 7 |
+| "last month" | December 1 | January 1 |
+| "last 7 days", without today | January 8 | January 15 |
+| "past 3 months", without today | October 15 | January 15 |
+| "since yesterday" | January 14 | no end |
+| "last 24 hours" | January 14, 10:30 | January 15, 10:30 |
+| "2 hours ago", an hour long | January 15, 8:30 | January 15, 9:30 |
+
+These are the readings of the query analyzer; that "last 7 days" leaves out
+today is [turboembed #4972](https://github.com/ai-pipestream/turboembed/issues/4972).
+The dates in the index are instants, so in another time zone "today" starts and
+ends at UTC midnight; a zone per request is
+[#552](https://github.com/ai-pipestream/protomolt-search/issues/552).
+
+A phrase that does not say when stays in the text: "in March", "on Monday",
+"on January 1", "Christmas", "Q3" and "the 90s" can mean the last one or the
+next, and "now" is one second. "Last March", "next Monday" and "March 2024" say
+when, and filter.
+
 Where the filters stand for the whole text, stop words aside ("in 2024",
 "from Berlin"), no word is left that a document has to contain, and every
 document the filters keep is an answer:
@@ -871,6 +900,10 @@ versions. Request/authority/topology checks still run before shard access;
 data-version validation follows the admission probes. Only the digests enter
 the public token, not the shard incarnations or private policy details.
 
+Format 3 adds the moment the first page's query ran, which relative dates in the
+query's text count from ([filters read from the query
+text](#filters-read-from-the-query-text)).
+
 Repeat the query, page size, candidate depth, filters, projections, boosts,
 sorting, collapse and aggregation on each page. Only the cursor itself, trace
 `request_id`, observational `profile`, an equivalent collection default, and an
@@ -881,8 +914,8 @@ restarting at the first page. Unary and streaming pages share the same context.
 
 The cursor retains no historical index image. Any change in its bound physical
 versions, including compaction or node replacement with identical IDs and
-scores, requires a fresh first page. Old format-1 envelopes also require fresh
-pagination. The existing score/id boundary check remains an additional refusal.
+scores, requires a fresh first page. Envelopes of an older format also require
+fresh pagination. The existing score/id boundary check remains an additional refusal.
 This prevents row reuse from being accepted as an old boundary; it does not
 turn a row locator into stable document identity or supply MVCC. See
 [query read versions](query-read-versions.md) for execution, replica and provider

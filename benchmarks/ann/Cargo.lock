@@ -1418,6 +1418,7 @@ dependencies = [
  "tonic-prost-build",
  "turbo-analysis",
  "turbo-client",
+ "turbo-query",
  "turbo-sha256",
  "turbovec",
 ]

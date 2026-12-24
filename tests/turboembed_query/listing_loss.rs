@@ -2,7 +2,7 @@
 //! other shards under a warning when the request accepts a partial answer,
 //! and a failed query when it does not, at the root and through a relay.
 
-use super::filters_alone::{ids, lexical, loaded_node, reading_filters, DOCS};
+use super::filters_alone::{ids, lexical, loaded_node, DOCS};
 use super::*;
 use common::faulty_node::{serve_faulty, Faults};
 use pipestream_search::harness::start_relay;

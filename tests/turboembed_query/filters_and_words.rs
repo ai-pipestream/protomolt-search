@@ -54,7 +54,8 @@ async fn coordinator_on(
     .unwrap();
     CoordinatorServiceImpl::with_local_nodes(vec![node])
         .with_bm25(Some(backend.to_string()), Default::default())
-        .with_one_pass_query(OnePassQueryBuilder::new().build().unwrap(), columns)
+        .with_one_pass_query(OnePassQueryBuilder::new, columns)
+        .unwrap()
 }
 
 async fn found(coordinator: &CoordinatorServiceImpl, text: &str) -> Vec<u64> {

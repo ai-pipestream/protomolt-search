@@ -18,8 +18,9 @@ use crate::pb::{
     search_query, selection_query, AggregateRequest, QueryRequest, QueryResponse, SearchQuery,
     SelectionOperator, SelectionQuery,
 };
+use crate::turbo_bridge::query_reader::QueryMoment;
 
-/// Execute one public query.
+/// Execute one public query, whose text is read as asked at `moment`.
 ///
 /// A single-leaf collapse that finds too few groups asks for a deeper
 /// pool, and a route that lost a shard whose rows it had already selected
@@ -29,10 +30,11 @@ use crate::pb::{
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
+    moment: QueryMoment,
 ) -> Result<QueryResponse, Status> {
     let mut deepened_to: Option<u32> = None;
     loop {
-        let depth = match execute_once(coordinator, &req).await? {
+        let depth = match execute_once(coordinator, &req, moment).await? {
             Routed::Done(response) => return Ok(*response),
             Routed::Deepen(depth) => depth,
             Routed::Again => {
@@ -56,6 +58,7 @@ pub(crate) async fn execute(
 async fn execute_once(
     coordinator: &CoordinatorServiceImpl,
     req: &QueryRequest,
+    moment: QueryMoment,
 ) -> Result<Routed, Status> {
     let t_total = std::time::Instant::now();
     let selection = req
@@ -78,6 +81,7 @@ async fn execute_once(
         coordinator: scoped.as_ref().unwrap_or(coordinator),
         req,
         plan: &plan,
+        moment,
         t_total,
     };
     let run = prepare(base, pool_aggregate).await?;

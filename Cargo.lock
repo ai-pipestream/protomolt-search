@@ -1662,6 +1662,7 @@ dependencies = [
  "turbo-client",
  "turbo-geo",
  "turbo-glossary",
+ "turbo-query",
  "turbo-sha256",
  "turbovec 1.1.2 (git+https://github.com/ai-pipestream/turbovec.git?branch=main)",
  "turbovec-grpc",

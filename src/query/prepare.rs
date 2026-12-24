@@ -29,7 +29,7 @@ pub(super) async fn prepare<'a>(
     } = base;
     let mut prof: Option<crate::pb::QueryProfile> = req.profile.then(Default::default);
     let highlight = prepare_highlight(coordinator, req, &plan.shape)?;
-    let (filter, one_pass) = bind_filter(coordinator, plan)?;
+    let (filter, one_pass) = bind_filter(&base)?;
     if let Some(p) = prof.as_mut() {
         // The route reports the shards its own fan-out skipped; the
         // knob may change before it reads the mask.
@@ -74,11 +74,15 @@ pub(super) async fn prepare<'a>(
 /// runs the one-pass query analyzer, the query text is analyzed and
 /// bound here, and the structured filter it synthesized is ANDed on.
 fn bind_filter(
-    coordinator: &CoordinatorServiceImpl,
-    plan: &Plan<'_>,
+    Base {
+        coordinator,
+        plan,
+        moment,
+        ..
+    }: &Base<'_>,
 ) -> Result<(String, Option<BoundOnePassQuery>), Status> {
     let filter = all_of(&plan.cel, None);
-    let Some((q_analyzer, q_cols)) = coordinator.one_pass_query() else {
+    let Some(reader) = coordinator.one_pass_query() else {
         return Ok((filter, None));
     };
     let raw_q = match &plan.shape {
@@ -91,12 +95,10 @@ fn bind_filter(
     let Some(q_text) = raw_q.filter(|s| !s.trim().is_empty()) else {
         return Ok((filter, None));
     };
-    let q_plan = q_analyzer
-        .analyze(q_text)
-        .map_err(|e| crate::analyzer::analysis_error_status("one-pass query analysis", &e))?;
+    let q_plan = reader.read(q_text, *moment)?;
     let bound = crate::turbo_bridge::query_plan::bind_one_pass_query(
         &q_plan,
-        q_cols,
+        &reader.columns,
         (!filter.is_empty()).then_some(filter.as_str()),
     )?;
     if bound.synthesized_cel.is_empty() {

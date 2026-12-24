@@ -12,6 +12,7 @@ use super::selection::Plan;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::{LexicalQuery, QueryRequest};
 use crate::turbo_bridge::query_plan::BoundOnePassQuery;
+use crate::turbo_bridge::query_reader::QueryMoment;
 
 /// What every phase reads: the coordinator the request runs on (scoped
 /// to the selection's vector field when it has a dense leaf), the
@@ -21,6 +22,7 @@ pub(super) struct Base<'a> {
     pub(super) coordinator: &'a CoordinatorServiceImpl,
     pub(super) req: &'a QueryRequest,
     pub(super) plan: &'a Plan<'a>,
+    pub(super) moment: QueryMoment,
     pub(super) t_total: Instant,
 }
 
