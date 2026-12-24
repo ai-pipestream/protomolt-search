@@ -224,6 +224,7 @@ impl StreamFanout {
     }
 
     /// [`Self::next_inbound`], when one already waits on the merged lane.
+    #[cfg(any(test, feature = "net"))]
     pub(crate) fn queued_inbound(&mut self) -> Option<Inbound> {
         while let Some((role, inbound)) = self.queued_delivery() {
             if role == CopyRole::Answering {

@@ -30,9 +30,11 @@ type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 #[derive(Clone)]
 pub(crate) struct StreamFailover {
     pub(super) client: crate::link::NodeLink,
-    /// The first copy's Start, with this copy's own floor token.
+    /// The first copy's Start, without a floor token: every stream opened
+    /// from this names its own ([`StreamFanout::open_copy`]).
     pub(super) start: StreamSearchRequest,
-    pub(super) lane: Option<(u64, std::net::SocketAddr)>,
+    /// Where the copy's node listens for floors and cancels.
+    pub(super) floor_target: Option<std::net::SocketAddr>,
     pub(super) merged: StreamInboundSender,
     pub(super) terms: FanoutTerms,
     pub(super) receipt_by: tokio::time::Instant,
@@ -45,15 +47,14 @@ impl CoordinatorServiceImpl {
     pub(super) fn stream_failover(
         &self,
         addr: &str,
-        start: &dyn Fn(u64) -> Result<StreamSearchRequest, Status>,
+        start: StreamSearchRequest,
         reads: (&StreamInboundSender, &FanoutTerms, tokio::time::Instant),
     ) -> Result<StreamFailover, Status> {
-        let lane = self.stream_lane(addr);
         let (merged, terms, receipt_by) = reads;
         Ok(StreamFailover {
             client: self.node_client(addr)?,
-            start: start(super::open::lane_token(lane))?,
-            lane,
+            start,
+            floor_target: self.floor_target(addr),
             merged: merged.clone(),
             terms: terms.clone(),
             receipt_by,
@@ -81,16 +82,21 @@ impl StreamFanout {
     }
 
     /// Open a new stream of `shard` on its other copy, its scan starting at
-    /// `floor`, its deliveries tagged as that copy's (`copy_tag.rs`).
+    /// `floor`, its deliveries tagged as that copy's (`copy_tag.rs`). The
+    /// stream gets a floor token of its own: a node finds a stream by its
+    /// token alone, so a stopped racer that shared one would take the lane
+    /// of the stream opened after it, by a late cancel or by its own end.
     pub(super) fn open_copy(
         &mut self,
         shard: usize,
         failover: StreamFailover,
         floor: f32,
     ) -> OpenCopy {
+        let lane = failover.floor_target.map(super::open::fresh_lane);
         let mut start = failover.start;
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
+            open.floor_token = super::open::lane_token(lane);
         }
         let (requests_tx, requests) = mpsc::channel(64);
         requests_tx
@@ -109,7 +115,7 @@ impl StreamFanout {
         OpenCopy {
             tag,
             requests: requests_tx,
-            lane: failover.lane,
+            lane,
             reader: self.readers.spawn(reader.run()),
         }
     }
