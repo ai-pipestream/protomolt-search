@@ -53,7 +53,7 @@ impl ChunkScorer<'_> {
             } => coordinator.dense_signal(vector, ids, field, model).await,
             ChunkScorer::Lexical { text, analysis, .. } => {
                 coordinator
-                    .lexical_signal(text, analysis.as_ref(), ids)
+                    .selection_lexical_signal(text, analysis.as_ref(), ids)
                     .await
             }
         }

@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tonic::Status;
 
+pub(crate) use self::lexical_basis::LexicalBasis;
 use super::health_ledger::HealthLedger;
 use super::request_policy::RequestPolicy;
 use crate::pb::QueryIssueReason::StageTimeout;
@@ -86,6 +87,10 @@ struct ScopeState {
     /// stands only on every shard it asks, and by a stage that runs once
     /// the answer's rows are merged.
     shards_held: bool,
+    /// What the lexical selection was scored under. A later stage that
+    /// scores more rows for it reads these: summed again after a loss, the
+    /// statistics would lack the lost shard and no score would compare.
+    lexical_basis: Option<LexicalBasis>,
 }
 
 impl ScopeState {
@@ -131,6 +136,7 @@ impl RequestScope {
                 retained: HashMap::new(),
                 timed_out: false,
                 shards_held: false,
+                lexical_basis: None,
             }),
         }
     }
@@ -465,6 +471,7 @@ impl RequestScope {
 
 #[cfg(test)]
 mod coverage_tests;
+mod lexical_basis;
 mod stages;
 
 #[cfg(test)]

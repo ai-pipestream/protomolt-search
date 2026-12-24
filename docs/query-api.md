@@ -716,7 +716,8 @@ means `k` groups, each represented by its best hit in the selection's
 order, with `groups[i]` alongside `hits[i]` carrying the key, the group's
 top `inner_hits` hits (the representative first, ranks counting within
 the group), how many hits the group had in the candidate pool, and
-whether the list is provably complete. The key is an i64, u64 or facet
+whether the list is provably complete (never in a partial answer, since a
+missing shard may hold more of any group). The key is an i64, u64 or facet
 column, or `parent_id` / `group_id` from the document's lineage; a
 document without a value forms no group. Lineage keys, including small IDs,
 are now reported as unsigned values rather than through an i64 cast.
@@ -775,7 +776,7 @@ than mix two readings of the corpus. A selected document with no admitted
 chunk fails the same way.
 
 Each group reports `document_chunks` (equal to the hits listed),
-`complete` = true, and `pool_missed_best_chunk`: whether a chunk outside the
+`complete` = true when every shard answered, and `pool_missed_best_chunk`: whether a chunk outside the
 pool outscores the representative. An exhaustive scan or a lexical leaf
 never misses one; an approximate walk (HNSW `BALANCED`) can, and the
 document then keeps the rank its representative earned, so pages stay
@@ -803,7 +804,14 @@ representative it held leaves the page, its chunks leave the other
 documents, and every remaining group reports `complete` = false with
 `document_chunks` counting the chunks listed. The answer carries a warning
 naming the shard (stage `QUERY_STAGE_DOCUMENT_EXPANSION` when expansion lost
-it) and mints no cursor. A request that refuses a partial answer fails with
+it) and mints no cursor. The selection is not run again, so a page that
+loses a shard in expansion can hold fewer than `k` documents, or none, while
+the other shards hold more that match. Chunks added to a lexical page are
+scored under the term statistics its selection used, the lost shard's
+included. Three reads after the selection still need every shard that is
+left, and fail the request with the shard's error whatever it accepts: the
+lineage read, the scoring of the added chunks, and the reads that close the
+query (identities and projections). A request that refuses a partial answer fails with
 the shard's error. A primary that is down when the query admits its
 versions is read through its replica for both phases.
 
