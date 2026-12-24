@@ -103,6 +103,32 @@ fn words_leave_the_query_only_for_a_predicate_that_stands_for_them() {
     assert_eq!(bind(columns()).residual_text, "batteries from");
 }
 
+/// The analyzer is another crate: a span from it that names no part of the
+/// query fails that query, and the coordinator goes on.
+#[test]
+fn a_span_that_is_no_part_of_the_query_is_an_error() {
+    let analyzer = OnePassQueryBuilder::new().build().unwrap();
+    let query = "café in 2024";
+    let mut plan = analyzer.analyze(query).unwrap();
+    assert_eq!(plan.filters.len(), 1);
+    let past_the_end = query.len() as u32 + 1;
+    for (start, end) in [
+        (4, 13),
+        (0, 4),
+        (6, past_the_end),
+        (past_the_end, 99),
+        (9, 6),
+    ] {
+        plan.filters[0].span = Span { start, end };
+        let refused = bind_one_pass_query(&plan, &columns(), None).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Internal, "{start}..{end}");
+        assert!(refused.message().contains(&format!("{start}..{end}")));
+        // Without a column no predicate stands for the span, so it is not read.
+        let bound = bind_one_pass_query(&plan, &NlpColumnSpec::default(), None).unwrap();
+        assert_eq!(bound.residual_text, query);
+    }
+}
+
 /// Stop words alone would match a document for its grammar.
 #[test]
 fn a_query_that_filters_stand_for_is_searched_whole() {
@@ -128,7 +154,8 @@ fn the_terms_left_are_the_terms_of_the_body_index() {
         let plan = analyzer.analyze(query).unwrap();
         let mut terms = bind_one_pass_query(&plan, &columns(), None)
             .unwrap()
-            .residual_terms;
+            .residual_terms()
+            .unwrap();
         terms.sort_unstable();
         assert_eq!(terms, expected, "{query}");
     }

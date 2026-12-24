@@ -3,6 +3,8 @@
 
 use std::time::Instant;
 
+use tonic::Status;
+
 use super::boosts::BoostPlan;
 use super::cursor::Cursor;
 use super::prepare_dense::DensePlan;
@@ -66,20 +68,20 @@ impl Run<'_> {
             .map_or_else(|| query.text.clone(), |b| b.residual_text.clone())
     }
 
-    /// The terms of the one-pass residual, when they are the terms the
-    /// leaf's own analysis would produce: a plain leaf (no phrase, no
-    /// prefixes) under the body analysis.
-    pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Vec<String> {
-        self.one_pass
-            .as_ref()
-            .filter(|b| {
-                !b.residual_terms.is_empty()
-                    && query.phrase.is_none()
-                    && query.prefixes.is_empty()
-                    && (query.analysis.is_none()
-                        || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()))
-            })
-            .map(|b| b.residual_terms.clone())
-            .unwrap_or_default()
+    /// The terms of the effective text, for a coordinator that has no
+    /// analysis backend to ask; empty when the route is to ask its backend,
+    /// whose terms are the ones the index holds. In-process analysis stands
+    /// in for a plain leaf only: no phrase, no prefixes, the body analysis.
+    pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Result<Vec<String>, Status> {
+        let plain = query.phrase.is_none()
+            && query.prefixes.is_empty()
+            && (query.analysis.is_none()
+                || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()));
+        match &self.one_pass {
+            Some(bound) if plain && !self.base.coordinator.has_analysis_backend() => {
+                bound.residual_terms()
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 }

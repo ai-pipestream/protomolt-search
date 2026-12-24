@@ -2,6 +2,7 @@
 
 use pipestream_search::turbo_bridge::query_plan::bind_one_pass_query;
 use pipestream_search::turbo_bridge::{MultiResVectorOutput, NlpColumnSpec};
+use turbo_analysis::Span;
 use turbo_client::{OnePassQueryBuilder, QueryComparisonOp as Op, StructuredFilterPayload as P};
 
 #[path = "turbo_bridge_fast_seam/filters_and_words.rs"]

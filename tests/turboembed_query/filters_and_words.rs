@@ -20,10 +20,24 @@ const DATES: [i64; 10] = [
     1_735_689_600,
 ];
 
-/// A coordinator with the one-pass analyzer over one shard that holds
-/// `docs`: a text and the second its date column holds.
+/// [`coordinator_on`] the in-process backend.
 async fn coordinator(columns: NlpColumnSpec, docs: Vec<(String, i64)>) -> CoordinatorServiceImpl {
-    let node = Arc::new(NodeServiceImpl::new(None, nlp_node_config(0)));
+    coordinator_on(TURBO_ANALYSIS_BACKEND, columns, docs).await
+}
+
+/// A coordinator with the one-pass analyzer over one shard that holds
+/// `docs`: a text and the second its date column holds. Both analyze text
+/// on `backend`.
+async fn coordinator_on(
+    backend: &str,
+    columns: NlpColumnSpec,
+    docs: Vec<(String, i64)>,
+) -> CoordinatorServiceImpl {
+    let config = NodeConfig {
+        analysis_addr: Some(backend.to_string()),
+        ..nlp_node_config(0)
+    };
+    let node = Arc::new(NodeServiceImpl::new(None, config));
     let mut link = NodeLink::local(Arc::clone(&node));
     link.add_documents(tokio_stream::iter(docs.into_iter().map(
         |(text, seconds)| AddDocumentsRequest {
@@ -39,12 +53,12 @@ async fn coordinator(columns: NlpColumnSpec, docs: Vec<(String, i64)>) -> Coordi
     .await
     .unwrap();
     CoordinatorServiceImpl::with_local_nodes(vec![node])
-        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
+        .with_bm25(Some(backend.to_string()), Default::default())
         .with_one_pass_query(OnePassQueryBuilder::new().build().unwrap(), columns)
 }
 
 async fn found(coordinator: &CoordinatorServiceImpl, text: &str) -> Vec<u64> {
-    let response = lexical_query(coordinator, text).await;
+    let response = lexical_query(coordinator, text, Vec::new()).await;
     response.hits.iter().map(|hit| hit.doc_id).collect()
 }
 
@@ -111,4 +125,30 @@ async fn words_no_filter_stands_for_are_searched() {
     }
     let ids = found(&coordinator(with_dates, docs).await, "recalls for 3 days").await;
     assert_eq!(ids[0], 1);
+}
+
+/// The words left over are searched as the configured backend analyzes
+/// them, because that is what the index holds: the sidecar here stems
+/// "outages" to "outage", and the in-process analysis to "outag".
+#[tokio::test]
+async fn words_left_over_are_analyzed_where_the_index_was() {
+    let (sidecar, _serving) =
+        pipestream_search::harness::mock_analysis::start_mock_analysis().await;
+    let docs = ["outages", "outag", "kits before 2024"];
+    let docs = docs.map(|text| (text.to_string(), DATES[0]));
+    let columns = NlpColumnSpec {
+        date_column: "doc_date".into(),
+        ..Default::default()
+    };
+    let coordinator = coordinator_on(&sidecar, columns, docs.to_vec()).await;
+    let text = "outages before 2024";
+    assert_eq!(found(&coordinator, text).await, [0]);
+
+    let by_date = QuerySort {
+        column: "doc_date".into(),
+        ..Default::default()
+    };
+    let sorted = lexical_query(&coordinator, text, vec![by_date]).await;
+    let ids: Vec<_> = sorted.hits.iter().map(|hit| hit.doc_id).collect();
+    assert_eq!(ids, [0]);
 }

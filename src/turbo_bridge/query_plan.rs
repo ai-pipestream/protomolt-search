@@ -54,8 +54,6 @@ pub fn select_filtered_ann_strategy(
 pub struct BoundOnePassQuery {
     /// The query text without the words its structured predicates stand for.
     pub residual_text: String,
-    /// The distinct terms of `residual_text` under the body analysis.
-    pub residual_terms: Vec<String>,
     /// Multi-word and single-word synonym expansions matched by `turbo-matcher`.
     pub synonym_expansions: Vec<SynonymExpansion>,
     /// Synthesized CEL predicate string for extracted structured filters (`""` when none).
@@ -288,7 +286,7 @@ pub fn bind_one_pass_query(
 ) -> Result<BoundOnePassQuery, Status> {
     columns.validate()?;
     let bound = compile_structured_filters(plan, columns);
-    let residual_text = words::left_to_match(plan, &bound.spans);
+    let residual_text = words::left_to_match(plan, &bound.spans)?;
     let clauses: Vec<_> = bound.exprs.iter().map(diagnostic_cel).collect();
     let synthesized_cel = clauses.join(" && ");
     let caller = crate::cel::compile_filter(caller_cel.unwrap_or_default())?;
@@ -307,7 +305,6 @@ pub fn bind_one_pass_query(
         }
     }
     Ok(BoundOnePassQuery {
-        residual_terms: words::body_terms(&residual_text)?,
         residual_text,
         synonym_expansions,
         synthesized_cel,

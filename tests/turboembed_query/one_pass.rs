@@ -1,6 +1,7 @@
 //! Fixture and query helpers for the one-pass structured-filter test.
 
 use super::*;
+use pipestream_search::pb::QuerySort;
 
 mod filters_and_words;
 
@@ -140,10 +141,11 @@ pub(super) async fn composite_or_query(
     .into_inner()
 }
 
-/// The lexical leaf over `text`, top 10.
+/// The lexical leaf over `text`, top 10 by `sort`, or by relevance.
 pub(super) async fn lexical_query(
     coord: &CoordinatorServiceImpl,
     text: &str,
+    sort: Vec<QuerySort>,
 ) -> pipestream_search::pb::QueryResponse {
     SearchService::query(
         coord,
@@ -159,6 +161,7 @@ pub(super) async fn lexical_query(
                     })),
                 })),
             }),
+            sort,
             ..Default::default()
         }),
     )
