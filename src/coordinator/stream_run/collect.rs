@@ -288,21 +288,8 @@ impl StreamRun<'_> {
             summary.issues.clone(),
         )?;
         if !self.query.collapse {
-            if summary.scoring_fingerprint.is_empty() {
-                return Err(Status::failed_precondition(format!(
-                    "shard {shard} completed without a vector scoring fingerprint"
-                )));
-            }
-            match self.scoring_fingerprint.as_ref() {
-                Some(expected) if expected != &summary.scoring_fingerprint => {
-                    return Err(Status::failed_precondition(format!(
-                        "shard {shard} vector scoring fingerprint {} differs from {expected}",
-                        summary.scoring_fingerprint
-                    )));
-                }
-                None => self.scoring_fingerprint = Some(summary.scoring_fingerprint.clone()),
-                _ => {}
-            }
+            let told = format_args!("shard {shard}");
+            summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         }
         Ok(())
     }

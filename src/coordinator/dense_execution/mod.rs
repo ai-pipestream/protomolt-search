@@ -140,7 +140,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// The evidence of a streamed fan-out. A shard the mask skipped was not
-    /// asked, and one the request goes on without sent no certificate.
+    /// asked, and one the request goes on without sent no certificate, nor
+    /// did a relay under which no scan finished.
     pub(in crate::coordinator) fn evidence_from_summaries(
         &self,
         summaries: &[StreamSearchSummary],
@@ -153,6 +154,7 @@ impl CoordinatorServiceImpl {
         for (shard, s) in summaries.iter().enumerate() {
             if skipped.is_some_and(|mask| mask.get(shard).copied().unwrap_or(false))
                 || self.shard_lost(shard)
+                || s.no_scan_finished()
             {
                 continue;
             }
