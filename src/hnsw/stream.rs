@@ -253,7 +253,28 @@ impl HnswIndex {
             return QueryOutcome::enumerated(plan.regime, rows, done);
         }
         let patience = plan.patience(ef);
-        let (_, stats, walk) = self.walk_plan(hook.query, ef, patience, plan, scratch, hook);
+        let (_, stats, walk) = match hook.share_first_ef.filter(|_| plan.allow.is_none()) {
+            Some(ef1) => {
+                let p1 = plan.patience(ef1);
+                let (res, mut stats, walk) =
+                    self.walk_plan(hook.query, ef1, p1, plan, scratch, hook);
+                if walk != Walk::Completed && walk != Walk::FloorPruned {
+                    (res, stats, walk)
+                } else {
+                    // Publish the share at once and take up any cutoff the
+                    // coordinator has sent before widening.
+                    hook.flush();
+                    if !hook.hop() {
+                        (res, stats, Walk::Stopped)
+                    } else {
+                        let (res, walk) =
+                            self.widen_plan(hook.query, ef, plan, &res, scratch, hook, &mut stats);
+                        (res, stats, walk)
+                    }
+                }
+            }
+            None => self.walk_plan(hook.query, ef, patience, plan, scratch, hook),
+        };
         let walked = stats.scored as usize;
         match (walk, plan.allow) {
             (Walk::Far, Some(allow)) => {
@@ -416,6 +437,7 @@ impl HnswIndex {
                     Some(clamp) => hook.with_live_clamp(clamp),
                     None => hook,
                 };
+                hook.share_first_ef = share_first_ef(&effective_options, ef);
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 deferred.walks.push(scratch.suspended.take());
                 hook.flush();
@@ -516,6 +538,24 @@ fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<
 /// Trial: the clamp of a live-floor walk, `max(clamp_min, ceil((1 - g) *
 /// gateK))` at the greediness `PROTOMOLT_TRIAL_LIVE_PRUNE_G` (ppm) names;
 /// `None` when it is unset or the stream does not prune.
+/// Trial: the share-sized first beam, `k·p + λ·sqrt(k·p·(1−p))` with
+/// `λ` from `PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA`, for an unfiltered walk
+/// whose request shares a floor; `None` when unset or not narrower.
+fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize) -> Option<usize> {
+    static L: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    let lambda = (*L.get_or_init(|| {
+        std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    }))?;
+    let spec = options.floor_prune.filter(|spec| spec.enabled)?;
+    let p = (f64::from(spec.share_ppm) / 1_000_000.0).clamp(0.0, 1.0);
+    let kp = spec.floor_k as f64 * p;
+    let ef1 = (kp + lambda * (kp * (1.0 - p)).max(0.0).sqrt()).ceil() as usize;
+    let ef1 = ef1.max(EF_FLOOR);
+    (ef1 < ef).then_some(ef1)
+}
+
 fn live_clamp(options: &VectorSearchOptions<'_>, eligible: usize) -> Option<usize> {
     static G: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let g = (*G.get_or_init(|| {

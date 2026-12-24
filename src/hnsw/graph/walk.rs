@@ -73,6 +73,31 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         (scratch.drain_results(), stats, walk)
     }
 
+    /// Widen the last unfiltered walk on `scratch` to a beam of `ef`, from
+    /// its `results` (best first). `stats` carries on from that walk.
+    pub(in crate::hnsw) fn widen_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        ef: usize,
+        steering: Steering<'_>,
+        results: &[Scored],
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> (Vec<Scored>, Walk) {
+        let search = LayerSearch {
+            q,
+            ef,
+            layer: 0,
+            allow: None,
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            locks: None,
+        };
+        let walk = self.widen_layer(&search, results, scratch, hook, stats);
+        (scratch.drain_results(), walk)
+    }
+
     /// Take up the opportunistic phase of a layer-0 walk that `steering`
     /// (deferring it) suspended at its deterministic end, on the beam that
     /// walk ran: the walk's outcome stays the deterministic one.

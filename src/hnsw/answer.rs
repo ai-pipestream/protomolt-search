@@ -170,6 +170,32 @@ impl HnswIndex {
         with_view!(self, |view| view.walk(query, ef, steering, scratch, hook))
     }
 
+    /// Widen the unfiltered walk of `query` that just left `results` on
+    /// `scratch` to a beam of `ef`, reporting to `hook`.
+    pub(super) fn widen_plan<H: Hook>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        plan: &Plan<'_>,
+        results: &[Scored],
+        scratch: &mut graph::Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> (Vec<Scored>, Walk) {
+        let floor_prune = plan.floor_prune(if plan.floor_prune_gate.is_some() {
+            self.slack_per_norm(query)
+        } else {
+            0.0
+        });
+        let steering = graph::Steering {
+            filter: plan.filter(),
+            patience: plan.patience(ef),
+            floor_prune,
+        };
+        with_view!(self, |view| view
+            .widen_walk(query, ef, steering, results, scratch, hook, stats))
+    }
+
     /// Take up the opportunistic phase of a walk of `query` under `plan`
     /// that suspended it, reporting to `hook`: the phase's work.
     pub(super) fn resume_plan<H: Hook>(

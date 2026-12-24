@@ -73,6 +73,31 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         self.run_layer(search, beam, scratch, hook, stats)
     }
 
+    /// Go on with a wider beam of `search.ef` from where the last plain
+    /// layer-0 walk on this scratch stopped: its visited rows, frontier and
+    /// `results` (best first) stay, so no row is scored twice. The floor
+    /// gate counts the rows the narrower walk already scored.
+    pub(super) fn widen_layer<H: Hook>(
+        &self,
+        search: &LayerSearch<'_>,
+        results: &[Scored],
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> Walk {
+        let ef = search.ef.max(1);
+        let prune = FloorPrune {
+            enabled: search.layer == 0 && search.floor_prune.enabled,
+            ..search.floor_prune
+        };
+        let mut beam = Beam::new(ef, search.patience, prune, false, scratch);
+        beam.count_scored(stats.scored as usize);
+        for &e in results {
+            scratch.res.keep(ef, e);
+        }
+        self.run_layer(search, beam, scratch, hook, stats)
+    }
+
     /// Take up the opportunistic phase of a layer-0 walk `search` suspended
     /// at its deterministic end, on the plain beam.
     pub(super) fn resume_layer<H: Hook>(
@@ -121,6 +146,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                 Gate::Skip => continue,
                 Gate::End(Walk::Completed) if beam.switch(scratch, hook) => continue,
                 Gate::End(walk) => {
+                    // Keep the stopping candidate on the frontier so a
+                    // widened beam can go on from here.
+                    scratch.cand.push(c);
                     outcome = walk;
                     break;
                 }

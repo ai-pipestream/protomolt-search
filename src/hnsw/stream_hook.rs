@@ -109,6 +109,8 @@ pub(super) struct StreamHook<'a> {
     /// best rows are still under the live floor keeps a frontier. `None`
     /// keeps the live floor out of the walk.
     pub(super) live_clamp: Option<LocalTop>,
+    /// Trial: walk this narrower beam first, publish, then widen.
+    pub(super) share_first_ef: Option<usize>,
 }
 
 /// The conservative kernel-to-scalar error bound of one query over one
@@ -165,6 +167,7 @@ impl<'a> StreamHook<'a> {
             opportunistic: false,
             bound: None,
             live_clamp: None,
+            share_first_ef: None,
         }
     }
 

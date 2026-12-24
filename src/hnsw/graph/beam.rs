@@ -191,6 +191,11 @@ impl Beam {
         }
     }
 
+    /// Count `n` allowed rows an earlier, narrower walk already scored.
+    pub(super) fn count_scored(&mut self, n: usize) {
+        self.allowed_scored += n;
+    }
+
     /// Take up a suspended walk's opportunistic phase in a scratch
     /// [`Scratch::begin`] has just reset: mark the rows it reached and go
     /// on past its deterministic end. False when it kept nothing to walk.
