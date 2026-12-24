@@ -301,6 +301,37 @@ fn an_open_refused_by_leftover_copies_logs_no_binding() {
     }
 }
 
+/// A slot limit can refuse a shard that holds no id yet. It is checked
+/// before the log takes the record, and before a leftover copy goes.
+#[test]
+fn an_open_refused_by_its_slot_limit_logs_no_binding() {
+    for log in [Log::Missing, Log::Installed] {
+        let config = bound_shard("slot-limit", log);
+        let index_path = config.index_path.clone().unwrap();
+        leave_leftover_copies(&index_path);
+        let before = match log {
+            Log::Missing => Vec::new(),
+            Log::Installed => std::fs::read(markers_file(&config)).unwrap(),
+        };
+        let without_room = NodeConfig {
+            slot_limit: Some(config.slot_offset),
+            ..config.clone()
+        };
+        let refusal = refusal_of(&without_room);
+        assert!(
+            refusal.contains("is not above its slot offset"),
+            "{refusal}"
+        );
+        let after = std::fs::read(markers_file(&config)).unwrap();
+        assert_eq!(after, before, "{log:?}");
+        for copy in leftover_copies(&index_path) {
+            assert_ne!(entry_at(&copy), Entry::Missing, "{}", copy.display());
+        }
+        assert_logged_once(&config, &open(&config), &format!("{log:?}"));
+        remove_shard(&config);
+    }
+}
+
 /// A log opened over rows records that it lacks them, and nothing replays
 /// it from the start. A binding after those rows would be no durable point.
 #[test]
