@@ -123,6 +123,15 @@ enum Stash {
     Parents(Vec<super::stream_collapse::HeldChunk>),
 }
 
+impl Stash {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Rows(rows) => rows.is_empty(),
+            Self::Parents(chunks) => chunks.is_empty(),
+        }
+    }
+}
+
 /// The summary that stands in for a shard with no certificate of its own:
 /// SUCCESS for one the filter ruled out, WARN for one the query went on
 /// without although the answer keeps rows of it, FAILED for one with no
@@ -150,6 +159,10 @@ struct StreamCompletion {
     /// Per failed-over shard, the primary's rows set aside until the
     /// replica sends anything.
     stashed: Vec<Option<Stash>>,
+    /// Per failed-over shard, whether rows set aside from its primary had
+    /// already raised a floor the fan-out shared: if the replica then fails
+    /// after sending, the answer keeps only its rows and may be short.
+    pruned_with: Vec<bool>,
     /// Shards the fan-out asked.
     asked: Vec<bool>,
     remaining: usize,
@@ -185,6 +198,7 @@ impl StreamCompletion {
             lost: vec![None; n_nodes],
             failed_over: vec![None; n_nodes],
             stashed: (0..n_nodes).map(|_| None).collect(),
+            pruned_with: vec![false; n_nodes],
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),

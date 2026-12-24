@@ -261,6 +261,22 @@ impl RequestScope {
             .issue(&self.primaries[shard], shard_reason(error));
     }
 
+    /// Record that the answer dropped a lost shard's primary rows that had
+    /// already raised a floor: the answer may be short.
+    pub(crate) fn pruned_by_dropped_rows(&self, shard: usize, stage: QueryStage) {
+        self.state().issues.push(QueryIssue {
+            reason: QueryIssueReason::PrunedByDroppedRows as i32,
+            stage: stage as i32,
+            shard: Some(shard as u32),
+            target: self.primaries[shard].clone(),
+            detail: "the primary's rows, dropped for its replica's, had already raised the \
+                     floor that pruned the other shards: the answer may hold fewer rows than \
+                     asked"
+                .into(),
+            rows_retained: 0,
+        });
+    }
+
     /// Record that a shard's replica answered because its primary failed.
     /// The rows are complete, so this is recorded whatever the request
     /// allows.

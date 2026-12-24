@@ -135,7 +135,11 @@ impl StreamCompletion {
                         held,
                         elapsed: *given,
                     };
-                    coordinator.lose_shard_keeping(shard, QueryStage::Dense, error, keeping);
+                    let lost =
+                        coordinator.lose_shard_keeping(shard, QueryStage::Dense, error, keeping);
+                    if lost && self.pruned_with[shard] {
+                        coordinator.shard_pruned_by_dropped_rows(shard, QueryStage::Dense);
+                    }
                 }
                 (None, Some(summary)) => {
                     let primary_error = self.failed_over[shard].as_ref();

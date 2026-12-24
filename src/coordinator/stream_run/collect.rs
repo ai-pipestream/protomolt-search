@@ -116,10 +116,18 @@ impl StreamRun<'_> {
             && crate::query_status::replica_may_answer(error)
             && self.fanout.fail_over(shard, self.completion.last_floor);
         if asked {
-            self.completion.failed_over[shard] = Some(error.clone());
-            self.completion.stashed[shard] = Some(self.collector.take_shard(shard));
+            self.set_primary_aside(shard, error);
         }
         asked
+    }
+
+    /// The replica answers for `shard` from now on: the primary's rows are
+    /// set aside, with whether they had raised a floor already shared.
+    pub(super) fn set_primary_aside(&mut self, shard: usize, error: &Status) {
+        self.completion.failed_over[shard] = Some(error.clone());
+        let stash = self.collector.take_shard(shard);
+        self.completion.pruned_with[shard] = !stash.is_empty() && self.completion.floors_sent > 0;
+        self.completion.stashed[shard] = Some(stash);
     }
 
     /// The error a shard ends with: a replica's failure, or its timeout,
@@ -149,6 +157,7 @@ impl StreamRun<'_> {
         // the rows its primary had sent.
         if let Some(stash) = self.completion.stashed[shard].take() {
             self.collector.restore(stash, self.query.k)?;
+            self.completion.pruned_with[shard] = false;
         }
         self.fanout.leave_out(shard);
         self.completion.lose(shard, error, self.started.elapsed());

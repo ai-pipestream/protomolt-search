@@ -8,8 +8,7 @@ use super::*;
 /// Shard 1 fails over as `StreamRun::fail_over` does, without opening a
 /// real replica: the replica's deliveries are the test's, tagged `2 + 1`.
 fn fail_over_shard_1(run: &mut StreamRun<'_>) {
-    run.completion.failed_over[1] = Some(Status::unavailable("primary went away"));
-    run.completion.stashed[1] = Some(run.collector.take_shard(1));
+    run.set_primary_aside(1, &Status::unavailable("primary went away"));
 }
 
 const REPLICA_OF_1: usize = 3;
@@ -106,14 +105,24 @@ async fn a_replica_that_fails_before_sending_anything_leaves_the_primarys_rows()
     let outcome = coordinator.request_outcome().unwrap();
     assert_eq!(outcome.status, QueryStatus::Warn);
     assert_eq!(outcome.coverage.shards_partial, 1);
+    assert_eq!(
+        reasons(&coordinator),
+        vec![(QueryIssueReason::ShardUnavailable as i32, Some(1))],
+        "the answer kept the rows that raised the floor"
+    );
 }
 
-#[tokio::test]
-async fn a_replica_that_fails_after_sending_keeps_only_its_own_rows() {
-    let coordinator = scoped(true);
+/// Shard 1's replica sends one row and fails; shard 0 finishes.
+async fn replica_fails_after_one_row(
+    coordinator: &CoordinatorServiceImpl,
+) -> Result<StreamRunResult, Status> {
     let filters = RequestFilters::default();
     let (mut run, shards) = two_shard_run(query(&filters));
-    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    primary_sent_two_rows(&mut run, &shards, coordinator).await;
+    assert_eq!(
+        run.completion.floors_sent, 1,
+        "the primary's rows raised a floor"
+    );
     for (tag, reply) in [
         (REPLICA_OF_1, Ok(Some(one_row(70, 0.90, b"doc-a")))),
         (REPLICA_OF_1, Err(Status::unavailable("replica went away"))),
@@ -121,13 +130,49 @@ async fn a_replica_that_fails_after_sending_keeps_only_its_own_rows() {
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }
-    run.collect(&coordinator).await.unwrap();
-    let result = run.finish(&coordinator).await.unwrap();
+    run.collect(coordinator).await?;
+    run.finish(coordinator).await
+}
+
+fn reasons(coordinator: &CoordinatorServiceImpl) -> Vec<(i32, Option<u32>)> {
+    let outcome = coordinator.request_outcome().unwrap();
+    outcome
+        .issues
+        .iter()
+        .map(|issue| (issue.reason, issue.shard))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_replica_that_fails_after_sending_keeps_only_its_own_rows_and_says_it_may_be_short() {
+    let coordinator = scoped(true);
+    let result = replica_fails_after_one_row(&coordinator).await.unwrap();
     assert_eq!(
         ids(&result),
         vec![(70, b"doc-a".to_vec()), (1, b"doc-0".to_vec())],
-        "no row of the primary beside the replica's"
+        "no row of the primary beside the replica's, and fewer than k"
     );
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Warn);
+    assert_eq!(outcome.coverage.shards_partial, 1);
+    assert_eq!(
+        reasons(&coordinator),
+        vec![
+            (QueryIssueReason::ShardUnavailable as i32, Some(1)),
+            (QueryIssueReason::PrunedByDroppedRows as i32, Some(1)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_refuses_a_partial_answer_fails_when_the_replica_fails_after_sending() {
+    let coordinator = scoped(false);
+    let error = replica_fails_after_one_row(&coordinator)
+        .await
+        .err()
+        .expect("a strict request has no partial answer");
+    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
+    assert!(error.message().starts_with("shard 1 failed: "), "{error}");
 }
 
 #[test]

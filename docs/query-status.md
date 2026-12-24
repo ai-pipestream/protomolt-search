@@ -52,6 +52,7 @@ BM25 rounds fail.
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
+| `PRUNED_BY_DROPPED_ROWS` | yes | Beside a lost shard: on the streamed route its primary failed, its replica answered part of the scan and failed too, and the answer keeps only the replica's rows. The primary's rows had already raised the floor that pruned the other shards, so the answer may hold fewer than `k` rows or miss rows the other shards held. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -119,11 +120,15 @@ request had reached. A row id is a physical locator that each copy numbers
 on its own, so the answer takes the shard's rows from one copy only: the
 rows the primary sent are set aside, and the replica sends again each one
 the answer held. They come back only if the replica fails before sending
-anything, since floors they raised have already pruned other shards. The streamed route has no hedge yet: a slow primary is waited for
-until the shard timeout, and then the shard is lost. The backend read that
-opens a `Search` asks the replica of a primary that fails on its own too,
-without a hedge, and reports the failover under `QUERY_STAGE_ADMISSION`. A
-cascade has no backend read.
+anything, since floors they raised have already pruned other shards. A
+replica that fails after sending leaves its own rows, and when a floor had
+already been shared the loss of the shard comes with a
+`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. A request that
+refuses a partial answer fails. The streamed route has no hedge yet: a slow
+primary is waited for until the shard timeout, and then the shard is lost.
+The backend read that opens a `Search` asks the replica of a primary that
+fails on its own too, without a hedge, and reports the failover under
+`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the

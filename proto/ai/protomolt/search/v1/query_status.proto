@@ -51,6 +51,14 @@ enum QueryIssueReason {
   QUERY_ISSUE_REASON_MISSING_CANDIDATE = 6;
   // A shard refused the call for lack of capacity.
   QUERY_ISSUE_REASON_RESOURCE_EXHAUSTED = 7;
+  // Beside the loss of a shard whose primary failed, whose replica then
+  // answered part of the scan and failed too: the answer keeps the
+  // replica's rows only, since the two copies number their rows each on
+  // their own, but the primary's rows had already raised the floor that
+  // pruned the other shards. The answer may therefore hold fewer than `k`
+  // rows, or miss rows the other shards held above the floor of the rows
+  // it keeps. A request that refuses a partial answer fails instead.
+  QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;
