@@ -65,6 +65,8 @@ mod seeded_update_cost;
 mod stream_certificates_and_identities;
 #[path = "hnsw/stream_fleet_oracle.rs"]
 mod stream_fleet_oracle;
+#[path = "hnsw/stream_graph.rs"]
+mod stream_graph;
 #[path = "hnsw/stream_profile.rs"]
 mod stream_profile;
 #[path = "hnsw/stream_share.rs"]

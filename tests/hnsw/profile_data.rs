@@ -101,8 +101,19 @@ impl ProfileData {
 
     /// The shard's image, from the cache when it holds one.
     pub(crate) fn shard_index(&self, shard: usize) -> VectorIndex {
+        self.shard_index_timed(shard).0
+    }
+
+    /// The bytes of the shard's cached image, 0 when there is none.
+    pub(crate) fn shard_image_bytes(&self, shard: usize) -> u64 {
+        self.cache_path(shard)
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or(0, |m| m.len())
+    }
+
+    fn cache_path(&self, shard: usize) -> Option<PathBuf> {
         let rows = self.shard_rows(shard);
-        let cached = std::env::var("PROFILE_CACHE").ok().map(|dir| {
+        std::env::var("PROFILE_CACHE").ok().map(|dir| {
             let (m, efc) = graph_params();
             let key = if (m, efc) == (16, 200) {
                 format!(
@@ -118,9 +129,15 @@ impl ProfileData {
                 )
             };
             PathBuf::from(dir).join(key)
-        });
+        })
+    }
+
+    /// The shard's image and whether it was built (not loaded).
+    pub(crate) fn shard_index_timed(&self, shard: usize) -> (VectorIndex, bool) {
+        let rows = self.shard_rows(shard);
+        let cached = self.cache_path(shard);
         if let Some(path) = cached.as_ref().filter(|p| p.exists()) {
-            return VectorIndex::load(HNSW, path).unwrap();
+            return (VectorIndex::load(HNSW, path).unwrap(), false);
         }
         let (m, ef_construction) = graph_params();
         let config = pipestream_search::hnsw::HnswConfig {
@@ -140,7 +157,7 @@ impl ProfileData {
             index.write(&tmp).unwrap();
             std::fs::rename(&tmp, &path).unwrap();
         }
-        index
+        (index, true)
     }
 
     /// The exact top `k` row ids (positions in shard order) for `query`.
