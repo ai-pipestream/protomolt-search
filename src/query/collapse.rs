@@ -199,8 +199,8 @@ pub(super) async fn page_or_collapse(
             complete: whole && (pool_hits >= listed || !pool_full),
             pool_hits: pool_hits as u32,
             document_chunks: 0,
-            pool_missed_best_chunk: false,
-            best_chunk_score: 0.0,
+            pool_missed_best_chunk: None,
+            best_chunk_score: None,
         });
     }
     if let Some(p) = prof.as_mut() {
