@@ -76,6 +76,12 @@ fn chunks() -> Vec<Chunk> {
 
 /// Write `chunks.ndjson` and `embeddings.bin` under `dir`.
 fn write_fixture(dir: &Path) {
+    write_fixture_without(dir, None);
+}
+
+/// Write the fixture, leaving row `skip`'s embedding out of
+/// `embeddings.bin` when it is given.
+fn write_fixture_without(dir: &Path, skip: Option<usize>) {
     let lines: String = chunks()
         .iter()
         .map(|chunk| serde_json::to_string(chunk).unwrap() + "\n")
@@ -84,6 +90,9 @@ fn write_fixture(dir: &Path) {
     let file = std::fs::File::create(dir.join("embeddings.bin")).unwrap();
     let mut writer = EmbeddingWriter::create(file, DIM as u32).unwrap();
     for (i, (opinion_id, _, ordinal, _)) in (0..ROWS).map(row).enumerate() {
+        if skip == Some(i) {
+            continue;
+        }
         writer.write(opinion_id, ordinal, &vector(i)).unwrap();
     }
     writer.finish().unwrap();
@@ -129,7 +138,31 @@ fn court_ingest_bin() -> PathBuf {
 /// Run the tool with `args` plus the fixture files; fail with its output
 /// when it exits non-zero.
 fn run_court_ingest(dir: &Path, args: &[String]) {
-    let out = Command::new(court_ingest_bin())
+    let out = court_ingest_output(dir, args);
+    assert!(
+        out.status.success(),
+        "court_ingest {args:?} failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Run the tool with `args` plus the fixture files, expect it to fail,
+/// and return its stderr.
+fn court_ingest_failure(dir: &Path, args: &[String]) -> String {
+    let out = court_ingest_output(dir, args);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success(),
+        "court_ingest {args:?} succeeded on a broken fixture:\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    stderr
+}
+
+/// The tool's output for `args` plus the fixture files.
+fn court_ingest_output(dir: &Path, args: &[String]) -> std::process::Output {
+    Command::new(court_ingest_bin())
         .arg(format!("--chunks={}", dir.join("chunks.ndjson").display()))
         .arg(format!(
             "--embeddings={}",
@@ -137,13 +170,7 @@ fn run_court_ingest(dir: &Path, args: &[String]) {
         ))
         .args(args)
         .output()
-        .expect("run court_ingest");
-    assert!(
-        out.status.success(),
-        "court_ingest {args:?} failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+        .expect("run court_ingest")
 }
 
 /// A node config for one fixture shard: the stated embedding, mock
@@ -316,4 +343,43 @@ async fn the_remote_path_honours_split_points_and_small_blocks() {
         &["--split-points=100".into(), "--ingest-block=48".into()],
     )
     .await;
+}
+
+/// Row 50's embedding is missing, so from there on the two files are out
+/// of step. The remote path fails at that position, naming both keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_remote_path_fails_when_the_chunk_and_embedding_files_disagree() {
+    let dir = scratch("remote-mismatch");
+    write_fixture_without(&dir, Some(50));
+    let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
+    let mut nodes = Vec::new();
+    for (shard, first) in [0u64, 160].into_iter().enumerate() {
+        let path = dir.join(format!("shard-{shard}.tv"));
+        nodes.push(harness::start_empty_node(shard_config(&analysis, first, path)).await);
+    }
+    let list: Vec<&str> = nodes
+        .iter()
+        .map(|(addr, _)| addr.trim_start_matches("http://"))
+        .collect();
+    let stderr = court_ingest_failure(
+        &dir,
+        &[
+            format!("--nodes={}", list.join(",")),
+            format!("--analysis-addr={analysis}"),
+        ],
+    );
+    let (opinion, _, ordinal, _) = row(50);
+    let (next_opinion, _, next_ordinal, _) = row(51);
+    assert!(
+        stderr.contains(&format!(
+            "chunk/embedding order mismatch at shard 0 position 50: \
+             chunk ({opinion}, {ordinal}), embedding ({next_opinion}, {next_ordinal})"
+        )),
+        "stderr:\n{stderr}"
+    );
+    for (_, task) in nodes {
+        task.abort();
+    }
+    analysis_task.abort();
+    let _ = std::fs::remove_dir_all(dir);
 }
