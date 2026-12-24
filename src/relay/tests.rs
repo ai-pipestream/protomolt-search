@@ -402,3 +402,21 @@ fn health_merges_contiguous_children_and_refuses_gaps() {
         err.message()
     );
 }
+
+/// A relay's range ends where its last child's does, so its limit is the
+/// last child's; a child without a limit leaves the relay without one.
+#[test]
+fn health_reports_the_last_childs_limit_only_when_every_child_has_one() {
+    let children = vec!["a".to_string(), "b".to_string()];
+    let limited = |offset, rows, limit| HealthResponse {
+        slot_limit: Some(limit),
+        ..report(offset, rows, rows)
+    };
+    let both = [limited(100, 50, 200), limited(0, 100, 100)];
+    assert_eq!(
+        merge_health("", &children, &both).unwrap().slot_limit,
+        Some(200)
+    );
+    let one = [limited(100, 50, 200), report(0, 100, 100)];
+    assert_eq!(merge_health("", &children, &one).unwrap().slot_limit, None);
+}

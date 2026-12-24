@@ -172,6 +172,13 @@ impl DurableControlPlane {
                 "shard tombstone count exceeds physical rows",
             ));
         }
+        crate::slot_range::check_reported(
+            &format!("shard {:?}", replica.shard_id),
+            replica.slot_offset,
+            replica.slot_limit,
+            replica.rows,
+        )
+        .map_err(Status::invalid_argument)?;
         let mut state = self.lock_state()?;
         let revision = state
             .revision
@@ -199,6 +206,7 @@ impl DurableControlPlane {
                 hash_lo: replica.hash_lo,
                 hash_hi: replica.hash_hi,
                 slot_offset: replica.slot_offset,
+                slot_limit: replica.slot_limit,
                 rows: replica.rows,
                 bytes: replica.bytes,
                 role,

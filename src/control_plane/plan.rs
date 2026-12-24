@@ -101,6 +101,7 @@ impl DurableControlPlane {
                 hash_lo: replica.hash_lo,
                 hash_hi: replica.hash_hi,
                 slot_offset: replica.slot_offset,
+                slot_limit: replica.slot_limit,
                 rows: replica.rows,
                 bytes: replica.bytes,
                 role: match replica.role {

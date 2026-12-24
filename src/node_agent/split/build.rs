@@ -11,31 +11,33 @@ use crate::pb::{ClusterPlan, HealthRequest, PlacementAction};
 use crate::replication::{LiveChild, LiveReshardState};
 use crate::reshard::{ChildImage, StableReshardOutput};
 
-use super::super::host::rows_of;
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild, SplitState};
 use super::{Split, SplitSource};
 
 impl NodeAgent {
-    /// The slot ceiling of every shard served on this node, each from its
-    /// own tips: the plan's record of a shard is as old as its last
+    /// The slot limit of every shard served on this node, each from its
+    /// own health: the plan's record of a shard is as old as its last
     /// report, and a shard placed since has none.
-    async fn served_slot_tops(&self) -> Result<Vec<u64>, String> {
+    async fn served_slot_limits(&self) -> Result<Vec<(String, Option<u64>)>, String> {
         let served: Vec<ServedShard> = self.shards().values().map(ServedShard::snapshot).collect();
-        let mut tops = Vec::with_capacity(served.len());
+        let mut limits = Vec::with_capacity(served.len());
         for shard in served {
             let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
                 .await
                 .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
                 .into_inner();
-            tops.push(health.slot_offset.saturating_add(rows_of(&health)));
+            limits.push((shard.shard_id, health.slot_limit));
         }
-        Ok(tops)
+        Ok(limits)
     }
 
-    /// Two children halving the source's hash range, on fresh,
-    /// non-overlapping slot ranges above every range the plan and this
-    /// node know, spaced by the source's row count rounded up to a mebi:
-    /// a child's ids never reuse another shard's.
+    /// Two children halving the source's hash range, on fresh slot ranges
+    /// above every limit the plan and this node know, spaced by the
+    /// source's row count rounded up to a mebi. Each child's limit is
+    /// where the next range starts, and no shard can grow past its own
+    /// limit, so no two shards ever hand out the same id. A
+    /// shard that states no limit could grow into the children's ranges:
+    /// the split is refused while one is known.
     pub(super) async fn plan_split_children(
         &self,
         action: &PlacementAction,
@@ -43,15 +45,36 @@ impl NodeAgent {
         rows: u64,
     ) -> Result<Vec<SplitChild>, String> {
         let span = rows.saturating_add(1).div_ceil(1 << 20).max(1) << 20;
-        let served_tops = self.served_slot_tops().await?;
-        let known_top = plan
+        let known = plan
             .replicas
             .iter()
-            .map(|record| record.slot_offset.saturating_add(record.rows))
-            .chain(served_tops)
-            .max()
-            .unwrap_or(0);
-        let base = known_top.div_ceil(span).saturating_mul(span);
+            .map(|record| (record.shard_id.clone(), record.slot_limit))
+            .chain(self.served_slot_limits().await?);
+        let mut known_top = 0u64;
+        for (shard_id, limit) in known {
+            let limit = limit.ok_or_else(|| {
+                format!(
+                    "split of {:?} refused: shard {shard_id:?} states no slot limit, so its \
+                     ids could grow into the children's ranges; give every shard a \
+                     slot_limit first",
+                    action.shard_id
+                )
+            })?;
+            known_top = known_top.max(limit);
+        }
+        let ranges = known_top.div_ceil(span).checked_mul(span).and_then(|base| {
+            Some((
+                base,
+                base.checked_add(span)?,
+                base.checked_add(span.checked_mul(2)?)?,
+            ))
+        });
+        let (base, middle, end) = ranges.ok_or_else(|| {
+            format!(
+                "split of {:?} refused: no slot range of {span} ids is left above {known_top}",
+                action.shard_id
+            )
+        })?;
         let mid = action.hash_lo + (action.hash_hi - action.hash_lo) / 2;
         let children = vec![
             SplitChild {
@@ -59,12 +82,14 @@ impl NodeAgent {
                 hash_lo: action.hash_lo,
                 hash_hi: mid,
                 slot_offset: base,
+                slot_limit: middle,
             },
             SplitChild {
                 shard_id: format!("{}-1", action.shard_id),
                 hash_lo: mid + 1,
                 hash_hi: action.hash_hi,
-                slot_offset: base.saturating_add(span),
+                slot_offset: middle,
+                slot_limit: end,
             },
         ];
         for child in &children {
@@ -205,6 +230,7 @@ impl NodeAgent {
             shard_id: child.shard_id.clone(),
             collection: self.inner.config.collection.clone(),
             slot_offset: child.slot_offset,
+            slot_limit: Some(child.slot_limit),
             hash_lo: child.hash_lo,
             hash_hi: child.hash_hi,
             source_generation: target_generation,

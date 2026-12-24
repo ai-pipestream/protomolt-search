@@ -16,6 +16,10 @@ pub struct PlacedShard {
     pub shard_id: String,
     pub collection: String,
     pub slot_offset: u64,
+    /// The exclusive upper end of the copy's global ids: the source's for
+    /// a copy, the planned one for a split child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_limit: Option<u64>,
     pub hash_lo: u64,
     pub hash_hi: u64,
     pub port: u16,
@@ -59,6 +63,9 @@ pub struct SplitChild {
     pub hash_lo: u64,
     pub hash_hi: u64,
     pub slot_offset: u64,
+    /// The exclusive upper end of the child's global ids, fixed with its
+    /// offset when the split starts.
+    pub slot_limit: u64,
 }
 
 /// Durable progress of one `SPLIT_SHARD` action

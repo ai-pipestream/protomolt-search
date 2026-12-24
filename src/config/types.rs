@@ -36,6 +36,9 @@ pub struct ShardConfig {
     pub demo: Option<DemoConfig>,
     /// This shard's global id base (added to local slots).
     pub slot_offset: u64,
+    /// The exclusive upper end of this shard's global ids:
+    /// ingest refuses an append that would reach it.
+    pub slot_limit: Option<u64>,
     /// Lexical analysis backend for AddDocuments: `native` or a sidecar address.
     pub analysis_addr: Option<String>,
     /// Keep a write-ahead log at `<index path>.wal/`. Defaults on for

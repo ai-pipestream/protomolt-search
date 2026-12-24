@@ -1407,6 +1407,11 @@ message HealthResponse {
   // --vector-embedding-*. Unset only when neither states one. A measured
   // dense quality profile names this model.
   VectorEmbedding vector_embedding = 24;
+  // The exclusive upper end of the global ids this shard may hand out:
+  // an append that would reach it is refused by name. Unset
+  // when the shard's configuration states no limit; a split refuses to
+  // plan while any shard it can see has none.
+  optional uint64 slot_limit = 25;
 }
 
 message ClusterHealthRequest {
@@ -7555,6 +7560,9 @@ message ShardReplicaState {
   uint64 tombstones = 15;
   // The collection the shard belongs to (docs/collections.md).
   string collection = 16;
+  // The exclusive upper end of the shard's global ids, as its health
+  // reports it (HealthResponse.slot_limit). Unset when it has none.
+  optional uint64 slot_limit = 17;
 }
 
 message ReportShardRequest {

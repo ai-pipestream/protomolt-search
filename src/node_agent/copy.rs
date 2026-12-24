@@ -88,6 +88,7 @@ impl NodeAgent {
                     shard_id: action.shard_id.clone(),
                     collection: self.inner.config.collection.clone(),
                     slot_offset: source.slot_offset,
+                    slot_limit: source.slot_limit,
                     hash_lo: source.hash_lo,
                     hash_hi: source.hash_hi,
                     source_generation: action.target_generation,

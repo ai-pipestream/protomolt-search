@@ -53,6 +53,7 @@ slot_offset = 0
 listen = "0.0.0.0:50052"
 index = "/data/shard-1.tv"
 slot_offset = 20000
+slot_limit = 40000
 "#,
     );
     let cfg = parse(&args(&[&config_flag(&path)])).unwrap();
@@ -66,6 +67,8 @@ slot_offset = 20000
     assert_eq!(cfg.shards.len(), 2);
     assert_eq!(cfg.shards[1].listen.port(), 50052);
     assert_eq!(cfg.shards[1].slot_offset, 20000);
+    assert_eq!(cfg.shards[0].slot_limit, None);
+    assert_eq!(cfg.shards[1].slot_limit, Some(40000));
     assert_eq!(
         cfg.shards[1].index_path.as_deref(),
         Some(std::path::Path::new("/data/shard-1.tv"))

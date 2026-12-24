@@ -101,6 +101,7 @@ impl NodeAgent {
         let mut config = self.inner.config.template.clone();
         config.index_path = Some(dir.join("shard"));
         config.slot_offset = placed.slot_offset;
+        config.slot_limit = placed.slot_limit;
         config.collection = placed.collection.clone();
         config.wal = true;
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;

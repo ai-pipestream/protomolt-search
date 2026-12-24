@@ -307,13 +307,25 @@ ingest paused only for the final drain. The sequence, durable in
 the same split:
 
 1. Choose: two children named `<shard_id>-0` and `<shard_id>-1`, the
-   range halved at its midpoint, and fresh slot ranges above every
-   range the plan and this node know (spaced by the source's row count
-   rounded up to a mebi), so a child's ids never reuse another shard's.
-   Each shard served here counts by its own current health (its slot
-   offset plus the larger of its vector and document slots, deleted
-   rows included), since the plan's record of it is as old as its last
-   report.
+   range halved at its midpoint, and fresh slot ranges above every slot
+   limit the plan and this node know, spaced by the source's row count
+   rounded up to a mebi. Each child's `slot_limit` is where the next
+   range starts (child 0 ends at child 1's offset, child 1 one span
+   later), written to `split.toml` with its offset. Each shard served
+   here counts by its own current health, since the plan's record of it
+   is as old as its last report.
+   What keeps the ranges apart after planning is the limit, not the
+   plan (issue #438): every shard's ingest fails an append whose last id
+   would reach its own `slot_limit` (`RESOURCE_EXHAUSTED`, naming the
+   shard, the first id and the limit), so neither a sibling that keeps
+   taking writes nor child 0 can reach another shard's ids. A shard
+   that states no limit could, so planning fails while any shard the
+   plan or this node knows has none, and names it. Set `slot_limit` (or
+   `--slot-limit`) on every configured shard before a split; a shard
+   that fills its range needs a split to take more writes. Startup and
+   the plane's `ReportShard` both fail a limit at or below the shard's
+   offset, or below the ids it already holds. Health and
+   `ShardReplicaState` carry the limit.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own

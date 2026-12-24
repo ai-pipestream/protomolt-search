@@ -122,6 +122,8 @@ pub mod segment_prune;
 #[doc(hidden)]
 pub mod segmented_vectors;
 #[doc(hidden)]
+pub mod slot_range;
+#[doc(hidden)]
 pub mod sortkeys;
 #[doc(hidden)]
 pub mod stats_cache;

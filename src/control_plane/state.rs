@@ -99,6 +99,9 @@ pub(super) struct StoredReplica {
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
     pub(super) slot_offset: u64,
+    /// The shard's exclusive id limit as last reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) slot_limit: Option<u64>,
     pub(super) rows: u64,
     pub(super) bytes: u64,
     pub(super) role: StoredRole,

@@ -47,6 +47,8 @@ fn shard_config(index_path: PathBuf) -> NodeConfig {
         facet_fields: vec!["court".to_string()],
         wal: true,
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        // A split plans only while every shard states a slot limit.
+        slot_limit: Some(1 << 20),
         ..Default::default()
     }
 }
