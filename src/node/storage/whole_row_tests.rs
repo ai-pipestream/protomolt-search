@@ -1,28 +1,11 @@
 //! A row that has its document and not yet its vector, met by a flush that
 //! nobody asked for. The row stays open, and its vector still finds it.
 
+use super::read_log::append_row;
 use super::*;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::wal::{wal_record::Op, WalRecord};
 use crate::pb::{ReadWalRequest, ReadWalResponse};
-
-fn append_row(node: &NodeServiceImpl, text: String, vector: Option<Vec<f32>>) {
-    let analysis = Some(body_spec());
-    let analyzed = crate::analyzer::analyze_document_native(&text, analysis.as_ref()).unwrap();
-    let row = crate::node::MaterializedDocument {
-        doc: AddDocumentsRequest {
-            text,
-            analysis,
-            ..Default::default()
-        },
-        analyzed,
-        vector,
-        stable_routing_key: None,
-    };
-    let mut guard = write_shard(&node.state);
-    node.apply_document_locked(&mut guard, row, &mut 0, &mut 0)
-        .unwrap();
-}
 
 impl Fixture {
     fn whole_row(&self) {
@@ -73,14 +56,6 @@ impl Fixture {
         }
     }
 
-    /// The shard after a crash that kept every record of its log.
-    fn reopened_after_a_crash(self) -> (NodeServiceImpl, PathBuf) {
-        let mut guard = write_shard(&self.node.state);
-        guard.wal.as_mut().expect("a logged shard").flush().unwrap();
-        drop(guard);
-        self.reopened()
-    }
-
     fn reopened(self) -> (NodeServiceImpl, PathBuf) {
         let config = self.config.clone();
         let directory = self.crash();
@@ -125,26 +100,6 @@ async fn a_reader_of_the_log_leaves_a_row_open() {
         assert_eq!(documents(&rest) as u64, rows - 1);
         assert_eq!(counts(&end), (rows, rows, 0));
     }
-}
-
-/// The document is larger than the write buffer of the log, so it is in
-/// the file before anything syncs it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reader_of_the_log_gets_no_record_that_a_crash_takes_back() {
-    let fixture = Fixture::new();
-    fixture.whole_row();
-    let index_path = fixture.config.index_path.clone().unwrap();
-    segment_staging_hook::install_at(Point::FlushSealed, index_path, |node| {
-        append_row(node, "one part ".repeat(4096), None);
-        Ok(())
-    });
-    let (read, end) = fixture.read_log(0).await.unwrap();
-    let (node, directory) = fixture.reopened_after_a_crash();
-    let kept = end_of_log(&node);
-    assert_eq!((read.len() as u64, end.high_watermark), (kept, kept));
-    assert_eq!(counts(&end), (1, 1, 0));
-    drop(node);
-    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// A delete that is logged after an open row is not durable before the row.

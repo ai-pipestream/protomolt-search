@@ -261,6 +261,13 @@ impl NodeAgent {
         let live = self.tail_once(split).await?;
         self.refuse_an_open_row(split, &fence)?;
         let source = node_health(&split.source.addr).await?;
+        if source.ingest_active {
+            return Err(format!(
+                "a stream that writes to the source {:?} is still open, and what it sends would \
+                 not reach the children; continuing next tick",
+                action.shard_id
+            ));
+        }
         if source.wal_high_watermark != live.source_clock {
             return Err(format!(
                 "fenced source {:?} still moved: watermark {} past the children's clock {}",

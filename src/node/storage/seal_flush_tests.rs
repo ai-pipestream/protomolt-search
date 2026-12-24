@@ -8,6 +8,8 @@ use crate::live_docs::LiveDocs;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "read_log_tests.rs"]
+mod read_log;
 #[path = "whole_row_tests.rs"]
 mod whole_rows;
 
