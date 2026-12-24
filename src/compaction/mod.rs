@@ -17,8 +17,10 @@ mod shadow;
 mod tests;
 
 pub(crate) use self::recovery::PendingCommit;
+#[cfg(test)]
+pub(crate) use self::recovery::{CommitFault, FAIL_COMMIT};
 pub use self::rollback::recover_interrupted;
-pub(crate) use self::rollback::retire_leftover_copies;
+pub(crate) use self::rollback::{retirable_copies, retire_copies};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

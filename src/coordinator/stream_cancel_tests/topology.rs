@@ -1,7 +1,7 @@
 //! Topology validation, hot snapshots, cutover, and stable key routing.
 
 use super::*;
-use crate::coordinator::topology::BEFORE_PUBLISH;
+use crate::coordinator::topology::{AT_FREEZE_CHECK, BEFORE_PUBLISH};
 
 pub(super) fn route(addr: &str, lo: u64, hi: u64) -> TopologyRoute {
     TopologyRoute {
@@ -252,6 +252,32 @@ async fn a_reload_overtaken_by_a_granted_freeze_is_refused() {
     coordinator
         .reload_topology(6, vec![route("reloaded", 0, u64::MAX)], None)
         .expect("the published cutover is over");
+}
+
+/// A reload looks for a pending cutover while it holds the topology lock,
+/// so that no freeze can be granted between that look and the new map.
+#[test]
+fn a_reload_checks_for_a_freeze_under_the_topology_lock() {
+    let coordinator = CoordinatorServiceImpl::new(vec!["old".to_string()])
+        .with_topology_generation(4)
+        .with_hot_topology(vec![Some((0, u64::MAX))])
+        .unwrap();
+    let topology = coordinator.live_topology.clone().unwrap();
+    let (seen, looked) = std::sync::mpsc::channel();
+    AT_FREEZE_CHECK.set(Some(Box::new(move || {
+        let held = matches!(
+            topology.try_read(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        seen.send(held).unwrap();
+    })));
+
+    coordinator
+        .reload_topology(5, vec![route("new", 0, u64::MAX)], None)
+        .unwrap();
+    let held = looked.try_recv().expect("the reload looks for a freeze");
+    assert!(held, "a freeze could read the topology during the check");
+    assert_eq!(coordinator.current_topology_generation(), 5);
 }
 
 #[test]

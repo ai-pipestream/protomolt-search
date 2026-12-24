@@ -157,7 +157,7 @@ pub(super) fn injected(step: CommitFault) -> std::io::Result<()> {
 /// Where a test fails the next commit on its thread.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CommitFault {
+pub(crate) enum CommitFault {
     /// Retryable interruption before the unlink is issued.
     Removal,
     /// Retryable interruption before the directory sync is issued.
@@ -171,7 +171,7 @@ pub(super) enum CommitFault {
 #[cfg(test)]
 thread_local! {
     /// Fails the next [`PendingCommit::complete`] on this thread at the given step.
-    pub(super) static FAIL_COMMIT: std::cell::Cell<Option<CommitFault>> =
+    pub(crate) static FAIL_COMMIT: std::cell::Cell<Option<CommitFault>> =
         const { std::cell::Cell::new(None) };
 }
 
