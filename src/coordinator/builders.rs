@@ -60,6 +60,7 @@ impl CoordinatorServiceImpl {
             document_visibility: None,
             field_permissions: None,
             query_read_versions: None,
+            backends_at_pin: None,
             vector_read_field: None,
             vector_read_model: None,
             #[cfg(feature = "net")]

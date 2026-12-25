@@ -294,18 +294,7 @@ impl CoordinatorServiceImpl {
     /// fold them into one provider identity, refusing any disagreement
     /// between shards.
     pub(super) async fn shard_dense_facts(&self) -> Result<DenseProviderFacts, Status> {
-        let backends = self
-            .ask_shards(
-                crate::pb::QueryStage::Admission,
-                "dense execution preflight",
-                0..self.node_addrs.len(),
-                |_, mut client| async move {
-                    client
-                        .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                        .await
-                },
-            )
-            .await?;
+        let backends = self.dense_backends().await?;
         if backends.is_empty() {
             self.require_an_answer()?;
         }
