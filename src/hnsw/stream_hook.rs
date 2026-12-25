@@ -122,11 +122,15 @@ impl LiveClamp {
     pub(super) fn offer(&mut self, score: f32) {
         counters::count(counters::CLAMP_OFFERS, 1);
         self.scores.push(score);
+        self.top.offer(score);
+        // `r` follows only the rows above the floor, and the margin it
+        // starts from.
         if score >= self.at {
             self.above += 1;
+            self.grow();
+        } else if self.scores.len() == 1 {
+            self.grow();
         }
-        self.top.offer(score);
-        self.grow();
     }
 
     /// Count again under a new shared floor.
@@ -168,13 +172,15 @@ impl LiveClamp {
     /// same steps, with the best `r` chosen at most once at the end.
     pub(super) fn offer_all(&mut self, scores: impl Iterator<Item = f32>) {
         let (from, before) = (self.scores.len(), self.r);
+        self.scores.reserve(scores.size_hint().0);
+        self.widen();
         for score in scores {
             counters::count(counters::CLAMP_OFFERS, 1);
             self.scores.push(score);
             if score >= self.at {
                 self.above += 1;
+                self.widen();
             }
-            self.widen();
         }
         if self.r >= self.max_r {
             return;

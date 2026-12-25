@@ -28,16 +28,18 @@ impl HnswIndex {
         // the walk; the clamp then takes up what it scored.
         let clamp = hook.live_clamp.take();
         let query = hook.query;
+        let mut rows = std::mem::take(&mut scratch.recorded);
+        rows.clear();
         let mut recording = Recording {
             inner: &mut *hook,
-            rows: Vec::new(),
+            rows,
         };
         let timer = counters::Timer::start();
         let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, plan, scratch, &mut recording);
         timer.stop(counters::SHARE_WALK_NS);
         let timer = counters::Timer::start();
-        // Every row the share beam scored, best first, up to the full beam:
-        // the widened walk starts from all of them.
+        // The best of every row the share beam scored, up to the full beam
+        // and in no order: the widened walk starts from all of them.
         let mut res = recording.rows;
         hook.live_clamp = clamp.map(|mut clamp| {
             clamp.offer_all(res.iter().map(|r| r.score));
@@ -68,9 +70,10 @@ impl HnswIndex {
             results: &res,
             stats: &mut stats,
         };
-        let (res, walk) = self.widen_plan(hook.query, ef, plan, from, scratch, hook);
+        let (widened, walk) = self.widen_plan(hook.query, ef, plan, from, scratch, hook);
         timer.stop(counters::WIDEN_NS);
-        (res, stats, walk)
+        scratch.recorded = res;
+        (widened, stats, walk)
     }
 }
 
