@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod append;
 mod cursor;
+mod dot;
 mod open;
 mod persist;
 mod score;
@@ -24,9 +25,13 @@ mod segmented;
 #[cfg(test)]
 mod tests;
 
+pub use dot::dot;
+pub(crate) use dot::RowBatches;
+
 const PAGE_BYTES: usize = 4096;
 const MIN_ROWS_PER_TASK: usize = 256;
 
+/// The most threads that score `rows` rows, wherever they lie.
 pub(crate) fn rerank_task_count(rows: usize, parallelism: usize) -> usize {
     parallelism
         .max(1)
@@ -254,44 +259,6 @@ fn spill_path(target: &Path) -> PathBuf {
     let mut name = target.as_os_str().to_owned();
     name.push(".building");
     PathBuf::from(name)
-}
-
-/// [`dot`] over little-endian bytes of unknown alignment: the same
-/// scalar accumulation in row order, so the bits match the heap path.
-fn dot_bytes(row: &[u8], query: &[f32]) -> f32 {
-    row.as_chunks::<4>()
-        .0
-        .iter()
-        .zip(query)
-        .map(|(bytes, q)| f32::from_le_bytes(*bytes) * q)
-        .sum()
-}
-
-/// The rerank's dot product: scalar accumulation in row order, so every
-/// consumer that needs the same bits (the quality profile's brute ground
-/// truth) reuses it rather than restating it.
-pub fn dot(row: &[f32], query: &[f32]) -> f32 {
-    row.iter().zip(query).map(|(a, b)| a * b).sum()
-}
-
-#[cfg(target_endian = "little")]
-fn dot_mapped(row: &[u8], query: &[f32]) -> f32 {
-    // SAFETY: the mmap base is page-aligned, HEADER_BYTES is divisible by
-    // f32 alignment, every row begins at an f32 multiple, and every bit
-    // pattern is a valid f32. The format flag and target cfg both require LE.
-    let (prefix, values, suffix) = unsafe { row.align_to::<f32>() };
-    debug_assert!(prefix.is_empty() && suffix.is_empty());
-    dot(values, query)
-}
-
-#[cfg(target_endian = "big")]
-fn dot_mapped(row: &[u8], query: &[f32]) -> f32 {
-    row.as_chunks::<4>()
-        .0
-        .iter()
-        .zip(query)
-        .map(|(bytes, q)| f32::from_le_bytes(*bytes) * q)
-        .sum()
 }
 
 fn validate_shape(dim: usize, value_count: usize) -> io::Result<()> {

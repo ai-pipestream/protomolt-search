@@ -15,7 +15,6 @@ use fixtures::{build_segmented_store, deterministic_values, fresh_dir};
 
 const HEADER_BYTES: usize = 80;
 const PAGE_BYTES: usize = 4096;
-const MIN_ROWS_PER_TASK: usize = 256;
 
 #[derive(Clone, Copy)]
 struct Span {
@@ -35,7 +34,14 @@ struct Oracle<'a> {
 }
 
 impl Oracle<'_> {
-    fn verify(&self, store: &ExactVectorStore, query: &[f32], slots: &[usize], parallel: usize) {
+    /// Check the scores and what is told of the work, and return its tasks.
+    fn verify(
+        &self,
+        store: &ExactVectorStore,
+        query: &[f32],
+        slots: &[usize],
+        parallel: usize,
+    ) -> usize {
         let actual = store.score_slots_profiled(query, slots, parallel).unwrap();
         let row_bytes = self.dim * std::mem::size_of::<f32>();
         let mut expected_rows = Vec::new();
@@ -54,16 +60,12 @@ impl Oracle<'_> {
                 }
             }
         }
-        let tasks = parallel
-            .max(1)
-            .min(expected_rows.len().div_ceil(MIN_ROWS_PER_TASK).max(1)) as u32;
         assert_bitwise_rows(&actual, &expected_rows);
         assert_eq!(actual.pages_touched, pages.len() as u64);
         assert_eq!(
             actual.logical_bytes,
             (expected_rows.len() * row_bytes) as u64
         );
-        assert_eq!(actual.tasks, tasks);
         if parallel == 1 {
             let plain = store.score_slots(query, slots).unwrap();
             assert_eq!(plain.len(), expected_rows.len());
@@ -71,6 +73,7 @@ impl Oracle<'_> {
                 assert_eq!((s_a, v_a.to_bits()), (s_b, v_b.to_bits()));
             }
         }
+        actual.tasks as usize
     }
 }
 
@@ -173,7 +176,8 @@ fn build_slot_patterns(total_rows: usize) -> Vec<Vec<usize>> {
 #[test]
 fn bitwise_parity_across_all_storage_variants_and_slot_patterns() {
     let dir = fresh_dir("all-variants");
-    let (dim, total, split) = (304usize, 600usize, 410usize);
+    // Rows long enough that half of them give two threads something to do.
+    let (dim, total, split) = (1984usize, 600usize, 410usize);
     let values = deterministic_values(total, dim, 0x4020_0001);
     let query = deterministic_values(1, dim, 0x4020_0002);
     let cases = build_all_variant_cases(&dir, dim, total, split, &values);
@@ -184,8 +188,9 @@ fn bitwise_parity_across_all_storage_variants_and_slot_patterns() {
                 values: &values,
                 spans,
             };
-            oracle.verify(store, &query, &slots, 1);
-            oracle.verify(store, &query, &slots, 4);
+            assert_eq!(oracle.verify(store, &query, &slots, 1), 1);
+            let tasks = oracle.verify(store, &query, &slots, 4);
+            assert_eq!(tasks > 1, slots.len() > 100, "{tasks} tasks");
         }
     }
 }
@@ -213,14 +218,15 @@ fn segmented_non_page_multiple_parts_track_segment_local_pages() {
         .unwrap();
     assert_eq!(two_files.pages_touched, 2);
 
-    let unsorted: Vec<usize> = (0..318).rev().flat_map(|s| [s, (s * 19) % 325]).collect();
+    let once = (0..318).rev().flat_map(|s| [s, (s * 19) % 325]);
+    let unsorted: Vec<usize> = once.cycle().take(4000).collect();
     let oracle = Oracle {
         dim,
         values: &values,
         spans: &spans,
     };
-    oracle.verify(&seg, &query, &unsorted, 1);
-    oracle.verify(&seg, &query, &unsorted, 4);
+    assert_eq!(oracle.verify(&seg, &query, &unsorted, 1), 1);
+    assert_eq!(oracle.verify(&seg, &query, &unsorted, 4), 4);
 }
 
 #[test]
@@ -236,15 +242,18 @@ fn multi_page_rows_and_chunk_boundary_duplicates_count_exact_pages() {
         values: &values,
         spans: &spans,
     };
-    let mut slots: Vec<usize> = (0..255).map(|i| 8 + (i / 2)).collect();
+    let mut slots: Vec<usize> = (0..1019).map(|i| 8 + (i / 5)).collect();
     slots.extend([260, 260, 260, 260, 279]);
     assert!(slots.is_sorted());
-    oracle.verify(&seg, &query, &slots, 1);
-    oracle.verify(&seg, &query, &slots, 4);
+    for at in [256, 512, 768] {
+        assert_eq!(slots[at - 1], slots[at], "two threads score the row");
+    }
+    assert_eq!(oracle.verify(&seg, &query, &slots, 1), 1);
+    assert_eq!(oracle.verify(&seg, &query, &slots, 4), 4);
 
     slots.reverse();
-    oracle.verify(&seg, &query, &slots, 1);
-    oracle.verify(&seg, &query, &slots, 4);
+    assert_eq!(oracle.verify(&seg, &query, &slots, 1), 1);
+    assert_eq!(oracle.verify(&seg, &query, &slots, 4), 4);
 }
 
 #[test]
