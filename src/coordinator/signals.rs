@@ -42,15 +42,9 @@ impl CoordinatorServiceImpl {
         if let Some(basis) = basis.filter(|_| !ids.is_empty()) {
             self.hold_shards();
             let by_shard = self.signal_shards(ids, "document mode")?;
+            let lexical = LexicalLeg::body(basis.terms, analysis_fingerprint, basis.global);
             let scored = self
-                .fanout_bm25_rescore_scores(
-                    &terms,
-                    analysis_fingerprint,
-                    &basis.global,
-                    &basis.claims,
-                    by_shard,
-                    &[],
-                )
+                .fanout_bm25_rescore_scores(&lexical, &basis.claims, by_shard, &[])
                 .await;
             match scored {
                 // A shard moved on since: read its statistics again below.
