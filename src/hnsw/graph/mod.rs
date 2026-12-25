@@ -35,6 +35,7 @@ mod build;
 #[cfg(test)]
 mod build_tests;
 mod enumerate;
+mod first_part;
 mod hooks;
 mod policy;
 mod probe;
@@ -50,6 +51,7 @@ mod walk;
 pub(in crate::hnsw) use beam::LayerSearch;
 pub(super) use build::LinkBuilder;
 pub(in crate::hnsw) use enumerate::EnumerateQuery;
+pub(in crate::hnsw) use first_part::FirstPart;
 pub use hooks::{FloorHook, Hook, NoHook};
 pub use policy::{Filter, FloorPrune, Patience, Route, Steering, Walk};
 pub(in crate::hnsw) use ranked::Key;

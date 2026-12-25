@@ -10,7 +10,7 @@ use crate::vector::{
 };
 
 use super::distance::prefetch;
-use super::graph::{self, with_scratch, Hook, Walk};
+use super::graph::{self, with_scratch, FirstPart, Hook, Walk};
 use super::plan::Plan;
 use super::stream_hook::{LiveClamp, StreamHook};
 use super::{HnswIndex, HNSW};
@@ -105,17 +105,25 @@ impl HnswIndex {
     /// directly, with no kernel score (NaN). Returns whether the pass continues.
     fn stream_rows_chunk<L: graph::LinkCells + ?Sized>(
         view: &graph::View<'_, L>,
-        chunk: &[u32],
+        chunk: &mut [u32],
         ahead: &[u32],
+        first_part: &mut FirstPart<'_>,
         hook: &mut StreamHook<'_>,
         total: &mut usize,
     ) -> bool {
         let lines = view.kernel.prefetch_lines(view.dim);
         let batch = view.kernel.batch_width();
+        let lines_ahead = first_part.prefetch_lines(view);
         for &node in &ahead[..ahead.len().min(batch)] {
-            prefetch(view.row(node), lines);
+            prefetch(view.row(node), lines_ahead);
         }
-        if hook.useful_floor().is_finite() {
+        let rows = chunk.len();
+        let floor = hook.useful_floor();
+        if floor.is_finite() {
+            let possible = first_part.keep_possible(view, chunk, Some(f64::from(floor)));
+            // The rows ruled out were scored too, as far as that took.
+            *total += rows - possible;
+            let chunk = &chunk[..possible];
             let mut simd_scores = [0.0f32; STREAM_POLL_ROWS];
             view.kernel.score_nodes(
                 hook.query,
@@ -133,7 +141,7 @@ impl HnswIndex {
                 hook.scored(node, simd_score, view.row(node));
             }
         } else {
-            for &node in chunk {
+            for &node in &*chunk {
                 if hook.stopped {
                     return false;
                 }
@@ -144,7 +152,7 @@ impl HnswIndex {
         if hook.stopped {
             return false;
         }
-        chunk.len() < STREAM_POLL_ROWS || hook.hop()
+        rows < STREAM_POLL_ROWS || hook.hop()
     }
 
     /// The enumerate regime of a stream: every allowed row `skip` does not
@@ -161,6 +169,7 @@ impl HnswIndex {
         skip: impl Fn(u32) -> bool,
         hook: &mut StreamHook<'_>,
     ) -> (usize, bool) {
+        let mut first_part = FirstPart::new(hook.query, self.slack_per_norm(hook.query));
         with_view!(self, |view| {
             let mut cur = [0u32; STREAM_POLL_ROWS];
             let mut cur_len = 0usize;
@@ -181,8 +190,9 @@ impl HnswIndex {
                     if next_len == STREAM_POLL_ROWS {
                         let ok = Self::stream_rows_chunk(
                             &view,
-                            &cur[..cur_len],
+                            &mut cur[..cur_len],
                             &next[..next_len],
+                            &mut first_part,
                             hook,
                             &mut total,
                         );
@@ -200,14 +210,22 @@ impl HnswIndex {
                 && (cur_len == 0
                     || Self::stream_rows_chunk(
                         &view,
-                        &cur[..cur_len],
+                        &mut cur[..cur_len],
                         &next[..next_len],
+                        &mut first_part,
                         hook,
                         &mut total,
                     ))
                 && next_len > 0
             {
-                let _ = Self::stream_rows_chunk(&view, &next[..next_len], &[], hook, &mut total);
+                let _ = Self::stream_rows_chunk(
+                    &view,
+                    &mut next[..next_len],
+                    &[],
+                    &mut first_part,
+                    hook,
+                    &mut total,
+                );
             }
             (total, !hook.stopped)
         })

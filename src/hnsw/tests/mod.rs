@@ -3,6 +3,7 @@
 mod bulk_walk;
 mod config_build;
 mod filter_aware;
+mod first_part;
 mod floor_prune;
 mod images;
 mod live_floor;
