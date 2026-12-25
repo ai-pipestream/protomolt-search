@@ -105,7 +105,11 @@ async fn add_document(shard: &mut Client, document: AddDocumentsRequest) -> Resu
 }
 
 async fn add_vector(shard: &mut Client) {
-    let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 11), DIM as u32);
+    let vector = AddVectorsRequest::vectors_only(
+        unit_vectors(1, DIM, 11),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let vectors = tokio_stream::iter([vector]);
     shard.add_vectors(vectors).await.unwrap();
 }

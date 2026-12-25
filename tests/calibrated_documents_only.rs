@@ -106,7 +106,11 @@ impl Shard {
             return;
         }
         self.add_documents(count).await;
-        let vectors = AddVectorsRequest::vectors_only(unit_vectors(count, DIM, 3), DIM as u32);
+        let vectors = AddVectorsRequest::vectors_only(
+            unit_vectors(count, DIM, 3),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        );
         let vectors = tokio_stream::iter([vectors]);
         self.client.add_vectors(vectors).await.unwrap();
     }
@@ -133,7 +137,11 @@ impl Shard {
     /// name, and nothing the shard says changes.
     async fn assert_refuses_vectors(&mut self, when: &str) {
         let before = self.says().await;
-        let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 3), DIM as u32);
+        let vector = AddVectorsRequest::vectors_only(
+            unit_vectors(1, DIM, 3),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        );
         let vector = tokio_stream::iter([vector]);
         let refused = self.client.add_vectors(vector).await.expect_err(when);
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{when}");
@@ -284,7 +292,11 @@ async fn a_shard_whose_first_vector_follows_its_document_compacts() {
     };
     let mut shard = Shard::serve(config).await.unwrap();
     shard.add_documents(2).await;
-    let vectors = AddVectorsRequest::vectors_only(unit_vectors(2, DIM, 3), DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(
+        unit_vectors(2, DIM, 3),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let vectors = tokio_stream::iter([vectors]);
     shard.client.add_vectors(vectors).await.unwrap();
     shard.flush().await;
