@@ -37,7 +37,7 @@ async fn await_start(
 }
 
 /// Floor updates arrive on the same stream; this pump folds them into a
-/// watch cell the blocking scan polls each loop iteration. Updates are
+/// watch cell the blocking scan polls every few dozen steps. Updates are
 /// monotone maxes, so only raises are stored — exactly the SearchShard pump.
 /// `Stop` raises the cancel flag and ends the pump, so nothing after it counts.
 /// The pump ends with the scan that reads its floors.
@@ -81,7 +81,7 @@ async fn pump_floors(
 
 /// The scorer-side hook: publish strict raises of the running k-th best
 /// (gated by the node's floor knobs), and hand back the highest coordinator
-/// floor seen. The scan calls this for every row it looks at, so it takes no
+/// floor seen. The scan calls this every few dozen rows, and it takes no
 /// lock unless the floor moved. A raise goes out when nothing else waits on
 /// the response leg. One that finds something waiting is not lost: it, or a
 /// higher one by then, goes out at a later call.
