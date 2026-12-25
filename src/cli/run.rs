@@ -73,12 +73,11 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let agents = membership::start_agents(&startup, shards.served, &mut handles)?;
-    let mut node_services = shards.services;
-    listeners::serve_metrics(&startup, &raft, &node_services, &mut handles).await?;
+    listeners::serve_metrics(&startup, &raft, &shards.services, &mut handles).await?;
     if cfg.relay {
         listeners::serve_relay(&startup, &raft, &mut handles).await?;
     } else if matches!(cfg.role, Role::Coordinator | Role::Both) {
-        listeners::serve_coordinator(&startup, &raft, &node_services, &mut handles).await?;
+        listeners::serve_coordinator(&startup, &raft, &shards.services, &mut handles).await?;
     }
     // The listeners own their copies now; releasing these lets the
     // member shut down on its last handle once they drain.
@@ -92,9 +91,14 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     for handle in handles {
         handle.await??;
     }
-    // No agent places or removes a shard any more.
-    node_services.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
-    flush_on_shutdown(&cfg, &node_services).await;
+    end_process(&cfg, shards.services, &agents).await
+}
+
+/// The last flush of every shard, once no agent places or removes one any
+/// more, and the end of the process.
+async fn end_process(cfg: &Config, mut nodes: Vec<NodeServiceImpl>, agents: &[NodeAgent]) -> ! {
+    nodes.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
+    flush_on_shutdown(cfg, &nodes).await;
     // The last flush holds every write off for good. A compaction that is
     // still running would wait at its cutover, and the runtime for it. The
     // next start finds it as after a crash.
