@@ -26,7 +26,7 @@ pub(super) async fn apply_logged_binding(
         index_contract: binding.index_contract.clone(),
     };
     let response = client
-        .apply_wal_binding(request)
+        .apply_wal_binding(super::to_replica(request))
         .await
         .map_err(|error| format!("apply mapped binding to the {receiver}: {error}"))?
         .into_inner();

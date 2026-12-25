@@ -114,12 +114,60 @@ fn catalog_row_tip(index_path: &Path) -> u64 {
     sealed_row_tip(index_path).unwrap_or_else(|error| panic!("wal reconciliation: {error}"))
 }
 
-/// The WAL-resume table check as a returned error: a log whose
-/// manifest records another derived-column declaration or another
-/// column table refuses the open naming the difference, instead of
-/// reaching `open_wal`'s panic. `NodeServiceImpl::open` runs this
-/// before `Self::new`; the panic stays the backstop for the direct
-/// constructor, the same split as `declare_derived_columns`.
+/// The WAL directory at `index_path` when its newest generation's
+/// manifest names no collection: a log from before collections, which the
+/// first named open adopts.
+pub fn unnamed_log(index_path: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+    let dir = wal::wal_dir(index_path);
+    if !super::paths::probe_path_exists(&dir, "WAL directory")? {
+        return Ok(None);
+    }
+    let Some((_, gen_dir)) =
+        wal::latest_gen(&dir).map_err(|e| format!("scan WAL at {}: {e}", dir.display()))?
+    else {
+        return Ok(None);
+    };
+    let held = wal::read_manifest(&gen_dir)
+        .map_err(|e| format!("read WAL manifest at {}: {e}", gen_dir.display()))?;
+    Ok(held.collection.is_empty().then_some(dir))
+}
+
+/// A process whose configured shards name more than one collection opens
+/// no log that names none: which collection such a log is of cannot be
+/// told from the log, and the first open would write its own name into
+/// it. Open the shard alone under its collection once (that writes the
+/// name), then start the node with every collection.
+pub fn refuse_unnamed_logs(shards: &[crate::config::ShardConfig]) -> Result<(), String> {
+    let collections: std::collections::BTreeSet<&str> =
+        shards.iter().map(|s| s.collection.as_str()).collect();
+    if collections.len() < 2 {
+        return Ok(());
+    }
+    for shard in shards.iter().filter(|s| s.wal && !s.collection.is_empty()) {
+        let Some(index_path) = shard.index_path.as_deref() else {
+            continue;
+        };
+        if let Some(dir) = unnamed_log(index_path)? {
+            return Err(format!(
+                "WAL at {} names no collection, and this node serves collections {:?}; a log \
+                 from before collections is adopted only by a node of one collection: start \
+                 the shard alone under {:?} once, then with the others",
+                dir.display(),
+                collections,
+                shard.collection
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The WAL-resume checks as a returned error: a log whose manifest names
+/// another collection, or records another derived-column declaration or
+/// column table, fails the open naming the difference.
+/// `NodeServiceImpl::open` runs this before `Self::new`, so the open
+/// returns the error; through the direct constructor the same check in
+/// [`wal::open_or_create`] fails the open before any cut, and the
+/// constructor panics with it, as it does on every open error.
 pub(in crate::node) fn check_wal_tables(
     index: Option<&VectorIndex>,
     config: &NodeConfig,
@@ -151,7 +199,7 @@ pub(in crate::node) fn check_wal_tables(
 /// and recording `preexisting_*` counts when initialized over an existing shard.
 /// Concurrent cold-starts are idempotent via [`wal::open_or_create`]. A log
 /// that cannot be opened or does not describe the catalog is the returned
-/// error; a log of another collection or column table panics.
+/// error, a log of another collection among them, found before any cut.
 pub(in crate::node) fn open_wal(
     index: Option<&VectorIndex>,
     config: &NodeConfig,
@@ -169,17 +217,10 @@ pub(in crate::node) fn open_wal(
     let fresh = wal_manifest(index, config, 0, (vector_tip, doc_tip));
     let mut writer = wal::open_or_create(&dir, vector_tip.max(doc_tip), fresh.clone())
         .map_err(|e| format!("open WAL at {}: {e}", dir.display()))?;
-    // Adopt empty collection manifests; panic if the log belongs to another collection.
-    let held = writer.manifest().collection.clone();
-    if held.is_empty() && !config.collection.is_empty() {
+    // A manifest from before collections is adopted by this collection;
+    // open_or_create failed a log of another one before it cut anything.
+    if writer.manifest().collection.is_empty() && !config.collection.is_empty() {
         writer.update_manifest(|m| m.collection = config.collection.clone());
-    } else if held != config.collection {
-        panic!(
-            "WAL at {} belongs to collection {held:?}, but this node serves {:?}; a shard \
-             belongs to only one collection",
-            dir.display(),
-            config.collection
-        );
     }
     // Verify derived-column declaration and column-table compatibility, adopting unset fields.
     if let Err(error) = wal::check_manifest_tables(writer.manifest(), &fresh) {
@@ -202,20 +243,14 @@ pub(in crate::node) fn open_wal(
             writer.manifest().bucket_count
         );
     }
-    // A resumed generation whose calibration never locked (no records
-    // yet) still accepts manifest completion.
+    // Without a row and a dimension the log belongs to no id range yet.
     writer.update_manifest(|m| {
-        let fresh = wal_manifest(index, config, m.generation, (0, 0));
         if m.dim == 0 {
-            m.dim = fresh.dim;
-            m.slot_offset = fresh.slot_offset;
-        }
-        if m.vector_config_format.is_empty() && !fresh.vector_config_format.is_empty() {
-            m.vector_backend = fresh.vector_backend;
-            m.vector_config_format = fresh.vector_config_format;
-            m.vector_config_payload = fresh.vector_config_payload;
+            m.slot_offset = config.slot_offset;
         }
     });
+    super::vector_state::complete_log(&mut writer, index)
+        .map_err(|e| format!("complete WAL at {}: {e}", dir.display()))?;
     eprintln!("wal: logging to {}", writer.dir().display());
     Ok(Some(writer))
 }
@@ -233,18 +268,24 @@ pub(in crate::node) fn open_wal(
 pub(crate) fn wal_append_or_degrade(wal_slot: &mut Option<WalWriter>, op: wal_record::Op) {
     let Some(wal) = wal_slot.as_mut() else { return };
     if let Err(e) = wal.append(op) {
-        let dir = wal.dir().to_path_buf();
-        let broken = dir.with_extension("broken");
-        eprintln!(
-            "wal: append to {} failed ({e}); retiring the log as {} — this shard continues \
-             UNLOGGED and can no longer be resharded from its log (rebuild required)",
-            dir.display(),
-            broken.display()
-        );
-        *wal_slot = None;
-        if let Err(e) = std::fs::rename(&dir, &broken) {
-            eprintln!("wal: could not rename the broken generation: {e}");
-        }
+        retire_log(wal_slot, "append to", &e.to_string());
+    }
+}
+
+/// Retire the log after `what`, a step into its directory, failed.
+pub(super) fn retire_log(wal_slot: &mut Option<WalWriter>, what: &str, error: &str) {
+    let Some(wal) = wal_slot.take() else { return };
+    let dir = wal.dir().to_path_buf();
+    drop(wal);
+    let broken = dir.with_extension("broken");
+    eprintln!(
+        "wal: {what} {} failed ({error}); retiring the log as {} — this shard continues \
+         UNLOGGED and can no longer be resharded from its log (rebuild required)",
+        dir.display(),
+        broken.display()
+    );
+    if let Err(e) = std::fs::rename(&dir, &broken) {
+        eprintln!("wal: could not rename the broken generation: {e}");
     }
 }
 

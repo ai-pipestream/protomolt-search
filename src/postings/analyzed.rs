@@ -1,5 +1,7 @@
 //! Analyzed documents as ingest hands them to the postings builders.
 
+use crate::heap_size::{allocated, vec_bytes};
+
 /// Term data for one document, as produced from the sidecar's term
 /// vectors: `(term, tf, original-text offsets)`.
 pub type DocTerms = Vec<(String, u32, Vec<(u32, u32)>)>;
@@ -46,6 +48,28 @@ pub struct AnalyzedField {
 }
 
 impl AnalyzedField {
+    /// The heap this analysis takes until it is indexed.
+    pub fn heap_bytes(&self) -> u64 {
+        let ordinals = |table: &Option<DocPositions>| {
+            table.as_ref().map_or(0, |rows| {
+                vec_bytes(rows) + rows.iter().map(vec_bytes).sum::<u64>()
+            })
+        };
+        let terms: u64 = self
+            .terms
+            .iter()
+            .map(|(term, _, offsets)| allocated(term.capacity()) + vec_bytes(offsets))
+            .sum();
+        let impacts: u64 = self.splade.iter().map(|(t, _)| allocated(t.len())).sum();
+        vec_bytes(&self.terms)
+            + terms
+            + ordinals(&self.positions)
+            + ordinals(&self.pos_lengths)
+            + self.sentences.as_ref().map_or(0, vec_bytes)
+            + vec_bytes(&self.splade)
+            + impacts
+    }
+
     /// Check that `sentences`, when present, is a sorted, non-overlapping
     /// table of non-empty spans covering every occurrence of every term.
     pub fn check_sentences(&self) -> Result<(), String> {
@@ -198,6 +222,12 @@ pub struct DocQuality {
 }
 
 impl AnalyzedDoc {
+    /// The heap this analysis takes until it is indexed.
+    pub fn heap_bytes(&self) -> u64 {
+        let fields = self.fields.iter().chain(&self.cased);
+        fields.map(AnalyzedField::heap_bytes).sum()
+    }
+
     /// A document with only the body field — every single-field ingest
     /// path.
     pub fn body(terms: DocTerms, length: u32) -> Self {

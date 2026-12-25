@@ -11,7 +11,7 @@ use crate::live_docs::LiveDocs;
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::wal::{wal_record, FlushMarker};
 use crate::segments::{
-    OpenedSegmentSet, SegmentCatalog, SegmentMetadata, SegmentSetManifest, SegmentSource,
+    OpenedSegmentSet, SegmentCatalog, SegmentMetadata, SegmentSetManifest, SegmentSource, COMPACTED,
 };
 use crate::vector::VectorIndex;
 use crate::wal::WalWriter;
@@ -29,6 +29,12 @@ pub(in crate::compaction) struct StageImagesSpec<'a> {
     /// (a rebuild from sealed segments keeps the set's); `None` takes each
     /// image's own, proven from the replayed rows.
     pub parents_colocated: Option<bool>,
+}
+
+/// How the names of the segments start that the compaction into WAL
+/// generation `id_generation` writes.
+pub(in crate::compaction) fn output_prefix(id_generation: u64) -> String {
+    format!("{COMPACTED}{id_generation:06}-")
 }
 
 pub(in crate::compaction) fn stage_compacted_images(
@@ -58,7 +64,7 @@ pub(in crate::compaction) fn stage_compacted_images(
         live_paths.push(path);
     }
     let ids: Vec<String> = (0..spec.images.len())
-        .map(|i| format!("cmp-{:06}-{i:04}", spec.id_generation))
+        .map(|i| format!("{}{i:04}", output_prefix(spec.id_generation)))
         .collect();
     let sources: Vec<SegmentSource<'_>> = spec
         .images
@@ -123,6 +129,19 @@ pub(in crate::compaction) fn open_segmented_vectors(
     let exact = ExactVectorStore::from_segments(set, dim)
         .map_err(|error| Status::internal(format!("compacted exact-vector view: {error}")))?;
     Ok(Some((VectorIndex::from_provider(provider), exact)))
+}
+
+/// The vector side of a set without one vector, over the shard's empty tail
+/// image: its documents keep their places and the calibration.
+fn open_documents_alone(
+    set: &Arc<OpenedSegmentSet>,
+    tail: VectorIndex,
+) -> Result<(VectorIndex, ExactVectorStore), Status> {
+    let exact = ExactVectorStore::beside_index(set, tail.dim_opt())
+        .map_err(|error| Status::internal(format!("compacted exact-vector view: {error}")))?;
+    let provider = crate::segmented_vectors::SegmentedProvider::open(set.clone(), tail)
+        .map_err(|e| Status::internal(format!("segment vectors: {e}")))?;
+    Ok((VectorIndex::from_provider(provider), exact))
 }
 
 /// Close the rewritten rows with their flush marker, synced: once the
@@ -207,21 +226,14 @@ impl NodeServiceImpl {
         )
         .map_err(Status::failed_precondition)?;
         let catalog = SegmentCatalog::open_staged(root, manifest, self.config.vector_load())
-            .map_err(|e| Status::internal(format!("open the compacted set: {e}")))?;
+            .map_err(|e| Status::internal(format!("open the compacted set: {e}")))?
+            .into_shadow(output_prefix(pre.cutoff_generation + 1));
         let tail = crate::node::heap_store(&self.config).map_err(Status::failed_precondition)?;
         let shard = crate::segmented::SegmentedShard::open_catalog(catalog, tail)
             .map_err(|e| Status::internal(format!("open the compacted shard: {e}")))?;
         let set = shard.snapshot().clone();
         let bm25 = Bm25Shard::Segmented(shard);
         self.check_shadow_fingerprints(pre.fields.as_ref(), &bm25)?;
-        let mut index = None;
-        let mut exact_vectors = None;
-        if let Some(empty) = self.empty_configured_index(pre)? {
-            exact_vectors = Some(ExactVectorStore::empty(empty.dim_opt()));
-            let provider = crate::segmented_vectors::SegmentedProvider::open(set.clone(), empty)
-                .map_err(|e| Status::internal(format!("segment vectors: {e}")))?;
-            index = Some(VectorIndex::from_provider(provider));
-        }
         if let Some(first) = (0..set.len()).find_map(|i| set.vector(i)) {
             verify_compacted_vector_descriptor(
                 first,
@@ -230,16 +242,21 @@ impl NodeServiceImpl {
                 "the WAL manifest's provider state",
             )?;
         }
-        if let Some((vec_index, exact)) = open_segmented_vectors(&set)? {
-            index = Some(vec_index);
-            exact_vectors = Some(exact);
-        }
+        let vectors = match open_segmented_vectors(&set)? {
+            Some(opened) => Some(opened),
+            None => self
+                .empty_configured_index(pre)?
+                .map(|empty| open_documents_alone(&set, empty))
+                .transpose()?,
+        };
+        let (index, exact_vectors) = vectors.unzip();
         let mapped_binding = bm25.binding().cloned();
         let new_wal = mark_staged_rows(new_wal, staged)?;
         Ok(Shadow {
             state: ShardState {
                 multi_res_vectors: set.retained_vectors().map_err(Status::internal)?,
                 index,
+                empty_image: Default::default(),
                 exact_vectors,
                 bm25: Some(bm25),
                 live_docs: LiveDocs::default(),
@@ -253,11 +270,11 @@ impl NodeServiceImpl {
                 files_current: false,
                 stats_incarnation: Default::default(),
                 pending_compaction: None,
+                unsealed: crate::node::UnsealedRows::in_shadow(),
             },
             id_map: BTreeMap::new(),
             staged: staged.to_vec(),
             tail_records: 0,
-            epoch_at_open,
             tailed_retirements: Vec::new(),
         })
     }

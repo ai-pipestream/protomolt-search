@@ -13,9 +13,11 @@ mod rollback;
 mod settlement;
 pub(crate) use settlement::refuse_unsettled;
 mod shadow;
+mod staged_commit;
 #[cfg(all(test, feature = "net"))]
 mod tests;
 
+pub(crate) use self::recovery::retire_staged_markers;
 pub(crate) use self::recovery::PendingCommit;
 #[cfg(test)]
 pub(crate) use self::recovery::{CommitFault, FAIL_COMMIT};
@@ -52,6 +54,9 @@ const CUTOVER_RETRIES: usize = 16;
 /// makes no progress and no later pass will: the refusal names it at
 /// once instead of after the pass cap.
 const STALLED_TAIL_PASSES: u64 = 8;
+/// Passes between two lines in the node's log, for an operator who sees a
+/// compaction take long because it gains only slowly on the writes.
+const REPORT_TAIL_PASSES: u64 = 4;
 /// Concurrent analysis streams the build and tail open per spec.
 const ANALYSIS_STREAMS: usize = 2;
 /// The commit marker's format, for a reader that finds a newer one.
@@ -129,6 +134,8 @@ struct Preflight {
     /// The live shard's column tables on the segment layout, given to
     /// the build so every output declares them.
     columns: Option<crate::reshard::ColumnTables>,
+    /// The live shard's positions and sentence layers, for the same reason.
+    layers: crate::reshard::FieldLayers,
     /// Sealed HNSW segments available for donor transplant and join-set
     /// graph merge during compaction.
     hnsw_sources: Option<crate::reshard::HnswCompactionSources>,
@@ -202,10 +209,10 @@ struct Shadow {
     state: ShardState,
     /// Source global id -> shadow global id.
     id_map: BTreeMap<u64, u64>,
-    /// The staged outputs.
+    /// The staged outputs: the compacted images, then the tail's rows in the
+    /// pieces that were written out while it was replayed.
     staged: Vec<SegmentMetadata>,
     tail_records: u64,
-    epoch_at_open: u64,
     /// `(source clock, shadow clock)` of each delete and replacement the
     /// tail applied, in the order logged.
     tailed_retirements: Vec<(u64, u64)>,
@@ -229,6 +236,9 @@ impl NodeServiceImpl {
             request.tail_bound
         } as usize;
         let _gate = self.claim_compaction()?;
+        if !request.dry_run {
+            self.check_ingest_fence()?;
+        }
         let preflight = self.preflight_at_row_boundary(request)?;
         let preflight = match preflight {
             PreflightKind::Wal(preflight) => preflight,
@@ -259,13 +269,7 @@ impl NodeServiceImpl {
         probe_hard_links(&preflight.index_path)?;
         // The prefix through the cutoff goes to disk before the replay
         // reads it; writes keep landing on the live shard meanwhile.
-        {
-            let mut guard = crate::node::write_shard(&self.state);
-            if let Some(wal) = guard.wal.as_mut() {
-                wal.flush()
-                    .map_err(|e| Status::internal(format!("wal fsync before compaction: {e}")))?;
-            }
-        }
+        self.sync_live_wal(&preflight)?;
         std::fs::create_dir_all(&preflight.work_dir).map_err(|e| {
             Status::internal(format!("mkdir {}: {e}", preflight.work_dir.display()))
         })?;
@@ -312,22 +316,32 @@ impl NodeServiceImpl {
 
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
-    //! A test seam in a compaction or a flush: called on the thread that
-    //! runs it at a [`Point`], so a test can write through the node
-    //! exactly then (or fail the run there). Keyed by point and index
-    //! path; one-shot.
+    //! A test seam in a compaction, a flush or the start of a write: called
+    //! on the thread that runs it at a [`Point`], so a test can write through
+    //! the node exactly then (or fail the run there). Keyed by point and
+    //! index path; one-shot.
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     /// Where in the run the hook fires.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) enum Point {
+        /// In a calibration: before it looks at the rows of the shard, with
+        /// no shard lock held.
+        Calibrating,
         /// From segments: once the outputs are staged, before the tail
         /// catch-up.
         Staged,
         /// From the log: once the tail has caught up, before the cutover
         /// fences writers.
         CaughtUp,
+        /// From the log: while the live WAL is synced, before the run notes
+        /// it as synced, with no shard lock held.
+        LiveWalSyncing,
+        /// Either path: once the cutover's rollback inputs and marker are on
+        /// disk, before it takes the shard's write lock. It holds the
+        /// mutation gate and the seal lock.
+        CommitStaged,
         /// From segments: in the cutover, under the mutation gate, after the check for
         /// documents awaiting vectors and before the cutover's tail seal.
         CutoverSeal,
@@ -340,6 +354,13 @@ pub(crate) mod segment_staging_hook {
         /// In any flush of the shard: once its rows are sealed, with no
         /// lock held.
         FlushSealed,
+        /// In a write of a row, a delete, a replacement or a mapping, and
+        /// where a shard is closed for clients as a copy: before it waits for
+        /// the shard's lock.
+        ShardAwaited,
+        /// In a stream that writes: once the shard's fence allows it, before
+        /// it takes the shard's one place for such a stream.
+        IngestAllowed,
     }
 
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;
@@ -381,14 +402,13 @@ pub(crate) mod segment_staging_hook {
         }
     }
 
-    /// Runs the shard's hook at `point` of a flush, on the flushing
-    /// thread.
-    pub(crate) fn run_in_flush(
+    /// Runs the shard's hook at `point` of a call to the node.
+    pub(crate) fn run_in_call(
         point: Point,
         node: &super::NodeServiceImpl,
         index_path: &Path,
     ) -> Result<(), tonic::Status> {
         run(point, node, index_path)
-            .map_err(|error| tonic::Status::internal(format!("flush hook: {error}")))
+            .map_err(|error| tonic::Status::internal(format!("test hook: {error}")))
     }
 }

@@ -6,7 +6,7 @@ mod browse_values;
 mod lexical;
 mod vector_search;
 
-pub(crate) use vector_search::collapse_conflict;
+pub(crate) use vector_search::{check_kept, collapse_conflict};
 
 use crate::node::*;
 use tokio_stream::Stream;
@@ -21,10 +21,8 @@ impl<M, S: Stream<Item = Result<M, Status>> + Unpin> RequestLeg<M> for S {}
 impl NodeService for NodeServiceImpl {
     type SearchShardStream =
         crate::metrics::Timed<ReceiverStream<Result<SearchShardResponse, Status>>>;
-    type StreamSearchStream =
-        crate::metrics::Timed<ReceiverStream<Result<StreamSearchResponse, Status>>>;
-    type Bm25QueryStreamStream =
-        crate::metrics::Timed<ReceiverStream<Result<Bm25QueryStreamResponse, Status>>>;
+    type StreamSearchStream = crate::metrics::Timed<BacklogRx<StreamSearchResponse>>;
+    type Bm25QueryStreamStream = crate::metrics::Timed<BacklogRx<Bm25QueryStreamResponse>>;
     type ReadWalStream = crate::metrics::Timed<ReceiverStream<Result<ReadWalResponse, Status>>>;
     type StreamSnapshotStream =
         crate::metrics::Timed<ReceiverStream<Result<SnapshotChunk, Status>>>;
@@ -142,7 +140,12 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
-        self.handle_add_vectors(request).await
+        let brings = self.brought_by(&request, Brings::Part(RowPart::Vector));
+        let node = self.for_stream(brings);
+        crate::metrics::timed(Route::AddVectors, request, |request| {
+            node.unless_fenced(node.handle_add_vectors(crate::metrics::nested(request)))
+        })
+        .await
     }
 
     async fn flush(
@@ -184,7 +187,12 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddDocumentsRequest>>,
     ) -> Result<Response<AddDocumentsResponse>, Status> {
-        self.handle_add_documents(request).await
+        let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
+        let node = self.for_stream(brings);
+        crate::metrics::timed(Route::AddDocuments, request, |request| {
+            node.unless_fenced(node.handle_add_documents(crate::metrics::nested(request)))
+        })
+        .await
     }
 
     async fn delete_documents(
@@ -205,7 +213,10 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
-        self.handle_ingest_mapped(request).await
+        crate::metrics::timed(Route::IngestMapped, request, |request| {
+            self.unless_fenced(self.handle_ingest_mapped(crate::metrics::nested(request)))
+        })
+        .await
     }
 
     async fn term_stats(

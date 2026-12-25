@@ -11,7 +11,7 @@ use tokio_stream::StreamExt;
 #[path = "query_stream_tests.rs"]
 mod tests;
 
-type StreamTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
+type StreamTx = BacklogTx<Bm25QueryStreamResponse>;
 
 /// Protocol: the first message must be Start. A violation is answered on
 /// `tx` and yields `None`.
@@ -24,15 +24,13 @@ async fn await_start(
             payload: Some(bm25_query_stream_request::Payload::Start(req)),
         })) => Some(req),
         Some(Ok(_)) | None => {
-            let _ = tx
-                .send(Err(Status::invalid_argument(
-                    "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
-                )))
-                .await;
+            let _ = tx.finish(Err(Status::invalid_argument(
+                "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
+            )));
             None
         }
         Some(Err(e)) => {
-            let _ = tx.send(Err(e)).await;
+            let _ = tx.finish(Err(e));
             None
         }
     }
@@ -129,16 +127,17 @@ fn floor_hook(
             // The coordinator holds the shared floor already, so nothing at
             // or under it can raise anyone's.
             let raised = seed > shared && seed > last_published + floor_delta && !debounced;
-            if raised && scan_tx.capacity() == scan_tx.max_capacity() {
-                let update = scan_tx.try_send(Ok(Bm25QueryStreamResponse {
+            // Behind waiting rows a raise would only grow old. A later poll
+            // sends it, because it does not count as published.
+            if raised
+                && scan_tx.offer(Bm25QueryStreamResponse {
                     payload: Some(bm25_query_stream_response::Payload::FloorUpdate(
                         FloorUpdate { floor: seed },
                     )),
-                }));
-                if update.is_ok() {
-                    last_published = seed;
-                    last_at = Some(std::time::Instant::now());
-                }
+                })
+            {
+                last_published = seed;
+                last_at = Some(std::time::Instant::now());
             }
         }
         (shared != f32::NEG_INFINITY).then_some(shared)
@@ -170,7 +169,7 @@ struct CandidateBatches<'a> {
     pending: Vec<u8>,
     /// Rows that score under this are in no answer.
     floor: f32,
-    /// The records the client accepted.
+    /// The records on their way to the client, or with it.
     emitted: u64,
 }
 
@@ -197,15 +196,8 @@ impl<'a> CandidateBatches<'a> {
 
     /// Take out the pending rows that better ones have since left out.
     fn drop_ruled_out(&mut self) {
-        let mut kept = 0;
-        for at in (0..self.pending.len()).step_by(RECORD) {
-            let score = &self.pending[at + 8..at + RECORD];
-            if f32::from_le_bytes(score.try_into().expect("4-byte score")) >= self.floor {
-                self.pending.copy_within(at..at + RECORD, kept);
-                kept += RECORD;
-            }
-        }
-        self.pending.truncate(kept);
+        let mut beside: Vec<()> = Vec::new();
+        drop_rows_under(self.floor, RECORD, &mut self.pending, &mut beside);
     }
 
     /// Send what is pending. A stopped scan is never certified, so its
@@ -221,11 +213,27 @@ impl<'a> CandidateBatches<'a> {
                 Bm25CandidateBatch { candidates },
             )),
         };
-        if self.tx.blocking_send(Ok(batch)).is_ok() {
+        if self.tx.send(batch).is_ok() {
             self.emitted += records;
+            self.trim();
         } else {
             self.cancelled.store(true, AtomicOrdering::Release);
         }
+    }
+
+    /// Take the records that better ones have since left out back out of what
+    /// the client has not read.
+    fn trim(&mut self) {
+        let floor = self.floor;
+        self.tx.trim(|message| {
+            use bm25_query_stream_response::Payload::CandidateBatch;
+            let Some(CandidateBatch(batch)) = &mut message.payload else {
+                return true;
+            };
+            let mut beside: Vec<()> = Vec::new();
+            self.emitted -= drop_rows_under(floor, RECORD, &mut batch.candidates, &mut beside);
+            !batch.candidates.is_empty()
+        });
     }
 }
 
@@ -262,26 +270,27 @@ impl bm25::CandidateSink for CandidateBatches<'_> {
     }
 }
 
-/// Run the scan on the blocking pool, streaming its candidates. Returns the
-/// scan's response, whether it ran to completion, and the records the client
-/// accepted.
+/// Run the scan on this thread of the blocking pool, streaming its candidates.
+/// Returns the scan's response, whether it ran to completion, and the records
+/// the client is sent.
 fn scan_candidates(
     service: &NodeServiceImpl,
     req: Bm25QueryRequest,
-    mut hook: impl FnMut(Option<f32>) -> Option<f32>,
-    candidate_tx: &StreamTx,
-    scan_cancelled: &AtomicBool,
+    tx: &StreamTx,
+    cancelled: &Arc<AtomicBool>,
+    floor_rx: watch::Receiver<f32>,
 ) -> (Result<Bm25QueryResponse, Status>, bool, u64) {
+    let mut hook = floor_hook(service, tx.clone(), Arc::clone(cancelled), floor_rx);
     let offset = service.config.slot_offset;
-    let mut batches = CandidateBatches::new(candidate_tx, scan_cancelled, offset, req.k as usize);
+    let mut batches = CandidateBatches::new(tx, cancelled, offset, req.k as usize);
     let response = service.run_bm25_query_live(req, Some(&mut hook), Some(&mut batches));
     let emitted = batches.emitted;
-    let completed = !scan_cancelled.load(AtomicOrdering::Acquire);
+    let completed = !cancelled.load(AtomicOrdering::Acquire);
     (response, completed, emitted)
 }
 
-/// Run the scan on the blocking pool and send its terminal certificate. The
-/// scan certifies completion, and its response rides along, only when it
+/// Run the scan on the blocking pool, once there is room for the answer that
+/// its client may leave unread, and send its terminal certificate. The scan certifies completion, and its response rides along, only when it
 /// finds `cancelled` clear after its last candidate is sent. The pump sets
 /// that flag concurrently, so a `Stop` the pump reads later changes nothing.
 async fn scan_and_certify(
@@ -291,11 +300,14 @@ async fn scan_and_certify(
     cancelled: Arc<AtomicBool>,
     floor_rx: watch::Receiver<f32>,
 ) {
-    let hook = floor_hook(&service, tx.clone(), Arc::clone(&cancelled), floor_rx);
     let scoring_fingerprint = bm25_scoring_fingerprint(&req);
+    let Ok(room) = tx.make_room(u64::from(req.k) * RECORD as u64).await else {
+        return;
+    };
     let candidate_tx = tx.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        scan_candidates(&service, req, hook, &candidate_tx, &cancelled)
+        let _room = room;
+        scan_candidates(&service, req, &candidate_tx, &cancelled, floor_rx)
     })
     .await
     .unwrap_or_else(|e| {
@@ -306,20 +318,17 @@ async fn scan_and_certify(
         )
     });
     let _ = match outcome {
-        (Ok(response), completed, candidates_emitted) => {
-            tx.send(Ok(Bm25QueryStreamResponse {
-                payload: Some(bm25_query_stream_response::Payload::Completion(
-                    Bm25StreamCompletion {
-                        status: crate::query_status::scan_status(completed) as i32,
-                        response: completed.then_some(response),
-                        scoring_fingerprint,
-                        candidates_emitted,
-                    },
-                )),
-            }))
-            .await
-        }
-        (Err(e), _, _) => tx.send(Err(e)).await,
+        (Ok(response), completed, candidates_emitted) => tx.finish(Ok(Bm25QueryStreamResponse {
+            payload: Some(bm25_query_stream_response::Payload::Completion(
+                Bm25StreamCompletion {
+                    status: crate::query_status::scan_status(completed) as i32,
+                    response: completed.then_some(response),
+                    scoring_fingerprint,
+                    candidates_emitted,
+                },
+            )),
+        })),
+        (Err(e), _, _) => tx.finish(Err(e)),
     };
 }
 
@@ -336,9 +345,11 @@ async fn run_query_stream(
     let pump = pump_floors(inbound, floor_tx, Arc::clone(&cancelled));
     // The scan is polled first, so it is under way before anything else is.
     tokio::join!(
-        scan_and_certify(service, req, tx, cancelled, floor_rx),
+        scan_and_certify(service, req, tx.clone(), cancelled, floor_rx),
         pump
     );
+    // The client may still have most of the answer to read.
+    let _ = tx.read_out().await;
 }
 
 impl NodeServiceImpl {
@@ -348,7 +359,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<<Self as NodeService>::Bm25QueryStreamStream>, Status> {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let inbound = ReadToEnd::new(request);
-            let (tx, rx) = mpsc::channel::<Result<Bm25QueryStreamResponse, Status>>(64);
+            let (tx, rx) = backlog(&self.config.stream_backlog);
             // The start message mostly comes right behind the call, so the scan
             // can begin here, without another task to wake.
             let mut run = Box::pin(run_query_stream(self.clone(), inbound, tx));
@@ -356,7 +367,7 @@ impl NodeServiceImpl {
             if begun.is_pending() {
                 tokio::spawn(run);
             }
-            Ok(Response::new(ReceiverStream::new(rx)))
+            Ok(Response::new(rx))
         })
         .await
     }

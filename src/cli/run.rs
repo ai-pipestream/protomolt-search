@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use pipestream_search::config::{Config, Role};
 use pipestream_search::harness;
-use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::node::{NodeServiceImpl, WriteMemory};
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::SearchRequest;
 use pipestream_search::phrases::PhraseIndex;
+use pipestream_search::vector::ScanMemory;
 
 use super::raft_member::RaftSurfaces;
 use super::{listeners, membership, node_role, transport, turbo, Startup, TaskHandle};
@@ -17,6 +18,16 @@ use super::{listeners, membership, node_role, transport, turbo, Startup, TaskHan
 pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Before anything is opened or spawned: no panic of this process unwinds.
     pipestream_search::fail_stop::install();
+    // Before any listener accepts, the node registers, or a configured
+    // shard is served: in the layout from before collection roots the
+    // retired markers that decide which configured shards serve are not
+    // read, and the placed shards stay closed.
+    if let Some(membership) = &cfg.membership {
+        pipestream_search::node_agent::check_data_dir_layout(&membership.data_dir)?;
+    }
+    if matches!(cfg.role, Role::Node | Role::Both) {
+        pipestream_search::node::refuse_unnamed_logs(&cfg.shards)?;
+    }
     pipestream_search::security::install_client_tls(cfg.client_tls.clone());
     pipestream_search::security::install_client_bearer_token(cfg.turbo_bearer_token.clone());
     let turbo_handshake = turbo::startup_handshake(&cfg);
@@ -42,6 +53,12 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         shutdown_rx,
         advertise,
         flush_notify: Arc::new(tokio::sync::Notify::new()),
+        scan_memory: cfg
+            .scan_memory_bytes
+            .map_or_else(ScanMemory::default, ScanMemory::with_limit),
+        write_memory: cfg
+            .write_memory_bytes
+            .map_or_else(WriteMemory::default, WriteMemory::with_limit),
     };
 
     let mut shards = node_role::NodeShards::default();
@@ -49,8 +66,11 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         for shard in &cfg.shards {
             node_role::serve_shard(&startup, &raft, shard, &mut shards, &mut handles).await?;
         }
+        if cfg.vector_mmap {
+            eprintln!("{}", startup.scan_memory.startup_report());
+        }
     }
-    membership::start_agents(&startup, shards.served, &mut handles);
+    membership::start_agents(&startup, shards.served, &mut handles)?;
     let node_services = shards.services;
     listeners::serve_metrics(&startup, &raft, &node_services, &mut handles).await?;
     if cfg.relay {

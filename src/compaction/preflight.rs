@@ -10,12 +10,13 @@ use tonic::Status;
 
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::CompactShardRequest;
+use crate::segments::COMPACTED;
 
 use self::checks::{
     check_no_stranded_marker, check_tail_row_alignment, check_unclaimed_staged_segments,
-    extract_column_tables, provider_descriptor, resolve_empty_work_dir, resolve_hnsw_sources,
-    resolve_wal_partition_column, shard_field_fingerprints, validate_partition_integer_column,
-    validate_wal_preconditions,
+    extract_column_tables, field_layers, provider_descriptor, resolve_empty_work_dir,
+    resolve_hnsw_sources, resolve_wal_partition_column, shard_field_fingerprints,
+    validate_partition_integer_column, validate_wal_preconditions,
 };
 use super::{MidRow, Preflight, PreflightKind, SegmentPreflight};
 
@@ -72,7 +73,7 @@ impl NodeServiceImpl {
         let (backend_kind, scoring_fingerprint) = provider_descriptor(&guard);
         let work_dir = resolve_empty_work_dir(&index_path, &request.work_dir)?;
         let cutoff_generation = wal.generation();
-        let prefix = format!("cmp-{:06}-", cutoff_generation + 1);
+        let prefix = super::shadow::output_prefix(cutoff_generation + 1);
         check_unclaimed_staged_segments(&index_path, |name| name.starts_with(&prefix))?;
         if let Some(mid) = check_tail_row_alignment(shard, &guard) {
             return Ok(Err(mid));
@@ -94,6 +95,7 @@ impl NodeServiceImpl {
             stats_epoch: guard.stats_epoch,
             partition,
             columns,
+            layers: field_layers(shard),
             hnsw_sources,
         }))))
     }
@@ -147,7 +149,7 @@ impl NodeServiceImpl {
             .map(|s| s.segment_id.as_str())
             .collect();
         check_unclaimed_staged_segments(index_path, |name| {
-            name.starts_with("cmp-") && !published.contains(name)
+            name.starts_with(COMPACTED) && !published.contains(name)
         })?;
         if let Some(mid) = check_tail_row_alignment(bm25, guard) {
             return Ok(Err(mid));
