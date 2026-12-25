@@ -178,6 +178,7 @@ async fn drive_stream_search(
     tx: mpsc::Sender<Result<StreamSearchResponse, Status>>,
     drv: StreamDriver,
 ) {
+    let received = std::time::Instant::now();
     let (start, identity_timeout, geo_regions) =
         match read_validated_stream_start(&mut inbound).await {
             Ok(validated) => validated,
@@ -216,6 +217,7 @@ async fn drive_stream_search(
         share_floors: drv.share_floors,
         stream_poll_delay: drv.stream_poll_delay,
         identity_enabled,
+        received,
     };
     let exact_fp32 = scan_ctx.start.exact_fp32_scan;
     let outcome = if exact_fp32 {

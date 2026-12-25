@@ -69,8 +69,12 @@ mod stream_fleet_oracle;
 mod stream_graph;
 #[path = "hnsw/stream_profile.rs"]
 mod stream_profile;
+#[path = "hnsw/stream_rows_out.rs"]
+mod stream_rows_out;
 #[path = "hnsw/stream_share.rs"]
 mod stream_share;
+#[path = "hnsw/stream_single.rs"]
+mod stream_single;
 #[path = "hnsw/stream_top_rows.rs"]
 mod stream_top_rows;
 #[path = "hnsw/tail_and_patience.rs"]

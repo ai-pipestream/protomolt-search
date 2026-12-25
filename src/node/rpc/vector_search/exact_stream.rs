@@ -183,6 +183,10 @@ fn build_exact_stream_summary(
         parents_colocated: false,
         rows_version: Vec::new(),
         rows_retired: None,
+        first_floor_micros: 0,
+        first_floor: 0.0,
+        last_floor_micros: 0,
+        scan_end_micros: 0,
     }
 }
 

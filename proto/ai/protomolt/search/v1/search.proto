@@ -2182,6 +2182,13 @@ message StreamSearchSummary {
   // As `SearchShardDone.rows_version` and `rows_retired`.
   bytes rows_version = 29;
   RowsRetired rows_retired = 30;
+  // On the shard's own clock from when the request reached it: when the
+  // first and the last raised floor reached the scan, the first floor's
+  // value, and when the scan ended. Zero when no floor arrived.
+  uint64 first_floor_micros = 40;
+  float first_floor = 41;
+  uint64 last_floor_micros = 42;
+  uint64 scan_end_micros = 43;
 }
 
 // How a provider that can steer its search by the filter answered: one

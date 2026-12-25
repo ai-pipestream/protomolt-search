@@ -25,6 +25,8 @@ pub(super) struct StreamScanCtx {
     pub share_floors: bool,
     pub stream_poll_delay: Option<std::time::Duration>,
     pub identity_enabled: bool,
+    /// When the request reached the shard, for the floor timings.
+    pub received: std::time::Instant,
 }
 
 impl StreamScanCtx {
@@ -311,6 +313,10 @@ fn build_stream_summary(
         parents_colocated: false,
         rows_version: Vec::new(),
         rows_retired: None,
+        first_floor_micros: 0,
+        first_floor: 0.0,
+        last_floor_micros: 0,
+        scan_end_micros: 0,
     }
 }
 
@@ -380,6 +386,8 @@ fn execute_stream_scan(
     let (options, mut floor_now) =
         build_stream_options(index, &ctx.start, allow.as_ref(), ctx.share_floors)?;
     let mut raises = 0u64;
+    let mut first_floor: Option<(u64, f32)> = None;
+    let mut last_floor_micros = 0u64;
     let mut emitted_slots = Vec::new();
     let inline_identities = ctx
         .start
@@ -399,13 +407,22 @@ fn execute_stream_scan(
             options,
             |batch| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted_slots),
             || {
-                poll_stream_control(
+                let before = raises;
+                let control = poll_stream_control(
                     &ctx.scan_signals,
                     ctx.stream_poll_delay,
                     ctx.share_floors,
                     &mut floor_now,
                     &mut raises,
-                )
+                );
+                if raises > before {
+                    let at = ctx.received.elapsed().as_micros() as u64;
+                    if first_floor.is_none() {
+                        first_floor = Some((at, floor_now));
+                    }
+                    last_floor_micros = at;
+                }
+                control
             },
         )
         .map_err(|e| Status::invalid_argument(e.to_string()))?;
@@ -435,6 +452,12 @@ fn execute_stream_scan(
     if let Some(own) = &own {
         terminal.emitted = own.kept();
     }
+    if let Some((at, floor)) = first_floor {
+        terminal.first_floor_micros = at;
+        terminal.first_floor = floor;
+        terminal.last_floor_micros = last_floor_micros;
+    }
+    terminal.scan_end_micros = ctx.received.elapsed().as_micros() as u64;
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     let rows = guard.rows_read(&ctx.start.rows_since)?;

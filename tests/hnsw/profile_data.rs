@@ -24,7 +24,7 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-fn read_rows(path: &str, first: usize, n: usize, dim: usize) -> Vec<f32> {
+pub(crate) fn read_rows(path: &str, first: usize, n: usize, dim: usize) -> Vec<f32> {
     let mut file = File::open(path).unwrap();
     file.seek(SeekFrom::Start((first * dim * 4) as u64))
         .unwrap();
@@ -111,7 +111,7 @@ impl ProfileData {
             .map_or(0, |m| m.len())
     }
 
-    fn cache_path(&self, shard: usize) -> Option<PathBuf> {
+    pub(crate) fn cache_path(&self, shard: usize) -> Option<PathBuf> {
         let rows = self.shard_rows(shard);
         std::env::var("PROFILE_CACHE").ok().map(|dir| {
             let (m, efc) = graph_params();
@@ -196,6 +196,37 @@ fn fingerprint(rows: &[f32]) -> u64 {
 
 /// Rows regrouped so each shard holds the rows nearest its seed row (the
 /// first row of each `len / shards` stretch).
+/// The corpus rows each shard holds, in shard order, for `placement`
+/// (`clustered`, else round robin).
+pub(crate) fn placement_rows(
+    corpus: &[f32],
+    dim: usize,
+    shards: usize,
+    placement: &str,
+) -> Vec<Vec<usize>> {
+    let n = corpus.len() / dim;
+    if placement != "clustered" {
+        return (0..shards)
+            .map(|s| (s..n).step_by(shards).collect())
+            .collect();
+    }
+    let seeds: Vec<&[f32]> = (0..shards)
+        .map(|s| &corpus[(s * n / shards) * dim..(s * n / shards + 1) * dim])
+        .collect();
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); shards];
+    for (i, row) in corpus.chunks_exact(dim).enumerate() {
+        let best = (0..shards)
+            .max_by(|&a, &b| {
+                let sa = pipestream_search::exact_vectors::dot(row, seeds[a]);
+                let sb = pipestream_search::exact_vectors::dot(row, seeds[b]);
+                sa.total_cmp(&sb)
+            })
+            .unwrap();
+        groups[best].push(i);
+    }
+    groups
+}
+
 fn clustered(corpus: &[f32], dim: usize, shards: usize) -> (Vec<f32>, Vec<usize>) {
     let n = corpus.len() / dim;
     let seeds: Vec<&[f32]> = (0..shards)
