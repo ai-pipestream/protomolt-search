@@ -71,6 +71,18 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
     assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
 }
 
+/// Its split goes on then, and a client may finish the last row.
+#[test]
+fn a_shard_that_is_the_primary_again_is_no_copy() {
+    let (node, _) = node("primary-again");
+    node.fence_clients(REASON.to_string());
+    node.fence_new_rows(REASON.to_string());
+    for (sent, brings) in [("a write", Brings::Other), ("a replay", Brings::Replay)] {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert!(refused.message().ends_with(REASON), "{sent}: {refused}");
+    }
+}
+
 /// The primary may not have what the stream has brought, and a client that
 /// hears no yes sends it there.
 #[tokio::test]
