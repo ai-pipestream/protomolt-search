@@ -160,6 +160,21 @@ async fn a_source_stays_closed_only_under_a_plan_that_has_its_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Its split had not come to the point of closing it, so a client that wrote
+/// to it before goes on as it does with any other copy.
+#[tokio::test]
+async fn a_source_that_its_split_has_not_closed_is_not_closed_as_a_copy() {
+    let dir = directory("open-copy");
+    let agent = agent_with_a_plan(&dir).await;
+    let node = agent.served("s0").unwrap().node;
+    let (_, mut plan) = planned("a", 1);
+    plan.replicas[0].role = ShardReplicaRole::Replica as i32;
+    agent.settle_splits(&plan).await.unwrap();
+    assert_eq!(node.ingest_fence(), None);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The plane plans the next split of that name under another number.
 #[tokio::test]
 async fn a_split_that_has_ended_does_not_hold_off_the_next_one() {

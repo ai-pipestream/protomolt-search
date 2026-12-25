@@ -146,6 +146,12 @@ async fn a_fenced_shard_refuses_every_write() {
             let answer = send(&mut client, call, &image).await;
             assert_fenced(answer, &format!("{call} on a {fence} shard"));
         }
+        // It is the primary, so nobody has anything to bring it.
+        let replayed = client.delete_documents(delete_of_a_primary()).await;
+        assert_fenced(
+            replayed.map(|_| ()),
+            &format!("a replay on a {fence} shard"),
+        );
         let after = client.health(HealthRequest {}).await.unwrap();
         assert_eq!(after.into_inner(), before.into_inner(), "{fence}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -195,15 +201,12 @@ async fn only_who_may_replay_a_log_writes_into_a_replica_that_is_closed_for_clie
         ("admin", false, false),
         ("admin", true, true),
     ] {
-        let mut delete = Request::new(DeleteDocumentsRequest {
-            doc_ids: vec![0],
-            ..Default::default()
-        });
+        let mut delete = delete_of_a_primary();
         let token = format!("Bearer {sender}-token-0123456789");
         let metadata = delete.metadata_mut();
         metadata.insert("authorization", token.parse().unwrap());
-        if marked {
-            metadata.insert(REPLICA_WRITE_METADATA, MetadataValue::from_static("1"));
+        if !marked {
+            metadata.remove(REPLICA_WRITE_METADATA);
         }
         let answer = NodeService::delete_documents(&node, delete).await;
         match let_in {
@@ -212,6 +215,17 @@ async fn only_who_may_replay_a_log_writes_into_a_replica_that_is_closed_for_clie
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A delete as a catch-up sends it to a replica.
+fn delete_of_a_primary() -> Request<DeleteDocumentsRequest> {
+    let mut delete = Request::new(DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    });
+    let mark = MetadataValue::from_static("1");
+    delete.metadata_mut().insert(REPLICA_WRITE_METADATA, mark);
+    delete
 }
 
 /// Two senders: one may add rows to every collection here, one may do it all.
