@@ -48,8 +48,9 @@ fn walk(
     q: &[f32],
     depth: usize,
     options: VectorSearchOptions<'_>,
-) -> (Vec<(u64, f32)>, usize) {
+) -> (Vec<(u64, f32)>, (usize, f64)) {
     let mut got: Vec<(u64, f32)> = Vec::new();
+    let started = std::time::Instant::now();
     let summary = index
         .try_search_streaming_controlled(
             q,
@@ -65,10 +66,11 @@ fn walk(
             || VectorStreamControl::Continue,
         )
         .unwrap();
+    let ms = started.elapsed().as_secs_f64() * 1e3;
     got.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     got.dedup_by_key(|r| r.0);
     got.truncate(depth);
-    (got, summary.units_scanned)
+    (got, (summary.units_scanned, ms))
 }
 
 /// The merged top `k` of every shard's rows.
@@ -83,14 +85,18 @@ fn merged(rows: &[Vec<(u64, f32)>], k: usize) -> Vec<(u64, f32)> {
 struct Tally {
     rows: f64,
     busiest: f64,
+    busiest_ms: f64,
+    total_ms: f64,
     recall: f64,
     second_shards: f64,
 }
 
 impl Tally {
-    fn add(&mut self, scored: &[usize], answer: &[(u64, f32)], truth: &HashSet<u64>) {
-        self.rows += scored.iter().sum::<usize>() as f64;
-        self.busiest += *scored.iter().max().unwrap_or(&0) as f64;
+    fn add(&mut self, work: &[(usize, f64)], answer: &[(u64, f32)], truth: &HashSet<u64>) {
+        self.rows += work.iter().map(|w| w.0).sum::<usize>() as f64;
+        self.busiest += work.iter().map(|w| w.0).max().unwrap_or(0) as f64;
+        self.busiest_ms += work.iter().map(|w| w.1).fold(0.0, f64::max);
+        self.total_ms += work.iter().map(|w| w.1).sum::<f64>();
         let found = answer.iter().filter(|(id, _)| truth.contains(id)).count();
         self.recall += found as f64 / truth.len().max(1) as f64;
     }
@@ -139,7 +145,7 @@ fn stream_profile_fleet_oracle() {
                 let s = data.starts.partition_point(|&st| st <= *id as usize) - 1;
                 share_of_answer[s] += 1.0 / k as f64;
             }
-            let run_all = |depth: usize| -> (Vec<Vec<(u64, f32)>>, Vec<usize>) {
+            let run_all = |depth: usize| -> (Vec<Vec<(u64, f32)>>, Vec<(usize, f64)>) {
                 (0..shards)
                     .map(|s| {
                         walk(
@@ -186,7 +192,8 @@ fn stream_profile_fleet_oracle() {
                         VectorSearchOptions::new(),
                     );
                     rows2[s] = r;
-                    scored2[s] += sc;
+                    scored2[s].0 += sc.0;
+                    scored2[s].1 += sc.1;
                     again += 1;
                 }
             }

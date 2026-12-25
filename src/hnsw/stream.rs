@@ -259,8 +259,18 @@ impl HnswIndex {
                 // Trial measurement: hold a preset floor back until the
                 // share beam is out, as if the cutoff arrived only then.
                 let held = hold_floor().then(|| std::mem::replace(hook.floor, f32::NEG_INFINITY));
-                let (res, mut stats, walk) =
-                    self.walk_plan(hook.query, ef1, p1, plan, scratch, hook);
+                let query = hook.query;
+                let mut recording = Recording {
+                    inner: &mut *hook,
+                    rows: Vec::new(),
+                };
+                let (_, mut stats, walk) =
+                    self.walk_plan(query, ef1, p1, plan, scratch, &mut recording);
+                // Every row the share beam scored, best first, up to the
+                // full beam: the widened walk starts from all of them.
+                let mut res = recording.rows;
+                res.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.node.cmp(&b.node)));
+                res.truncate(ef);
                 if let Some(held) = held {
                     *hook.floor = hook.floor.max(held);
                 }
@@ -270,6 +280,9 @@ impl HnswIndex {
                     // Publish the share at once and take up any cutoff the
                     // coordinator has sent before widening.
                     hook.flush();
+                    if tag_late() {
+                        hook.opportunistic();
+                    }
                     if !hook.hop() {
                         (res, stats, Walk::Stopped)
                     } else {
@@ -560,6 +573,42 @@ fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize) -> Option<usize>
     let ef1 = (kp + lambda * (kp * (1.0 - p)).max(0.0).sqrt()).ceil() as usize;
     let ef1 = ef1.max(EF_FLOOR);
     (ef1 < ef).then_some(ef1)
+}
+
+/// Trial: a hook that keeps every row it is told about, for the widened
+/// walk of a share-first search.
+struct Recording<'h, H: Hook> {
+    inner: &'h mut H,
+    rows: Vec<graph::Scored>,
+}
+
+impl<H: Hook> Hook for Recording<'_, H> {
+    fn scored(&mut self, node: u32, score: f32, row: &[f32]) {
+        self.rows.push(graph::Scored { score, node });
+        self.inner.scored(node, score, row);
+    }
+
+    fn hop(&mut self) -> bool {
+        self.inner.hop()
+    }
+
+    fn current_floor(&self) -> f32 {
+        self.inner.current_floor()
+    }
+
+    fn candidate_floor(&self) -> f32 {
+        self.inner.candidate_floor()
+    }
+
+    fn opportunistic(&mut self) {
+        self.inner.opportunistic();
+    }
+}
+
+/// Trial: rows the widened walk finds are tagged opportunistic.
+fn tag_late() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_TAG_LATE").is_ok())
 }
 
 fn hold_floor() -> bool {
