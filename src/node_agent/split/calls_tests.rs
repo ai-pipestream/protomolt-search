@@ -167,16 +167,22 @@ async fn a_fenced_shard_refuses_every_write() {
 /// it had asked for the fence before, it would be in the source alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_that_waited_for_the_shard_meets_the_fence() {
-    for call in ["ApplyWalBinding", "CommitReplacements", "DeleteDocuments"] {
+    for call in [
+        "ApplyWalBinding",
+        "CommitReplacements",
+        "DeleteDocuments",
+        "InstallSnapshotFrom",
+    ] {
         let dir = directory(&format!("waiting-{call}"));
         let served = source(&dir).await;
         let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
+        let image = image_of(&mut client, &dir).await;
         let before = client.health(HealthRequest {}).await.unwrap();
         install_at(Point::ShardAwaited, dir.join("source"), |node| {
             node.fence_ingest("it moves".to_string());
             Ok(())
         });
-        assert_fenced(send(&mut client, call, "").await, call);
+        assert_fenced(send(&mut client, call, &image).await, call);
         let after = client.health(HealthRequest {}).await.unwrap();
         assert_eq!(after.into_inner(), before.into_inner(), "{call}");
         std::fs::remove_dir_all(&dir).unwrap();
