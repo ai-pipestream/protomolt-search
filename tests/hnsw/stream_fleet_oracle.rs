@@ -69,7 +69,7 @@ fn walk(
     let ms = started.elapsed().as_secs_f64() * 1e3;
     got.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     got.dedup_by_key(|r| r.0);
-    got.truncate(depth);
+    // A shard sends every row its beam holds, past `depth` too.
     (got, (summary.units_scanned, ms))
 }
 
@@ -117,7 +117,9 @@ fn stream_profile_fleet_oracle() {
     let cutoff_on = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA").is_ok();
     // The spare a walk needs for what the graph misses: c*sqrt(shard rows),
     // with c from PROTOMOLT_TRIAL_SHARE_FIRST_SPARE (the walk reads it too).
-    let spare_c: f64 = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_SPARE")
+    // Every walk already keeps the index's own spare (k + 0.4*sqrt(rows));
+    // this is extra on top of it, zero unless asked for.
+    let spare_c: f64 = std::env::var("PROFILE_EXTRA_SPARE")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
@@ -139,7 +141,7 @@ fn stream_profile_fleet_oracle() {
     for &k in &ks {
         let kp = k as f64 * p;
         let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k.max(16));
-        let mut names: Vec<String> = vec!["full (beam k)".into(), "full + spare".into()];
+        let mut names: Vec<String> = vec!["plain (k + index spare)".into(), "plain + extra spare".into()];
         names.extend(beams.iter().map(|f| format!("beam k*{f} + spare")));
         names.push(format!("share ({share}) + spare"));
         names.push("share + spare, repeat pass".into());
