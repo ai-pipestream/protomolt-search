@@ -18,8 +18,7 @@ pub(super) const K: u32 = 200;
 /// The seed depth of four equal shards at `K`: `ceil(50 + 16 sqrt(37.5))`.
 const SEED_DEPTH: u32 = 148;
 
-fn shard_index(corpus: &[f32], shard: usize) -> VectorIndex {
-    let mut index = fixtures::graph_index();
+fn shard_index(mut index: VectorIndex, corpus: &[f32], shard: usize) -> VectorIndex {
     let dim = fixtures::DIM;
     index
         .add(&corpus[shard * ROWS * dim..(shard + 1) * ROWS * dim], dim)
@@ -43,13 +42,28 @@ pub(super) async fn fleet(
     Vec<String>,
     Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
 ) {
-    let corpus = unit_vectors(N_SHARDS * ROWS, fixtures::DIM, 0x05EE_DCA9);
-    fleet_of(&corpus, faults).await
+    fleet_of(&fleet_corpus(), fixtures::fixed_graph_index, faults).await
 }
 
-/// Four graph shards over `corpus`; shard 1 answers through `faults`.
+/// The rows of [`fleet`] in graphs so sparse that pruned walks miss some.
+pub(super) async fn sparse_fleet(
+    faults: &Faults,
+) -> (
+    Vec<String>,
+    Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
+) {
+    fleet_of(&fleet_corpus(), fixtures::sparse_graph_index, faults).await
+}
+
+fn fleet_corpus() -> Vec<f32> {
+    unit_vectors(N_SHARDS * ROWS, fixtures::DIM, 0x05EE_DCA9)
+}
+
+/// Four shards over `corpus`, each a graph that `empty` starts; shard 1
+/// answers through `faults`.
 async fn fleet_of(
     corpus: &[f32],
+    empty: fn() -> VectorIndex,
     faults: &Faults,
 ) -> (
     Vec<String>,
@@ -58,7 +72,7 @@ async fn fleet_of(
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
     for shard in 0..N_SHARDS {
-        let index = shard_index(corpus, shard);
+        let index = shard_index(empty(), corpus, shard);
         let (addr, handle) = if shard == 1 {
             let node = NodeServiceImpl::new(Some(index), at(shard));
             serve_faulty(node, faults.clone()).await
@@ -364,7 +378,7 @@ pub(super) async fn append_identified(addr: &str, rows: &[usize], version: u64, 
 /// through `faults`.
 pub(super) async fn identified_node(rows: &[usize], slot_offset: usize, faults: Faults) -> String {
     let node = NodeServiceImpl::new(
-        Some(fixtures::graph_index()),
+        Some(fixtures::sparse_graph_index()),
         NodeConfig {
             vector_embedding: pipestream_search::harness::test_embedding(DIM),
             slot_offset: slot_offset as u64,
@@ -491,7 +505,7 @@ async fn skewed_fleet(
         let norm = row.iter().map(|x| x * x).sum::<f32>().sqrt();
         row.iter_mut().for_each(|x| *x /= norm);
     }
-    fleet_of(&corpus, faults).await
+    fleet_of(&corpus, fixtures::fixed_graph_index, faults).await
 }
 
 /// The seed pass shares no score between its shards, so the cap is the
