@@ -8,6 +8,9 @@ use crate::live_docs::LiveDocs;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "read_log_tests.rs"]
+mod read_log;
+
 const DIM: usize = 64;
 
 struct Fixture {
@@ -204,4 +207,17 @@ async fn a_flush_refused_for_its_vector_index_seals_nothing() {
     assert_eq!(physical_rows(&read_shard(&reopened.state)), 1);
     drop(reopened);
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Rows that are sealed without vectors hold every later vector off, so a
+/// split has none to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_wait_for_no_vector_once_one_is_sealed_alone() {
+    let fixture = Fixture::new();
+    fixture.append("sealed alone", None).await;
+    assert_eq!(fixture.node.awaited_part(), Some(RowPart::Vector));
+    fixture.node.flush_index().unwrap();
+    assert_eq!(fixture.node.awaited_part(), None);
+    fixture.append("the next", None).await;
+    assert_eq!(fixture.node.awaited_part(), None);
 }

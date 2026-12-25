@@ -125,28 +125,40 @@ pub(crate) fn segment_tables(bm25: &crate::postings::Bm25Reader) -> SourceTables
     }
 }
 
+/// The index path of the shard whose log generation is `gen`:
+/// `<index>.tv.wal/gen-N` -> `<index>.tv`. `None` for a log directory of
+/// another name.
+fn index_path_of_gen(gen: &Path) -> Option<PathBuf> {
+    let wal_dir = gen.parent()?;
+    let index = wal_dir.file_name()?.to_str()?.strip_suffix(".wal")?;
+    Some(wal_dir.with_file_name(index))
+}
+
 /// The catalog root of the shard whose log generation is `gen`:
 /// `<index>.tv.wal/gen-N` -> `<index>.tv.segments`.
 fn segments_root_of_gen(gen: &Path) -> Result<PathBuf, String> {
-    let wal_dir = gen.parent().ok_or_else(|| {
+    let index_path = index_path_of_gen(gen).ok_or_else(|| {
         format!(
-            "{}: a generation directory has a log directory above it",
+            "{}: the log directory is not named <index>.wal, so the segment catalog beside it \
+             cannot be found; split from the logs instead",
             gen.display()
         )
     })?;
-    let name = wal_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("{}: log directory has no name", wal_dir.display()))?;
-    let Some(index) = name.strip_suffix(".wal") else {
-        return Err(format!(
-            "{}: the log directory is not named <index>.wal, so the segment catalog beside it \
-             cannot be found; split from the logs instead",
-            wal_dir.display()
-        ));
-    };
-    let index_path = wal_dir.with_file_name(index);
     Ok(crate::node::segments_root(&index_path))
+}
+
+/// The rows the shard of the log generation `gen` has sealed, by the
+/// catalog beside the log. `None` for a log that lies without one, as an
+/// archived log does.
+pub(super) fn sealed_rows_beside(gen: &Path) -> Result<Option<u64>, String> {
+    let Some(index_path) = index_path_of_gen(gen) else {
+        return Ok(None);
+    };
+    let root = crate::node::segments_root(&index_path);
+    if !crate::node::probe_path_exists(&root, "segment catalog")? {
+        return Ok(None);
+    }
+    crate::node::sealed_row_tip(&index_path).map(Some)
 }
 
 /// `<index>.tv` of a catalog root `<index>.tv.segments`.

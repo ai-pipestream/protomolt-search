@@ -105,7 +105,7 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::AddDocuments, request, |request| async move {
             let replay = replay_first_id(request.metadata())?;
             let replay_permit = self.authorize_wal_replay(&request, replay.is_some())?;
-            let _ingest = self.claim_ingest()?;
+            let _ingest = self.claim_ingest_of(RowPart::Document)?;
             let addr = self.config.analysis_addr.clone().ok_or_else(|| {
                 Status::unavailable("no analysis backend configured for this shard (analysis_addr)")
             })?;
@@ -146,6 +146,7 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = write_shard(&self.state);
+            self.check_ingest_fence()?;
             self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
                 .map(Response::new)
         })
@@ -160,6 +161,7 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = write_shard(&self.state);
+            self.check_ingest_fence()?;
             self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,

@@ -3,11 +3,13 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
+use super::files::{create_dir_durably, move_to, remove_dir};
+use super::split::restore_placed_fence;
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
@@ -16,9 +18,12 @@ impl NodeAgent {
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
         let data_dir = &self.inner.config.data_dir;
         super::layout::check_data_dir_layout(data_dir)?;
-        let shards = self.root()?.join(super::state::SHARDS_DIR);
-        std::fs::create_dir_all(&shards)
-            .map_err(|e| format!("create {}: {e}", shards.display()))?;
+        let root = self.root()?;
+        let shards = root.join(super::state::SHARDS_DIR);
+        create_dir_durably(&shards)?;
+        if let Err(error) = remove_dir(&root.join(super::state::REMOVED_DIR)) {
+            eprintln!("node {:?}: {error}", self.inner.config.node_id);
+        }
         let mut opened = Vec::new();
         let mut entries = placed_dirs(&shards)?;
         entries.sort();
@@ -68,6 +73,7 @@ impl NodeAgent {
         let dir = self.shard_dir(&placed.shard_id)?;
         self.refuse_case_twins(&placed.shard_id)?;
         let node = self.open_placed_node(&placed, &dir)?;
+        restore_placed_fence(&self.inner.config.data_dir, &placed, &node);
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
             .local_addr()
@@ -111,7 +117,7 @@ impl NodeAgent {
     fn open_placed_node(
         &self,
         placed: &PlacedShard,
-        dir: &std::path::Path,
+        dir: &Path,
     ) -> Result<NodeServiceImpl, String> {
         let mut config = self.inner.config.template.clone();
         config.index_path = Some(dir.join("shard"));
@@ -214,29 +220,54 @@ impl NodeAgent {
         }))
     }
 
-    /// Stop serving a removed placed shard and delete its directory. Its
-    /// listener, its accepted connections and its signal lane are closed
-    /// when this returns, so the next shard can take both sockets of its
-    /// port at once, and a client connected before the drop gets a
-    /// transport error rather than an answer from the dropped shard.
+    /// Stop serving a removed placed shard and delete its directory.
     pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
-        if let Some(connections) = &shard.connections {
+        let removed = self.move_away(shard, shard_id).await?;
+        remove_dir(&removed)?;
+        self.shard_dir(shard_id)
+    }
+
+    /// Stop serving a placed shard and take its directory out of its place in
+    /// one step, so that a delete which stops half way leaves nothing that a
+    /// start would serve. Returns what is to delete.
+    pub(super) async fn move_away(
+        &self,
+        shard: ServedShard,
+        shard_id: &str,
+    ) -> Result<PathBuf, String> {
+        shard.stop().await;
+        let dir = self.shard_dir(shard_id)?;
+        let rest = self.root()?.join(super::state::REMOVED_DIR);
+        create_dir_durably(&rest)?;
+        let removed = rest.join(shard_id);
+        remove_dir(&removed)?;
+        move_to(&dir, &removed)?;
+        crate::postings::fsync_parent(&dir)
+            .map_err(|e| format!("fsync the place of {}: {e}", dir.display()))?;
+        Ok(removed)
+    }
+}
+
+impl ServedShard {
+    /// Stop serving a shard that was taken out of the served ones. Its
+    /// listener, its accepted connections and its signal lane are closed
+    /// when this returns, so the next shard can take both sockets of its
+    /// port at once, and a client connected before gets a transport error
+    /// rather than an answer from the shard that is gone.
+    pub(super) async fn stop(self) {
+        if let Some(connections) = &self.connections {
             connections.close();
         }
-        for task in [shard.server, shard.signal_lane].into_iter().flatten() {
+        for task in [self.server, self.signal_lane].into_iter().flatten() {
             task.abort();
             // The aborted task owns its socket, which is closed once the
             // task has ended (aborted, or already over after a panic).
             let _ = task.await;
         }
-        drop(shard.node);
-        let dir = self.shard_dir(shard_id)?;
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
-        Ok(dir)
     }
 }
 
@@ -260,7 +291,7 @@ impl NodeAgent {
 /// name: a shard there would be left closed without a word. A directory
 /// without a record is a placement that stopped before writing it, and
 /// is passed over as before.
-fn placed_dirs(shards: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+fn placed_dirs(shards: &Path) -> Result<Vec<PathBuf>, String> {
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(shards).map_err(|e| format!("read {}: {e}", shards.display()))? {
         let path = entry

@@ -4,11 +4,47 @@ use crate::node::*;
 
 /// Shard health as of one durable WAL prefix, reported on the feed's last frame.
 struct PrefixHealth {
-    num_vectors: u64,
-    document_slots: u64,
-    live_docs: u64,
-    deleted_docs: u64,
+    rows: SealedRows,
     scoring_fingerprint: String,
+}
+
+impl PrefixHealth {
+    fn of_sealed_rows(guard: &ShardState, slot_offset: u64) -> Self {
+        let index = guard.index.as_ref();
+        Self {
+            rows: SealedRows::of(guard, slot_offset),
+            scoring_fingerprint: index
+                .map_or_else(String::new, |index| index.descriptor().scoring_fingerprint),
+        }
+    }
+}
+
+/// Refuse a reader whose position is not one this log can go on from.
+fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Status> {
+    let ReadWalRequest {
+        generation,
+        after_clock,
+    } = *req;
+    if generation != wal.generation() {
+        return Err(Status::failed_precondition(format!(
+            "WAL generation mismatch: requested {generation}, live {}",
+            wal.generation()
+        )));
+    }
+    if after_clock > wal.high_watermark() {
+        return Err(Status::invalid_argument(format!(
+            "after_clock {after_clock} is beyond WAL high watermark {}",
+            wal.high_watermark()
+        )));
+    }
+    if after_clock > wal.durable_clock() {
+        return Err(Status::failed_precondition(format!(
+            "after_clock {after_clock} is past clock {}, up to which this shard has sealed its \
+             rows; retry after its next flush",
+            wal.durable_clock()
+        )));
+    }
+    Ok(())
 }
 
 /// The records after a requested clock plus the watermark they were read under.
@@ -52,10 +88,10 @@ fn spawn_wal_feed(
                 high_watermark,
                 record: Vec::new(),
                 completed: true,
-                num_vectors: health.num_vectors,
-                document_slots: health.document_slots,
-                live_docs: health.live_docs,
-                deleted_docs: health.deleted_docs,
+                num_vectors: health.rows.vectors,
+                document_slots: health.rows.documents,
+                live_docs: health.rows.live,
+                deleted_docs: health.rows.deleted,
                 scoring_fingerprint: health.scoring_fingerprint,
                 slot_offset,
             }))
@@ -65,8 +101,10 @@ fn spawn_wal_feed(
 }
 
 impl NodeServiceImpl {
-    /// Read the WAL records after `req.after_clock` and the shard health they
-    /// correspond to, under one read lock.
+    /// Read the WAL records after `req.after_clock` up to the flush marker
+    /// in force, and the health of the rows they describe, under one read
+    /// lock. A crash now would cut the log back to that marker, so a reader
+    /// never gets a record that its shard can lose.
     fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let guard = read_shard(&self.state);
         let wal = guard.wal.as_ref().ok_or_else(|| {
@@ -82,80 +120,35 @@ impl NodeServiceImpl {
             ));
         }
         self.check_no_stranded_marker(&guard)?;
-        if req.generation != wal.generation() {
-            return Err(Status::failed_precondition(format!(
-                "WAL generation mismatch: requested {}, live {}",
-                req.generation,
-                wal.generation()
-            )));
-        }
-        if req.after_clock > wal.high_watermark() {
-            return Err(Status::invalid_argument(format!(
-                "after_clock {} is beyond WAL high watermark {}",
-                req.after_clock,
-                wal.high_watermark()
-            )));
-        }
-        let records = wal::read_clocked_records(wal.dir(), req.after_clock)
+        check_wal_position(wal, req)?;
+        let records = wal::ClockedTail::start(wal.dir(), req.after_clock)
+            .read_through(wal.durable_clock())
             .map_err(|error| Status::failed_precondition(format!("read WAL: {error}")))?;
-        let num_vectors = guard.index.as_ref().map_or(0, |index| index.len() as u64);
-        let document_slots = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |shard| u64::from(shard.next_doc_id()));
-        let physical_docs = physical_rows(&guard);
-        let deleted_docs = guard.live_docs.deleted_count().min(physical_docs);
-        let scoring_fingerprint = guard
-            .index
-            .as_ref()
-            .map_or_else(String::new, |index| index.descriptor().scoring_fingerprint);
         Ok(WalPrefix {
             generation: wal.generation(),
-            high_watermark: wal.high_watermark(),
+            high_watermark: wal.durable_clock(),
             records,
-            health: PrefixHealth {
-                num_vectors,
-                document_slots,
-                live_docs: physical_docs - deleted_docs,
-                deleted_docs,
-                scoring_fingerprint,
-            },
+            health: PrefixHealth::of_sealed_rows(&guard, self.config.slot_offset),
         })
     }
 
-    /// Flush until the records read end exactly at the advertised watermark.
+    /// The durable prefix after a flush. What others write meanwhile is for
+    /// the next call, so a busy writer does not hold a reader up.
     async fn durable_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
-        loop {
-            let needs_flush = self
-                .state
-                .read()
-                .expect("shard state lock poisoned")
-                .wal
-                .as_ref()
-                .is_some_and(|wal| wal.is_dirty() || wal.durable_clock() < wal.high_watermark());
-            if needs_flush {
-                let service = self.clone();
-                tokio::task::spawn_blocking(move || service.flush_index())
-                    .await
-                    .map_err(|error| {
-                        Status::internal(format!("WAL flush task failed: {error}"))
-                    })??;
-            }
-            let prefix = self.read_wal_prefix(req)?;
-            // A writer can append after the dirty check and before the read
-            // lock. Its buffered bytes then trail the in-memory watermark.
-            // Never advertise that watermark: retry, which sees dirty=true
-            // and makes the whole index/WAL prefix durable first.
-            if prefix.high_watermark == req.after_clock
-                || prefix
-                    .records
-                    .last()
-                    .is_some_and(|record| record.clock == prefix.high_watermark)
-            {
-                return Ok(prefix);
-            }
-            tokio::task::yield_now().await;
+        let needs_flush = self
+            .state
+            .read()
+            .expect("shard state lock poisoned")
+            .wal
+            .as_ref()
+            .is_some_and(|wal| wal.is_dirty() || wal.durable_clock() < wal.high_watermark());
+        if needs_flush {
+            let service = self.clone();
+            tokio::task::spawn_blocking(move || service.flush_index())
+                .await
+                .map_err(|error| Status::internal(format!("WAL flush task failed: {error}")))??;
         }
+        self.read_wal_prefix(req)
     }
 
     pub(in crate::node::rpc) async fn handle_read_wal(
@@ -195,6 +188,7 @@ impl NodeServiceImpl {
         };
         let _mutation = self.mutation_gate.read().await;
         let mut guard = write_shard(&self.state);
+        self.check_ingest_fence()?;
         let analysis_sha = incoming.analysis_sha.clone();
         let vector_binding = incoming.vector_binding.clone();
         let index_contract = incoming.index_contract.clone();

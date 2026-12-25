@@ -74,7 +74,7 @@ pub(crate) use self::shard::{
     ShardState,
 };
 pub(crate) use self::storage::{
-    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest,
+    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
@@ -117,12 +117,12 @@ pub(in crate::node) use self::shard::{
     ShardFilterInputs, ShardNumericRead, VectorRead,
 };
 pub(in crate::node) use self::snapshot::stream_file;
-pub(crate) use self::storage::probe_path_exists;
 pub(in crate::node) use self::storage::{
-    check_wal_tables, export_staging_dir, internal_backend_config, open_wal,
-    refuse_rows_without_manifest, sealed_row_tip, segments_old_dir, wire_backend_config,
-    wire_backend_descriptor,
+    check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
+    refuse_rows_without_manifest, sealed_rows, segments_old_dir, wire_backend_config,
+    wire_backend_descriptor, SealedRows,
 };
+pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 
 pub(in crate::node) use std::collections::HashMap;
 pub(in crate::node) use std::path::{Path, PathBuf};

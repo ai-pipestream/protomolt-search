@@ -2,6 +2,7 @@
 
 mod paths;
 mod seal;
+mod sealed_rows;
 mod sealed_tip;
 mod wal;
 
@@ -11,7 +12,11 @@ pub use self::paths::{
 };
 pub(in crate::node) use self::paths::{export_staging_dir, segments_old_dir};
 pub(crate) use self::paths::{generation_tmp_dir, heap_store};
-pub(in crate::node) use self::sealed_tip::{refuse_rows_without_manifest, sealed_row_tip};
+pub(in crate::node) use self::seal::durable_live_docs;
+pub(crate) use self::seal::RowPart;
+pub(in crate::node) use self::sealed_rows::{sealed_rows, SealedRows};
+pub(in crate::node) use self::sealed_tip::refuse_rows_without_manifest;
+pub(crate) use self::sealed_tip::sealed_row_tip;
 pub(in crate::node) use self::wal::{
     check_wal_tables, internal_backend_config, open_wal, wire_backend_config,
     wire_backend_descriptor,
