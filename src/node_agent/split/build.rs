@@ -179,6 +179,11 @@ impl NodeAgent {
             .iter()
             .map(|child| child.slot_offset)
             .collect();
+        let node = source.node.clone();
+        tokio::task::spawn_blocking(move || node.settle_log_for_copy())
+            .await
+            .map_err(|e| format!("settle the source log: {e}"))?
+            .map_err(|status| format!("settle the source log: {}", status.message()))?;
         let generation = crate::reshard::resolve_gen(&crate::wal::wal_dir(&source.index))?;
         let template = &self.inner.config.template;
         let analysis_addr = template.analysis_addr.clone().ok_or_else(|| {

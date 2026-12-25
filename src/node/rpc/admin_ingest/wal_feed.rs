@@ -101,6 +101,25 @@ fn spawn_wal_feed(
 }
 
 impl NodeServiceImpl {
+    /// Make the newest log generation on disk the one the next open
+    /// serves, before a split reads the log there. A cutover pending its
+    /// closing flush has a newer generation on disk that a restart rolls
+    /// back, so its closing flush runs now (an idle shard has no writer to
+    /// run it), and a stranded marker is refused as a WAL read refuses it.
+    pub(crate) fn settle_log_for_copy(&self) -> Result<(), Status> {
+        let pending = read_shard(&self.state).pending_compaction.is_some();
+        if pending {
+            self.flush_index()?;
+        }
+        let guard = read_shard(&self.state);
+        if guard.pending_compaction.is_some() {
+            return Err(Status::failed_precondition(
+                "a compaction cutover is still pending its closing flush on this shard",
+            ));
+        }
+        self.check_no_stranded_marker(&guard)
+    }
+
     /// Read the WAL records after `req.after_clock` up to the flush marker
     /// in force, and the health of the rows they describe, under one read
     /// lock. A crash now would cut the log back to that marker, so a reader
