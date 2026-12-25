@@ -38,7 +38,7 @@ fn taken(state: &SplitState) -> ClusterPlan {
 /// A merge can give a new shard the name, and the shard that was split is
 /// gone. The generation tells the two apart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_later_shard_of_that_name_is_neither_closed_nor_retired() {
+async fn a_later_shard_of_that_name_is_not_closed_or_retired_and_can_be_split() {
     for (later, name) in [(0, "same"), (1, "later")] {
         let dir = directory(&format!("{name}-generation"));
         stored_source(&dir, Home::Placed).await;
@@ -59,6 +59,13 @@ async fn a_later_shard_of_that_name_is_neither_closed_nor_retired() {
         let mut copies = taken(&state);
         copies.replicas[1].slot_offset += 4 * MEBI;
         assert_eq!(agent.is_replaced(&shard, &copies), Ok(false));
+        let (mut action, mut plan) = planned("a", 1);
+        action.action_id = 2;
+        action.source_generation = later;
+        plan.replicas[0].generation = later;
+        let next = (action, plan);
+        let refused = opened(agent, &next).await.err();
+        assert_eq!(refused.is_some(), is_the_source, "{name}: {refused:?}");
         let written = running.write_to_source().await;
         assert_eq!(written.is_err(), is_the_source, "{name}: {written:?}");
         running.stop().await;

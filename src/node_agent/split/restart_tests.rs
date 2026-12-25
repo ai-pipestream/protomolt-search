@@ -248,6 +248,8 @@ async fn a_split_whose_answer_was_lost_ends_on_the_next_tick() {
         assert_the_children_are_routed(&mut plane).await;
         running.agent.run_once().await.unwrap();
         assert_the_split_is_over(&running, &mut plane, home).await;
+        let record = SplitState::load(&running.agent.split_dir("s0").unwrap());
+        assert!(record.unwrap().unwrap().completed, "{home:?}");
         running.stop().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }

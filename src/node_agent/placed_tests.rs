@@ -153,6 +153,24 @@ async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The node went on after a removal that stopped half way, and the plan placed
+/// and dropped a shard of that name once more.
+#[tokio::test]
+async fn a_removal_takes_the_rest_of_an_earlier_one_along() {
+    let dir = data_dir("removed-again");
+    let agent = agent(&dir, 0, Vec::new());
+    place(&agent, "r0").await.unwrap();
+    let place = agent.shard_dir("r0").unwrap();
+    let rest = dir.join("unnamed/removed-by-agent/r0");
+    std::fs::create_dir_all(&rest).unwrap();
+    std::fs::write(rest.join("file"), "").unwrap();
+    assert_eq!(agent.drop_placed("r0").await, Ok(Some(place.clone())));
+    assert!(!place.exists());
+    assert!(!rest.exists());
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_configured_shards_port_is_not_given_to_a_placed_shard() {
     let dir = data_dir("configured-port");
