@@ -269,6 +269,7 @@ impl NodeServiceImpl {
             tail_records: 0,
             epoch_at_open,
             tailed_retirements: Vec::new(),
+            marker_written: false,
         })
     }
 

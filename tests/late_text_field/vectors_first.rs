@@ -12,19 +12,19 @@ use super::*;
 
 /// What one row of a shard holds.
 #[derive(Clone, Debug, PartialEq, PartialOrd)]
-struct Row {
-    text: Option<String>,
-    vector: Vec<f32>,
+pub(super) struct Row {
+    pub(super) text: Option<String>,
+    pub(super) vector: Option<Vec<f32>>,
 }
 
-fn row(at: usize, with_document: bool) -> Row {
+pub(super) fn row(at: usize, with_document: bool) -> Row {
     Row {
         text: with_document.then(|| format!("document {at}")),
-        vector: unit_vectors(16, DIM, 11)[at * DIM..(at + 1) * DIM].to_vec(),
+        vector: Some(unit_vectors(16, DIM, 11)[at * DIM..(at + 1) * DIM].to_vec()),
     }
 }
 
-fn keeps_layers(directory: &Path, wal: bool) -> NodeConfig {
+pub(super) fn keeps_layers(directory: &Path, wal: bool) -> NodeConfig {
     NodeConfig {
         position_fields: vec!["body".into()],
         sentence_fields: vec!["body".into()],
@@ -42,14 +42,14 @@ async fn write(shard: &mut Client, at: usize, with_document: bool) {
         };
         add_document(shard, document).await.unwrap();
     }
-    let vector = AddVectorsRequest::vectors_only(row.vector, DIM as u32);
+    let vector = AddVectorsRequest::vectors_only(row.vector.unwrap(), DIM as u32);
     let vectors = tokio_stream::iter([vector]);
     shard.add_vectors(vectors).await.unwrap();
 }
 
 /// The rows from `from` on, and a flush after each group of them that has a
 /// document or has none.
-async fn write_rows(shard: &mut Client, from: usize, with_document: &[bool]) {
+pub(super) async fn write_rows(shard: &mut Client, from: usize, with_document: &[bool]) {
     for (at, &has) in with_document.iter().enumerate() {
         write(shard, from + at, has).await;
         if with_document.get(at + 1) != Some(&has) {
@@ -59,29 +59,29 @@ async fn write_rows(shard: &mut Client, from: usize, with_document: &[bool]) {
 }
 
 /// Every sealed row of the shard in `directory`, with its label.
-fn sealed(directory: &Path) -> Vec<Row> {
+pub(super) fn sealed(directory: &Path) -> Vec<Row> {
     let set = OpenedSegmentSet::open(segments_root(&directory.join("shard"))).unwrap();
     let mut found = Vec::new();
     for i in 0..set.len() {
         let documents = set.bm25(i);
         assert!(documents.field_has_positions(0) && documents.field_has_sentences(0));
-        let exact = set.exact_vectors(i).expect("every row has a vector");
-        for at in 0..exact.len() {
+        let exact = set.exact_vectors(i);
+        for at in 0..set.metadata(i).rows as usize {
             found.push(Row {
                 text: Bm25Index::text(documents, at as u32),
-                vector: exact.row_values(at, at + 1).unwrap(),
+                vector: exact.map(|rows| rows.row_values(at, at + 1).unwrap()),
             });
         }
     }
     found
 }
 
-fn in_order(mut rows: Vec<Row>) -> Vec<Row> {
+pub(super) fn in_order(mut rows: Vec<Row>) -> Vec<Row> {
     rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
     rows
 }
 
-async fn delete(shard: &mut Client, id: u64) {
+pub(super) async fn delete(shard: &mut Client, id: u64) {
     let request = DeleteDocumentsRequest {
         doc_ids: vec![id],
         ..Default::default()
@@ -90,7 +90,7 @@ async fn delete(shard: &mut Client, id: u64) {
 }
 
 /// A calibrated shard that can compact: one without a log has to be bound.
-async fn shard_to_compact(directory: &Path, wal: bool) -> Client {
+pub(super) async fn shard_to_compact(directory: &Path, wal: bool) -> Client {
     if !wal {
         let catalog = SegmentCatalog::open(segments_root(&directory.join("shard"))).unwrap();
         let binding = StoredBinding {

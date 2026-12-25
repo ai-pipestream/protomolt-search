@@ -19,8 +19,8 @@ pub(super) struct CatalogShape {
 impl CatalogShape {
     /// Every segment declares the same tables and declaration over one
     /// contiguous id space, names the same analysis for a field or none, and
-    /// carries the same vector provider state with exact rows; a difference
-    /// is refused naming the segment.
+    /// carries the same vector provider state with exact rows, or no vector; a
+    /// difference is refused naming the segment.
     pub(super) fn check(set: &OpenedSegmentSet) -> Result<Self, String> {
         let mut tables = segment_tables(set.bm25(0));
         let derived = set.bm25(0).derived().cloned();
@@ -97,17 +97,15 @@ fn check_stores(
 }
 
 /// One provider state: the segments' own vector images carry it, and the
-/// outputs must reproduce it exactly.
+/// outputs must reproduce it exactly. A segment of documents alone has no
+/// image, so one of the others has to.
 fn check_provider(set: &OpenedSegmentSet) -> Result<(usize, VectorBackendConfig), String> {
     let root = set.root().display();
     let mut provider: Option<(usize, VectorBackendConfig)> = None;
     for i in 0..set.len() {
         let id = &set.metadata(i).segment_id;
         let Some(image) = set.vector(i) else {
-            return Err(format!(
-                "{root} segment {id}: no vector image; a compaction from segments needs the \
-                 provider state the sealed images carry"
-            ));
+            continue;
         };
         let dim = image
             .dim_opt()
@@ -132,5 +130,10 @@ fn check_provider(set: &OpenedSegmentSet) -> Result<(usize, VectorBackendConfig)
             ));
         }
     }
-    Ok(provider.expect("checked above: the set is not empty"))
+    provider.ok_or_else(|| {
+        format!(
+            "{root}: no segment has a vector image; a compaction from segments needs the \
+             provider state the sealed images carry"
+        )
+    })
 }

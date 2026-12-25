@@ -69,14 +69,15 @@ pub struct SegmentCompactionBuild {
 /// rows are keyed by `spec.column` and cut into partitions of at most
 /// `spec.bound` rows by the split's cut-point selection (`ChildCutPlan`,
 /// the `--cut-column/--cut-rows` logic); rows without the column seal in
-/// one final unkeyed cut.
+/// one final unkeyed cut. The segments of documents alone are cut the same
+/// way for themselves, behind all others.
 ///
 /// `set` is the cutoff snapshot of the live catalog and `overlay` the
 /// shard-wide live-document overlay at the cutoff: a row either names is
 /// tombstoned and does not move. Every segment must share one field
 /// table, one fingerprint per field it uses, one column table, one
-/// derived-column declaration, and one vector provider state; a difference
-/// is refused naming the segment. The outputs pin those tables and the
+/// derived-column declaration, and one vector provider state, which at least
+/// one of them has to carry; a difference is refused naming the segment. The outputs pin those tables and the
 /// declaration (the kind-15 entry) on every image, and `binding` is the
 /// catalog's own generation binding.
 ///
@@ -107,7 +108,7 @@ pub fn compact_segments_partitioned(
     std::fs::create_dir_all(out_dir)
         .map_err(|error| format!("mkdir {}: {error}", out_dir.display()))?;
     let spill_root = out_dir.join("spill");
-    let mut spill = CutSpill::create(rows, &shape, spec, &spill_root, count.plan.buckets)?;
+    let mut spill = CutSpill::create(rows, &shape, spec, &spill_root, count.plan.buckets())?;
     for i in 0..set.len() {
         spill.spill_segment(i, &mut count.plan)?;
     }

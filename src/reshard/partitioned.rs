@@ -29,7 +29,9 @@ use super::{Analyzer, ChildImage, PartitionSpec};
 ///    `sink` receives the rows in that slot order.
 ///
 /// Rows whose document lacks the column, and vector-only rows, form the
-/// unkeyed partitions after the keyed ones. A column no live row carries
+/// unkeyed partitions after the keyed ones. Documents without a vector are
+/// cut the same way for themselves and come after all others, as in the
+/// shard: a segment has a vector for each of its rows or for none. A column no live row carries
 /// is an error, as is a value that is not an integer. The request's
 /// column tables give every output the shard's tables, so a partition
 /// that holds no record of a column (the unkeyed one has no partition
@@ -72,30 +74,51 @@ fn plan_partitions(
     counts: &mut RowCounts,
 ) -> Result<Vec<Partition>, String> {
     let column = spec.column;
-    let mut keyed: Vec<(i64, u64)> = Vec::new();
-    let mut unkeyed: Vec<u64> = Vec::new();
+    let mut with_vector = KeyedRows::default();
+    let mut documents_alone = KeyedRows::default();
     for bucket in 0..source.manifest.bucket_count {
         let mut replay = source.replay(bucket..bucket + 1)?;
         counts.count(&replay);
         replay.compact();
         for id in child_order(&replay) {
-            match replay.documents.get(&id) {
-                Some(document) => match partition_key_of(document, column)? {
-                    Some(key) => keyed.push((key, id)),
-                    None => unkeyed.push(id),
-                },
-                None => unkeyed.push(id),
+            let rows = if replay.vectors.contains_key(&id) {
+                &mut with_vector
+            } else {
+                &mut documents_alone
+            };
+            let key = match replay.documents.get(&id) {
+                Some(document) => partition_key_of(document, column)?,
+                None => None,
+            };
+            match key {
+                Some(key) => rows.keyed.push((key, id)),
+                None => rows.unkeyed.push(id),
             }
         }
     }
-    if keyed.is_empty() {
+    if with_vector.keyed.is_empty() && documents_alone.keyed.is_empty() {
         return Err(format!(
             "partition column {column:?}: no live document of this shard carries it"
         ));
     }
-    keyed.sort_unstable();
-    unkeyed.sort_unstable();
-    Ok(cut_partitions(&keyed, &unkeyed, spec.bound))
+    let mut partitions = with_vector.cut(spec.bound);
+    partitions.extend(documents_alone.cut(spec.bound));
+    Ok(partitions)
+}
+
+/// The rows that can share a partition: by key, and those without one.
+#[derive(Default)]
+struct KeyedRows {
+    keyed: Vec<(i64, u64)>,
+    unkeyed: Vec<u64>,
+}
+
+impl KeyedRows {
+    fn cut(mut self, bound: usize) -> Vec<Partition> {
+        self.keyed.sort_unstable();
+        self.unkeyed.sort_unstable();
+        cut_partitions(&self.keyed, &self.unkeyed, bound)
+    }
 }
 
 /// Pass 2: spill each live row into its partition's single-bucket log.
@@ -217,20 +240,12 @@ impl PartitionImage<'_> {
                 ids.len()
             ));
         }
-        // Vector-bearing rows first, document-only rows after them, each
-        // group in the cut's key order: the slot shape the image builder
-        // assigns.
-        let (mut order, rest): (Vec<u64>, Vec<u64>) = ids
-            .iter()
-            .copied()
-            .partition(|id| replay.vectors.contains_key(id));
-        order.extend(rest);
-        let rows = emit_rows_in(&replay, &order, self.next_slot, &mut counts.id_map, sink)?;
+        let rows = emit_rows_in(&replay, ids, self.next_slot, &mut counts.id_map, sink)?;
         let slot = ChildSlot::full_range(self.index, source.request.out_dir, self.next_slot);
         let image = finish_child_ordered(
             &source.manifest,
             replay,
-            &order,
+            ids,
             slot,
             &source.schema(),
             None,

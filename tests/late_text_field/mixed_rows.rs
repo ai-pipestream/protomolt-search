@@ -1,0 +1,106 @@
+//! A shard that holds all three kinds of rows: with a vector alone, with a
+//! document alone, and with both. Its first rows took no document, and its
+//! last ones were sealed before their vectors came.
+
+use super::vectors_first::{
+    delete, in_order, keeps_layers, row, sealed, shard_to_compact, write_rows, Row,
+};
+use super::*;
+
+/// The row at `at` with its document and no vector.
+fn document_alone(at: usize) -> Row {
+    Row {
+        vector: None,
+        ..row(at, true)
+    }
+}
+
+/// Write the document of the row at `at`, with a year if it has one.
+async fn write_document(shard: &mut Client, at: usize, with_a_year: bool) {
+    let mut request = document(2000 + at as i64, None);
+    request.text = row(at, true).text.unwrap();
+    if !with_a_year {
+        request.integers.clear();
+    }
+    add_document(shard, request).await.unwrap();
+}
+
+/// Rows 0 and 1 hold a vector alone, 2 and 3 are whole, 4 to 6 hold a
+/// document alone, 5 of them without a year. Rows 1 and 6 are deleted.
+async fn write_every_kind(shard: &mut Client) {
+    write_rows(shard, 0, &[false, false, true, true]).await;
+    for (at, with_a_year) in [(4, true), (5, false), (6, true)] {
+        write_document(shard, at, with_a_year).await;
+    }
+    flush(shard).await;
+    delete(shard, 1).await;
+    delete(shard, 6).await;
+}
+
+async fn compact(shard: &mut Client, column: &str, tail_bound: u32) -> Result<(), Status> {
+    let request = CompactShardRequest {
+        partition_column: column.into(),
+        tail_bound,
+        ..Default::default()
+    };
+    shard.compact_shard(request).await.map(|_| ())
+}
+
+/// In outputs of one row and in outputs that could take every row, and once
+/// more from what the first compaction made. By a column, the rows come by
+/// their year and then those without one, first where the row has a vector
+/// and then where it has none.
+#[tokio::test]
+async fn a_compaction_keeps_every_kind_of_row() {
+    for (column, wal) in [("year", true), ("year", false), ("", true)] {
+        for bound in [256, 1] {
+            let case = format!("{column:?}, log {wal}, bound {bound}");
+            let directory = directory("mixed-compacted");
+            let mut shard = shard_to_compact(&directory, wal).await;
+            write_every_kind(&mut shard).await;
+            let kept = [
+                row(2, true),
+                row(3, true),
+                row(0, false),
+                document_alone(4),
+                document_alone(5),
+            ];
+            for run in ["first", "second"] {
+                let compacted = compact(&mut shard, column, bound).await;
+                compacted.unwrap_or_else(|refused| panic!("{case}, {run}: {refused}"));
+                let found = sealed(&directory);
+                let without = found.iter().position(|row| row.vector.is_none());
+                assert_eq!(without, Some(3), "{case}, {run}");
+                if column.is_empty() {
+                    assert_eq!(in_order(found), in_order(kept.to_vec()), "{case}, {run}");
+                } else {
+                    assert_eq!(found, kept, "{case}, {run}");
+                }
+                shard = serve_config(keeps_layers(&directory, wal)).await.1;
+                // The index counts every row, also one without a vector.
+                assert_eq!(rows(&mut shard).await, (5, 5), "{case}, {run}");
+                let found = hits(&mut shard, "body", "document", &body_spec()).await;
+                assert_eq!(found.unwrap().len(), 4, "{case}, {run}");
+            }
+        }
+    }
+}
+
+/// The only row with a year is deleted, so the year orders nothing any more.
+/// That run fails in the middle, and the next one has nothing to clear away.
+#[tokio::test]
+async fn a_failed_compaction_leaves_nothing_in_the_way_of_the_next() {
+    for wal in [true, false] {
+        let directory = directory("compaction-failed");
+        let mut shard = shard_to_compact(&directory, wal).await;
+        write_rows(&mut shard, 0, &[true, false]).await;
+        delete(&mut shard, 0).await;
+        for _ in 0..2 {
+            let refused = compact(&mut shard, "year", 256).await.unwrap_err();
+            assert!(refused.message().contains("no live document"), "{refused}");
+        }
+        write_rows(&mut shard, 2, &[true]).await;
+        compact(&mut shard, "year", 256).await.unwrap();
+        assert_eq!(sealed(&directory), [row(2, true), row(1, false)]);
+    }
+}

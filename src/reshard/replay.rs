@@ -46,6 +46,20 @@ impl Replay {
         }
         self.deleted.clear();
     }
+
+    /// Take the documents without a vector out, with all that belongs to
+    /// them. No segment holds them beside rows with a vector.
+    pub(super) fn take_documents_alone(&mut self) -> Replay {
+        let without = |id: &&u64| !self.vectors.contains_key(id);
+        let ids: Vec<u64> = self.documents.keys().filter(without).copied().collect();
+        let mut alone = Replay::default();
+        for id in ids {
+            alone.documents.extend(self.documents.remove_entry(&id));
+            alone.stable_keys.extend(self.stable_keys.remove_entry(&id));
+            alone.analyzed.extend(self.analyzed.remove_entry(&id));
+        }
+        alone
+    }
 }
 
 /// Resolve a `--log` argument: a generation directory is used directly; a
