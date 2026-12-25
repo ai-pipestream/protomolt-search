@@ -34,7 +34,11 @@ impl Shard {
         let node = NodeServiceImpl::open(config, None).unwrap();
         let vector = LoggedAddVectors {
             first_id: 0,
-            batch: Some(AddVectorsRequest::vectors_only(vec![0.5; DIM], DIM as u32)),
+            batch: Some(AddVectorsRequest::vectors_only(
+                vec![0.5; DIM],
+                DIM as u32,
+                "",
+            )),
             ..Default::default()
         };
         let mut guard = write_shard(&node.state);

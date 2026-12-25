@@ -22,7 +22,11 @@ pub(super) fn document(row: u64) -> AddDocumentsRequest {
 }
 
 pub(super) fn vector(row: u64) -> AddVectorsRequest {
-    AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32)
+    AddVectorsRequest::vectors_only(
+        unit_vectors(1, DIM, row),
+        DIM as u32,
+        crate::harness::TEST_MODEL,
+    )
 }
 
 pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
