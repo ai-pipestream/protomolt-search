@@ -217,6 +217,89 @@ async fn a_stream_open_across_the_split_is_refused_or_reaches_a_child() {
     }
 }
 
+/// The vector of a row whose document is already in: its stream is open
+/// when the split closes the source. The vector is turned down, or it is
+/// acknowledged and, once the split completes, it is in the child whose
+/// range covers the row's key, beside the document.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child() {
+    let split = splitting("open-vector-stream").await;
+    let key = format!("case-{DOCS}");
+    add_document_keyed(&split.addr, DOCS).await.unwrap();
+    let (rows, stream) = tokio::sync::mpsc::channel::<AddVectorsRequest>(1);
+    let mut writer = client(&split.addr).await;
+    let mut request = Request::new(tokio_stream::wrappers::ReceiverStream::new(stream));
+    request.metadata_mut().insert_bin(
+        pipestream_search::replication::STABLE_KEYS_METADATA,
+        stable_metadata(key.as_bytes()),
+    );
+    let call = tokio::spawn(async move { writer.add_vectors(request).await });
+    let mut health = client(&split.addr).await;
+    while !health
+        .health(HealthRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .ingest_active
+    {
+        tokio::task::yield_now().await;
+    }
+    let first = split.agent.run_once().await;
+    let corpus = unit_vectors(DOCS + 1, DIM, 0x5EED_CA11);
+    let vector = corpus[DOCS * DIM..].to_vec();
+    rows.send(AddVectorsRequest::vectors_only(vector, DIM as u32))
+        .await
+        .unwrap();
+    drop(rows);
+    let answer = call.await.unwrap();
+    let limit = tokio::time::Instant::now() + Duration::from_secs(30);
+    while split.agent.shard_ids() != ["s0-0", "s0-1"] {
+        assert!(
+            tokio::time::Instant::now() < limit,
+            "split did not end: {first:?}"
+        );
+        let _ = split.agent.run_once().await;
+    }
+    let at = pipestream_search::coordinator::stable_routing_hash(key.as_bytes());
+    let plan = reconcile(&split.control).await;
+    let mut vectors = 0;
+    let mut owner = None;
+    for replica in plan
+        .replicas
+        .iter()
+        .filter(|r| r.shard_id.starts_with("s0-"))
+    {
+        let child = client(&replica.addr)
+            .await
+            .health(HealthRequest {})
+            .await
+            .unwrap()
+            .into_inner();
+        vectors += child.num_vectors;
+        if (replica.hash_lo..=replica.hash_hi).contains(&at) {
+            owner = Some((replica.shard_id.clone(), child));
+        }
+    }
+    let (owner_id, owner) = owner.expect("a child covers the row's key");
+    match answer {
+        Err(refusal) => {
+            assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
+            assert_eq!(vectors, DOCS as u64, "a refused vector reached a child");
+        }
+        Ok(_) => {
+            assert_eq!(
+                vectors,
+                DOCS as u64 + 1,
+                "an acknowledged vector is in no child (split pass: {first:?})"
+            );
+            assert_eq!(
+                owner.num_vectors, owner.live_docs,
+                "child {owner_id} has the row's document and vector: {owner:?}"
+            );
+        }
+    }
+}
+
 /// Live documents across the children the plane now names.
 async fn children_docs(control: &str) -> u64 {
     let plan = reconcile(control).await;
