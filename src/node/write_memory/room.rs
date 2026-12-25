@@ -147,13 +147,38 @@ impl WriteMemory {
                 stalled = timeout(VECTORS_STALLED, landed).await.is_err();
                 continue;
             }
-            return Err(self.refuse(&format!(
-                "{stuck} bytes of them cannot be written out: documents wait for the vectors \
+            return Err(self.refuse(&self.why_stuck(stuck)));
+        }
+    }
+
+    /// Why `stuck` bytes of rows cannot be written out, and what helps.
+    fn why_stuck(&self, stuck: u64) -> String {
+        let coming_back: Vec<(u64, u64)> = self
+            .shards()
+            .iter()
+            .filter_map(|shard| shard.coming_back())
+            .collect();
+        let rows: u64 = coming_back.iter().map(|(rows, _)| rows).sum();
+        let bytes: u64 = coming_back.iter().map(|(_, bytes)| bytes).sum();
+        let mut reasons = Vec::new();
+        if rows > 0 {
+            reasons.push(format!(
+                "after the last start, {} of its shards still take back {rows} rows from their \
+                 logs, and a shard can write none of its rows out before they all are back. \
+                 Send the write again then, or raise the limit",
+                coming_back.len()
+            ));
+        }
+        let others = stuck.saturating_sub(bytes);
+        if rows == 0 || others >= self.shared.limit / 2 {
+            reasons.push(format!(
+                "{others} bytes of them cannot be written out: documents wait for the vectors \
                  of the same rows, and a shard with no index path, or with vectors and no \
                  documents, keeps its rows in memory. Send those vectors, flush the shard if \
                  none are to come, give it an index path, or raise the limit"
-            )));
+            ));
         }
+        reasons.join(". Also, ")
     }
 
     /// Say that the rows a start took back from the log are past the limit.

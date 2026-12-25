@@ -183,6 +183,46 @@ async fn rows_come_back_past_the_write_memory_limit() {
     remove_shard(&config);
 }
 
+/// While one shard takes its rows back, they keep the node past its limit. A
+/// write to another shard is refused with that reason, and gets in afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_beside_rows_that_come_back_is_refused_for_them() {
+    let (mut config, node) = shard_that_kept("kept-crowds", 300, &[]).await;
+    drop(node);
+    config.write_memory = WriteMemory::with_limit(1_000);
+    let mut beside = shard_config("kept-beside", 0);
+    beside.write_memory = config.write_memory.clone();
+    let beside = NodeServiceImpl::new(Some(fresh_index()), beside);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    let (tell, reached) = tokio::sync::oneshot::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let index_path = config.index_path.clone().unwrap();
+    segment_staging_hook::install_at(Point::DocumentsBack, index_path, move |_| {
+        tell.send(()).unwrap();
+        wait.recv().unwrap();
+        Ok(())
+    });
+    let restoring = tokio::spawn({
+        let node = node.clone();
+        async move { node.rows_restored().await }
+    });
+    reached.await.unwrap();
+
+    let refusal = beside.write_room().await.unwrap_err();
+    assert_eq!(refusal.code(), tonic::Code::ResourceExhausted);
+    let message = refusal.message();
+    assert!(message.contains("1 of its shards still take back 300 rows"));
+    assert!(!message.contains("wait for the vectors"), "{message}");
+
+    go_on.send(()).unwrap();
+    restoring.await.unwrap().unwrap();
+    beside.write_room().await.unwrap();
+    let beside = beside.config.clone();
+    drop(node);
+    remove_shard(&config);
+    remove_shard(&beside);
+}
+
 /// Nobody holds the seals off while the rows come back, so they can be sealed
 /// right behind the last flush of an export, which wrote down the deletes of
 /// the rows before them.
