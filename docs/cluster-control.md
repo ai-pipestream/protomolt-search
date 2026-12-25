@@ -462,11 +462,17 @@ the same split:
    `FAILED_PRECONDITION`, naming the children and the action; queries,
    `Flush` and exports keep answering. A stream says that it is open before
    it asks for the fence, so either it is refused or the split sees it, and
-   the split waits until it has ended.
+   the split waits until it has ended. A stream can stay open without an end,
+   also when its client is gone. So when the next tick still finds it open,
+   the source opens again for that tick, and the split tries again at the tick
+   after it. Such a stream holds the split off for as long as it is open, and
+   what other clients send for every other tick.
 
    One stream is let in: the vectors of documents that are already there
-   (or the documents, when the vectors came first). The split sees that
-   stream too, and what it brings goes to the children. A source whose last
+   (or the documents, when the vectors came first). It is asked at its start
+   only, so it can bring more than the missing half, and then the other half
+   of those rows is let in as well. The split sees each of these streams too,
+   and what they bring goes to the children. A source whose last
    row waits for its other half is not fenced, and a fence that found one
    comes off again, because that half may never come; the next tick goes
    on when the row is whole. A document whose vector never comes holds the
@@ -486,8 +492,19 @@ the same split:
    Every write of the catch-up says that it is one
    (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
    replay; a closed copy refuses a coordinator of an older version, which
-   does not say it. The copy opens when it is the primary again and the
-   plan does not have its split, or when a new image takes its place.
+   does not say it. The refusal says that this is a copy. The copy opens when
+   it is the primary again and the plan does not have its split, or when a new
+   image takes its place.
+
+   Nothing brings such a copy up to date by itself yet. The agent does not
+   follow a primary with a shard of the configuration. It does so with a placed
+   one, but the log of a primary that was made from an image does not go back
+   to its first row, and the catch-up stops with "install its base image before
+   catch-up". The plane lists the copy as ready and plans no new image. Until
+   it does, install one by hand: `InstallSnapshotFrom` at the copy, with the
+   address of the new primary as `peer_addr`. Do that before the node of the
+   new primary leaves, because the rows that the copy lacks are on that node
+   alone.
 
    The fenced source is reported so the plane's record carries its final
    counts, and the children's rows are checked against them here as well.
