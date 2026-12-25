@@ -205,11 +205,26 @@ pub type LiveFloorHook<'a> = &'a mut dyn FnMut(Option<f32>) -> Option<f32>;
 
 /// Compact candidate emission for the coordinator-owned lexical heap.
 ///
-/// On the block-max path it is called for every fully evaluated,
-/// filter-admitted document at or above the live inclusive floor. The
-/// exhaustive fallbacks publish their complete local top-k after scoring,
-/// which suffices because no global winner falls outside its shard's top-k.
-pub type CandidateHook<'a> = &'a mut dyn FnMut(u32, f32);
+/// On the block-max path it is offered every document that enters the
+/// shard's own running top-k. The exhaustive fallbacks offer their local
+/// top-k best first after scoring. Either suffices, because no global winner
+/// falls outside its shard's top-k.
+pub type CandidateHook<'a> = &'a mut dyn CandidateSink;
+
+/// Where a scan offers its candidates.
+pub trait CandidateSink {
+    /// `doc` is among the best of its shard so far, with this score.
+    fn offer(&mut self, doc: u32, score: f32);
+    /// Nothing more is offered. What was may go out now, while the scan
+    /// looks up what its answer says of each row.
+    fn finish(&mut self) {}
+}
+
+impl<F: FnMut(u32, f32)> CandidateSink for F {
+    fn offer(&mut self, doc: u32, score: f32) {
+        self(doc, score);
+    }
+}
 
 /// `scale * max over the block frontier of tf_norm(..)`: the term's upper
 /// bound anywhere in the cursor's current block. The scale is idf for a
