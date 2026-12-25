@@ -166,19 +166,7 @@ fn complete_state() -> StoredState {
             kind: PlacementActionKind::SplitShard as i32,
             reason: "shard \"shard-c\" states no slot limit".into(),
         }],
-        forced_promotions: vec![StoredForcedPromotion {
-            shard_id: "shard-a".into(),
-            node_id: "node-b".into(),
-            replaced_node_id: "node-a".into(),
-            records_given_up: Some((1u64 << 53) + 11),
-            replaced_position: Some(StoredLogPosition {
-                log_id: "log-a".into(),
-                wal_generation: 3,
-                clock: (1u64 << 53) + 13,
-            }),
-            promoted_position: None,
-            unix_ms: 1_700_000_000_000,
-        }],
+        forced_promotions: vec![complete_forced_promotion()],
         replaced: vec![StoredReplaced {
             shard_id: "shard-z".into(),
             generation: u64::MAX,
@@ -187,6 +175,23 @@ fn complete_state() -> StoredState {
             slot_offset: (1u64 << 53) + 7,
             copies: vec![left_behind],
         }],
+    }
+}
+
+/// A forced promotion with every field set but the promoted position.
+fn complete_forced_promotion() -> StoredForcedPromotion {
+    StoredForcedPromotion {
+        shard_id: "shard-a".into(),
+        node_id: "node-b".into(),
+        replaced_node_id: "node-a".into(),
+        records_given_up: Some((1u64 << 53) + 11),
+        replaced_position: Some(StoredLogPosition {
+            log_id: "log-a".into(),
+            wal_generation: 3,
+            clock: (1u64 << 53) + 13,
+        }),
+        promoted_position: None,
+        unix_ms: 1_700_000_000_000,
     }
 }
 
