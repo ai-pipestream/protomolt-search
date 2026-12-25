@@ -202,6 +202,16 @@ also completes the manifest of a log that an earlier build left without the
 state. A compaction of a shard without a log still refuses segments without
 a vector image.
 
+A calibration waits for a flush that is writing, because the rows of that
+flush are in no segment until it ends. While a compaction rewrites the shard,
+a first calibration is refused: the compaction puts a log and an index in
+place that do not have it. Send it again when the compaction has ended. A
+vector for a document that a flush has already taken comes too late, as one
+for a sealed document does. The children of a split start with what the source
+serves. A source can have lost its calibration to a restart under an earlier
+build while its log still names it; its children then start without one, and
+take the same calibration again as the source does.
+
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into
 memory instead); the tail image is owned, because it takes writes. A vector
