@@ -3,15 +3,22 @@
 //! maps to shards from what every shard says of itself.
 
 use super::*;
+use common::in_process_node::timed_out;
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
 use pipestream_search::pb::QueryStatus;
+use std::time::Duration;
 use turbovec_grpc::{
     CoordinatorService, Index, IndexStore, NodeTable, ShardConfig, TurboVecService,
 };
 
+/// A shard timeout that only a shard that says nothing runs out, and a
+/// quarter of the time the query has. The provider is behind a socket, so
+/// its part of a query takes real time.
+const LONG_SHARD_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The fleet's whole corpus behind one clustered provider, labelled by
 /// document id.
-async fn clustered_backend() -> ClusteredTurboVecBackend {
+pub(crate) async fn clustered_service() -> CoordinatorService {
     let corpus = fleet_corpus();
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let mut index = turbovec::TurboQuantIndex::from_parts(
@@ -39,7 +46,11 @@ async fn clustered_backend() -> ClusteredTurboVecBackend {
             .unwrap();
     });
     let table = NodeTable::new(vec![ShardConfig::with_index(address, index_id)]);
-    ClusteredTurboVecBackend::in_process(CoordinatorService::new(table))
+    CoordinatorService::new(table)
+}
+
+async fn clustered_backend() -> ClusteredTurboVecBackend {
+    ClusteredTurboVecBackend::in_process(clustered_service().await)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -126,7 +137,7 @@ async fn a_vector_query_under_a_clustered_provider_fails_once_a_shard_is_lost() 
     assert!(error.message().contains(needs), "{error}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator().with_clustered_turbovec(
@@ -149,8 +160,7 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
             vector: fleet.qvec.clone(),
             k: 8,
             legs,
-            shard_timeout_ms: Some(300),
-            query_timeout_ms: Some(5_000),
+            shard_timeout_ms: Some(LONG_SHARD_TIMEOUT.as_millis() as u32),
             ..Default::default()
         };
         let ask = || async {
@@ -165,8 +175,11 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
         // The label ranges come from every shard, so a shard that is silent
         // about its own costs the query one shard timeout, not all its time.
         fleet.faults.hang("Health");
-        let silent = ask().await.expect_err("shard 1 gave no label range");
+        let next = fleet.faults.calls("Health") + 1;
+        let asked = fleet.faults.wait_for_calls("Health", next);
+        let silent = timed_out(LONG_SHARD_TIMEOUT, asked, ask()).await;
         fleet.faults.heal();
+        let silent = silent.expect_err("shard 1 gave no label range");
         assert_eq!(silent.code(), tonic::Code::DeadlineExceeded, "{silent}");
         let waited = "the label range of shard 1 exceeded the shard timeout";
         assert!(silent.message().contains(waited), "{route}: {silent}");

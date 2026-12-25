@@ -216,7 +216,7 @@ impl NodeAgent {
         image: &ChildImage,
         target_generation: u64,
     ) -> Result<LiveChild, String> {
-        let dir = self.shard_dir(&child.shard_id);
+        let dir = self.shard_dir(&child.shard_id)?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let target = dir.join("shard");
         // An empty child carries only its empty provider image, which the

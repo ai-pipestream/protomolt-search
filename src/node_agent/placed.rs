@@ -8,27 +8,33 @@ use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
-use super::{NodeAgent, PlacedShard, ServedShard};
+use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
     /// Reopen and serve every shard the worker placed under the data
     /// directory before (a restart resumes them where they were).
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
         let data_dir = &self.inner.config.data_dir;
-        std::fs::create_dir_all(data_dir)
-            .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
+        super::layout::check_data_dir_layout(data_dir)?;
+        let shards = self.root()?.join(super::state::SHARDS_DIR);
+        std::fs::create_dir_all(&shards)
+            .map_err(|e| format!("create {}: {e}", shards.display()))?;
         let mut opened = Vec::new();
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(data_dir)
-            .map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| PlacedShard::path(path).exists())
-            .collect();
+        let mut entries = placed_dirs(&shards)?;
         entries.sort();
         for dir in entries {
             let placed = PlacedShard::load(&dir)?.expect("checked above");
             if placed.collection != self.inner.config.collection {
-                continue;
+                return Err(format!(
+                    "{} names collection {:?}, but it is under the root of collection {:?}; \
+                     move it under {}",
+                    PlacedShard::path(&dir).display(),
+                    placed.collection,
+                    self.inner.config.collection,
+                    super::collection_root(data_dir, &placed.collection)?
+                        .join(super::state::SHARDS_DIR)
+                        .display()
+                ));
             }
             self.serve_placed(placed).await?;
             opened.push(
@@ -43,6 +49,12 @@ impl NodeAgent {
     /// Open (or create) the placed shard's files and put them on a
     /// listener of their own; idempotent for a shard already served.
     pub(super) async fn serve_placed(&self, mut placed: PlacedShard) -> Result<String, String> {
+        if placed.collection != self.inner.config.collection {
+            return Err(format!(
+                "shard {:?} of collection {:?} cannot be placed by the agent of collection {:?}",
+                placed.shard_id, placed.collection, self.inner.config.collection
+            ));
+        }
         if let Some(shard) = self.shards().get(&placed.shard_id) {
             if shard.placed.is_none() {
                 return Err(format!(
@@ -53,7 +65,8 @@ impl NodeAgent {
             }
             return Ok(shard.addr.clone());
         }
-        let dir = self.shard_dir(&placed.shard_id);
+        let dir = self.shard_dir(&placed.shard_id)?;
+        self.refuse_case_twins(&placed.shard_id)?;
         let node = self.open_placed_node(&placed, &dir)?;
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
@@ -68,7 +81,8 @@ impl NodeAgent {
         };
         let host = &self.inner.config.advertise_host;
         let addr = format!("{scheme}://{host}:{}", bound.port());
-        let server = self.spawn_server(node.clone(), listener)?;
+        let connections = connections::ConnectionCloser::new();
+        let server = self.spawn_server(node.clone(), connections.incoming(listener))?;
         // After the server, which can refuse: a lane without a shard
         // would hold the port's UDP side for the life of the process.
         let signal_lane = node.spawn_floor_listener(bound);
@@ -85,6 +99,7 @@ impl NodeAgent {
             hash_range: Some((placed.hash_lo, placed.hash_hi)),
             placed: Some(placed),
             server: Some(server),
+            connections: Some(connections),
             signal_lane,
         };
         self.shards().insert(shard.shard_id.clone(), shard);
@@ -104,6 +119,19 @@ impl NodeAgent {
         config.slot_limit = placed.slot_limit;
         config.collection = placed.collection.clone();
         config.wal = true;
+        // The agent creates a placed shard's log under the collection's
+        // name, so a log naming none under a named root was put there by
+        // hand, and adopting it would claim it for this collection.
+        if !placed.collection.is_empty() {
+            if let Some(log) = crate::node::unnamed_log(&dir.join("shard"))? {
+                return Err(format!(
+                    "WAL at {} names no collection, but it is under the root of collection \
+                     {:?}; a placed shard's log always names its collection",
+                    log.display(),
+                    placed.collection
+                ));
+            }
+        }
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         Ok(
             NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?
@@ -160,7 +188,9 @@ impl NodeAgent {
     fn spawn_server(
         &self,
         node: NodeServiceImpl,
-        listener: tokio::net::TcpListener,
+        incoming: impl tokio_stream::Stream<Item = std::io::Result<connections::ClosableStream>>
+            + Send
+            + 'static,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
         let max = self.inner.config.max_message_bytes;
         let builder = match &self.inner.config.tls {
@@ -176,7 +206,7 @@ impl NodeAgent {
             .initial_stream_window_size(crate::H2_STREAM_WINDOW)
             .initial_connection_window_size(crate::H2_CONN_WINDOW)
             .add_service(NodeServiceImpl::into_server(node, max))
-            .serve_with_incoming(crate::harness::nodelay_incoming(listener));
+            .serve_with_incoming(incoming);
         Ok(tokio::spawn(async move {
             if let Err(e) = server.await {
                 eprintln!("replica listener ended: {e}");
@@ -185,13 +215,18 @@ impl NodeAgent {
     }
 
     /// Stop serving a removed placed shard and delete its directory. Its
-    /// listener and its signal lane are closed when this returns, so the
-    /// next shard can take both sockets of its port at once.
+    /// listener, its accepted connections and its signal lane are closed
+    /// when this returns, so the next shard can take both sockets of its
+    /// port at once, and a client connected before the drop gets a
+    /// transport error rather than an answer from the dropped shard.
     pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
+        if let Some(connections) = &shard.connections {
+            connections.close();
+        }
         for task in [shard.server, shard.signal_lane].into_iter().flatten() {
             task.abort();
             // The aborted task owns its socket, which is closed once the
@@ -199,10 +234,59 @@ impl NodeAgent {
             let _ = task.await;
         }
         drop(shard.node);
-        let dir = self.shard_dir(shard_id);
+        let dir = self.shard_dir(shard_id)?;
         std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
         Ok(dir)
     }
+}
+
+impl NodeAgent {
+    /// A new placement fails when its shard id, or the agent's
+    /// collection name, differs from another on this node only by letter
+    /// case.
+    fn refuse_case_twins(&self, shard_id: &str) -> Result<(), String> {
+        let config = &self.inner.config;
+        if !config.collection.is_empty() {
+            let named = config.data_dir.join(super::state::NAMED_ROOTS);
+            super::state::refuse_case_twin(&named, &config.collection, "collection")?;
+        }
+        let shards = self.root()?.join(super::state::SHARDS_DIR);
+        super::state::refuse_case_twin(&shards, shard_id, "shard id")
+    }
+}
+
+/// The directories under `shards` that hold a placed record. An entry
+/// that is not a readable directory (a dangling link, a file) fails by
+/// name: a shard there would be left closed without a word. A directory
+/// without a record is a placement that stopped before writing it, and
+/// is passed over as before.
+fn placed_dirs(shards: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(shards).map_err(|e| format!("read {}: {e}", shards.display()))? {
+        let path = entry
+            .map_err(|e| format!("read {}: {e}", shards.display()))?
+            .path();
+        let is_dir = std::fs::metadata(&path)
+            .map_err(|e| format!("placed shard entry {} cannot be read: {e}", path.display()))?
+            .is_dir();
+        if !is_dir {
+            return Err(format!(
+                "placed shard entry {} is not a directory; only shard directories belong \
+                 under {}",
+                path.display(),
+                shards.display()
+            ));
+        }
+        if PlacedShard::path(&path).exists() {
+            dirs.push(path);
+        } else {
+            eprintln!(
+                "{}: no placed record (a placement that stopped before writing it); not opened",
+                path.display()
+            );
+        }
+    }
+    Ok(dirs)
 }
 
 /// The port of a listener address (`http(s)://host:port`).

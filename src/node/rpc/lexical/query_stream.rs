@@ -3,6 +3,7 @@
 use crate::bm25_start::Bm25Start;
 use crate::node::rpc::RequestLeg;
 use crate::node::*;
+use crate::read_to_end::ReadToEnd;
 use tokio_stream::StreamExt;
 
 #[cfg(test)]
@@ -30,13 +31,18 @@ async fn await_start(
 /// watch cell the blocking scan polls each loop iteration. Updates are
 /// monotone maxes, so only raises are stored — exactly the SearchShard pump.
 /// `Stop` raises the cancel flag and ends the pump, so nothing after it counts.
+/// The pump ends with the scan that reads its floors.
 async fn pump_floors(
     mut inbound: impl RequestLeg<Bm25QueryStreamRequest>,
     floor_tx: watch::Sender<f32>,
     pump_cancelled: Arc<AtomicBool>,
 ) {
     loop {
-        match inbound.next().await {
+        let message = tokio::select! {
+            message = inbound.next() => message,
+            () = floor_tx.closed() => break,
+        };
+        match message {
             Some(Ok(Bm25QueryStreamRequest {
                 payload: Some(bm25_query_stream_request::Payload::FloorUpdate(u)),
             })) => {
@@ -228,7 +234,7 @@ impl NodeServiceImpl {
         request: Request<Streaming<Bm25QueryStreamRequest>>,
     ) -> Result<Response<<Self as NodeService>::Bm25QueryStreamStream>, Status> {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
-            let inbound = request.into_inner();
+            let inbound = ReadToEnd::new(request);
             let (tx, rx) = mpsc::channel::<Result<Bm25QueryStreamResponse, Status>>(64);
             tokio::spawn(run_query_stream(self.clone(), inbound, tx));
             Ok(Response::new(ReceiverStream::new(rx)))

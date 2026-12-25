@@ -7,7 +7,8 @@ mod seeded;
 use std::sync::atomic::AtomicU32;
 
 use super::*;
-pub(super) use dispatch::{ShardDispatch, ShardDone, VectorAsk};
+pub(super) use dispatch::{CopiesAsked, ShardDispatch, ShardDone, VectorAsk};
+pub(super) use seeded::Seed;
 
 /// Which of a shard's two copies an attempt asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -371,6 +372,7 @@ impl CoordinatorServiceImpl {
             collapse: false,
             filters,
             stage: crate::pb::QueryStage::Dense,
+            copies: CopiesAsked::Both,
         };
         if filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
             return self.seeded_cap_search(&ask).await;
@@ -436,5 +438,6 @@ pub(super) fn best_rows(
         shards_skipped: scan.skipped,
         parents_colocated: false,
         seeded_cap: None,
+        seeded_cap_dropped: false,
     })
 }

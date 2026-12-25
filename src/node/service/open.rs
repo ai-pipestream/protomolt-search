@@ -254,6 +254,8 @@ impl NodeServiceImpl {
         mut config: NodeConfig,
         phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     ) -> Result<Self, String> {
+        #[cfg(feature = "panic-probe")]
+        crate::fail_stop::panic_probe();
         if config.vector_field.is_empty() {
             return Err("a shard requires a vector field name (--vector-field)".into());
         }
@@ -309,6 +311,9 @@ impl NodeServiceImpl {
         };
         service.settle_catalog_binding(bound_by_log)?;
         crate::compaction::retire_copies(&copies);
+        if let Some(path) = &service.config.index_path {
+            crate::compaction::retire_staged_markers(path);
+        }
         Ok(service)
     }
 }

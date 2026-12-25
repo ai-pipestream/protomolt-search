@@ -16,6 +16,7 @@ use crate::pb::{
     bm25_query_stream_request, bm25_query_stream_response, Bm25QueryRequest,
     Bm25QueryStreamRequest, Bm25QueryStreamResponse, Bm25StreamCompletion,
 };
+use crate::read_to_end::ReadToEnd;
 use crate::stats_identity::StatsClaim;
 
 use super::bm25_legs::ChildLegs;
@@ -34,7 +35,7 @@ pub(super) struct Bm25Args {
     pub(super) map_changes: watch::Receiver<u64>,
     pub(super) start: Bm25Start,
     pub(super) claims: Vec<StatsClaim>,
-    pub(super) inbound: Streaming<Bm25QueryStreamRequest>,
+    pub(super) inbound: ReadToEnd<Streaming<Bm25QueryStreamRequest>>,
     pub(super) tx: ParentTx,
     pub(super) deadline: Option<tokio::time::Instant>,
     pub(super) timeout: Option<Duration>,
@@ -130,7 +131,7 @@ impl RelayService {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
-            let mut inbound = request.into_inner();
+            let mut inbound = ReadToEnd::new(request);
             let start = Bm25Start::read(inbound.message().await?)?;
             let req = start.query();
             refuse_bm25_aggregates(

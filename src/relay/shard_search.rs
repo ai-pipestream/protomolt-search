@@ -18,6 +18,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     search_shard_request, search_shard_response, SearchShardRequest, SearchShardResponse,
 };
+use crate::read_to_end::ReadToEnd;
 
 use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
@@ -37,7 +38,7 @@ struct ShardArgs {
     start: crate::pb::StartShardSearch,
     filters: RequestFilters,
     /// The parent's request leg, taken once its reader is spawned.
-    inbound: Option<Streaming<SearchShardRequest>>,
+    inbound: Option<ReadToEnd<Streaming<SearchShardRequest>>>,
     tx: ParentTx,
     deadline: Option<tokio::time::Instant>,
 }
@@ -145,7 +146,7 @@ fn spawn_child_reader(
 }
 
 fn spawn_parent_reader(
-    mut inbound: Streaming<SearchShardRequest>,
+    mut inbound: ReadToEnd<Streaming<SearchShardRequest>>,
     events: mpsc::Sender<ShardEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -340,6 +341,7 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
             n,
             mask.as_ref().map(|mask| mask.skipped.as_slice()),
         ),
+        rows_versions: Default::default(),
         children,
         child_nonempty,
         exact_fp32: args.start.exact_fp32_scan,
@@ -370,6 +372,7 @@ async fn send_done(args: &ShardArgs, mut scan: ShardScan) -> Result<(), Status> 
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
         parents_colocated: scan.colocation.proven(),
+        rows_version: scan.rows_versions.combined(&scan.left_out),
         status: outcome.status as i32,
         coverage: Some(outcome.coverage),
         issues: outcome.issues,
@@ -414,7 +417,7 @@ impl RelayService {
         crate::metrics::timed_stream(Route::SearchShard, request, |request| async move {
             let deadline =
                 grpc_timeout(request.metadata()).map(|d| tokio::time::Instant::now() + d);
-            let mut inbound = request.into_inner();
+            let mut inbound = ReadToEnd::new(request);
             let start = read_start(&mut inbound).await?;
             let filters = shard_filters(&start);
             let (tx, rx) = mpsc::channel::<Result<SearchShardResponse, Status>>(64);

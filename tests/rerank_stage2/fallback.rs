@@ -2,11 +2,13 @@
 //! for: the Stage-1 answer stands under a warning when the request accepts
 //! that, and the query fails otherwise.
 
+use crate::common::in_process_node::timed_out;
 use crate::reranker_text::{query, ranking, Fixture, DOCS, QUERY_TEXT};
 use pipestream_search::pb::{
     QueryCoverage, QueryIssue, QueryIssueReason, QueryRequest, QueryResponse, QueryStage,
     QueryStatus,
 };
+use std::time::Duration;
 use tonic::{Code, Status};
 
 fn rerank_issue(reason: QueryIssueReason, detail: &str) -> QueryIssue {
@@ -136,19 +138,28 @@ async fn a_reranker_error_that_is_not_about_availability_fails_the_query() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_reranker_that_does_not_answer_within_the_timeout_leaves_the_stage1_answer() {
     let fixture = Fixture::start(0).await;
+    // Only the held reranker runs out this timeout, a quarter of the time
+    // the query has.
+    let stage_timeout = Duration::from_secs(30);
     let ask = |allow| QueryRequest {
-        shard_timeout_ms: Some(300),
+        shard_timeout_ms: Some(stage_timeout.as_millis() as u32),
         ..allowing(fixture.dense("r", QUERY_TEXT), allow)
     };
     let stage1 = query(&fixture.plain, ask(None)).await.unwrap();
     let reranking = fixture.reranking();
     fixture.reranker.hold();
-    let answer = query(&reranking, ask(Some(true))).await.unwrap();
+    let held = |call: usize| {
+        fixture
+            .reranker
+            .until("the call", move |c| c.arrived >= call)
+    };
+    let answer = timed_out(stage_timeout, held(1), query(&reranking, ask(Some(true)))).await;
+    let answer = answer.unwrap();
     assert_stage1_stands("held", &answer, &stage1, QueryIssueReason::StageTimeout);
-    let error = query(&reranking, ask(Some(false)))
+    let error = timed_out(stage_timeout, held(2), query(&reranking, ask(Some(false))))
         .await
         .expect_err("no fallback was accepted");
     assert_eq!(error.code(), Code::DeadlineExceeded, "{error}");

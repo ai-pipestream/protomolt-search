@@ -1,0 +1,98 @@
+//! A node a coordinator reaches through a pipe in this process: the same
+//! gRPC client and server as over a socket, without the socket.
+//!
+//! A paused clock moves on to the next timer once the runtime has nothing
+//! left to do. A runtime that waits for a socket counts as having nothing to
+//! do, so there the clock would run out a shard's timeout with the shard's
+//! answer on its way. The two ends of a pipe wake each other inside the
+//! runtime, and the clock stands still until every node that will answer
+//! has answered.
+
+use std::convert::Infallible;
+use std::fmt::Debug;
+use std::future::Future;
+use std::time::Duration;
+
+use hyper_util::rt::TokioIo;
+use pipestream_search::link::NodeLink;
+use tokio::task::JoinHandle;
+use tokio_stream::wrappers::UnboundedReceiverStream;
+use tonic::body::Body;
+use tonic::codegen::{http, Service};
+use tonic::server::NamedService;
+use tonic::transport::{Endpoint, Server, Uri};
+
+/// Bytes a pipe holds before its writer waits for its reader.
+const PIPE_BYTES: usize = 64 * 1024;
+
+/// Serve `node` to whoever holds the returned link, over a new pipe for
+/// each connection the link opens. Abort the returned task to stop it.
+pub fn serve_in_process<S>(node: S) -> (NodeLink, JoinHandle<Result<(), tonic::transport::Error>>)
+where
+    S: Service<http::Request<Body>, Response = http::Response<Body>, Error = Infallible>
+        + NamedService
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send + 'static,
+{
+    let (opened, pipes) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(
+        Server::builder()
+            .add_service(node)
+            .serve_with_incoming(UnboundedReceiverStream::new(pipes)),
+    );
+    let connector = tower::service_fn(move |_: Uri| {
+        let (near, far) = tokio::io::duplex(PIPE_BYTES);
+        let accepted = opened.send(Ok::<_, std::io::Error>(far));
+        async move {
+            match accepted {
+                Ok(()) => Ok(TokioIo::new(near)),
+                Err(_) => Err(std::io::Error::other("the node has stopped")),
+            }
+        }
+    });
+    let channel =
+        Endpoint::from_static("http://in-process.invalid").connect_with_connector_lazy(connector);
+    (NodeLink::remote(channel), server)
+}
+
+/// What `call` came to, having waited `wait_ms` in all. Only on a paused
+/// clock, where work takes no time and just the waits count.
+pub async fn after<T>(wait_ms: u32, call: impl Future<Output = T>) -> T {
+    let asked = tokio::time::Instant::now();
+    let answer = call.await;
+    assert_eq!(asked.elapsed().as_millis(), u128::from(wait_ms));
+    answer
+}
+
+/// What `call` came to, when it waits out `timeout` for a peer that says
+/// nothing, in a test some of whose peers are behind sockets. The clock runs
+/// until `asked` says that the silent peer has the call; then it is paused
+/// and the timeout runs out at once. So `timeout` can leave everything
+/// before that call all the time it needs without making the test wait.
+/// Only on a current-thread runtime.
+pub async fn timed_out<T: Debug>(
+    timeout: Duration,
+    asked: impl Future<Output = ()>,
+    call: impl Future<Output = T>,
+) -> T {
+    let started = tokio::time::Instant::now();
+    tokio::pin!(call);
+    tokio::select! {
+        early = &mut call => panic!("ended before the silent peer was asked: {early:?}"),
+        () = asked => tokio::time::pause(),
+    }
+    let paused = tokio::time::Instant::now();
+    let answer = call.await;
+    let after_pause = paused.elapsed();
+    tokio::time::resume();
+    let waited = started.elapsed();
+    // The limit started before the pause, so on the paused clock no more than
+    // `timeout` of it was left (and the millisecond a timer rounds up to).
+    assert!(waited >= timeout, "waited {waited:?}");
+    let most = timeout + Duration::from_millis(1);
+    assert!(after_pause <= most, "waited {after_pause:?} once asked");
+    answer
+}
