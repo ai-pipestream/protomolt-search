@@ -208,6 +208,7 @@ impl NodeServiceImpl {
                 position: 0,
                 parents: 0,
                 rows: std::collections::VecDeque::new(),
+                queued: self.config.write_memory.receive(0),
                 original_source: crate::pb::ProtobufSource {
                     descriptor_set: bind.descriptor_set.clone(),
                     message_type: bind.message_type.clone(),

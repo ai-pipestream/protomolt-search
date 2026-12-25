@@ -107,11 +107,11 @@ stay below the memory of the machine or container, with some left for mapped
 pages:
 
     scan memory   the smaller of --scan-memory-bytes and what the images need
-    writes        2 x shards taking writes x --seal-tail-docs x bytes per unsealed row
-    compaction    rows of the largest WAL bucket or output partition x the same bytes
+    writes        --write-memory-bytes (`docs/immutable-segments.md`)
+    compaction    rows of the largest WAL bucket or output partition x bytes per unsealed row
 
-The factor 2 is a full tail being sealed while the next one fills. Drop the
-writes and compaction from the sum for a node that only serves searches.
+Drop the writes and compaction from the sum for a node that only serves
+searches.
 
 An unsealed row holds its text's postings on the heap, about 130 bytes for
 each different word of the document. Measured on synthetic text with one
@@ -121,10 +121,9 @@ embedded backend, up to twice that once it has been searched, or about
 `4 x dimensions + 160` under a graph.
 
 An example for an 8 GB machine: 10 million sealed rows at 768 dimensions take
-3.88 GB, just under the default limit. With 200-word documents and one shard
-taking writes, the default `--seal-tail-docs=500000` would need about 27 GB
-more and the node would be killed whatever the scan memory is. With
-`--seal-tail-docs=25000` the writes take about 1.3 GB and the sum is 5.2 GB.
+3.88 GB, just under the default limit. Writes take 2 GB by default, however
+many shards are written to and however long their documents are: about 75,000
+documents of 200 words in no segment yet. The sum is 5.9 GB.
 
 ## In the product
 

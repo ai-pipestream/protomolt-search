@@ -11,6 +11,8 @@ pub use self::paths::{
 };
 pub(in crate::node) use self::paths::{export_staging_dir, segments_old_dir};
 pub(crate) use self::paths::{generation_tmp_dir, heap_store};
+pub(in crate::node) use self::seal::TailSeal;
+pub(crate) use self::seal::TailSealer;
 pub(in crate::node) use self::sealed_tip::{refuse_rows_without_manifest, sealed_row_tip};
 pub(in crate::node) use self::wal::{
     check_wal_tables, internal_backend_config, open_wal, wire_backend_config,

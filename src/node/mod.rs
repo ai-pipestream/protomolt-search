@@ -31,6 +31,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod vectors;
+mod write_memory;
 
 pub use self::boolean::BOOLEAN_MUST_SHORT_CIRCUIT_SKIPS;
 pub use self::config::{NodeConfig, LAYOUT_MEMORY, MAX_RERANK_PARALLEL};
@@ -52,6 +53,8 @@ pub use self::storage::{
     segments_root, unnamed_log,
 };
 pub use self::vectors::MatryoshkaRead;
+pub(crate) use self::write_memory::UnsealedRows;
+pub use self::write_memory::{WriteMemory, WriteMemoryUse};
 
 pub(crate) use self::aggregate::{agg_op_name, agg_op_of};
 pub(crate) use self::boolean::{evaluate_boolean_membership, EvaluatedBoolean};
