@@ -1,6 +1,7 @@
 //! Clusters whose nodes leave, come back and are lost at random while their
 //! shards are split, copied and removed. Whatever happens, no removal that the
-//! plane lists takes the last copy of a row that is on a disk.
+//! plane lists takes the last copy of a row that is on a disk, and once the
+//! nodes are back, searches go to a copy that is there.
 //!
 //! The plane learns of a lost node when its lease ends, and nothing can protect
 //! the rows before that. So here the lease of a lost node ends before anybody
@@ -14,10 +15,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::pb::{ClusterPlan, PlacementAction};
+use crate::node_agent::gone::is_missed;
+use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 const CLUSTERS: u64 = 300;
 const EVENTS: usize = 250;
+/// Rounds of work in which a cluster comes to rest.
+const SETTLED: usize = 60;
 const SPLIT_ROWS: u64 = 100;
 /// More splits than this make a cluster slow and show nothing new.
 const SPLITS: u64 = 6;
@@ -70,6 +74,8 @@ struct Tally {
     /// Removals of a plan that the plane no longer listed when the node asked
     /// again.
     not_listed_any_more: u64,
+    /// Copies that the plane counted on and the node no longer had.
+    missed: u64,
 }
 
 struct Cluster {
@@ -161,24 +167,38 @@ impl Cluster {
         self.plane.plan().unwrap()
     }
 
-    /// The node says what it holds, in the roles that the plane has given it. A
-    /// report can be refused: the lease has ended, or the shard was replaced.
-    fn report(&self, at: usize) {
-        let node = &self.nodes[at];
+    /// The node says what it holds, in the roles that the plane has given it,
+    /// and what it no longer has. A report can be refused: the lease has ended,
+    /// or the shard was replaced.
+    fn report(&mut self, at: usize) {
+        let Node { lease, disk, .. } = &self.nodes[at];
         let plan = self.plan();
-        for held in node.disk.values() {
+        let mut replicas = Vec::new();
+        for held in disk.values() {
             let is_it = |one: &&ShardReplicaState| {
-                one.shard_id == held.shard_id && one.node_id == node.lease.node_id
+                one.shard_id == held.shard_id && one.node_id == lease.node_id
             };
             let role = plan.replicas.iter().find(is_it).map(|one| one.role);
+            replicas.push(ShardReplicaState {
+                role: role.unwrap_or(held.role),
+                ..held.clone()
+            });
+        }
+        for copy in &plan.replicas {
+            if !disk.contains_key(&copy.shard_id) && is_missed(&lease.node_id, copy, &plan) {
+                self.tally.missed += 1;
+                replicas.push(ShardReplicaState {
+                    ready: false,
+                    ..copy.clone()
+                });
+            }
+        }
+        for replica in replicas {
             let request = ReportShardRequest {
                 collection: String::new(),
-                node_id: node.lease.node_id.clone(),
-                lease_token: node.lease.lease_token,
-                replica: Some(ShardReplicaState {
-                    role: role.unwrap_or(held.role),
-                    ..held.clone()
-                }),
+                node_id: lease.node_id.clone(),
+                lease_token: lease.lease_token,
+                replica: Some(replica),
             };
             let _ = self.plane.report(request, self.now);
         }
@@ -348,6 +368,31 @@ impl Cluster {
         }
     }
 
+    /// A copy is gone from the node's disk. Another active node has one, or its
+    /// rows would be lost.
+    fn lose_a_copy(&mut self, at: usize, dice: &mut Dice) {
+        let node = &self.nodes[at];
+        let node_id = node.lease.node_id.clone();
+        let plan = self.plan();
+        let is_elsewhere = |shard_id: &String| {
+            let others = self.nodes.iter().filter(|one| one.lease.node_id != node_id);
+            let mut held = others.filter_map(|one| one.disk.get(shard_id));
+            held.any(|held| held.ready)
+        };
+        let could_go = |one: &&ShardReplicaState| {
+            let is_here = node.disk.contains_key(&one.shard_id);
+            is_here && is_missed(&node_id, one, &plan) && is_elsewhere(&one.shard_id)
+        };
+        let copies: Vec<_> = plan.replicas.iter().filter(could_go).collect();
+        if copies.is_empty() || node.reach != Reach::Everyone {
+            return;
+        }
+        let gone = &copies[dice.below(copies.len())].shard_id;
+        self.nodes[at].disk.remove(gone);
+        self.tell(format!("{gone} is gone from {node_id},"));
+        self.report(at);
+    }
+
     fn drain(&mut self, at: usize) {
         let lease = &self.nodes[at].lease;
         let request = DrainNodeRequest {
@@ -369,6 +414,46 @@ impl Cluster {
         self.tell(told);
     }
 
+    /// Every node that is not lost comes back, and they work until there is
+    /// nothing left to do.
+    fn settle(&mut self, dice: &mut Dice) {
+        for at in 0..self.nodes.len() {
+            self.reach(at, Reach::Everyone);
+        }
+        for _ in 0..SETTLED {
+            self.pass(1);
+            for at in 0..self.nodes.len() {
+                self.work(at, dice);
+            }
+        }
+    }
+
+    /// Searches go to a primary that has its rows, wherever an active node has
+    /// them.
+    fn assert_served(&self) {
+        let plan = self.plan();
+        for primary in &plan.replicas {
+            if primary.role() != ShardReplicaRole::Primary || !primary.ready {
+                continue;
+            }
+            let has_it = |node: &&ClusterNode| {
+                let mut nodes = self.nodes.iter();
+                let it = nodes.find(|one| one.lease.node_id == node.node_id);
+                let held = it.and_then(|it| it.disk.get(&primary.shard_id));
+                node.state() == ClusterNodeState::Active && held.is_some_and(|held| held.ready)
+            };
+            let holding = plan.nodes.iter().filter(has_it).map(|node| &node.node_id);
+            let holding: Vec<_> = holding.collect();
+            assert!(
+                holding.is_empty() || holding.contains(&&primary.node_id),
+                "{} is on {holding:?}, but the primary is {}\n{}",
+                primary.shard_id,
+                primary.node_id,
+                self.told
+            );
+        }
+    }
+
     fn something_happens(&mut self, dice: &mut Dice) {
         let at = dice.below(self.nodes.len());
         match dice.below(100) {
@@ -388,6 +473,7 @@ impl Cluster {
             88..=89 if self.nodes.len() < NODES => self.join(),
             90 => self.break_a_copy(at, dice),
             91 => self.drain(at),
+            94 => self.lose_a_copy(at, dice),
             92..=93 => self.pass(LONG),
             _ => self.pass(1 + dice.below(3_000) as u64),
         }
@@ -403,11 +489,14 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
         for _ in 0..EVENTS {
             cluster.something_happens(&mut dice);
         }
+        cluster.settle(&mut dice);
+        cluster.assert_served();
         all.splits += cluster.tally.splits;
         all.copies += cluster.tally.copies;
         all.leftovers_removed += cluster.tally.leftovers_removed;
         all.replaced_removed += cluster.tally.replaced_removed;
         all.not_listed_any_more += cluster.tally.not_listed_any_more;
+        all.missed += cluster.tally.missed;
     }
     // Each way that a copy goes, or stays after all, came up.
     let ways = [
@@ -416,6 +505,7 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
         all.leftovers_removed,
         all.replaced_removed,
         all.not_listed_any_more,
+        all.missed,
     ];
     assert!(ways.iter().all(|&times| times > 10), "{all:?}");
 }

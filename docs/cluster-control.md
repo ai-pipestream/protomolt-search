@@ -251,6 +251,13 @@ the listener serving that shard; the lease owner vouches for its
 listeners, and another node's registered address is refused. A report
 that fails does not keep the node's other shards from the plane.
 
+When it starts, and on the same timer, a node looks in the plan for its own
+ready copies that it does not serve: the plane made the copy the primary
+again while the node was removing it, or the node came back with an empty
+disk. It reports such a copy as not ready, and the plane promotes another. It
+does so only while another active node has a ready copy. Otherwise the shard
+stays on the routes, and searches report it as lost.
+
 ### Upgrade order
 
 Upgrade the control plane before its nodes, or together with them. A

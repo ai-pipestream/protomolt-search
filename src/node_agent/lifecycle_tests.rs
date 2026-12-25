@@ -23,6 +23,7 @@ use crate::pb::{
     ClusterPlan, CompletePlacementActionRequest, DrainNodeRequest, GetClusterPlanRequest,
     NodeLease, PlanBalanceRequest, PlanBalanceResponse, ReconcileClusterRequest,
     RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest, RollbackClusterRequest,
+    ShardReplicaState,
 };
 
 /// A plane whose clock runs `ahead_ms` ahead of this host's. It grants
@@ -32,7 +33,8 @@ use crate::pb::{
 /// the first `unavailable` registrations, fails the renewal numbered in
 /// `failed` with the code beside it, and notes when each renewal arrived.
 /// Each plan read takes the next of `plans`, and an empty plan after them.
-/// It notes the actions that are `completed`.
+/// It notes each `completed` action and each `reported` copy, and refuses to
+/// take a copy of the shards in `refused`.
 #[derive(Clone)]
 pub(super) struct ScriptedPlane {
     ahead_ms: i64,
@@ -47,6 +49,8 @@ pub(super) struct ScriptedPlane {
     renewed_at: Arc<Mutex<Vec<Instant>>>,
     pub(super) plans: Arc<Mutex<VecDeque<ClusterPlan>>>,
     pub(super) completed: Arc<Mutex<Vec<u64>>>,
+    pub(super) reported: Arc<Mutex<Vec<ShardReplicaState>>>,
+    pub(super) refused: &'static [&'static str],
 }
 
 impl ScriptedPlane {
@@ -64,6 +68,8 @@ impl ScriptedPlane {
             renewed_at: Arc::default(),
             plans: Arc::default(),
             completed: Arc::default(),
+            reported: Arc::default(),
+            refused: &[],
         }
     }
 
@@ -130,8 +136,13 @@ impl ClusterControl for ScriptedPlane {
         not_served()
     }
 
-    async fn report_shard(&self, _: Request<ReportShardRequest>) -> Plan {
-        not_served()
+    async fn report_shard(&self, request: Request<ReportShardRequest>) -> Plan {
+        let replica = request.into_inner().replica.unwrap();
+        if self.refused.contains(&replica.shard_id.as_str()) {
+            return Err(Status::invalid_argument("scripted"));
+        }
+        self.reported.lock().unwrap().push(replica);
+        Ok(Response::new(ClusterPlan::default()))
     }
 
     async fn complete_placement_action(
@@ -237,7 +248,7 @@ async fn ended_now(loops: Vec<tokio::task::JoinHandle<()>>) {
 }
 
 /// Run the agent's loops for `run_for` and stop them.
-async fn run_loops(agent: &NodeAgent, run_for: Duration) {
+pub(super) async fn run_loops(agent: &NodeAgent, run_for: Duration) {
     let (stop, shutdown) = watch::channel(false);
     let loops = agent.start(shutdown).unwrap();
     tokio::time::sleep(run_for).await;

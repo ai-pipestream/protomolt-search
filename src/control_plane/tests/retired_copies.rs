@@ -101,6 +101,25 @@ fn a_copy_that_is_the_primary_again_is_not_removed() {
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
 }
 
+/// The lease of the other node ends while a node removes its copy, so the
+/// plane makes that copy the primary. The node says that it is gone, and the
+/// other one takes over once it is back.
+#[test]
+fn a_copy_that_became_the_primary_while_it_was_removed_gives_way() {
+    let (plane, [_, b]) = moved_away();
+    let lost = b.expires_unix_ms;
+    let a = register(&plane, "a", "http://a", "a", lost - 1);
+    let listed = (vec!["a".into()], "b".into());
+    assert_eq!(removals_at(&plane, lost - 1), listed);
+    assert_eq!(removals_at(&plane, lost), (vec![], "a".into()));
+    register(&plane, "b", "http://b", "b", lost + 1);
+    assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
+    let mut gone = replica_state("s0", ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
+    gone.ready = false;
+    report_replica(&plane, &a, gone, lost + 1);
+    assert_eq!(removals_at(&plane, lost + 1), (vec![], "b".into()));
+}
+
 /// Two nodes are emptied one after the other. The copy on the second one counts
 /// until it is to go too. The third node is lost before either has removed its
 /// copy: both are ready, but neither may go because of the other.

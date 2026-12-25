@@ -64,9 +64,10 @@ impl NodeAgent {
     /// shard after it: a source that its children have replaced is none of
     /// them any more.
     async fn first_report(&self) -> Result<usize, String> {
+        let served = self.shard_ids();
         let plan = self.plan().await?;
         let settled = self.settle_splits(&plan).await;
-        let reported = self.report_all_with(&plan).await;
+        let reported = self.report_all_with(&served, &plan).await;
         settled.and(reported)
     }
 
