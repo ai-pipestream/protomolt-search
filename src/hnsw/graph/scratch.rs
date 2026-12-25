@@ -2,7 +2,8 @@
 
 use std::cell::RefCell;
 
-use super::ranked::{Frontier, Results};
+use super::ranked::{Frontier, Key, Results};
+use super::settle::Found;
 use super::visited::{Marks, Visited};
 use super::Scored;
 
@@ -40,6 +41,10 @@ pub struct Scratch {
     /// during the current hop, and the optional `top_k` (`< ef`) min-heap.
     pub(super) patience_added: Vec<u32>,
     pub(super) patience_top: Results,
+    /// What a walk that may widen its beam remembers, and the buffer it
+    /// ranks its results in.
+    pub(super) found: Found,
+    pub(super) ranks: Vec<Key>,
     /// The allowed rows an opportunistic walk scored past its deterministic
     /// end, which leaves the results as they were there; `None` when the
     /// walk never went past it.
@@ -60,6 +65,7 @@ impl Scratch {
         self.scored_allowed.clear();
         self.patience_added.clear();
         self.patience_top.clear();
+        self.found.clear();
         if let Some(late) = self.late.take() {
             self.late_buffer = late;
         }

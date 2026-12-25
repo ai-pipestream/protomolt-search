@@ -165,6 +165,9 @@ pub struct Steering<'a> {
     pub filter: Filter<'a>,
     pub patience: Patience,
     pub floor_prune: FloorPrune,
+    /// Widen a plain beam that has not settled: while many of the best this
+    /// many rows are found late. `None` keeps the width asked for.
+    pub settle: Option<usize>,
 }
 
 impl<'a> Steering<'a> {
@@ -174,6 +177,7 @@ impl<'a> Steering<'a> {
             filter,
             patience: Patience::OFF,
             floor_prune: FloorPrune::OFF,
+            settle: None,
         }
     }
 }

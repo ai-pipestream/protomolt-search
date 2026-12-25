@@ -11,6 +11,7 @@ use super::*;
 use common::faulty_node::Faults;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{ScoredHit, SearchRequest, StartStreamSearch};
+use std::collections::HashSet;
 use tonic::Code;
 
 fn rows(hits: &[ScoredHit]) -> Vec<(u64, u32)> {
@@ -61,6 +62,38 @@ async fn an_answer_names_the_widest_beam_its_shards_walked_with() {
             assert_eq!(answer.widest_beam, K + 21, "{asked}");
         }
     }
+}
+
+/// A walk still finding its best rows late doubles its beam. The answer says
+/// how often, and what it widened to, the same on both routes and through a
+/// relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_says_how_often_a_shard_doubled_its_beam() {
+    let (addrs, _handles) = fleet(&Faults::default()).await;
+    let relays = vec![
+        relay(addrs[..2].to_vec()).await,
+        relay(addrs[2..].to_vec()).await,
+    ];
+    let mut doubled = HashSet::new();
+    for q in 0..12 {
+        let ask = SearchRequest {
+            k: 10,
+            ..local_only(&seeded_request(&query_vector(q), None))
+        };
+        let mut answers = Vec::new();
+        for entries in [&addrs, &relays] {
+            for streaming in [false, true] {
+                let coordinator = coordinator(entries).with_stream_search(streaming);
+                let answer = search(&coordinator, ask.clone()).await;
+                answers.push((answer.beam_doublings, answer.widest_beam));
+            }
+        }
+        let (doublings, widest) = answers[0];
+        assert_eq!(widest, (10 + 21) << doublings, "q{q}");
+        assert_eq!(answers, vec![answers[0]; 4], "q{q}");
+        doubled.insert(doublings);
+    }
+    assert!(doubled.len() > 1, "every search widened alike: {doubled:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

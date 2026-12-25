@@ -31,7 +31,13 @@ impl HnswIndex {
             inner: &mut *hook,
             rows: Vec::new(),
         };
-        let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, plan, scratch, &mut recording);
+        // The share beam is narrow on purpose, so what it still finds late
+        // is no sign that the search needs more than the full beam.
+        let share = Plan {
+            settle: None,
+            ..*plan
+        };
+        let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, &share, scratch, &mut recording);
         // Every row the share beam scored, best first, up to the full beam:
         // the widened walk starts from all of them.
         let mut res = recording.rows;

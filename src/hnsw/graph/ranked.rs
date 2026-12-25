@@ -103,6 +103,14 @@ impl Results {
         }
     }
 
+    /// The `n`-th best entry, chosen in `buffer`; `None` past the last.
+    pub(in crate::hnsw) fn nth_best(&self, n: usize, buffer: &mut Vec<Key>) -> Option<Key> {
+        let place = n.checked_sub(1).filter(|&place| place < self.0.len())?;
+        buffer.clear();
+        buffer.extend(self.0.iter().map(|kept| kept.0));
+        Some(*buffer.select_nth_unstable_by(place, |a, b| b.cmp(a)).1)
+    }
+
     /// Move every entry onto the end of `out`, best first.
     pub(in crate::hnsw) fn drain_into(&mut self, out: &mut Vec<Scored>) {
         let start = out.len();

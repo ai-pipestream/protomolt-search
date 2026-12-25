@@ -84,6 +84,11 @@ pub(super) fn widest_beam(summaries: &[StreamSearchSummary]) -> u32 {
     beams.max().unwrap_or(0)
 }
 
+pub(super) fn beam_doublings(summaries: &[StreamSearchSummary]) -> u32 {
+    let doublings = summaries.iter().map(|summary| summary.beam_doublings);
+    doublings.max().unwrap_or(0)
+}
+
 pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u32 {
     summaries
         .iter()

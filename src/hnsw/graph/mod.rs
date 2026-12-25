@@ -43,6 +43,7 @@ mod ranked;
 mod scratch;
 mod search_layer;
 mod select;
+mod settle;
 mod store;
 mod view;
 mod visited;
@@ -161,6 +162,8 @@ pub struct SearchStats {
     pub scored: u64,
     /// Disallowed rows a filter-aware walk looked through without scoring.
     pub bridges: u64,
+    /// How often the walk doubled its beam because it had not settled.
+    pub doublings: u32,
     /// Rows the far probe looked at (links and mask only, never scored).
     pub probed: u64,
 }

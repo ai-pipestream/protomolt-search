@@ -1814,6 +1814,10 @@ message ShardScanStats {
   // Rows the shard's graph walks scored, summed over its parts; zero on a
   // scan provider. Rows scored by enumeration are in tail_enumerated_rows.
   uint64 graph_rows_scored = 23;
+  // How often a graph walk of this shard doubled its beam, because it was
+  // still finding many of its best rows when the beam was done; `widest_beam`
+  // is the beam after that. Zero when no walk widened.
+  uint32 beam_doublings = 24;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -2206,6 +2210,9 @@ message StreamSearchSummary {
   float first_floor = 41;
   uint64 last_floor_micros = 42;
   uint64 scan_end_micros = 43;
+  // As `ShardScanStats.beam_doublings`; on a relay's summary, the most of its
+  // children.
+  uint32 beam_doublings = 32;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2769,6 +2776,9 @@ message SearchResponse {
   // The most candidates a graph walk kept for the query on any shard; zero
   // when no graph was walked.
   uint32 widest_beam = 20;
+  // The most often a graph walk doubled its beam for the query on any shard;
+  // zero when none did.
+  uint32 beam_doublings = 21;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -6845,6 +6855,9 @@ message DenseExecutionOutcome {
   // least candidate_depth; zero when no graph was walked. Withheld when
   // physical execution details are redacted: it tells the size of a graph.
   uint32 widest_beam = 31;
+  // The most often a graph walk doubled its beam for the query on any shard.
+  // Withheld with `widest_beam`.
+  uint32 beam_doublings = 32;
 }
 
 // One measured point of a dense execution policy

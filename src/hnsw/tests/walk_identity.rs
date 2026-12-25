@@ -350,6 +350,7 @@ fn regime_digest(fx: &Pinned, regime: &Regime, ends: &mut Vec<Walk>) -> u64 {
                 filter: fx.filter(regime.gate),
                 patience: regime.patience,
                 floor_prune,
+                settle: None,
             };
             with_scratch(|scratch| {
                 let (hits, stats, walk) = view.walk(q, ef, steering, scratch, &mut tape);

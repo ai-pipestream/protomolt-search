@@ -157,6 +157,7 @@ pub(super) fn add_scan_stats(
         "tail enumerated row count",
     )?;
     acc.widest_beam = acc.widest_beam.max(share.widest_beam);
+    acc.beam_doublings = acc.beam_doublings.max(share.beam_doublings);
     add_count32(
         &mut acc.patience_stopped,
         share.patience_stopped,
