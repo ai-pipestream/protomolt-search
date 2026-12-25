@@ -37,6 +37,7 @@ impl DurableControlPlane {
                 .find(|replica| {
                     replica.role == StoredRole::Replica
                         && replica.ready
+                        && super::placement::follows_primary(primary, replica)
                         && Self::active_node(state, &replica.node_id)
                         && replica.generation == primary.generation
                         && replica.scoring_fingerprint == primary.scoring_fingerprint
@@ -79,7 +80,10 @@ impl DurableControlPlane {
     /// Publish the desired routes when they are complete and differ from
     /// the current topology; the replaced topology joins the bounded
     /// history. Returns whether the topology changed.
-    pub(super) fn publish_routes(&self, state: &mut StoredState) -> Result<bool, Status> {
+    pub(in crate::control_plane) fn publish_routes(
+        &self,
+        state: &mut StoredState,
+    ) -> Result<bool, Status> {
         let routes = Self::desired_routes(state).map_err(Status::failed_precondition)?;
         let topology_changed = routes
             .as_ref()

@@ -92,7 +92,8 @@ impl NodeAgent {
     }
 
     /// Place the copy if it is new, and install the source's image when
-    /// it has none for the action's generation. Returns the copy's node.
+    /// it has none for the action's generation and the source's log.
+    /// Returns the copy's node.
     async fn install_copy(
         &self,
         action: &PlacementAction,
@@ -110,7 +111,13 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
-        if placed.installed && placed.source_generation == action.target_generation {
+        // A copy in another log than the source's (left behind by a
+        // promotion) cannot catch up: it takes a new image.
+        let same_log = source
+            .log_position
+            .as_ref()
+            .is_none_or(|position| position.log_id == placed.cursor_log);
+        if placed.installed && placed.source_generation == action.target_generation && same_log {
             return Ok(node);
         }
         let request = InstallSnapshotFromRequest {

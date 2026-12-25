@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use tonic::Status;
 
 use crate::control_plane::state::{
-    ActionSpec, StoredAction, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica,
-    StoredRole, StoredState,
+    replica_key, ActionSpec, StoredAction, StoredLogPosition, StoredNodeState, StoredRefusal,
+    StoredReplica, StoredRole, StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -175,38 +175,43 @@ impl DurableControlPlane {
     }
 
     /// Queue a replica copy when the shard is under its replication
-    /// factor or its primary's node is draining or expired.
+    /// factor or its primary's node is draining or expired. Only copies
+    /// that follow the primary's log count: one left in an old primary's
+    /// log after a promotion can neither catch up nor take over. A new
+    /// copy goes to a node with no copy of the shard, else over such a
+    /// stale copy; once the counted copies meet the factor, the stale
+    /// copies are dropped.
     fn queue_copy(
         &self,
         state: &mut StoredState,
         primary: &StoredReplica,
         primary_state: StoredNodeState,
     ) -> Result<(), Status> {
-        let copy_nodes: Vec<String> = state
-            .replicas
-            .values()
-            .filter(|replica| {
-                replica.shard_id == primary.shard_id
-                    && replica.ready
-                    && replica.generation == primary.generation
-                    && replica.scoring_fingerprint == primary.scoring_fingerprint
-                    && replica.analysis_fingerprint == primary.analysis_fingerprint
-            })
-            .map(|replica| replica.node_id.clone())
-            .collect();
-        let need_copy = copy_nodes.len() < self.policy.replication_factor
+        let (counted, stale) = Self::copies_by_log(state, primary);
+        let need_copy = counted.len() < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
         if !need_copy {
-            return Ok(());
+            return Self::drop_stale_copies(state, primary, &stale);
         }
-        let excluded: BTreeSet<String> = copy_nodes.into_iter().collect();
         let source_domain = state
             .nodes
             .get(&primary.node_id)
-            .map(|node| node.capacity.failure_domain.as_str())
-            .unwrap_or("");
-        let Some(target) = Self::choose_target(state, &excluded, source_domain) else {
+            .map(|node| node.capacity.failure_domain.clone())
+            .unwrap_or_default();
+        let fresh_node = counted.iter().chain(&stale).cloned().collect();
+        let Some(target) = Self::choose_target(state, &fresh_node, &source_domain)
+            .or_else(|| Self::choose_target(state, &counted, &source_domain))
+        else {
             return Ok(());
+        };
+        let reason = if primary_state == StoredNodeState::Draining {
+            "graceful drain"
+        } else if primary_state == StoredNodeState::Expired {
+            "replace expired primary"
+        } else if stale.contains(&target) {
+            "replace a copy left in another log"
+        } else {
+            "replication deficit"
         };
         Self::push_action(
             state,
@@ -217,16 +222,76 @@ impl DurableControlPlane {
                 peer_source_generation: 0,
                 target_node_id: target,
                 target_generation: primary.generation,
-                reason: if primary_state == StoredNodeState::Draining {
-                    "graceful drain"
-                } else if primary_state == StoredNodeState::Expired {
-                    "replace expired primary"
-                } else {
-                    "replication deficit"
-                },
+                reason,
                 child_slot_ranges: Vec::new(),
             },
         )
+    }
+
+    /// The nodes of `primary`'s shard whose ready copy (the primary's
+    /// included) matches its contract and follows its log, and those whose
+    /// ready, matching copy stands at a position in another log.
+    fn copies_by_log(
+        state: &StoredState,
+        primary: &StoredReplica,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut counted = BTreeSet::new();
+        let mut stale = BTreeSet::new();
+        for replica in state.replicas.values() {
+            if replica.shard_id != primary.shard_id
+                || !replica.ready
+                || replica.generation != primary.generation
+                || replica.scoring_fingerprint != primary.scoring_fingerprint
+                || replica.analysis_fingerprint != primary.analysis_fingerprint
+            {
+                continue;
+            }
+            if follows_primary(primary, replica) {
+                counted.insert(replica.node_id.clone());
+            } else if replica.log_position.is_some() {
+                stale.insert(replica.node_id.clone());
+            }
+        }
+        (counted, stale)
+    }
+
+    /// Drop each copy in `stale` on an active node: the shard has its
+    /// counted copies, and a copy in another log can never serve again.
+    /// A node with an action pending on the shard is left until it ends.
+    fn drop_stale_copies(
+        state: &mut StoredState,
+        primary: &StoredReplica,
+        stale: &BTreeSet<String>,
+    ) -> Result<(), Status> {
+        for node_id in stale {
+            let busy = state.actions.iter().any(|action| {
+                action.shard_id == primary.shard_id && action.target_node_id == *node_id
+            });
+            if busy || !Self::active_node(state, node_id) {
+                continue;
+            }
+            let Some(copy) = state
+                .replicas
+                .get(&replica_key(&primary.shard_id, node_id))
+                .cloned()
+            else {
+                continue;
+            };
+            Self::push_action(
+                state,
+                &copy,
+                ActionSpec {
+                    kind: PlacementActionKind::DropReplica,
+                    peer_shard_id: String::new(),
+                    peer_source_generation: 0,
+                    target_node_id: node_id.clone(),
+                    target_generation: copy.generation,
+                    reason: "a copy left in another log, replaced",
+                    child_slot_ranges: Vec::new(),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// Queue a split or a compaction for a shard whose primary is active
@@ -353,6 +418,24 @@ fn reserve_split_ranges(
             primary.shard_id
         )
     })
+}
+
+/// Whether `replica` follows the log `primary` last reported: the primary
+/// itself, a copy at a position in that log, or any copy while the primary
+/// reports no position to compare with. A copy with no position, or one
+/// in another log (an old primary's, after a promotion), does not.
+pub(in crate::control_plane) fn follows_primary(
+    primary: &StoredReplica,
+    replica: &StoredReplica,
+) -> bool {
+    if replica.node_id == primary.node_id {
+        return true;
+    }
+    match (&primary.log_position, &replica.log_position) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(target), Some(position)) => position.same_log(target),
+    }
 }
 
 /// The replica to promote in place of `primary`: among `candidates`, the

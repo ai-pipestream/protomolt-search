@@ -1,6 +1,7 @@
 //! Forced promotion: an operator makes a named replica the primary of a
 //! shard the plane will not promote on its own, and the plane records
-//! what that gave up.
+//! what that gave up. The new role and the routes it implies are one
+//! durable write.
 
 use tonic::Status;
 
@@ -43,6 +44,12 @@ impl DurableControlPlane {
         );
         state.forced_promotions.push(forced);
         state.revision = revision;
+        // The routes go in the same write as the role: a crash between the
+        // two would leave the coordinator writing to the replaced primary.
+        if let Err(status) = self.publish_routes(&mut state) {
+            *state = before;
+            return Err(status);
+        }
         if let Err(error) = self.persist_locked(&state) {
             *state = before;
             return Err(Status::internal(error));

@@ -1,7 +1,9 @@
 //! Promotion only of a replica that holds the primary's acknowledged
 //! writes, and the forced promotion that gives them up.
 
-use crate::pb::{ClusterPlan, ForcePromoteReplicaRequest, LogPosition};
+use crate::pb::{
+    ClusterPlan, CompletePlacementActionRequest, ForcePromoteReplicaRequest, LogPosition,
+};
 
 use super::*;
 
@@ -440,4 +442,79 @@ fn a_shard_with_a_serving_primary_takes_no_forced_promotion() {
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     assert!(refused.message().contains("serving primary on node \"a\""));
     assert!(plane.plan().unwrap().forced_promotions.is_empty());
+}
+
+/// The forced role and the routes it implies are one write: the stored
+/// topology names the new primary before any reconcile runs.
+#[test]
+fn a_forced_promotion_publishes_its_route_in_the_same_write() {
+    let (plane, _) = primary_lost(&[("b", 10, (1, 10))]);
+    force(&plane, "b", true).unwrap();
+    let state = plane.lock_state().unwrap();
+    assert_eq!(state.topology.routes[0].addr, "http://b");
+}
+
+/// c took over from a; b and d still stand in a's log. Neither counts
+/// toward the factor of 2 or serves as c's search replica: a new copy goes
+/// to e, a node with no copy, and once e follows c's log, b and d are
+/// dropped.
+#[test]
+fn copies_left_in_the_old_log_are_replaced_then_dropped() {
+    let (plane, plan) = primary_lost(&[("b", 15, (1, 14)), ("c", 15, (1, 15)), ("d", 15, (1, 14))]);
+    assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
+    let mut leases = Vec::new();
+    for node in ["b", "c", "d"] {
+        let lease = register(&plane, node, &format!("http://{node}"), "az-b", 11_000);
+        let (log, role) = if node == "c" {
+            ("log-c", ShardReplicaRole::Primary)
+        } else {
+            ("log-a", ShardReplicaRole::Replica)
+        };
+        report_in_log_of(log, &plane, &lease, role, 15, (1, 3), 11_000).unwrap();
+        leases.push(lease);
+    }
+    let e = register(&plane, "e", "http://e", "az-c", 11_000);
+    let (plan, _) = plane.reconcile(false, 11_001).unwrap();
+    let actions: Vec<(i32, &str)> = plan
+        .actions
+        .iter()
+        .map(|action| (action.kind, action.target_node_id.as_str()))
+        .collect();
+    assert_eq!(actions, [(PlacementActionKind::CopyReplica as i32, "e")]);
+    assert_eq!(plane.lock_state().unwrap().topology.routes[0].replica, None);
+    let copy = plan.actions[0].action_id;
+    let mut output = replica_state("s0", ShardReplicaRole::Replica, 15, 1, 0..=u64::MAX);
+    output.node_id = "e".into();
+    output.addr = "http://e".into();
+    output.log_position = Some(LogPosition {
+        wal_generation: 1,
+        clock: 3,
+        log_id: "log-c".into(),
+    });
+    plane
+        .complete_action(
+            CompletePlacementActionRequest {
+                collection: String::new(),
+                node_id: "e".into(),
+                lease_token: e.lease_token,
+                action_id: copy,
+                outputs: vec![output],
+            },
+            11_002,
+        )
+        .unwrap();
+    let (plan, _) = plane.reconcile(false, 11_003).unwrap();
+    let mut drops: Vec<&str> = plan
+        .actions
+        .iter()
+        .filter(|action| action.kind == PlacementActionKind::DropReplica as i32)
+        .map(|action| action.target_node_id.as_str())
+        .collect();
+    drops.sort();
+    assert_eq!(drops, ["b", "d"]);
+    let state = plane.lock_state().unwrap();
+    assert_eq!(
+        state.topology.routes[0].replica.as_deref(),
+        Some("http://e")
+    );
 }
