@@ -4,9 +4,9 @@ use crate::node::*;
 
 impl NodeServiceImpl {
     /// WAL replay requires ADMIN, except on a verified cluster-member channel.
-    fn authorize_wal_replay(
+    pub(in crate::node) fn authorize_wal_replay<T>(
         &self,
-        request: &Request<Streaming<AddDocumentsRequest>>,
+        request: &Request<T>,
         replay: bool,
     ) -> Result<Option<crate::authorization::AccessPermit>, Status> {
         if !replay {
@@ -31,16 +31,16 @@ impl NodeServiceImpl {
             .map(Some)
     }
 
-    /// Refuse a WAL replay stream that does not start at this shard's
-    /// document tip. The caller holds the single-writer ingest slot, so the
-    /// tip cannot move before the stream's first row applies.
+    /// Refuse a WAL replay stream that does not start at the row this shard
+    /// gives its next document: the one behind every row it holds, also
+    /// behind one that is a vector alone. The caller holds the single-writer
+    /// ingest slot, so that row cannot move before the stream's first one
+    /// applies.
     fn require_document_tip(&self, claimed: u64) -> Result<(), Status> {
         let guard = read_shard(&self.state);
-        let tip = self.config.slot_offset
-            + guard
-                .bm25
-                .as_ref()
-                .map_or(0, |shard| u64::from(shard.next_doc_id()));
+        let documents = guard.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
+        let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
+        let tip = self.config.slot_offset + u64::from(documents).max(vectors as u64);
         if claimed != tip {
             return Err(Status::failed_precondition(format!(
                 "WAL replay starts at document {claimed}, but this shard's next document is {tip}"
@@ -143,9 +143,10 @@ impl NodeServiceImpl {
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         crate::metrics::timed(Route::DeleteDocuments, request, |request| async move {
+            let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
-            let mut guard = write_shard(&self.state);
+            let mut guard = self.write_unfenced(brings)?;
             self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
                 .map(Response::new)
         })
@@ -157,9 +158,10 @@ impl NodeServiceImpl {
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         crate::metrics::timed(Route::CommitReplacements, request, |request| async move {
+            let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
-            let mut guard = write_shard(&self.state);
+            let mut guard = self.write_unfenced(brings)?;
             self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,

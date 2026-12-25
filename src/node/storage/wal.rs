@@ -243,20 +243,14 @@ pub(in crate::node) fn open_wal(
             writer.manifest().bucket_count
         );
     }
-    // A resumed generation whose calibration never locked (no records
-    // yet) still accepts manifest completion.
+    // Without a row and a dimension the log belongs to no id range yet.
     writer.update_manifest(|m| {
-        let fresh = wal_manifest(index, config, m.generation, (0, 0));
         if m.dim == 0 {
-            m.dim = fresh.dim;
-            m.slot_offset = fresh.slot_offset;
-        }
-        if m.vector_config_format.is_empty() && !fresh.vector_config_format.is_empty() {
-            m.vector_backend = fresh.vector_backend;
-            m.vector_config_format = fresh.vector_config_format;
-            m.vector_config_payload = fresh.vector_config_payload;
+            m.slot_offset = config.slot_offset;
         }
     });
+    super::vector_state::complete_log(&mut writer, index)
+        .map_err(|e| format!("complete WAL at {}: {e}", dir.display()))?;
     eprintln!("wal: logging to {}", writer.dir().display());
     Ok(Some(writer))
 }
@@ -274,18 +268,24 @@ pub(in crate::node) fn open_wal(
 pub(crate) fn wal_append_or_degrade(wal_slot: &mut Option<WalWriter>, op: wal_record::Op) {
     let Some(wal) = wal_slot.as_mut() else { return };
     if let Err(e) = wal.append(op) {
-        let dir = wal.dir().to_path_buf();
-        let broken = dir.with_extension("broken");
-        eprintln!(
-            "wal: append to {} failed ({e}); retiring the log as {} — this shard continues \
-             UNLOGGED and can no longer be resharded from its log (rebuild required)",
-            dir.display(),
-            broken.display()
-        );
-        *wal_slot = None;
-        if let Err(e) = std::fs::rename(&dir, &broken) {
-            eprintln!("wal: could not rename the broken generation: {e}");
-        }
+        retire_log(wal_slot, "append to", &e.to_string());
+    }
+}
+
+/// Retire the log after `what`, a step into its directory, failed.
+pub(super) fn retire_log(wal_slot: &mut Option<WalWriter>, what: &str, error: &str) {
+    let Some(wal) = wal_slot.take() else { return };
+    let dir = wal.dir().to_path_buf();
+    drop(wal);
+    let broken = dir.with_extension("broken");
+    eprintln!(
+        "wal: {what} {} failed ({error}); retiring the log as {} — this shard continues \
+         UNLOGGED and can no longer be resharded from its log (rebuild required)",
+        dir.display(),
+        broken.display()
+    );
+    if let Err(e) = std::fs::rename(&dir, &broken) {
+        eprintln!("wal: could not rename the broken generation: {e}");
     }
 }
 

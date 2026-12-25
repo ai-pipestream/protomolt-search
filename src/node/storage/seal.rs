@@ -9,6 +9,8 @@ mod seal_flush;
 #[path = "seal_write.rs"]
 mod seal_write;
 
+pub(in crate::node) use self::seal_fence::durable_live_docs;
+
 /// What a seal does with a tail whose documents and vectors disagree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::node) enum TailSeal {
@@ -21,6 +23,13 @@ pub(in crate::node) enum TailSeal {
     /// Leave a tail whose documents and vectors disagree in place for the
     /// next flush (a compaction's closing flush).
     Deferred,
+}
+
+/// One of the two parts a row can come in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowPart {
+    Document,
+    Vector,
 }
 
 /// What a seal in flight writes out (`NodeServiceImpl::seal_tail`):
@@ -79,6 +88,20 @@ fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bo
     matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && has_provider && vectors == 0
 }
 
+/// Whether a vector that comes now has a row to join or to open. The
+/// sealed rows without vectors hold every later one off.
+fn takes_vectors(provider: &SegmentedProvider) -> bool {
+    let set = provider.snapshot();
+    (0..set.len()).all(|i| set.vector(i).is_some())
+}
+
+/// Whether a tail of `docs` documents and `vectors` vectors stops inside a
+/// row. Documents alone do where the shard `takes_vectors`: theirs can
+/// still come.
+fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usize) -> bool {
+    docs != 0 && docs != vectors && (vectors != 0 || takes_vectors)
+}
+
 /// The rows a freeze of a tail with `docs` documents and `vectors` vectors
 /// covers. `None` for an empty tail, and for one whose documents and
 /// vectors disagree when `mode` defers it; any other mode refuses that
@@ -93,7 +116,7 @@ fn rows_to_freeze(
         return Ok(None);
     }
     let awaits_vectors = tail_awaits_vectors(mode, has_provider, vectors);
-    if docs != 0 && (vectors != 0 || awaits_vectors) && docs != vectors {
+    if stops_inside_a_row(awaits_vectors, docs, vectors) {
         if mode == TailSeal::Deferred {
             return Ok(None);
         }
@@ -244,6 +267,7 @@ impl NodeServiceImpl {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         self.check_no_stranded_marker(&guard)?;
+        seal_flush::check_vectors_can_seal(&guard)?;
         seal_fence::publish_binding(&mut guard)?;
         let ShardState {
             bm25,
@@ -310,6 +334,23 @@ impl NodeServiceImpl {
                 .expect("the seal froze the tail above"),
         };
         Ok(Some((plan, log)))
+    }
+
+    /// What the shard's last row still waits for, if it has only its document
+    /// or only its vector.
+    pub(crate) fn awaited_part(&self) -> Option<RowPart> {
+        let guard = read_shard(&self.state);
+        let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+            return None;
+        };
+        let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+        let docs = shard.tail().next_doc_id() as usize;
+        let vectors = provider.map_or(0, |provider| provider.tail().len());
+        let awaited = match docs > vectors {
+            true => RowPart::Vector,
+            false => RowPart::Document,
+        };
+        stops_inside_a_row(provider.is_some_and(takes_vectors), docs, vectors).then_some(awaited)
     }
 
     /// Whether the tail reached `--seal-tail-docs` (documents or
