@@ -390,6 +390,14 @@ ranges, or mismatched scoring fingerprints fail loudly.
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
 
+   Call `Flush` on the source directly before this step. Each file of the
+   log has its own write buffer, so the files on disk end at different
+   clocks, and without the flush most baselines of a busy source are refused
+   with `WAL generation clock gap`. The flush is enough while clients write
+   small rows. A document larger than the buffer (8 KiB) goes to disk at
+   once, so stop clients that write many of those until the baseline is
+   built. A refusal changes nothing at the source: flush and build it again.
+
    `--split=N` divides the whole hash space, so this baseline fits a source
    that covers `0..=u64::MAX` (the only shard of its map, or of its
    placement leaf). The live map must still state that range on the
@@ -424,10 +432,16 @@ ranges, or mismatched scoring fingerprints fail loudly.
    A child gets whole rows. The document of a row waits for its vector until
    the source has sealed it without one, so a round that ends while a writer
    is between the two records the point before that row, and the next round
-   goes on from there. Rows that have only a vector or only a document keep
-   their place among the others. A round flushes each child once, however
-   often the source sealed. It flushes more often only where rows that lack
-   a part follow rows that have it, because a segment cannot end that way.
+   goes on from there. Each round starts with a flush of the source, though.
+   When every unsealed row there is a document without its vector, the flush
+   seals those documents alone, and the source then refuses their vectors
+   and every later one. Do not start a round while a client is between the
+   two calls of a row and nothing else is unsealed.
+
+   Rows that have only a vector or only a document keep their place among
+   the others. A round flushes each child once, however often the source
+   sealed. It flushes more often only where rows that lack a part follow
+   rows that have it, because a segment cannot end that way.
    When nothing was written since the round read the log, it also compares
    the number of documents, which shows a row whose document is missing.
 
@@ -441,7 +455,9 @@ ranges, or mismatched scoring fingerprints fail loudly.
    one) refuses before anything is frozen. The freeze does not reach a
    client that writes to the source node itself. When such a write lands
    after the final prefix was read, the cutover refuses, releases the freeze
-   and keeps generation 7; stop that client and cut over again:
+   and keeps generation 7; stop that client and cut over again. After a
+   delete or a replacement no further round is accepted, so build the
+   children again from a new baseline (steps 1 to 3):
 
    ```bash
    cargo run --release --example live_reshard -- cutover \

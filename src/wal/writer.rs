@@ -70,11 +70,7 @@ pub fn open_or_create(
     loop {
         let attempt = match latest_gen(wal_dir)? {
             Some((_, gen)) => match read_manifest(&gen) {
-                Ok(m) => {
-                    check_manifest_tables(&m, &fresh)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                    resume_at_durable_point(&gen, m, sealed_rows)
-                }
+                Ok(m) => resume_at_durable_point(&gen, m, &fresh, sealed_rows),
                 Err(e) => Err(e),
             },
             None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()),
@@ -88,11 +84,17 @@ pub fn open_or_create(
     }
 }
 
+/// Resume `gen` for an opener whose own manifest would be `fresh`. The
+/// tables are compared before the cut: a refused opener may be looking at
+/// the log of a running peer, whose last rows are not durable yet.
 fn resume_at_durable_point(
     gen: &Path,
     manifest: WalManifest,
+    fresh: &WalManifest,
     sealed_rows: u64,
 ) -> io::Result<WalWriter> {
+    check_manifest_tables(&manifest, fresh)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let recovery = cut_to_durable_point(gen, &manifest, sealed_rows)?;
     if recovery.dropped > 0 {
         eprintln!(
@@ -234,7 +236,8 @@ impl WalWriter {
     ///
     /// A resumed generation is cut back to the durable point of a catalog
     /// that seals `sealed_rows` rows, as [`open_or_create`] resumes one, so
-    /// this writer knows which of its records are durable.
+    /// this writer knows which of its records are durable. One whose tables
+    /// differ from `manifest`'s is refused and left as it is.
     pub fn create_or_resume(
         wal_dir: &Path,
         sealed_rows: u64,
@@ -273,7 +276,7 @@ impl WalWriter {
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
-                    Ok(m) => return resume_at_durable_point(&dir, m, sealed_rows),
+                    Ok(m) => return resume_at_durable_point(&dir, m, &manifest, sealed_rows),
                     Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                         std::thread::sleep(PEER_CREATE_POLL);
                     }

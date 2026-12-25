@@ -214,9 +214,19 @@ agree on the complete binding. See [empty generation bindings](empty-generation-
 for atomic publication, compaction and old-reader behavior.
 
 All segments in a set must use the same exhaustive, higher-is-better vector
-contract and the same scoring and analysis fingerprints. Positional ranges may
-not overlap. Stable product identity remains in document lineage rather than
-in those generation-local positions.
+contract and the same scoring fingerprint. Positional ranges may not overlap.
+Stable product identity remains in document lineage rather than in those
+generation-local positions.
+
+The segments of a set name one analysis fingerprint for each text field that
+their rows use. A segment without a row that uses the field has the
+fingerprint 0 and agrees with any other, so a shard can start to use a field
+late. Text whose rows named no analyzer has the fingerprint 0 as well, and it
+agrees with no named one: the shard refuses the first row that would mix the
+two. An open reads this from the BM25 image of each segment and refuses a
+`segment.json` that says something else. A release from before this rule
+refuses the whole set as soon as one segment names a fingerprint that another
+one does not, so there is no way back to it for such a shard.
 
 ## Query exactness
 

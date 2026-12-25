@@ -131,6 +131,8 @@ struct Preflight {
     /// The live shard's column tables on the segment layout, given to
     /// the build so every output declares them.
     columns: Option<crate::reshard::ColumnTables>,
+    /// The live shard's positions and sentence layers, for the same reason.
+    layers: crate::reshard::FieldLayers,
     /// Sealed HNSW segments available for donor transplant and join-set
     /// graph merge during compaction.
     hnsw_sources: Option<crate::reshard::HnswCompactionSources>,
