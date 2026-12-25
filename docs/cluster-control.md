@@ -367,8 +367,11 @@ copy of every output itself. A copy that is to go itself does not count.
 The plane takes such a drop back when this no longer holds, and the node
 asks for the plan again before it removes anything. Until then the node
 needs the space for the old copy and the new ones together. The drop of a
-retired copy is taken back too, once no other ready copy of the shard is
-on a node that holds its lease or drains.
+retired copy is listed only while another ready copy of the shard, one that
+is not to go itself, is on a node that holds its lease or drains. A copy
+that becomes the primary again is no longer dropped. `refused_actions`
+names the drops that wait, and each shard that keeps a draining node from
+being emptied because no other active node is there to take a copy.
 
 A drop is refused, and the action stays pending, when the plane still
 lists this node's copy as the shard's primary, or when the shard is

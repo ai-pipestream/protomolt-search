@@ -92,7 +92,6 @@ impl DurableControlPlane {
         shard_id: &str,
     ) -> Result<(), Status> {
         Self::promote_ready_replica(state, shard_id);
-        Self::keep_last_copy(state, shard_id);
         let primary = state
             .replicas
             .values()
@@ -130,7 +129,7 @@ impl DurableControlPlane {
             return;
         }
         let Some(promote) = replicas
-            .iter()
+            .into_iter()
             .filter(|replica| replica.role == StoredRole::Replica)
             .filter(|replica| Self::active_node(state, &replica.node_id))
             .max_by_key(|replica| replica.generation)
@@ -148,30 +147,7 @@ impl DurableControlPlane {
                 StoredRole::Replica
             };
         }
-    }
-
-    /// Take back the removal of a copy that has no ready one beside it on a
-    /// node that is still there. The copy was replaced, but its node can be
-    /// away for long, and the one that replaced it can be lost by then.
-    fn keep_last_copy(state: &mut StoredState, shard_id: &str) {
-        let is_there = |node_id: &str| {
-            let node = state.nodes.get(node_id);
-            node.is_some_and(|node| node.state != StoredNodeState::Expired)
-        };
-        let others: Vec<&str> = state
-            .replicas
-            .values()
-            .filter(|held| held.shard_id == shard_id && held.ready && is_there(&held.node_id))
-            .map(|held| held.node_id.as_str())
-            .collect();
-        let is_last = |action: &StoredAction| {
-            action.kind == PlacementActionKind::DropReplica as i32
-                && action.shard_id == shard_id
-                && others
-                    .iter()
-                    .all(|node_id| *node_id == action.target_node_id)
-        };
-        state.actions.retain(|action| !is_last(action));
+        Self::keep_copy(state, &promote);
     }
 
     /// Queue a replica copy when the shard is under its replication
@@ -206,6 +182,17 @@ impl DurableControlPlane {
             .map(|node| node.capacity.failure_domain.as_str())
             .unwrap_or("");
         let Some(target) = Self::choose_target(state, &excluded, source_domain) else {
+            if primary_state == StoredNodeState::Draining {
+                state.refused.push(StoredRefusal {
+                    shard_id: primary.shard_id.clone(),
+                    kind: PlacementActionKind::CopyReplica as i32,
+                    reason: format!(
+                        "node {:?} cannot be emptied: it serves shard {:?}, and no other active \
+                         node is there to take a copy",
+                        primary.node_id, primary.shard_id
+                    ),
+                });
+            }
             return Ok(());
         };
         Self::push_action(
@@ -280,7 +267,6 @@ impl DurableControlPlane {
             match reserve_split_ranges(state, primary) {
                 Ok(ranges) => child_slot_ranges = ranges,
                 Err(reason) => {
-                    eprintln!("warning: control plane: {reason}");
                     state.refused.push(StoredRefusal {
                         shard_id: primary.shard_id.clone(),
                         kind: kind as i32,

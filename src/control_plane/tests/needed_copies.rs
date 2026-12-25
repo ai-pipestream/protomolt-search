@@ -113,6 +113,23 @@ fn a_node_that_has_copied_every_output_drops_its_old_copy() {
     assert_eq!(split.dropping(), ["b"]);
 }
 
+/// One node has removed its old copy before the other one may, and the plane
+/// still knows of that one.
+#[test]
+fn each_old_copy_goes_in_its_own_time() {
+    let split = Split::new(three_copies());
+    split.copied(&split.b, &split.left);
+    split.copied(&split.b, &split.right);
+    let [removal] = &drops_of(&split.plane, "parent")[..] else {
+        panic!("the copy on b alone");
+    };
+    complete(&split.plane, &split.b, removal.action_id, vec![], 100).unwrap();
+    assert!(split.dropping().is_empty());
+    split.copied(&split.c, &split.left);
+    split.copied(&split.c, &split.right);
+    assert_eq!(split.dropping(), ["c"]);
+}
+
 /// Neither node has every row, and none of the outputs is on three.
 #[test]
 fn halves_on_two_nodes_do_not_stand_in_for_an_old_copy() {
@@ -252,7 +269,7 @@ fn a_removal_from_before_the_split_waits_too() {
 
 /// `a` is away, so `b` has copied its shard, and `a` is to remove its own copy
 /// when it is back. The lease of `b` ends after the other.
-fn moved_away() -> (DurableControlPlane, [NodeLease; 2]) {
+pub(super) fn moved_away() -> (DurableControlPlane, [NodeLease; 2]) {
     let (plane, [a, _]) = planning(ControlPolicy {
         replication_factor: 1,
         ..Default::default()
@@ -270,7 +287,7 @@ fn moved_away() -> (DurableControlPlane, [NodeLease; 2]) {
 
 /// The nodes that are to remove a copy at `now`, once the plane has gone over
 /// its record, and the node of the primary.
-fn removals_at(plane: &DurableControlPlane, now: u64) -> (Vec<String>, String) {
+pub(super) fn removals_at(plane: &DurableControlPlane, now: u64) -> (Vec<String>, String) {
     let (plan, _) = plane.reconcile(false, now).unwrap();
     let kind = PlacementActionKind::DropReplica as i32;
     let removals = plan.actions.into_iter().filter(|one| one.kind == kind);
@@ -296,21 +313,13 @@ fn a_replaced_copy_stays_when_its_replacement_is_lost() {
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
 }
 
-/// A replacement that is not ready, or not there, does not count, and one on a
-/// node that is to be emptied does: its rows are copied before it goes.
+/// A replacement that is not ready does not count.
 #[test]
 fn a_replaced_copy_goes_while_a_ready_one_is_there() {
     let (plane, [a, b]) = moved_away();
     let back = a.expires_unix_ms;
     register(&plane, "a", "http://a", "a", back);
-    let drain = DrainNodeRequest {
-        collection: String::new(),
-        node_id: b.node_id.clone(),
-        lease_token: b.lease_token,
-    };
     let is_to_go = |plane: &DurableControlPlane| removals_at(plane, back).0 == ["a"];
-    assert!(is_to_go(&plane));
-    plane.drain(drain, back).unwrap();
     assert!(is_to_go(&plane));
     let mut broken = replica_state("s0", ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
     broken.ready = false;
