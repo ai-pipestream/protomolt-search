@@ -11,7 +11,9 @@
 //! `PROFILE_DIM`, `PROFILE_QUERIES`, `PROFILE_SHARDS`, `PROFILE_KS`
 //! (comma separated), `PROFILE_ROUTE` (`both`, `unary`, `stream`),
 //! `PROFILE_CLAMP_MIN` (the request's `floor_clamp_min`), `PROFILE_FLOOR_PRUNE`
-//! (`0` asks without floor pruning, as a request that names none does).
+//! (`0` asks without floor pruning, as a request that names none does),
+//! `PROFILE_MODE` (`seeded` for `SEEDED_CAP`, else `LOCAL_ONLY`) and
+//! `PROFILE_WIDEN_ALONE=1` (each shard widens on its own findings).
 //! `cargo test --release --test hnsw stream_profile -- --ignored --nocapture --test-threads=1`
 
 use super::*;
@@ -226,6 +228,8 @@ fn recall_of(ids: &[u64], exact: &HashSet<u64>, k: usize) -> f64 {
 #[derive(Default)]
 struct RunToRun {
     first: Vec<Vec<u64>>,
+    /// Streamed recall of each query, per pass.
+    recall: [Vec<f64>; 2],
     varied: usize,
     rows_changed: usize,
     floors_sent: u64,
@@ -264,11 +268,12 @@ async fn profile_k(
     let filters = RequestFilters {
         floor_prune: prune.then_some(true),
         floor_k: prune.then_some(k as u32),
-        floor_prune_mode: if prune {
-            FloorPruneMode::LocalOnly
-        } else {
-            FloorPruneMode::Unspecified
+        floor_prune_mode: match (prune, std::env::var("PROFILE_MODE").as_deref()) {
+            (false, _) => FloorPruneMode::Unspecified,
+            (true, Ok("seeded")) => FloorPruneMode::SeededCap,
+            (true, _) => FloorPruneMode::LocalOnly,
         },
+        widen_alone: std::env::var("PROFILE_WIDEN_ALONE").as_deref() == Ok("1"),
         floor_clamp_min: std::env::var("PROFILE_CLAMP_MIN")
             .ok()
             .and_then(|v| v.parse().ok()),
@@ -276,13 +281,14 @@ async fn profile_k(
     };
     let (mut unary, mut streamed) = (RouteCase::default(), RouteCase::default());
     let (mut same, mut runs) = (0, RunToRun::default());
+    let exacts: Vec<HashSet<u64>> = data
+        .queries
+        .chunks_exact(data.dim)
+        .map(|q| data.exact_top(q, k).into_iter().map(|(id, _)| id).collect())
+        .collect();
     for pass in 0..2 {
         for (qi, q) in data.queries.chunks_exact(data.dim).enumerate() {
-            let exact: HashSet<u64> = if pass == 1 {
-                data.exact_top(q, k).into_iter().map(|(id, _)| id).collect()
-            } else {
-                HashSet::new()
-            };
+            let exact = &exacts[qi];
             let mut u_ids = Vec::new();
             if route != "stream" {
                 let started = Instant::now();
@@ -293,7 +299,7 @@ async fn profile_k(
                 if pass == 1 {
                     unary.millis.push(started.elapsed().as_secs_f64() * 1e3);
                     u_ids = r.hits.iter().map(|h| h.vector_id).collect();
-                    let recall = recall_of(&u_ids, &exact, k);
+                    let recall = recall_of(&u_ids, exact, k);
                     unary.recall += recall;
                     unary.per_query.push(recall);
                 }
@@ -307,9 +313,10 @@ async fn profile_k(
                 let ms = started.elapsed().as_secs_f64() * 1e3;
                 let s_ids: Vec<u64> = r.hits.iter().map(|h| h.vector_id).collect();
                 runs.note(pass, qi, &s_ids, &r);
+                runs.recall[pass].push(recall_of(&s_ids, exact, k));
                 if pass == 1 {
                     streamed.millis.push(ms);
-                    let recall = recall_of(&s_ids, &exact, k);
+                    let recall = recall_of(&s_ids, exact, k);
                     streamed.recall += recall;
                     streamed.per_query.push(recall);
                     streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
@@ -347,6 +354,28 @@ fn print_k(
             runs.rows_changed as f64 / queries_n as f64,
             runs.floors_sent as f64 / queries_n as f64,
             runs.max_shard as f64 / queries_n as f64,
+        );
+        let [first, second] = &runs.recall;
+        let moved: Vec<f64> = first
+            .iter()
+            .zip(second)
+            .map(|(a, b)| (a - b).abs())
+            .collect();
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let worst = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(f64::total_cmp);
+            let tenth = (v.len() / 10).max(1).min(v.len());
+            mean(&v[..tenth])
+        };
+        println!(
+            "streamed recall by pass: {:.4} / {:.4}, worst 10% {:.4} / {:.4}; per query moved {:.4} on average, {:.4} at most",
+            mean(first),
+            mean(second),
+            worst(first),
+            worst(second),
+            mean(&moved),
+            moved.iter().copied().fold(0.0, f64::max),
         );
     }
     if route == "both" {
