@@ -401,7 +401,8 @@ service NodeService {
   // minutes, not seconds. Refuses by name when the shard has no WAL and
   // its catalog does not qualify for compaction from its sealed segments,
   // the log carries unclocked records, a compaction or bulk BM25 build
-  // is already running, or the work directory is not empty. A row caught
+  // is already running, or the work directory is in use or holds files that
+  // no compaction of this shard left. A row caught
   // between AddDocuments and AddVectors also refuses by name
   // (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
   // boundary, and a shard without a WAL needs one at every later seal of
@@ -1269,10 +1270,12 @@ message ApplyWalBindingResponse {
 
 message CompactShardRequest {
   // Scratch directory for the build. Empty = `<index path>.compact`,
-  // beside the index. Must be empty (or absent) and on the same
+  // beside the index. Must be empty, absent or left by an
+  // earlier compaction of this shard (which this one clears), and on the same
   // filesystem as the index: the finished generation is renamed into
-  // place, never copied. Removed on success; left for inspection on
-  // failure, and a retry then refuses it by name.
+  // place, never copied. Removed on success and when the run
+  // stops before its commit marker; left for inspection after a later
+  // failure, until the next compaction clears it.
   string work_dir = 1;
   // The tail loop keeps applying the live log to the shadow with no
   // lock held until a pass consumes fewer than this many records, then
