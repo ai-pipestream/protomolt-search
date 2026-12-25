@@ -369,6 +369,10 @@ pub struct Config {
     /// to scan (`--scan-memory-bytes`), over all its shards; unset is half
     /// of the memory the process may use.
     pub scan_memory_bytes: Option<u64>,
+    /// Memory this process may spend on rows in no segment yet
+    /// (`--write-memory-bytes`), over all its shards; unset is a quarter of
+    /// the memory the process may use.
+    pub write_memory_bytes: Option<u64>,
     /// Documents per vocabulary window before automatic rollover (only
     /// relevant to shards with `vocab` enabled).
     pub vocab_window_docs: u64,

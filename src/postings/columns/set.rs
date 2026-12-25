@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::heap;
 use super::map_stores::{MapFacetStore, MapNumericStore};
 use super::metadata::{binding_entry_size, derived_entry_size, StoredBinding, StoredDerived};
 use super::stores::{
@@ -104,6 +105,8 @@ pub(in crate::postings) struct ColumnSet {
     pub(in crate::postings) vector_spans: Vec<VectorSpanStore>,
     pub(in crate::postings) binding: Option<StoredBinding>,
     pub(in crate::postings) derived: Option<StoredDerived>,
+    /// Heap bytes of the dictionary values and map entries set so far.
+    pub(in crate::postings) entry_bytes: u64,
 }
 
 impl ColumnSet {
@@ -293,7 +296,10 @@ impl ColumnSet {
     }
 
     pub(in crate::postings) fn set_facet(&mut self, fi: usize, doc_id: u32, value: &str) {
-        self.facets[fi].set(doc_id, value);
+        let column = &mut self.facets[fi];
+        let known = column.dict.len();
+        column.set(doc_id, value);
+        self.entry_bytes += heap::interned(known, column.dict.len(), value);
     }
 
     pub(in crate::postings) fn set_numeric(&mut self, ni: usize, doc_id: u32, value: f64) {
@@ -329,7 +335,13 @@ impl ColumnSet {
         key: &str,
         value: &str,
     ) {
-        self.map_facets[ci].set(doc_id, key, value);
+        let column = &mut self.map_facets[ci];
+        let (keys, values) = (column.keys.len(), column.values.len());
+        let held = heap::row(&column.pairs, doc_id);
+        column.set(doc_id, key, value);
+        self.entry_bytes += heap::interned(keys, column.keys.len(), key)
+            + heap::interned(values, column.values.len(), value)
+            + (heap::row(&column.pairs, doc_id) - held);
     }
 
     pub(in crate::postings) fn set_map_numeric(
@@ -339,7 +351,12 @@ impl ColumnSet {
         key: &str,
         value: f64,
     ) {
-        self.map_numerics[ci].set(doc_id, key, value);
+        let column = &mut self.map_numerics[ci];
+        let keys = column.keys.len();
+        let held = heap::row(&column.pairs, doc_id);
+        column.set(doc_id, key, value);
+        self.entry_bytes += heap::interned(keys, column.keys.len(), key)
+            + (heap::row(&column.pairs, doc_id) - held);
     }
 
     pub(in crate::postings) fn set_map_integer(
@@ -350,7 +367,9 @@ impl ColumnSet {
         key: &str,
         value: i64,
     ) -> io::Result<()> {
-        set_integer_map_entry(&mut self.map_integers, n_slots, ci, doc_id, key, value)
+        let columns = &mut self.map_integers;
+        self.entry_bytes += set_integer_map_entry(columns, n_slots, ci, doc_id, key, value)?;
+        Ok(())
     }
 
     pub(in crate::postings) fn set_map_unsigned_integer(
@@ -361,14 +380,9 @@ impl ColumnSet {
         key: &str,
         value: u64,
     ) -> io::Result<()> {
-        set_integer_map_entry(
-            &mut self.map_unsigned_integers,
-            n_slots,
-            ci,
-            doc_id,
-            key,
-            value,
-        )
+        let columns = &mut self.map_unsigned_integers;
+        self.entry_bytes += set_integer_map_entry(columns, n_slots, ci, doc_id, key, value)?;
+        Ok(())
     }
 
     pub(in crate::postings) fn facet_dictionary_sorted(&self, fi: usize) -> bool {
@@ -380,6 +394,7 @@ impl ColumnSet {
     }
 }
 
+/// Set one entry; returns the heap bytes it took.
 fn set_integer_map_entry<T: crate::integer_map::Integer>(
     columns: &mut [crate::integer_map::Store<T>],
     n_slots: usize,
@@ -387,20 +402,20 @@ fn set_integer_map_entry<T: crate::integer_map::Integer>(
     doc_id: u32,
     key: &str,
     value: T,
-) -> io::Result<()> {
+) -> io::Result<u64> {
     if doc_id as usize >= n_slots {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "integer map document slot does not exist",
         ));
     }
-    columns
-        .get_mut(ci)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "integer map column does not exist",
-            )
-        })?
-        .set(doc_id, key, value)
+    let column = columns.get_mut(ci).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "integer map column does not exist",
+        )
+    })?;
+    let (keys, held) = (column.keys.len(), column.row_bytes(doc_id));
+    column.set(doc_id, key, value)?;
+    Ok(heap::interned(keys, column.keys.len(), key) + (column.row_bytes(doc_id) - held))
 }

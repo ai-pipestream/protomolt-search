@@ -7,7 +7,7 @@ pub(in crate::node) fn node_knobs(config: &NodeConfig) -> crate::diagnostics::Kn
     use crate::diagnostics::{Knobs, NodeKnobValues};
     let process = format!("node:{}", config.slot_offset);
     let mut fixed = core_fixed_knobs(config);
-    fixed.extend(shared_memory_fixed_knobs(config));
+    fixed.extend(storage_fixed_knobs(config));
     fixed.extend(shard_and_placement_fixed_knobs(config));
     Knobs::node(
         process,
@@ -63,18 +63,6 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             description: "Processor lanes for exact scoring (--rerank-parallel).",
         },
         FixedKnob {
-            name: "vector_mmap",
-            kind: KnobKind::Bool,
-            value: config.vector_mmap.to_string(),
-            description: "Serve sealed vector images through a memory map (--vector-mmap).",
-        },
-        FixedKnob {
-            name: "seal_tail_docs",
-            kind: KnobKind::Int,
-            value: config.seal_tail_docs.to_string(),
-            description: "Rows that seal the tail into a segment (--seal-tail-docs).",
-        },
-        FixedKnob {
             name: "bit_width",
             kind: KnobKind::Int,
             value: config.bit_width.to_string(),
@@ -89,11 +77,24 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
     ]
 }
 
-/// The memory limits that the shards of a process share.
-fn shared_memory_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
+fn storage_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
     use crate::diagnostics::FixedKnob;
     use crate::pb::KnobKind;
+    let limit = |bytes: Option<u64>| bytes.map_or("unlimited".to_string(), |b| b.to_string());
     vec![
+        FixedKnob {
+            name: "vector_mmap",
+            kind: KnobKind::Bool,
+            value: config.vector_mmap.to_string(),
+            description: "Serve sealed vector images through a memory map (--vector-mmap).",
+        },
+        FixedKnob {
+            name: "scan_memory_bytes",
+            kind: KnobKind::String,
+            value: limit(config.scan_memory.limit_bytes()),
+            description: "Memory for keeping sealed vectors ready to scan, for the whole \
+                          process (--scan-memory-bytes).",
+        },
         FixedKnob {
             name: "stream_backlog_bytes",
             kind: KnobKind::Int,
@@ -102,14 +103,17 @@ fn shared_memory_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::Fix
                           read (--stream-backlog-mib).",
         },
         FixedKnob {
-            name: "scan_memory_bytes",
+            name: "write_memory_bytes",
             kind: KnobKind::String,
-            value: config
-                .scan_memory
-                .limit_bytes()
-                .map_or_else(|| "unlimited".to_string(), |bytes| bytes.to_string()),
-            description: "Memory for keeping sealed vectors ready to scan, for the whole \
-                          process (--scan-memory-bytes).",
+            value: limit(config.write_memory.limit_bytes()),
+            description: "Memory for rows in no segment yet, for the whole process \
+                          (--write-memory-bytes).",
+        },
+        FixedKnob {
+            name: "seal_tail_docs",
+            kind: KnobKind::Int,
+            value: config.seal_tail_docs.to_string(),
+            description: "Rows that seal the tail into a segment (--seal-tail-docs).",
         },
     ]
 }

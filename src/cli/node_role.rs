@@ -6,7 +6,6 @@ use std::sync::Arc;
 use pipestream_search::config::{Config, ShardConfig};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::node_agent::{restore_split_fence, ServedShard};
-use pipestream_search::vector::ScanMemory;
 use tokio::net::TcpListener;
 
 use super::demo::load_demo_index;
@@ -24,18 +23,15 @@ pub(super) struct NodeShards {
 }
 
 /// The node configuration of one configured shard.
-fn shard_node_config(
-    cfg: &Config,
-    shard: &ShardConfig,
-    scan_memory: &ScanMemory,
-    turbo_handshake: Option<&turbo_client::IndexGenerationHandshake>,
-) -> NodeConfig {
+fn shard_node_config(startup: &Startup<'_>, shard: &ShardConfig) -> NodeConfig {
+    let cfg = startup.cfg;
     NodeConfig {
         max_k: cfg.max_k,
         collection: shard.collection.clone(),
         udp_hmac_key: cfg.udp_hmac_key.clone(),
         vector_mmap: cfg.vector_mmap,
-        scan_memory: scan_memory.clone(),
+        scan_memory: startup.scan_memory.clone(),
+        write_memory: startup.write_memory.clone(),
         seal_tail_docs: cfg.seal_tail_docs,
         vector_backend: shard.vector_backend.clone(),
         vector_field: shard.vector_field.clone(),
@@ -78,7 +74,7 @@ fn shard_node_config(
         position_fields: cfg.position_fields.clone(),
         bigram_fields: cfg.bigram_fields.clone(),
         sentence_fields: cfg.sentence_fields.clone(),
-        turbo_handshake: turbo_handshake.cloned(),
+        turbo_handshake: startup.turbo_handshake.clone(),
         matryoshka_prefix_dims: cfg
             .turbo_matryoshka_dims
             .iter()
@@ -95,12 +91,7 @@ fn open_shard_node(
     shard: &ShardConfig,
 ) -> Result<NodeServiceImpl, Box<dyn std::error::Error>> {
     let cfg = startup.cfg;
-    let node_config = shard_node_config(
-        cfg,
-        shard,
-        &startup.scan_memory,
-        startup.turbo_handshake.as_ref(),
-    );
+    let node_config = shard_node_config(startup, shard);
     let mut node = if let Some(demo) = shard.demo {
         let index = load_demo_index(demo, &shard.vector_backend)?;
         NodeServiceImpl::new(Some(index), node_config)
@@ -205,8 +196,17 @@ mod tests {
         ];
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let cfg = pipestream_search::config::parse(&args).unwrap();
-        let scans = ScanMemory::default();
-        let of_shard = || shard_node_config(&cfg, &cfg.shards[0], &scans, None).stream_backlog;
+        let startup = Startup {
+            cfg: &cfg,
+            phrase_index: None,
+            turbo_handshake: None,
+            shutdown_rx: tokio::sync::watch::channel(false).1,
+            advertise: None,
+            flush_notify: Arc::default(),
+            scan_memory: Default::default(),
+            write_memory: Default::default(),
+        };
+        let of_shard = || shard_node_config(&startup, &cfg.shards[0]).stream_backlog;
         assert_eq!(of_shard().limit(), 7 * 1024 * 1024);
         assert!(of_shard() == of_shard() && of_shard() == cfg.stream_backlog);
         assert!(of_shard() != Default::default());
