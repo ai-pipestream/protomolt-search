@@ -57,14 +57,45 @@ impl NodeAgent {
     }
 
     /// The plane takes a removal back when it needs the copy again, and the
-    /// plan of this round can be as old as the copies made in it.
+    /// plan of this round can be as old as the copies made in it. The plane may
+    /// also have the removal listed because of other copies on this node.
     async fn drop_if_still_listed(&self, action: &PlacementAction) -> Result<(), String> {
         let plan = self.plan().await?;
         let mut listed = plan.actions.iter();
         if !listed.any(|listed| listed.action_id == action.action_id) {
             return Ok(());
         }
+        if let Some(copy) = self.not_ready_after_all(&action.shard_id, &plan).await? {
+            return Err(format!(
+                "shard {:?} is not removed yet: the plane counts on the copy of {copy:?} here, \
+                 which is not ready",
+                action.shard_id
+            ));
+        }
         self.execute_drop(action, &plan).await
+    }
+
+    /// A shard other than `shard_id` whose copy here is ready for the plane and
+    /// not in fact, if there is one.
+    async fn not_ready_after_all(
+        &self,
+        shard_id: &str,
+        plan: &ClusterPlan,
+    ) -> Result<Option<String>, String> {
+        let node_id = &self.inner.config.node_id;
+        for copy in plan.replicas.iter().filter(|it| &it.node_id == node_id) {
+            if !copy.ready || copy.shard_id == shard_id {
+                continue;
+            }
+            let state = match self.served(&copy.shard_id) {
+                Some(shard) => self.replica_state(&shard, plan).await?,
+                None => None,
+            };
+            if !state.is_some_and(|state| state.ready) {
+                return Ok(Some(copy.shard_id.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// An action this worker does not handle stays pending; it is logged
