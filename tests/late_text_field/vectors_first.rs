@@ -178,8 +178,7 @@ async fn pair(directory: &Path) -> ([Client; 2], ReplicaCursor) {
     let cursor = ReplicaCursor {
         primary,
         replica,
-        wal_generation: 0,
-        clock: 0,
+        ..Default::default()
     };
     ([source, copy], cursor)
 }

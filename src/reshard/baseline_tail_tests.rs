@@ -183,7 +183,7 @@ impl Source {
             addr: self.addr.clone(),
             hash_lo: 0,
             hash_hi: u64::MAX,
-            cutoff: baseline.source_cutoffs[0],
+            cutoff: baseline.source_cutoffs[0].clone(),
         };
         initialize_live_reshard(source, 1, 2, children)
             .await
