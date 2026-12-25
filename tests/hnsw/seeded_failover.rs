@@ -349,3 +349,50 @@ async fn a_racing_replica_that_wins_and_breaks_costs_an_unseeded_search_no_row()
         }
     }
 }
+
+/// Without a race: shard 1's primary sends its rows and breaks at its
+/// summary, and the replica's walk under the floor they raised may miss some
+/// of its own. The pass runs again with the replica asked first, so the
+/// answer is the one the replica gives when the primary sends nothing at all,
+/// also for a request that refuses a partial one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_primary_that_breaks_at_its_summary_costs_an_unseeded_search_no_row() {
+    let copies = start().await;
+    let ask = |k: u32, vector: Vec<f32>, strict: bool| {
+        let request = SearchRequest {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            k,
+            vector,
+            floor_prune: Some(true),
+            allow_partial_results: Some(!strict),
+            ..Default::default()
+        };
+        let coordinator = copies.coordinator.clone();
+        async move {
+            let told = coordinator.search(Request::new(request)).await;
+            told.unwrap().into_inner()
+        }
+    };
+    let scores = |told: &SearchResponse| -> Vec<u32> {
+        told.hits.iter().map(|hit| hit.score.to_bits()).collect()
+    };
+    let failover = QueryIssueReason::ReplicaFailover as i32;
+    for query in unit_vectors(24, fixtures::DIM, 0x5EED_FA17).chunks(fixtures::DIM) {
+        for (k, strict) in [(10, false), (50, true)] {
+            copies.primary.refuse("StreamSearch", Code::Unavailable);
+            let well = ask(k, query.to_vec(), strict).await;
+            copies.primary.heal();
+            copies.primary.rows_then_fail(Code::Unavailable);
+            let told = ask(k, query.to_vec(), strict).await;
+            copies.primary.heal();
+            assert_eq!(scores(&told), scores(&well), "k {k}");
+            assert_eq!(told.status, QueryStatus::Warn as i32, "k {k}");
+            let reasons = issues(&told)
+                .iter()
+                .map(|issue| issue.0)
+                .collect::<Vec<_>>();
+            assert_eq!(reasons, [failover], "k {k}");
+        }
+    }
+}

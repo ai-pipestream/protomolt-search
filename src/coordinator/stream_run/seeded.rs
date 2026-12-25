@@ -6,6 +6,7 @@
 //! seed's.
 
 use super::*;
+use crate::coordinator::stream_transport::shard_failure;
 use crate::coordinator::vector_fanout::{CopiesAsked, Leg as Copy, Seed, ShardDone, VectorAsk};
 use crate::pb::{FloorPruneMode, QueryStage};
 
@@ -86,18 +87,35 @@ impl StreamRun<'_> {
         })
     }
 
-    /// Whether the answer is short because a replica won a shard's race,
-    /// raised the floor with its rows and broke: the primary answered in
-    /// its place, and a graph walk under that floor may miss rows it holds.
-    /// Without the race the primary would have answered alone, in full.
-    pub(super) fn short_by_a_broken_replica(&self) -> bool {
+    /// The first shard whose other copy answered it in full after rows of
+    /// the copy asked before had raised the floor, when the answer is short:
+    /// a graph walk under that floor may miss rows its own copy holds. Had
+    /// the failed copy never sent any, the answer would be whole.
+    pub(super) fn short_by_dropped_rows(&self) -> Option<usize> {
         let completion = &self.completion;
-        let given_back = (0..completion.summaries.len()).any(|shard| {
-            completion.summaries[shard].is_some()
-                && completion.pruned_with[shard]
-                && !completion.by_replica[shard]
-        });
-        given_back && self.collector.hits_from(self.shared_floor()) < self.query.k as usize
+        let shard = (0..completion.summaries.len())
+            .find(|&shard| completion.summaries[shard].is_some() && completion.pruned_with[shard]);
+        shard.filter(|_| self.collector.hits_from(self.shared_floor()) < self.query.k as usize)
+    }
+
+    /// Refuse an answer that a second pass left short as well, when the
+    /// request takes no partial one, with the error of the copy that broke.
+    pub(super) fn refuse_short(&self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        if coordinator.fanout_terms().allows_partial() {
+            return Ok(());
+        }
+        let Some(shard) = self.short_by_dropped_rows() else {
+            return Ok(());
+        };
+        let given_up = &self.completion.failed_over[shard];
+        let error = given_up
+            .as_ref()
+            .or(self.completion.replica_error[shard].as_ref());
+        let error = error.map_or_else(
+            || Status::unavailable("a copy failed after its rows had raised the floor"),
+            Status::clone,
+        );
+        Err(shard_failure(shard, &error))
     }
 
     /// Drop a collected run whose rows the answer cannot use, and close its
