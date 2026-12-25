@@ -154,6 +154,24 @@ async fn an_idle_stream_of_a_client_leaves_its_place_in_a_copy() {
     }
 }
 
+/// A failed publication closes a shard for new streams alone, and one that was
+/// open goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_of_a_client_ends_in_a_copy_that_another_fence_had_closed() {
+    for call in ["AddDocuments", "AddVectors", "IngestMapped"] {
+        let dir = directory(&format!("closed-before-{call}"));
+        let served = source(&dir).await;
+        let client = NodeServiceClient::connect(served.addr).await.unwrap();
+        let writer = Writer::open(&client, call, false).await;
+        served.node.fence_ingest("a publication failed".to_string());
+        served.node.fence_clients(REASON.to_string());
+        let ended = tokio::time::timeout(HANG, writer.call).await;
+        let ended = ended.unwrap_or_else(|_| panic!("{call} is still open"));
+        assert_refused_by_a_copy(ended.unwrap(), call);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// The agent closes the copy again on every tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_of_the_catch_up_goes_on_in_a_copy() {
