@@ -327,13 +327,13 @@ impl NodeAgent {
         let source = node_health(&split.source.addr).await?;
         let live = split.state.live.as_ref();
         let refusal = if let Some(awaited) = split.source.node.awaited_part() {
-            let (there, awaited, or) = match awaited {
-                RowPart::Vector => ("document", "vector", " or a Flush call says that none does"),
-                RowPart::Document => ("vector", "document", ""),
+            let (there, awaited) = match awaited {
+                RowPart::Vector => ("document", "vector"),
+                RowPart::Document => ("vector", "document"),
             };
             format!(
                 "a {there} of the source {shard:?} has no {awaited} yet, so its ingest stays \
-                 open until it comes{or}; continuing next tick"
+                 open; continuing next tick"
             )
         } else if source.deleted_docs != 0 {
             format!(
