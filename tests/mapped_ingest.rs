@@ -97,14 +97,20 @@ mod chunked_opinions;
 mod columns_restart_and_timestamps;
 #[path = "mapped_ingest/embedding_binding.rs"]
 mod embedding_binding;
+#[path = "mapped_ingest/install_without_rows.rs"]
+mod install_without_rows;
 #[path = "mapped_ingest/live_and_replay_reshard.rs"]
 mod live_and_replay_reshard;
 #[path = "mapped_ingest/live_reshard_empty_child.rs"]
 mod live_reshard_empty_child;
+#[path = "mapped_ingest/live_reshard_large_document.rs"]
+mod live_reshard_large_document;
 #[path = "mapped_ingest/live_reshard_late_bind.rs"]
 mod live_reshard_late_bind;
 #[path = "mapped_ingest/live_reshard_sub_range.rs"]
 mod live_reshard_sub_range;
+#[path = "mapped_ingest/live_reshard_vectors_only_child.rs"]
+mod live_reshard_vectors_only_child;
 #[path = "mapped_ingest/planes_and_refusals.rs"]
 mod planes_and_refusals;
 #[path = "mapped_ingest/replication_and_routing.rs"]
@@ -113,6 +119,8 @@ mod replication_and_routing;
 mod topology_freeze;
 #[path = "mapped_ingest/vector_bindings_and_compaction.rs"]
 mod vector_bindings_and_compaction;
+#[path = "mapped_ingest/vectors_after_documents.rs"]
+mod vectors_after_documents;
 #[path = "mapped_ingest/wire_boundaries_and_utf8.rs"]
 mod wire_boundaries_and_utf8;
 #[path = "mapped_ingest/wrong_shard.rs"]

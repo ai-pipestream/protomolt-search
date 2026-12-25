@@ -106,7 +106,7 @@ async fn split_ready(dir: &std::path::Path, data_dir: &std::path::Path, collecti
     }
 }
 
-async fn control_for(
+pub(super) async fn control_for(
     dir: &std::path::Path,
     collection: &str,
     coordinator: &CoordinatorServiceImpl,

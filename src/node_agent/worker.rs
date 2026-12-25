@@ -10,13 +10,18 @@ use super::host::node_health;
 use super::NodeAgent;
 
 impl NodeAgent {
-    /// One worker pass: read the plan, execute the actions assigned to
-    /// this node in order, and keep placed replicas caught up. Every
-    /// action runs even after one fails; the first failure is returned.
+    /// One worker pass: read the plan, end or reopen what earlier splits left,
+    /// execute the actions assigned to this node in order, and keep placed
+    /// replicas caught up. Every action runs even after one fails; the first
+    /// failure is returned.
     pub async fn run_once(&self) -> Result<(), String> {
         let plan = self.plan().await?;
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
+        if let Err(error) = self.settle_splits(&plan).await {
+            eprintln!("node {node_id:?}: {error}");
+            first_error.get_or_insert(error);
+        }
         for action in plan
             .actions
             .iter()
@@ -42,13 +47,24 @@ impl NodeAgent {
     async fn execute(&self, action: &PlacementAction, plan: &ClusterPlan) -> Result<(), String> {
         match PlacementActionKind::try_from(action.kind) {
             Ok(PlacementActionKind::CopyReplica) => self.execute_copy(action, plan).await,
-            Ok(PlacementActionKind::DropReplica) => self.execute_drop(action, plan).await,
+            Ok(PlacementActionKind::DropReplica) => self.drop_if_still_listed(action).await,
             Ok(PlacementActionKind::SplitShard) => self.execute_split(action, plan).await,
             other => {
                 self.log_unhandled(action, other.ok());
                 Ok(())
             }
         }
+    }
+
+    /// The plane takes a removal back when it needs the copy again, and the
+    /// plan of this round can be as old as the copies made in it.
+    async fn drop_if_still_listed(&self, action: &PlacementAction) -> Result<(), String> {
+        let plan = self.plan().await?;
+        let mut listed = plan.actions.iter();
+        if !listed.any(|listed| listed.action_id == action.action_id) {
+            return Ok(());
+        }
+        self.execute_drop(action, &plan).await
     }
 
     /// An action this worker does not handle stays pending; it is logged

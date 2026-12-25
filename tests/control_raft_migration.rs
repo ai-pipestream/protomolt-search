@@ -19,6 +19,8 @@ mod inflight;
 mod leader_loss;
 #[path = "control_raft_migration/replace.rs"]
 mod replace;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,6 +42,7 @@ use pipestream_search::pb::{
 use pipestream_search::relay::MapSource;
 use pipestream_search::source_authority::AuthorityMapSource;
 use raft_kit::Voters;
+use turns::serial;
 
 use cold::restart_from_cold;
 use control_adversarial::kit::scratch::scratch_path;
@@ -341,6 +344,7 @@ async fn install_fleet_map(
 /// depends on a write finishing inside a real-time lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_fleet_map_installs_into_a_group_that_survives_the_exercise() {
+    let _serial = serial();
     mark("start");
     let config = {
         let mut config = raft_kit::host_config();

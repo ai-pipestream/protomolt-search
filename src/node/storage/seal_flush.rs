@@ -46,18 +46,29 @@ fn persisted_provider(guard: &ShardState) -> Result<Option<&SegmentedProvider>, 
     }
 }
 
+/// Refuse to seal while the shard's vectors are outside its catalog: the
+/// segment would hold the documents alone and could never take the vectors.
+pub(super) fn check_vectors_can_seal(guard: &ShardState) -> Result<(), Status> {
+    if matches!(guard.bm25, Some(Bm25Shard::Segmented(_))) {
+        persisted_provider(guard)?;
+    }
+    Ok(())
+}
+
 /// With no rows, no sealed image carries the provider state: persist the
-/// empty tail so reopening without WAL retains its dimension and
-/// calibration, including after full compaction.
-fn write_empty_tail(guard: &ShardState, vector_path: &Path) -> Result<(), Status> {
+/// empty tail, and the same over rows of documents alone, so a reopen
+/// retains its dimension and calibration, also after a compaction that
+/// left no row.
+fn write_empty_tail(guard: &mut ShardState, vector_path: &Path) -> Result<(), Status> {
+    let mut image = std::mem::take(&mut guard.empty_image);
     if let Some(provider) = persisted_provider(guard)? {
-        if provider.tail().is_empty() && guard.index.as_ref().is_some_and(VectorIndex::is_empty) {
-            provider
-                .tail()
-                .write(vector_path)
-                .map_err(|e| Status::internal(format!("write {}: {e}", vector_path.display())))?;
+        let set = provider.snapshot();
+        let sealed_vectors = (0..set.len()).any(|i| set.vector(i).is_some());
+        if provider.tail().is_empty() && !sealed_vectors {
+            image.keep(provider.tail(), vector_path)?;
         }
     }
+    guard.empty_image = image;
     Ok(())
 }
 
@@ -80,26 +91,6 @@ fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
         .map_err(|error| Status::internal(format!("sealed exact-vector view: {error}")))?;
     guard.exact_vectors = Some(exact);
     Ok(())
-}
-
-/// The durable row prefix: rows the sealed catalog owns, never the
-/// volatile heap tail. A frozen-but-unpublished part is not durable
-/// either, so its base bounds the prefix while one exists.
-fn sealed_rows(guard: &ShardState) -> u64 {
-    match guard.bm25.as_ref() {
-        Some(Bm25Shard::Segmented(shard)) => u64::from(
-            shard
-                .frozen()
-                .map_or_else(|| shard.tail_base(), |(base, _, _)| base),
-        ),
-        _ => match guard.index.as_ref().and_then(VectorIndex::as_segmented) {
-            Some(provider) => provider
-                .frozen()
-                .map_or_else(|| provider.tail_base(), |(base, _, _)| base)
-                as u64,
-            None => physical_rows(guard),
-        },
-    }
 }
 
 /// Write the tombstones over the sealed prefix only. Sizing the file to
@@ -195,7 +186,7 @@ impl NodeServiceImpl {
         };
         let (generation, acknowledged) = self.sync_wal_before_images()?;
         #[cfg(test)]
-        segment_staging_hook::run_in_flush(Point::FlushSynced, self, &config_path)?;
+        segment_staging_hook::run_in_call(Point::FlushSynced, self, &config_path)?;
         // The seal writes its segment with the lock free (see `seal_tail`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
@@ -206,7 +197,7 @@ impl NodeServiceImpl {
             sealed |= self.seal_tail_with(mode)?;
         }
         #[cfg(test)]
-        segment_staging_hook::run_in_flush(Point::FlushSealed, self, &config_path)?;
+        segment_staging_hook::run_in_call(Point::FlushSealed, self, &config_path)?;
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         // The seal checked under a lock it has since dropped; a cutover may
@@ -220,7 +211,7 @@ impl NodeServiceImpl {
         // covers them; the check then sees the store the shard serves.
         adopt_sealed_exact_vectors(&mut guard)?;
         check_exact_sidecar_shape(&guard)?;
-        write_empty_tail(&guard, &config_path)?;
+        write_empty_tail(&mut guard, &config_path)?;
         let (clear, rows) = (tail_is_clear(&guard), sealed_rows(&guard));
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
         refuse_a_stranded_tombstone(&guard, mode, acknowledged)?;

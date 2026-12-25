@@ -48,20 +48,18 @@ fn parent_bytes(rows: &[(u64, f32, u64)]) -> Vec<u8> {
 #[test]
 fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
     let mut rows = RowCollector::new(2, false);
-    let update = rows
-        .batch(1, &row_batch(&[(8, -2.0), (9, -3.0)]), 2)
-        .unwrap();
+    let update = rows.batch(1, row_batch(&[(8, -2.0), (9, -3.0)])).unwrap();
     assert!(update.full);
     assert_eq!(update.kth, Some(-3.0));
-    rows.batch(0, &row_batch(&[(4, -3.0)]), 2).unwrap();
+    rows.batch(0, row_batch(&[(4, -3.0)])).unwrap();
     // A duplicate cannot rewrite the score or evict a different row.
-    let duplicate = rows.batch(0, &row_batch(&[(4, 100.0)]), 2).unwrap();
+    let duplicate = rows.batch(0, row_batch(&[(4, 100.0)])).unwrap();
     assert_eq!(duplicate.kth, Some(-3.0));
-    let (hits, identities) = rows.finish();
-    assert!(identities.is_empty());
+    let held = rows.finish();
+    assert!(held.iter().all(|row| row.identity.is_none()));
     assert_eq!(
-        hits.iter()
-            .map(|h| (h.shard, h.vector_id, h.score))
+        held.iter()
+            .map(|row| (row.hit.shard, row.hit.vector_id, row.hit.score))
             .collect::<Vec<_>>(),
         vec![(1, 8, -2.0), (0, 4, -3.0)]
     );
@@ -70,49 +68,49 @@ fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
 #[test]
 fn repeated_copies_of_one_row_neither_fill_the_heap_nor_publish_a_floor() {
     let mut rows = RowCollector::new(4, false);
-    let spam = rows.batch(0, &row_batch(&[(42, 100.0); 8]), 4).unwrap();
+    let spam = rows.batch(0, row_batch(&[(42, 100.0); 8])).unwrap();
     assert!(!spam.full);
     assert_eq!(spam.kth, None);
     let mut completion = StreamCompletion::new(2, |_| None, None);
     assert!(completion.batch(spam).is_none());
     assert_eq!(completion.floors_sent, 0);
-    assert_eq!(rows.finish().0.len(), 1);
+    assert_eq!(rows.finish().len(), 1);
 }
 
 #[test]
 fn a_held_row_keeps_the_identity_it_arrived_with_and_a_dropped_row_gives_it_up() {
     let mut rows = RowCollector::new(2, true);
     let first = identified_batch(&[(8, 0.5, b"doc-8"), (9, 0.4, b""), (7, 0.3, b"doc-7")]);
-    rows.batch(1, &first, 2).unwrap();
+    rows.batch(1, first).unwrap();
     // A better row from another shard evicts row 9, the worst one held.
-    rows.batch(0, &identified_batch(&[(3, 0.9, b"doc-3")]), 2)
+    rows.batch(0, identified_batch(&[(3, 0.9, b"doc-3")]))
         .unwrap();
-    let (hits, identities) = rows.finish();
+    let held = rows.finish().into_iter();
+    let held: Vec<_> = held
+        .map(|row| (row.hit.shard, row.hit.vector_id, row.identity))
+        .collect();
     assert_eq!(
-        hits.iter()
-            .map(|h| (h.shard, h.vector_id))
-            .collect::<Vec<_>>(),
-        vec![(0, 3), (1, 8)]
+        held,
+        vec![
+            (0, 3, Some(Box::new(identity(b"doc-3")))),
+            (1, 8, Some(Box::new(identity(b"doc-8"))))
+        ]
     );
-    assert_eq!(identities.len(), 2, "only held rows keep an identity");
-    assert_eq!(identities[&(0, 3)], Some(identity(b"doc-3")));
-    assert_eq!(identities[&(1, 8)], Some(identity(b"doc-8")));
 }
 
 #[test]
 fn a_row_without_an_imported_identity_is_held_as_having_none() {
     let mut rows = RowCollector::new(2, true);
-    rows.batch(0, &identified_batch(&[(5, 0.5, b"")]), 2)
-        .unwrap();
-    let (_, identities) = rows.finish();
-    assert_eq!(identities[&(0, 5)], None);
+    rows.batch(0, identified_batch(&[(5, 0.5, b"")])).unwrap();
+    let held = rows.finish();
+    assert_eq!((held.len(), &held[0].identity), (1, &None));
 }
 
 #[test]
 fn a_batch_must_carry_one_identity_per_row_exactly_when_the_stream_asked_for_them() {
     let mut inline = RowCollector::new(2, true);
     let refused = |result: Result<BatchUpdate, Status>| result.err().expect("the batch is refused");
-    let error = refused(inline.batch(0, &row_batch(&[(1, 0.5)]), 2));
+    let error = refused(inline.batch(0, row_batch(&[(1, 0.5)])));
     assert_eq!(error.code(), tonic::Code::Internal);
     assert_eq!(
         error.message(),
@@ -120,14 +118,14 @@ fn a_batch_must_carry_one_identity_per_row_exactly_when_the_stream_asked_for_the
     );
     let mut plain = RowCollector::new(2, false);
     let unasked = identified_batch(&[(1, 0.5, b"doc-1")]);
-    let error = refused(plain.batch(3, &unasked, 2));
+    let error = refused(plain.batch(3, unasked));
     assert_eq!(
         error.message(),
         "shard 3 sent 1 identities with a batch that requires 0"
     );
     let mut invalid = identified_batch(&[(1, 0.5, b"doc-1")]);
     invalid.identities[0].version = 0;
-    let error = refused(inline.batch(0, &invalid, 2));
+    let error = refused(inline.batch(0, invalid));
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert_eq!(
         error.message(),
@@ -311,7 +309,7 @@ fn collectors_reject_the_other_wire_record_width() {
         hits: parent_bytes(&[(1, 2.0, 3)]),
         identities: Vec::new(),
     };
-    assert!(RowCollector::new(1, false).batch(0, &wide, 1).is_err());
+    assert!(RowCollector::new(1, false).batch(0, wide).is_err());
     assert!(ParentCollector::new(1)
         .batch(0, &row_bytes(&[(1, 2.0)]), 1)
         .is_err());

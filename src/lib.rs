@@ -26,6 +26,7 @@
 // Public server and SDK facades.
 pub mod analyzer;
 pub mod authorization;
+mod best_rows;
 pub mod bm25;
 pub mod boolean_bits;
 pub mod capacity_tiers;
@@ -141,6 +142,7 @@ mod column_stats;
 pub(crate) mod domain_error;
 pub(crate) mod facet_rows;
 mod field_permissions;
+mod file_lock;
 pub(crate) mod highlight;
 mod integer_map;
 pub(crate) mod interleave;
@@ -166,6 +168,7 @@ pub(crate) mod shard_name;
 pub(crate) mod source_archive;
 mod source_owner;
 mod stream_signal;
+mod usable_memory;
 pub(crate) mod vector_read;
 
 /// Max gRPC message size (encoding and decoding) applied to every client

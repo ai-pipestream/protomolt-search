@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 mod columns;
 mod files;
+mod memory;
 mod option;
 mod raft;
 mod roles;

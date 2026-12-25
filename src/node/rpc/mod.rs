@@ -6,7 +6,7 @@ mod browse_values;
 mod lexical;
 mod vector_search;
 
-pub(crate) use vector_search::collapse_conflict;
+pub(crate) use vector_search::{check_keep_rows, collapse_conflict};
 
 use crate::node::*;
 use tokio_stream::Stream;
@@ -167,7 +167,13 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
-        self.handle_add_vectors(self.meant_here(request)?).await
+        let request = self.meant_here(request)?;
+        let brings = self.brought_by(&request, Brings::Part(RowPart::Vector));
+        let node = self.for_stream(brings);
+        crate::metrics::timed(Route::AddVectors, request, |request| {
+            node.unless_fenced(node.handle_add_vectors(crate::metrics::nested(request)))
+        })
+        .await
     }
 
     async fn flush(
@@ -211,7 +217,13 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddDocumentsRequest>>,
     ) -> Result<Response<AddDocumentsResponse>, Status> {
-        self.handle_add_documents(self.meant_here(request)?).await
+        let request = self.meant_here(request)?;
+        let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
+        let node = self.for_stream(brings);
+        crate::metrics::timed(Route::AddDocuments, request, |request| {
+            node.unless_fenced(node.handle_add_documents(crate::metrics::nested(request)))
+        })
+        .await
     }
 
     async fn delete_documents(
@@ -234,7 +246,11 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
-        self.handle_ingest_mapped(self.meant_here(request)?).await
+        let request = self.meant_here(request)?;
+        crate::metrics::timed(Route::IngestMapped, request, |request| {
+            self.unless_fenced(self.handle_ingest_mapped(crate::metrics::nested(request)))
+        })
+        .await
     }
 
     async fn term_stats(

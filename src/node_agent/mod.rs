@@ -14,6 +14,7 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+mod files;
 mod host;
 mod layout;
 #[cfg(test)]
@@ -24,9 +25,13 @@ mod lifecycle_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
+#[cfg(test)]
+mod report_tests;
 mod split;
 mod state;
 mod worker;
+#[cfg(test)]
+mod worker_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -45,7 +50,8 @@ use crate::pb::NodeLease;
 
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 pub use self::layout::check_data_dir_layout;
-use self::state::{check_path_component, retired_marker};
+pub use self::split::restore_split_fence;
+use self::state::check_path_component;
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
 };
@@ -201,8 +207,13 @@ const COMPLETION_ROUNDS: u32 = 4;
 
 impl NodeAgent {
     /// An agent over the configured shards. Placed shards under
-    /// `data_dir` are reopened and served by [`Self::open_placed`].
+    /// `data_dir` are reopened and served by [`Self::open_placed`]. A caller
+    /// whose shards serve already has called [`restore_split_fence`] first.
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
+        for shard in &shards {
+            let (data_dir, collection) = (&config.data_dir, &config.collection);
+            restore_split_fence(data_dir, collection, &shard.shard_id, &shard.node);
+        }
         let shards = shards
             .into_iter()
             .filter(|shard| !retired_by_split(&config, &shard.shard_id))
@@ -297,8 +308,8 @@ impl NodeAgent {
     }
 
     fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
-        check_path_component("shard id", shard_id)?;
-        Ok(self.root()?.join(state::SPLITS_DIR).join(shard_id))
+        let config = &self.inner.config;
+        state::split_dir(&config.data_dir, &config.collection, shard_id)
     }
 
     /// Await the test hook installed before completions, if any.
@@ -338,19 +349,19 @@ impl NodeAgent {
 /// its rows live in its children now, and a report of it would
 /// re-register a range the children already tile.
 fn retired_by_split(config: &NodeAgentConfig, shard_id: &str) -> bool {
-    // A collection or shard id that cannot name a directory has no
-    // marker: a split writes markers only through the same check.
-    let Ok(marker) = retired_marker(&config.data_dir, &config.collection, shard_id) else {
-        return false;
+    let reason = match state::retired_fence(&config.data_dir, &config.collection, shard_id) {
+        Ok(None) => return false,
+        Ok(Some(reason)) => reason,
+        Err(error) => error,
     };
-    let retired = marker.exists();
-    if retired {
-        eprintln!(
-            "node {:?}: shard {shard_id:?} was retired by a split; not served or reported \
-             (remove it from the configuration and {} to forget it)",
-            config.node_id,
-            marker.display()
-        );
+    eprintln!(
+        "node {:?}: {reason}; not served or reported (remove it from the configuration and \
+         delete the marker to forget it)",
+        config.node_id
+    );
+    let ended = split::end_split_of_retired(&config.data_dir, &config.collection, shard_id);
+    if let Err(error) = ended {
+        eprintln!("node {:?}: {error}", config.node_id);
     }
-    retired
+    true
 }

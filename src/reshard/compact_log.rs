@@ -7,7 +7,7 @@ use crate::pb::AddDocumentsRequest;
 use crate::vector::VectorIndex;
 use crate::wal::WalManifest;
 
-use super::child_build::{child_order, finish_child_ordered, ChildSchema, ChildSlot};
+use super::child_build::{child_order, finish_child_ordered, ChildSchema, ChildSlot, FieldLayers};
 use super::hnsw_sources::HnswCompactionSources;
 use super::replay::{
     read_gen_manifest, read_gens_binding, replay_buckets_through, require_backend_config,
@@ -197,6 +197,9 @@ pub struct CompactionRequest<'a> {
     /// declared column still declares it.
     pub columns: Option<&'a ColumnTables>,
     pub derived: Option<&'a crate::postings::StoredDerived>,
+    /// The shard's positions and sentence layers, so that an output that
+    /// holds only vectors declares them.
+    pub(crate) layers: Option<&'a FieldLayers>,
     pub(crate) hnsw_sources: Option<&'a HnswCompactionSources>,
 }
 
@@ -211,6 +214,7 @@ impl<'a> CompactionRequest<'a> {
             pinned_fingerprints: None,
             columns: None,
             derived: None,
+            layers: None,
             hnsw_sources: None,
         }
     }
@@ -225,6 +229,7 @@ impl<'a> CompactionRequest<'a> {
             binding,
             derived: self.derived,
             columns: self.columns,
+            layers: self.layers,
             hnsw_sources: self.hnsw_sources,
         }
     }
