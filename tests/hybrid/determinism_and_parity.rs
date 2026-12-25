@@ -201,6 +201,81 @@ async fn distributed_hybrid_matches_monolithic_on_partition_stable_corpus() {
     mock.abort();
 }
 
+/// One shard per band of four documents of `order`, the vector ranking of
+/// the whole corpus. A document's global id is its place in `order`.
+async fn start_banded_shards(
+    analysis: &str,
+    order: &[usize],
+    texts: &[String],
+    corpus: &[f32],
+    (shift, scale): (&[f32], &[f32]),
+) -> (
+    Vec<String>,
+    Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
+) {
+    let mut addrs = Vec::new();
+    let mut handles = Vec::new();
+    for i in 0..N_SHARDS {
+        let mut shard_texts = Vec::new();
+        let mut shard_vectors = Vec::new();
+        for j in 0..SHARD_DOCS {
+            let original = order[4 * i + j];
+            shard_texts.push(texts[original].clone());
+            shard_vectors.extend_from_slice(&corpus[original * DIM..(original + 1) * DIM]);
+        }
+        let (addr, handle) = start_hybrid_shard(
+            analysis,
+            (i * SHARD_DOCS) as u64,
+            &shard_texts,
+            shard_vectors,
+            shift,
+            scale,
+        )
+        .await;
+        addrs.push(addr);
+        handles.push(handle);
+    }
+    (addrs, handles)
+}
+
+/// The same hits with the same ranks and score bits. A document of `want`
+/// has its place in `pos_in_order` for its id in `got`.
+fn assert_same_fused(
+    got: &[pipestream_search::pb::HybridHit],
+    want: &[pipestream_search::pb::HybridHit],
+    pos_in_order: &[usize],
+    mode: &impl std::fmt::Debug,
+) {
+    assert_eq!(got.len(), want.len(), "{mode:?}");
+    for (pos, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        // Original doc w.doc_id sits in the distributed layout at
+        // global id = its position in the monolithic vector order.
+        assert_eq!(
+            g.doc_id as usize, pos_in_order[w.doc_id as usize],
+            "{mode:?}: id mismatch at fused position {pos}"
+        );
+        assert_eq!(
+            g.fused_score.to_bits(),
+            w.fused_score.to_bits(),
+            "{mode:?}: pos {pos} fused"
+        );
+        assert_eq!(g.vector_rank, w.vector_rank, "{mode:?}: pos {pos} vrank");
+        assert_eq!(g.bm25_rank, w.bm25_rank, "{mode:?}: pos {pos} brank");
+        assert_eq!(
+            g.vector_score.to_bits(),
+            w.vector_score.to_bits(),
+            "{mode:?}: pos {pos} vscore: got id {} want id {}",
+            g.doc_id,
+            w.doc_id
+        );
+        assert_eq!(
+            g.bm25_score.to_bits(),
+            w.bm25_score.to_bits(),
+            "{mode:?}: pos {pos} bscore"
+        );
+    }
+}
+
 /// ADVERSARIAL partition exactness: the shard layout is the worst case
 /// for two-level fusion — the strongest vector docs are banded onto shard
 /// 0, so shards 1 and 2 have LOCAL ranks that are heavily compressed
@@ -240,28 +315,8 @@ async fn global_rank_fusion_is_exact_on_adversarial_partition() {
     texts[order[5]] = "a zebra appears here".to_string();
     texts[order[11]] = "another zebra far away".to_string();
 
-    let mut addrs = Vec::new();
-    let mut handles = Vec::new();
-    for i in 0..N_SHARDS {
-        let mut shard_texts = Vec::new();
-        let mut shard_vectors = Vec::new();
-        for j in 0..SHARD_DOCS {
-            let original = order[4 * i + j];
-            shard_texts.push(texts[original].clone());
-            shard_vectors.extend_from_slice(&corpus[original * DIM..(original + 1) * DIM]);
-        }
-        let (addr, handle) = start_hybrid_shard(
-            &analysis,
-            (i * SHARD_DOCS) as u64,
-            &shard_texts,
-            shard_vectors,
-            &shift,
-            &scale,
-        )
-        .await;
-        addrs.push(addr);
-        handles.push(handle);
-    }
+    let (addrs, handles) =
+        start_banded_shards(&analysis, &order, &texts, &corpus, (&shift, &scale)).await;
     // Monolithic: one node, everything in corpus order (global id ==
     // original doc id).
     let (mono_addr, mono) =
@@ -277,52 +332,28 @@ async fn global_rank_fusion_is_exact_on_adversarial_partition() {
     // legs are all non-positive (the proto documents the skip rule), and
     // ordering INSIDE a fused-score tie group is by layout-dependent doc
     // ids — the same documented caveat as RRF ties, just bigger groups.
-    for legs in [
+    for (legs, k) in [
         legs_default(),
         legs_blend(Normalization::MinMax, Combination::Arithmetic),
         legs_blend(Normalization::ZScore, Combination::Arithmetic),
         legs_blend(Normalization::MinMax, Combination::Geometric),
         legs_blend(Normalization::None, Combination::Harmonic),
-    ] {
-        let got = common::fanout::hybrid(&distributed, "adv", "zebra", &query, N_DOCS as u32, legs)
+    ]
+    .into_iter()
+    // Legs that hold the whole corpus, and legs cut inside each shard.
+    .flat_map(|legs| [(legs, N_DOCS as u32), (HybridLegs { leg_k: 4, ..legs }, 4)])
+    {
+        let got = common::fanout::hybrid(&distributed, "adv", "zebra", &query, k, legs)
             .await
             .unwrap()
             .0;
-        let want =
-            common::fanout::hybrid(&monolithic, "adv-m", "zebra", &query, N_DOCS as u32, legs)
-                .await
-                .unwrap()
-                .0;
+        let want = common::fanout::hybrid(&monolithic, "adv-m", "zebra", &query, k, legs)
+            .await
+            .unwrap()
+            .0;
 
-        let mode = legs.fusion_mode;
-        assert_eq!(got.len(), want.len(), "{mode:?}");
-        for (pos, (g, w)) in got.iter().zip(want.iter()).enumerate() {
-            // Original doc w.doc_id sits in the distributed layout at
-            // global id = its position in the monolithic vector order.
-            assert_eq!(
-                g.doc_id as usize, pos_in_order[w.doc_id as usize],
-                "{mode:?}: id mismatch at fused position {pos}"
-            );
-            assert_eq!(
-                g.fused_score.to_bits(),
-                w.fused_score.to_bits(),
-                "{mode:?}: pos {pos} fused"
-            );
-            assert_eq!(g.vector_rank, w.vector_rank, "{mode:?}: pos {pos} vrank");
-            assert_eq!(g.bm25_rank, w.bm25_rank, "{mode:?}: pos {pos} brank");
-            assert_eq!(
-                g.vector_score.to_bits(),
-                w.vector_score.to_bits(),
-                "{mode:?}: pos {pos} vscore: got id {} want id {}",
-                g.doc_id,
-                w.doc_id
-            );
-            assert_eq!(
-                g.bm25_score.to_bits(),
-                w.bm25_score.to_bits(),
-                "{mode:?}: pos {pos} bscore"
-            );
-        }
+        let mode = (legs.fusion_mode, legs.leg_k);
+        assert_same_fused(&got, &want, &pos_in_order, &mode);
 
         // The zebra docs are the fused leaders (both legs) and both
         // surface with bm25_rank present; the vector leader is doc 0.

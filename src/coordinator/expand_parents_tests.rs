@@ -52,7 +52,9 @@ fn a_parent_split_over_two_shards_comes_back_whole_and_sorted() {
             &reply(0, 100, vec![parent(7, 1, &[5]), parent(8, 1, &[6])]),
         )
         .unwrap();
-    let documents = merge.finish(&[7, 8]).unwrap();
+    let page = merge.finish(&[7, 8], true).unwrap();
+    assert!(page.whole && page.answered(6) && !page.answered(10_000));
+    let documents = page.documents;
     assert_eq!(
         documents[&7],
         ExpandedDocument {
@@ -68,7 +70,7 @@ fn a_parent_with_no_admitted_rows_anywhere_is_an_empty_document() {
     merge
         .add(0, &reply(0, 100, vec![parent(7, 1, &[5])]))
         .unwrap();
-    let documents = merge.finish(&[7, 9]).unwrap();
+    let documents = merge.finish(&[7, 9], true).unwrap().documents;
     assert!(documents[&9].chunks.is_empty());
 }
 
@@ -83,7 +85,7 @@ fn the_cap_is_checked_on_the_total_so_every_layout_refuses_alike() {
     merge
         .add(1, &reply(100, 100, vec![parent(7, 3, &[101, 102, 103])]))
         .unwrap();
-    let status = merge.finish(&[7]).unwrap_err();
+    let status = merge.finish(&[7], true).unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
     assert!(
         status.message().contains("parent 7 has 6 admitted chunks"),
@@ -99,7 +101,7 @@ fn the_cap_is_checked_on_the_total_so_every_layout_refuses_alike() {
         .add(0, &reply(0, 100, vec![parent(7, 6, &[])]))
         .unwrap();
     assert!(merge
-        .finish(&[7])
+        .finish(&[7], true)
         .unwrap_err()
         .message()
         .contains("parent 7 has 6 admitted chunks"));

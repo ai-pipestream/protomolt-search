@@ -24,6 +24,14 @@ pub struct HybridLegs {
     pub min_vector_score: f32,
 }
 
+impl HybridLegs {
+    /// Whether `leg_k` cuts a leg by score alone and keeps every row that
+    /// ties the last one.
+    pub(super) fn cut_is_tie_complete(self) -> bool {
+        self.fusion_mode == FusionMode::ScoreBlend
+    }
+}
+
 /// Build wire leg payloads, omitting `vector` or `(terms, dfs)` when that leg's
 /// weight is zero so shards skip the disabled leg's scan altogether.
 pub(super) fn leg_payloads(
@@ -107,7 +115,8 @@ pub struct FanoutResult {
     pub hedge_wins: u64,
     /// Passes this fan-out dropped and ran again because a shard it went
     /// on without, or the copy of a shard whose answer it did not take,
-    /// had raised the floor; and how many of them the floors of such
+    /// had raised the floor, or did not read the rows a seeded cap was
+    /// measured on; and how many of them the floors of such
     /// copies would have dropped on their own.
     pub passes_dropped: u64,
     pub passes_dropped_other_copy: u64,
@@ -123,6 +132,10 @@ pub struct FanoutResult {
     /// pruned under; `None` for any other mode, or when the seed found
     /// fewer than k rows and proved no cap.
     pub seeded_cap: Option<f32>,
+    /// Whether a main pass that pruned under a seeded cap was dropped, and
+    /// the standing one ran as `LOCAL_ONLY`: some shard's rows were not the
+    /// ones the cap was measured on any more.
+    pub seeded_cap_dropped: bool,
 }
 
 impl FanoutResult {
@@ -181,6 +194,8 @@ pub struct StreamFanoutResult {
     /// pruned under; `None` for any other mode, or when the seed found
     /// fewer than k rows and proved no cap.
     pub seeded_cap: Option<f32>,
+    /// As [`FanoutResult::seeded_cap_dropped`].
+    pub seeded_cap_dropped: bool,
 }
 
 /// Heap wrapper whose `Ord` IS the merge's total order ([`cmp_hits`]:

@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tonic::Status;
 
+pub(crate) use self::lexical_basis::LexicalBasis;
 use super::health_ledger::HealthLedger;
 use super::request_policy::RequestPolicy;
 use crate::pb::QueryIssueReason::StageTimeout;
@@ -86,6 +87,10 @@ struct ScopeState {
     /// stands only on every shard it asks, and by a stage that runs once
     /// the answer's rows are merged.
     shards_held: bool,
+    /// What the lexical selection was scored under. A later stage that
+    /// scores more rows for it reads these: summed again after a loss, the
+    /// statistics would lack the lost shard and no score would compare.
+    lexical_basis: Option<LexicalBasis>,
 }
 
 impl ScopeState {
@@ -131,6 +136,7 @@ impl RequestScope {
                 retained: HashMap::new(),
                 timed_out: false,
                 shards_held: false,
+                lexical_basis: None,
             }),
         }
     }
@@ -259,6 +265,22 @@ impl RequestScope {
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
         self.ledger
             .issue(&self.primaries[shard], shard_reason(error));
+    }
+
+    /// Record that the answer dropped a lost shard's primary rows that had
+    /// already raised a floor: the answer may be short.
+    pub(crate) fn pruned_by_dropped_rows(&self, shard: usize, stage: QueryStage) {
+        self.state().issues.push(QueryIssue {
+            reason: QueryIssueReason::PrunedByDroppedRows as i32,
+            stage: stage as i32,
+            shard: Some(shard as u32),
+            target: self.primaries[shard].clone(),
+            detail: "the rows of the shard's failed copy, dropped for its other copy's, had already raised the \
+                     floor that pruned the other shards: the answer may hold fewer rows than \
+                     asked"
+                .into(),
+            rows_retained: 0,
+        });
     }
 
     /// Record that a shard's replica answered because its primary failed.
@@ -465,6 +487,7 @@ impl RequestScope {
 
 #[cfg(test)]
 mod coverage_tests;
+mod lexical_basis;
 mod stages;
 
 #[cfg(test)]

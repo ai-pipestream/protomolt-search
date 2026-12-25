@@ -42,7 +42,8 @@ error. Candidate predicates are evaluated without a corpus-sized mask.
 The clustered parent-collapse path uses the same collector and requests only
 parent IDs. It keeps its owner-based candidate batching. Scoped reads contact
 all product shards for the mandatory-column handshake even when a shard owns no
-requested candidates. Relays still refuse `ResolveParents`.
+requested candidates. A relay serves `ResolveParents` by routing each id to
+the child that holds it ([relays](relay-coordinators.md)).
 
 ## Identity and authorization limits
 
@@ -122,7 +123,24 @@ count, out of order or outside its slot range, or claims a row another
 shard returned. The cap is applied to each parent's count summed over every
 shard, so the same request is refused or served identically on any shard
 layout; a refusal is `FAILED_PRECONDITION` naming the parent and
-`max_chunks_per_document`. Relays refuse `ExpandParents` (`UNIMPLEMENTED`).
+`max_chunks_per_document`.
+
+A relay asks every child for every parent, each under its own part of the
+claimed version, checks each reply as the coordinator does, and answers as one
+shard: counts summed, rows joined in ascending order, known columns ORed, over
+the children's contiguous slot range. A parent whose sum is above
+`max_rows_per_parent` keeps its count and lists no rows, so the coordinator
+refuses it as it would over the nodes. A child that fails, or whose reply is
+malformed, fails the relay's answer and is named.
+
+Inside a query the coordinator is pinned to the copy of each shard whose
+version it admitted, so expansion reads the copy the selection read: a
+primary that was down at admission is read through its replica. A shard
+the request already goes on without is not asked. A shard that fails
+expansion is left out under the request's lost-shard policy, at stage
+`QUERY_STAGE_DOCUMENT_EXPANSION`: when the request accepts a partial answer
+the loss is recorded and the expansion is not whole; otherwise the shard's
+error fails the request.
 
 `tests/expand_parents.rs` covers request order, self-parented rows, the
 view, filters with known and unknown columns, deletes, the per-shard cap,
@@ -130,4 +148,6 @@ malformed requests, a stale version, vector-only rows (admitted only when
 nothing restricts membership, and never once deleted), a shard that cannot
 answer failing the whole call, a parent split across two shards, and
 agreement with a `ResolveParents` oracle through seal, compaction and
-reopen; `src/coordinator/expand_parents_tests.rs` covers every reply check.
+reopen; `src/coordinator/expand_parents_tests.rs` covers every reply check,
+`src/relay/expand_parents_tests.rs` a relay's merge, and
+`tests/document_mode/relay.rs` the route and document mode over relays.
