@@ -422,6 +422,11 @@ start_node() {
   : "${EMBED_MODEL:?set EMBED_MODEL to the model that produced the corpus embeddings}"
   : "${EMBED_SIMILARITY:?set EMBED_SIMILARITY (dot_product, max_inner_product or cosine)}"
   : "${EMBED_NORMALIZE:?set EMBED_NORMALIZE (true or false)}"
+  # A node reopens a shard with the backend its settings name, so every
+  # start (ingest, up, serve, restarts) names the one the shards were set
+  # up with.
+  : "${VECTOR_BACKEND:?set VECTOR_BACKEND (hnsw or turbovec) to the backend the shards were set up with}"
+  case $VECTOR_BACKEND in hnsw|turbovec) ;; *) die "VECTOR_BACKEND=$VECTOR_BACKEND: name hnsw or turbovec" ;; esac
   # glibc arenas: a node's ingest allocates a tail from whichever thread
   # serves the stream and frees it at the seal; with one arena per
   # thread the freed memory is not reused across threads and the
@@ -434,6 +439,7 @@ start_node() {
     "${NICE_PREFIX[@]}" "$BIN" --role=node \
       --node-listen="$LISTEN_HOST:$port" \
       --index="$OUT/shard-$i.tv" \
+      --vector-backend="$VECTOR_BACKEND" \
       --vector-field=vector \
       --vector-embedding-model="$EMBED_MODEL" \
       --vector-embedding-dims="$DIM" \

@@ -83,8 +83,13 @@ async fn the_local_path_persists_the_named_graph() {
     let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
     for (shard, ids) in [(0, 0..160u64), (1, 160..320u64)] {
         let path = dir.join("shards").join(format!("shard-{shard}.tv"));
-        let (addr, task) =
-            harness::start_opened_node(shard_config(&analysis, ids.start, path.clone())).await;
+        // The node is started naming the graph, as rebuild.sh does: the
+        // backend a shard was set up with is part of its index.
+        let config = NodeConfig {
+            vector_backend: "hnsw".to_string(),
+            ..shard_config(&analysis, ids.start, path.clone())
+        };
+        let (addr, task) = harness::start_opened_node(config).await;
         assert_hnsw(&addr).await;
         check_shard(&addr, ids.clone()).await;
         task.abort();

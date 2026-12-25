@@ -242,7 +242,10 @@ profile or execution policy then has to name the same `EMBED_MODEL`.
 
 The vector backend has no default either. Set `VECTOR_BACKEND` to `hnsw` or
 `turbovec`, and with `hnsw` also `HNSW_M` and `HNSW_EF_CONSTRUCTION`. The
-calibrate and ingest stages stop when one is unset. Every shard is set up with
+calibrate and ingest stages stop when one is unset. Every stage that starts a
+node (`ingest`, `up`, `serve` and any restart) passes `--vector-backend` from
+`VECTOR_BACKEND` and stops when it is unset: a node reopens a shard with the
+backend its settings name, so a graph shard started without it is refused. Every shard is set up with
 the backend before its first vector, and a driver stops if a shard reports
 another setup, which matters most for a resumed shard. Each driver's log ends
 by naming the backend and its settings. The hnsw backend has no calibration,
