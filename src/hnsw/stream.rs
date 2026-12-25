@@ -14,8 +14,11 @@ use super::graph::{self, with_scratch, FirstPart, Hook, Walk};
 use super::plan::Plan;
 use super::stream_hook::{LiveClamp, StreamHook};
 use super::{HnswIndex, HNSW};
+use pausing::Pausing;
+pub(crate) use pausing::{PausedQuery, Resumed};
 use share_first::{share_first_ef, share_first_margin};
 
+mod pausing;
 mod share_first;
 
 /// Rows the enumerate regime streams between polls of the control.
@@ -31,6 +34,8 @@ struct QueryOutcome {
     answered: Option<FilterRegime>,
     budget_handoff: bool,
     enumerated_part: bool,
+    /// How often the walk doubled its beam.
+    doublings: u32,
 }
 
 impl QueryOutcome {
@@ -44,6 +49,7 @@ impl QueryOutcome {
             answered,
             budget_handoff: false,
             enumerated_part: true,
+            doublings: 0,
         }
     }
 }
@@ -58,12 +64,14 @@ struct StreamTotals {
     patience_stopped: u32,
     floor_pruned: u32,
     enumerated_part: bool,
+    doublings: u32,
 }
 
 impl StreamTotals {
     /// Count one query's outcome and the rows its hook emitted.
     fn absorb(&mut self, outcome: &QueryOutcome, emitted: usize) {
         self.enumerated_part |= outcome.enumerated_part;
+        self.doublings = self.doublings.max(outcome.doublings);
         if outcome.budget_handoff {
             self.regimes.count_budget_handoff();
         } else if let Some(regime) = outcome.answered {
@@ -258,7 +266,10 @@ impl HnswIndex {
             Some(ef1) => self.share_first_walk((ef1, ef), plan, hook, scratch),
             None => self.walk_plan(hook.query, ef, patience, plan, scratch, hook),
         };
-        self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
+        QueryOutcome {
+            doublings: stats.doublings,
+            ..self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
+        }
     }
 
     /// How a query whose walk ended as `walk` after scoring `walked` rows
@@ -307,6 +318,7 @@ impl HnswIndex {
                     },
                     budget_handoff: false,
                     enumerated_part: false,
+                    doublings: 0,
                 }
             }
         }
@@ -316,7 +328,7 @@ impl HnswIndex {
         &self,
         query_count: usize,
         completed: bool,
-        (plan, ef): (&Plan<'_>, usize),
+        (plan, ef, doublings): (&Plan<'_>, usize, u32),
         enumerated_part: bool,
     ) -> PartCounts {
         if self.is_empty() || query_count == 0 {
@@ -335,12 +347,17 @@ impl HnswIndex {
                 ..Default::default()
             };
         }
-        let widest_beam = if enumerated_part { 0 } else { ef };
+        let (widest_beam, beam_doublings) = if enumerated_part {
+            (0, 0)
+        } else {
+            (ef.saturating_mul(1 << doublings), doublings)
+        };
         PartCounts {
             total: 1,
             enumerated: u32::from(enumerated_part),
             walked: u32::from(!enumerated_part),
             widest_beam: u32::try_from(widest_beam).unwrap_or(u32::MAX),
+            beam_doublings,
             ..Default::default()
         }
     }
@@ -392,6 +409,21 @@ impl HnswIndex {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<(VectorStreamSummary, DeferredWalks), VectorError> {
+        let mut deferred = DeferredWalks::default();
+        let summary = self.stream_walks(queries, options, &mut deferred, sink, control)?;
+        Ok((summary, deferred))
+    }
+
+    /// [`Self::stream_deferred`], leaving what the walks set aside in
+    /// `aside`, which also says whether an unsettled walk pauses.
+    fn stream_walks(
+        &self,
+        queries: &[f32],
+        options: VectorSearchOptions<'_>,
+        aside: &mut DeferredWalks,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<VectorStreamSummary, VectorError> {
         let query_count = self.check_queries(queries)?;
         let ef = self.stream_ef(&options)?;
         let node_bits = self.node_allow_bits(options.allow)?;
@@ -404,6 +436,7 @@ impl HnswIndex {
         };
         let plan = Plan {
             defer_opportunistic: true,
+            settle: options.candidate_depth.map(|depth| aside.settle(depth)),
             ..self.plan(ef, &effective_options)?
         };
         let n2r = self.node_to_row_slice();
@@ -413,10 +446,10 @@ impl HnswIndex {
         let mut totals = StreamTotals::default();
         let mut stopped = false;
         let mut end_reason = VectorStreamEndReason::Unspecified;
-        let mut deferred = DeferredWalks::default();
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
-                let local_k = local_top_k(&effective_options, query_count);
+                let floor_k = local_top_k(&effective_options, query_count);
+                let local_k = floor_k.or(aside.reported());
                 let hook = StreamHook::new(
                     (index, query),
                     n2r,
@@ -440,9 +473,9 @@ impl HnswIndex {
                 };
                 hook.share_first_ef = share_first;
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
-                deferred.walks.push(scratch.suspended.take());
+                aside.take(scratch, &mut hook);
                 hook.flush();
-                local_kth = hook.local_kth();
+                local_kth = floor_k.and_then(|_| hook.local_kth());
                 totals.absorb(&outcome, hook.emitted);
                 if !outcome.completed || hook.stopped {
                     stopped = true;
@@ -455,9 +488,13 @@ impl HnswIndex {
         if !stopped && end_reason == VectorStreamEndReason::Unspecified {
             end_reason = VectorStreamEndReason::Exhausted;
         }
-        let parts = self.part_summary(query_count, !stopped, (&plan, ef), totals.enumerated_part);
-        let summary = totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth);
-        Ok((summary, deferred))
+        let parts = self.part_summary(
+            query_count,
+            !stopped,
+            (&plan, ef, totals.doublings),
+            totals.enumerated_part,
+        );
+        Ok(totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth))
     }
 
     /// Stream the opportunistic phases [`Self::stream_deferred`] suspended,
@@ -519,6 +556,8 @@ impl HnswIndex {
 #[derive(Default)]
 pub(crate) struct DeferredWalks {
     walks: Vec<Option<graph::Suspended>>,
+    /// Set when an unsettled walk pauses instead of widening at once.
+    pausing: Option<Pausing>,
 }
 
 impl DeferredWalks {

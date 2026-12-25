@@ -249,7 +249,7 @@ const GOLDEN: [(&str, u64); 22] = [
     ("floor", 0xf1db_6b7c_4979_8833),
     ("patience", 0x0431_77dd_2a8d_ac05),
     ("floor-prune", 0x0a86_329c_2fc4_dfa8),
-    ("stream-64", 0x80ea_7db6_8fa6_fe5b),
+    ("stream-64", 0x1938_cebe_c1d2_2920),
     ("stream-1000", 0x1150_23da_c494_96a1),
     ("stream-half", 0x8173_0396_e60f_6c66),
     ("stream-tenth", 0xe09a_e813_48ce_0e52),

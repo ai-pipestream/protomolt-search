@@ -51,6 +51,10 @@ pub(crate) struct Evidence {
     pub(crate) patience_stopped: u32,
     /// The widest beam any shard walked a graph with.
     pub(crate) widest_beam: u32,
+    /// The most often any shard's walk doubled its beam.
+    pub(crate) beam_doublings: u32,
+    /// Shards whose walks could not be told to go on, though unsettled.
+    pub(crate) widenings_skipped: u32,
     pub(crate) shards_floor_pruned: u32,
     pub(crate) fp32_rows_scored: u64,
     /// Physical rows the fleet holds.
@@ -393,6 +397,8 @@ pub(crate) fn stamp(
     outcome.tail_enumerated_rows = evidence.tail_enumerated_rows;
     outcome.patience_stopped = evidence.patience_stopped;
     outcome.widest_beam = evidence.widest_beam;
+    outcome.beam_doublings = evidence.beam_doublings;
+    outcome.widenings_skipped = evidence.widenings_skipped;
     outcome.shards_floor_pruned = evidence.shards_floor_pruned;
     Ok(())
 }

@@ -1,10 +1,18 @@
 //! One layer's beam: the request, the floor gate, and the patience window
 //! the plain and the filter-aware layer searches share.
 
+use crate::hnsw::counters;
 use crate::vector::Mask;
 
 use super::ranked::{Kept, Results};
-use super::{FloorPrune, Hook, LinkCells, Locks, Patience, Scored, Scratch, Suspended, View, Walk};
+use super::{
+    FloorPrune, Hook, LinkCells, Locks, Patience, Scored, Scratch, Settle, Suspended, View, Walk,
+};
+
+/// So many expansions in a row without a new row say that a group is closed.
+const MIN_BARREN: u32 = 16;
+/// How many rows a walk keeps in view on its way back from the graph's entry.
+const CLIMB_BEAM: usize = 100;
 
 /// One layer search: the query, the beam, and what steers it.
 #[derive(Clone, Copy)]
@@ -19,6 +27,10 @@ pub(in crate::hnsw) struct LayerSearch<'a> {
     /// Go on from the graph's entry when the links run out before the walk
     /// has reached it.
     pub(in crate::hnsw) start_over: bool,
+    /// What the beam does when it ends and has not settled; `None` keeps it
+    /// as wide as `ef` says. Not with patience, which ends a walk early
+    /// instead.
+    pub(in crate::hnsw) settle: Option<Settle>,
     /// The per-node locks while a parallel build writes the links.
     pub(in crate::hnsw) locks: Option<&'a Locks>,
 }
@@ -150,17 +162,30 @@ struct Opportunistic {
     switched: bool,
 }
 
+/// How far a walk has come, and by which way.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Course {
+    allowed_scored: usize,
+    /// Set out again from the entry.
+    started_over: bool,
+    /// Set out again, with no row expanded since that meets the floor.
+    climbing: bool,
+    /// Expansions since the walk last set out, and how many of the last ones
+    /// in a row led to no row the walk had not seen.
+    expanded: u32,
+    barren: u32,
+}
+
 /// The running state of one layer search.
 pub(super) struct Beam {
     ef: usize,
     prune: FloorPrune,
     /// Record every allowed row scored in `Scratch::scored_allowed`.
     record: bool,
-    allowed_scored: usize,
     pruned_by_floor: bool,
-    /// Set out again from the entry, with no row expanded since that meets
-    /// the floor.
-    climbing: bool,
+    course: Course,
+    /// Remember what a wider beam would need ([`Scratch::found`]).
+    remember: bool,
     saturation: Saturation,
     opportunistic: Option<Opportunistic>,
 }
@@ -190,9 +215,9 @@ impl Beam {
             ef,
             prune,
             record,
-            allowed_scored: 0,
             pruned_by_floor: false,
-            climbing: false,
+            course: Course::default(),
+            remember: false,
             saturation: Saturation::new(patience, ef, scratch),
             opportunistic,
         }
@@ -200,7 +225,7 @@ impl Beam {
 
     /// Count `n` allowed rows an earlier, narrower walk already scored.
     pub(super) fn count_scored(&mut self, n: usize) {
-        self.allowed_scored += n;
+        self.course.allowed_scored += n;
     }
 
     /// Take up a suspended walk's opportunistic phase in a scratch
@@ -262,6 +287,30 @@ impl Beam {
         true
     }
 
+    /// Remember what a wider beam would need.
+    pub(super) fn remember(mut self) -> Self {
+        self.remember = true;
+        self
+    }
+
+    pub(super) fn course(&self) -> Course {
+        self.course
+    }
+
+    /// Go on where a paused walk had come to.
+    pub(super) fn follow(mut self, course: Course) -> Self {
+        self.course = course;
+        self
+    }
+
+    pub(super) fn width(&self) -> usize {
+        self.ef
+    }
+
+    pub(super) fn double(&mut self) {
+        self.ef *= 2;
+    }
+
     pub(super) fn is_full(&self, scratch: &Scratch) -> bool {
         scratch.res.len() >= self.ef
     }
@@ -272,18 +321,55 @@ impl Beam {
         self.pruned_by_floor || self.switched()
     }
 
-    /// The walk sets out again from the graph's entry, far from the query:
-    /// the floor prunes nothing until it has climbed back to a row that
-    /// meets the floor.
+    /// The walk sets out again from the graph's entry, far from the query.
+    /// A full beam leaves it no room to climb, so what the beam turns away
+    /// stays a candidate, and is walked while it is among the best
+    /// [`CLIMB_BEAM`] met since. Until a row meets the floor, the floor
+    /// prunes nothing.
+    /// Patience starts anew.
     pub(super) fn climb(&mut self) {
-        self.climbing = true;
+        self.course.started_over = true;
+        self.course.climbing = true;
+        (self.course.expanded, self.course.barren) = (0, 0);
+        self.saturation.consecutive = 0;
+    }
+
+    /// A walk that has set out again and is in a closed group once more, the
+    /// entry's own: go on to the way out, however far from the query, and
+    /// climb from there. False when the walk has not set out again.
+    pub(super) fn climb_on(&mut self, scratch: &mut Scratch) -> bool {
+        if self.course.started_over {
+            (self.course.expanded, self.course.barren) = (0, 0);
+            scratch.climbed.clear();
+        }
+        self.course.started_over
+    }
+
+    /// The expansion under way led to `new` rows the walk had not seen.
+    #[inline]
+    pub(super) fn reached(&mut self, new: usize) {
+        self.course.expanded += 1;
+        self.course.barren = if new == 0 { self.course.barren + 1 } else { 0 };
+    }
+
+    /// Whether the walk's last expansions all led only to rows it had seen:
+    /// a walk among all the graph's rows meets new ones to its end, one in a
+    /// closed group has soon seen them all.
+    pub(super) fn led_nowhere(&self) -> bool {
+        self.course.barren >= MIN_BARREN.max(self.course.expanded / 10)
     }
 
     /// Open the expansion of a candidate [`View::gate`] let through.
     #[inline]
-    pub(super) fn begin_hop(&mut self, scratch: &Scratch) {
+    pub(super) fn begin_hop(&mut self, scratch: &mut Scratch) {
         let beam_full = scratch.res.len() >= self.ef;
-        self.saturation.begin_hop(beam_full, self.allowed_scored);
+        self.saturation.begin_hop(
+            beam_full && !self.course.climbing,
+            self.course.allowed_scored,
+        );
+        if self.remember {
+            scratch.found.begin_hop();
+        }
     }
 
     #[inline]
@@ -331,10 +417,13 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
             scratch.cand.push(e);
             if allow.is_none_or(|a| a.test(e.node as usize)) {
-                beam.allowed_scored += 1;
+                beam.course.allowed_scored += 1;
                 hook.scored(e.node, e.score, self.row(e.node));
                 if beam.record {
                     scratch.scored_allowed.push(e);
+                }
+                if beam.remember {
+                    scratch.found.enter(e);
                 }
                 scratch.res.keep(beam.ef, e);
                 beam.saturation.seed(e);
@@ -347,8 +436,8 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
     #[inline]
     fn floor_prunes<H: Hook>(&self, beam: &Beam, item: Scored, hook: &H) -> bool {
         beam.prune.enabled
-            && !beam.climbing
-            && beam.allowed_scored >= beam.prune.gate
+            && !beam.course.climbing
+            && beam.course.allowed_scored >= beam.prune.gate
             && self.under_floor(beam, item, hook)
     }
 
@@ -423,11 +512,16 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         if scratch.res.len() >= beam.ef {
             let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
             if c.score < worst {
-                return Gate::End(Walk::Completed);
+                let climbs = beam.course.started_over && scratch.climbed.has_room(CLIMB_BEAM, c);
+                return if climbs {
+                    Gate::Expand
+                } else {
+                    Gate::End(Walk::Completed)
+                };
             }
         }
-        if beam.climbing && !self.under_floor(beam, c, hook) {
-            beam.climbing = false;
+        if beam.course.climbing && !self.under_floor(beam, c, hook) {
+            beam.course.climbing = false;
         }
         if self.floor_prunes(beam, c, hook) {
             self.prune(beam, c, hook);
@@ -451,7 +545,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         hook: &mut H,
     ) {
         if allowed {
-            beam.allowed_scored += 1;
+            beam.course.allowed_scored += 1;
             hook.scored(scored.node, scored.score, self.row(scored.node));
             if beam.record {
                 scratch.scored_allowed.push(scored);
@@ -468,17 +562,33 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
             return;
         }
+        if beam.course.started_over {
+            scratch.climbed.keep(CLIMB_BEAM, scored);
+        }
         let full = scratch.res.len() >= beam.ef;
         let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
         if !full || scored.score > worst {
             if self.floor_prunes(beam, scored, hook) {
+                counters::count(counters::OFFER_PRUNES, 1);
                 self.prune(beam, scored, hook);
                 return;
             }
+            counters::count(counters::PUSHES, 1);
             scratch.cand.push(scored);
             if allowed {
+                counters::count(counters::ADMITS, 1);
+                if beam.remember {
+                    scratch.found.enter(scored);
+                }
                 beam.saturation.admit(&mut scratch.res, beam.ef, scored);
             }
+        } else if beam.course.started_over {
+            scratch.cand.push(scored);
+            if beam.remember && allowed {
+                scratch.found.take_back(scored);
+            }
+        } else if beam.remember {
+            scratch.found.turn_away(scored);
         }
     }
 }

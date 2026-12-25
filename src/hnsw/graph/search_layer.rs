@@ -1,6 +1,7 @@
 //! The layer searches: the plain beam of the paper and the filter-aware
 //! beam at layer 0.
 
+use crate::hnsw::counters;
 use crate::vector::Mask;
 
 use super::beam::{Beam, Gate, LayerSearch};
@@ -69,6 +70,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             ..search.floor_prune
         };
         let mut beam = Beam::new(ef, search.patience, prune, false, scratch);
+        if search.settle.is_some() {
+            beam = beam.remember();
+        }
         self.seed_beam(&mut beam, entries, search.allow, scratch, hook);
         self.run_layer(search, beam, scratch, hook, stats)
     }
@@ -119,7 +123,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
     }
 
     /// The loop of the plain beam, from a seeded or resumed `beam`.
-    fn run_layer<H: Hook>(
+    pub(super) fn run_layer<H: Hook>(
         &self,
         search: &LayerSearch<'_>,
         mut beam: Beam,
@@ -132,6 +136,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         loop {
             let Some(c) = scratch.cand.pop() else {
                 if self.start_over(&mut beam, search, scratch, hook, stats)
+                    || self.widen(&mut beam, search, None, scratch, stats)
                     || beam.switch(scratch, hook)
                 {
                     continue;
@@ -143,10 +148,27 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             if let Some(next) = scratch.cand.peek() {
                 self.prefetch_links(next.node, search.layer);
             }
+            counters::count(counters::POPS, 1);
             match self.gate(&mut beam, c, scratch, hook) {
                 Gate::Expand => {}
-                Gate::Skip => continue,
-                Gate::End(Walk::Completed) if beam.switch(scratch, hook) => continue,
+                Gate::Skip => {
+                    counters::count(counters::GATE_SKIPS, 1);
+                    continue;
+                }
+                Gate::End(Walk::Completed)
+                    if beam.led_nowhere()
+                        && (self.start_over(&mut beam, search, scratch, hook, stats)
+                            || beam.climb_on(scratch)) =>
+                {
+                    scratch.cand.push(c);
+                    continue;
+                }
+                Gate::End(Walk::Completed)
+                    if self.widen(&mut beam, search, Some(c), scratch, stats)
+                        || beam.switch(scratch, hook) =>
+                {
+                    continue
+                }
                 Gate::End(walk) => {
                     // Keep the stopping candidate on the frontier so a
                     // widened beam can go on from here.
@@ -158,8 +180,12 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             beam.begin_hop(scratch);
             stats.hops += 1;
             self.copy_links(c.node, search.layer, search.locks, &mut nbrs);
+            counters::count(counters::HOPS, 1);
+            counters::count(counters::LINKS, nbrs.len() as u64);
             nbrs.retain(|&v| scratch.visit(v));
+            counters::count(counters::SCORED, nbrs.len() as u64);
             stats.scored += nbrs.len() as u64;
+            beam.reached(nbrs.len());
             self.for_each_scored(search.q, &nbrs, |v, s| {
                 let allowed = search.allow.is_none_or(|a| a.test(v as usize));
                 let scored = Scored { score: s, node: v };
@@ -175,13 +201,14 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         beam.finish(outcome, scratch)
     }
 
-    /// Go on from the graph's entry when the walk has run out of links with
-    /// room left in its beam and without having reached the entry. Links are
-    /// one-way: a few near-equal rows can link to each other only, and a walk
-    /// that lands among them sees nothing else. The entry leads to every row,
-    /// so once it is on the frontier the walk can run out of links only by
-    /// having seen them all. False when the beam is full, when the entry was
-    /// reached, or when the floor ended the walk.
+    /// Go on from the graph's entry when the walk has run out of links, or
+    /// ends without having found new ones for a while
+    /// ([`Beam::led_nowhere`]), and has not reached the entry. Links are one-way: a group of rows can
+    /// link to each other only, and a walk that lands in one sees nothing
+    /// else. The entry leads to every row, so once it is on the frontier a
+    /// walk with room in its beam can run out of links only by having seen
+    /// them all; a full beam lets it look for better rows ([`Beam::climb`]).
+    /// False when the entry was reached or the floor ended the walk.
     fn start_over<H: Hook>(
         &self,
         beam: &mut Beam,
@@ -190,11 +217,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         hook: &mut H,
         stats: &mut SearchStats,
     ) -> bool {
-        if !search.start_over
-            || beam.is_full(scratch)
-            || beam.cut_short()
-            || scratch.seen(self.entry)
-        {
+        if !search.start_over || beam.cut_short() || scratch.seen(self.entry) {
             return false;
         }
         let entry = Scored {

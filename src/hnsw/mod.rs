@@ -47,6 +47,7 @@ macro_rules! with_view {
 
 mod answer;
 pub mod config;
+pub mod counters;
 pub mod distance;
 pub mod graph;
 pub mod image;
@@ -73,7 +74,7 @@ pub use merge::{MergeStats, MergeStrategy, SegmentMergeInput, JOIN_DOMINATION_K}
 pub use reorder::LocalityMetrics;
 pub use reorder::NodeMap;
 pub use rows::{RowSource, RowSourceIdentity};
-pub(crate) use stream::DeferredWalks;
+pub(crate) use stream::{DeferredWalks, PausedQuery, Resumed};
 
 use crate::vector::{FilterRegime, VectorBackendConfig, VectorError, VectorIndex, VectorProvider};
 
@@ -92,6 +93,8 @@ pub const EF_FLOOR: usize = 16;
 /// on 1,000,000. A beam only as wide as a small `k` settles on the first good
 /// rows it meets, and misses more of the best ones the larger the graph is.
 const SPARE_CANDIDATES_PER_SQRT_ROW: f64 = 0.4;
+/// The fewest rows a walk is judged settled by, however few it is asked for.
+const MIN_SETTLE_ROWS: usize = 100;
 /// Minimum row count at which `prepare` / `write` builds a graph. Below 256
 /// rows, sequential SIMD enumeration achieves 100% exact recall faster than
 /// a realistic beam walk (`ef >= 16..32` crosses `enumerate` at `256..768`

@@ -3,11 +3,10 @@
 use std::cell::Cell;
 
 use super::opportunistic::{forward, stream_image, PendingPart};
-use crate::hnsw::DeferredWalks;
+use super::pausing::Pausing;
 use crate::vector::{
-    FilterRegimeCounts, Mask, PartCounts, VectorError, VectorIndex, VectorSearchOptions,
-    VectorSearchResults, VectorStreamBatch, VectorStreamControl, VectorStreamEndReason,
-    VectorStreamSummary,
+    FilterRegimeCounts, Mask, PartCounts, VectorError, VectorSearchOptions, VectorSearchResults,
+    VectorStreamBatch, VectorStreamControl, VectorStreamEndReason, VectorStreamSummary,
 };
 
 /// Build per-segment [`VectorSearchOptions`] by exhaustively destructuring the
@@ -252,16 +251,19 @@ impl StreamState {
         }
     }
 
-    pub(super) fn run_part(
+    /// Run `stream`, the scan of the part at `base`, with its rows sent on
+    /// in shard space, and count what it did. What it left comes back.
+    pub(super) fn run_part<T>(
         &mut self,
-        (base, image): (usize, &VectorIndex),
-        queries: &[f32],
-        part_options: VectorSearchOptions<'_>,
-        chunk_rows: Option<usize>,
+        base: usize,
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
-    ) -> Result<Option<DeferredWalks>, VectorError> {
-        let (summary, deferred) = {
+        stream: impl FnOnce(
+            &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+            &mut dyn FnMut() -> VectorStreamControl,
+        ) -> Result<(VectorStreamSummary, T), VectorError>,
+    ) -> Result<T, VectorError> {
+        let (summary, left) = {
             let state = &*self;
             let mut remapped: Vec<i64> = Vec::new();
             let mut part_sink = |batch: &VectorStreamBatch<'_>| -> VectorStreamControl {
@@ -274,16 +276,10 @@ impl StreamState {
                 state.note(verdict);
                 verdict
             };
-            stream_image(
-                image,
-                queries,
-                (part_options, chunk_rows),
-                &mut part_sink,
-                &mut part_control,
-            )?
+            stream(&mut part_sink, &mut part_control)?
         };
         self.absorb_part(&summary);
-        Ok(deferred)
+        Ok(left)
     }
 
     /// Count the rows a resumed opportunistic phase emitted and scored.
@@ -306,6 +302,7 @@ impl StreamState {
         self.parts.scanned = self.parts.scanned.saturating_add(summary.parts.scanned);
         self.parts.staged = self.parts.staged.saturating_add(summary.parts.staged);
         self.parts.widest_beam = self.parts.widest_beam.max(summary.parts.widest_beam);
+        self.parts.beam_doublings = self.parts.beam_doublings.max(summary.parts.beam_doublings);
         self.regimes.add(summary.regimes);
         self.tail_enumerated_rows = self
             .tail_enumerated_rows
@@ -357,6 +354,7 @@ pub(super) fn stream_segmented_parts(
     (provider, chunk_rows): (&super::SegmentedProvider, Option<usize>),
     queries: &[f32],
     options: VectorSearchOptions<'_>,
+    mut pausing: Option<&mut Pausing>,
     sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
     control: &mut dyn FnMut() -> VectorStreamControl,
 ) -> Result<VectorStreamSummary, VectorError> {
@@ -394,14 +392,23 @@ pub(super) fn stream_segmented_parts(
             rows,
             shard_eligible,
         );
-        let deferred = state.run_part(
-            (base, image),
-            queries,
-            part_options,
-            chunk_rows,
-            sink,
-            control,
-        )?;
+        if let Some((pausing, graph)) = pausing.as_deref_mut().zip(image.as_hnsw()) {
+            let out = (sink as &mut _, control as &mut _);
+            match provider.shared_graph(base, image) {
+                Some(image) => {
+                    let part = (base, rows, image);
+                    pausing.run_part(&mut state, part, queries, part_options, out)?;
+                }
+                None => {
+                    let part = (base, graph);
+                    pausing.run_unshared(&mut state, part, queries, part_options, out)?;
+                }
+            }
+            continue;
+        }
+        let deferred = state.run_part(base, sink, control, |sink, control| {
+            stream_image(image, queries, (part_options, chunk_rows), sink, control)
+        })?;
         if let Some(deferred) = deferred {
             let prune = part_options.prune_floor;
             pending.push(PendingPart {

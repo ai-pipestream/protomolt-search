@@ -207,6 +207,23 @@ pub fn redact_issue(issue: &mut QueryIssue) {
     *rows_retained = 0;
 }
 
+impl crate::pb::StreamWidening {
+    /// The shards that would have gone on and could not be told to.
+    pub fn skipped(&self) -> u32 {
+        self.skipped_wait_ended.saturating_add(self.skipped_failed)
+    }
+
+    /// Count in what became of another shard, or of another relay's.
+    pub fn add(&mut self, other: &Self) {
+        let sum = |into: &mut u32, from: u32| *into = into.saturating_add(from);
+        sum(&mut self.paused, other.paused);
+        sum(&mut self.went_on, other.went_on);
+        sum(&mut self.skipped_wait_ended, other.skipped_wait_ended);
+        sum(&mut self.skipped_failed, other.skipped_failed);
+        sum(&mut self.at_once, other.at_once);
+    }
+}
+
 impl crate::pb::StreamSearchSummary {
     /// Whether the shard certified its whole scan.
     pub fn certified(&self) -> bool {

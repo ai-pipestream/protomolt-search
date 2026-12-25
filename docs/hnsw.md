@@ -124,10 +124,23 @@ consider.
   rows to hand on, not a beam, and gets the spare too. Only
   `search_with_stats`, the harness's entry, takes a beam, and walks at exactly
   that.
+- **A walk that has not settled widens.** A query unlike the indexed rows has
+  its best rows far from each other, and a beam that is wide enough for other
+  queries finds few of them. The walk can tell: it is still finding many of its
+  best rows when it stops. So at its end, when more than 8% of its best rows
+  (as many as the depth, at least 100) were found in the second half of its
+  expansions, it doubles the beam and goes on from where it is, at most four
+  times. It ends with the rows a walk with the wider beam from the start would
+  have found, and scores none twice. A walk that patience or the floor ended
+  does not widen, nor does a filter-aware one; a plain walk under a filter
+  does. In a streamed search of several shards the shards decide this together
+  ([Widening together](#widening-together)).
 - The widest beam any shard walked with is reported:
   `ShardScanStats.widest_beam`, `StreamSearchSummary.widest_beam`,
   `SearchResponse.widest_beam` and `DenseExecutionOutcome.widest_beam`
   (withheld on document-scoped responses). It is 0 when no graph was walked.
+  `beam_doublings` beside it is how often that walk doubled its beam: the most
+  over the shards, 0 when none widened.
 - Streaming (`search_streaming_controlled`) has no `k`, so the depth must
   arrive in `VectorSearchOptions::candidate_depth`. The coordinator sends
   the request's depth in `StartStreamSearch.candidate_depth`, the node
@@ -674,6 +687,65 @@ The control callback is polled after every expansion:
   bound on the kernel's error is one for the whole index, taken from its
   longest row, because reading each row's own norm costs a cache miss.
   Batches grow from 64 rows to 1,024 as a stream goes on.
+
+### Widening together
+
+A shard that decides alone whether to widen also widens for rows that are
+only good on that shard. When the shards hold different topics, most of that
+work can never reach the answer. So the shards of a streamed search first all
+finish their normal beam, and then only those widen that found a row late
+that could still matter:
+
+1. The coordinator offers it: `StartStreamSearch.widen_together`.
+2. A shard with an unsettled walk sets the walk aside and says `Unsettled`,
+   with its answer up to there. It holds no lock and no thread while it waits.
+3. Once every shard has settled, failed or paused, the coordinator sends the
+   paused ones a bar, `StreamWidenBar`: the score at place `2k` among all the
+   rows found, but at place 100 when `2k` is deeper than that, and at place
+   `k` when `k` is. When
+   there are fewer rows than that, it sends none and every paused walk goes
+   on.
+4. A walk goes on when a row it found in the second half of its expansions
+   scores at least the bar. From there it is the walk of a shard alone: the
+   same rows, none scored twice. The shard sends what is new, and its summary.
+
+For a small `k` the coordinator does not have the scores it needs, because
+the live floor keeps rows from being sent. Each shard then reports its best
+`k` scores itself (`best_scores`), so that the bar never depends on when a
+floor arrived. The answer is the same whatever order the shards finish in.
+A relay passes its children's `Unsettled` up as one and the bar down.
+
+A walk goes on over the graph, the live rows and the identities it began
+with. What a write or a compaction does meanwhile changes nothing for it, as
+it changes nothing for the rows already sent: a shard's whole answer is of
+the moment the scan read it.
+
+A paused walk ends without going on in these cases. The shard's first answer
+then stands, certified as it was, and `SearchResponse.widenings_skipped`
+counts the shard:
+
+- the wait ended: `max_wait_ms` (the request's shard timeout) passed, the
+  coordinator closed its side, or walks have paused on two newer sets of the
+  shard's segments since. A waiting walk keeps the images it goes on over when
+  a flush or a compaction replaces them; the last rule limits what all of them
+  keep to the images of two sets, however many wait;
+- the shard failed or timed out after it paused.
+
+When the caller goes away or sends `Stop`, the walk is dropped. A node keeps
+at most 64 MiB of paused walks. One that does not fit widens at once, on what
+its shard knows alone, as does the walk of an unsealed tail, which writes may
+change. `StreamSearchSummary.widening` counts each of these.
+
+`SearchRequest.widen_alone` has each shard decide alone in a streamed search
+too. That finds slightly more: on 8 shards of 250,000 court rows split by topic
+99.42% against 99.15% at `k = 10`, for 77,000 scored rows against 54,000, and
+the same at `k = 1,000`.
+
+Each shard still decides alone in a unary search, a hybrid one, a search of a
+single shard, and a streamed one that collapses parents, asks for rerank
+candidates, prunes with the shared floor, walks share-first, asks for
+opportunistic rows or scans exact vectors. A streamed and a unary search can
+therefore differ in a few rows.
 
 ### How a streamed scan ends
 

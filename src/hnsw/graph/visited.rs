@@ -78,6 +78,13 @@ impl Visited {
 /// The rows a walk reached, kept so that a later walk can go on from them.
 pub(in crate::hnsw) struct Marks(Vec<(u32, u64)>);
 
+impl Marks {
+    /// The memory they take.
+    pub(super) fn bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<(u32, u64)>()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Visited, FILL_ONE_IN};

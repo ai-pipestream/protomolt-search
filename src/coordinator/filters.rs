@@ -35,6 +35,9 @@ pub struct RequestFilters {
     /// Each shard's beam as a multiple of `k` times its share of the rows
     /// (`SearchRequest.shard_beam_multiple`).
     pub shard_beam_multiple: Option<f32>,
+    /// Each shard widens its walks on what it knows alone
+    /// (`SearchRequest.widen_alone`).
+    pub widen_alone: bool,
     /// Which deterministic floor a pruning walk cuts against; only a
     /// root coordinator reads it.
     pub floor_prune_mode: crate::pb::FloorPruneMode,
@@ -149,6 +152,7 @@ impl RequestFilters {
             share_first_lambda: None,
             share_first_spare: None,
             shard_beam_multiple: None,
+            widen_alone: false,
             floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
             seed_depth_percent: None,
             prune_floor: None,

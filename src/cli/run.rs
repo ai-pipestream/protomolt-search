@@ -161,6 +161,7 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
             share_first_lambda: None,
             share_first_spare: None,
             shard_beam_multiple: None,
+            widen_alone: false,
             floor_prune_mode: pipestream_search::pb::FloorPruneMode::Unspecified as i32,
             seed_depth_percent: None,
             max_opportunistic_hops: None,

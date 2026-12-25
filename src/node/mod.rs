@@ -44,7 +44,7 @@ pub use self::scan::{
     observe_scan, scan_batch_counters, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES,
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
-pub use self::service::NodeServiceImpl;
+pub use self::service::{NodeServiceImpl, PAUSED_WALK_BYTES};
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
@@ -66,7 +66,8 @@ pub(crate) use self::publication::{
     set_rewrite_test_hooks, AFTER_MAINTENANCE_VERIFIED, FAIL_PROJECTION_DECISION,
     INTERRUPT_MAINTENANCE,
 };
-pub(crate) use self::rpc::{check_keep_rows, collapse_conflict};
+pub(in crate::node) use self::rpc::PausedWalks;
+pub(crate) use self::rpc::{check_keep_rows, check_widen_offer, collapse_conflict, BarSlot};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,

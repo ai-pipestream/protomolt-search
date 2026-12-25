@@ -61,7 +61,7 @@ impl Kept {
 /// The best entries a search has kept: a min-heap bounded at the beam, so
 /// the worst is on top, an entry that cannot beat it is turned away on one
 /// comparison, and one that does takes its place with a single sift.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::hnsw) struct Results(BinaryHeap<Reverse<Key>>);
 
 impl Results {
@@ -84,6 +84,12 @@ impl Results {
         self.0.peek().map(|worst| worst.0.scored())
     }
 
+    /// Whether `item` is, or would be, among the best `ef` entries.
+    #[inline]
+    pub(in crate::hnsw) fn has_room(&self, ef: usize, item: Scored) -> bool {
+        self.0.len() < ef || self.0.peek().is_some_and(|worst| Key::of(item) >= worst.0)
+    }
+
     /// Offer `item` to the best `ef` entries. While fewer are kept it
     /// enters; after that it enters only by beating the worst, which leaves.
     #[inline]
@@ -103,6 +109,19 @@ impl Results {
         }
     }
 
+    /// The `n`-th best entry, chosen in `buffer`; `None` past the last.
+    pub(in crate::hnsw) fn nth_best(&self, n: usize, buffer: &mut Vec<Key>) -> Option<Key> {
+        let place = n.checked_sub(1).filter(|&place| place < self.0.len())?;
+        buffer.clear();
+        buffer.extend(self.0.iter().map(|kept| kept.0));
+        Some(*buffer.select_nth_unstable_by(place, |a, b| b.cmp(a)).1)
+    }
+
+    /// The memory it holds.
+    pub(in crate::hnsw) fn bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<Key>()
+    }
+
     /// Move every entry onto the end of `out`, best first.
     pub(in crate::hnsw) fn drain_into(&mut self, out: &mut Vec<Scored>) {
         let start = out.len();
@@ -112,10 +131,15 @@ impl Results {
 }
 
 /// The candidates a search has yet to expand, taken best first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::hnsw) struct Frontier(BinaryHeap<Key>);
 
 impl Frontier {
+    /// The memory it holds.
+    pub(in crate::hnsw) fn bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<Key>()
+    }
+
     pub(in crate::hnsw) fn clear(&mut self) {
         self.0.clear();
     }

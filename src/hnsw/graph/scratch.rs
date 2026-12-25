@@ -2,7 +2,8 @@
 
 use std::cell::RefCell;
 
-use super::ranked::{Frontier, Results};
+use super::ranked::{Frontier, Key, Results};
+use super::settle::{Found, PausedWalk};
 use super::visited::{Marks, Visited};
 use super::Scored;
 
@@ -40,6 +41,12 @@ pub struct Scratch {
     /// during the current hop, and the optional `top_k` (`< ef`) min-heap.
     pub(super) patience_added: Vec<u32>,
     pub(super) patience_top: Results,
+    /// What a walk that may widen its beam remembers, and the buffer it
+    /// ranks its results in.
+    pub(super) found: Found,
+    pub(super) ranks: Vec<Key>,
+    /// The best rows met on the way back from the entry (`Beam::climb`).
+    pub(super) climbed: Results,
     /// The allowed rows an opportunistic walk scored past its deterministic
     /// end, which leaves the results as they were there; `None` when the
     /// walk never went past it.
@@ -48,8 +55,13 @@ pub struct Scratch {
     pub(super) late_buffer: Vec<Scored>,
     /// The opportunistic phase a walk that defers it left for a resume.
     pub(in crate::hnsw) suspended: Option<Suspended>,
+    /// The walk that ended unsettled and was told to pause.
+    pub(in crate::hnsw) paused: Option<PausedWalk>,
     /// The candidates an opportunistic walk's deterministic walk pruned.
     pub(super) deferred: Vec<Scored>,
+    /// The spare allocation of the rows a share-first walk's first stage
+    /// scored.
+    pub(in crate::hnsw) recorded: Vec<Scored>,
 }
 
 impl Scratch {
@@ -60,10 +72,13 @@ impl Scratch {
         self.scored_allowed.clear();
         self.patience_added.clear();
         self.patience_top.clear();
+        self.found.clear();
+        self.climbed.clear();
         if let Some(late) = self.late.take() {
             self.late_buffer = late;
         }
         self.suspended = None;
+        self.paused = None;
         self.deferred.clear();
     }
 

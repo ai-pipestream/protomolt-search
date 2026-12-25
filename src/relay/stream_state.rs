@@ -4,13 +4,16 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tonic::Status;
 
-use crate::coordinator::{CoordinatorServiceImpl, KeptRows, RequestFilters, ShardReport};
+use crate::coordinator::{
+    relayed_scores, CoordinatorServiceImpl, KeptRows, RequestFilters, ShardReport, Together,
+};
 use crate::pb::{
     stream_search_response, QueryStage, QueryStatus, StreamSearchResponse, StreamSearchSummary,
+    StreamWidenBar, StreamWidening,
 };
 
 use super::map::MapSnapshot;
@@ -33,10 +36,12 @@ pub(super) struct StreamArgs {
     pub(super) deadline: Option<Instant>,
     pub(super) input: SelectionTask,
     pub(super) identity_ready: Arc<AtomicBool>,
+    /// The parent's bar for paused scans, when the start offers one.
+    pub(super) bar: Option<oneshot::Receiver<StreamWidenBar>>,
 }
 
 /// Sums carried across the children's terminal summaries.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct StreamTotals {
     emitted: u64,
     blocks_scanned: u64,
@@ -47,6 +52,7 @@ pub(super) struct StreamTotals {
     tail_enumerated_rows: u64,
     patience_stopped: u32,
     widest_beam: u32,
+    beam_doublings: u32,
     floor_pruned: u32,
     parts_total: u32,
     parts_skipped: u32,
@@ -59,10 +65,18 @@ pub(super) struct StreamTotals {
     fp32_pages_touched: u64,
     fp32_tasks: u32,
     missing_parts: bool,
+    widening: Option<StreamWidening>,
     pub(super) end_reason: crate::vector::VectorStreamEndReason,
 }
 
 impl StreamTotals {
+    /// These sums with `more` summaries counted in.
+    pub(super) fn with<'a>(&self, more: impl Iterator<Item = &'a StreamSearchSummary>) -> Self {
+        let mut sums = self.clone();
+        more.for_each(|summary| sums.add(summary));
+        sums
+    }
+
     fn add(&mut self, summary: &StreamSearchSummary) {
         self.emitted += summary.emitted;
         self.blocks_scanned += summary.blocks_scanned;
@@ -79,6 +93,7 @@ impl StreamTotals {
             .tail_enumerated_rows
             .saturating_add(summary.tail_enumerated_rows);
         self.widest_beam = self.widest_beam.max(summary.widest_beam);
+        self.beam_doublings = self.beam_doublings.max(summary.beam_doublings);
         self.patience_stopped = self
             .patience_stopped
             .saturating_add(summary.patience_stopped);
@@ -101,6 +116,9 @@ impl StreamTotals {
             .fp32_pages_touched
             .saturating_add(summary.fp32_pages_touched);
         self.fp32_tasks = self.fp32_tasks.saturating_add(summary.fp32_tasks);
+        if let Some(widening) = &summary.widening {
+            self.widening.get_or_insert_default().add(widening);
+        }
         self.end_reason = self
             .end_reason
             .merge(crate::vector::VectorStreamEndReason::from_proto(
@@ -125,6 +143,9 @@ pub(super) struct ForwardState {
     /// in that tree's order.
     mask: Option<crate::placement::ShardMask>,
     pub(super) totals: StreamTotals,
+    pub(super) together: Together,
+    /// How many of the children's best scores the parent is told.
+    best_scores: usize,
     scoring_fingerprint: Option<String>,
     /// Children the relay went on without; what they still send is ignored.
     pub(super) left_out: Vec<bool>,
@@ -180,6 +201,9 @@ impl ForwardState {
             known: super::merge_util::KnownFlags::new(&args.filters, mask),
             mask: mask.cloned(),
             totals: StreamTotals::default(),
+            together: Together::new(n, args.start.widen_together.is_some()),
+            best_scores: (args.start.widen_together)
+                .map_or(0, |offer| relayed_scores(offer.best_scores)),
             scoring_fingerprint: None,
             left_out,
             forwarded: vec![0; n],
@@ -224,6 +248,7 @@ impl ForwardState {
     /// The summary of a stream the parent abandoned.
     pub(super) fn abandoned(&self) -> StreamSearchSummary {
         self.summary(
+            &self.totals,
             QueryStatus::Warn,
             crate::pb::StreamEndReason::Abandoned as i32,
         )
@@ -236,17 +261,38 @@ impl ForwardState {
         &self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<StreamSearchSummary, Status> {
+        self.answer(coordinator, &self.totals)
+    }
+
+    /// [`Self::finished`] once every child still paused is counted in.
+    pub(super) fn so_far(
+        &self,
+        coordinator: &CoordinatorServiceImpl,
+    ) -> Result<StreamSearchSummary, Status> {
+        self.answer(coordinator, &self.totals.with(self.together.paused()))
+    }
+
+    fn answer(
+        &self,
+        coordinator: &CoordinatorServiceImpl,
+        totals: &StreamTotals,
+    ) -> Result<StreamSearchSummary, Status> {
         let outcome = coordinator.request_outcome()?;
         Ok(StreamSearchSummary {
             coverage: Some(outcome.coverage),
             issues: outcome.issues,
-            ..self.summary(outcome.status, self.totals.end_reason.to_proto())
+            best_scores: self.together.best_scores(self.best_scores),
+            ..self.summary(totals, outcome.status, totals.end_reason.to_proto())
         })
     }
 
     /// The relay's own summary over what the children certified so far.
-    fn summary(&self, status: QueryStatus, end_reason: i32) -> StreamSearchSummary {
-        let t = &self.totals;
+    fn summary(
+        &self,
+        t: &StreamTotals,
+        status: QueryStatus,
+        end_reason: i32,
+    ) -> StreamSearchSummary {
         let keep_parts = !t.missing_parts;
         StreamSearchSummary {
             status: status as i32,
@@ -268,6 +314,7 @@ impl ForwardState {
             tail_enumerated_rows: t.tail_enumerated_rows,
             patience_stopped: t.patience_stopped,
             widest_beam: t.widest_beam,
+            beam_doublings: t.beam_doublings,
             end_reason,
             floor_pruned: t.floor_pruned,
             parts_total: if keep_parts { t.parts_total } else { 0 },
@@ -287,6 +334,8 @@ impl ForwardState {
             first_floor: 0.0,
             last_floor_micros: 0,
             scan_end_micros: 0,
+            widening: t.widening,
+            best_scores: Vec::new(),
         }
     }
 
@@ -321,20 +370,61 @@ impl ForwardState {
         Ok(summary)
     }
 
-    /// A child's terminal summary: its whole scan, or for a relay below
+    /// A child is done, with `summary`.
+    pub(super) fn finish_child(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        mut summary: StreamSearchSummary,
+    ) -> Result<(), Status> {
+        self.accept_summary(coordinator, shard, &mut summary)?;
+        if !self.identity {
+            self.terminal[shard] = Some(summary.clone());
+        }
+        self.summaries[shard] = Some(summary);
+        self.remaining -= 1;
+        Ok(())
+    }
+
+    /// A child has given its whole answer, which `summary` certifies: check
+    /// that, unless the child paused before and was checked then, and sum it.
+    fn accept_summary(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        summary: &mut StreamSearchSummary,
+    ) -> Result<(), Status> {
+        let checked = self.together.is_paused(shard) || self.together.stood(shard);
+        self.together.finished(shard, summary);
+        if !checked {
+            self.certify(coordinator, shard, summary)?;
+        } else if !summary.certified() && summary.issues.is_empty() {
+            return Err(stopped_early(shard));
+        }
+        self.validate_child_parts(shard, summary)?;
+        self.totals.add(summary);
+        coordinator.shard_answered(ShardReport {
+            shard,
+            stage: QueryStage::Dense,
+            by_replica: false,
+            rows: summary.emitted,
+            elapsed: self.started.elapsed(),
+        });
+        Ok(())
+    }
+
+    /// Check a child's certificate: its whole scan, or for a relay below
     /// the scans of the children it did not go on without; fingerprinted
     /// the same as every other child, flags sized as the tree that child
-    /// was sent; then summed, and its colocation answer folded.
-    pub(super) fn accept_summary(
+    /// was sent; its colocation answer is folded.
+    pub(super) fn certify(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         shard: usize,
         summary: &StreamSearchSummary,
     ) -> Result<(), Status> {
         if !summary.certified() && summary.issues.is_empty() {
-            return Err(Status::internal(format!(
-                "relay: child {shard} stopped before completing its scan"
-            )));
+            return Err(stopped_early(shard));
         }
         coordinator.shard_reported(
             shard,
@@ -350,15 +440,6 @@ impl ForwardState {
             &summary.geo_columns_known,
             &summary.filter_columns_known,
         )?;
-        self.validate_child_parts(shard, summary)?;
-        self.totals.add(summary);
-        coordinator.shard_answered(ShardReport {
-            shard,
-            stage: QueryStage::Dense,
-            by_replica: false,
-            rows: summary.emitted,
-            elapsed: self.started.elapsed(),
-        });
         self.colocation.answer(shard, summary.parents_colocated);
         self.rows_versions.answer(
             shard,
@@ -409,6 +490,12 @@ impl ForwardState {
         }
         Ok(())
     }
+}
+
+fn stopped_early(shard: usize) -> Status {
+    Status::internal(format!(
+        "relay: child {shard} stopped before completing its scan"
+    ))
 }
 
 /// Send one summary frame to the parent; a closed parent is ignored.

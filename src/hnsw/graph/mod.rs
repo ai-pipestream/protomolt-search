@@ -43,6 +43,7 @@ mod ranked;
 mod scratch;
 mod search_layer;
 mod select;
+mod settle;
 mod store;
 mod view;
 mod visited;
@@ -53,10 +54,11 @@ pub(super) use build::LinkBuilder;
 pub(in crate::hnsw) use enumerate::EnumerateQuery;
 pub(in crate::hnsw) use first_part::FirstPart;
 pub use hooks::{FloorHook, Hook, NoHook};
-pub use policy::{Filter, FloorPrune, Patience, Route, Steering, Walk};
+pub use policy::{Filter, FloorPrune, Patience, Route, Settle, Steering, Unsettled, Walk};
 pub(in crate::hnsw) use ranked::Key;
 pub(in crate::hnsw) use scratch::Suspended;
 pub use scratch::{with_scratch, Scratch};
+pub(in crate::hnsw) use settle::PausedWalk;
 pub use store::{level_for, GraphLinks, Store};
 pub use view::{Locks, View};
 pub(in crate::hnsw) use walk::Frontier;
@@ -161,6 +163,8 @@ pub struct SearchStats {
     pub scored: u64,
     /// Disallowed rows a filter-aware walk looked through without scoring.
     pub bridges: u64,
+    /// How often the walk doubled its beam because it had not settled.
+    pub doublings: u32,
     /// Rows the far probe looked at (links and mask only, never scored).
     pub probed: u64,
 }

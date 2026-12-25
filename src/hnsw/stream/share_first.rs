@@ -2,6 +2,7 @@
 //! first with no live cutoff, its rows go out, and the walk then widens
 //! from the same frontier with the shared floor pruning it.
 
+use crate::hnsw::counters;
 use crate::vector::VectorSearchOptions;
 
 use super::super::graph::{self, Frontier, Hook, Walk};
@@ -27,27 +28,37 @@ impl HnswIndex {
         // the walk; the clamp then takes up what it scored.
         let clamp = hook.live_clamp.take();
         let query = hook.query;
+        let mut rows = std::mem::take(&mut scratch.recorded);
+        rows.clear();
         let mut recording = Recording {
             inner: &mut *hook,
-            rows: Vec::new(),
+            rows,
         };
-        let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, plan, scratch, &mut recording);
-        // Every row the share beam scored, best first, up to the full beam:
-        // the widened walk starts from all of them.
+        // The share beam is narrow on purpose, so what it still finds late
+        // is no sign that the search needs more than the full beam.
+        let share = Plan {
+            settle: None,
+            ..*plan
+        };
+        let timer = counters::Timer::start();
+        let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, &share, scratch, &mut recording);
+        timer.stop(counters::SHARE_WALK_NS);
+        let timer = counters::Timer::start();
+        // The best of every row the share beam scored, up to the full beam
+        // and in no order: the widened walk starts from all of them.
         let mut res = recording.rows;
         hook.live_clamp = clamp.map(|mut clamp| {
-            for r in &res {
-                clamp.offer(r.score);
-            }
+            clamp.offer_all(res.iter().map(|r| r.score));
             clamp
         });
-        res.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.node.cmp(&b.node)));
-        res.truncate(ef);
+        counters::count(counters::SHARE_ROWS, res.len() as u64);
+        best_unordered(&mut res, ef);
         if let Some(held) = held {
             *hook.floor = hook.floor.max(held);
         }
         hook.clamp_floor_changed();
         if walk != Walk::Completed && walk != Walk::FloorPruned {
+            res.sort_unstable_by(best_first);
             return (res, stats, walk);
         }
         // Publish the share at once and take up any cutoff the coordinator
@@ -59,13 +70,31 @@ impl HnswIndex {
         if !hook.hop() {
             return (res, stats, Walk::Stopped);
         }
+        timer.stop(counters::SHARE_SETTLE_NS);
+        let timer = counters::Timer::start();
         let from = Frontier {
             results: &res,
             stats: &mut stats,
         };
-        let (res, walk) = self.widen_plan(hook.query, ef, plan, from, scratch, hook);
-        (res, stats, walk)
+        let (widened, walk) = self.widen_plan(hook.query, ef, plan, from, scratch, hook);
+        timer.stop(counters::WIDEN_NS);
+        scratch.recorded = res;
+        (widened, stats, walk)
     }
+}
+
+/// Best score first, then the lower node.
+fn best_first(a: &graph::Scored, b: &graph::Scored) -> std::cmp::Ordering {
+    b.score.total_cmp(&a.score).then(a.node.cmp(&b.node))
+}
+
+/// Keep the best `n` of `rows` in no order: the widened walk takes them
+/// into a beam, so sorting them all would be wasted.
+fn best_unordered(rows: &mut Vec<graph::Scored>, n: usize) {
+    if rows.len() > n && n > 0 {
+        rows.select_nth_unstable_by(n - 1, best_first);
+    }
+    rows.truncate(n);
 }
 
 /// Trial: the share-sized first beam, `k·p + λ·sqrt(k·p·(1−p))` with

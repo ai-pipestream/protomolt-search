@@ -350,6 +350,7 @@ fn regime_digest(fx: &Pinned, regime: &Regime, ends: &mut Vec<Walk>) -> u64 {
                 filter: fx.filter(regime.gate),
                 patience: regime.patience,
                 floor_prune,
+                settle: None,
             };
             with_scratch(|scratch| {
                 let (hits, stats, walk) = view.walk(q, ef, steering, scratch, &mut tape);
@@ -381,8 +382,8 @@ fn pinned_digests(fx: &Pinned) -> (Vec<(&'static str, u64)>, Vec<Walk>) {
 
 const TOPICAL: [(&str, u64); 19] = [
     ("graph", 0x1a0f_fbe1_d246_e6a9),
-    ("none", 0xa783_5c49_b5c4_802c),
-    ("plain-half", 0xef16_b479_1592_f1f7),
+    ("none", 0x2aec_f20f_2577_186d),
+    ("plain-half", 0xcfb0_bee0_138c_eead),
     ("plain-tenth", 0xefaa_b775_153b_160e),
     ("plain-live", 0x68ae_e880_4efe_e7e5),
     ("aware-half", 0xb55c_6a42_db20_701d),
@@ -403,7 +404,7 @@ const TOPICAL: [(&str, u64); 19] = [
 
 const TIED: [(&str, u64); 19] = [
     ("graph", 0x5c1d_5c3b_867a_bcd7),
-    ("none", 0x8a89_5ba5_79f5_53c5),
+    ("none", 0x41db_4ce6_ab5c_33ef),
     ("plain-half", 0x1c73_ae8e_9ed2_a029),
     ("plain-tenth", 0x6034_dc2e_da64_f3dc),
     ("plain-live", 0x62c2_da5b_ca3b_2277),

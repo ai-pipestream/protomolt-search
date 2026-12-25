@@ -83,6 +83,9 @@ raft = ["dep:openraft"]
 # for out-of-crate crash-recovery harnesses (tests/*.rs). Never on in a
 # serving binary.
 fault-injection = []
+# Per-thread event counts of a graph walk (`hnsw::counters`), for
+# measuring where a walk's time goes. Never on in a serving binary.
+walk-counters = []
 # The fork guard of `test_support` (docs/control-authority-test-harness.md,
 # "the fork window"): the exclusive lock takes call its handoff and the
 # module is public, so a test binary that spawns this same executable can

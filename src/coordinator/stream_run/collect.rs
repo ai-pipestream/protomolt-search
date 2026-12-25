@@ -39,6 +39,10 @@ impl StreamRun<'_> {
                     Ok(())
                 }
             };
+            let result = match result {
+                Ok(()) => self.widen(coordinator, deadline).await,
+                failed => failed,
+            };
             if let Err(status) = result {
                 return self.fanout.cancel_with(status).await;
             }
@@ -61,9 +65,18 @@ impl StreamRun<'_> {
             // A shard the query went on without may still have messages
             // queued; nothing it says counts any more.
             Inbound::Message(shard, _) | Inbound::Closed(shard) | Inbound::Failed(shard, _)
-                if self.completion.lost[shard].is_some() =>
+                if self.completion.lost[shard].is_some() || self.together.stood(shard) =>
             {
                 Ok(())
+            }
+            // A shard that paused has given an answer, and it stands when
+            // the shard cannot go on from there.
+            Inbound::Failed(shard, error) if self.together.is_paused(shard) => {
+                coordinator.shard_failed(shard, &error);
+                self.stand(coordinator, shard)
+            }
+            Inbound::Closed(shard) if self.together.is_paused(shard) => {
+                self.stand(coordinator, shard)
             }
             // A shard that certified its scan and is not asked again has
             // given its whole answer: its stream going away after that
@@ -271,6 +284,9 @@ impl StreamRun<'_> {
             }
         }
         self.share_held_floor(coordinator);
+        for shard in self.together.shards() {
+            self.stand(coordinator, shard)?;
+        }
         for shard in self.mark_late(coordinator, &error, None) {
             let error = self.copy_error(shard, &error);
             self.go_on_without(coordinator, shard, error)?;
@@ -307,7 +323,11 @@ impl StreamRun<'_> {
         let ends_at_summary = self.ends_at_summary();
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
+                self.together.check_rows(shard)?;
                 return self.batch(coordinator, shard, batch);
+            }
+            Some(stream_search_response::Payload::Unsettled(unsettled)) if ends_at_summary => {
+                return self.paused(shard, unsettled);
             }
             Some(stream_search_response::Payload::IdentityReady(ready)) if !ends_at_summary => {
                 ready
@@ -329,6 +349,17 @@ impl StreamRun<'_> {
                 }))
             }
         };
+        self.certified(coordinator, shard, summary)
+    }
+
+    /// A shard has given its whole answer, which `summary` certifies.
+    pub(super) fn certified(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        mut summary: StreamSearchSummary,
+    ) -> Result<(), Status> {
+        self.together.finished(shard, &mut summary);
         self.validate_summary(coordinator, shard, &summary)?;
         self.known.merge_shard(
             shard,
@@ -336,7 +367,7 @@ impl StreamRun<'_> {
             &summary.filter_columns_known,
         )?;
         self.completion.completed(shard, summary);
-        if ends_at_summary {
+        if self.ends_at_summary() {
             self.fanout.mark_completed(shard);
         }
         Ok(())
@@ -345,7 +376,7 @@ impl StreamRun<'_> {
     /// Broadcast a floor held back. What a failed shard's rows did to the
     /// others is read from the floors shared, so none is held past anything
     /// but another batch.
-    fn share_held_floor(&mut self, coordinator: &CoordinatorServiceImpl) {
+    pub(super) fn share_held_floor(&mut self, coordinator: &CoordinatorServiceImpl) {
         if let Some(floor) = self.completion.release() {
             coordinator.push_stream_floor(&self.fanout, floor);
         }
@@ -382,11 +413,7 @@ impl StreamRun<'_> {
         shard: usize,
         summary: &StreamSearchSummary,
     ) -> Result<(), Status> {
-        if !summary.certified() && summary.issues.is_empty() {
-            return Err(Status::internal(format!(
-                "shard {shard} stopped before completing its scan"
-            )));
-        }
+        check_certificate(shard, summary)?;
         coordinator.shard_reported(
             shard,
             summary.status,
@@ -399,6 +426,17 @@ impl StreamRun<'_> {
         }
         Ok(())
     }
+}
+
+/// Refuse a certificate of a scan that was not completed, unless it says
+/// which of a relay's children it went on without.
+pub(super) fn check_certificate(shard: usize, summary: &StreamSearchSummary) -> Result<(), Status> {
+    if !summary.certified() && summary.issues.is_empty() {
+        return Err(Status::internal(format!(
+            "shard {shard} stopped before completing its scan"
+        )));
+    }
+    Ok(())
 }
 
 fn is_batch(inbound: &Inbound) -> bool {

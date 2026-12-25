@@ -7,8 +7,15 @@ use crate::read_to_end::ReadToEnd;
 use tokio_stream::StreamExt;
 
 use super::exact_stream::run_exact_fp32_stream_scan;
-use super::stream_scan::{run_stream_scan_blocking, StreamScanCtx, StreamScanResult};
+use super::stream_scan::{
+    run_stream_scan_blocking, StreamScanCtx, StreamScanResult, StreamScanned,
+};
+use super::stream_widen::{check_widen_offer, widen_together, BarSlot, PausedWalks};
 use super::validate_scan_filters;
+
+#[cfg(test)]
+#[path = "stream_widen_tests.rs"]
+mod widen_tests;
 
 #[cfg(test)]
 #[path = "stream_search_tests.rs"]
@@ -19,6 +26,7 @@ fn spawn_stream_pump(
     pump_signals: Arc<StreamSignals>,
     pump_ready: Arc<AtomicBool>,
     identity_enabled: bool,
+    mut bar: BarSlot,
 ) -> tokio::task::JoinHandle<Result<Option<crate::pb::ResolveStreamIdentities>, Status>> {
     tokio::spawn(async move {
         loop {
@@ -42,6 +50,14 @@ fn spawn_stream_pump(
                         ));
                     }
                     return Ok(Some(selection));
+                }
+                Some(Ok(StreamSearchRequest {
+                    payload: Some(stream_search_request::Payload::WidenBar(told)),
+                })) => {
+                    if let Err(refused) = bar.put(told) {
+                        pump_signals.cancelled.store(true, AtomicOrdering::Release);
+                        return Err(refused);
+                    }
                 }
                 Some(Ok(_)) => {}
                 None | Some(Err(_)) => {
@@ -148,6 +164,7 @@ async fn read_validated_stream_start(
         start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
     )?;
     check_keep_rows(&start)?;
+    check_widen_offer(&start)?;
     if start.inline_identities && start.collapse_parents {
         return Err(Status::invalid_argument(
             "collapse streams do not carry inline identities",
@@ -171,6 +188,7 @@ struct StreamDriver {
     stream_signals: Arc<std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>>,
     rerank_parallel: usize,
     rerank_slots: Arc<tokio::sync::Semaphore>,
+    paused_walks: Arc<PausedWalks>,
 }
 
 async fn drive_stream_search(
@@ -200,11 +218,13 @@ async fn drive_stream_search(
     }
     let identity_ready = Arc::new(AtomicBool::new(false));
     let identity_enabled = identity_limits.is_some();
+    let (bar_slot, bar) = BarSlot::of(&start);
     let mut pump = spawn_stream_pump(
         inbound,
         Arc::clone(&signals),
         Arc::clone(&identity_ready),
         identity_enabled,
+        bar_slot,
     );
     let scan_ctx = StreamScanCtx {
         state: drv.state,
@@ -217,9 +237,19 @@ async fn drive_stream_search(
         share_floors: drv.share_floors,
         stream_poll_delay: drv.stream_poll_delay,
         identity_enabled,
+        paused_walks: drv.paused_walks,
         received,
     };
-    let outcome = run_scan(scan_ctx, drv.rerank_parallel, drv.rerank_slots).await;
+    let mut outcome = run_scan(scan_ctx, drv.rerank_parallel, drv.rerank_slots).await;
+    if let Ok(Ok(scanned)) = &mut outcome {
+        if let Some(waiting) = scanned.waiting.take() {
+            let summary = std::mem::take(&mut scanned.summary);
+            match widen_together(&tx, bar, waiting, summary).await {
+                Ok(summary) => scanned.summary = summary,
+                Err(status) => outcome = Ok(Err(status)),
+            }
+        }
+    }
     if let Some(token) = udp_token {
         drv.stream_signals
             .lock()
@@ -273,8 +303,11 @@ async fn finish_stream_outcome(
 ) {
     let deadline = identity_timeout.map(|t| std::time::Instant::now() + t);
     let exchange = async {
-        let (mut summary, identities) =
-            outcome.map_err(|e| Status::internal(format!("stream scan panicked: {e}")))??;
+        let StreamScanned {
+            mut summary,
+            identities,
+            ..
+        } = outcome.map_err(|e| Status::internal(format!("stream scan panicked: {e}")))??;
         if let (Some(limits), Some(identities)) = (identity_limits, identities) {
             let ctx = IdentityExchangeCtx {
                 limits,
@@ -322,6 +355,7 @@ impl NodeServiceImpl {
             stream_signals: Arc::clone(&self.stream_signals),
             rerank_parallel: resolved_rerank_parallel(self.config.rerank_parallel),
             rerank_slots: Arc::clone(&self.rerank_slots),
+            paused_walks: Arc::clone(&self.paused_walks),
         }
     }
 
