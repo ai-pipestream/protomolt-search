@@ -346,6 +346,7 @@ fn bridge_isolated_island(
         allow: Some(Mask::Bits(&state.visited)),
         patience: Patience::OFF,
         floor_prune: FloorPrune::OFF,
+        start_over: false,
         locks: None,
     };
     view.search_layer(&search, &[ep], scratch, &mut NoHook, &mut stats);
