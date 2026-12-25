@@ -154,7 +154,10 @@ fn stream_profile_fleet_oracle() {
     for &k in &ks {
         let kp = k as f64 * p;
         let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k.max(16));
-        let mut names: Vec<String> = vec!["plain (k + index spare)".into(), "plain + extra spare".into()];
+        let mut names: Vec<String> = vec![
+            "plain (k + index spare)".into(),
+            "plain + extra spare".into(),
+        ];
         names.extend(beams.iter().map(|f| format!("beam k*{f} + spare")));
         names.push(format!("share ({share}) + spare"));
         names.push("share + spare, repeat pass".into());

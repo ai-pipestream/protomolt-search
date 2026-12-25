@@ -155,7 +155,11 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
 /// the request names no multiple or the shard has no share.
 fn shard_beam(shard: u32, ctx: &ShardQueryCtx) -> Option<u32> {
     let multiple = f64::from(ctx.filters.shard_beam_multiple?);
-    let share_ppm = ctx.shard_floor_shares.get(shard as usize).copied().flatten()?;
+    let share_ppm = ctx
+        .shard_floor_shares
+        .get(shard as usize)
+        .copied()
+        .flatten()?;
     let beam = (multiple * f64::from(ctx.k) * f64::from(share_ppm) / 1_000_000.0).ceil();
     Some((beam as u32).max(1))
 }

@@ -653,4 +653,3 @@ fn hold_floor() -> bool {
     static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *H.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_HOLD_FLOOR").is_ok())
 }
-

@@ -99,7 +99,9 @@ fn build_stream_options<'a>(
     )? {
         options = options.with_floor_prune(floor_prune);
     }
-    if let Some(share_first) = check_share_first(start, options.floor_prune.is_some_and(|f| f.enabled))? {
+    if let Some(share_first) =
+        check_share_first(start, options.floor_prune.is_some_and(|f| f.enabled))?
+    {
         options = options.with_share_first(share_first);
     }
     if let Some(floor) = start.prune_floor {

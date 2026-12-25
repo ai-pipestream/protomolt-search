@@ -86,8 +86,16 @@ fn a_named_beam_replaces_k_as_the_walk_width() {
     let results = index.search(&queries, 1_000, narrow).unwrap();
     assert_eq!(results.parts.widest_beam as usize, 25 + SPARE);
     assert_eq!(results.result_count, 1_000);
-    let found = results.slots_for_query(0).iter().filter(|&&s| s >= 0).count();
-    assert!(found <= 25 + SPARE, "{found} rows from a beam of {}", 25 + SPARE);
+    let found = results
+        .slots_for_query(0)
+        .iter()
+        .filter(|&&s| s >= 0)
+        .count();
+    assert!(
+        found <= 25 + SPARE,
+        "{found} rows from a beam of {}",
+        25 + SPARE
+    );
     let mut wide = VectorSearchOptions::new();
     wide.beam = Some(300);
     let results = index.search(&queries, K, wide).unwrap();
