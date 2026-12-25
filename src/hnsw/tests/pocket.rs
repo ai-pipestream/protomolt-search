@@ -9,12 +9,14 @@ use super::super::distance::Kernel;
 use super::super::graph::Store;
 use super::live_floor::stream;
 use super::*;
-use crate::vector::FloorPruneSpec;
+use crate::vector::{FloorPruneSpec, PatienceSpec, PatienceWindow};
 
 const DIM: usize = 16;
 const ROWS: usize = 3_000;
 const K: usize = 50;
 const POCKET: usize = 6;
+const NEARER: usize = 60;
+const GROUP: usize = 480;
 
 /// The rows layer-0 links lead to from `node`, itself among them.
 fn reached_from(index: &HnswIndex, node: u32) -> usize {
@@ -36,16 +38,43 @@ fn reached_from(index: &HnswIndex, node: u32) -> usize {
     })
 }
 
-/// A graph over random rows in which a row of the upper layers and its
-/// nearest rows link to each other only, and that row as the query.
+/// A graph over random rows in which a row of the upper layers leads only
+/// into a closed group of rows, and that row as the query.
 struct Pocketed {
     index: HnswIndex,
     vectors: Vec<f32>,
     query: Vec<f32>,
 }
 
+/// The row's nearest rows link to each other only.
 fn pocketed() -> Pocketed {
-    let vectors = corpus(ROWS, DIM, 0x90C_4E7);
+    closed_group(0x90C_4E7, POCKET, |nearest| {
+        let others = |node| nearest.iter().copied().filter(move |other| *other != node);
+        let links = |&node| (node, others(node).collect());
+        nearest.iter().map(links).collect()
+    })
+}
+
+/// The row and every fifth of the `GROUP` rows after its `NEARER` nearest
+/// link in a chain that comes closer with every row, so a walk with a beam of
+/// `K` expands them all and ends with a full beam and an empty frontier.
+fn grouped() -> Pocketed {
+    closed_group(2, NEARER + GROUP, |nearest| {
+        let mut chain = vec![nearest[0]];
+        chain.extend(nearest[NEARER..].iter().step_by(5).rev());
+        let next = chain.iter().skip(1).map(|&row| vec![row]).chain([vec![]]);
+        chain.iter().copied().zip(next).collect()
+    })
+}
+
+/// A graph over random rows of `seed` in which `rewire`, given the
+/// `nearest` rows to the query, best first, replaces layer-0 links.
+fn closed_group(
+    seed: u64,
+    nearest: usize,
+    rewire: impl Fn(&[u32]) -> Vec<(u32, Vec<u32>)>,
+) -> Pocketed {
+    let vectors = corpus(ROWS, DIM, seed);
     let cfg = config(BuildMode::FixedOrder);
     let mut store = Store::new(
         DIM,
@@ -61,15 +90,14 @@ fn pocketed() -> Pocketed {
         .find(|&node| node != entry && links.level[node as usize] > 0)
         .unwrap();
     let query = vectors[center as usize * DIM..][..DIM].to_vec();
-    let pocket = exact_top(&vectors, DIM, &query, POCKET);
-    assert!(!pocket.contains(&entry));
-    for &node in &pocket {
-        let list = node as usize * (2 * cfg.m as usize + 1);
-        let others = pocket.iter().filter(|other| **other != node);
-        for (at, &other) in others.enumerate() {
+    let group = rewire(&exact_top(&vectors, DIM, &query, nearest));
+    assert!(group.iter().all(|(node, _)| *node != entry));
+    for (node, others) in &group {
+        let list = *node as usize * (2 * cfg.m as usize + 1);
+        for (at, &other) in others.iter().enumerate() {
             links.links0[list + 1 + at].store(other, Atomic::Relaxed);
         }
-        links.links0[list].store(POCKET as u32 - 1, Atomic::Relaxed);
+        links.links0[list].store(others.len() as u32, Atomic::Relaxed);
     }
     store.install_links(links);
     let index = HnswIndex {
@@ -80,7 +108,7 @@ fn pocketed() -> Pocketed {
         largest_norm: Default::default(),
     };
     assert_eq!(index.unreachable_from_entry(), 0);
-    assert_eq!(reached_from(&index, center), POCKET);
+    assert_eq!(reached_from(&index, center), group.len());
     Pocketed {
         index,
         vectors,
@@ -126,6 +154,35 @@ fn a_walk_that_lands_in_a_pocket_finds_the_rows_outside_it() {
         let (hits, _) = index.search_with_stats(&query, K, K, filtered).unwrap();
         let rows: Vec<u32> = hits.iter().map(|hit| hit.0).collect();
         assert_nearly_exact(&rows, &truth, "filtered");
+    }
+}
+
+/// The beam is full of the group's rows, all worse than the right ones.
+#[test]
+fn a_walk_that_fills_its_beam_in_a_closed_group_finds_the_rows_outside_it() {
+    let Pocketed {
+        index,
+        vectors,
+        query,
+    } = grouped();
+    let truth = exact_top(&vectors, DIM, &query, K);
+    let patience = PatienceSpec {
+        saturation: 1.0,
+        saturation_ppm: None,
+        patience: 8,
+        ascent_gate: 0,
+        window: PatienceWindow::TopK,
+    };
+    for patience in [PatienceSpec::OFF, patience] {
+        let options = VectorSearchOptions::new()
+            .with_candidate_depth(K)
+            .with_patience(patience);
+        let (hits, _) = index.search_with_stats(&query, K, K, options).unwrap();
+        let rows: Vec<u32> = hits.iter().map(|hit| hit.0).collect();
+        assert_nearly_exact(&rows, &truth, "at once");
+        let streamed = stream(&index, &query, options.with_top_rows(K), None);
+        let rows: Vec<u32> = streamed.emitted.keys().map(|row| *row as u32).collect();
+        assert_nearly_exact(&rows, &truth, "streamed");
     }
 }
 

@@ -6,6 +6,11 @@ use crate::vector::Mask;
 use super::ranked::{Kept, Results};
 use super::{FloorPrune, Hook, LinkCells, Locks, Patience, Scored, Scratch, Suspended, View, Walk};
 
+/// So many expansions in a row without a new row say that a group is closed.
+const MIN_BARREN: u32 = 16;
+/// How many rows a walk keeps in view on its way back from the graph's entry.
+const CLIMB_BEAM: usize = 100;
+
 /// One layer search: the query, the beam, and what steers it.
 #[derive(Clone, Copy)]
 pub(in crate::hnsw) struct LayerSearch<'a> {
@@ -162,9 +167,14 @@ pub(super) struct Beam {
     record: bool,
     allowed_scored: usize,
     pruned_by_floor: bool,
-    /// Set out again from the entry, with no row expanded since that meets
-    /// the floor.
+    /// Set out again from the entry.
+    started_over: bool,
+    /// Set out again, with no row expanded since that meets the floor.
     climbing: bool,
+    /// Expansions since the walk last set out, and how many of the last ones in a row led to no
+    /// row the walk had not seen.
+    expanded: u32,
+    barren: u32,
     /// Remember what a wider beam would need ([`Scratch::found`]).
     remember: bool,
     saturation: Saturation,
@@ -198,7 +208,10 @@ impl Beam {
             record,
             allowed_scored: 0,
             pruned_by_floor: false,
+            started_over: false,
             climbing: false,
+            expanded: 0,
+            barren: 0,
             remember: false,
             saturation: Saturation::new(patience, ef, scratch),
             opportunistic,
@@ -293,18 +306,50 @@ impl Beam {
         self.pruned_by_floor || self.switched()
     }
 
-    /// The walk sets out again from the graph's entry, far from the query:
-    /// the floor prunes nothing until it has climbed back to a row that
-    /// meets the floor.
+    /// The walk sets out again from the graph's entry, far from the query.
+    /// A full beam leaves it no room to climb, so what the beam turns away
+    /// stays a candidate, and is walked while it is among the best
+    /// [`CLIMB_BEAM`] met since. Until a row meets the floor, the floor
+    /// prunes nothing.
+    /// Patience starts anew.
     pub(super) fn climb(&mut self) {
+        self.started_over = true;
         self.climbing = true;
+        (self.expanded, self.barren) = (0, 0);
+        self.saturation.consecutive = 0;
+    }
+
+    /// A walk that has set out again and is in a closed group once more, the
+    /// entry's own: go on to the way out, however far from the query, and
+    /// climb from there. False when the walk has not set out again.
+    pub(super) fn climb_on(&mut self, scratch: &mut Scratch) -> bool {
+        if self.started_over {
+            (self.expanded, self.barren) = (0, 0);
+            scratch.climbed.clear();
+        }
+        self.started_over
+    }
+
+    /// The expansion under way led to `new` rows the walk had not seen.
+    #[inline]
+    pub(super) fn reached(&mut self, new: usize) {
+        self.expanded += 1;
+        self.barren = if new == 0 { self.barren + 1 } else { 0 };
+    }
+
+    /// Whether the walk's last expansions all led only to rows it had seen:
+    /// a walk among all the graph's rows meets new ones to its end, one in a
+    /// closed group has soon seen them all.
+    pub(super) fn led_nowhere(&self) -> bool {
+        self.barren >= MIN_BARREN.max(self.expanded / 10)
     }
 
     /// Open the expansion of a candidate [`View::gate`] let through.
     #[inline]
     pub(super) fn begin_hop(&mut self, scratch: &mut Scratch) {
         let beam_full = scratch.res.len() >= self.ef;
-        self.saturation.begin_hop(beam_full, self.allowed_scored);
+        self.saturation
+            .begin_hop(beam_full && !self.climbing, self.allowed_scored);
         if self.remember {
             scratch.found.begin_hop();
         }
@@ -450,7 +495,12 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         if scratch.res.len() >= beam.ef {
             let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
             if c.score < worst {
-                return Gate::End(Walk::Completed);
+                let climbs = beam.started_over && scratch.climbed.has_room(CLIMB_BEAM, c);
+                return if climbs {
+                    Gate::Expand
+                } else {
+                    Gate::End(Walk::Completed)
+                };
             }
         }
         if beam.climbing && !self.under_floor(beam, c, hook) {
@@ -495,6 +545,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
             return;
         }
+        if beam.started_over {
+            scratch.climbed.keep(CLIMB_BEAM, scored);
+        }
         let full = scratch.res.len() >= beam.ef;
         let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
         if !full || scored.score > worst {
@@ -508,6 +561,11 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                     scratch.found.enter(scored);
                 }
                 beam.saturation.admit(&mut scratch.res, beam.ef, scored);
+            }
+        } else if beam.started_over {
+            scratch.cand.push(scored);
+            if beam.remember && allowed {
+                scratch.found.take_back(scored);
             }
         } else if beam.remember {
             scratch.found.turn_away(scored);

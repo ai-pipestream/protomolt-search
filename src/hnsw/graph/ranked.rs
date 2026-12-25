@@ -84,6 +84,12 @@ impl Results {
         self.0.peek().map(|worst| worst.0.scored())
     }
 
+    /// Whether `item` is, or would be, among the best `ef` entries.
+    #[inline]
+    pub(in crate::hnsw) fn has_room(&self, ef: usize, item: Scored) -> bool {
+        self.0.len() < ef || self.0.peek().is_some_and(|worst| Key::of(item) >= worst.0)
+    }
+
     /// Offer `item` to the best `ef` entries. While fewer are kept it
     /// enters; after that it enters only by beating the worst, which leaves.
     #[inline]
