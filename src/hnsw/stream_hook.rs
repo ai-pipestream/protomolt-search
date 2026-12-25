@@ -2,6 +2,7 @@
 
 use crate::vector::{VectorStreamBatch, VectorStreamControl};
 
+use super::counters;
 use super::graph::{Hook, Key, Scored};
 
 /// Rows buffered before the sink is first called. Every batch sent doubles
@@ -119,12 +120,17 @@ impl LiveClamp {
     }
 
     pub(super) fn offer(&mut self, score: f32) {
+        counters::count(counters::CLAMP_OFFERS, 1);
         self.scores.push(score);
+        self.top.offer(score);
+        // `r` follows only the rows above the floor, and the margin it
+        // starts from.
         if score >= self.at {
             self.above += 1;
+            self.grow();
+        } else if self.scores.len() == 1 {
+            self.grow();
         }
-        self.top.offer(score);
-        self.grow();
     }
 
     /// Count again under a new shared floor.
@@ -133,6 +139,7 @@ impl LiveClamp {
             return;
         }
         self.at = floor;
+        counters::count(counters::CLAMP_RECOUNT, self.scores.len() as u64);
         self.above = self.scores.iter().filter(|&&s| s >= floor).count();
         self.grow();
     }
@@ -140,19 +147,57 @@ impl LiveClamp {
     /// Widen `r` to the rows found above the shared floor plus the margin,
     /// an eighth at a time so the best `r` are chosen again only rarely.
     fn grow(&mut self) {
+        if self.widen() && self.r < self.max_r {
+            self.choose_again();
+        }
+    }
+
+    /// Take `r` up to the rows found above the shared floor plus the
+    /// margin, an eighth past it; true when it grew.
+    #[inline]
+    fn widen(&mut self) -> bool {
         if self.r >= self.max_r {
-            return;
+            return false;
         }
         let room = self.margin.max((self.above as f64 * grow_ratio()) as usize);
         let want = (self.above + room).clamp(self.min_r, self.max_r);
         if want <= self.r {
-            return;
+            return false;
         }
         self.r = (want + want / 8).min(self.max_r);
+        true
+    }
+
+    /// What [`Self::offer`] does for each of `scores`, `r` growing in the
+    /// same steps, with the best `r` chosen at most once at the end.
+    pub(super) fn offer_all(&mut self, scores: impl Iterator<Item = f32>) {
+        let (from, before) = (self.scores.len(), self.r);
+        self.scores.reserve(scores.size_hint().0);
+        self.widen();
+        for score in scores {
+            counters::count(counters::CLAMP_OFFERS, 1);
+            self.scores.push(score);
+            if score >= self.at {
+                self.above += 1;
+                self.widen();
+            }
+        }
         if self.r >= self.max_r {
             return;
         }
+        if self.r != before {
+            self.choose_again();
+        } else {
+            for &score in &self.scores[from..] {
+                self.top.offer(score);
+            }
+        }
+    }
+
+    /// Choose the best `r` of every score again.
+    fn choose_again(&mut self) {
         let mut top = LocalTop::new(self.r);
+        counters::count(counters::CLAMP_REBUILD, self.scores.len() as u64);
         for &score in &self.scores {
             top.offer(score);
         }
@@ -396,6 +441,7 @@ impl<'a> StreamHook<'a> {
             self.slots.push(i64::from(row.node));
         }
         self.flushed_once = true;
+        counters::count(counters::FLUSHES, 1);
         self.batch_rows = (2 * self.batch_rows).min(STREAM_BATCH_MOST_ROWS);
         self.emitted += self.scores.len();
         let decision = (self.sink)(&VectorStreamBatch {
@@ -412,12 +458,14 @@ impl<'a> StreamHook<'a> {
 impl Hook for StreamHook<'_> {
     #[inline]
     fn scored(&mut self, node: u32, traversal_score: f32, row: &[f32]) {
+        counters::count(counters::HOOK_ROWS, 1);
         if let Some(clamp) = self.live_clamp.as_mut() {
             clamp.offer(traversal_score);
         }
         if self.stopped || self.proven_useless(traversal_score) {
             return;
         }
+        counters::count(counters::RESCORES, 1);
         let score = crate::exact_vectors::dot(row, self.query);
         if score < self.prune {
             return;
@@ -436,6 +484,7 @@ impl Hook for StreamHook<'_> {
         }
         if score >= self.leaves_from {
             let node = self.node_to_row.map_or(node, |m| m[node as usize]);
+            counters::count(counters::HELD, 1);
             self.held.push(Key::of(Scored { score, node }));
             if self.held.len() >= self.batch_rows {
                 self.flush();
@@ -446,6 +495,7 @@ impl Hook for StreamHook<'_> {
     fn hop(&mut self) -> bool {
         self.hops += 1;
         if !self.stopped {
+            counters::count(counters::POLLS, 1);
             let decision = (self.control)();
             self.apply(decision);
         }

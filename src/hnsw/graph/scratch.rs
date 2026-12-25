@@ -55,6 +55,9 @@ pub struct Scratch {
     pub(in crate::hnsw) suspended: Option<Suspended>,
     /// The candidates an opportunistic walk's deterministic walk pruned.
     pub(super) deferred: Vec<Scored>,
+    /// The spare allocation of the rows a share-first walk's first stage
+    /// scored.
+    pub(in crate::hnsw) recorded: Vec<Scored>,
 }
 
 impl Scratch {
