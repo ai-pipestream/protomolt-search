@@ -17,6 +17,7 @@ mod persistence_tests;
 mod plan;
 mod promotion;
 mod reconcile;
+mod replaced;
 mod service;
 mod state;
 #[cfg(test)]

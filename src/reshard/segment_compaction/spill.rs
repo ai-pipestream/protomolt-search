@@ -26,6 +26,13 @@ pub(super) struct CatalogRows<'a> {
 }
 
 impl CatalogRows<'_> {
+    /// The rows of segment `i`, also those that its store has no slot for.
+    fn count(&self, i: usize) -> Result<u32, String> {
+        let meta = self.set.metadata(i);
+        u32::try_from(meta.rows)
+            .map_err(|_| format!("segment {}: its rows exceed u32", meta.segment_id))
+    }
+
     /// A row is live unless its segment or the overlay deletes it.
     pub(super) fn live_at(&self, segment: usize, row: u32) -> bool {
         let label = self.set.metadata(segment).base_label + u64::from(row);
@@ -65,7 +72,7 @@ pub(super) fn count_keys(
     let (mut unkeyed, mut rows_before, mut tombstones) = (0u64, 0u64, 0u64);
     for i in 0..rows.set.len() {
         let bm25 = rows.set.bm25(i);
-        for row in 0..bm25.next_doc_id() {
+        for row in 0..rows.count(i)? {
             rows_before += 1;
             if !rows.live_at(i, row) {
                 tombstones += 1;
@@ -184,7 +191,7 @@ impl<'a> CutSpill<'a> {
         let context = || format!("{} segment {}", set.root().display(), meta.segment_id);
         let bm25 = set.bm25(i);
         let transposes = transpose_segment(bm25, &context)?;
-        for row in 0..bm25.next_doc_id() {
+        for row in 0..self.rows.count(i)? {
             if !self.rows.live_at(i, row) {
                 continue;
             }
@@ -194,6 +201,11 @@ impl<'a> CutSpill<'a> {
                 .checked_add(meta.base_label)
                 .and_then(|id| id.checked_add(u64::from(row)))
                 .ok_or_else(|| "compaction from segments: id overflow".to_string())?;
+            if !bm25.has_document(row) {
+                let bucket = self.bucket_of(None, plan);
+                self.spill_vector(i, row, id, bucket, &[])?;
+                continue;
+            }
             let fields = transposed_fields(&transposes, row, &context)?;
             self.spill_row(i, row, id, plan, &fields)?;
         }
@@ -222,6 +234,13 @@ impl<'a> CutSpill<'a> {
             .collect()
     }
 
+    /// The cut that a row with `key` goes to, counted there.
+    fn bucket_of(&mut self, key: Option<i64>, plan: &mut ChildCutPlan) -> u32 {
+        let bucket = plan.bucket(key, self.spec.bound as u64);
+        self.bucket_rows[bucket as usize] += 1;
+        bucket
+    }
+
     fn spill_row(
         &mut self,
         i: usize,
@@ -240,11 +259,8 @@ impl<'a> CutSpill<'a> {
                 )
             })?;
         let key = partition_key_of(&document, self.spec.column)?;
-        let bucket = plan.bucket(key, self.spec.bound as u64);
-        self.bucket_rows[bucket as usize] += 1;
-        let span = self.span_of(i, row);
-        let spill = &mut self.spills[bucket as usize];
-        spill
+        let bucket = self.bucket_of(key, plan);
+        self.spills[bucket as usize]
             .append(wal_record::Op::AddDocuments(LoggedAddDocuments {
                 source_references: Vec::new(),
                 first_id: id,
@@ -252,6 +268,22 @@ impl<'a> CutSpill<'a> {
                 stable_routing_keys: Vec::new(),
             }))
             .map_err(|error| format!("spill document {id}: {error}"))?;
+        self.spill_vector(i, row, id, bucket, fields)
+    }
+
+    /// The vector of a row and its analyzed `fields`: none for a row without
+    /// a document, which still gets its entry, as the build refuses a cut
+    /// whose rows have none.
+    fn spill_vector(
+        &mut self,
+        i: usize,
+        row: u32,
+        id: u64,
+        bucket: u32,
+        fields: &[crate::postings::AnalyzedField],
+    ) -> Result<(), String> {
+        let set = self.rows.set;
+        let span = self.span_of(i, row);
         let store = set
             .exact_vectors(i)
             .expect("checked above: every segment has exact rows");
@@ -264,6 +296,7 @@ impl<'a> CutSpill<'a> {
             .map(crate::multi_res::encode)
             .transpose()
             .map_err(|error| format!("retain segment row {row}: {error}"))?;
+        let spill = &mut self.spills[bucket as usize];
         spill
             .append(wal_record::Op::AddVectors(LoggedAddVectors {
                 first_id: id,

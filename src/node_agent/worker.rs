@@ -12,13 +12,18 @@ use super::host::node_health;
 use super::NodeAgent;
 
 impl NodeAgent {
-    /// One worker pass: read the plan, execute the actions assigned to
-    /// this node in order, and keep placed replicas caught up. Every
-    /// action runs even after one fails; the first failure is returned.
+    /// One worker pass: read the plan, end or reopen what earlier splits left,
+    /// execute the actions assigned to this node in order, and keep placed
+    /// replicas caught up. Every action runs even after one fails; the first
+    /// failure is returned.
     pub async fn run_once(&self) -> Result<(), String> {
         let plan = self.plan().await?;
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
+        if let Err(error) = self.settle_splits(&plan).await {
+            eprintln!("node {node_id:?}: {error}");
+            first_error.get_or_insert(error);
+        }
         for action in plan
             .actions
             .iter()

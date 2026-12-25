@@ -19,7 +19,7 @@ pub(super) fn flush_markers(log: &[Op]) -> Vec<u64> {
 }
 
 /// The directory the shard's next seal publishes its segment as.
-fn next_segment_dir(config: &NodeConfig, node: &NodeServiceImpl) -> PathBuf {
+pub(super) fn next_segment_dir(config: &NodeConfig, node: &NodeServiceImpl) -> PathBuf {
     let guard = read_shard(&node.state);
     let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
         panic!("a segmented shard");
@@ -32,7 +32,7 @@ fn next_segment_dir(config: &NodeConfig, node: &NodeServiceImpl) -> PathBuf {
 
 /// Fail one seal: a file is where its segment goes, and no write of this
 /// catalog left it, so the seal refuses and keeps it.
-fn fail_a_seal_at(taken: &Path, node: &NodeServiceImpl) {
+pub(super) fn fail_a_seal_at(taken: &Path, node: &NodeServiceImpl) {
     std::fs::write(taken, b"in the way").unwrap();
     let refusal = node.seal_tail().unwrap_err();
     assert!(

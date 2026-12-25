@@ -21,6 +21,14 @@ use super::hnsw_sources::HnswCompactionSources;
 use super::replay::Replay;
 use super::{Analyzer, ChildImage, ColumnTables};
 
+/// The text fields whose tokens keep positions, and those that keep
+/// sentence spans.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FieldLayers {
+    pub(crate) positions: Vec<String>,
+    pub(crate) sentences: Vec<String>,
+}
+
 /// What every image of one split, merge, or compaction is written under:
 /// the BM25 field table, the analyzer fingerprints a compaction pins, the
 /// mapped-plan binding and derived-column declaration the children keep,
@@ -33,6 +41,9 @@ pub(super) struct ChildSchema<'a> {
     pub(super) binding: Option<&'a StoredBinding>,
     pub(super) derived: Option<&'a StoredDerived>,
     pub(super) columns: Option<&'a ColumnTables>,
+    /// What an image without a document declares, as it holds no record that
+    /// says so. With `None` such an image gets no BM25 store.
+    pub(super) layers: Option<&'a FieldLayers>,
     pub(super) hnsw_sources: Option<&'a HnswCompactionSources>,
 }
 
@@ -98,7 +109,7 @@ fn build_child(
     let mapped = document::MappedDocuments::assign(&vector_side.parent_ids, rows.documents)?;
     let num_documents = mapped.rows.len() as u64;
     let row_parent_ids = mapped.row_parent_ids.clone();
-    let bm25_path = if mapped.rows.is_empty() {
+    let bm25_path = if mapped.rows.is_empty() && schema.layers.is_none() {
         None
     } else {
         let build = bm25::Bm25Build {

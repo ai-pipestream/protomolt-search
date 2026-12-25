@@ -50,6 +50,7 @@ mod tree_logs;
 mod tree_split;
 
 pub use self::child_build::manifest_derived;
+pub(crate) use self::child_build::FieldLayers;
 pub use self::compact_log::{
     compact_log, CompactedRow, CompactionBuild, CompactionRequest, RowSink,
 };
@@ -379,6 +380,8 @@ pub fn raise_open_files_limit() -> Option<u64> {
     None
 }
 
+#[cfg(all(test, feature = "net"))]
+mod baseline_tail_tests;
 #[cfg(test)]
 mod retained_vector_tests;
 #[cfg(test)]

@@ -228,3 +228,4 @@ mod marker_sync;
 mod recover;
 mod sources;
 mod torture;
+mod vector_state;

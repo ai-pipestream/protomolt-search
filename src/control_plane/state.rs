@@ -166,6 +166,22 @@ pub(super) struct StoredForcedPromotion {
     pub(super) unix_ms: u64,
 }
 
+impl StoredReplica {
+    /// Whether this shard and `other` can hold the same rows, or a part of
+    /// them, as far as their analyzers tell. A node reports one fingerprint
+    /// per text field, all zeros while no row uses it. Which rows a split
+    /// child got, or a replica so far, decides that, so such a field agrees
+    /// with any other. Text whose rows name no analyzer is reported as
+    /// `unnamed`, which agrees with itself.
+    pub(super) fn analyzes_like(&self, other: &Self) -> bool {
+        let fields = |replica: &Self| replica.analysis_fingerprint.split(',').count();
+        let open = |field: &str| !field.is_empty() && field.bytes().all(|digit| digit == b'0');
+        let pairs = self.analysis_fingerprint.split(',');
+        let mut pairs = pairs.zip(other.analysis_fingerprint.split(','));
+        fields(self) == fields(other) && pairs.all(|(a, b)| a == b || open(a) || open(b))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredRoute {
@@ -180,6 +196,14 @@ pub(super) struct StoredRoute {
 pub(super) struct StoredTopology {
     pub(super) generation: u64,
     pub(super) routes: Vec<StoredRoute>,
+}
+
+impl StoredTopology {
+    /// Whether a route has `addr` as its primary or its replica.
+    pub(super) fn leads_to(&self, addr: &str) -> bool {
+        let mut routes = self.routes.iter();
+        routes.any(|route| route.addr == addr || route.replica.as_deref() == Some(addr))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +226,22 @@ pub(super) struct StoredAction {
     /// held for as long as the action is queued.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) child_slot_ranges: Vec<(u64, u64)>,
+}
+
+/// A shard that a split or a merge has replaced, as it was then.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredReplaced {
+    pub(super) shard_id: String,
+    /// The generation it was replaced at. Every output has a higher one.
+    pub(super) generation: u64,
+    pub(super) hash_lo: u64,
+    pub(super) hash_hi: u64,
+    pub(super) slot_offset: u64,
+    /// The copies on other nodes whose removal is not queued yet. One that was
+    /// still on its way has no address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) copies: Vec<StoredReplica>,
 }
 
 /// An action the last reconcile found due but could not queue.
@@ -250,6 +290,9 @@ pub(super) struct StoredState {
     /// Promotions forced with ForcePromoteReplica, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) forced_promotions: Vec<StoredForcedPromotion>,
+    /// The latest shards that splits and merges have replaced, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) replaced: Vec<StoredReplaced>,
 }
 
 impl Default for StoredState {
@@ -271,6 +314,7 @@ impl Default for StoredState {
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
             forced_promotions: Vec::new(),
+            replaced: Vec::new(),
         }
     }
 }

@@ -75,7 +75,9 @@ anything is written the sources are checked:
   be lost, so the split refuses and names the source; flush it first;
 - every source shares one BM25 field table, the same positional and
   sentence fields, and the same analysis fingerprint per field, and one
-  set of column tables: a child is one store and cannot mix analyzers;
+  set of column tables: a child is one store and cannot mix analyzers. A
+  segment whose rows leave a field unused names no fingerprint for it and
+  agrees with any;
 - every source's BM25 files carry skip runs.
 
 Pass 1 walks each source's segments in label order. Per segment it
@@ -85,9 +87,11 @@ document from the store (text, lineage, original source and identity,
 every column value, the positional and sentence field names) and the
 FP32 row from the sidecar. The placement tree is evaluated on the
 reconstructed columns, exactly as the WAL replay evaluates it on the
-logged ones, and the row goes to its child's spill: the document and
-the vector as WAL records under the source id, as before, and the
-transplanted fields in an analysis sidecar beside the spill bucket
+logged ones. A live row that is a vector alone has none, so the split
+refuses it by its id, as the WAL replay does (the splits by hash and by
+placement ranges take such rows). The row goes to its child's spill: the
+document and the vector as WAL records under the source id, as before, and
+the transplanted fields in an analysis sidecar beside the spill bucket
 (`analysis-<bucket>.bin`, one framed entry per row: field count, then
 per field the terms with tf, spans and ordinals, the sentence table,
 and the length). The spill's WAL half is what the child build has
@@ -266,16 +270,16 @@ The pieces that differ from the log replay:
   live-document overlay at the cutoff applied, and text, lineage,
   original protobuf source and identity, columns, and the FP32 rows
   copied; the analyzer never runs. Every segment must share one field
-  table, one fingerprint per field, one column table, one derived-column
-  declaration, and one provider state; a difference is refused naming
-  the segment. The outputs pin the tables and the declaration (the
-  kind-15 entry) on every segment, and a node whose declaration differs
+  table, one fingerprint per field it uses, one column table, one
+  derived-column declaration, and one provider state; a difference is
+  refused naming the segment. The outputs pin the tables and the
+  declaration (the kind-15 entry) on every segment, and a node whose declaration differs
   from the catalog's refuses, naming both.
 - **The cut** reuses the split's: `partition_column` is required (with
   no log there is no bucket layout to keep), the live rows are keyed by
   it and cut at `tail_bound` rows per segment through `ChildCutPlan`,
-  the rows without the value in one final unkeyed segment. The build
-  takes the split's bounds — `build_threads`, `build_queue`, and
+  the rows without the value, and those that are a vector alone, in one
+  final unkeyed segment. The build takes the split's bounds — `build_threads`, `build_queue`, and
   `build_memory` on the request map to `SegmentCompactionOptions`: the
   cuts' slot ranges come from the spill's own row counts, so the
   threaded build appends in cut order and is byte for byte the serial

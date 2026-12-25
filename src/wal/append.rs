@@ -189,6 +189,7 @@ impl WalWriter {
         let result = match bucket {
             Some(b) => {
                 self.records_appended += 1;
+                self.holds_vectors |= matches!(op, wal_record::Op::AddVectors(_));
                 self.bucket(b)?.append(clock, &op)
             }
             None => self.markers.append(clock, &op),

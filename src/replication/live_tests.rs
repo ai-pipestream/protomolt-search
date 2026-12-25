@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::pb::wal::FlushMarker;
-use crate::pb::FlushRequest;
+use crate::pb::{DeleteDocumentsRequest, FlushRequest};
 use crate::replication::cutover::require_every_row;
 use crate::replication::live_fixture::{
     a_row_for_each_child, document, empty_reshard, key, vector, Shard,
@@ -97,6 +97,24 @@ async fn a_round_is_recorded_up_to_the_last_whole_row() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_is_recorded_only_where_every_child_has_whole_rows() {
+    let first = Shard::start("every-child-first").await;
+    let second = Shard::start("every-child-second").await;
+    let state = empty_reshard("unused", &[&first.addr, &second.addr]);
+    let [row, other] = a_row_for_each_child();
+    // The first child has all of its row, and the second waits for a vector.
+    let half = vec![add_document(row), add_vector(row), add_document(other)];
+    let state = round(&state, half, 2).await.unwrap();
+    let rows = |state: &LiveReshardState| -> Vec<u64> {
+        state.children.iter().map(LiveChild::rows).collect()
+    };
+    assert_eq!((rows(&state), state.source_clock), (vec![1, 0], 2));
+    let rest = vec![add_document(other), add_vector(other)];
+    let state = round(&state, rest, 2).await.unwrap();
+    assert_eq!((rows(&state), state.source_clock), (vec![1, 1], 4));
+}
+
 /// The two parts of a row have one id on the source and one key, so they
 /// have one child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -109,6 +127,27 @@ async fn a_vector_that_is_not_of_the_waiting_document_is_refused() {
         refusal.contains("document at id 0") && refusal.contains("is at id 1"),
         "{refusal}"
     );
+}
+
+/// Both keys route to the one child. It would log the two parts of the row
+/// under different keys, and no reshard of the child could place the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_whose_parts_have_different_keys_is_refused() {
+    let child = Shard::start("two-keys").await;
+    let state = empty_reshard("unused", &[&child.addr]);
+    let vector_of_another_key = wal_record::Op::AddVectors(LoggedAddVectors {
+        first_id: 0,
+        batch: Some(vector(0)),
+        stable_routing_keys: vec![key(1)],
+    });
+    let records = vec![add_document(0), vector_of_another_key];
+    let refusal = round(&state, records, 1).await.unwrap_err();
+    assert!(
+        refusal.contains("the vector at id 0") && refusal.contains("different stable keys"),
+        "{refusal}"
+    );
+    let health = health_of(&child.addr, "child").await.unwrap();
+    assert_eq!((health.num_vectors, health.document_slots), (0, 0));
 }
 
 /// Here no other row shows it: each child gets a row of its own.
@@ -137,19 +176,47 @@ async fn a_child_with_fewer_rows_than_recorded_is_refused() {
     assert!(refusal.contains("is behind its durable"), "{refusal}");
 }
 
-/// The freeze of a cutover does not stop a writer that goes to the source
-/// itself. A flush there alone changes no row.
+/// The first child scores as the source does. The second has another
+/// calibration, so its scores cannot be merged with theirs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cutover_needs_every_row_of_the_source() {
-    let mut source = Shard::start("every-row-source").await;
-    let child = Shard::start("every-row-child").await;
-    source.add_document(0, "a row".to_string()).await;
+async fn a_child_that_scores_unlike_the_source_is_refused() {
+    let first = Shard::start("scoring-first").await;
+    let second = Shard::calibrated("scoring-second", 2.0).await;
+    let state = empty_reshard("unused", &[&first.addr, &second.addr]);
+    let refusal = round(&state, Vec::new(), 0).await.unwrap_err();
+    assert!(
+        refusal.contains(&second.addr) && refusal.contains("scoring fingerprint differs"),
+        "{refusal}"
+    );
+}
+
+/// A source with row 0 not yet sealed, and the reshard whose child has it.
+async fn a_row_of_an_unsealed_source(name: &str) -> (Shard, Shard, LiveReshardState) {
+    let mut source = Shard::start(&format!("{name}-source")).await;
+    let child = Shard::start(&format!("{name}-child")).await;
+    source.add_document(0, "text of row 0".to_string()).await;
     source.add_vector(0).await;
     let mut state = empty_reshard(&source.addr, &[&child.addr]);
     state.source_log_id = source.log_id().await;
-    let state = catch_up_children_once(&state).await.unwrap();
+    let row = vec![add_document(0), add_vector(0)];
+    let state = round(&state, row, 1).await.unwrap();
+    (source, child, state)
+}
+
+async fn end_of_log(shard: &Shard) -> u64 {
+    let health = health_of(&shard.addr, "shard").await.unwrap();
+    health.wal_high_watermark
+}
+
+/// The freeze of a cutover does not stop a writer that goes to the source
+/// itself. A seal there alone goes to the log and changes no row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cutover_needs_every_row_of_the_source() {
+    let (mut source, _child, state) = a_row_of_an_unsealed_source("every-row").await;
+    assert_eq!(end_of_log(&source).await, state.source_clock);
     require_every_row(&state).await.unwrap();
     source.client.flush(FlushRequest {}).await.unwrap();
+    assert!(end_of_log(&source).await > state.source_clock);
     require_every_row(&state).await.unwrap();
     source.add_vector(1).await;
     let refusal = require_every_row(&state).await.unwrap_err();
@@ -157,6 +224,26 @@ async fn a_cutover_needs_every_row_of_the_source() {
         refusal.contains("was written to during the cutover"),
         "{refusal}"
     );
+}
+
+/// The children keep the row that was deleted, and no later round is
+/// accepted either, so another cutover does not help.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cutover_past_a_delete_asks_for_a_new_baseline() {
+    let (mut source, _child, state) = a_row_of_an_unsealed_source("delete").await;
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        expected_wal_generation: None,
+    };
+    source.client.delete_documents(delete).await.unwrap();
+    let refusal = require_every_row(&state).await.unwrap_err();
+    assert!(
+        refusal.contains("a row was deleted") && refusal.contains("new baseline"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("cut over again"), "{refusal}");
+    let refusal = catch_up_children_once(&state).await.unwrap_err();
+    assert!(refusal.contains("source has deletes"), "{refusal}");
 }
 
 /// A source that restarts goes on under a new log identity with its next
@@ -170,6 +257,7 @@ async fn children_follow_a_source_over_a_restart() {
     for row in 0..3 {
         source.add_document(row, format!("row {row}")).await;
         source.add_vector(row).await;
+        source.client.flush(FlushRequest {}).await.unwrap();
         state = catch_up_children_once(&state).await.unwrap();
         assert_eq!(state.children[0].applied_documents, row + 1);
         if row == 0 {

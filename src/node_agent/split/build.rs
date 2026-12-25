@@ -1,5 +1,5 @@
-//! The baseline half of a split: the children's ranges and slots, their
-//! images built from the source's WAL, and their placement here.
+//! The baseline half of a split: the children's ranges and slots, and
+//! their images built from the source's WAL.
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -8,10 +8,11 @@ use tonic::Request;
 
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{ClusterPlan, HealthRequest, PlacementAction};
-use crate::replication::{LiveChild, LiveReshardState};
-use crate::reshard::{ChildImage, StableReshardOutput};
+use crate::replication::LiveReshardState;
+use crate::reshard::StableReshardOutput;
 
-use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild, SplitState};
+use super::super::files::remove_dir;
+use super::super::{NodeAgent, ServedShard, SplitChild, SplitState};
 use super::{Split, SplitSource};
 
 impl NodeAgent {
@@ -118,10 +119,11 @@ impl NodeAgent {
     }
 
     /// Build the children's baseline images from the source's WAL, place
-    /// them here, and record the live cursor at the build's cutoff.
+    /// them here, and record the live cursor at the build's cutoff. Until
+    /// that record is on disk the next tick does all of it again.
     pub(super) async fn build_split_children(&self, split: &mut Split<'_>) -> Result<(), String> {
         let work = split.dir.join("build");
-        let _ = std::fs::remove_dir_all(&work);
+        self.clear_split_children(split, &work).await?;
         let built = self
             .build_split_images(&split.state, &split.source, &work)
             .await?;
@@ -130,15 +132,19 @@ impl NodeAgent {
             .first()
             .cloned()
             .ok_or_else(|| "the split reported no source cutoff".to_string())?;
+        // The log can name a calibration that the source has lost to a restart.
+        // A child scores as its source does, so it starts without one then.
+        let source = super::node_health(&split.source.addr).await?;
+        if source.scoring_fingerprint.is_empty() {
+            for image in &built.images.children {
+                image.remove_empty_vector_image()?;
+            }
+        }
         let mut live_children = Vec::with_capacity(split.state.children.len());
         for (child, image) in split.state.children.iter().zip(&built.images.children) {
-            let target_generation = split.action.target_generation;
-            live_children.push(
-                self.place_split_child(child, image, target_generation)
-                    .await?,
-            );
+            let placed = self.place_split_child(child, image, split.action, &work);
+            live_children.push(placed.await?);
         }
-        let _ = std::fs::remove_dir_all(&work);
         let topology = split.plan.topology_generation;
         split.state.live = Some(LiveReshardState {
             source: split.source.addr.clone(),
@@ -154,7 +160,7 @@ impl NodeAgent {
         split.state.built = true;
         split.save()?;
         self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        remove_dir(&work)
     }
 
     /// The ranged stable split of the source's newest generation, on a
@@ -209,60 +215,5 @@ impl NodeAgent {
         })
         .await
         .map_err(|e| format!("split build task: {e}"))?
-    }
-
-    /// Move one child's built catalog into its shard directory and serve it.
-    async fn place_split_child(
-        &self,
-        child: &SplitChild,
-        image: &ChildImage,
-        target_generation: u64,
-    ) -> Result<LiveChild, String> {
-        let dir = self.shard_dir(&child.shard_id)?;
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let target = dir.join("shard");
-        // An empty child carries only its empty provider image, which the
-        // node adopts as its tail with the parent's calibration.
-        if image.vector_path.exists() {
-            std::fs::rename(&image.vector_path, &target).map_err(|e| {
-                format!(
-                    "move image {} to {}: {e}",
-                    image.vector_path.display(),
-                    target.display()
-                )
-            })?;
-        }
-        let built = crate::node::segments_root(&image.vector_path);
-        let placed = crate::node::segments_root(&target);
-        std::fs::rename(&built, &placed).map_err(|e| {
-            format!(
-                "move catalog {} to {}: {e}; the split builds beside the shard directory",
-                built.display(),
-                placed.display()
-            )
-        })?;
-        let placed = PlacedShard {
-            shard_id: child.shard_id.clone(),
-            collection: self.inner.config.collection.clone(),
-            slot_offset: child.slot_offset,
-            slot_limit: Some(child.slot_limit),
-            hash_lo: child.hash_lo,
-            hash_hi: child.hash_hi,
-            source_generation: target_generation,
-            installed: true,
-            ..Default::default()
-        };
-        let addr = self.serve_placed(placed).await?;
-        Ok(LiveChild {
-            addr,
-            replica: None,
-            hash_lo: child.hash_lo,
-            hash_hi: child.hash_hi,
-            slot_offset: child.slot_offset,
-            base_vectors: image.num_vectors,
-            base_document_slots: image.num_documents,
-            applied_vectors: 0,
-            applied_documents: 0,
-        })
     }
 }

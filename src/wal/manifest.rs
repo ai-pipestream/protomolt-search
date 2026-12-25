@@ -274,6 +274,18 @@ impl WalManifest {
         })
     }
 
+    /// Whether the manifest has exactly this dimension and provider state.
+    pub(super) fn states_vectors_as(
+        &self,
+        dim: u32,
+        config: &crate::vector::VectorBackendConfig,
+    ) -> bool {
+        self.dim == dim
+            && self.vector_backend == config.backend_kind
+            && self.vector_config_format == config.config_format
+            && self.vector_config_payload == config.payload
+    }
+
     pub fn set_backend_config(&mut self, config: crate::vector::VectorBackendConfig) {
         self.vector_backend = config.backend_kind;
         self.vector_config_format = config.config_format;

@@ -10,9 +10,10 @@ use crate::wal::{self, WalManifest};
 use super::child_build::{manifest_derived, ChildSchema};
 use super::child_catalog::sealed;
 use super::replay::{
-    read_gen_manifest, read_gens_binding, replay_buckets, require_backend_config,
+    read_gen_manifest, read_gens_binding, replay_buckets_through, require_backend_config,
     require_complete_history, same_backend_config, Replay,
 };
+use super::segment_sources::sealed_rows_beside;
 use super::{ChildImage, ColumnTables, ReshardOutput, WalCutoff};
 
 /// The checked inputs of a split: the first input's manifest (the
@@ -128,45 +129,73 @@ thread_local! {
     /// clock of an input.
     pub(super) static BEFORE_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once on this thread, when its next replay has the clock of an
+    /// input and is about to read that input's rows.
+    pub(super) static AFTER_CUTOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// The clock the log of `gen` has reached.
-fn reached_clock(gen: &Path) -> Result<u64, String> {
-    #[cfg(test)]
-    if let Some(step) = BEFORE_CUTOFF.take() {
-        step();
-    }
+/// The last clock the log of `gen` holds: the cutoff of a split that
+/// nothing follows, so it takes every row or none.
+pub(super) fn reached_clock(gen: &Path, _: &WalManifest) -> Result<u64, String> {
     let clocked = wal::read_clocked_records(gen, 0)
         .map_err(|error| format!("clocked replay {}: {error}", gen.display()))?;
     Ok(clocked.last().map_or(0, |record| record.clock))
 }
 
-/// Every input replayed whole into one replay, with the clock each
-/// input's log had reached: a live catch-up resumes strictly after it.
-/// A source that still takes writes can bind after `inputs` was checked,
-/// so `inputs` takes the binding again once the cutoffs are fixed.
+/// Where the shard of `gen` would go on if it opened now: the cutoff of a
+/// split that a live tail follows. Every row up to it is sealed, so it is
+/// whole, or has all it will ever have, and no restart of the source gives
+/// its clock to another row. Of the rows past it some files of the log can
+/// hold more than others, and a document can lack the vector that comes
+/// next: the tail brings those once the source has them on disk.
+pub(super) fn durable_clock(gen: &Path, manifest: &WalManifest) -> Result<u64, String> {
+    let sealed_rows = sealed_rows_beside(gen)?;
+    wal::durable_clock(gen, manifest, sealed_rows)
+        .map_err(|error| format!("durable point of {}: {error}", gen.display()))
+}
+
+/// A split's choice of the clock up to which it takes the rows of a log.
+type Cutoff = fn(&Path, &WalManifest) -> Result<u64, String>;
+
+/// Every input replayed into one replay up to its `cutoff`, and those
+/// clocks: a live catch-up resumes strictly after them, so a row the
+/// source takes meanwhile is the catch-up's to bring.
+/// The source can also bind after `inputs` was checked, so `inputs` takes
+/// the binding again once the cutoffs are fixed.
 pub(super) fn replay_clocked(
     inputs: &mut SplitInputs,
     gens: &[PathBuf],
     vectors_only: bool,
+    cutoff: Cutoff,
 ) -> Result<(Replay, Vec<WalCutoff>), String> {
     let mut cutoffs = Vec::with_capacity(gens.len());
     let mut replay = Replay::default();
     for gen in gens {
         let current = read_gen_manifest(gen)?;
+        #[cfg(test)]
+        if let Some(step) = BEFORE_CUTOFF.take() {
+            step();
+        }
+        let high_watermark = cutoff(gen, &current)?;
         cutoffs.push(WalCutoff {
             generation: current.generation,
-            high_watermark: reached_clock(gen)?,
+            high_watermark,
             // Read after the clock: a source that takes its first write since a
             // restart changes its identity, and the new one covers the old clocks.
             log_id: read_gen_manifest(gen)?.log_id,
         });
-        replay_buckets(
+        #[cfg(test)]
+        if let Some(step) = AFTER_CUTOFF.take() {
+            step();
+        }
+        replay_buckets_through(
             gen,
             0..current.bucket_count,
             current.bucket_count as usize,
             current.dim as usize,
             vectors_only,
+            high_watermark,
             &mut replay,
         )?;
     }

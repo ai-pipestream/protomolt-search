@@ -12,7 +12,7 @@ use crate::pb::{
 
 use super::batch::Held;
 use super::binding::apply_logged_binding;
-use super::{client, ReplicaCursor};
+use super::{client, to_replica, ReplicaCursor};
 
 /// The primary's counts at the end of the exported prefix.
 struct PrefixHealth {
@@ -51,6 +51,9 @@ pub(super) struct ReplicaWriter {
     requires_flush: bool,
     /// Admitted append records waiting to share one stream.
     pub(super) held: Held,
+    /// Whether the replica may hold a document of this catch-up that is not
+    /// in a segment yet.
+    pub(super) unsealed_documents: bool,
 }
 
 /// Bring one replica to the primary's current durable WAL high watermark.
@@ -106,6 +109,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         target,
         requires_flush: false,
         held: Held::Nothing,
+        unsealed_documents: false,
     };
     let (high_watermark, prefix) = writer
         .apply_stream(stream, generation, cursor.clock)
@@ -213,7 +217,7 @@ impl ReplicaWriter {
                     doc_ids: vec![delete.doc_id],
                 };
                 self.client
-                    .delete_documents(request)
+                    .delete_documents(to_replica(request))
                     .await
                     .map_err(|error| format!("replicate delete: {error}"))?;
                 Ok(())
@@ -227,7 +231,7 @@ impl ReplicaWriter {
                     }],
                 };
                 self.client
-                    .commit_replacements(request)
+                    .commit_replacements(to_replica(request))
                     .await
                     .map_err(|error| format!("replicate replacement: {error}"))?;
                 Ok(())
@@ -243,19 +247,26 @@ impl ReplicaWriter {
         }
     }
 
+    /// Seal every row that was sent.
+    pub(super) async fn flush(&mut self) -> Result<(), String> {
+        let flushed = self
+            .client
+            .flush(FlushRequest {})
+            .await
+            .map_err(|error| format!("flush replica: {error}"))?
+            .into_inner();
+        if !flushed.written {
+            return Err("replica did not persist the WAL prefix (Flush.written=false)".into());
+        }
+        self.unsealed_documents = false;
+        Ok(())
+    }
+
     /// Persist what was applied, then hold the replica's counts and
     /// scoring fingerprint to the primary's prefix.
     async fn flush_and_verify(&mut self, prefix: &PrefixHealth) -> Result<(), String> {
         if self.requires_flush {
-            let flushed = self
-                .client
-                .flush(FlushRequest {})
-                .await
-                .map_err(|error| format!("flush replica: {error}"))?
-                .into_inner();
-            if !flushed.written {
-                return Err("replica did not persist the WAL prefix (Flush.written=false)".into());
-            }
+            self.flush().await?;
         }
         let verified = self
             .client

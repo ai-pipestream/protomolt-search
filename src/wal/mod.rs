@@ -8,7 +8,8 @@
 //!   compatibility bit width, slot offset, generation) plus
 //!   `bucket_bits`/`bucket_count` and a format version. Provider state starts
 //!   incomplete on a from-scratch shard and the manifest is rewritten
-//!   atomically when that state locks.
+//!   atomically when the shard gets one, whatever documents the log holds;
+//!   the first logged vector locks it.
 //! - `bucket-<NNN>.wal` — one append-only file per hash bucket. Every
 //!   vector/document record routes to `bucket_of(id, bucket_count)` — the
 //!   exact partition function the reshard tool splits by, so each bucket
@@ -41,6 +42,7 @@ mod fence;
 mod frames;
 mod layout;
 mod manifest;
+mod manifest_update;
 mod recover;
 mod sources;
 mod tail;
@@ -61,5 +63,6 @@ pub use manifest::{
     check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
     WalManifest,
 };
+pub use recover::durable_clock;
 pub use tail::{read_clocked_records, ClockedTail};
 pub use writer::{open_or_create, WalWriter};

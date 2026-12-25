@@ -169,6 +169,7 @@ impl DurableControlPlane {
                 "shard report node_id differs from the lease owner",
             ));
         }
+        Self::check_not_replaced(&state, &replica)?;
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
