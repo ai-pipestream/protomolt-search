@@ -40,6 +40,8 @@ mod sub_range;
 
 #[path = "split_shard/collections.rs"]
 mod collections;
+#[path = "split_shard/documents_alone.rs"]
+mod documents_alone;
 
 const DOCS: usize = 40;
 const COURTS: [&str; 4] = ["scotus", "ca9", "ca5", "nysd"];

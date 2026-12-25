@@ -273,6 +273,18 @@ impl StagedFiles {
     }
 }
 
+#[cfg(feature = "net")]
+impl ChildImage {
+    /// Remove the image that a child without vectors has at its index path. A
+    /// node that opens the child finds no calibration then.
+    pub(crate) fn remove_empty_vector_image(&self) -> Result<(), String> {
+        match self.num_vectors {
+            0 => remove_if_present(&self.vector_path),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn remove_if_present(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
