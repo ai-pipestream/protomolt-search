@@ -14,7 +14,7 @@ mod build;
 mod build_tests;
 mod place;
 #[cfg(test)]
-mod retry_tests;
+pub(in crate::node_agent) mod retry_tests;
 mod settle;
 #[cfg(test)]
 mod unfinished_tests;

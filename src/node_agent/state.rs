@@ -32,6 +32,10 @@ pub struct PlacedShard {
     /// The image is installed; a retry after a crash before this point
     /// installs again.
     pub installed: bool,
+    /// The node that the image is from. The log of another one can differ from
+    /// where the image was made, so a copy of that one starts with its image.
+    #[serde(default)]
+    pub image_of: String,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,

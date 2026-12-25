@@ -95,7 +95,8 @@ impl NodeAgent {
     }
 
     /// Place the copy if it is new, and install the source's image when
-    /// it has none for the action's generation. Returns the copy's node.
+    /// it has none of that node for the action's generation. Returns the
+    /// copy's node.
     ///
     /// A shard of that name can be here from a split that this node did not
     /// finish and another one did, at the same generation: its rows have
@@ -121,8 +122,15 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
-        if placed.installed && placed.source_generation == action.target_generation {
+        if placed.installed
+            && placed.source_generation == action.target_generation
+            && placed.image_of == source.node_id
+        {
             return Ok(node);
+        }
+        if placed.installed {
+            // A stop before the end of this can leave either image.
+            self.update_placed(&action.shard_id, |placed| placed.installed = false)?;
         }
         let request = InstallSnapshotFromRequest {
             source: Some(crate::pb::install_snapshot_from_request::Source::PeerAddr(
@@ -147,6 +155,7 @@ impl NodeAgent {
         self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
         self.update_placed(&action.shard_id, |placed| {
             placed.installed = true;
+            placed.image_of = source.node_id.clone();
             placed.source_generation = action.target_generation;
             placed.cursor_generation = manifest.wal_generation;
             placed.cursor_clock = manifest.wal_high_watermark;
@@ -309,3 +318,7 @@ fn copy_source<'a>(
             )
         })
 }
+
+#[cfg(test)]
+#[path = "copy_tests.rs"]
+mod tests;

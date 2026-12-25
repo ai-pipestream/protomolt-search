@@ -3,6 +3,7 @@
 mod analysis;
 mod balance;
 mod leftover_copies;
+mod lost_primaries;
 mod needed_copies;
 mod random_clusters;
 mod reconcile;

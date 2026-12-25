@@ -332,8 +332,9 @@ open by name.
 
 `COPY_REPLICA` on a target node runs this sequence, idempotent across a
 crash at any point (the durable `placed.toml` says where to resume:
-a half-installed shard installs again, a finished copy reports again
-and re-sends its completion, which the plane acknowledges):
+a half-installed shard installs again, and so does one with the image of
+another node; a finished copy reports again and re-sends its completion,
+which the plane acknowledges):
 
 1. Place: open a new shard under `<root>/shards/<shard_id>/` with the
    source's slot offset, hash range, and collection, on a fresh
@@ -674,6 +675,15 @@ ready output, SPLIT returns every child, and DROP returns no output. Completion
 validates the assigned node, target generation, scoring and analysis identity,
 row conservation, dense tombstone-free rewrite, and exact hash-range tiling.
 Invalid or partial output leaves the action and live topology unchanged.
+
+A copy, a split, a compaction and a merge start from the primary of the shard.
+When another copy has become the primary since, or the primary has another
+generation, the plane takes the action back, refuses its result and plans it
+again: the new primary can have writes that the old one lacks. A copy that
+has become the primary itself is still completed: when a node is being emptied,
+that happens as soon as the copy is reported. A copy that a lost node was to
+make stays listed for that node, and holds off no split, compaction or
+rebalance of the shard.
 
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.
