@@ -397,8 +397,9 @@ async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
         ..Default::default()
     };
     let data = dir.join("data");
-    std::fs::create_dir_all(data.join("placed")).unwrap();
-    placed.write(&data.join("placed")).unwrap();
+    let place = data.join("unnamed/shards/placed");
+    std::fs::create_dir_all(&place).unwrap();
+    placed.write(&place).unwrap();
     let mut args = node_args(configured, &dir.join("shard.tv"), 0);
     args.extend([
         "--analysis-addr=native".into(),
