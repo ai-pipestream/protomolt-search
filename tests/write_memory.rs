@@ -14,7 +14,8 @@ use pipestream_search::harness;
 use pipestream_search::node::{segments_root, NodeConfig, WriteMemory};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
-    AddDocumentsRequest, AddVectorsRequest, FlushRequest, GetDocumentsRequest, HealthRequest,
+    AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, FlushRequest, GetDocumentsRequest,
+    HealthRequest,
 };
 use pipestream_search::segments::OpenedSegmentSet;
 use tonic::transport::Channel;
@@ -114,19 +115,7 @@ async fn many_shards_loading_at_once_stay_under_one_limit() {
     let dir = dir::tempdir("write-memory-shards");
     let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
     let memory = WriteMemory::with_limit(LIMIT);
-    let loading = Arc::new(AtomicBool::new(true));
-    let watcher = tokio::spawn({
-        let (memory, loading) = (memory.clone(), Arc::clone(&loading));
-        async move {
-            let mut peak = 0;
-            while loading.load(Ordering::Relaxed) {
-                let held = memory.usage();
-                peak = peak.max(held.unsealed_bytes + held.in_flight_bytes);
-                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
-            }
-            peak
-        }
-    });
+    let (loading, watcher) = watch_peak(&memory);
     let mut loads = tokio::task::JoinSet::new();
     for shard in 0..SHARDS {
         let path = dir.join(format!("shard-{shard}.tv"));
@@ -167,6 +156,108 @@ async fn many_shards_loading_at_once_stay_under_one_limit() {
     }
     let empty = memory.usage().unsealed_bytes;
     assert!(empty < 64 << 10, "{empty} bytes left with every row sealed");
+}
+
+/// The most `memory` holds at once until the returned watch is told to stop.
+fn watch_peak(memory: &WriteMemory) -> (Arc<AtomicBool>, tokio::task::JoinHandle<u64>) {
+    let loading = Arc::new(AtomicBool::new(true));
+    let watcher = tokio::spawn({
+        let (memory, loading) = (memory.clone(), Arc::clone(&loading));
+        async move {
+            let mut peak = 0;
+            while loading.load(Ordering::Relaxed) {
+                let held = memory.usage();
+                peak = peak.max(held.unsealed_bytes + held.in_flight_bytes);
+                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
+            }
+            peak
+        }
+    });
+    (loading, watcher)
+}
+
+/// A stream whose documents each fill the limit holds few of them at a time:
+/// it applies what it has in flight before it takes another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_at_the_limit_applies_what_it_holds_first() {
+    const WORDS: usize = 5_000;
+    const ROWS: usize = 24;
+    let dir = dir::tempdir("write-memory-settle");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(100_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    assert_eq!(add_documents(&mut client, 0..1, WORDS).await.unwrap(), 1);
+    let one = memory.usage().unsealed_bytes;
+    let (loading, watcher) = watch_peak(&memory);
+    let added = add_documents(&mut client, 1..ROWS, WORDS).await.unwrap();
+    assert_eq!(added, ROWS as u64 - 1);
+    loading.store(false, Ordering::Relaxed);
+    let peak = watcher.await.unwrap();
+    // One being sealed, one applied and one received.
+    assert!(
+        peak <= 4 * one,
+        "{peak} bytes at once, {one} for a document"
+    );
+    assert_eq!(memory.usage().refused, 0);
+    assert_rows(&mut client, ROWS, WORDS).await;
+}
+
+/// Past half of the limit a tail is written out while no write waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tail_past_half_of_the_limit_is_written_out_ahead_of_it() {
+    const WORDS: usize = 40;
+    let dir = dir::tempdir("write-memory-ahead");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(300_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    let mut rows = 0;
+    while memory.usage().unsealed_bytes <= 160_000 {
+        assert_eq!(memory.usage().early_seals, 0);
+        rows += add_documents(&mut client, rows..rows + 1, WORDS)
+            .await
+            .unwrap() as usize;
+    }
+    // The next write finds the tail past half of the limit, and room.
+    rows += add_documents(&mut client, rows..rows + 1, WORDS)
+        .await
+        .unwrap() as usize;
+    let sealed = async {
+        while memory.usage().early_seals == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(60), sealed).await;
+    assert!(waited.is_ok(), "nothing written out: {:?}", memory.usage());
+    assert_rows(&mut client, rows, WORDS).await;
+}
+
+/// A write that waits for the vectors of the rows before it goes on when
+/// those land, not when it gives them up after five seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vectors_that_land_wake_the_writes_that_wait_for_them() {
+    const WORDS: usize = 5_000;
+    let dir = dir::tempdir("write-memory-woken");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(100_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    configure_vectors(&mut client).await;
+    assert_eq!(add_documents(&mut client, 0..1, WORDS).await.unwrap(), 1);
+    let beside = dir.join("beside.tv");
+    let mut beside = connect(config(Some(&beside), &analysis, &memory)).await;
+    let waiting = tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let added = add_documents(&mut beside, 0..1, 10).await;
+        (added, started.elapsed())
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!waiting.is_finished(), "{:?}", memory.usage());
+    assert_eq!(add_vectors(&mut client, 1).await.unwrap(), 1);
+    let (added, took) = waiting.await.unwrap();
+    assert_eq!(added.unwrap(), 1);
+    assert!(took < std::time::Duration::from_secs(4), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -272,4 +363,135 @@ async fn a_failed_seal_does_not_stop_the_other_shards() {
     assert_rows(&mut second, 400, 40).await;
     assert_rows(&mut first, 15, 40).await;
     assert!(memory.usage().early_seals > 0);
+}
+
+/// At the limit, the vectors that documents wait for are taken at once: they
+/// are what lets the tail be written out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vectors_that_documents_wait_for_get_in_past_the_limit() {
+    const WORDS: usize = 5_000;
+    let dir = dir::tempdir("write-memory-awaited");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(100_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    configure_vectors(&mut client).await;
+    assert_eq!(add_documents(&mut client, 0..1, WORDS).await.unwrap(), 1);
+    let held = memory.usage();
+    assert!(held.unsealed_bytes > held.limit_bytes, "{held:?}");
+    assert_eq!(add_vectors(&mut client, 1).await.unwrap(), 1);
+    assert_rows(&mut client, 1, WORDS).await;
+    assert_eq!(memory.usage().refused, 0);
+}
+
+/// Vectors that complete a tail past half of the limit have it written out
+/// before the next document can make it wait for vectors again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tail_its_vectors_complete_is_written_out_then() {
+    const WORDS: usize = 40;
+    let dir = dir::tempdir("write-memory-complete");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(300_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    configure_vectors(&mut client).await;
+    let mut rows = 0;
+    while memory.usage().unsealed_bytes <= 160_000 {
+        rows += add_documents(&mut client, rows..rows + 1, WORDS)
+            .await
+            .unwrap() as usize;
+    }
+    assert_eq!(memory.usage().early_seals, 0, "documents wait for vectors");
+    assert_eq!(add_vectors(&mut client, rows).await.unwrap(), rows as u64);
+    let held = memory.usage();
+    assert_eq!((held.early_seals, held.refused), (1, 0));
+    assert!(held.unsealed_bytes < 32_000, "{held:?}");
+    assert_rows(&mut client, rows, WORDS).await;
+}
+
+/// A shard is compacted while it and another one load under a limit that a
+/// few of their calls fill. The compaction takes the seals that come while it
+/// runs, and the rows it holds a copy of keep no write waiting for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_is_compacted_while_a_node_loads_under_its_limit() {
+    const ROWS: usize = 400;
+    const CALL: usize = 20;
+    const WORDS: usize = 20;
+    let dir = dir::tempdir("write-memory-compaction");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(1 << 20);
+    let mut shards = Vec::new();
+    for shard in 0..2 {
+        let path = dir.join(format!("shard-{shard}.tv"));
+        let mut client = connect(NodeConfig {
+            wal: true,
+            wal_buckets: 4,
+            ..config(Some(&path), &analysis, &memory)
+        })
+        .await;
+        configure_vectors(&mut client).await;
+        for from in (0..ROWS).step_by(CALL) {
+            add_block(&mut client, from..from + CALL, WORDS).await;
+        }
+        shards.push(client);
+    }
+    let compacted = Arc::new(AtomicBool::new(false));
+    let loads: Vec<_> = shards
+        .iter()
+        .map(|client| {
+            let (mut client, compacted) = (client.clone(), Arc::clone(&compacted));
+            tokio::spawn(async move {
+                let mut rows = ROWS;
+                while !compacted.load(Ordering::Relaxed) {
+                    add_block(&mut client, rows..rows + CALL, WORDS).await;
+                    rows += CALL;
+                }
+                rows
+            })
+        })
+        .collect();
+    let mut client = shards[0].clone();
+    let outcome = loop {
+        let outcome = client.compact_shard(CompactShardRequest::default()).await;
+        match &outcome {
+            // It starts only where every document has its vector.
+            Err(status) if status.message().contains("row boundary") => {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            _ => break outcome,
+        }
+    };
+    compacted.store(true, Ordering::Relaxed);
+    let report = outcome.unwrap().into_inner();
+    assert!(report.rows_after >= ROWS as u64, "{report:?}");
+    let held = memory.usage();
+    assert!(held.early_seals > 0, "{held:?}");
+    assert_eq!(held.refused, 0, "{held:?}");
+    for (mut client, load) in shards.into_iter().zip(loads) {
+        let rows = load.await.unwrap();
+        assert!(rows > ROWS, "nothing was written meanwhile");
+        // A compaction gives the rows new ids.
+        let request = GetDocumentsRequest {
+            doc_ids: (0..rows as u64).collect(),
+            ..Default::default()
+        };
+        let held = client.get_documents(request).await.unwrap().into_inner();
+        let mut texts: Vec<_> = held.documents.into_iter().map(|d| d.text).collect();
+        let mut sent: Vec<_> = (0..rows).map(|row| document(row, WORDS).text).collect();
+        texts.sort();
+        sent.sort();
+        assert!(texts == sent, "{} of {rows} rows", texts.len());
+    }
+}
+
+/// A block of documents, then their vectors.
+async fn add_block(
+    client: &mut NodeServiceClient<Channel>,
+    rows: std::ops::Range<usize>,
+    words: usize,
+) {
+    let count = rows.len();
+    let added = add_documents(client, rows, words).await.unwrap();
+    assert_eq!(added, count as u64);
+    assert_eq!(add_vectors(client, count).await.unwrap(), count as u64);
 }

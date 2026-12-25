@@ -205,14 +205,29 @@ impl TailSealer {
             && sealable_rows(&guard).is_none()
     }
 
-    /// The heap a seal would free now; `None` when it would free none.
+    /// What a seal would take off the count now; `None` when it would free
+    /// no heap.
     pub(in crate::node) fn sealable_bytes(&self) -> Option<u64> {
         self.config.index_path.as_ref()?;
         let guard = read_shard(&self.state);
         let left_frozen =
             matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(s)) if s.frozen().is_some());
         let rows = sealable_rows(&guard);
-        (left_frozen || rows.is_some_and(|rows| rows > 0)).then(|| guard.unsealed_bytes())
+        (left_frozen || rows.is_some_and(|rows| rows > 0)).then(|| guard.counted_bytes())
+    }
+
+    /// Whether the shard holds rows a compaction brought that no seal has
+    /// written yet. Writing them takes long, and frees nothing that counts.
+    pub(in crate::node) fn holds_compacted_rows(&self) -> bool {
+        read_shard(&self.state).unsealed.leaves_some_out()
+    }
+
+    /// Whether a seal or a cutover is under way.
+    pub(in crate::node) fn is_sealing(&self) -> bool {
+        matches!(
+            self.seal_lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// See `NodeServiceImpl::seal_tail`.
@@ -244,7 +259,9 @@ impl TailSealer {
             wal.flush_marker_in_force((plan.base + plan.rows) as u64);
         }
         guard.advance_stats_epoch_keeping_rows();
-        let freeing = self.config.write_memory.receive(plan.heap_bytes());
+        let uncounted = guard.unsealed.end_exemption();
+        let freed = plan.heap_bytes().saturating_sub(uncounted);
+        let freeing = self.config.write_memory.receive(freed);
         guard.count_unsealed(&self.config.write_memory);
         drop(guard);
         drop(plan);

@@ -42,18 +42,26 @@ impl WriteMemory {
         shards.iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// Write out the largest tail that can be. Blocking.
-    fn seal_largest(&self) -> Look {
+    /// Write out the largest tail that can be. A shard with a seal or a
+    /// cutover under way is waited for last, or not at all when this looks
+    /// `ahead` of the limit: the rows a compaction brought can take long, and
+    /// the looks of every shard queue behind this one. Blocking.
+    fn seal_largest(&self, ahead: bool) -> Look {
         let mut tails: Vec<(u64, Arc<TailSealer>)> = self
             .shards()
             .into_iter()
+            .filter(|shard| !(ahead && shard.is_sealing()))
             .filter_map(|shard| shard.sealable_bytes().map(|bytes| (bytes, shard)))
             .collect();
         let sealable: u64 = tails.iter().map(|(bytes, _)| bytes).sum();
         if tails.is_empty() || sealable < self.shared.limit / 4 {
             return Look::TooLittle(sealable);
         }
-        tails.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
+        let share = self.share();
+        tails.sort_by_cached_key(|(bytes, shard)| {
+            let last = *bytes < share || shard.is_sealing() || shard.holds_compacted_rows();
+            (last, std::cmp::Reverse(*bytes))
+        });
         let mut failure = None;
         for (_, shard) in tails {
             match shard.seal_tail_with(TailSeal::Deferred) {
@@ -88,7 +96,7 @@ impl WriteMemory {
         };
         let memory = self.clone();
         tokio::task::spawn_blocking(move || {
-            let next = match memory.seal_largest() {
+            let next = match memory.seal_largest(true) {
                 Look::Sealed => 0,
                 _ => held + memory.shared.limit / 16,
             };
@@ -118,7 +126,7 @@ impl WriteMemory {
             let memory = self.clone();
             let look = tokio::task::spawn_blocking(move || {
                 let _turn = turn;
-                memory.seal_largest()
+                memory.seal_largest(false)
             })
             .await
             .map_err(|e| Status::internal(format!("seal task failed: {e}")))?;
@@ -137,10 +145,16 @@ impl WriteMemory {
             }
             return Err(self.refuse(&format!(
                 "{stuck} bytes of them cannot be written out: documents wait for the vectors \
-                 of the same rows, and a shard with no index path keeps its rows in memory. \
-                 Send those vectors, give the shard an index path, or raise the limit"
+                 of the same rows, and a shard with no index path, or with vectors and no \
+                 documents, keeps its rows in memory. Send those vectors, give the shard an \
+                 index path, or raise the limit"
             )));
         }
+    }
+
+    /// The least of a tail worth writing out by itself.
+    fn share(&self) -> u64 {
+        self.shared.limit / 4 / self.shards().len().max(1) as u64
     }
 
     /// Whether a shard holds documents it can write out once their vectors
@@ -154,22 +168,22 @@ impl WriteMemory {
     /// written out now if that completed it: the next document would make it
     /// wait for vectors again, and with every shard taking documents and
     /// vectors in turn there would never be a complete tail to write out.
-    /// A tail under its share of a quarter of the limit is left to grow.
+    /// A tail under its share of a quarter of the limit is left to grow. One
+    /// a compaction brought that its closing flush found incomplete is
+    /// written out beside the writes that follow. While that flush runs, only
+    /// this shard waits for it, and here, where its tail is complete: past
+    /// the limit in the middle of a block, no tail could be written out.
     /// Blocking.
-    pub(in crate::node) fn vectors_landed(&self, shard: &TailSealer) {
+    pub(in crate::node) fn vectors_landed(&self, shard: &Arc<TailSealer>) {
         let shared = &self.shared;
-        if shared.held() > shared.limit / 2 {
-            let share = shared.limit / 4 / self.shards().len().max(1) as u64;
+        if shard.holds_compacted_rows() && !shard.is_sealing() {
+            let shard = Arc::clone(shard);
+            tokio::task::spawn_blocking(move || seal_complete(&shard));
+        } else if shared.held() > shared.limit / 2 {
+            let share = self.share();
             if shard.sealable_bytes().is_some_and(|bytes| bytes >= share) {
-                match shard.seal_tail_with(TailSeal::Deferred) {
-                    Ok(sealed) => {
-                        shared.early_seals.fetch_add(u64::from(sealed), Relaxed);
-                    }
-                    // The vectors are in; a write past the limit reports it.
-                    Err(status) => {
-                        eprintln!("write memory: cannot write out {}: {status}", shard.name());
-                    }
-                }
+                let sealed = seal_complete(shard);
+                shared.early_seals.fetch_add(u64::from(sealed), Relaxed);
             }
         }
         shared.landed.notify_waiters();
@@ -185,6 +199,18 @@ impl WriteMemory {
             self.shared.limit,
         ))
     }
+}
+
+/// Write out a tail its vectors completed; whether there was one still. The
+/// vectors are in, so a failure is for the next write past the limit to
+/// report.
+fn seal_complete(shard: &TailSealer) -> bool {
+    shard
+        .seal_tail_with(TailSeal::Deferred)
+        .unwrap_or_else(|status| {
+            eprintln!("write memory: cannot write out {}: {status}", shard.name());
+            false
+        })
 }
 
 impl NodeServiceImpl {

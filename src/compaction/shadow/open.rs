@@ -253,7 +253,7 @@ impl NodeServiceImpl {
                 files_current: false,
                 stats_incarnation: Default::default(),
                 pending_compaction: None,
-                unsealed: Default::default(),
+                unsealed: crate::node::UnsealedRows::in_shadow(),
             },
             id_map: BTreeMap::new(),
             staged: staged.to_vec(),

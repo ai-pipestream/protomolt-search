@@ -195,12 +195,48 @@ impl Drop for InFlight {
 #[derive(Default)]
 pub(crate) struct UnsealedRows {
     counted: Option<(Arc<Shared>, u64)>,
+    /// Bytes left out of the count: a compaction's copy of the rows written
+    /// while it ran. No write can have them sealed before the cutover, and
+    /// its closing flush is what seals them then. They were in memory before
+    /// it, so counting them at that moment would only stop the writes of
+    /// every shard until that flush is done.
+    outside: u64,
 }
 
 impl UnsealedRows {
+    /// The rows of a compaction's shadow.
+    pub(crate) fn in_shadow() -> Self {
+        Self {
+            counted: None,
+            outside: u64::MAX,
+        }
+    }
+
+    /// Whether the shard holds rows that are left out of the count.
+    pub(in crate::node) fn leaves_some_out(&self) -> bool {
+        self.outside > 0
+    }
+
+    /// Leave nothing out of the count any more. Returns what was.
+    pub(in crate::node) fn end_exemption(&mut self) -> u64 {
+        std::mem::take(&mut self.outside)
+    }
+
     fn set(&mut self, memory: &WriteMemory, bytes: u64) {
-        memory.shared.unsealed.fetch_add(bytes, Relaxed);
-        self.release();
+        let bytes = bytes.saturating_sub(self.outside);
+        let before = match &self.counted {
+            Some((shared, before)) if Arc::ptr_eq(shared, &memory.shared) => *before,
+            _ => {
+                self.release();
+                0
+            }
+        };
+        // In one step, so that no write finds the rows counted twice.
+        if bytes >= before {
+            memory.shared.unsealed.fetch_add(bytes - before, Relaxed);
+        } else {
+            memory.shared.unsealed.fetch_sub(before - bytes, Relaxed);
+        }
         self.counted = Some((Arc::clone(&memory.shared), bytes));
     }
 
@@ -223,6 +259,20 @@ impl ShardState {
     pub(in crate::node) fn count_unsealed(&mut self, memory: &WriteMemory) {
         let bytes = self.unsealed_bytes();
         self.unsealed.set(memory, bytes);
+    }
+
+    /// A shadow serves from now on: the rows it brings stay out of the count
+    /// until a seal has written them, and those that follow count.
+    pub(crate) fn count_after_cutover(&mut self) {
+        self.unsealed = UnsealedRows {
+            counted: None,
+            outside: self.unsealed_bytes(),
+        };
+    }
+
+    /// The bytes of unsealed rows that count against the limit.
+    pub(in crate::node) fn counted_bytes(&self) -> u64 {
+        self.unsealed_bytes().saturating_sub(self.unsealed.outside)
     }
 
     /// The heap the rows outside every segment take.

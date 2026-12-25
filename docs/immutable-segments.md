@@ -200,13 +200,18 @@ one process on a machine; several that share one are each given their part.
 - **When nothing can be sealed** a write waits for as long as vectors that
   documents wait for keep landing on any shard. It is refused with
   `RESOURCE_EXHAUSTED` once none has for five seconds, and at once when no
-  shard waits for any, as when the rows belong to shards with no index path. The message says what holds the
-  memory. Rows applied before the refusal stay; `Health` reports how many the
+  shard waits for any, as when the rows belong to shards that seal nothing: those with no
+  index path, and those with vectors and no documents. The message says what
+  holds the memory. Rows applied before the refusal stay; `Health` reports how many the
   shard holds (`document_slots`). A driver that sends blocks of documents and
   then their vectors to many shards at once needs a limit of about twice one
   block of each. A tail whose seal failed is passed over for the next largest.
 - **A document larger than the whole limit** gets in once the tails before it
   are sealed. The limit can be passed by one document for each open stream.
+- **A compaction's own copy** of the rows written while it runs is outside the
+  limit, until the flush that closes the compaction has sealed it: no write can
+  have it sealed sooner. Its size is what the shard took in during the build.
+  The rows that follow it count, and the other shards write on.
 
 `--seal-tail-docs` stays as the second limit, for how many rows one segment
 may have. With many shards loading at once the memory limit seals each tail
