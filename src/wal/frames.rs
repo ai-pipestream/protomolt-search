@@ -204,6 +204,8 @@ pub struct RecordScan {
     pub valid_len: u64,
     /// Highest generation-wide logical clock in this file.
     pub max_clock: u64,
+    /// Whether one of the records is a vector.
+    pub holds_vectors: bool,
 }
 
 /// Scan one file tolerantly for reopen-after-crash. Like [`RecordReader`]
@@ -215,6 +217,7 @@ pub fn scan_records(path: &Path) -> io::Result<RecordScan> {
         last_seq: 0,
         valid_len: 0,
         max_clock: 0,
+        holds_vectors: false,
     };
     loop {
         let frame_start = reader.offset;
@@ -223,6 +226,7 @@ pub fn scan_records(path: &Path) -> io::Result<RecordScan> {
                 scan.last_seq = record.seq;
                 scan.max_clock = scan.max_clock.max(record.clock);
                 scan.valid_len = reader.offset;
+                scan.holds_vectors |= matches!(record.op, Some(wal_record::Op::AddVectors(_)));
             }
             None => {
                 if reader.offset > frame_start {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::child_build::{finish_child, ChildSlot};
 use super::cuts::partition_key_of;
-use super::split_inputs::{create_out_dir, distribute, replay_clocked, SplitInputs};
+use super::split_inputs::{create_out_dir, distribute, reached_clock, replay_clocked, SplitInputs};
 use super::{Analyzer, ReshardOutput, WalCutoff};
 
 /// One child of a placement-keyed split: the inclusive code range it
@@ -205,7 +205,12 @@ pub fn split_placement_logs_with(
 ) -> Result<PlacementReshardOutput, String> {
     request.check()?;
     let mut inputs = SplitInputs::check(request.gens, "a placement split", false)?;
-    let (replay, source_cutoffs) = replay_clocked(&mut inputs, request.gens, request.vectors_only)?;
+    let (replay, source_cutoffs) = replay_clocked(
+        &mut inputs,
+        request.gens,
+        request.vectors_only,
+        reached_clock,
+    )?;
     create_out_dir(request.out_dir)?;
     let mut codes: BTreeMap<u64, Option<i64>> = BTreeMap::new();
     for (id, document) in &replay.documents {

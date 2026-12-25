@@ -324,9 +324,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -3499,7 +3499,7 @@ source = "git+https://github.com/ai-pipestream/turboembed.git?rev=ff9c2d2821039e
 [[package]]
 name = "turbovec"
 version = "1.1.2"
-source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#51837e251166b79aece7a453c8cb854e21d3b2c8"
+source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#a53b814d20b019ebae102f74aa1bc911e25060a3"
 dependencies = [
  "memmap2",
  "ordered-float 4.6.0",

@@ -30,7 +30,7 @@ impl DurableControlPlane {
                         && Self::active_node(state, &replica.node_id)
                         && replica.generation == primary.generation
                         && replica.scoring_fingerprint == primary.scoring_fingerprint
-                        && replica.analysis_fingerprint == primary.analysis_fingerprint
+                        && replica.analyzes_like(primary)
                 })
                 .map(|replica| replica.addr.clone());
             routes.push(StoredRoute {
@@ -42,12 +42,13 @@ impl DurableControlPlane {
         }
         routes.sort_by_key(|route| route.hash_lo);
         if !routes.is_empty() {
-            let mut expected = 0u64;
+            // The start of the next range; none behind the end of the space.
+            let mut expected = Some(0u64);
             for route in &routes {
-                if route.hash_lo != expected {
+                if Some(route.hash_lo) != expected {
                     return Ok(None);
                 }
-                expected = route.hash_hi.checked_add(1).unwrap_or(0);
+                expected = route.hash_hi.checked_add(1);
             }
             if routes.last().is_some_and(|route| route.hash_hi != u64::MAX) {
                 return Ok(None);

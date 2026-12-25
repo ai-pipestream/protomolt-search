@@ -186,12 +186,13 @@ fn check_tables(problems: &mut Problems, child: &SourceTables, expected: &Source
             ),
         );
     }
-    if child.fingerprints != expected.fingerprints {
+    let analysis = [child, expected].map(|tables| tables.analysis.fingerprints());
+    if analysis[0] != analysis[1] {
         problems.push(
             "tables",
             format!(
                 "child analysis fingerprints {:?} differ from the sources' {:?}",
-                child.fingerprints, expected.fingerprints
+                analysis[0], analysis[1]
             ),
         );
     }
