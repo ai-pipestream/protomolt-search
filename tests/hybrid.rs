@@ -171,5 +171,7 @@ mod determinism_and_parity;
 mod leg_depth;
 #[path = "hybrid/leg_gating_and_fallback.rs"]
 mod leg_gating_and_fallback;
+#[path = "hybrid/relay_leg_rows.rs"]
+mod relay_leg_rows;
 #[path = "hybrid/score_blend_and_boost.rs"]
 mod score_blend_and_boost;

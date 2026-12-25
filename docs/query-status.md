@@ -647,7 +647,8 @@ A boost or signal stage that follows an answer a relay gave without one of
 its children still asks that relay. The relay's statistics and rescore
 routes have no partial form: while the child is down the boost fails the
 query, and once it is back its statistics count although its rows are not
-in the answer.
+in the answer. Document mode's reads after the selection behave the same way
+([document mode](query-api.md#document-mode)).
 
 ## Console
 
