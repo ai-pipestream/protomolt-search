@@ -1638,13 +1638,13 @@ message StartShardSearch {
   // returning a tie-complete local top-k without streaming full-corpus
   // candidate lists to the coordinator.
   bool exact_fp32_scan = 21;
-  // As `StartStreamSearch.allow_partial_results`.
-  bool allow_partial_results = 22;
   // The nodes below a relay that this request already goes on without, by
   // the address an issue of an earlier scan named (`QueryIssue.target`). A
   // relay asks no child named here, counts it as missing, and hands the list
   // on to the relays below it. A node ignores the list.
-  repeated string left_out = 26;
+  repeated string left_out = 28;
+  // As `StartStreamSearch.allow_partial_results`.
+  bool allow_partial_results = 22;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1918,7 +1918,7 @@ message StartStreamSearch {
   // the address an issue of an earlier scan named (`QueryIssue.target`). A
   // relay asks no child named here, counts it as missing, and hands the list
   // on to the relays below it. A node ignores the list.
-  repeated string left_out = 30;
+  repeated string left_out = 32;
   // Set by a parent that accepts a partial answer. A relay then leaves a
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
@@ -5540,7 +5540,7 @@ message Bm25RescoreRequest {
   DocumentVisibility visibility = 12;
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
-  repeated string left_out = 13;
+  repeated string left_out = 15;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
