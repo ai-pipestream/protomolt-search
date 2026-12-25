@@ -31,6 +31,8 @@ use super::Split;
 mod calls;
 #[path = "fence_tests.rs"]
 mod fence;
+#[path = "older_streams_tests.rs"]
+mod older_streams;
 #[path = "open_row_tests.rs"]
 mod open_row;
 #[path = "place_tests.rs"]

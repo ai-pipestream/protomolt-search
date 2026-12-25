@@ -172,6 +172,8 @@ impl Restorer {
                 // The process that took the documents has counted their terms.
                 vocab: None,
                 restores_rows: true,
+                // The rows are of the shard's own log, so no fence is for them.
+                stream_brings: Brings::Replay,
                 ..node.clone()
             },
             writes: Arc::new(writes),

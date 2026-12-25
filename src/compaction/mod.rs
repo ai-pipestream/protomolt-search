@@ -357,7 +357,8 @@ pub(crate) mod segment_staging_hook {
         /// Of the rows that the log kept in a stop, once the documents are
         /// back, before their vectors, with no lock held.
         DocumentsBack,
-        /// In a write outside a stream: before it waits for the shard's lock.
+        /// In a write of a row, a delete, a replacement or a mapping: before
+        /// it waits for the shard's lock.
         ShardAwaited,
         /// In a stream that writes: once the shard's fence allows it, before
         /// it takes the shard's one place for such a stream.
