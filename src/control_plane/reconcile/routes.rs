@@ -16,6 +16,7 @@ impl DurableControlPlane {
             by_shard.entry(&replica.shard_id).or_default().push(replica);
         }
         let mut routes = Vec::new();
+        let mut down = Vec::new();
         for (_shard_id, replicas) in by_shard {
             let Some(primary) = replicas
                 .iter()
@@ -24,11 +25,11 @@ impl DurableControlPlane {
             else {
                 continue;
             };
-            // A shard whose primary is down keeps the route it has, so that
-            // another shard's promotion is published at once: until it is,
-            // the coordinator goes on writing to that shard's old primary.
-            if !primary.ready || !Self::active_node(state, &primary.node_id) {
-                routes.extend(Self::published_route(state, primary));
+            if !Self::active_node(state, &primary.node_id) {
+                down.extend(Self::published_route(state, primary));
+                continue;
+            }
+            if !primary.ready {
                 continue;
             }
             let replica = replicas
@@ -49,6 +50,18 @@ impl DurableControlPlane {
                 hash_lo: primary.hash_lo,
                 hash_hi: primary.hash_hi,
             });
+        }
+        // A shard whose primary is down keeps the route it has, so that
+        // another shard's promotion is published at once: until it is, the
+        // coordinator goes on writing to that shard's old primary. A shard
+        // that took its range over (rebuilt under another name) wins.
+        let overlaps = |kept: &StoredRoute, live: &StoredRoute| {
+            kept.hash_lo <= live.hash_hi && live.hash_lo <= kept.hash_hi
+        };
+        for kept in down {
+            if !routes.iter().any(|live| overlaps(&kept, live)) {
+                routes.push(kept);
+            }
         }
         routes.sort_by_key(|route| route.hash_lo);
         if !routes.is_empty() {

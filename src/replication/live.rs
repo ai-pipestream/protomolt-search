@@ -48,9 +48,12 @@ pub async fn initialize_live_reshard(
         children,
     };
     state.validate_child_ranges()?;
+    // The log id is not compared here: a source that restarted continues
+    // its log under a new id, and still holds the cutoff if the cutoff is
+    // within where the old id ended. The first read of the tail names the
+    // cutoff's id, and the source turns it down when it does not hold it.
     let source_health = health_of(&state.source, "source").await?;
     if source_health.wal_generation != source_cutoff.generation
-        || source_health.wal_log_id != source_cutoff.log_id
         || source_health.wal_high_watermark < source_cutoff.high_watermark
     {
         return Err(format!(
