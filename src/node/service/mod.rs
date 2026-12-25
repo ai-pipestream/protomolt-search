@@ -4,6 +4,7 @@ use crate::node::*;
 
 mod attach;
 mod builder;
+mod fence;
 mod layout_diagnostics;
 mod open;
 
@@ -23,7 +24,7 @@ pub struct NodeServiceImpl {
     /// Ingest fence set by the node agent during shard split cutover so no
     /// append lands between final child catch-up and topology publication;
     /// fenced shards refuse ingest streams while continuing to serve queries.
-    pub(in crate::node) ingest_fence: Arc<std::sync::Mutex<Option<String>>>,
+    pub(in crate::node) ingest_fence: Arc<std::sync::Mutex<Option<fence::IngestFence>>>,
     pub(crate) config: NodeConfig,
     /// Bearer principals for public callers; cluster members use mTLS.
     pub(in crate::node) principals: Option<Arc<crate::security::Principals>>,
@@ -278,47 +279,6 @@ impl NodeServiceImpl {
         if let Some(vocab) = &self.vocab {
             vocab.persist_on_shutdown();
         }
-    }
-
-    /// Fence ingest on this shard: every later ingest stream is refused
-    /// naming `reason`; queries are unaffected. Idempotent.
-    pub fn fence_ingest(&self, reason: String) {
-        *self.ingest_fence.lock().expect("ingest fence lock") = Some(reason);
-    }
-
-    /// Take back the fence raised with `reason`. One that was raised since
-    /// for another reason stays.
-    pub fn lift_ingest_fence(&self, reason: &str) {
-        let mut fence = self.ingest_fence.lock().expect("ingest fence lock");
-        if fence.as_deref() == Some(reason) {
-            *fence = None;
-        }
-    }
-
-    /// The fence reason, when the shard is fenced.
-    pub fn ingest_fence(&self) -> Option<String> {
-        self.ingest_fence.lock().expect("ingest fence lock").clone()
-    }
-
-    /// Claim the single-writer ingest gate, or refuse the stream.
-    pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
-        use std::sync::atomic::Ordering;
-        if let Some(reason) = self.ingest_fence() {
-            return Err(Status::failed_precondition(format!(
-                "ingest is fenced on this shard: {reason}"
-            )));
-        }
-        validate_column_tables(&self.config).map_err(Status::failed_precondition)?;
-        if self
-            .ingest_busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(Status::failed_precondition(
-                "another ingest stream is active on this shard",
-            ));
-        }
-        Ok(IngestGuard(self.ingest_busy.clone()))
     }
 
     /// The knobs this node reads at request time.

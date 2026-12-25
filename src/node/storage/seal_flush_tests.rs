@@ -232,9 +232,9 @@ async fn a_flush_refused_for_its_vector_index_seals_nothing() {
 async fn documents_wait_for_no_vector_once_one_is_sealed_alone() {
     let fixture = Fixture::new();
     fixture.append("sealed alone", None).await;
-    assert!(fixture.node.has_open_row());
+    assert_eq!(fixture.node.awaited_part(), Some(RowPart::Vector));
     fixture.node.flush_index().unwrap();
-    assert!(!fixture.node.has_open_row());
+    assert_eq!(fixture.node.awaited_part(), None);
     fixture.append("the next", None).await;
-    assert!(!fixture.node.has_open_row());
+    assert_eq!(fixture.node.awaited_part(), None);
 }

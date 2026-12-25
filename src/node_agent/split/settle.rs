@@ -1,0 +1,197 @@
+//! What a split leaves behind when its node stops, or when the plane's answer
+//! is lost: the fence, which holds before the shard serves again, and the
+//! retirement of the source, which any later tick can end.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use crate::node::NodeServiceImpl;
+use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
+
+use super::super::files::remove_dir;
+use super::super::state::{split_dir, RetiredShard};
+use super::super::{NodeAgent, PlacedShard, ServedShard, SplitState};
+
+/// Raise the ingest fence of a configured shard that a split has replaced, or
+/// is about to, as the records under `data_dir` have it. Call it before the
+/// shard's listener accepts: a client that knows the old topology can be there
+/// first, and no child gets what it writes.
+///
+/// A record that cannot be read could be the one of a finished split, so it
+/// closes the shard too.
+pub fn restore_split_fence(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+    node: &NodeServiceImpl,
+) {
+    match RetiredShard::load(data_dir, shard_id) {
+        Ok(Some(retired)) if retired.is_of(collection) => {
+            node.fence_ingest(retired.fence(shard_id));
+        }
+        Ok(_) => fence_open_split(data_dir, collection, shard_id, None, node),
+        Err(error) => fence_unread(node, shard_id, &error),
+    }
+}
+
+/// [`restore_split_fence`] for a shard that a plan placed here.
+pub(in crate::node_agent) fn restore_placed_fence(
+    data_dir: &Path,
+    placed: &PlacedShard,
+    node: &NodeServiceImpl,
+) {
+    let (shard_id, collection) = (&placed.shard_id, &placed.collection);
+    fence_open_split(data_dir, collection, shard_id, Some(placed), node);
+}
+
+fn fence_open_split(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+    placed: Option<&PlacedShard>,
+    node: &NodeServiceImpl,
+) {
+    match SplitState::load(&split_dir(data_dir, shard_id)) {
+        Ok(Some(state)) if state.fenced && state.is_open_for(collection, placed) => {
+            node.fence_new_rows(state.fence());
+        }
+        Ok(_) => {}
+        Err(error) => fence_unread(node, shard_id, &error),
+    }
+}
+
+fn fence_unread(node: &NodeServiceImpl, shard_id: &str, error: &str) {
+    node.fence_ingest(format!(
+        "what the last split of shard {shard_id:?} left cannot be read, and it may have \
+         replaced the shard: {error}"
+    ));
+}
+
+impl NodeAgent {
+    /// End the splits that the plane has taken the children of, and open the
+    /// sources again whose splits cannot go on here. The worker runs it before
+    /// the plan's actions, and a start before the first report.
+    pub(in crate::node_agent) async fn settle_splits(
+        &self,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for shard_id in self.shard_ids() {
+            if let Err(error) = self.settle_split(&shard_id, plan).await {
+                failed.push(format!("split of {shard_id:?}: {error}"));
+            }
+        }
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("; ")),
+        }
+    }
+
+    async fn settle_split(&self, shard_id: &str, plan: &ClusterPlan) -> Result<(), String> {
+        let Some(shard) = self.served(shard_id) else {
+            return Ok(());
+        };
+        let Some(mut state) = self.open_split_of(&shard)? else {
+            return Ok(());
+        };
+        if self.has_taken_the_children(&state, plan) {
+            return self.retire_split_source(&mut state).await;
+        }
+        if state.fenced && self.takes_writes_again(&state, plan) {
+            shard.node.lift_ingest_fence(&state.fence());
+            state.fenced = false;
+            state.write(&self.split_dir(shard_id))?;
+        }
+        Ok(())
+    }
+
+    /// The split of `shard` that has not ended, if there is one.
+    fn open_split_of(&self, shard: &ServedShard) -> Result<Option<SplitState>, String> {
+        let state = SplitState::load(&self.split_dir(&shard.shard_id))?;
+        let collection = &self.inner.config.collection;
+        Ok(state.filter(|state| state.is_open_for(collection, shard.placed.as_ref())))
+    }
+
+    /// Whether children replaced `shard` in `plan`, and this node has not
+    /// finished its part.
+    pub(in crate::node_agent) fn is_replaced(
+        &self,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
+        let split = self.open_split_of(shard)?;
+        Ok(split.is_some_and(|state| self.has_taken_the_children(&state, plan)))
+    }
+
+    /// The plane takes no report of a child before it has taken the split, so
+    /// a child on record says that it has.
+    fn has_taken_the_children(&self, state: &SplitState, plan: &ClusterPlan) -> bool {
+        state.children.iter().all(|child| {
+            self.record_here(&child.shard_id, plan)
+                .is_some_and(|record| record.slot_offset == child.slot_offset)
+        })
+    }
+
+    /// The plan routes to the source, so it has not taken the children, and
+    /// this node does not get to complete the split: the plan does not have it
+    /// any more, or the source is not the primary it was planned for.
+    fn takes_writes_again(&self, state: &SplitState, plan: &ClusterPlan) -> bool {
+        self.record_here(&state.shard_id, plan)
+            .is_some_and(|source| {
+                source.role != ShardReplicaRole::Primary as i32
+                    || !plan.actions.iter().any(|action| {
+                        action.action_id == state.action_id
+                            && action.shard_id == state.shard_id
+                            && action.source_generation == source.generation
+                    })
+            })
+    }
+
+    fn record_here<'a>(
+        &self,
+        shard_id: &str,
+        plan: &'a ClusterPlan,
+    ) -> Option<&'a ShardReplicaState> {
+        let node_id = &self.inner.config.node_id;
+        let mut records = plan.replicas.iter();
+        records.find(|record| record.shard_id == shard_id && &record.node_id == node_id)
+    }
+
+    /// Mark the children ready and retire the source: it is no longer
+    /// reported or served; a configured source keeps its files and a
+    /// marker, a placed one is removed like a dropped copy. Each step can be
+    /// done again.
+    pub(super) async fn retire_split_source(&self, state: &mut SplitState) -> Result<(), String> {
+        for child in &state.children {
+            self.update_placed(&child.shard_id, |placed| {
+                placed.ready = true;
+                placed.completed_action = state.action_id;
+                placed.split_action = 0;
+            })?;
+        }
+        let config = &self.inner.config;
+        let is_placed = self.placed(&state.shard_id).is_some();
+        if !is_placed {
+            RetiredShard::by(state).write(&config.data_dir, &state.shard_id)?;
+        }
+        let source = self.shards().remove(&state.shard_id);
+        let removed = match source {
+            Some(shard) if is_placed => Some(self.move_away(shard, &state.shard_id).await?),
+            _ => None,
+        };
+        state.completed = true;
+        state.write(&self.split_dir(&state.shard_id))?;
+        self.inner
+            .stats
+            .splits_completed
+            .fetch_add(1, Ordering::Relaxed);
+        eprintln!(
+            "node {:?}: shard {:?} split into {} (action {}), source retired",
+            config.node_id,
+            state.shard_id,
+            state.child_names(),
+            state.action_id
+        );
+        removed.map_or(Ok(()), |removed| remove_dir(&removed))
+    }
+}

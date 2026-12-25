@@ -394,40 +394,72 @@ the same split:
 3. Tail: `replication::catch_up_children_once` streams the source's log
    after the baseline cutoff and applies each record to the child its
    key routes to, until the children are within `--replica-lag-bound`.
-   A mapped binding in that stretch (the source was bound after the
+   Under a steady writer they never reach the default of 0: give a bound
+   larger than what a client sends at a time. A mapped binding in that stretch (the source was bound after the
    baseline was cut) goes to every child, rows routed to it or not, and
    the tail's clock moves only after each child has acknowledged the
    analysis, vector and index contracts exactly as logged.
 4. Fence and drain: the source's ingest is fenced
-   (`NodeServiceImpl::fence_ingest`; every later ingest stream refuses
-   `FAILED_PRECONDITION` naming the children and the action, queries
-   keep answering), the tail runs once more, and the source's watermark
-   must not move past it. A stream that was open when the fence went up can
-   still write, so the split waits until it has ended. The fence would also
-   hold off the vector of a document that a client has just sent. While the
-   source has such a document it is not fenced, and a fence that went up
-   between the two calls comes off again; the next tick goes on. When no
-   vector is to come, call `Flush` on the source. The fenced source is
-   reported so the plane's
-   record carries its final counts, and the children's rows are checked
-   against them here as well.
+   (`NodeServiceImpl::fence_new_rows`), the tail runs once more, and the
+   source's watermark must not move past it. A fenced shard refuses every
+   later ingest stream, delete, replacement, snapshot install, compaction
+   and first vector backend with `FAILED_PRECONDITION`, naming the children
+   and the action; queries, `Flush` and exports keep answering. A stream
+   says that it is open before it asks for the fence, so either it is
+   refused or the split sees it, and the split waits until it has ended.
+
+   One stream is let in: the vectors of documents that are already there
+   (or the documents, when the vectors came first). The split sees that
+   stream too, and what it brings goes to the children. A source whose last
+   row waits for its other half is not fenced, and a fence that found one
+   comes off again, because that half may never come; the next tick goes
+   on when the row is whole. A document whose vector never comes holds the
+   split off. A `Flush` call on the source ends that, and with it the
+   ingest of vectors on this shard.
+
+   The fence is in `split.toml` before the last drain. A node that restarts
+   puts it up again before the source's listener accepts, so no write gets
+   in between, whether the plane has taken the children or not. The source
+   takes writes again when its split cannot go on here: a row was deleted
+   or its log was rewritten while it was open, it is no longer the
+   primary, or the plane does not have the split any more. A split record
+   that cannot be read keeps the source closed, and the refusal names the
+   file.
+
+   The fenced source is reported so the plane's record carries its final
+   counts, and the children's rows are checked against them here as well.
 5. Complete: `CompletePlacementAction` with the children as ready
    primaries at the action's target generation. The plane's checks (range
    tiling, row conservation, the scoring and analysis identity) replace
    the source's record with the children's and publish the topology; a
    refusal leaves the source fenced and reported, and the next tick
    retries.
-6. Retire: the source is no longer served or reported. A placed source
-   is removed like a dropped copy; a configured source keeps its files
-   and leaves a marker under `<data-dir>/retired/<shard_id>`, which the
-   agent honors across restarts until the shard is removed from the
-   configuration and the marker deleted.
+6. Retire: the source is no longer served by the agent or reported. A
+   placed source is removed like a dropped copy: its directory leaves its
+   place in one rename, to `<shard_id>.removed-by-agent`, and a start
+   deletes what is left of that. A configured source keeps its files and leaves a
+   marker under `<data-dir>/retired/<shard_id>`, which names the
+   collection, the action and the children, and which the agent honors
+   across restarts until the shard is removed from the configuration and
+   the marker deleted. Its listener stays up as long as it is configured:
+   it answers queries and refuses writes.
+
+A node that stops after the plane took the children, or that never heard
+the plane's answer, ends the split by itself: at its start before the first
+report, and on every tick, it looks in the plan for the children of its open
+splits, marks them ready and retires the source.
+
+Two collections can use one `--data-dir`. `split.toml` and the marker name
+the collection, so a record of one closes no shard of the other, but of two
+shards of one name only the first can be split there: the split of the
+second is refused, naming the record in its way.
 
 The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child
 waits on image-aware resharding (`docs/resharding.md`). Ingest routed
 by the old topology between the fence and the publication is refused,
-not lost; the client retries against the new generation.
+not lost; the client retries against the new generation. So is a delete,
+whose row has another id there: resolve it again.
 `tests/split_shard.rs` pins the sequence: the plane plans the split of an
 over-full primary, rows ingested after the plan reach the children
 through the tail, the hook before completion sees the fence refusal by

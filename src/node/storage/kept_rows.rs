@@ -266,6 +266,12 @@ impl NodeServiceImpl {
         Err(status)
     }
 
+    /// Whether the shard holds all its rows, and its log keeps none for it.
+    #[cfg(feature = "net")]
+    pub(crate) fn has_its_rows(&self) -> bool {
+        read_shard(&self.state).rows_in_the_log().is_none()
+    }
+
     /// Bring the rows back without a write that asks for them. `None` when
     /// the log keeps none.
     pub fn spawn_row_restoration(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -296,8 +302,8 @@ impl NodeServiceImpl {
     fn add_kept_vectors(&self, logged: Vec<LoggedAddVectors>) -> Result<(), Status> {
         #[cfg(test)]
         if let Some(index_path) = self.config.index_path.as_ref() {
-            use crate::compaction::segment_staging_hook::{run_in_flush, Point};
-            run_in_flush(Point::DocumentsBack, self, index_path)?;
+            use crate::compaction::segment_staging_hook::{run_in_call, Point};
+            run_in_call(Point::DocumentsBack, self, index_path)?;
         }
         for add in logged {
             // One lock for each vector, so searches get in between.

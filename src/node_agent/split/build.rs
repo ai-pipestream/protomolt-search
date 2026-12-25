@@ -11,8 +11,8 @@ use crate::pb::{ClusterPlan, HealthRequest, PlacementAction};
 use crate::replication::LiveReshardState;
 use crate::reshard::StableReshardOutput;
 
+use super::super::files::remove_dir;
 use super::super::{NodeAgent, ServedShard, SplitChild, SplitState};
-use super::place::remove_dir;
 use super::{Split, SplitSource};
 
 impl NodeAgent {

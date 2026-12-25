@@ -1,12 +1,13 @@
 //! The fence of a split, met by a client that sends a row's document and
-//! its vector in two calls.
+//! its vector in two calls, and by one that deletes.
 
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
+use crate::pb::{CommitReplacementsRequest, DeleteDocumentsRequest, Replacement};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
-type Client = NodeServiceClient<Channel>;
+pub(super) type Client = NodeServiceClient<Channel>;
 
 fn key_of(row: u64) -> Vec<u8> {
     format!("{row} of the cases").into_bytes()
@@ -20,19 +21,38 @@ fn document(row: u64) -> AddDocumentsRequest {
     }
 }
 
-async fn add_document(client: &mut Client, row: u64) {
+pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
     let request = keyed(vec![document(row)], &[key_of(row)]);
-    client.add_documents(request).await.unwrap();
+    client.add_documents(request).await.map(|_| ())
 }
 
-async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
+pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
     let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32);
     let request = keyed(vec![vector], &[key_of(row)]);
     client.add_vectors(request).await.map(|_| ())
 }
 
+/// Delete a row, and replace another one.
+pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    };
+    let replace = CommitReplacementsRequest {
+        replacements: vec![Replacement {
+            old_doc_id: 1,
+            new_doc_id: 2,
+        }],
+        ..Default::default()
+    };
+    [
+        client.delete_documents(delete).await.map(|_| ()),
+        client.commit_replacements(replace).await.map(|_| ()),
+    ]
+}
+
 /// The split with its children built and tailed, and a client of its source.
-async fn tailed<'a>(
+pub(super) async fn tailed<'a>(
     agent: &NodeAgent,
     planned: &'a (PlacementAction, ClusterPlan),
 ) -> (Split<'a>, Client) {
@@ -43,7 +63,7 @@ async fn tailed<'a>(
 }
 
 /// The fence stays on, and the children have every row of the source.
-async fn assert_drains(agent: &NodeAgent, split: &mut Split<'_>, rows: u64) {
+pub(super) async fn assert_drains(agent: &NodeAgent, split: &mut Split<'_>, rows: u64) {
     let source = agent.fence_and_drain(split).await.unwrap();
     assert!(split.source.node.ingest_fence().is_some() && split.state.fenced);
     assert_eq!((source.num_vectors, source.document_slots), (rows, rows));
@@ -66,7 +86,7 @@ async fn a_source_with_an_open_row_is_not_fenced() {
     let agent = agent_over(&dir, source(&dir).await);
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
-    add_document(&mut client, ROWS).await;
+    add_document(&mut client, ROWS).await.unwrap();
     let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
     assert_open(&refused, &split);
     // Only the fence of the split itself comes off.
@@ -79,6 +99,38 @@ async fn a_source_with_an_open_row_is_not_fenced() {
     assert_drains(&agent, &mut split, ROWS + 1).await;
     let refused = add_vector(&mut client, ROWS + 1).await.unwrap_err();
     assert!(refused.message().contains("fenced"), "{refused}");
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A flush would seal a document without its vector, and the shard would take
+/// no vector any more. The message names what is missing and asks for nothing
+/// else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_names_what_the_open_row_waits_for() {
+    let dir = directory("open-row-words");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    add_document(&mut client, ROWS).await.unwrap();
+    let no_vector = agent.fence_and_drain(&mut split).await.unwrap_err();
+    for row in [ROWS, ROWS + 1] {
+        add_vector(&mut client, row).await.unwrap();
+    }
+    let no_document = agent.fence_and_drain(&mut split).await.unwrap_err();
+    for (refused, waits) in [
+        (
+            no_vector,
+            "a document of the source \"s0\" has no vector yet",
+        ),
+        (
+            no_document,
+            "a vector of the source \"s0\" has no document yet",
+        ),
+    ] {
+        assert!(refused.contains(waits), "{refused}");
+        assert!(!refused.contains("Flush"), "{refused}");
+    }
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -96,7 +148,7 @@ async fn a_fence_that_cuts_a_row_in_two_is_taken_off() {
         let agent = agent_over(&dir, source(&dir).await);
         let planned = planned("a", 1);
         let (mut split, mut client) = tailed(&agent, &planned).await;
-        add_document(&mut client, ROWS).await;
+        add_document(&mut client, ROWS).await.unwrap();
         add_vector(&mut client, ROWS).await.unwrap();
         let stream = OpenStream::to(&split, ROWS + 1).await;
         let runtime = tokio::runtime::Handle::current();
@@ -114,14 +166,14 @@ async fn a_fence_that_cuts_a_row_in_two_is_taken_off() {
 }
 
 /// A stream to the source that is open and has not sent its document yet.
-struct OpenStream {
+pub(super) struct OpenStream {
     row: u64,
     documents: tokio::sync::mpsc::Sender<AddDocumentsRequest>,
     call: tokio::task::JoinHandle<Result<(), String>>,
 }
 
 impl OpenStream {
-    async fn to(split: &Split<'_>, row: u64) -> Self {
+    pub(super) async fn to(split: &Split<'_>, row: u64) -> Self {
         let (documents, stream) = tokio::sync::mpsc::channel(1);
         let mut request = Request::new(ReceiverStream::new(stream));
         let keys = encode_stable_keys(&[key_of(row)]).unwrap();
@@ -145,7 +197,7 @@ impl OpenStream {
         }
     }
 
-    async fn send(self) -> Result<(), String> {
+    pub(super) async fn send(self) -> Result<(), String> {
         self.documents.send(document(self.row)).await.unwrap();
         drop(self.documents);
         self.call.await.unwrap()
@@ -169,6 +221,57 @@ async fn a_split_waits_for_a_stream_that_is_older_than_its_fence() {
     assert_open(&refused, &split);
     add_vector(&mut client, ROWS).await.unwrap();
     assert_drains(&agent, &mut split, ROWS + 1).await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The tail takes no delete, and nothing brings one to the children after the
+/// drain, where the row would still be live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fenced_source_takes_no_delete() {
+    let dir = directory("late-delete");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    // The drain flushes only when there is something to read.
+    add_document(&mut client, ROWS).await.unwrap();
+    add_vector(&mut client, ROWS).await.unwrap();
+    let (tell, during) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let deleting = client.clone();
+    install_at(Point::FlushSynced, dir.join("source"), move |_| {
+        let answers = runtime.block_on(delete_both_ways(deleting));
+        tell.send(answers).map_err(|error| error.to_string())
+    });
+    assert_drains(&agent, &mut split, ROWS + 1).await;
+    let after = delete_both_ways(client).await;
+    for answer in during.recv().unwrap().into_iter().chain(after) {
+        let refused = answer.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert!(refused.message().contains("is splitting into"), "{refused}");
+    }
+    let health = node_health(&split.source.addr).await.unwrap();
+    assert_eq!(health.deleted_docs, 0);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The split cannot go on after such a delete, and the source stays the one
+/// that takes the writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_with_a_deleted_row_is_not_fenced() {
+    let dir = directory("early-delete");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    for answer in delete_both_ways(client.clone()).await {
+        answer.unwrap();
+    }
+    let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
+    assert!(refused.contains("were deleted"), "{refused}");
+    let fence = split.source.node.ingest_fence();
+    assert_eq!((fence, split.state.fenced), (None, false));
+    add_document(&mut client, ROWS).await.unwrap();
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

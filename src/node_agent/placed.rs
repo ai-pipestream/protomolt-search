@@ -3,11 +3,13 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
+use super::files::{create_dir, move_to, remove_dir};
+use super::split::restore_placed_fence;
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
@@ -18,12 +20,16 @@ impl NodeAgent {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
         let mut opened = Vec::new();
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(data_dir)
+        let (mut entries, others): (Vec<PathBuf>, Vec<PathBuf>) = std::fs::read_dir(data_dir)
             .map_err(|e| format!("read data dir {}: {e}", data_dir.display()))?
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| PlacedShard::path(path).exists())
-            .collect();
+            .partition(|path| PlacedShard::path(path).exists());
+        for removed in others.iter().filter(|dir| is_removed(dir)) {
+            if let Err(error) = remove_dir(removed) {
+                eprintln!("node {:?}: {error}", self.inner.config.node_id);
+            }
+        }
         entries.sort();
         for dir in entries {
             let placed = PlacedShard::load(&dir)?.expect("checked above");
@@ -55,6 +61,7 @@ impl NodeAgent {
         }
         let dir = self.shard_dir(&placed.shard_id);
         let node = self.open_placed_node(&placed, &dir)?;
+        restore_placed_fence(&self.inner.config.data_dir, &placed, &node);
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
             .local_addr()
@@ -100,7 +107,7 @@ impl NodeAgent {
     fn open_placed_node(
         &self,
         placed: &PlacedShard,
-        dir: &std::path::Path,
+        dir: &Path,
     ) -> Result<NodeServiceImpl, String> {
         let mut config = self.inner.config.template.clone();
         config.index_path = Some(dir.join("shard"));
@@ -196,11 +203,38 @@ impl NodeAgent {
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
+        let removed = self.move_away(shard, shard_id).await?;
+        remove_dir(&removed)?;
+        Ok(self.shard_dir(shard_id))
+    }
+
+    /// Stop serving a placed shard and take its directory out of its place in
+    /// one step, so that a delete which stops half way leaves nothing that a
+    /// start would serve. Returns what is to delete.
+    pub(super) async fn move_away(
+        &self,
+        shard: ServedShard,
+        shard_id: &str,
+    ) -> Result<PathBuf, String> {
         shard.stop().await;
         let dir = self.shard_dir(shard_id);
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
-        Ok(dir)
+        let removed = self.shard_dir(&format!("{shard_id}{REMOVED}"));
+        remove_dir(&removed)?;
+        create_dir(&removed)?;
+        move_to(&dir, &removed.join("shard"))?;
+        crate::postings::fsync_parent(&dir)
+            .map_err(|e| format!("fsync the place of {}: {e}", dir.display()))?;
+        Ok(removed)
     }
+}
+
+/// How the name of a directory ends that holds a removed shard. Nobody who
+/// moves a shard away by hand calls it that.
+const REMOVED: &str = ".removed-by-agent";
+
+fn is_removed(dir: &Path) -> bool {
+    let name = dir.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.ends_with(REMOVED))
 }
 
 impl ServedShard {

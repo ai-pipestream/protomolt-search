@@ -169,7 +169,7 @@ impl NodeServiceImpl {
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
         crate::metrics::timed(Route::AddVectors, request, |request| async move {
-            let _ingest = self.claim_ingest()?;
+            let _ingest = self.claim_ingest_of(RowPart::Vector)?;
             let mut keys = StreamKeys::from_metadata(request.metadata())?;
             let mut inbound = request.into_inner();
             let mut added = 0u64;

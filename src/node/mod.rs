@@ -74,7 +74,7 @@ pub(crate) use self::shard::{
     ShardState,
 };
 pub(crate) use self::storage::{
-    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest,
+    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};

@@ -31,6 +31,9 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use common::{monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
 
+#[path = "multiprocess/split_fence.rs"]
+mod split_fence;
+
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const SHARD_VECTORS: usize = 3_000;
 

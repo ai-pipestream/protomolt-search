@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
 use tokio_stream::Iter;
 use tonic::metadata::MetadataValue;
 use tonic::Request;
@@ -26,8 +27,18 @@ use super::super::placed::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
 
+#[path = "fence_tests.rs"]
+mod fence;
 #[path = "open_row_tests.rs"]
 mod open_row;
+#[path = "place_tests.rs"]
+mod place;
+#[path = "reopened_tests.rs"]
+mod reopened;
+#[path = "restart_tests.rs"]
+mod restart;
+#[path = "settle_tests.rs"]
+mod settle;
 
 const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
@@ -37,6 +48,8 @@ pub(super) const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
 const HTTP2_CLIENT_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
 /// Far above the time a closed connection takes to end.
 const HANG: std::time::Duration = std::time::Duration::from_secs(20);
+
+type Server = JoinHandle<Result<(), tonic::transport::Error>>;
 
 pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
     NodeConfig {
@@ -61,9 +74,15 @@ fn keyed<T>(messages: Vec<T>, keys: &[Vec<u8>]) -> Request<Iter<std::vec::IntoIt
 
 /// The logged primary `s0` with its keyed rows, all on disk.
 pub(super) async fn source(dir: &Path) -> ServedShard {
-    let config = shard_config(Some(dir.join("source")));
-    let node = NodeServiceImpl::open(config, None).unwrap();
-    let (addr, _server) = serve_node(node.clone()).await;
+    let (node, addr, _server) = filled(dir.join("source")).await;
+    ServedShard::configured("s0", node, addr, Some((0, u64::MAX)))
+}
+
+/// A served shard over `index` with the rows of `s0`, its address, and its
+/// server.
+async fn filled(index: PathBuf) -> (NodeServiceImpl, String, Server) {
+    let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
+    let (addr, server) = serve_node(node.clone()).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
@@ -87,7 +106,7 @@ pub(super) async fn source(dir: &Path) -> ServedShard {
     client.add_documents(keyed(documents, &keys)).await.unwrap();
     client.add_vectors(keyed(vectors, &keys)).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
-    ServedShard::configured("s0", node, addr, Some((0, u64::MAX)))
+    (node, addr, server)
 }
 
 fn agent_over(dir: &Path, source: ServedShard) -> NodeAgent {
@@ -100,6 +119,16 @@ pub(super) fn agent_under(
     node_id: &str,
     control_addr: &str,
     source: ServedShard,
+) -> NodeAgent {
+    agent_with(dir, node_id, control_addr, vec![source])
+}
+
+/// Such an agent over the shards of its configuration.
+fn agent_with(
+    dir: &Path,
+    node_id: &str,
+    control_addr: &str,
+    configured: Vec<ServedShard>,
 ) -> NodeAgent {
     let config = NodeAgentConfig {
         node_id: node_id.to_string(),
@@ -120,7 +149,7 @@ pub(super) fn agent_under(
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
-    NodeAgent::new(config, vec![source])
+    NodeAgent::new(config, configured)
 }
 
 /// The split of `s0` on `node_id` as the plane plans it, with the children
@@ -229,7 +258,10 @@ async fn end(agent: NodeAgent) {
         .flat_map(|shard| [shard.server, shard.signal_lane]);
     for task in tasks.flatten() {
         task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
+        // A signal lane that found its port taken has ended before.
+        if let Err(error) = task.await {
+            assert!(error.is_cancelled(), "{error}");
+        }
     }
 }
 

@@ -111,6 +111,41 @@ async fn a_dropped_shards_port_is_taken_by_the_next_placement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The next start serves every directory with a shard's record in it, however
+/// little of the shard is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = data_dir("half-removed");
+    let agent = agent(&dir, 0, Vec::new());
+    place(&agent, "r0").await.unwrap();
+    let locked = dir.join("r0").join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("file"), "").unwrap();
+    let permit = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    permit(&locked, 0o500);
+    // The superuser removes such a directory all the same.
+    let removed = agent.drop_placed("r0").await;
+    assert!(!dir.join("r0").exists(), "{removed:?}");
+    let rest = dir.join("r0.removed-by-agent");
+    let next = self::agent(&dir, 0, Vec::new());
+    assert_eq!(next.open_placed().await, Ok(Vec::new()));
+    if removed.is_err() {
+        permit(&rest.join("shard").join("locked"), 0o700);
+    }
+    // Somebody moved this one away and may want it back.
+    let by_hand = dir.join("r1.removed");
+    std::fs::create_dir(&by_hand).unwrap();
+    std::fs::write(by_hand.join("shard.docs"), "their rows").unwrap();
+    assert_eq!(next.open_placed().await, Ok(Vec::new()));
+    assert!(!rest.exists());
+    assert!(by_hand.join("shard.docs").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_configured_shards_port_is_not_given_to_a_placed_shard() {
     let dir = data_dir("configured-port");
