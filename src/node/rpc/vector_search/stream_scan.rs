@@ -3,6 +3,7 @@
 use crate::node::*;
 use crate::pb::StartStreamSearch;
 
+use super::own_top::OwnTop;
 use super::{collect_rerank_candidates, validate_query_dim};
 
 pub(super) type StreamScanResult = Result<
@@ -321,6 +322,30 @@ pub(super) fn emit_stream_batch(
     }
 }
 
+/// Send the rows of a batch that may be in an answer, and raise the scan's
+/// floor to the shard's own.
+fn emit_own_top(
+    batch: &crate::vector::VectorStreamBatch<'_>,
+    own: Option<&mut OwnTop>,
+    ctx: &StreamScanCtx,
+    packing: &BatchPacking<'_>,
+    emitted_slots: &mut Vec<u32>,
+) -> VectorStreamControl {
+    let Some(own) = own else {
+        return emit_stream_batch(batch, ctx, packing, emitted_slots);
+    };
+    let kept = own.cut(batch);
+    if !kept.slots.is_empty()
+        && emit_stream_batch(&kept, ctx, packing, emitted_slots) == VectorStreamControl::Stop
+    {
+        return VectorStreamControl::Stop;
+    }
+    own.floor().map_or(
+        VectorStreamControl::Continue,
+        VectorStreamControl::RaiseFloor,
+    )
+}
+
 fn execute_stream_scan(
     ctx: &StreamScanCtx,
     guard: &ShardState,
@@ -350,11 +375,15 @@ fn execute_stream_scan(
         identities: inline_identities.as_ref(),
         include_rerank_candidate: ctx.start.include_rerank_candidate,
     };
+    // A walk has rules of its own for the rows it finds and when it ends.
+    let exhaustive =
+        index.descriptor().quality_contract == crate::vector::QualityContract::ExhaustiveQuantized;
+    let mut own = OwnTop::of(&ctx.start).filter(|_| exhaustive);
     let summary = index
         .try_search_streaming_controlled(
             &ctx.start.vector,
             options,
-            |batch| emit_stream_batch(batch, ctx, &packing, &mut emitted_slots),
+            |batch| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted_slots),
             || {
                 poll_stream_control(
                     &ctx.scan_signals,
@@ -389,6 +418,9 @@ fn execute_stream_scan(
         scoring_fingerprint,
         prune,
     );
+    if let Some(own) = &own {
+        terminal.emitted = own.kept();
+    }
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     terminal.rows_version = guard.rows_version()?;
