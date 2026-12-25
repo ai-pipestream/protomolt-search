@@ -81,7 +81,7 @@ async fn a_child_with_a_vector_and_no_document_takes_its_first_document() {
         addr,
         hash_lo: 0,
         hash_hi: u64::MAX,
-        cutoff: baseline.source_cutoffs[0],
+        cutoff: baseline.source_cutoffs[0].clone(),
     };
     let state = initialize_live_reshard(live_source, 1, 2, children);
     let state = state.await.unwrap();
