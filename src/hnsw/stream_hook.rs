@@ -53,7 +53,7 @@ impl LocalTop {
         }
     }
 
-    fn offer(&mut self, score: f32) {
+    pub(super) fn offer(&mut self, score: f32) {
         if self.kth().is_some_and(|kth| score <= kth) {
             return;
         }

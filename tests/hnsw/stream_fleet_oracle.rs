@@ -115,26 +115,36 @@ fn stream_profile_fleet_oracle() {
     let ks = env_list::<usize>("PROFILE_KS").unwrap_or_else(|| vec![100, 1_000, 10_000]);
     let beams = env_list::<f64>("PROFILE_BEAMS").unwrap_or_default();
     let cutoff_on = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA").is_ok();
+    // The spare a walk needs for what the graph misses: c*sqrt(shard rows),
+    // with c from PROTOMOLT_TRIAL_SHARE_FIRST_SPARE (the walk reads it too).
+    let spare_c: f64 = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_SPARE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
     let data = ProfileData::load(shards, rows, queries_n, 0x5EED_0031);
     let dim = data.dim;
     let indexes: Vec<VectorIndex> = (0..shards).map(|s| data.shard_index(s)).collect();
     let sizes: Vec<usize> = (0..shards)
         .map(|s| data.starts[s + 1] - data.starts[s])
         .collect();
+    let spare: Vec<usize> = sizes
+        .iter()
+        .map(|&n| (spare_c * (n as f64).sqrt()).ceil() as usize)
+        .collect();
     println!(
-        "{shards} shards, sizes {sizes:?}, {queries_n} queries, lambda {lambda}, {}",
+        "{shards} shards, sizes {sizes:?}, {queries_n} queries, lambda {lambda}, spare {spare_c}*sqrt(rows) = {spare:?}, {}",
         data.label
     );
     let p = 1.0 / shards as f64;
     for &k in &ks {
         let kp = k as f64 * p;
         let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k);
-        let mut names: Vec<String> = vec!["full".into()];
-        names.extend(beams.iter().map(|f| format!("beam k*{f}")));
-        names.push(format!("share ({share})"));
-        names.push("share+second".into());
+        let mut names: Vec<String> = vec!["full (beam k)".into(), "full + spare".into()];
+        names.extend(beams.iter().map(|f| format!("beam k*{f} + spare")));
+        names.push(format!("share ({share}) + spare"));
+        names.push("share + spare, repeat pass".into());
         if cutoff_on {
-            names.push("share+cutoff".into());
+            names.push("share + spare, then cutoff".into());
         }
         let mut tallies = vec![Tally::default(); names.len()];
         let mut share_of_answer = vec![0f64; shards];
@@ -145,29 +155,33 @@ fn stream_profile_fleet_oracle() {
                 let s = data.starts.partition_point(|&st| st <= *id as usize) - 1;
                 share_of_answer[s] += 1.0 / k as f64;
             }
-            let run_all = |depth: usize| -> (Vec<Vec<(u64, f32)>>, Vec<(usize, f64)>) {
-                (0..shards)
-                    .map(|s| {
-                        walk(
-                            &indexes[s],
-                            data.starts[s],
-                            q,
-                            depth,
-                            VectorSearchOptions::new(),
-                        )
-                    })
-                    .unzip()
-            };
+            let run_all =
+                |depth: &dyn Fn(usize) -> usize| -> (Vec<Vec<(u64, f32)>>, Vec<(usize, f64)>) {
+                    (0..shards)
+                        .map(|s| {
+                            walk(
+                                &indexes[s],
+                                data.starts[s],
+                                q,
+                                depth(s),
+                                VectorSearchOptions::new(),
+                            )
+                        })
+                        .unzip()
+                };
             let mut t = 0;
-            let (r, sc) = run_all(k);
+            let (r, sc) = run_all(&|_| k);
+            tallies[t].add(&sc, &merged(&r, k), &truth);
+            t += 1;
+            let (r, sc) = run_all(&|s| k + spare[s]);
             tallies[t].add(&sc, &merged(&r, k), &truth);
             t += 1;
             for &f in &beams {
-                let (r, sc) = run_all(((k as f64 * f).ceil() as usize).max(16));
+                let (r, sc) = run_all(&|s| ((k as f64 * f).ceil() as usize).max(16) + spare[s]);
                 tallies[t].add(&sc, &merged(&r, k), &truth);
                 t += 1;
             }
-            let (share_rows, share_scored) = run_all(share);
+            let (share_rows, share_scored) = run_all(&|s| share + spare[s]);
             let share_answer = merged(&share_rows, k);
             tallies[t].add(&share_scored, &share_answer, &truth);
             t += 1;
@@ -181,14 +195,14 @@ fn stream_profile_fleet_oracle() {
             let mut scored2 = share_scored.clone();
             let mut again = 0usize;
             for s in 0..shards {
-                let full = share_rows[s].len() >= share.min(sizes[s]);
+                let full = share_rows[s].len() >= (share + spare[s]).min(sizes[s]);
                 let worst = share_rows[s].last().map_or(f32::NEG_INFINITY, |r| r.1);
                 if full && worst >= kth && share < k {
                     let (r, sc) = walk(
                         &indexes[s],
                         data.starts[s],
                         q,
-                        k,
+                        k + spare[s],
                         VectorSearchOptions::new(),
                     );
                     rows2[s] = r;
@@ -214,7 +228,7 @@ fn stream_profile_fleet_oracle() {
                         if kth.is_finite() {
                             options = options.with_initial_threshold(kth.next_down());
                         }
-                        walk(&indexes[s], data.starts[s], q, k, options)
+                        walk(&indexes[s], data.starts[s], q, k + spare[s], options)
                     })
                     .unzip();
                 if std::env::var("PROFILE_DEBUG").is_ok() {

@@ -61,6 +61,8 @@ mod seeded_failover;
 mod seeded_pass;
 #[path = "hnsw/seeded_update_cost.rs"]
 mod seeded_update_cost;
+#[path = "hnsw/stream_answers_out.rs"]
+mod stream_answers_out;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
 #[path = "hnsw/stream_fleet_oracle.rs"]
