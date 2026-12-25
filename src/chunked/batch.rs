@@ -428,6 +428,7 @@ fn searched_one(
     (stats.parts, stats.regimes) = (results.parts, results.regimes);
     stats.tail_enumerated_rows = results.tail_enumerated_rows;
     (stats.patience_stopped, stats.floor_pruned) = (results.patience_stopped, results.floor_pruned);
+    stats.graph_rows_scored = results.graph_rows_scored;
     let mut hits: Vec<ChunkHit> = results
         .scores_for_query(0)
         .iter()

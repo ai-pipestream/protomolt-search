@@ -99,6 +99,9 @@ fn build_stream_options<'a>(
     )? {
         options = options.with_floor_prune(floor_prune);
     }
+    if let Some(share_first) = check_share_first(start, options.floor_prune.is_some_and(|f| f.enabled))? {
+        options = options.with_share_first(share_first);
+    }
     if let Some(floor) = start.prune_floor {
         options = options.with_prune_floor(floor);
     }
@@ -464,4 +467,33 @@ fn execute_stream_scan(
     terminal.rows_version = rows.version;
     terminal.rows_retired = rows.retired;
     Ok((terminal, identities))
+}
+
+/// The share-first walk the request asks for: both numbers or neither,
+/// finite and not negative, and only on a pruning walk, since the share
+/// it sizes its first beam by is the floor-prune share.
+fn check_share_first(
+    start: &StartStreamSearch,
+    floor_prune: bool,
+) -> Result<Option<crate::vector::ShareFirst>, Status> {
+    let (lambda, spare) = match (start.share_first_lambda, start.share_first_spare) {
+        (None, None) => return Ok(None),
+        (Some(lambda), Some(spare)) => (lambda, spare),
+        _ => {
+            return Err(Status::invalid_argument(
+                "share_first_lambda and share_first_spare are set together",
+            ));
+        }
+    };
+    if !(lambda.is_finite() && lambda >= 0.0 && spare.is_finite() && spare >= 0.0) {
+        return Err(Status::invalid_argument(
+            "share_first_lambda and share_first_spare must be finite and not negative",
+        ));
+    }
+    if !floor_prune {
+        return Err(Status::invalid_argument(
+            "share_first_lambda and share_first_spare require floor_prune = true",
+        ));
+    }
+    Ok(Some(crate::vector::ShareFirst { lambda, spare }))
 }

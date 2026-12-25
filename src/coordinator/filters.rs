@@ -28,6 +28,10 @@ pub struct RequestFilters {
     pub parent_floor_share_ppm: Option<u32>,
     pub floor_greediness_ppm: Option<u32>,
     pub floor_clamp_min: Option<u32>,
+    /// The share-first walk of a streamed graph search
+    /// (`SearchRequest.share_first_lambda` / `share_first_spare`).
+    pub share_first_lambda: Option<f32>,
+    pub share_first_spare: Option<f32>,
     /// Which deterministic floor a pruning walk cuts against; only a
     /// root coordinator reads it.
     pub floor_prune_mode: crate::pb::FloorPruneMode,
@@ -139,6 +143,8 @@ impl RequestFilters {
             parent_floor_share_ppm: None,
             floor_greediness_ppm: None,
             floor_clamp_min: None,
+            share_first_lambda: None,
+            share_first_spare: None,
             floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
             seed_depth_percent: None,
             prune_floor: None,

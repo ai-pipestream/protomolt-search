@@ -549,26 +549,30 @@ fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<
 /// `PROTOMOLT_TRIAL_SHARE_FIRST_SPARE` adds `c·sqrt(eligible)` rows for
 /// what the graph itself misses at a beam that size.
 fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize, eligible: usize) -> Option<usize> {
-    static C: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    let spare = *C.get_or_init(|| {
-        std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_SPARE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0)
-    });
-    static L: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    let lambda = (*L.get_or_init(|| {
-        std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA")
-            .ok()
-            .and_then(|v| v.parse().ok())
-    }))?;
+    let shape = options.share_first.or_else(env_share_first)?;
     let spec = options.floor_prune.filter(|spec| spec.enabled)?;
     let p = (f64::from(spec.share_ppm) / 1_000_000.0).clamp(0.0, 1.0);
     let kp = spec.floor_k as f64 * p;
-    let ef1 = (kp + lambda * (kp * (1.0 - p)).max(0.0).sqrt() + spare * (eligible as f64).sqrt())
-        .ceil() as usize;
+    let ef1 = (kp
+        + f64::from(shape.lambda) * (kp * (1.0 - p)).max(0.0).sqrt()
+        + f64::from(shape.spare) * (eligible as f64).sqrt())
+    .ceil() as usize;
     let ef1 = ef1.max(EF_FLOOR);
     (ef1 < ef).then_some(ef1)
+}
+
+/// Trial measurement: the share-first shape from
+/// `PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA` and `..._SPARE` when the request
+/// names none.
+fn env_share_first() -> Option<crate::vector::ShareFirst> {
+    static S: std::sync::OnceLock<Option<crate::vector::ShareFirst>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        let var = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok());
+        Some(crate::vector::ShareFirst {
+            lambda: var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA")?,
+            spare: var("PROTOMOLT_TRIAL_SHARE_FIRST_SPARE").unwrap_or(0.0),
+        })
+    })
 }
 
 /// Trial: a hook that keeps every row it is told about, for the widened
@@ -614,11 +618,14 @@ fn hold_floor() -> bool {
 
 fn live_clamp(options: &VectorSearchOptions<'_>, eligible: usize) -> Option<usize> {
     static G: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    let g = (*G.get_or_init(|| {
+    let env_g = *G.get_or_init(|| {
         std::env::var("PROTOMOLT_TRIAL_LIVE_PRUNE_G")
             .ok()
             .and_then(|v| v.parse().ok())
-    }))?;
+    });
+    // A share-first request lets the live floor prune with the narrowest
+    // clamp, `clamp_min` slots, once its share beam has ended.
+    let g = env_g.or(options.share_first.map(|_| 1_000_000))?;
     let spec = options.floor_prune.filter(|spec| spec.enabled)?;
     Some(
         crate::vector::FloorPruneSpec {

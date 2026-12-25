@@ -33,6 +33,7 @@ pub(super) fn segment_options<'a>(
         opportunistic_hops,
         top_rows,
         staged,
+        share_first,
     } = *options;
     let floor_prune = floor_prune.map(|fp| {
         let seg_eligible = part_allow.map_or(part_rows, |m| m.count());
@@ -51,6 +52,7 @@ pub(super) fn segment_options<'a>(
         opportunistic_hops,
         top_rows,
         staged,
+        share_first,
     }
 }
 
@@ -61,6 +63,7 @@ pub(super) struct UnaryAccum {
     tail_enumerated_rows: u64,
     patience_stopped: u32,
     floor_pruned: u32,
+    graph_rows_scored: u64,
     /// Every part's opportunistic rows, per query, as `(score, slot)`.
     opportunistic: Vec<Vec<(f32, i64)>>,
 }
@@ -81,6 +84,9 @@ impl UnaryAccum {
             .patience_stopped
             .saturating_add(results.patience_stopped);
         self.floor_pruned = self.floor_pruned.saturating_add(results.floor_pruned);
+        self.graph_rows_scored = self
+            .graph_rows_scored
+            .saturating_add(results.graph_rows_scored);
     }
 
     /// Keep the opportunistic rows of the part at `base`. They stay apart
@@ -146,6 +152,7 @@ impl UnaryAccum {
             tail_enumerated_rows: self.tail_enumerated_rows,
             patience_stopped: self.patience_stopped,
             floor_pruned: self.floor_pruned,
+            graph_rows_scored: self.graph_rows_scored,
         }
     }
 }

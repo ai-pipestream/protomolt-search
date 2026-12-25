@@ -44,6 +44,9 @@ pub struct VectorSearchResults {
     pub patience_stopped: u32,
     /// Layer-0 graph walks that pruned candidates via the active score floor.
     pub floor_pruned: u32,
+    /// Rows the graph walks scored, summed over queries and parts; zero for
+    /// a provider without a walk.
+    pub graph_rows_scored: u64,
     /// One list per query of the opportunistic `(slot, score)` rows, best
     /// first: rows a walk found past its deterministic end
     /// (`VectorSearchOptions::opportunistic_hops`), none of them among the

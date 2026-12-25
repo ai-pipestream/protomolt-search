@@ -52,6 +52,8 @@ pub(super) fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilte
         parent_floor_share_ppm: start.floor_share_ppm,
         floor_greediness_ppm: start.floor_greediness_ppm,
         floor_clamp_min: start.floor_clamp_min,
+        share_first_lambda: None,
+        share_first_spare: None,
         floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
         seed_depth_percent: None,
         prune_floor: start.prune_floor,

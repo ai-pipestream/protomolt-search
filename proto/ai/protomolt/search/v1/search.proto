@@ -1803,6 +1803,9 @@ message ShardScanStats {
   uint64 fp32_logical_bytes = 19;
   uint64 fp32_pages_touched = 20;
   uint32 fp32_tasks = 21;
+  // Rows the shard's graph walks scored, summed over its parts; zero on a
+  // scan provider. Rows scored by enumeration are in tail_enumerated_rows.
+  uint64 graph_rows_scored = 23;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -1975,6 +1978,9 @@ message StartStreamSearch {
   optional uint32 keep_rows = 29;
   // As `StartShardSearch.rows_since`.
   bytes rows_since = 30;
+  // As `SearchRequest.share_first_lambda` and `share_first_spare`.
+  optional float share_first_lambda = 40;
+  optional float share_first_spare = 41;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -2649,6 +2655,11 @@ message SearchRequest {
   optional uint32 query_timeout_ms = 23;
   // Return `shard_stats`: one entry per shard and stage.
   bool include_shard_stats = 24;
+  // Trial: a streamed HNSW walk first runs a beam sized to the shard's
+  // share, k*p + lambda*sqrt(k*p*(1-p)) + spare*sqrt(rows), sends it, then
+  // widens with the shared floor pruning the walk. Needs floor_prune.
+  optional float share_first_lambda = 40;
+  optional float share_first_spare = 41;
 }
 
 // Client-facing search response.

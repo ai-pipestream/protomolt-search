@@ -130,6 +130,8 @@ impl<'a> StreamOpen<'a> {
                 rows_since: asked.rows_since,
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
+                share_first_lambda: filters.share_first_lambda,
+                share_first_spare: filters.share_first_spare,
                 prune_floor: filters.prune_floor,
                 max_opportunistic_hops: filters.max_opportunistic_hops,
                 include_rerank_candidate: filters.include_rerank_candidate,

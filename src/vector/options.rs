@@ -205,6 +205,20 @@ pub struct VectorSearchOptions<'a> {
     /// Select by staged top-k on a provider that advertises
     /// `VectorCapability::StagedTopK`; ignored by every other provider.
     pub staged: bool,
+    /// Trial: a streamed graph walk under enabled floor pruning first runs
+    /// a beam sized to this shard's share of the answer, sends it, and only
+    /// then widens to `candidate_depth` with the live floor pruning the
+    /// walk. Ignored by every other search.
+    pub share_first: Option<ShareFirst>,
+}
+
+/// The share-sized first beam of a streamed walk:
+/// `k·p + lambda·sqrt(k·p·(1−p)) + spare·sqrt(rows)`, with `k` and `p` from
+/// the request's [`FloorPruneSpec`] and `rows` the rows the walk can reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareFirst {
+    pub lambda: f32,
+    pub spare: f32,
 }
 
 impl<'a> VectorSearchOptions<'a> {
@@ -277,6 +291,11 @@ impl<'a> VectorSearchOptions<'a> {
 
     pub fn with_patience(mut self, patience: PatienceSpec) -> Self {
         self.patience = Some(patience);
+        self
+    }
+
+    pub fn with_share_first(mut self, share_first: ShareFirst) -> Self {
+        self.share_first = Some(share_first);
         self
     }
 

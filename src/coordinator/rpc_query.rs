@@ -338,6 +338,8 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.floor_k = Some(k);
     filters.floor_greediness_ppm = req.floor_greediness_ppm;
     filters.floor_clamp_min = req.floor_clamp_min;
+    filters.share_first_lambda = req.share_first_lambda;
+    filters.share_first_spare = req.share_first_spare;
     filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
         .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
     filters.seed_depth_percent = req.seed_depth_percent;

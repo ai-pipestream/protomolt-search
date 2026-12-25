@@ -160,6 +160,7 @@ impl VectorProvider for HnswIndex {
         let mut tail_enumerated_rows = 0u64;
         let mut patience_stopped = 0u32;
         let mut floor_pruned = 0u32;
+        let mut graph_rows_scored = 0u64;
         let mut enumerated_part = false;
         let mut opportunistic = Vec::with_capacity(query_count);
         with_scratch(|scratch| {
@@ -182,6 +183,7 @@ impl VectorProvider for HnswIndex {
                 if answer.floor_pruned {
                     floor_pruned = floor_pruned.saturating_add(1);
                 }
+                graph_rows_scored = graph_rows_scored.saturating_add(answer.stats.scored as u64);
                 if answer.budget_handoff {
                     regimes.count_budget_handoff();
                 } else if let Some(regime) = answer.regime {
@@ -208,6 +210,7 @@ impl VectorProvider for HnswIndex {
             tail_enumerated_rows,
             patience_stopped,
             floor_pruned,
+            graph_rows_scored,
             opportunistic,
         })
     }
