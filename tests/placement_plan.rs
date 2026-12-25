@@ -32,6 +32,8 @@ use tonic::Request;
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "placement_plan/the_optional_filter_narrows_the_dry_run.rs"]
+mod the_optional_filter_narrows_the_dry_run;
 use dir::tempdir;
 
 const BITS: u32 = 9;
@@ -284,17 +286,6 @@ async fn the_dry_run_counts_what_a_hand_evaluation_counts() {
     assert!(want.values().any(|v| v.1 < v.0), "some rows stay");
     assert!(want.values().any(|v| v.1 == v.0), "some rows all move");
     check(&response, &want);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_optional_filter_narrows_the_dry_run() {
-    let (coordinator, _handles) = cluster().await;
-    let response = plan(&coordinator, &tree(), "court == \"ca9\"")
-        .await
-        .unwrap();
-    check(&response, &expected(|r| r.court == "ca9"));
-    let response = plan(&coordinator, &tree(), "!has(year)").await.unwrap();
-    check(&response, &expected(|r| r.year.is_none()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

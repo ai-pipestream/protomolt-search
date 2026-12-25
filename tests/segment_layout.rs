@@ -29,6 +29,8 @@ use tonic::Request;
 mod dir;
 use dir::tempdir;
 
+#[path = "segment_layout/in_memory_shards_stay_in_heap_whatever_the_layout_says.rs"]
+mod in_memory_shards_stay_in_heap_whatever_the_layout_says;
 #[path = "common/ingest.rs"]
 mod ingest;
 use ingest::ingest;
@@ -430,18 +432,6 @@ fn the_union_index_equals_one_image_over_the_same_rows() {
             );
         }
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn in_memory_shards_stay_in_heap_whatever_the_layout_says() {
-    // A shard without an index path has no catalog to seal into: it
-    // stays the heap store it always was.
-    let (addr, handle) = start_empty_node(config(None)).await;
-    assert_eq!(ingest_courts(&addr, BATCHES[0]).await, 3);
-    assert!(!flush(&addr).await, "nothing persists without a path");
-    let c = coordinator(&addr);
-    assert_eq!(bm25(&c, probes()[0].clone()).await.hits.len(), 3);
-    handle.abort();
 }
 
 /// A sealed segment's vector image serves mapped (the default) with the

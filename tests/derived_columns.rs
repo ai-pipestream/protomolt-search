@@ -35,6 +35,8 @@ use tonic::Request;
 mod dir;
 use dir::tempdir;
 
+#[path = "derived_columns/a_log_written_under_another_declaration_refuses_to_resume.rs"]
+mod a_log_written_under_another_declaration_refuses_to_resume;
 #[path = "common/ingest.rs"]
 mod ingest;
 use ingest::ingest;
@@ -923,26 +925,6 @@ fn an_empty_store_keeps_its_declaration_through_save_and_no_catalog_admits_it() 
         })
         .unwrap_err();
     assert!(err.contains("not aligned"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_log_written_under_another_declaration_refuses_to_resume() {
-    let dir = tempdir("wal-declaration");
-    let index_path = dir.join("shard.tv");
-    let node = NodeServiceImpl::open(config(Some(index_path.clone()), Some(declaration())), None)
-        .expect("the first open creates the log");
-    drop(node);
-    let other = changed_declaration();
-    let err = NodeServiceImpl::open(config(Some(index_path.clone()), Some(other.clone())), None)
-        .err()
-        .unwrap();
-    assert!(
-        err.contains("the log was written under derived-column declaration")
-            && err.contains(declaration().fingerprint())
-            && err.contains(other.fingerprint()),
-        "{err}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
