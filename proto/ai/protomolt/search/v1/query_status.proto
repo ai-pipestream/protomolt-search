@@ -22,13 +22,13 @@ enum QueryStatus {
 // Health of a shard target or of the fleet, as GREEN / YELLOW / RED.
 enum HealthStatus {
   HEALTH_STATUS_UNSPECIFIED = 0;
-  // Reachable, and no query issue stands against it.
+  // Answers as its shard, and no query issue stands against it.
   HEALTH_STATUS_OK = 1;
-  // Reachable, but a query timed out on it, found it unavailable or was
+  // Answers, but a query timed out on it, found it unavailable or was
   // served by its replica, and it has not yet answered both a health probe
   // and a query cleanly since.
   HEALTH_STATUS_WARN = 2;
-  // Not reachable.
+  // Not reachable, or answers as another shard or collection.
   HEALTH_STATUS_CRITICAL = 3;
 }
 
