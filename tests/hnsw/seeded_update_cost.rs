@@ -355,7 +355,11 @@ async fn measure(kind: Corpus, writes: &'static [Write]) {
         Some(only) => (only, q.min(40)),
         None => (k, q),
     });
-    let cases: Vec<_> = if only_k.is_some() { cases.take(1).collect() } else { cases.collect() };
+    let cases: Vec<_> = if only_k.is_some() {
+        cases.take(1).collect()
+    } else {
+        cases.collect()
+    };
     for (k, queries) in cases {
         let dir = seeded_changes::dir::tempdir("seeded_update_cost");
         let addrs = fleet(&corpus, &dir).await;
