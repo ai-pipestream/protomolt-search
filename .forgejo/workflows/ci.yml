@@ -154,12 +154,14 @@ jobs:
           mkdir -p "$CARGO_TARGET_DIR"
           used_gb=$(du -s --block-size=1G "$CARGO_TARGET_DIR" | cut -f1)
           echo "shared target dir: ${used_gb}G (cap ${TARGET_DIR_CAP_GB}G)"
-          # The host's /tmp, which other builds on the host fill too. Without
-          # room, tests fail with "No space left on device".
+          # The tests write under the temp dir, which may be on another disk.
+          # Other builds on the host use both, and without room a test fails
+          # with "No space left on device".
+          df -h "$CARGO_TARGET_DIR" "${TMPDIR:-/tmp}"
+          df -i "$CARGO_TARGET_DIR" "${TMPDIR:-/tmp}"
           free_gb=$(df --output=avail --block-size=1G "$CARGO_TARGET_DIR" | tail -n 1 | tr -d ' ')
-          echo "free on its disk: ${free_gb}G"
           if (( free_gb < TARGET_DIR_CAP_GB - used_gb )); then
-            echo "::warning::the runner's disk has ${free_gb}G free, less than the $((TARGET_DIR_CAP_GB - used_gb))G the target dir may still grow by; a failure in this run may be the disk's"
+            echo "::warning::${free_gb}G free for the target dir, which may still grow by $((TARGET_DIR_CAP_GB - used_gb))G; a failure in this run may be the disk's"
           fi
           if [[ "${{ inputs.wipe_target }}" != true ]] && (( used_gb <= TARGET_DIR_CAP_GB )); then
             exit 0
@@ -206,4 +208,4 @@ jobs:
         if: always()
         run: |
           du -sh "$CARGO_TARGET_DIR" || true
-          df -h "$CARGO_TARGET_DIR" || true
+          df -h "$CARGO_TARGET_DIR" "${TMPDIR:-/tmp}" || true
