@@ -35,8 +35,8 @@ use crate::replication::{catch_up_children_once, LiveReshardState};
 use super::host::{node_health, rows_of};
 use super::{NodeAgent, SplitState, CATCH_UP_ROUNDS};
 
-pub(super) use self::settle::restore_placed_fence;
 pub use self::settle::restore_split_fence;
+pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fence};
 
 /// The source shard of a split, as served on this node.
 struct SplitSource {

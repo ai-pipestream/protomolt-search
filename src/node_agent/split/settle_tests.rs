@@ -1,7 +1,7 @@
 //! Whose split a record on disk is: a shard can have the name of one that was
 //! split here before.
 
-use super::super::super::state::{retired_marker, split_dir, write_retired_marker};
+use super::super::super::state::{retired_marker, split_dir, write_retired_marker, REMOVED_DIR};
 use super::super::restore_split_fence;
 use super::fence::assert_fenced;
 use super::open_row::add_document;
@@ -235,6 +235,46 @@ async fn the_records_of_another_collection_close_no_shard() {
     }
 }
 
+/// A replica that is behind for good gets a whole image of its primary, at the
+/// generation of that one. The split that closed it was one of the rows that
+/// are gone, and nothing else would open it once it is the primary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_image_takes_the_fence_of_the_old_one_away() {
+    let dir = directory("new-image");
+    stored_source(&dir, Home::Placed).await;
+    let running = Running::start(&dir, Home::Placed, NOWHERE).await;
+    stopped_behind_the_fence(&running).await;
+    let agent = &running.agent;
+    let node = agent.served("s0").unwrap().node;
+    let primary = source(&dir.join("b")).await;
+    let (_, mut plan) = planned("b", 1);
+    plan.replicas[0].addr.clone_from(&primary.addr);
+    plan.replicas[0].generation = 1;
+    plan.replicas.push(ShardReplicaState {
+        node_id: "a".to_string(),
+        role: ShardReplicaRole::Replica as i32,
+        generation: 0,
+        ..plan.replicas[0].clone()
+    });
+    agent.settle_splits(&plan).await.unwrap();
+    running.assert_source_is_closed("before the image").await;
+    let copy = PlacementAction {
+        shard_id: "s0".to_string(),
+        source_node_id: "b".to_string(),
+        source_generation: 1,
+        target_generation: 1,
+        ..Default::default()
+    };
+    let unreported = agent.execute_copy(&copy, &plan).await.unwrap_err();
+    assert!(!unreported.contains("install"), "{unreported}");
+    assert_eq!(agent.placed("s0").unwrap().source_generation, 1);
+    agent.settle_splits(&plan).await.unwrap();
+    assert_eq!(node.ingest_fence(), None);
+    running.write_to_source().await.unwrap();
+    running.stop().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A node that stops right after the marker of the source has not written down
 /// that the split is over. The marker says so, if it is the one of that split,
 /// and when somebody takes it away, a new shard can have the name.
@@ -258,6 +298,40 @@ async fn a_marker_ends_the_record_of_its_own_split() {
         assert_eq!(written.is_ok(), free, "{action}: {written:?}");
         running.stop().await;
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A node that stops while it removes placed shards goes on at its next start.
+/// One record that it cannot read holds off none of the others.
+#[tokio::test]
+async fn a_start_ends_the_splits_of_the_shards_that_were_being_removed() {
+    let dir = directory("left-removals");
+    let agent = agent_with_a_plan(&dir).await;
+    let root = agent.root().unwrap();
+    let state = SplitState::load(&agent.split_dir("s0").unwrap()).unwrap();
+    let state = state.unwrap();
+    for id in ["gone", "here-again", "unread"] {
+        let record = SplitState {
+            shard_id: id.to_string(),
+            ..state.clone()
+        };
+        record.write(&agent.split_dir(id).unwrap()).unwrap();
+        std::fs::create_dir_all(root.join(REMOVED_DIR).join(id)).unwrap();
+    }
+    std::fs::create_dir_all(agent.shard_dir("here-again").unwrap()).unwrap();
+    let unread = SplitState::path(&agent.split_dir("unread").unwrap());
+    std::fs::write(&unread, "not a record").unwrap();
+    let is_over = |id: &str| {
+        let record = SplitState::load(&agent.split_dir(id).unwrap()).unwrap();
+        record.unwrap().completed
+    };
+    agent.open_placed().await.unwrap();
+    assert_eq!((is_over("gone"), is_over("here-again")), (true, false));
+    assert!(root.join(REMOVED_DIR).exists(), "one could not be ended");
+    std::fs::remove_file(&unread).unwrap();
+    agent.open_placed().await.unwrap();
+    assert!(!root.join(REMOVED_DIR).exists());
+    agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

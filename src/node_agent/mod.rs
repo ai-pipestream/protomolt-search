@@ -355,5 +355,9 @@ fn retired_by_split(config: &NodeAgentConfig, shard_id: &str) -> bool {
          delete the marker to forget it)",
         config.node_id
     );
+    let ended = split::end_split_of_retired(&config.data_dir, &config.collection, shard_id);
+    if let Err(error) = ended {
+        eprintln!("node {:?}: {error}", config.node_id);
+    }
     true
 }

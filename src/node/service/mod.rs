@@ -8,6 +8,8 @@ mod fence;
 mod layout_diagnostics;
 mod open;
 
+pub(in crate::node) use self::fence::Brings;
+
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]
 pub struct NodeServiceImpl {

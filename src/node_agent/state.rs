@@ -178,6 +178,12 @@ impl SplitState {
             .join(" and ")
     }
 
+    /// What the marker of a configured source says about this split.
+    pub(super) fn retirement(&self) -> String {
+        let (action, children) = (self.action_id, self.child_names());
+        format!("split by action {action} into {children}\n")
+    }
+
     /// Whether this split has not ended, and is one of the shard that is
     /// served here now: a `placed` one can have got the name later, from a
     /// merge, and is of another generation then.

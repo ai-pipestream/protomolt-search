@@ -109,6 +109,7 @@ pub(in crate::node) use self::scan::MAX_COALESCE;
 pub(in crate::node) use self::scan::{
     proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
 };
+pub(in crate::node) use self::service::Brings;
 pub(in crate::node) use self::shard::{
     active_artifact_rows, filter_known_flags, int_min_max_as_f64, live_document_count,
     live_field_stats, projected_value, prune_segments, resolve_shard_filters,

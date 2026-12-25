@@ -21,6 +21,19 @@ pub(super) fn create_dir_durably(dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("fsync the place of {}: {error}", dir.display()))
 }
 
+/// The names of what is in `dir`, if there is one.
+pub(super) fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries,
+    };
+    let names = entries.and_then(|entries| {
+        let name = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
+        entries.map(|entry| entry.map(name)).collect()
+    });
+    names.map_err(|error| format!("read {}: {error}", dir.display()))
+}
+
 /// Delete the directory at `dir`, if there is one.
 pub(super) fn remove_dir(dir: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(dir) {

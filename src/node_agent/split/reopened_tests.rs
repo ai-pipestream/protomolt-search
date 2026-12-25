@@ -2,7 +2,6 @@
 //! again, and only then.
 
 use super::super::unfinished_tests::Plane;
-use super::calls::send;
 use super::open_row::{add_document, add_vector, delete_both_ways, tailed, Client, OpenStream};
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
@@ -155,7 +154,6 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         add_vector(&mut primary, ROWS + 1).await.unwrap();
         let answers = delete_both_ways(primary.clone()).await;
         assert!(answers.iter().all(Result::is_ok), "{answers:?}");
-        send(&mut primary, "ApplyWalBinding", "").await.unwrap();
         let (from, to) = (other.shard_addr("s0"), running.agent.shard_addr("s0"));
         let (from, to) = (from.unwrap(), to.unwrap());
         match home {

@@ -42,7 +42,8 @@ pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource
 pub use self::sync::sync_once;
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
-    plan_keyed_streams, MAX_STREAM_KEY_BYTES, STABLE_KEYS_METADATA, WAL_REPLAY_METADATA,
+    plan_keyed_streams, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA, STABLE_KEYS_METADATA,
+    WAL_REPLAY_METADATA,
 };
 
 /// One child of a live reshard: where it serves, the hash range and
@@ -245,6 +246,15 @@ async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
         .await
         .map_err(|error| format!("{what} health {addr}: {error}"))?
         .into_inner())
+}
+
+/// A write that brings a replica what its primary has logged.
+fn to_replica<T>(write: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(write);
+    let says_so = tonic::metadata::MetadataValue::from_static("1");
+    let metadata = request.metadata_mut();
+    metadata.insert(REPLICA_WRITE_METADATA, says_so);
+    request
 }
 
 /// A one-row append stream carrying the row's stable routing key.
