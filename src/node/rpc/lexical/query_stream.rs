@@ -290,9 +290,10 @@ fn scan_candidates(
 }
 
 /// Run the scan on the blocking pool, once there is room for the answer that
-/// its client may leave unread, and send its terminal certificate. The scan certifies completion, and its response rides along, only when it
-/// finds `cancelled` clear after its last candidate is sent. The pump sets
-/// that flag concurrently, so a `Stop` the pump reads later changes nothing.
+/// its client may leave unread, and send its terminal certificate. The scan
+/// certifies completion, and its response rides along, only when it finds
+/// `cancelled` clear after its last candidate is sent. The pump sets that
+/// flag concurrently, so a `Stop` the pump reads later changes nothing.
 async fn scan_and_certify(
     service: NodeServiceImpl,
     req: Bm25QueryRequest,
