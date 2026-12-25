@@ -11,6 +11,7 @@ impl StreamQuery<'_> {
     pub(super) fn widens_together(&self, asked: usize) -> bool {
         let filters = self.filters;
         asked > 1
+            && !filters.widen_alone
             && !self.collapse
             && !filters.include_rerank_candidate
             && filters.floor_prune != Some(true)

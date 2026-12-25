@@ -292,7 +292,8 @@ fn a_query_whose_scores_depend_on_timing_or_whose_rows_wait_does_not_widen_toget
         ..query(&plain)
     };
     assert!(!parents.widens_together(2));
-    let set: [fn(&mut RequestFilters); 5] = [
+    let set: [fn(&mut RequestFilters); 6] = [
+        |f| f.widen_alone = true,
         |f| f.include_rerank_candidate = true,
         |f| f.floor_prune = Some(true),
         |f| f.share_first_lambda = Some(1.0),

@@ -135,6 +135,7 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
         share_first_lambda: start.share_first_lambda,
         share_first_spare: start.share_first_spare,
         shard_beam_multiple: None,
+        widen_alone: false,
         floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
         seed_depth_percent: None,
         prune_floor: start.prune_floor,

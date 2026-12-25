@@ -463,14 +463,23 @@ async fn a_query_has_one_answer_whichever_shard_is_last_and_through_relays() {
         let unary = search(&unary, ask(q, k)).await;
         alone_widened += u32::from(unary.beam_doublings > 0);
         assert!(want.beam_doublings <= unary.beam_doublings, "q{q} k{k}");
+        let alone = SearchRequest {
+            widen_alone: true,
+            ..ask(q, k)
+        };
+        for coordinator in [&direct, &relayed] {
+            let got = search(coordinator, alone.clone()).await;
+            assert_eq!(rows_of(&got), rows_of(&unary), "q{q} k{k} alone");
+            assert_eq!(got.beam_doublings, unary.beam_doublings);
+        }
         paused += 1;
     }
     println!("{paused} searches: {alone_widened} widen alone, {widened} together");
     assert!(widened > 0);
 }
 
-/// A shard that breaks off after it paused leaves its first answer, and the
-/// answer says that a widening was skipped.
+/// A relay pauses when its children have, with their best scores as its own,
+/// and passes the bar on to them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_tells_its_parent_what_its_children_found_and_passes_the_bar_down() {
     let mut shards = Vec::new();
@@ -480,10 +489,7 @@ async fn a_relay_tells_its_parent_what_its_children_found_and_passes_the_bar_dow
     let addrs: Vec<String> = shards.iter().map(|it| it.addr.clone()).collect();
     let relay = relay(addrs.clone()).await;
     let q = widening_query(&addrs[0], 0).await;
-    let start = || StartStreamSearch {
-        // Its rows' ids tell the shard.
-        ..start(q, offer(60_000))
-    };
+    let start = || start(q, offer(60_000));
     let mut leaves = Vec::new();
     for addr in &addrs {
         let mut talk = Talk::open(addr, start()).await;

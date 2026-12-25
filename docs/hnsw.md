@@ -736,6 +736,11 @@ at most 64 MiB of paused walks. One that does not fit widens at once, on what
 its shard knows alone, as does the walk of an unsealed tail, which writes may
 change. `StreamSearchSummary.widening` counts each of these.
 
+`SearchRequest.widen_alone` has each shard decide alone in a streamed search
+too. That finds slightly more: on 8 shards of 250,000 court rows split by topic
+99.42% against 99.15% at `k = 10`, for 77,000 scored rows against 54,000, and
+the same at `k = 1,000`.
+
 Each shard still decides alone in a unary search, a hybrid one, a search of a
 single shard, and a streamed one that collapses parents, asks for rerank
 candidates, prunes with the shared floor, walks share-first, asks for

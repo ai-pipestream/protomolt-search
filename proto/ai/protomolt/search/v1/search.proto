@@ -2751,6 +2751,12 @@ message SearchRequest {
   // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
   // Refused with floor_prune = true.
   optional float shard_beam_multiple = 42;
+  // Each shard decides alone whether a graph walk that is still finding good
+  // rows goes on with a wider beam, on what it has found itself. False lets
+  // the shards of a streamed search decide together (docs/hnsw.md, "Widening
+  // together"): that finds slightly less, and scores far fewer rows where
+  // the shards hold different topics.
+  bool widen_alone = 43;
 }
 
 // Client-facing search response.

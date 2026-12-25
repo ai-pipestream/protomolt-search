@@ -356,6 +356,7 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
         }
     }
     filters.shard_beam_multiple = req.shard_beam_multiple;
+    filters.widen_alone = req.widen_alone;
     filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
         .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
     filters.seed_depth_percent = req.seed_depth_percent;
