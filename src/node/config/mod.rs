@@ -208,6 +208,21 @@ impl NodeConfig {
             crate::segments::VectorLoad::Heap
         }
     }
+
+    /// Refuse vectors of a backend this node does not run. The node's
+    /// settings are the only source of its backend: a shard, a wire
+    /// request or a copy that names another is refused by name, with the
+    /// flag that would serve it, before anything is written.
+    pub(crate) fn check_vector_backend(&self, found: &str, what: &str) -> Result<(), String> {
+        if found == self.vector_backend {
+            return Ok(());
+        }
+        Err(format!(
+            "{what} uses the {found:?} vector backend, but this node runs {:?}; a shard set up \
+             with {found:?} is served by a node started with --vector-backend={found}",
+            self.vector_backend
+        ))
+    }
 }
 
 impl NodeConfig {

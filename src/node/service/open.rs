@@ -119,9 +119,7 @@ fn open_segmented_layout(
     };
     let mut exact_vectors = None;
     if let Some((dim, backend)) = declared_backend.or(stored_backend) {
-        if declared_generation && backend.backend_kind != config.vector_backend {
-            return Err("generation vector backend differs from node configuration".into());
-        }
+        config.check_vector_backend(&backend.backend_kind, "the shard's segment catalog")?;
         exact_vectors = Some(
             ExactVectorStore::from_segments(&set, dim)
                 .map_err(|error| format!("segment exact-vector view: {error}"))?,
