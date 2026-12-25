@@ -46,8 +46,9 @@ impl Engine {
                 .map_err(|_| Status::deadline_exceeded("no turn"))?
                 .map_err(|_| Status::unavailable("closed"))
         };
-        let ran = Arc::clone(&self.ran);
+        let (ran, turns) = (Arc::clone(&self.ran), Arc::clone(&self.turns));
         let run = move |texts: &[&str], _: EmbedRole| {
+            assert_eq!(turns.available_permits(), 0, "a run has its turn");
             ran.lock()
                 .unwrap()
                 .push(texts.iter().map(|&text| text.to_owned()).collect());

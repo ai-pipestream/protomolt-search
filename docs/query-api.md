@@ -386,9 +386,10 @@ produces a new generation and that generation is remeasured.
 
 Exact rows are scheduled by 4 KiB page and scored on the processor lanes of
 `--rerank-parallel`: half the processors by default, at most 64 when set, and
-one pool for all the shards of a process. A request keeps one lane until it is
-answered and takes the lanes that are free for each piece of rows it scores, so
-a lone exact scan runs on all of them and several run side by side. The rows
+one pool for all the shards of a process. A request keeps one lane until its
+shard has its result and takes the lanes that are free for each piece of rows it
+scores, so a lone exact scan runs on all of them and several run side by side.
+How fast the caller reads does not matter: a scan never waits for it. The rows
 are then restored to request order. Each dot product retains scalar
 accumulation order, so parallel and serial score bits match. `--max-rerank-mib`
 (256 MiB by default) bounds logical FP32 row bytes before fan-out; the shard
