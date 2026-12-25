@@ -277,7 +277,7 @@ fn rows_already_out_of_the_answer_are_not_sent() {
 
     // Each row scores its own number. Most of a full batch is out: it waits.
     batches.offer(0, 0.0);
-    batches.rule_out(few as f32 - 4.0);
+    batches.reached(few as f32 - 4.0);
     batches.rule_out(3.0);
     for row in 1..few {
         batches.offer(row, row as f32);
