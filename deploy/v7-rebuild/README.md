@@ -73,7 +73,7 @@ short form, 4 with no name at all).
 ```bash
 WAVE=2 ./rebuild.sh plan       # corpus math, cut plan, disk model
 WAVE=2 ./rebuild.sh up         # sidecar + N empty nodes
-WAVE=2 ./rebuild.sh calibrate  # fit the seed calibration once
+WAVE=2 ./rebuild.sh calibrate  # fit the seed calibration once (turbovec only)
 WAVE=2 ./rebuild.sh ingest     # the long one
 WAVE=2 ./rebuild.sh down       # nodes flush on SIGTERM
 WAVE=2 ./rebuild.sh serve      # nodes on the built shards + coordinator
@@ -239,6 +239,15 @@ corpus embeddings), `EMBED_SIMILARITY` (`dot_product`, `max_inner_product`
 or `cosine`) and `EMBED_NORMALIZE` (`true` or `false`); the dimension is
 `DIM`. A node stage stops at once when one is unset. A dense quality
 profile or execution policy then has to name the same `EMBED_MODEL`.
+
+The vector backend has no default either. Set `VECTOR_BACKEND` to `hnsw` or
+`turbovec`, and with `hnsw` also `HNSW_M` and `HNSW_EF_CONSTRUCTION`. The
+calibrate and ingest stages stop when one is unset. Every shard is set up with
+the backend before its first vector, and a driver stops if a shard reports
+another setup, which matters most for a resumed shard. Each driver's log ends
+by naming the backend and its settings. The hnsw backend has no calibration,
+so `calibrate` has nothing to fit. The settings can't change once a shard
+holds a vector, so a change means a new build.
 
 `SIDECAR_ADDR=turbo` (or `native`) runs analysis in each process, with no
 sidecar. With `TURBO_EMBED_BUNDLE` set, `turbo` embeds in-process and must

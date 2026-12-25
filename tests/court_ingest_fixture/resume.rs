@@ -7,7 +7,7 @@ use pipestream_search::pb::{AddDocumentsRequest, AddVectorsRequest, DocLineage, 
 
 /// The documents of rows `0..docs` and the vectors of rows `0..vectors`, as a
 /// driver that died left them.
-async fn left_behind(addr: &str, docs: usize, vectors: usize) {
+pub(super) async fn left_behind(addr: &str, docs: usize, vectors: usize) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     // The rows the tool samples: a resumed run must fit the same backend.
     let sample: Vec<f32> = (0..ROWS).step_by(300).flat_map(vector).collect();

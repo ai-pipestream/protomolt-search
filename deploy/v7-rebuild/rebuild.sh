@@ -87,6 +87,14 @@
 #   CALIBRATION    an existing calibration.json the calibrate stage copies
 #                  into $OUT instead of fitting a new one
 #
+# The vector backend every shard is set up with before its first vector,
+# for the calibrate and ingest stages. No default: the settings are part of
+# the index and cannot change once a shard holds a vector.
+#
+#   VECTOR_BACKEND hnsw or turbovec
+#   HNSW_M, HNSW_EF_CONSTRUCTION  the graph's neighbors per node and build
+#                  beam, required with VECTOR_BACKEND=hnsw
+#
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -177,6 +185,21 @@ CLIENT_ARG_LIST=("${TLS_ARG_LIST[@]}")
 
 die() { echo "rebuild: $*" >&2; exit 1; }
 say() { echo "== $*"; }
+
+# The court_ingest flags for the vector backend VECTOR_BACKEND names.
+backend_args() {
+  : "${VECTOR_BACKEND:?set VECTOR_BACKEND (hnsw or turbovec)}"
+  case $VECTOR_BACKEND in
+    turbovec) BACKEND_ARGS=(--vector-backend=turbovec) ;;
+    hnsw)
+      : "${HNSW_M:?set HNSW_M with VECTOR_BACKEND=hnsw}"
+      : "${HNSW_EF_CONSTRUCTION:?set HNSW_EF_CONSTRUCTION with VECTOR_BACKEND=hnsw}"
+      BACKEND_ARGS=(--vector-backend=hnsw --hnsw-m="$HNSW_M"
+        --hnsw-ef-construction="$HNSW_EF_CONSTRUCTION")
+      ;;
+    *) die "VECTOR_BACKEND=$VECTOR_BACKEND: name hnsw or turbovec" ;;
+  esac
+}
 
 # --- corpus math ------------------------------------------------------
 #
@@ -446,6 +469,11 @@ stage_sidecar() { sidecar_up; }
 
 stage_calibrate() {
   mkdir -p "$OUT" "$LOGS"
+  backend_args
+  if [[ $VECTOR_BACKEND == hnsw ]]; then
+    say "the hnsw backend has no calibration; nothing to fit"
+    return
+  fi
   if [[ -f $OUT/calibration.json ]]; then
     say "calibration already at $OUT/calibration.json"
     return
@@ -459,13 +487,18 @@ stage_calibrate() {
   say "fitting the seed calibration (streams $EMB once)"
   "$INGEST" --nodes="$NODE_LIST" --embeddings="$EMB" --chunks="$CHUNKS" \
     --chunk-count="$M" --calibration="$OUT/calibration.json" --fit-only \
-    "${CLIENT_ARG_LIST[@]}" 2>&1 |
+    "${BACKEND_ARGS[@]}" "${CLIENT_ARG_LIST[@]}" 2>&1 |
     tee -a "$LOGS/calibrate.log"
 }
 
 stage_ingest() {
   mkdir -p "$LOGS" "$RUN"
-  [[ -f $OUT/calibration.json ]] || die "run the calibrate stage first"
+  backend_args
+  local calibration_args=()
+  if [[ $VECTOR_BACKEND == turbovec ]]; then
+    [[ -f $OUT/calibration.json ]] || die "run the calibrate stage first"
+    calibration_args=(--calibration="$OUT/calibration.json")
+  fi
   [[ -f $CASE_NAMES ]] || die "no case-name table at $CASE_NAMES"
   say "projected peak $(peak_gb) GB with WAVE=$WAVE, $(free_gb) GB free"
   local first n=${#INGEST_LIST[@]}
@@ -496,7 +529,7 @@ stage_ingest() {
         ${BODY_COLUMNS:+--body-columns="$BODY_COLUMNS"} \
         --chunk-count="$M" \
         --split-points="$SPLITS" \
-        --calibration="$OUT/calibration.json" \
+        "${calibration_args[@]}" "${BACKEND_ARGS[@]}" \
         --first-shard="$i" --end-shard="$((i + 1))" \
         --analysis-addr="$SIDECAR_ADDR" \
         ${INGEST_BLOCK:+--ingest-block="$INGEST_BLOCK"} \
@@ -514,6 +547,7 @@ stage_ingest() {
   done
   say "all drivers finished"
   grep -h 'chunks ingested' "$LOGS"/ingest-*.log || true
+  grep -h 'remote ingest complete' "$LOGS"/ingest-*.log | sort -u || true
 }
 
 stage_down() {

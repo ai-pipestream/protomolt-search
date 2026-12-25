@@ -26,6 +26,8 @@ use pipestream_search::segments::OpenedSegmentSet;
 #[path = "court_ingest_fixture/model_record.rs"]
 mod model_record;
 use model_record::write_record;
+#[path = "court_ingest_fixture/backend.rs"]
+mod backend;
 #[path = "court_ingest_fixture/resume.rs"]
 mod resume;
 #[path = "court_ingest_fixture/skip.rs"]
@@ -202,8 +204,18 @@ fn court_ingest_failure(dir: &Path, args: &[String]) -> String {
     stderr
 }
 
-/// The tool's output for `args` plus the fixture files.
+/// The tool's output for `args` plus the fixture files, set up as TurboVec
+/// unless `args` name a vector backend.
 fn court_ingest_output(dir: &Path, args: &[String]) -> std::process::Output {
+    let mut args = args.to_vec();
+    if !args.iter().any(|a| a.starts_with("--vector-backend=")) {
+        args.push("--vector-backend=turbovec".into());
+    }
+    court_ingest_raw(dir, &args)
+}
+
+/// The tool's output for exactly `args` plus the fixture files.
+fn court_ingest_raw(dir: &Path, args: &[String]) -> std::process::Output {
     Command::new(court_ingest_bin())
         .arg(format!("--chunks={}", dir.join("chunks.ndjson").display()))
         .arg(format!(

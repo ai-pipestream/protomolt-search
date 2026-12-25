@@ -29,7 +29,7 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     };
     let (joined, dim, walked) = load_joined(&source)?;
     let m = joined.len();
-    let (shift, scale) = fit_on_stride(&joined, dim);
+    let backend = Backend::from_args(|| Ok(fit_on_stride(&joined, dim)))?;
     let (sidecar_child, analysis_addr) = start_analysis(sidecar_port).await?;
 
     let embedding = pipestream_search::security::embedding_flags(dim)?;
@@ -43,7 +43,7 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
             "vector",
             &pipestream_search::security::embedding_model_flag()?,
         );
-    configure_backends(&coordinator, dim, &shift, &scale).await;
+    configure_backends(&coordinator, &security, &node_addrs, &backend, dim).await?;
 
     ingest_shards(&security, &node_addrs, &joined, dim, &columns).await?;
     let indexed = flush_shards(&security, &node_addrs).await;
@@ -58,7 +58,10 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     if let Some(mut child) = sidecar_child {
         let _ = child.kill();
     }
-    eprintln!("\ningest complete; shards persisted under {out_dir}");
+    eprintln!(
+        "\ningest complete; shards persisted under {out_dir}; vector backend: {}",
+        backend.describe()
+    );
     Ok(())
 }
 
