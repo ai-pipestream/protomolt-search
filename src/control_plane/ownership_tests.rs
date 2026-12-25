@@ -96,6 +96,25 @@ fn independent_opens_are_refused_until_the_last_clone_releases_ownership() {
     assert_eq!(reopened.plan().unwrap(), winner);
 }
 
+/// Whoever else has the lock file open, the plane is free for the next owner
+/// once its last clone is gone, and only then. The next owner reads that
+/// clone's last write.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_plane_is_free_while_something_else_has_its_lock_file_open() {
+    let dir = Directory::new("shared-file");
+    let open = || DurableControlPlane::open_existing(dir.state(), ControlPolicy::default());
+    let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    let clone = plane.clone();
+    let _others = crate::test_support::share_open_files(&dir.lock());
+    drop(plane);
+    assert_lock_refusal(open());
+    clone.register(registration("last"), 100).unwrap();
+    drop(clone);
+    let next = open().unwrap();
+    assert_eq!(next.plan().unwrap().nodes[0].node_id, "last");
+}
+
 #[test]
 fn independent_open_worker() {
     let Some(path) = std::env::var_os("PSEARCH_CONTROL_OWNERSHIP_PATH") else {

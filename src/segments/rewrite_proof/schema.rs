@@ -23,11 +23,13 @@ pub(super) fn schema(set: &OpenedSegmentSet) -> Result<Option<Schema>, String> {
                         .iter()
                         .map(|f| f.name.clone())
                         .collect(),
-                    fingerprints: declaration
-                        .text_fields
-                        .iter()
-                        .map(|f| f.analysis_fingerprint.unwrap_or(0))
-                        .collect(),
+                    analysis: TextAnalysis::declared(
+                        declaration
+                            .text_fields
+                            .iter()
+                            .map(|f| f.analysis_fingerprint.unwrap_or(0))
+                            .collect(),
+                    ),
                     position_fields: declaration
                         .text_fields
                         .iter()
@@ -66,7 +68,7 @@ pub(super) fn schema(set: &OpenedSegmentSet) -> Result<Option<Schema>, String> {
     for i in 0..set.len() {
         let reader = set.bm25(i);
         let this = Schema {
-            tables: segment_tables(reader),
+            tables: tables_of(reader),
             derived: reader.derived().cloned(),
         };
         if schema.as_ref().is_some_and(|expected| expected != &this) {
@@ -77,6 +79,15 @@ pub(super) fn schema(set: &OpenedSegmentSet) -> Result<Option<Schema>, String> {
         schema = Some(this);
     }
     Ok(schema)
+}
+
+/// The tables of one segment, with its analysis as a declaration states it.
+fn tables_of(reader: &Bm25Reader) -> SourceTables {
+    let tables = segment_tables(reader);
+    SourceTables {
+        analysis: TextAnalysis::declared(tables.analysis.fingerprints().to_vec()),
+        ..tables
+    }
 }
 
 pub(super) fn schema_hash(set: &OpenedSegmentSet, schema: Option<&Schema>) -> [u8; 32] {
@@ -91,7 +102,7 @@ pub(super) fn schema_hash(set: &OpenedSegmentSet, schema: Option<&Schema>) -> [u
     if let Some(schema) = schema {
         let t = &schema.tables;
         names(&mut hash, &t.fields);
-        for value in &t.fingerprints {
+        for value in t.analysis.fingerprints() {
             hash.update(&value.to_le_bytes());
         }
         names(&mut hash, &t.position_fields);

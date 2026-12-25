@@ -2,6 +2,7 @@
 //! row identity, and the full beam.
 
 use super::*;
+use crate::vector::ScanMemory;
 
 #[test]
 fn vectors_of_varied_length_keep_recall_under_inner_product() {
@@ -99,7 +100,7 @@ fn provider_dispatches_by_kind_and_advertises_configured_ann() {
     let path = dir.join("image");
     index.write(&path).unwrap();
     let loaded = VectorIndex::load(HNSW, &path).unwrap();
-    let mapped = VectorIndex::load_mapped(HNSW, &path).unwrap();
+    let mapped = VectorIndex::load_mapped(HNSW, &path, &ScanMemory::default()).unwrap();
     assert!(!loaded.is_mapped() && mapped.is_mapped());
     assert_eq!(loaded.len(), 500);
     let results = mapped.search(&vectors[..dim], 1, VectorSearchOptions::new());

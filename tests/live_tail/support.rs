@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::common::faulty_node::{serve_faulty, Faults};
 use crate::common::mock::start_mock_analysis;
-use pipestream_search::analyzer::analyze_batch_streams;
+use pipestream_search::analyzer::{analyze_batch_streams, body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::config::{ShardMap, ShardMapShard};
 use pipestream_search::coordinator::{stable_routing_hash, CoordinatorServiceImpl};
 use pipestream_search::harness::{
@@ -14,7 +14,7 @@ use pipestream_search::harness::{
 use pipestream_search::node::{segments_root, NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
-    AddDocumentsRequest, AddVectorsRequest, ExactVectorRescoreRequest, FlushRequest,
+    AddDocumentsRequest, AddVectorsRequest, AnalysisSpec, ExactVectorRescoreRequest, FlushRequest,
     GetDocumentsRequest,
 };
 use pipestream_search::replication::{
@@ -93,8 +93,13 @@ pub async fn add_vector(shard: &mut Client, row: usize) {
 }
 
 pub async fn add_document(shard: &mut Client, row: usize) {
+    add_document_analyzed(shard, row, None).await;
+}
+
+async fn add_document_analyzed(shard: &mut Client, row: usize, analysis: Option<AnalysisSpec>) {
     let document = AddDocumentsRequest {
         text: text(row),
+        analysis,
         ..Default::default()
     };
     shard.add_documents(keyed(row, document)).await.unwrap();
@@ -109,12 +114,23 @@ pub struct Source {
     pub addr: String,
     client: Client,
     analysis: String,
+    /// The analysis each document names.
+    named: Option<AnalysisSpec>,
     rows: Vec<Row>,
 }
 
 impl Source {
     pub async fn start(root: &Path) -> Self {
         let (analysis, _server) = start_mock_analysis().await;
+        Self::start_with(root, analysis, None).await
+    }
+
+    /// A source with the built-in analyzer, whose documents name it.
+    pub async fn start_naming_the_analysis(root: &Path) -> Self {
+        Self::start_with(root, NATIVE_ANALYSIS_BACKEND.into(), Some(body_spec())).await
+    }
+
+    async fn start_with(root: &Path, analysis: String, named: Option<AnalysisSpec>) -> Self {
         let path = root.join("source.tv");
         let (addr, mut client) = serve(path, 0, &analysis, Faults::default()).await;
         let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
@@ -124,6 +140,7 @@ impl Source {
             addr,
             client,
             analysis,
+            named,
             rows: Vec::new(),
         }
     }
@@ -133,7 +150,7 @@ impl Source {
         for row in rows {
             let number = self.rows.len();
             if matches!(row, Row::Full | Row::Document) {
-                add_document(&mut self.client, number).await;
+                add_document_analyzed(&mut self.client, number, self.named.clone()).await;
             }
             if *row != Row::Document {
                 add_vector(&mut self.client, number).await;
