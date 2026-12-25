@@ -707,7 +707,9 @@ that could still matter:
    on.
 4. A walk goes on when a row it found in the second half of its expansions
    scores at least the bar. From there it is the walk of a shard alone: the
-   same rows, none scored twice. The shard sends what is new, and its summary.
+   same rows, none scored twice. The shard sends what is new and scores at
+   least the bar, and its summary: at least `k` rows of the shards score at
+   or above the bar, so a row under it cannot be in the answer.
 
 For a small `k` the coordinator does not have the scores it needs, because
 the live floor keeps rows from being sent. Each shard then reports its best

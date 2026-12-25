@@ -190,6 +190,9 @@ impl HnswIndex {
         };
         // The bar is an exact score, a walk's scores are not quite.
         let slack = self.kernel_slack(query);
+        // At least `k` rows of the shards score at or above the bar, so a
+        // row under it cannot be in the answer and is not sent.
+        let sends_from = bar;
         let bar = ((f64::from(bar) - slack) as f32).next_down();
         let depth = options.candidate_depth.unwrap_or(ef);
         let plan = Plan {
@@ -200,13 +203,16 @@ impl HnswIndex {
             ..self.plan(ef, &options)?
         };
         let prune = options.prune_floor.unwrap_or(f32::NEG_INFINITY);
-        let mut floor = options.minimum_score.unwrap_or(f32::NEG_INFINITY);
+        let mut floor = options
+            .minimum_score
+            .unwrap_or(f32::NEG_INFINITY)
+            .max(sends_from);
         Ok(with_scratch(|scratch| {
             let mut hook = StreamHook::new(
                 (0, query),
                 self.node_to_row_slice(),
                 (prune, &mut floor),
-                (None, None),
+                (None, options.top_rows),
                 slack,
                 sink,
                 control,

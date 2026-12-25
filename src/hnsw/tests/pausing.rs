@@ -201,6 +201,39 @@ fn a_walk_goes_on_only_when_a_late_row_reaches_the_bar() {
     assert!(went_on > 0 && ended > 0, "{went_on} and {ended}");
 }
 
+/// A walk that goes on for a bar sends no row under it: the caller holds
+/// enough rows at or above the bar. Where it widens as far as the walk that
+/// widens at once, it sends the same rows at or above the bar.
+#[test]
+fn a_walk_that_goes_on_sends_nothing_under_the_bar() {
+    let OneSided { index, far, .. } = one_sided();
+    let options = VectorSearchOptions::new().with_candidate_depth(K);
+    let (mut went_on, mut compared) = (0, 0);
+    for query in far.as_chunks::<DIM>().0 {
+        let (whole, summary) = at_once(&index, query, options);
+        let first = first(&index, query, options, f32::NEG_INFINITY);
+        let bar = first.best[K - 1];
+        let Some(paused) = first.paused else {
+            continue;
+        };
+        let mut late = Sent::new();
+        let went = go_on(&index, query, options, (paused, bar), &mut late);
+        went_on += usize::from(went.doublings > 0);
+        assert!(late.values().all(|&bits| f32::from_bits(bits) >= bar));
+        let mut sent = first.sent;
+        sent.extend(late);
+        let above = |rows: &Sent| -> Sent {
+            let rows = rows.iter().filter(|&(_, &bits)| f32::from_bits(bits) >= bar);
+            rows.map(|(&row, &bits)| (row, bits)).collect()
+        };
+        if went.doublings == summary.parts.beam_doublings {
+            assert_eq!(above(&sent), above(&whole));
+            compared += 1;
+        }
+    }
+    assert!(went_on > 0 && compared > 0, "{went_on} and {compared}");
+}
+
 #[test]
 fn a_walk_that_may_not_pause_is_refused() {
     let OneSided { index, far, .. } = one_sided();
