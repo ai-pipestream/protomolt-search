@@ -18,6 +18,9 @@
 //! before it until after it, and among the best `k` of all the rows that were
 //! there at any time of it. A same-machine comparison, not a fleet
 //! measurement.
+//! `PROFILE_K` measures one `k` (at most 40 queries a round), `PROFILE_RATES`
+//! (comma separated) and `PROFILE_ROUNDS` replace the rates and rounds, and
+//! `PROFILE_PLANNER=1` lets each shard choose between a walk and a scan.
 //! `cargo test --release --test hnsw seeded_update_cost -- --ignored --nocapture --test-threads=1`
 
 use super::*;
@@ -260,8 +263,9 @@ fn filters(k: u32, seed_depth_percent: Option<u32>) -> RequestFilters {
         floor_k: Some(k),
         floor_prune_mode: mode,
         seed_depth_percent,
-        // Scan at most one row before walking.
-        enumerate_max_rows: Some(1),
+        // Scan at most one row before walking, unless PROFILE_PLANNER=1
+        // leaves the choice to the shard.
+        enumerate_max_rows: (std::env::var("PROFILE_PLANNER").as_deref() != Ok("1")).then_some(1),
         ..Default::default()
     }
 }
@@ -342,16 +346,26 @@ async fn ask_all(
 async fn measure(kind: Corpus, writes: &'static [Write]) {
     let corpus = kind.rows(N_SHARDS * ROWS, 0x5EED_C0DE);
     println!("{N_SHARDS} graph shards of {ROWS} {kind:?} rows; mean / p50 / p95");
-    for (k, queries) in CASES {
+    let only_k: Option<u32> = std::env::var("PROFILE_K").ok().map(|k| k.parse().unwrap());
+    let rates: Vec<u32> = std::env::var("PROFILE_RATES").map_or(RATES.to_vec(), |r| {
+        r.split(',').map(|x| x.parse().unwrap()).collect()
+    });
+    let rounds: usize = std::env::var("PROFILE_ROUNDS").map_or(ROUNDS, |r| r.parse().unwrap());
+    let cases = CASES.into_iter().map(|(k, q)| match only_k {
+        Some(only) => (only, q.min(40)),
+        None => (k, q),
+    });
+    let cases: Vec<_> = if only_k.is_some() { cases.take(1).collect() } else { cases.collect() };
+    for (k, queries) in cases {
         let dir = seeded_changes::dir::tempdir("seeded_update_cost");
         let addrs = fleet(&corpus, &dir).await;
         let mut writer = Writer::connect(&addrs, kind, writes).await;
-        for round in 0..ROUNDS {
+        for round in 0..rounds {
             let seeds = (round * 1_000..).take(queries);
             let queries: Vec<_> = seeds
                 .map(|q| kind.rows(1, 0x5EED_D00D + q as u64))
                 .collect();
-            for rate in RATES {
+            for &rate in &rates {
                 // New connections for each rate: a shard closes one that
                 // brought it some thousands of floors for finished scans.
                 let coordinator = CoordinatorServiceImpl::new(addrs.clone())
