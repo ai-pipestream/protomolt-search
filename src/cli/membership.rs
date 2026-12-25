@@ -170,9 +170,9 @@ pub(super) fn start_agents(
     startup: &Startup<'_>,
     served: Vec<(String, ServedShard)>,
     handles: &mut Vec<TaskHandle>,
-) {
+) -> Result<(), String> {
     let (Some(membership), Some(advertise)) = (&startup.cfg.membership, &startup.advertise) else {
-        return;
+        return Ok(());
     };
     let mut by_collection: BTreeMap<String, Vec<ServedShard>> = BTreeMap::new();
     for (collection, shard) in served {
@@ -203,11 +203,12 @@ pub(super) fn start_agents(
             collection,
             membership.data_dir.display()
         );
-        for handle in agent.start(startup.shutdown_rx.clone()) {
+        for handle in agent.start(startup.shutdown_rx.clone())? {
             handles.push(tokio::spawn(async move {
                 let _ = handle.await;
                 Ok(())
             }));
         }
     }
+    Ok(())
 }
