@@ -220,7 +220,9 @@ impl NodeServiceImpl {
             {
                 return Err("publication changes the current mapped binding".into());
             }
-            let guard = write_shard(&self.state);
+            let guard = self
+                .write_in_stream()
+                .map_err(|status| status.to_string())?;
             self.check_segment_publication(&guard, expected, catalog_epoch)
                 .map_err(|status| status.to_string())?;
             prepared_commit = true;

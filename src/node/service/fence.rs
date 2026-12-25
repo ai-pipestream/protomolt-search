@@ -5,9 +5,18 @@ use std::sync::RwLockWriteGuard;
 use crate::node::*;
 use crate::replication_wire::REPLICA_WRITE_METADATA;
 
+/// What keeps writes out of a shard. A write goes in when both let it.
+#[derive(Clone, Default)]
+pub(in crate::node) struct IngestFences {
+    raised: Option<IngestFence>,
+    /// Why clients stay out of a shard that is a copy now. It is one also
+    /// while another fence is up, and after that one is gone.
+    copy: Option<String>,
+}
+
 /// Why a shard refuses writes, and what it still takes.
 #[derive(Clone)]
-pub(in crate::node) struct IngestFence {
+struct IngestFence {
     reason: String,
     lets_in: LetsIn,
 }
@@ -17,8 +26,6 @@ enum LetsIn {
     Nothing,
     /// What the last row still waits for.
     OpenRow,
-    /// What a replica gets from its primary.
-    Primary,
 }
 
 /// What a write brings, as far as a fence goes by it.
@@ -33,27 +40,42 @@ pub(in crate::node) enum Brings {
     Other,
 }
 
-impl IngestFence {
-    /// Whether the fence ends a stream that was open before it. A split waits
-    /// for such a stream and hands on what it brings. Nobody does that for a
-    /// replica, and its primary never gets the rows.
-    fn ends_stream_of(&self, brings: Brings) -> bool {
-        matches!(self.lets_in, LetsIn::Primary) && !matches!(brings, Brings::Replay)
+impl IngestFences {
+    /// A shard has one fence besides that of a copy, and the last one counts.
+    fn raise(&mut self, reason: String, lets_in: LetsIn) {
+        self.lift(&reason);
+        self.raised = Some(IngestFence { reason, lets_in });
     }
 
-    fn refusal(&self) -> Status {
-        let copy = match self.lets_in {
-            LetsIn::Primary => {
-                ". This node holds a copy of the shard now. A copy takes only what its primary \
-                 has, from a sender that may replay a log"
-            }
-            LetsIn::Nothing | LetsIn::OpenRow => "",
-        };
-        Status::failed_precondition(format!(
-            "ingest is fenced on this shard: {}{copy}",
-            self.reason
-        ))
+    fn close_for_clients(&mut self, reason: String) {
+        self.lift(&reason);
+        self.copy = Some(reason);
     }
+
+    /// Whether a fence with `reason` was up.
+    fn lift(&mut self, reason: &str) -> bool {
+        let raised = self.raised.take_if(|fence| fence.reason == reason);
+        let copy = self.copy.take_if(|copy| copy == reason);
+        raised.is_some() || copy.is_some()
+    }
+
+    /// Refuse what a copy does not take: all that is not from its primary.
+    /// This also ends a stream that was open before. A split waits for such a
+    /// stream and hands on what it brings. Nobody does that for a replica, and
+    /// its primary never gets the rows.
+    fn check_as_copy(&self, brings: Brings) -> Result<(), Status> {
+        match (&self.copy, brings) {
+            (None, _) | (_, Brings::Replay | Brings::Image) => Ok(()),
+            (Some(reason), _) => Err(refusal(&format!(
+                "{reason}. This node holds a copy of the shard now. A copy takes only what its \
+                 primary has, from a sender that may replay a log"
+            ))),
+        }
+    }
+}
+
+fn refusal(why: &str) -> Status {
+    Status::failed_precondition(format!("ingest is fenced on this shard: {why}"))
 }
 
 impl NodeServiceImpl {
@@ -75,47 +97,39 @@ impl NodeServiceImpl {
     }
 
     /// Keep a shard closed for `reason` that is a replica now: what its
-    /// catch-up sends ([`REPLICA_WRITE_METADATA`]) and a snapshot are let in.
+    /// catch-up sends ([`REPLICA_WRITE_METADATA`]) and a snapshot are let in,
+    /// unless a fence that is up for another reason keeps them out.
     /// What a client sends would be in this copy alone, also in a stream that
-    /// is open already, and that ends. A fence that is up for another reason
-    /// stays as it is.
+    /// is open already, and that ends. Each row is in the shard before this
+    /// returns, or refused.
     pub fn fence_clients(&self, reason: String) {
-        self.ingest_fence.send_if_modified(|fence| {
-            let closes = fence.as_ref().is_none_or(|fence| fence.reason == reason);
-            if closes {
-                *fence = Some(IngestFence {
-                    reason,
-                    lets_in: LetsIn::Primary,
-                });
-            }
-            closes
-        });
+        // The agent asks again on every tick, and searches would wait each
+        // time for a lock that waits for the ones before them.
+        if self.ingest_fence.borrow().copy.as_ref() == Some(&reason) {
+            return;
+        }
+        let _between_rows = self.write_awaited();
+        self.ingest_fence
+            .send_modify(|fences| fences.close_for_clients(reason));
     }
 
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {
-        let fence = IngestFence { reason, lets_in };
-        self.ingest_fence.send_replace(Some(fence));
+        self.ingest_fence
+            .send_modify(|fences| fences.raise(reason, lets_in));
     }
 
     /// Take back the fence raised with `reason`. One that was raised since
     /// for another reason stays.
     pub fn lift_ingest_fence(&self, reason: &str) {
-        self.ingest_fence.send_if_modified(|fence| {
-            let lifts = fence.as_ref().is_some_and(|fence| fence.reason == reason);
-            if lifts {
-                *fence = None;
-            }
-            lifts
-        });
+        self.ingest_fence
+            .send_if_modified(|fences| fences.lift(reason));
     }
 
-    /// The fence reason, when the shard is fenced.
+    /// The fence reason, when the shard is fenced. That of a copy comes last,
+    /// because the other one keeps out more.
     pub fn ingest_fence(&self) -> Option<String> {
-        self.raised_fence().map(|fence| fence.reason)
-    }
-
-    fn raised_fence(&self) -> Option<IngestFence> {
-        self.ingest_fence.borrow().clone()
+        let fences = self.ingest_fence.borrow().clone();
+        fences.raised.map(|fence| fence.reason).or(fences.copy)
     }
 
     /// Refuse a write to a fenced shard.
@@ -130,17 +144,18 @@ impl NodeServiceImpl {
 
     /// [`Self::check_ingest_fence`] for a write that a fence can let in.
     pub(in crate::node) fn check_fence_for(&self, brings: Brings) -> Result<(), Status> {
-        let Some(fence) = self.raised_fence() else {
+        let fences = self.ingest_fence.borrow().clone();
+        fences.check_as_copy(brings)?;
+        let Some(fence) = fences.raised else {
             return Ok(());
         };
         let passes = match (fence.lets_in, brings) {
             (LetsIn::OpenRow, Brings::Part(part)) => self.awaited_part() == Some(part),
-            (LetsIn::Primary, Brings::Replay | Brings::Image) => true,
             _ => false,
         };
         match passes {
             true => Ok(()),
-            false => Err(fence.refusal()),
+            false => Err(refusal(&fence.reason)),
         }
     }
 
@@ -159,7 +174,7 @@ impl NodeServiceImpl {
         &self,
         brings: Brings,
     ) -> Result<RwLockWriteGuard<'_, ShardState>, Status> {
-        let guard = self.write_awaited()?;
+        let guard = self.write_awaited();
         self.check_fence_for(brings)?;
         Ok(guard)
     }
@@ -169,16 +184,13 @@ impl NodeServiceImpl {
     pub(in crate::node) fn write_in_stream(
         &self,
     ) -> Result<RwLockWriteGuard<'_, ShardState>, Status> {
-        let guard = self.write_awaited()?;
+        let guard = self.write_awaited();
         self.check_stream_goes_on()?;
         Ok(guard)
     }
 
     fn check_stream_goes_on(&self) -> Result<(), Status> {
-        match self.raised_fence() {
-            Some(fence) if fence.ends_stream_of(self.stream_brings) => Err(fence.refusal()),
-            _ => Ok(()),
-        }
+        self.ingest_fence.borrow().check_as_copy(self.stream_brings)
     }
 
     /// This node for one stream, which brings `brings`.
@@ -197,11 +209,14 @@ impl NodeServiceImpl {
         &self,
         served: impl std::future::Future<Output = Result<T, Status>>,
     ) -> Result<T, Status> {
-        tokio::select! {
+        let answer = tokio::select! {
             biased;
             refused = self.end_of_stream() => Err(refused),
             answer = served => answer,
-        }
+        }?;
+        // The shard can have become a copy while `served` came to its end.
+        self.check_stream_goes_on()?;
+        Ok(answer)
     }
 
     async fn end_of_stream(&self) -> Status {
@@ -214,13 +229,13 @@ impl NodeServiceImpl {
         }
     }
 
-    fn write_awaited(&self) -> Result<RwLockWriteGuard<'_, ShardState>, Status> {
+    fn write_awaited(&self) -> RwLockWriteGuard<'_, ShardState> {
         #[cfg(test)]
         if let Some(path) = self.config.index_path.as_deref() {
             use crate::compaction::segment_staging_hook::{run_in_call, Point};
-            run_in_call(Point::ShardAwaited, self, path)?;
+            run_in_call(Point::ShardAwaited, self, path).unwrap();
         }
-        Ok(write_shard(&self.state))
+        write_shard(&self.state)
     }
 
     /// Claim the single-writer ingest gate, or refuse the stream.
