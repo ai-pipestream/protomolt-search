@@ -84,6 +84,15 @@ impl OpenedSegmentSet {
         self.segments[i].vector.as_deref()
     }
 
+    /// How many rows are in documents-only segments.
+    pub fn rows_without_vectors(&self) -> u64 {
+        let segments = self.segments.iter();
+        segments
+            .filter(|segment| segment.vector.is_none())
+            .map(|segment| segment.metadata.rows)
+            .sum()
+    }
+
     pub(crate) fn vector_arc(&self, i: usize) -> Option<&Arc<VectorIndex>> {
         self.segments[i].vector.as_ref()
     }

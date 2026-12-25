@@ -160,8 +160,14 @@ impl NodeServiceImpl {
         &self,
         request: Request<ConfigureVectorBackendRequest>,
     ) -> Result<Response<ConfigureVectorBackendResponse>, Status> {
-        let _mutation = self.mutation_gate.read().await;
-        let already_configured = self.apply_backend_config(request.into_inner())?;
+        let service = self.clone();
+        let mutation = self.mutation_gate.clone().read_owned().await;
+        let already_configured = tokio::task::spawn_blocking(move || {
+            let _mutation = mutation;
+            service.apply_backend_config(request.into_inner())
+        })
+        .await
+        .map_err(|e| Status::internal(format!("calibration task failed: {e}")))??;
         Ok(Response::new(ConfigureVectorBackendResponse {
             already_configured,
         }))

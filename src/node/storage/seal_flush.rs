@@ -56,17 +56,19 @@ pub(super) fn check_vectors_can_seal(guard: &ShardState) -> Result<(), Status> {
 }
 
 /// With no rows, no sealed image carries the provider state: persist the
-/// empty tail so reopening without WAL retains its dimension and
-/// calibration, including after full compaction.
-fn write_empty_tail(guard: &ShardState, vector_path: &Path) -> Result<(), Status> {
+/// empty tail, and the same over rows of documents alone, so a reopen
+/// retains its dimension and calibration, also after a compaction that
+/// left no row.
+fn write_empty_tail(guard: &mut ShardState, vector_path: &Path) -> Result<(), Status> {
+    let mut image = std::mem::take(&mut guard.empty_image);
     if let Some(provider) = persisted_provider(guard)? {
-        if provider.tail().is_empty() && guard.index.as_ref().is_some_and(VectorIndex::is_empty) {
-            provider
-                .tail()
-                .write(vector_path)
-                .map_err(|e| Status::internal(format!("write {}: {e}", vector_path.display())))?;
+        let set = provider.snapshot();
+        let sealed_vectors = (0..set.len()).any(|i| set.vector(i).is_some());
+        if provider.tail().is_empty() && !sealed_vectors {
+            image.keep(provider.tail(), vector_path)?;
         }
     }
+    guard.empty_image = image;
     Ok(())
 }
 
@@ -209,7 +211,7 @@ impl NodeServiceImpl {
         // covers them; the check then sees the store the shard serves.
         adopt_sealed_exact_vectors(&mut guard)?;
         check_exact_sidecar_shape(&guard)?;
-        write_empty_tail(&guard, &config_path)?;
+        write_empty_tail(&mut guard, &config_path)?;
         let (clear, rows) = (tail_is_clear(&guard), sealed_rows(&guard));
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
         refuse_a_stranded_tombstone(&guard, mode, acknowledged)?;

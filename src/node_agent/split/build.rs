@@ -131,6 +131,14 @@ impl NodeAgent {
             .source_cutoffs
             .first()
             .ok_or_else(|| "the split reported no source cutoff".to_string())?;
+        // The log can name a calibration that the source has lost to a restart.
+        // A child scores as its source does, so it starts without one then.
+        let source = super::node_health(&split.source.addr).await?;
+        if source.scoring_fingerprint.is_empty() {
+            for image in &built.images.children {
+                image.remove_empty_vector_image()?;
+            }
+        }
         let mut live_children = Vec::with_capacity(split.state.children.len());
         for (child, image) in split.state.children.iter().zip(&built.images.children) {
             let placed = self.place_split_child(child, image, split.action, &work);

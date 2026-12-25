@@ -253,11 +253,13 @@ impl StagedFiles {
     }
 
     /// The catalog holds copies of every staged file; remove the originals.
+    /// The image of a child without vectors is in no segment. It stays at
+    /// the index path, where a node takes the calibration from.
     fn remove(self, image: &ChildImage) -> Result<(), String> {
         let retained = image.multi_res_path.as_deref();
         let declaration = retained.map(crate::multi_res_storage::declaration_path);
         let files = [
-            Some(image.vector_path.as_path()),
+            (image.num_vectors > 0).then_some(image.vector_path.as_path()),
             Some(image.exact_vector_path.as_path()),
             Some(self.bm25.as_path()),
             Some(self.live.as_path()),
@@ -268,6 +270,18 @@ impl StagedFiles {
             remove_if_present(path)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "net")]
+impl ChildImage {
+    /// Remove the image that a child without vectors has at its index path. A
+    /// node that opens the child finds no calibration then.
+    pub(crate) fn remove_empty_vector_image(&self) -> Result<(), String> {
+        match self.num_vectors {
+            0 => remove_if_present(&self.vector_path),
+            _ => Ok(()),
+        }
     }
 }
 
