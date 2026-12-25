@@ -177,13 +177,15 @@ fn watch_peak(memory: &WriteMemory) -> (Arc<AtomicBool>, tokio::task::JoinHandle
 }
 
 /// A stream whose documents each fill the limit holds few of them at a time:
-/// it applies what it has in flight before it takes another.
+/// it applies what it has in flight before it takes another. The analysis
+/// answers no document before its session closes, so a stream that only
+/// waited for the answers would take in all of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_at_the_limit_applies_what_it_holds_first() {
     const WORDS: usize = 5_000;
     const ROWS: usize = 24;
     let dir = dir::tempdir("write-memory-settle");
-    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis_batching().await;
     let memory = WriteMemory::with_limit(100_000);
     let path = dir.join("shard.tv");
     let mut client = connect(config(Some(&path), &analysis, &memory)).await;
