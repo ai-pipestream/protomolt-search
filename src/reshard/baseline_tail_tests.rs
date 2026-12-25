@@ -113,6 +113,7 @@ impl Source {
         let vector = AddVectorsRequest {
             vectors: unit_vectors(1, DIM, row as u64),
             dim: DIM as u32,
+            embedding_model: crate::harness::TEST_MODEL.into(),
             ..Default::default()
         };
         self.client.add_vectors(keyed(vector, row)).await.unwrap();
