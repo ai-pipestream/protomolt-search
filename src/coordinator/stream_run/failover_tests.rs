@@ -382,3 +382,67 @@ async fn rows_pushed_out_just_before_a_failover_come_back() {
         vec![(QueryIssueReason::ReplicaFailover as i32, Some(1))]
     );
 }
+
+fn floors_told(requests: &mut mpsc::Receiver<StreamSearchRequest>) -> Vec<f32> {
+    std::iter::from_fn(|| requests.try_recv().ok())
+        .filter_map(|request| match request.payload {
+            Some(stream_search_request::Payload::FloorUpdate(update)) => Some(update.floor),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Batches that wait together raise the floor once, to where the last of
+/// them puts it, and never for more of them than there are shards.
+#[tokio::test]
+async fn batches_that_wait_together_share_one_floor() {
+    for (waiting, want) in [(1, vec![0.51]), (2, vec![0.52]), (3, vec![0.52, 0.53])] {
+        let coordinator = scoped(true);
+        let filters = RequestFilters::default();
+        let mut asked = query(&filters);
+        asked.k = 1;
+        let (mut run, mut shards) = two_shard_run(asked);
+        for (row, score) in (0..waiting).zip([0.51, 0.52, 0.53]) {
+            let reply = Ok(Some(one_row(row, score, b"doc")));
+            shards.replies.send((PRIMARY_OF_0, reply)).await.unwrap();
+        }
+        for _ in 0..waiting {
+            let inbound = run.fanout.next_inbound().await.unwrap();
+            run.inbound(&coordinator, inbound).unwrap();
+        }
+        let want: Vec<f32> = want.into_iter().map(f32::next_down).collect();
+        for requests in &mut shards.requests {
+            assert_eq!(floors_told(requests), want, "{waiting} batches");
+        }
+        assert_eq!(run.completion.floors_sent, want.len() as u64);
+        assert_eq!(Some(&run.completion.last_floor), want.last());
+    }
+}
+
+/// A floor held back while batches waited goes out before a shard's failure
+/// is weighed: the rows set aside then count as having pruned the others.
+#[tokio::test]
+async fn a_held_floor_goes_out_before_a_shard_fails() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let mut asked = query(&filters);
+    asked.k = 1;
+    let (mut run, mut shards) = two_shard_run(asked);
+    for (tag, reply) in [
+        (PRIMARY_OF_1, Ok(Some(one_row(7, 0.90, b"doc-a")))),
+        (PRIMARY_OF_0, Ok(Some(certified_scan(0)))),
+    ] {
+        shards.replies.send((tag, reply)).await.unwrap();
+    }
+    let inbound = run.fanout.next_inbound().await.unwrap();
+    run.inbound(&coordinator, inbound).unwrap();
+    assert!(floors_told(&mut shards.requests[1]).is_empty(), "held back");
+    let inbound = run.fanout.next_inbound().await.unwrap();
+    run.inbound(&coordinator, inbound).unwrap();
+    assert_eq!(
+        floors_told(&mut shards.requests[1]),
+        vec![0.90_f32.next_down()]
+    );
+    fail_over_shard_1(&mut run);
+    assert!(run.completion.pruned_with[1]);
+}

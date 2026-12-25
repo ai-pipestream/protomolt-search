@@ -12,7 +12,7 @@ use crate::vector::{
 use super::distance::prefetch;
 use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
-use super::stream_hook::{LocalTop, StreamHook};
+use super::stream_hook::StreamHook;
 use super::{HnswIndex, HNSW};
 
 /// Rows the enumerate regime streams between polls of the control.
@@ -392,7 +392,7 @@ impl HnswIndex {
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 deferred.walks.push(scratch.suspended.take());
                 hook.flush();
-                local_kth = hook.local.as_ref().and_then(LocalTop::kth);
+                local_kth = hook.local_kth();
                 totals.absorb(&outcome, hook.emitted);
                 if !outcome.completed || hook.stopped {
                     stopped = true;
