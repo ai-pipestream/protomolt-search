@@ -172,18 +172,17 @@ impl LiveClamp {
     }
 }
 
-/// Trial: the room a widening walk keeps past the rows it found above the
-/// shared floor, as a share of them, when that is more than its margin
-/// (`PROTOMOLT_TRIAL_SHARE_FIRST_GROW`, default 0). Rows pruned while the
-/// walk was narrower are not found again, so the room has to be there
-/// before they are reached.
+/// The room a widening walk keeps past the rows it found above the shared
+/// floor, as a multiple of them, when that is more than its margin: 1, so
+/// a busy shard keeps a beam twice the rows it found.
+/// `PROTOMOLT_TRIAL_SHARE_FIRST_GROW` overrides it for measurement.
 fn grow_ratio() -> f64 {
     static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *G.get_or_init(|| {
         std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_GROW")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0)
+            .unwrap_or(1.0)
     })
 }
 
