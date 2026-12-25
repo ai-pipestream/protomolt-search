@@ -13,12 +13,16 @@ fn key_of(row: u64) -> Vec<u8> {
     format!("{row} of the cases").into_bytes()
 }
 
-fn document(row: u64) -> AddDocumentsRequest {
+pub(super) fn document(row: u64) -> AddDocumentsRequest {
     AddDocumentsRequest {
         text: format!("document {row}"),
         analysis: Some(body_spec()),
         ..Default::default()
     }
+}
+
+pub(super) fn vector(row: u64) -> AddVectorsRequest {
+    AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32)
 }
 
 pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
@@ -27,17 +31,19 @@ pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), to
 }
 
 pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
-    let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32);
-    let request = keyed(vec![vector], &[key_of(row)]);
+    let request = keyed(vec![vector(row)], &[key_of(row)]);
     client.add_vectors(request).await.map(|_| ())
 }
 
-/// Delete a row, and replace another one.
-pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
+pub(super) async fn delete_a_row(client: &mut Client) -> Result<(), tonic::Status> {
     let delete = DeleteDocumentsRequest {
         doc_ids: vec![0],
         ..Default::default()
     };
+    client.delete_documents(delete).await.map(|_| ())
+}
+
+pub(super) async fn replace_a_row(client: &mut Client) -> Result<(), tonic::Status> {
     let replace = CommitReplacementsRequest {
         replacements: vec![Replacement {
             old_doc_id: 1,
@@ -45,9 +51,14 @@ pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::S
         }],
         ..Default::default()
     };
+    client.commit_replacements(replace).await.map(|_| ())
+}
+
+/// Delete a row, and replace another one.
+pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
     [
-        client.delete_documents(delete).await.map(|_| ()),
-        client.commit_replacements(replace).await.map(|_| ()),
+        delete_a_row(&mut client).await,
+        replace_a_row(&mut client).await,
     ]
 }
 

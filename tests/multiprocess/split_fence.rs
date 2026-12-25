@@ -52,11 +52,17 @@ fn member_args(port: u16, dir: &Path) -> Vec<String> {
         "--shard-id=s0".to_string(),
         "--hash-lo=0".to_string(),
         format!("--hash-hi={}", u64::MAX),
+    ]);
+    args.extend(membership_args(dir));
+    args
+}
+
+fn membership_args(dir: &Path) -> [String; 3] {
+    [
         "--node-id=a".to_string(),
         "--control-addr=http://127.0.0.1:1".to_string(),
         format!("--data-dir={}", dir.join("data").display()),
-    ]);
-    args
+    ]
 }
 
 async fn write_a_row(addr: &str) -> Result<(), tonic::Status> {
@@ -109,4 +115,49 @@ async fn a_configured_shard_that_was_split_starts_closed_and_readable() {
         assert_eq!(after, before, "{}", left.name);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The process opens its shards one after the other, and starts its agent after
+/// the last. The second shard here never opens, so only what comes before the
+/// listener of the first one can have closed that one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_that_was_split_is_closed_before_it_listens() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("split_listens_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [fenced, _] = LEFT;
+    (fenced.write)(&dir.join("data"));
+    // Whoever reads a pipe waits for somebody who writes into it.
+    let pipe = dir.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let shard = |id: &str, port: u16, slot_offset: u64, index: &Path| {
+        format!(
+            "[[shards]]\nshard_id = \"{id}\"\nlisten = \"127.0.0.1:{port}\"\n\
+             slot_offset = {slot_offset}\nindex = \"{}\"\n",
+            index.display()
+        )
+    };
+    let port = free_port();
+    let shards = [
+        shard("s0", port, 0, &dir.join("s0.tv")),
+        shard("s1", free_port(), 1 << 20, &pipe),
+    ];
+    let config = dir.join("node.toml");
+    std::fs::write(&config, shards.concat()).unwrap();
+    // What describes a single shard would take the place of the two.
+    let of_one_shard = ["--node-listen=", "--index=", "--slot-offset="];
+    let mut args = node_args(port, &pipe, 0);
+    args.retain(|arg| !of_one_shard.iter().any(|name| arg.starts_with(name)));
+    args.push(format!("--config={}", config.display()));
+    args.extend(membership_args(&dir));
+
+    let _process = Proc::spawn(&args);
+    let node = format!("127.0.0.1:{port}");
+    wait_ready(&node).await;
+    let refused = write_a_row(&format!("http://{node}")).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains(fenced.named), "{refused}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

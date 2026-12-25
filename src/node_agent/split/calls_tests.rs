@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use super::fence::assert_fenced;
-use super::open_row::{add_document, add_vector, delete_both_ways, Client};
+use super::open_row::{add_document, add_vector, delete_a_row, replace_a_row, Client};
 use super::*;
+use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
@@ -95,7 +96,7 @@ async fn send(client: &mut Client, call: &str, image: &str) -> Result<(), tonic:
             };
             client.apply_wal_binding(binding).await.map(|_| ())
         }
-        "CommitReplacements" => delete_both_ways(client.clone()).await[1].clone(),
+        "CommitReplacements" => replace_a_row(client).await,
         "CompactShard" => {
             let compact = CompactShardRequest::default();
             client.compact_shard(compact).await.map(|_| ())
@@ -105,7 +106,7 @@ async fn send(client: &mut Client, call: &str, image: &str) -> Result<(), tonic:
             let backend = embedded_backend_request(DIM, 4, &shift, &scale);
             client.configure_vector_backend(backend).await.map(|_| ())
         }
-        "DeleteDocuments" => delete_both_ways(client.clone()).await[0].clone(),
+        "DeleteDocuments" => delete_a_row(client).await,
         "IngestMapped" => client
             .ingest_mapped(tokio_stream::empty())
             .await
@@ -144,6 +145,9 @@ async fn a_fenced_shard_refuses_every_write() {
         let before = client.health(HealthRequest {}).await.unwrap();
         for call in WRITES {
             let answer = send(&mut client, call, &image).await;
+            let refused = answer.as_ref().err().map(tonic::Status::message);
+            let as_a_copy = refused.is_some_and(|why| why.contains("holds a copy"));
+            assert!(!as_a_copy, "{call}: {refused:?}");
             assert_fenced(answer, &format!("{call} on a {fence} shard"));
         }
         // It is the primary, so nobody has anything to bring it.
@@ -154,6 +158,26 @@ async fn a_fenced_shard_refuses_every_write() {
         );
         let after = client.health(HealthRequest {}).await.unwrap();
         assert_eq!(after.into_inner(), before.into_inner(), "{fence}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// A write outside a stream can wait for the shard while the fence goes up. If
+/// it had asked for the fence before, it would be in the source alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_that_waited_for_the_shard_meets_the_fence() {
+    for call in ["ApplyWalBinding", "CommitReplacements", "DeleteDocuments"] {
+        let dir = directory(&format!("waiting-{call}"));
+        let served = source(&dir).await;
+        let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
+        let before = client.health(HealthRequest {}).await.unwrap();
+        install_at(Point::ShardAwaited, dir.join("source"), |node| {
+            node.fence_ingest("it moves".to_string());
+            Ok(())
+        });
+        assert_fenced(send(&mut client, call, "").await, call);
+        let after = client.health(HealthRequest {}).await.unwrap();
+        assert_eq!(after.into_inner(), before.into_inner(), "{call}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -175,10 +199,14 @@ async fn a_replica_that_is_closed_for_clients_refuses_what_they_send() {
     served.node.fence_clients("it moves".to_string());
     for call in WRITES {
         let answer = send(&mut client, call, &image).await;
-        match call {
-            "InstallSnapshotFrom" => answer.unwrap(),
-            _ => assert_fenced(answer, call),
+        if call == "InstallSnapshotFrom" {
+            answer.unwrap();
+            continue;
         }
+        let refused = answer.as_ref().err().map(tonic::Status::message);
+        let names_it = refused.is_some_and(|why| why.contains("holds a copy"));
+        assert!(names_it, "{call}: {refused:?}");
+        assert_fenced(answer, call);
     }
     served.node.lift_ingest_fence("it moves");
     served.node.fence_ingest("a publication failed".to_string());

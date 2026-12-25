@@ -26,7 +26,10 @@ pub struct NodeServiceImpl {
     /// Ingest fence set by the node agent during shard split cutover so no
     /// append lands between final child catch-up and topology publication;
     /// fenced shards refuse ingest streams while continuing to serve queries.
-    pub(in crate::node) ingest_fence: Arc<std::sync::Mutex<Option<fence::IngestFence>>>,
+    pub(in crate::node) ingest_fence: Arc<tokio::sync::watch::Sender<Option<fence::IngestFence>>>,
+    /// What the stream brings that this handle serves, as far as a fence goes
+    /// by it.
+    pub(in crate::node) stream_brings: fence::Brings,
     pub(crate) config: NodeConfig,
     /// Bearer principals for public callers; cluster members use mTLS.
     pub(in crate::node) principals: Option<Arc<crate::security::Principals>>,
@@ -160,7 +163,8 @@ impl NodeServiceImpl {
             })),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
-            ingest_fence: Arc::new(std::sync::Mutex::new(None)),
+            ingest_fence: Arc::new(tokio::sync::watch::Sender::new(None)),
+            stream_brings: fence::Brings::Other,
             seal_lock: Arc::new(std::sync::Mutex::new(())),
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config,
