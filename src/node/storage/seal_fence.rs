@@ -30,6 +30,24 @@ pub(super) fn publish_binding(guard: &mut ShardState) -> Result<(), Status> {
         .map_err(Status::failed_precondition)
 }
 
+/// The model of the vectors this seal makes durable, which the catalog
+/// records in the same manifest as their segment. A shard with no vectors
+/// names none, so a keyword-only shard keeps opening without a name.
+pub(super) fn seal_embedding(
+    guard: &ShardState,
+) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+    let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
+    if vectors == 0 {
+        return Ok(None);
+    }
+    guard.stated_embedding()?.map(Some).ok_or_else(|| {
+        Status::failed_precondition(
+            "the shard holds vectors but states no embedding, so the seal cannot record \
+             which model made them",
+        )
+    })
+}
+
 /// Append the flush marker for the `sealed_rows` the catalog will hold
 /// once the tail being frozen publishes, under the lock that freezes it:
 /// every row record before the marker is then one of those rows. A log

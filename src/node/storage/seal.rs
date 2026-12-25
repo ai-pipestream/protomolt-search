@@ -61,6 +61,8 @@ pub(in crate::node) struct SealPlan {
     pub(in crate::node) segment_id: String,
     pub(in crate::node) generation: u64,
     pub(in crate::node) parents_colocated: bool,
+    /// The model of the vectors, recorded with the segment that adds them.
+    pub(in crate::node) embedding: Option<crate::pb::VectorEmbedding>,
 }
 
 impl SealPlan {
@@ -421,6 +423,7 @@ impl TailSealer {
             return Ok(None);
         }
         seal_fence::publish_binding(&mut guard)?;
+        let embedding = seal_fence::seal_embedding(&guard)?;
         let ShardState {
             bm25,
             index,
@@ -484,6 +487,7 @@ impl TailSealer {
             parents_colocated: shard
                 .frozen_parents_colocated()
                 .expect("the seal froze the tail above"),
+            embedding,
         };
         Ok(Some((plan, log)))
     }

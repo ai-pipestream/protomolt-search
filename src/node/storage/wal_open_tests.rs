@@ -74,6 +74,7 @@ fn shard_config(label: &str, slot_offset: u64) -> NodeConfig {
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
         slot_offset,
+        vector_embedding: crate::harness::test_embedding(DIM),
         ..Default::default()
     }
 }

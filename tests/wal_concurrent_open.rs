@@ -67,6 +67,7 @@ fn manifest() -> WalManifest {
         took_in: Vec::new(),
         made_from: None,
         first_log_id: String::new(),
+        vector_embedding: Vec::new(),
     }
 }
 

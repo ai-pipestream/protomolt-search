@@ -147,6 +147,59 @@ impl PreparedSegments {
         Ok(())
     }
 
+    /// The image's vectors must come from the embedding this shard states:
+    /// an image that records another, or holds vectors with no record, is
+    /// refused before anything is swapped.
+    pub(super) fn check_embedding(&self, guard: &ShardState) -> Result<(), Status> {
+        let set = self.shard.snapshot();
+        let stated = self.stated_after_install(guard)?;
+        let describe = |e: Option<&crate::pb::VectorEmbedding>| {
+            e.map_or_else(
+                || "no embedding".to_string(),
+                crate::mapped_vector::describe,
+            )
+        };
+        match (set.embedding(), stated) {
+            (Some(held), Some(stated)) if held == stated => Ok(()),
+            (Some(held), stated) => Err(Status::failed_precondition(format!(
+                "the snapshot holds vectors of {}, but this shard states {}; a snapshot installs \
+                 only on a shard of the same embedding",
+                crate::mapped_vector::describe(&held),
+                describe(stated.as_ref())
+            ))),
+            (None, stated) if set.holds_vectors() => Err(Status::failed_precondition(format!(
+                "the snapshot holds vectors but records no embedding, so which model made them \
+                 cannot be shown (this shard states {}); export it again from a rebuilt shard",
+                describe(stated.as_ref())
+            ))),
+            (None, _) => Ok(()),
+        }
+    }
+
+    /// The embedding the shard states once the image is in: the image's own
+    /// field binding replaces the shard's ([`Self::activate`] takes it over);
+    /// without one, the node's settings.
+    fn stated_after_install(
+        &self,
+        guard: &ShardState,
+    ) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+        let Some(stored) = self.shard.binding() else {
+            return Ok(guard.vector_embedding.clone());
+        };
+        let incoming =
+            crate::mapped_vector::decode(&stored.vector_binding, &stored.plan_fingerprint)
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "the snapshot's vector binding is invalid: {}",
+                        error.message()
+                    ))
+                })?;
+        match incoming {
+            Some(binding) => Ok(binding.embedding),
+            None => Ok(guard.vector_embedding.clone()),
+        }
+    }
+
     pub(super) fn check_provider(&self, guard: &ShardState) -> Result<(), Status> {
         let Some(incoming) = self.index.as_ref().map(VectorIndex::descriptor) else {
             return Ok(());

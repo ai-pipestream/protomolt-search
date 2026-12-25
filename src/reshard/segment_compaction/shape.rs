@@ -14,6 +14,9 @@ pub(super) struct CatalogShape {
     /// The vector field the segments record source spans under; empty
     /// when none records any.
     pub(super) vector_field: String,
+    /// The embedding the catalog records for its vectors, as canonical
+    /// protobuf bytes; empty when it records none.
+    pub(super) vector_embedding: Vec<u8>,
 }
 
 impl CatalogShape {
@@ -32,6 +35,10 @@ impl CatalogShape {
             dim,
             backend_config,
             vector_field: span_field(set)?,
+            vector_embedding: set
+                .embedding()
+                .map(|e| prost::Message::encode_to_vec(&e))
+                .unwrap_or_default(),
         })
     }
 }

@@ -271,6 +271,7 @@ impl Banded {
                 placement_tree: Some(std::sync::Arc::new(
                     PinnedLeaf::pin(&self.tree, "placement", child.code).unwrap(),
                 )),
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 ..Default::default()
             })
             .await;

@@ -124,10 +124,20 @@ impl<'a> CatalogPlacer<'a> {
                 root.display()
             ));
         }
+        let catalog = SegmentCatalog::open(&root)?;
+        let embedding = crate::reshard::child_catalog::source_embedding(
+            &build.plan.manifest,
+            build.plan.binding.as_ref(),
+        )?;
+        if let Some(embedding) = embedding {
+            catalog.publish_embedding(&embedding).map_err(|error| {
+                format!("child {index} ({}): publish embedding: {error}", child.leaf)
+            })?;
+        }
         Ok(Self {
             build,
             index,
-            catalog: SegmentCatalog::open(&root)?,
+            catalog,
             root,
             backend_kind,
             documents: 0,
@@ -241,6 +251,13 @@ impl<'a> CatalogPlacer<'a> {
                 "child {index} ({leaf}): the sealed segments hold {} documents, routing counted \
                  {placed}",
                 self.documents
+            ));
+        }
+        if self.vectors > 0 && self.catalog.snapshot().manifest().embedding.is_none() {
+            return Err(format!(
+                "child {index} ({leaf}) holds {} vectors, but the source log records no \
+                 embedding and no mapped binding names one; rebuild the source shard",
+                self.vectors
             ));
         }
         if let Some(column) = self.cut_column() {

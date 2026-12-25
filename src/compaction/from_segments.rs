@@ -344,6 +344,7 @@ impl NodeServiceImpl {
                 segments: staged.clone(),
                 partition_key: Some(pre.partition.clone()),
                 generation_declaration: pre.set.manifest().generation_declaration.clone(),
+                embedding: pre.set.manifest().embedding.clone(),
                 ..Default::default()
             }
             .with_binding(build.binding.as_ref())

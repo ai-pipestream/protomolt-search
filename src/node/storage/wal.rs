@@ -109,6 +109,11 @@ pub(crate) fn wal_manifest(
             .unwrap_or_default(),
         columns: Some(wal::ColumnTable::of_config(config)),
         vector_field: config.vector_field.clone(),
+        vector_embedding: config
+            .vector_embedding
+            .as_ref()
+            .map(prost::Message::encode_to_vec)
+            .unwrap_or_default(),
     }
 }
 
@@ -240,6 +245,7 @@ pub(in crate::node) fn open_wal(
             m.columns = fresh.columns.clone();
         }
     });
+    settle_embedding(&mut writer, &fresh, vector_tip)?;
     if writer.manifest().bucket_count != config.wal_buckets {
         eprintln!(
             "wal: --wal-buckets={} ignored; the existing log at {} has bucket_count={}",
@@ -258,6 +264,39 @@ pub(in crate::node) fn open_wal(
         .map_err(|e| format!("complete WAL at {}: {e}", dir.display()))?;
     eprintln!("wal: logging to {}", writer.dir().display());
     Ok(Some(writer))
+}
+
+/// The log records the embedding its vectors come from. The open cut the
+/// log back to the rows the catalog seals, so a shard that seals no
+/// vector holds no vector record: its log takes the embedding the node
+/// states now, whatever an earlier open recorded. A log with vectors
+/// keeps its record, and one this node states differently is refused.
+fn settle_embedding(
+    writer: &mut WalWriter,
+    fresh: &wal::WalManifest,
+    vector_tip: u64,
+) -> Result<(), String> {
+    let held = &writer.manifest().vector_embedding;
+    if *held == fresh.vector_embedding {
+        return Ok(());
+    }
+    if vector_tip == 0 {
+        return writer
+            .restate_embedding(fresh.vector_embedding.clone())
+            .map_err(|e| format!("record the embedding in {}: {e}", writer.dir().display()));
+    }
+    if held.is_empty() || fresh.vector_embedding.is_empty() {
+        // The catalog's record decides at open (open_embedding.rs); a log
+        // from before the record names none.
+        return Ok(());
+    }
+    Err(format!(
+        "WAL at {}: the log's vectors came from {}, but this node states {}; correct the \
+         --vector-embedding-* settings to the log's embedding, or rebuild the shard",
+        writer.dir().display(),
+        wal::describe_embedding(held),
+        wal::describe_embedding(&fresh.vector_embedding)
+    ))
 }
 
 /// Log `op`, or degrade the shard to unlogged if the append fails.
