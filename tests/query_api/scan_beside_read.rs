@@ -35,7 +35,7 @@ fn told(answer: Result<SearchResponse, tonic::Status>) -> String {
         Err(error) => format!("{:?}: {}", error.code(), error.message()),
         Ok(answer) => {
             let rows = answer.hits.iter().map(|hit| (hit.vector_id, hit.score));
-            let issues = answer.issues.iter().map(|one| (one.reason, one.shard));
+            let issues = answer.issues.iter().map(|one| (one.reason, one.shard, one.rows_retained));
             format!(
                 "{} {:?} {:?} {:?}",
                 answer.status,
@@ -133,6 +133,29 @@ async fn a_shard_known_to_fail_is_read_before_it_is_searched() {
         // The first of them had its scan out already and ran it again.
         assert_eq!(asked, [2, 1], "{scan}");
     }
+}
+
+/// The scan of a shard breaks after its rows came, and then the read of that
+/// shard fails too: the answer must not count rows of the dropped scan.
+#[tokio::test(start_paused = true)]
+async fn a_scan_dropped_for_the_read_leaves_nothing_in_the_answer() {
+    let fleet = FaultyFleet::start().await;
+    let mut answers = Vec::new();
+    for known in [false, true] {
+        let coordinator = fleet.coordinator().with_stream_search(true);
+        if known {
+            search(&coordinator, &fleet).await.unwrap();
+        }
+        let scans = fleet.shard_0_calls.calls("StreamSearch");
+        let late = std::time::Duration::from_millis(u64::from(SHARD_TIMEOUT_MS) / 4);
+        fleet.faults.rows_then_fail(Code::Unavailable);
+        fleet.faults.refuse_late(READ, late, Code::Unavailable);
+        answers.push(told(search(&coordinator, &fleet).await));
+        fleet.faults.heal();
+        let scans = fleet.shard_0_calls.calls("StreamSearch") - scans;
+        assert_eq!(scans, 1 + usize::from(known), "known {known}");
+    }
+    assert_eq!(answers[0], answers[1]);
 }
 
 #[tokio::test(start_paused = true)]
