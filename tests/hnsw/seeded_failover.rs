@@ -52,6 +52,11 @@ struct Copies {
 }
 
 async fn start() -> Copies {
+    start_with(false).await
+}
+
+/// [`start`], or with the two copies of shard 1 in each other's place.
+async fn start_with(swapped: bool) -> Copies {
     let corpus = unit_vectors(2 * ROWS, fixtures::DIM, 0x05EE_DFA1);
     let (shard_0, shard_1) = corpus.split_at(ROWS * fixtures::DIM);
     let reversed: Vec<f32> = (shard_1.chunks(fixtures::DIM).rev())
@@ -59,8 +64,13 @@ async fn start() -> Copies {
         .copied()
         .collect();
     let (addr_0, _, handle_0) = serve(shard_0, 0).await;
-    let (addr_1, primary, handle_1) = serve(shard_1, 1).await;
-    let (addr_2, replica, handle_2) = serve(&reversed, 1).await;
+    let (first, second) = if swapped {
+        (reversed.as_slice(), shard_1)
+    } else {
+        (shard_1, reversed.as_slice())
+    };
+    let (addr_1, primary, handle_1) = serve(first, 1).await;
+    let (addr_2, replica, handle_2) = serve(second, 1).await;
     let alone = CoordinatorServiceImpl::new(vec![addr_0, addr_1])
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let query = unit_vectors(1, fixtures::DIM, 0x5EED_FA17);
@@ -357,7 +367,8 @@ async fn a_racing_replica_that_wins_and_breaks_costs_an_unseeded_search_no_row()
 /// also for a request that refuses a partial one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_primary_that_breaks_at_its_summary_costs_an_unseeded_search_no_row() {
-    let copies = start().await;
+    // The graph of the rows in their own order is the one that misses some.
+    let copies = start_with(true).await;
     let ask = |k: u32, vector: Vec<f32>, strict: bool| {
         let request = SearchRequest {
             field: "vector".into(),
