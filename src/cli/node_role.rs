@@ -196,8 +196,17 @@ mod tests {
         ];
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let cfg = pipestream_search::config::parse(&args).unwrap();
-        let scans = ScanMemory::default();
-        let of_shard = || shard_node_config(&cfg, &cfg.shards[0], &scans, None).stream_backlog;
+        let startup = Startup {
+            cfg: &cfg,
+            phrase_index: None,
+            turbo_handshake: None,
+            shutdown_rx: tokio::sync::watch::channel(false).1,
+            advertise: None,
+            flush_notify: Arc::default(),
+            scan_memory: Default::default(),
+            write_memory: Default::default(),
+        };
+        let of_shard = || shard_node_config(&startup, &cfg.shards[0]).stream_backlog;
         assert_eq!(of_shard().limit(), 7 * 1024 * 1024);
         assert!(of_shard() == of_shard() && of_shard() == cfg.stream_backlog);
         assert!(of_shard() != Default::default());

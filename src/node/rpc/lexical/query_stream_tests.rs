@@ -216,6 +216,34 @@ fn the_hook_answers_the_last_floor_after_the_leg_closed() {
     assert_eq!(hook(None), Some(0.75));
 }
 
+/// A k-th best at or under the shared floor raises nobody's, so it stays
+/// here; the first one over it goes out.
+#[test]
+fn a_kth_best_the_shared_floor_beats_is_not_sent() {
+    let (tx, mut rx) = backlog(&StreamBacklog::default());
+    let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
+    let own_floor = no_floor();
+    let mut hook = floor_hook(
+        &shard(3),
+        tx,
+        Arc::default(),
+        floor_rx,
+        Arc::clone(&own_floor),
+    );
+    hook(Some(0.5));
+    let raise = |floor| Some(Outbound::FloorUpdate(FloorUpdate { floor }));
+    assert_eq!(rx.try_recv().unwrap().unwrap().payload, raise(0.5));
+
+    floor_tx.send(2.0).unwrap();
+    assert_eq!(hook(Some(1.0)), Some(2.0));
+    // The rows that wait here go by the shard's own floor, sent or not.
+    assert_eq!(f32::from_bits(own_floor.load(AtomicOrdering::Acquire)), 1.0);
+    assert_eq!(hook(Some(2.0)), Some(2.0));
+    assert!(rx.try_recv().is_none(), "nothing the coordinator can use");
+    assert_eq!(hook(Some(2.5)), Some(2.0));
+    assert_eq!(rx.try_recv().unwrap().unwrap().payload, raise(2.5));
+}
+
 /// Matching rows, and a `k`, for more than three candidate batches. Over a leg
 /// that holds the scan while one message is unread, it cannot send the third
 /// until the test has taken the second, and it offers nothing after the poll
