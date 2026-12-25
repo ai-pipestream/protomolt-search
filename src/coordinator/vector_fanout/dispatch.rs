@@ -182,6 +182,8 @@ pub(in crate::coordinator) struct ShardDispatch {
     pub(super) answered_by: AnsweredBy,
     /// The stage the shards' answers and losses report under.
     stage: QueryStage,
+    /// Per shard, the beam `SearchRequest.shard_beam_multiple` gave it.
+    beams: Vec<Option<u32>>,
 }
 
 impl ShardDispatch {
@@ -234,11 +236,52 @@ impl ShardDispatch {
             alone.0.extend(under_the_other_copy);
             return Ok(None);
         }
+        if let Some(top) = top {
+            self.report_full_beams(coordinator, &answered, top);
+        }
         let mut done = Vec::with_capacity(answered.len());
         for (shard, elapsed, reply) in answered {
             done.push(self.accept(coordinator, shard, elapsed, reply)?);
         }
         Ok(Some(done))
+    }
+
+    /// Report every shard that walked a beam narrower than `top`, returned
+    /// a reply as long as that beam, and whose lowest row still made the
+    /// best `top` of the pass: rows of the best `top` past its beam may be
+    /// missing. When the pass has fewer than `top` rows, every row made it.
+    fn report_full_beams(
+        &self,
+        coordinator: &CoordinatorServiceImpl,
+        answered: &[(u32, Duration, hedge::ShardAnswered)],
+        top: usize,
+    ) {
+        if self.beams.iter().all(Option::is_none) {
+            return;
+        }
+        let lists = answered.iter().map(|(shard, _, answer)| {
+            let rows = answer.done.hits.iter();
+            (*shard, rows.map(|hit| (hit.vector_id, hit.score)).collect())
+        });
+        let best = crate::merge::merge_topk(lists, top);
+        let last_kept = match best.last() {
+            Some(hit) if best.len() == top => hit.score,
+            _ => f32::NEG_INFINITY,
+        };
+        for (shard, _, answer) in answered {
+            let Some(beam) = self.beams.get(*shard as usize).copied().flatten() else {
+                continue;
+            };
+            let rows = &answer.done.hits;
+            let full = rows.len() >= beam as usize && rows.len() < top;
+            let lowest = rows
+                .iter()
+                .map(|hit| hit.score)
+                .fold(f32::INFINITY, f32::min);
+            if full && lowest >= last_kept {
+                coordinator.shard_beam_full(*shard as usize, self.stage, beam, rows.len());
+            }
+        }
     }
 
     /// Merge one answer's filter flags and report it to the request.
@@ -359,6 +402,9 @@ impl CoordinatorServiceImpl {
             terms: self.fanout_terms(),
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
+        let beams = (0..n_nodes as u32)
+            .map(|shard| shard_beam(shard, &ctx))
+            .collect();
         let raised = Arc::clone(&ctx.raised);
         let known = Self::filter_known(filters, mask);
         // A shard the request already goes on without answers nothing, so
@@ -396,6 +442,7 @@ impl CoordinatorServiceImpl {
             dropped: DroppedPasses::default(),
             answered_by: AnsweredBy::new(),
             stage: ask.stage,
+            beams,
         })
     }
 

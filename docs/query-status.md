@@ -53,6 +53,7 @@ BM25 rounds fail.
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
 | `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
+| `SHARD_BEAM_FULL` | yes | A request set `shard_beam_multiple`, and a shard asked for a beam narrower than `k` returned all of it, with its lowest row still in the answer. The shard may hold more of the best `k` than one reply of its beam carries, as when the closest rows sit together on one shard. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |

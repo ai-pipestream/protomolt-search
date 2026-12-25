@@ -1652,7 +1652,8 @@ message StartShardSearch {
   // names the rows that have gone since (`rows_retired`). Empty asks nothing.
   bytes rows_since = 26;
   // The candidates this shard's graph walk asks for in place of k, from
-  // SearchRequest.shard_beam_multiple; the walk still returns at most k rows.
+  // SearchRequest.shard_beam_multiple. The shard returns at most the rows of
+  // its final beam, this many plus the index's spare, and never more than k.
   optional uint32 shard_beam = 40;
 }
 
@@ -2671,8 +2672,11 @@ message SearchRequest {
   optional float share_first_lambda = 40;
   optional float share_first_spare = 41;
   // Trial: each shard walks a beam of shard_beam_multiple * k * its share
-  // of the rows (plus the graph's own spare) and returns at most k rows,
-  // with no cutoff. Refused with floor_prune = true.
+  // of the rows (plus the graph's own spare), with no cutoff, and returns
+  // the rows of that final beam, never more than k. Where that beam is
+  // narrower than k, a shard holding more of the best k than its beam loses
+  // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
+  // Refused with floor_prune = true.
   optional float shard_beam_multiple = 42;
 }
 
