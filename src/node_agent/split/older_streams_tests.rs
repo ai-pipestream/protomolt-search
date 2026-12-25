@@ -12,7 +12,7 @@ use crate::pb::{HealthRequest, HealthResponse, IngestMappedRequest};
 use crate::replication::REPLICA_WRITE_METADATA;
 
 /// Why the split has closed the shard.
-const REASON: &str = "it moves";
+pub(super) const REASON: &str = "it moves";
 
 async fn health(client: &Client) -> HealthResponse {
     let health = client.clone().health(HealthRequest {}).await;
@@ -86,7 +86,7 @@ impl Writer {
     }
 }
 
-fn assert_refused_by_a_copy(answer: Result<(), tonic::Status>, call: &str) {
+pub(super) fn assert_refused_by_a_copy(answer: Result<(), tonic::Status>, call: &str) {
     let refused = answer.err().unwrap_or_else(|| panic!("{call} got a yes"));
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{call}");
     assert!(

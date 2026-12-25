@@ -103,7 +103,7 @@ impl NodeServiceImpl {
             analysis_contract: analysis.contract.clone(),
             vector_binding: prost::Message::encode_to_vec(&vector),
         };
-        let mut guard = write_shard(&self.state);
+        let mut guard = self.write_awaited();
         guard.check_index_owned_write()?;
         self.validate_vector_column_name(&vector.field, guard.bm25.as_ref())?;
         self.check_store_dimension(&guard, &vector)?;
