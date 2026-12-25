@@ -68,7 +68,7 @@ pub(crate) use self::publication::{
     set_rewrite_test_hooks, AFTER_MAINTENANCE_VERIFIED, FAIL_PROJECTION_DECISION,
     INTERRUPT_MAINTENANCE,
 };
-pub(crate) use self::rpc::{check_keep_rows, collapse_conflict};
+pub(crate) use self::rpc::{check_kept, collapse_conflict};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
@@ -82,7 +82,7 @@ pub(crate) use self::storage::{
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
 #[cfg(test)]
 pub(in crate::node) use self::backlog::held_backlog;
-pub(in crate::node) use self::backlog::{backlog, BacklogRx, BacklogTx};
+pub(in crate::node) use self::backlog::{backlog, BacklogRx, BacklogTx, STARTS_AT_ONCE};
 #[cfg(test)]
 pub(in crate::node) use self::boolean::filter_leaf_domains;
 #[cfg(test)]
@@ -112,7 +112,7 @@ pub(in crate::node) use self::scan::run_scan_batch;
 #[cfg(doc)]
 pub(in crate::node) use self::scan::MAX_COALESCE;
 pub(in crate::node) use self::scan::{
-    proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
+    drop_rows_under, proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
 };
 pub(in crate::node) use self::shard::{
     active_artifact_rows, filter_known_flags, int_min_max_as_f64, live_document_count,

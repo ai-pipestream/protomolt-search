@@ -6,8 +6,11 @@ use crate::pb::{StartStreamSearch, StreamIdentityLimits};
 use crate::read_to_end::ReadToEnd;
 use tokio_stream::StreamExt;
 
+use super::exact_scan::exact_row_span;
 use super::exact_stream::run_exact_fp32_stream_scan;
-use super::stream_scan::{run_stream_scan_blocking, StreamScanCtx, StreamScanResult};
+use super::stream_scan::{
+    run_stream_scan_blocking, stream_stride, StreamScanCtx, StreamScanResult,
+};
 use super::validate_scan_filters;
 
 #[cfg(test)]
@@ -140,7 +143,7 @@ async fn read_validated_stream_start(
         start.floor_prune,
         (start.collapse_parents, start.exact_fp32_scan),
     )?;
-    check_keep_rows(&start)?;
+    check_kept(&start)?;
     if start.inline_identities && start.collapse_parents {
         return Err(Status::invalid_argument(
             "collapse streams do not carry inline identities",
@@ -164,6 +167,55 @@ struct StreamDriver {
     stream_signals: Arc<std::sync::Mutex<HashMap<u64, Arc<StreamSignals>>>>,
     rerank_parallel: usize,
     rerank_slots: Arc<tokio::sync::Semaphore>,
+}
+
+/// The bytes of the largest answer the scan can have: the rows or parents the
+/// caller keeps, or every row of the shard. More chunks than one for each
+/// parent count once the scan finds them.
+///
+/// The number of rows is looked up only where it matters, and on the blocking
+/// pool, because the shard's lock can be held for as long as a write takes.
+async fn answer_bytes(scan: &StreamScanCtx) -> Result<u64, tokio::task::JoinError> {
+    let stride = stream_stride(scan.start.collapse_parents) as u64;
+    let kept = scan.start.keep_rows.or(scan.start.keep_parents);
+    let kept = kept.map_or(u64::MAX, |kept| u64::from(kept) * stride);
+    if kept <= STARTS_AT_ONCE {
+        return Ok(kept);
+    }
+    let state = Arc::clone(&scan.state);
+    let rows = tokio::task::spawn_blocking(move || exact_row_span(&read_shard(&state))).await?;
+    Ok(kept.min(rows as u64 * stride))
+}
+
+/// Run the scan on the blocking pool, once there is room for the answer that
+/// its client may leave unread. The wait for it has no thread and no lock,
+/// and comes before the workers of an exact scan are taken.
+async fn run_scan(
+    scan: StreamScanCtx,
+    parallel: usize,
+    workers: Arc<tokio::sync::Semaphore>,
+) -> Result<StreamScanResult, tokio::task::JoinError> {
+    let tx = scan.scan_tx.clone();
+    let Ok(room) = tx.make_room(answer_bytes(&scan).await?).await else {
+        return Ok(Err(Status::cancelled("response stream closed")));
+    };
+    if !scan.start.exact_fp32_scan {
+        return tokio::task::spawn_blocking(move || {
+            let _room = room;
+            run_stream_scan_blocking(scan)
+        })
+        .await;
+    }
+    let Ok(permits) = workers.acquire_many_owned(parallel as u32).await else {
+        return Ok(Err(Status::unavailable(
+            "exact rerank worker budget closed",
+        )));
+    };
+    tokio::task::spawn_blocking(move || {
+        let (_room, _permits) = (room, permits);
+        run_exact_fp32_stream_scan(scan, parallel)
+    })
+    .await
 }
 
 async fn drive_stream_search(
@@ -210,24 +262,7 @@ async fn drive_stream_search(
         stream_poll_delay: drv.stream_poll_delay,
         identity_enabled,
     };
-    let exact_fp32 = scan_ctx.start.exact_fp32_scan;
-    let outcome = if exact_fp32 {
-        let parallel = drv.rerank_parallel;
-        match drv.rerank_slots.acquire_many_owned(parallel as u32).await {
-            Ok(permits) => {
-                tokio::task::spawn_blocking(move || {
-                    let _permits = permits;
-                    run_exact_fp32_stream_scan(scan_ctx, parallel)
-                })
-                .await
-            }
-            Err(_) => Ok(Err(Status::unavailable(
-                "exact rerank worker budget closed",
-            ))),
-        }
-    } else {
-        tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await
-    };
+    let outcome = run_scan(scan_ctx, drv.rerank_parallel, drv.rerank_slots).await;
     if let Some(token) = udp_token {
         drv.stream_signals
             .lock()
@@ -244,6 +279,8 @@ async fn drive_stream_search(
         outcome,
     )
     .await;
+    // The client may still have most of the answer to read.
+    let _ = tx.read_out().await;
 }
 
 async fn finish_stream_outcome(
@@ -257,8 +294,9 @@ async fn finish_stream_outcome(
 ) {
     if identity_timeout.is_some() {
         // The time limit is for the exchange, which the client can only begin
-        // once it has read the rows.
-        tx.drained().await;
+        // once it has read the rows. To one that was let go or left, nothing
+        // more is sent.
+        let _ = tx.read_out().await;
     }
     let deadline = identity_timeout.map(|t| std::time::Instant::now() + t);
     let exchange = async {

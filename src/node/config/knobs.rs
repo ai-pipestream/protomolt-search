@@ -65,8 +65,8 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             name: "stream_backlog_bytes",
             kind: KnobKind::Int,
             value: config.stream_backlog.limit().to_string(),
-            description: "Bytes this process keeps for slow stream readers \
-                          (--stream-backlog-mib).",
+            description: "Memory of this process for stream results that clients have not \
+                          read (--stream-backlog-mib).",
         },
         FixedKnob {
             name: "vector_mmap",

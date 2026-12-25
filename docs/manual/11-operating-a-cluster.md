@@ -34,15 +34,26 @@ Useful settings:
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
 - `--stream-backlog-mib` (256) is what one node process keeps in memory for
-  clients that read their result streams more slowly than its shards scan. A
-  scan never waits for its client, because it holds its shard's lock and every
-  write would wait with it. A stream's first 64 unread messages are free, so a
-  client that keeps up never depends on this budget. When it is used up, the
-  stream that needs more ends with RESOURCE_EXHAUSTED after the rows that were
-  already waiting; other streams go on. The free messages come on top of the
-  budget, at most 6 MiB for every stream that is open at the same time, and the
-  listeners inside a cluster do not limit how many that are. Lower the budget
-  on a machine with little memory.
+  results that clients have not read yet. A scan never waits for its client,
+  because it holds its shard's lock and every write would wait with it. What
+  the client has not read waits in memory instead, and no search fails for that
+  as long as its client reads:
+  - A scan that knows how much its caller keeps takes the rows that better ones
+    push out of the answer back out of what waits. It leaves no more than
+    about twice the answer behind, or 256 KiB when that is more.
+  - A search whose answer has more than 256 KiB, such as a stream of every row
+    of a shard, starts only when the budget has room for that answer, or half
+    of the budget for a larger one. It waits its turn before it scans, with no
+    thread and no lock. Smaller answers start at once, whatever the budget
+    says.
+  - When more is in use than the budget allows, or a search waits for room, a
+    client that has taken nothing for 30 seconds loses its stream, with
+    RESOURCE_EXHAUSTED. A client that reads keeps it, however slow it is.
+
+  A scan that runs is not held back, so the memory can go over the budget by
+  what the running scans still find: at most 12 bytes for each row of a shard,
+  20 in a search that keeps documents, and the rows' identities where the
+  stream carries them. Lower the budget on a machine with little memory.
 - `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
   how every listener notices that a client's machine is gone: it pings each
   connection and closes the ones that do not answer in time. A client that is

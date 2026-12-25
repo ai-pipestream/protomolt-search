@@ -182,8 +182,8 @@ pub struct NodeConfig {
     /// sizes from the machine, capped at four to avoid competing with vector
     /// scans by default.
     pub rerank_parallel: usize,
-    /// What may wait in memory for clients that read their streams slowly.
-    /// Shards whose configurations are clones of one another share it.
+    /// The memory for stream results that clients have not read. Shards whose
+    /// configurations hold clones of one budget share it.
     pub stream_backlog: crate::node::StreamBacklog,
     /// Optional index-generation cryptographic handshake verified at shard
     /// startup/bind and during ingest.

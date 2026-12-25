@@ -1,7 +1,8 @@
 //! A shard goes on serving while a client does not read its stream: the scan
 //! ends without waiting for the client, writes and other reads go through,
-//! and the client still gets every row when it reads on. A client whose
-//! machine is gone is let go.
+//! and the client still gets every row when it reads on. A client that stopped
+//! reading for good is let go once others need the memory, and one whose
+//! machine is gone at any rate.
 
 use std::time::Duration;
 
@@ -24,8 +25,8 @@ use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Code, Status, Streaming};
 
 const DIM: usize = 8;
-/// Enough rows for more than 64 batches of either scan, so a scan that waited
-/// for its reader once 64 messages are unread would still be open.
+/// Enough rows for more than a hundred batches of either scan, of which a
+/// connection takes a few that its client has not read.
 const ROWS: usize = 1_000_000;
 /// Bytes of one row in a batch.
 const STRIDE: usize = 12;
@@ -111,6 +112,17 @@ async fn read_on(
     }
 }
 
+/// Wait until the server let its one client go, which reads nothing.
+async fn nothing_unread(backlog: &StreamBacklog) {
+    tokio::time::timeout(ANSWERS, async {
+        while backlog.used() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the server let the client go");
+}
+
 /// One delete and one health check, both of which need the shard's lock.
 async fn write_and_read(addr: &str, document: u64) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
@@ -148,14 +160,15 @@ async fn a_client_that_does_not_read_holds_up_nobody_and_gets_every_row_later() 
     }
 }
 
-/// With no room left for slow clients, the one that needs more gets what was
-/// already waiting and the reason. The shard goes on serving others.
+/// More waits for a client than there is room for, and it takes nothing for a
+/// time. It is told why its stream ended, and the memory is free again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_too_far_behind_is_told_why_its_stream_ended() {
-    let backlog = StreamBacklog::new(256 * 1024);
+async fn a_client_that_stopped_reading_is_told_why_its_stream_ended() {
+    let backlog = StreamBacklog::letting_go_after(256 * 1024, Duration::from_millis(200));
     let (addr, _server) = serve_node(shard(backlog.clone())).await;
     let (_requests, mut stalled, first) = open(&addr, true).await;
     write_and_read(&addr, 1).await;
+    nothing_unread(&backlog).await;
     let (read, end) = read_on(&mut stalled).await;
     let error = end.expect_err("the shard kept more than it was allowed to");
     assert_eq!(error.code(), Code::ResourceExhausted, "{error}");
@@ -217,11 +230,5 @@ async fn a_client_whose_machine_is_gone_is_let_go_and_one_that_only_pauses_is_no
     write_and_read(&addr, 2).await;
     assert!(backlog.used() > 0, "the rest waits for the client");
     silence.send(true).unwrap();
-    tokio::time::timeout(ANSWERS, async {
-        while backlog.used() > 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the server let the dead client go");
+    nothing_unread(&backlog).await;
 }

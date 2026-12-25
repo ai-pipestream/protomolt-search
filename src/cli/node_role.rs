@@ -168,3 +168,30 @@ pub(super) async fn serve_shard(
     handles.push(spawn_listener(node_server, listener, &startup.shutdown_rx));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the clients of one shard leave unread counts for all of them.
+    #[test]
+    fn the_shards_of_a_process_share_one_budget_for_unread_results() {
+        let args = [
+            "--role=node",
+            "--demo-vectors=10",
+            "--vector-field=vector",
+            "--vector-embedding-model=test-model",
+            "--vector-embedding-dims=128",
+            "--vector-embedding-similarity=dot_product",
+            "--vector-embedding-normalize=false",
+            "--allow-plaintext",
+            "--stream-backlog-mib=7",
+        ];
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        let cfg = pipestream_search::config::parse(&args).unwrap();
+        let of_shard = || shard_node_config(&cfg, &cfg.shards[0], None).stream_backlog;
+        assert_eq!(of_shard().limit(), 7 * 1024 * 1024);
+        assert!(of_shard() == of_shard() && of_shard() == cfg.stream_backlog);
+        assert!(of_shard() != Default::default());
+    }
+}

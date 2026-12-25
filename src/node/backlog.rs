@@ -1,120 +1,124 @@
 //! The response leg of a scan that sends while it holds its shard's lock.
 //!
-//! Such a scan must not wait for its reader. A write queues behind the scan's
+//! Such a scan must not wait for its client. A write queues behind the scan's
 //! read of the shard and every later read queues behind that write, so one
 //! client that stops reading would stop the whole shard, and a client whose
 //! machine is gone would stop it for as long as the connection takes to fail.
-//! [`BacklogTx::send`] therefore answers at once, whatever the reader does.
+//! [`BacklogTx::send`] therefore returns at once, whatever the client does,
+//! and what the client has not read waits in memory.
 //!
-//! What the reader has not taken yet waits in memory, and that memory is
-//! bounded. A stream keeps [`FREE_MESSAGES`] messages waiting at no charge, so
-//! a client that keeps up is served whatever slower ones hold. Beyond them
-//! every message is charged, in encoded bytes, to one budget that all streams
-//! of the process share ([`StreamBacklog`]). When the budget has no room, the stream that
-//! asked for more ends: its scan stops, and the client gets what was already
-//! waiting and then `RESOURCE_EXHAUSTED`. No other stream is touched.
+//! That memory is bounded without failing a search whose client reads:
+//!
+//! - A scan that knows how many rows its answer has takes the rows that can no
+//!   longer be in it back out of what waits ([`BacklogTx::trim`]), so a stream
+//!   leaves at most about twice its answer unread.
+//! - All streams of the process draw on one budget ([`StreamBacklog`]). A scan
+//!   whose answer is larger than [`STARTS_AT_ONCE`] asks for the room first
+//!   ([`BacklogTx::make_room`]). It waits before it starts, while it has
+//!   no thread and no lock and keeps nothing that another scan waits for.
+//! - When the budget is short, a stream whose client has taken nothing for
+//!   [`StreamBacklog::stopped_reading`] ends with `RESOURCE_EXHAUSTED`
+//!   ([`BacklogTx::read_out`]) and gives its memory back. A client that reads
+//!   keeps its stream, however slow it is.
 
+use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use prost::Message;
 use tokio::sync::{mpsc, Notify};
+use tokio::time::Instant;
 use tonic::Status;
 
+mod budget;
 #[cfg(test)]
-#[path = "backlog_tests.rs"]
 mod tests;
 
-/// Messages one stream keeps waiting without a charge to the shared budget.
-/// The largest batch a scan sends is 8,192 rows of 12 bytes, so this is at
-/// most about 6 MiB a stream.
-const FREE_MESSAGES: usize = 64;
+use budget::Hold;
+pub use budget::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 
-/// The default budget for what slow readers have not taken yet: 256 MiB.
-pub const DEFAULT_STREAM_BACKLOG_BYTES: u64 = 256 * 1024 * 1024;
-
-/// The byte budget that every stream of a process draws on once its reader is
-/// more than a few messages behind. Clones share the one budget.
-#[derive(Clone, Debug)]
-pub struct StreamBacklog(Arc<Budget>);
-
-#[derive(Debug)]
-struct Budget {
-    limit: u64,
-    used: AtomicU64,
-}
-
-impl StreamBacklog {
-    pub fn new(limit_bytes: u64) -> Self {
-        Self(Arc::new(Budget {
-            limit: limit_bytes,
-            used: AtomicU64::new(0),
-        }))
-    }
-
-    /// The bytes the budget allows.
-    pub fn limit(&self) -> u64 {
-        self.0.limit
-    }
-
-    /// The bytes waiting for slow readers now.
-    pub fn used(&self) -> u64 {
-        self.0.used.load(Ordering::Acquire)
-    }
-
-    fn charge(&self, bytes: u64) -> Option<Charge> {
-        self.0
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|sum| *sum <= self.0.limit)
-            })
-            .ok()?;
-        Some(Charge {
-            budget: self.clone(),
-            bytes,
-        })
-    }
-}
-
-impl Default for StreamBacklog {
-    fn default() -> Self {
-        Self::new(DEFAULT_STREAM_BACKLOG_BYTES)
-    }
-}
-
-/// Bytes taken from the budget, given back when the message they stand for
-/// is taken by the reader or dropped with its stream.
-struct Charge {
-    budget: StreamBacklog,
-    bytes: u64,
-}
-
-impl Drop for Charge {
-    fn drop(&mut self) {
-        self.budget.0.used.fetch_sub(self.bytes, Ordering::AcqRel);
-    }
-}
+/// The bytes of the largest answer whose scan starts whatever the budget
+/// says: 21,845 rows of 12 bytes, twice the default `--max-k`. So clients
+/// that read slowly never hold up an ordinary search.
+pub(in crate::node) const STARTS_AT_ONCE: u64 = 256 * 1024;
 
 struct Waiting<T> {
     message: Result<T, Status>,
-    charge: Option<Charge>,
+    bytes: u64,
+}
+
+/// What the client has not read yet.
+struct Unread<T> {
+    messages: VecDeque<Waiting<T>>,
+    bytes: u64,
+    /// Room kept for a scan that has not ended.
+    room: u64,
+    /// The larger of the two.
+    hold: Hold,
+    /// More bytes than this are worth a look at what may be taken out.
+    trim_over: u64,
+    /// When the client last took a message, or the first of these came.
+    since: Instant,
+    /// Set once the client was found to have stopped reading.
+    let_go: bool,
+}
+
+impl<T> Unread<T> {
+    /// Hold as much of the budget as this stream needs now.
+    fn settle(&mut self) {
+        self.hold.set(self.bytes.max(self.room));
+    }
+
+    fn queue(&mut self, message: Result<T, Status>, bytes: u64) {
+        if self.messages.is_empty() {
+            self.since = Instant::now();
+        }
+        self.messages.push_back(Waiting { message, bytes });
+        self.bytes += bytes;
+        self.settle();
+    }
+
+    fn clear(&mut self) {
+        self.messages.clear();
+        self.bytes = 0;
+        self.settle();
+    }
 }
 
 /// What both ends of one stream know about it.
-struct Shared {
-    budget: StreamBacklog,
+struct Shared<T> {
+    unread: Mutex<Unread<T>>,
+    /// The number of unread messages, for a look without the lock.
     waiting: AtomicUsize,
-    /// Set once a message found no room. The stream has a hole from then on,
-    /// so nothing but its last message may follow.
-    behind: AtomicBool,
-    /// Told whenever the reader has taken the last waiting message.
-    drained: Notify,
+    /// Told whenever the client has taken the last waiting message.
+    read: Notify,
     /// Holds a scan open in a test: [`BacklogTx::send`] waits while this many
     /// messages are unread.
     #[cfg(test)]
-    hold: Option<usize>,
+    pace: Option<usize>,
+}
+
+impl<T> Shared<T> {
+    /// A scan that panics while it trims costs its own stream: what is left
+    /// of the messages is whole, and dropping it needs the lock again.
+    fn unread(&self) -> MutexGuard<'_, Unread<T>> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Change what is unread, and publish how many messages that leaves.
+    fn change<R>(&self, with: impl FnOnce(&mut Unread<T>) -> R) -> R {
+        let mut unread = self.unread();
+        let result = with(&mut unread);
+        let left = unread.messages.len();
+        let before = self.waiting.swap(left, Ordering::AcqRel);
+        drop(unread);
+        if left == 0 && before > 0 {
+            self.read.notify_waiters();
+        }
+        result
+    }
 }
 
 /// Why a message was not queued.
@@ -122,20 +126,21 @@ struct Shared {
 pub(in crate::node) enum Refused {
     /// The client is gone.
     Closed,
-    /// The client is too far behind and the shared budget has no room.
-    Behind,
+    /// The client stopped reading, and its stream was ended.
+    LetGo,
 }
 
 /// The sending end. Clones send on the same stream.
 pub(in crate::node) struct BacklogTx<T> {
-    queue: mpsc::UnboundedSender<Waiting<T>>,
-    shared: Arc<Shared>,
+    /// One note a message. A note whose message was trimmed says nothing.
+    notes: mpsc::UnboundedSender<()>,
+    shared: Arc<Shared<T>>,
 }
 
 impl<T> Clone for BacklogTx<T> {
     fn clone(&self) -> Self {
         Self {
-            queue: self.queue.clone(),
+            notes: self.notes.clone(),
             shared: Arc::clone(&self.shared),
         }
     }
@@ -143,19 +148,18 @@ impl<T> Clone for BacklogTx<T> {
 
 /// The receiving end: the response stream itself.
 pub struct BacklogRx<T> {
-    queue: mpsc::UnboundedReceiver<Waiting<T>>,
-    shared: Arc<Shared>,
+    notes: mpsc::UnboundedReceiver<()>,
+    shared: Arc<Shared<T>>,
 }
 
 /// One response stream over the process's budget.
 pub(in crate::node) fn backlog<T>(budget: &StreamBacklog) -> (BacklogTx<T>, BacklogRx<T>) {
     open(Shared {
-        budget: budget.clone(),
+        unread: Mutex::new(nothing_unread(budget)),
         waiting: AtomicUsize::new(0),
-        behind: AtomicBool::new(false),
-        drained: Notify::new(),
+        read: Notify::new(),
         #[cfg(test)]
-        hold: None,
+        pace: None,
     })
 }
 
@@ -163,116 +167,196 @@ pub(in crate::node) fn backlog<T>(budget: &StreamBacklog) -> (BacklogTx<T>, Back
 #[cfg(test)]
 pub(in crate::node) fn held_backlog<T>(unread: usize) -> (BacklogTx<T>, BacklogRx<T>) {
     open(Shared {
-        budget: StreamBacklog::default(),
+        unread: Mutex::new(nothing_unread(&StreamBacklog::default())),
         waiting: AtomicUsize::new(0),
-        behind: AtomicBool::new(false),
-        drained: Notify::new(),
-        hold: Some(unread),
+        read: Notify::new(),
+        pace: Some(unread),
     })
 }
 
-fn open<T>(shared: Shared) -> (BacklogTx<T>, BacklogRx<T>) {
+fn nothing_unread<T>(budget: &StreamBacklog) -> Unread<T> {
+    Unread {
+        messages: VecDeque::new(),
+        bytes: 0,
+        room: 0,
+        hold: budget.hold(),
+        trim_over: STARTS_AT_ONCE,
+        since: Instant::now(),
+        let_go: false,
+    }
+}
+
+fn open<T>(shared: Shared<T>) -> (BacklogTx<T>, BacklogRx<T>) {
     let (sender, receiver) = mpsc::unbounded_channel();
     let shared = Arc::new(shared);
     (
         BacklogTx {
-            queue: sender,
+            notes: sender,
             shared: Arc::clone(&shared),
         },
         BacklogRx {
-            queue: receiver,
+            notes: receiver,
             shared,
         },
     )
 }
 
 impl<T: Message> BacklogTx<T> {
-    /// Queue one message, without waiting for the reader.
+    /// Queue one message, without waiting for the client.
     pub(in crate::node) fn send(&self, message: T) -> Result<(), Refused> {
         #[cfg(test)]
-        self.wait_while_held();
-        if self.shared.behind.load(Ordering::Acquire) {
-            return Err(Refused::Behind);
-        }
-        let charge = if self.shared.waiting.load(Ordering::Acquire) < FREE_MESSAGES {
-            None
-        } else if let Some(charge) = self.shared.budget.charge(message.encoded_len() as u64) {
-            Some(charge)
-        } else {
-            self.shared.behind.store(true, Ordering::Release);
-            return Err(Refused::Behind);
-        };
-        self.push(Ok(message), charge)
+        self.keep_pace();
+        let bytes = message.encoded_len() as u64;
+        self.push(Ok(message), bytes)
     }
 
     /// Queue a message that a later one replaces, such as a floor. It goes
-    /// only where a message costs nothing.
+    /// only to a client that has read everything else.
     pub(in crate::node) fn offer(&self, message: T) -> bool {
-        !self.shared.behind.load(Ordering::Acquire)
-            && self.shared.waiting.load(Ordering::Acquire) < FREE_MESSAGES
-            && self.push(Ok(message), None).is_ok()
+        self.is_idle() && self.send(message).is_ok()
     }
 
     /// Queue the stream's last message: its result, or the error it ended
-    /// with. There is one a stream, and it always has room. A stream that
-    /// lost a message ends with the reason, whatever its scan reports.
+    /// with. There is one a stream.
     pub(in crate::node) fn finish(&self, last: Result<T, Status>) -> Result<(), Refused> {
-        let last = if self.shared.behind.load(Ordering::Acquire) {
-            Err(self.behind_status())
-        } else {
-            last
-        };
-        self.push(last, None)
+        let bytes = last.as_ref().map_or(0, |last| last.encoded_len() as u64);
+        self.push(last, bytes)
     }
 
-    /// Whether the reader has taken everything sent so far.
+    /// Go through the unread messages when many bytes of them wait. `keep`
+    /// may make a message smaller, and drops it by answering `false`. The
+    /// next look comes after as many bytes again, so its cost is a part of
+    /// what the messages cost to send.
+    pub(in crate::node) fn trim(&self, mut keep: impl FnMut(&mut T) -> bool) {
+        self.shared.change(|unread| {
+            if unread.bytes <= unread.trim_over {
+                return;
+            }
+            unread.messages.retain_mut(|waiting| {
+                let Ok(message) = &mut waiting.message else {
+                    return true;
+                };
+                let kept = keep(message);
+                waiting.bytes = message.encoded_len() as u64;
+                kept
+            });
+            unread.bytes = unread.messages.iter().map(|waiting| waiting.bytes).sum();
+            unread.trim_over = STARTS_AT_ONCE.max(unread.bytes.saturating_mul(2));
+            unread.settle();
+        });
+    }
+
+    /// Keep room for a scan whose answer has `bytes`, for as long as the
+    /// guard lives. Waits only for a large answer, and must be called with no
+    /// lock and no thread of its own in hand.
+    pub(in crate::node) async fn make_room(&self, bytes: u64) -> Result<Room<T>, Refused> {
+        if bytes > STARTS_AT_ONCE {
+            let budget = self.shared.unread().hold.budget().clone();
+            let hold = tokio::select! {
+                hold = budget.room(bytes) => hold,
+                () = self.closed() => return Err(Refused::Closed),
+            };
+            self.shared.change(|unread| {
+                unread.room = hold.bytes();
+                unread.hold.join(hold);
+                unread.settle();
+            });
+        }
+        Ok(Room(Arc::clone(&self.shared)))
+    }
+
+    /// Whether the client has read everything sent so far.
     pub(in crate::node) fn is_idle(&self) -> bool {
         self.shared.waiting.load(Ordering::Acquire) == 0
     }
 
-    /// Resolves when the reader has taken everything sent so far, or is gone.
-    pub(in crate::node) async fn drained(&self) {
-        loop {
-            let drained = self.shared.drained.notified();
-            if self.is_idle() {
-                return;
-            }
-            tokio::select! {
-                () = drained => {}
-                () = self.closed() => return,
-            }
+    /// Resolves when the client has read everything sent so far, or is gone.
+    /// A client that stopped reading is let go here once others need the
+    /// memory: what it did not read is dropped, and an error ends its stream.
+    pub(in crate::node) async fn read_out(&self) -> Result<(), Refused> {
+        if self.shared.unread().let_go {
+            return Err(Refused::LetGo);
+        }
+        tokio::select! {
+            biased;
+            // Of a client that left, nothing is unread either.
+            () = self.closed() => Err(Refused::Closed),
+            () = self.all_read() => Ok(()),
+            () = self.stopped_reading() => Err(Refused::LetGo),
         }
     }
 
     pub(in crate::node) fn is_closed(&self) -> bool {
-        self.queue.is_closed()
+        self.notes.is_closed()
     }
 
     /// Resolves when the client is gone.
     pub(in crate::node) async fn closed(&self) {
-        self.queue.closed().await;
+        self.notes.closed().await;
     }
 
-    fn behind_status(&self) -> Status {
-        Status::resource_exhausted(format!(
-            "the client reads this stream too slowly: {} messages wait for it, and the {} bytes \
-             this process keeps for slow readers are in use (--stream-backlog-mib)",
-            self.shared.waiting.load(Ordering::Acquire),
-            self.shared.budget.limit(),
-        ))
+    async fn all_read(&self) {
+        loop {
+            let read = self.shared.read.notified();
+            if self.is_idle() {
+                return;
+            }
+            read.await;
+        }
     }
 
-    fn push(&self, message: Result<T, Status>, charge: Option<Charge>) -> Result<(), Refused> {
-        self.shared.waiting.fetch_add(1, Ordering::AcqRel);
-        self.queue.send(Waiting { message, charge }).map_err(|_| {
-            self.shared.waiting.fetch_sub(1, Ordering::AcqRel);
-            Refused::Closed
+    /// Resolves when the client was let go.
+    async fn stopped_reading(&self) {
+        let budget = self.shared.unread().hold.budget().clone();
+        loop {
+            let since = self.shared.unread().since;
+            tokio::time::sleep_until(since + budget.stopped_reading()).await;
+            budget.short().await;
+            if self.let_go(&budget) {
+                return;
+            }
+        }
+    }
+
+    /// End the stream if its client has taken nothing for too long while the
+    /// budget is short. Another stream may have given back enough by now.
+    fn let_go(&self, budget: &StreamBacklog) -> bool {
+        self.shared.change(|unread| {
+            let idle = unread.since.elapsed();
+            let stopped = !unread.messages.is_empty() && idle >= budget.stopped_reading();
+            if !stopped || !budget.is_short() {
+                return false;
+            }
+            let reason = Status::resource_exhausted(format!(
+                "the client read nothing of this stream for {} s, and other searches need the \
+                 memory that held {} unread bytes of it (--stream-backlog-mib)",
+                idle.as_secs(),
+                unread.bytes,
+            ));
+            unread.clear();
+            unread.let_go = true;
+            unread.queue(Err(reason), 0);
+            let _ = self.notes.send(());
+            true
+        })
+    }
+
+    fn push(&self, message: Result<T, Status>, bytes: u64) -> Result<(), Refused> {
+        self.shared.change(|unread| {
+            if unread.let_go {
+                return Err(Refused::LetGo);
+            }
+            unread.queue(message, bytes);
+            self.notes.send(()).map_err(|_| {
+                unread.clear();
+                Refused::Closed
+            })
         })
     }
 
     #[cfg(test)]
-    fn wait_while_held(&self) {
-        while let Some(unread) = self.shared.hold {
+    fn keep_pace(&self) {
+        while let Some(unread) = self.shared.pace {
             if self.is_closed() || self.shared.waiting.load(Ordering::Acquire) < unread {
                 return;
             }
@@ -281,27 +365,45 @@ impl<T: Message> BacklogTx<T> {
     }
 }
 
+/// The room a running scan keeps in the budget. Once the scan has ended the
+/// stream holds only what its client has not read.
+pub(in crate::node) struct Room<T>(Arc<Shared<T>>);
+
+impl<T> Drop for Room<T> {
+    fn drop(&mut self) {
+        self.0.change(|unread| {
+            unread.room = 0;
+            unread.settle();
+        });
+    }
+}
+
 impl<T> BacklogRx<T> {
-    fn taken(&self, next: Option<Waiting<T>>) -> Option<Result<T, Status>> {
-        let Waiting { message, charge } = next?;
-        drop(charge);
-        if self.shared.waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.shared.drained.notify_waiters();
-        }
-        Some(message)
+    /// The next message, if it is still there.
+    fn take(&self) -> Option<Result<T, Status>> {
+        self.shared.change(|unread| {
+            let Waiting { message, bytes } = unread.messages.pop_front()?;
+            unread.bytes -= bytes;
+            unread.since = Instant::now();
+            unread.settle();
+            Some(message)
+        })
     }
 
     #[cfg(test)]
     pub(in crate::node) async fn recv(&mut self) -> Option<Result<T, Status>> {
-        let next = self.queue.recv().await;
-        self.taken(next)
+        tokio_stream::StreamExt::next(self).await
     }
 
     /// What is waiting now, if anything is.
     #[cfg(test)]
     pub(in crate::node) fn try_recv(&mut self) -> Option<Result<T, Status>> {
-        let next = self.queue.try_recv().ok();
-        self.taken(next)
+        while self.notes.try_recv().is_ok() {
+            if let Some(message) = self.take() {
+                return Some(message);
+            }
+        }
+        None
     }
 }
 
@@ -309,7 +411,18 @@ impl<T> tokio_stream::Stream for BacklogRx<T> {
     type Item = Result<T, Status>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let next = std::task::ready!(self.queue.poll_recv(cx));
-        Poll::Ready(self.taken(next))
+        while std::task::ready!(self.notes.poll_recv(cx)).is_some() {
+            if let Some(message) = self.take() {
+                return Poll::Ready(Some(message));
+            }
+        }
+        Poll::Ready(None)
+    }
+}
+
+impl<T> Drop for BacklogRx<T> {
+    fn drop(&mut self) {
+        self.notes.close();
+        self.shared.change(Unread::clear);
     }
 }

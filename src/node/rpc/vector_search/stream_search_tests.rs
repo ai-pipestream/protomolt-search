@@ -317,3 +317,58 @@ async fn a_stream_leaves_out_the_rows_under_its_own_best() {
         assert_eq!(sent, all, "{scan:?}: more than the shard holds");
     }
 }
+
+/// A stream of every row starts once there is room for them, or for half of
+/// what the budget allows, and then sends them all.
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_every_row_waits_for_room_and_is_answered() {
+    for scan in Scan::BOTH {
+        let budget = StreamBacklog::new(2 * STARTS_AT_ONCE);
+        let (other, _rx) = backlog::<StreamSearchResponse>(&budget);
+        let room = other.make_room(u64::MAX).await.unwrap();
+        let (more, _rx) = backlog::<StreamSearchResponse>(&budget);
+        let _room = more.make_room(u64::MAX).await.unwrap();
+        let (leg, inbound) = mpsc::channel(1);
+        leg.send(start(scan)).await.unwrap();
+        let (tx, mut rx) = backlog(&budget);
+        let stream = tokio::spawn(drive_stream_search(
+            ReceiverStream::new(inbound),
+            tx,
+            shard().stream_driver(),
+        ));
+        let early = tokio::time::timeout(HANDLER_WAIT, rx.recv()).await;
+        assert!(early.is_err(), "{scan:?}: there is no room yet: {early:?}");
+        drop(room);
+        let (done, batches) = terminal(&mut rx).await;
+        assert_eq!(records(&batches), ROWS as u64, "{scan:?}");
+        assert_eq!(done.status, QueryStatus::Success as i32, "{scan:?}");
+        stream.await.unwrap();
+    }
+}
+
+/// An answer has no more rows than the shard, however many the caller keeps,
+/// and the scan waits for no more room than that.
+#[tokio::test]
+async fn a_scan_that_keeps_more_rows_than_there_are_asks_for_room_for_those() {
+    let shard_bytes = (ROWS * STRIDE) as u64;
+    for scan in Scan::BOTH {
+        let budget = StreamBacklog::new(4 * shard_bytes);
+        let (other, _rx) = backlog::<StreamSearchResponse>(&budget);
+        let _half = other.make_room(u64::MAX).await.unwrap();
+        let (more, _rx) = backlog::<StreamSearchResponse>(&budget);
+        let _quarter = more.make_room(shard_bytes).await.unwrap();
+        let (leg, inbound) = mpsc::channel(1);
+        let keep = Some(100 * ROWS as u32);
+        leg.send(start_keeping(scan, keep)).await.unwrap();
+        let (tx, mut rx) = backlog(&budget);
+        let stream = tokio::spawn(drive_stream_search(
+            ReceiverStream::new(inbound),
+            tx,
+            shard().stream_driver(),
+        ));
+        let answer = tokio::time::timeout(HANDLER_WAIT, terminal(&mut rx)).await;
+        let (_, batches) = answer.unwrap_or_else(|_| panic!("{scan:?} waits for room"));
+        assert_eq!(records(&batches), ROWS as u64, "{scan:?}");
+        stream.await.unwrap();
+    }
+}
