@@ -97,7 +97,7 @@ Cluster control routes (`docs/cluster-control.md`):
 
     register_node  renew_node_lease  drain_node  report_shard
     complete_placement_action  reconcile_cluster  get_cluster_plan
-    rollback_cluster
+    rollback_cluster  force_promote_replica
 
 `reconcile_cluster` counts `ReconcileCluster` calls from the network only.
 The coordinator's own `--control-reconcile-ms` timer is not a request: its

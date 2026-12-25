@@ -1,6 +1,7 @@
 //! Control-plane tests: balance planning, reconciliation, and topology.
 
 mod balance;
+mod promotion;
 mod reconcile;
 mod slot_limits;
 mod topology;
@@ -41,7 +42,8 @@ fn register(
 }
 
 /// A ready replica of `shard` at generation 7 over `range`, with the
-/// fixture fingerprints.
+/// fixture fingerprints and a log position at clock `rows` of WAL
+/// generation 1, as a copy that applied one record per row states it.
 fn replica_state(
     shard: &str,
     role: ShardReplicaRole,
@@ -60,6 +62,10 @@ fn replica_state(
         scoring_fingerprint: "score-v1".into(),
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: segments,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: rows,
+        }),
         ..Default::default()
     }
 }

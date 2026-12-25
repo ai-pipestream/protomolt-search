@@ -9,7 +9,7 @@ use tonic::{Code, Request};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, CompletePlacementActionRequest, GetClusterPlanRequest, HealthRequest,
+    ClusterPlan, CompletePlacementActionRequest, GetClusterPlanRequest, HealthRequest, LogPosition,
     NodeCapacity, NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest,
     ShardReplicaRole, ShardReplicaState,
 };
@@ -215,6 +215,20 @@ impl NodeAgent {
             Some(placed) => (placed.source_generation, placed.ready),
             None => (health.wal_generation, true),
         };
+        // A primary states its own log tip; a placed replica the primary
+        // position its catch-up has applied through. A configured copy the
+        // plane made a replica follows no primary yet, so it states none.
+        let log_position = if role == ShardReplicaRole::Primary as i32 {
+            health.wal_clocked.then_some(LogPosition {
+                wal_generation: health.wal_generation,
+                clock: health.wal_high_watermark,
+            })
+        } else {
+            shard.placed.as_ref().map(|placed| LogPosition {
+                wal_generation: placed.cursor_generation,
+                clock: placed.cursor_clock,
+            })
+        };
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -234,6 +248,7 @@ impl NodeAgent {
             immutable_segments: shard.node.immutable_segments(),
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
+            log_position,
         }))
     }
 

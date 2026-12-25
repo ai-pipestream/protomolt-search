@@ -153,6 +153,60 @@ impl DurableControlPlane {
         if replica.shard_id.trim().is_empty() {
             return Err(Status::invalid_argument("shard report needs shard_id"));
         }
+        let role = Self::checked_report(&replica)?;
+        let mut state = self.lock_state()?;
+        let revision = state
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
+        let before = state.clone();
+        let node_addr =
+            Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?
+                .addr
+                .clone();
+        if !replica.node_id.is_empty() && replica.node_id != request.node_id {
+            return Err(Status::invalid_argument(
+                "shard report node_id differs from the lease owner",
+            ));
+        }
+        Self::check_range_is_free(&state, &replica)?;
+        let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
+        let key = replica_key(&replica.shard_id, &request.node_id);
+        Self::check_recorded_role(&state, &key, role)?;
+        state.replicas.insert(
+            key,
+            StoredReplica {
+                shard_id: replica.shard_id,
+                node_id: request.node_id,
+                addr,
+                generation: replica.generation,
+                hash_lo: replica.hash_lo,
+                hash_hi: replica.hash_hi,
+                slot_offset: replica.slot_offset,
+                slot_limit: replica.slot_limit,
+                rows: replica.rows,
+                bytes: replica.bytes,
+                role,
+                ready: replica.ready,
+                scoring_fingerprint: replica.scoring_fingerprint,
+                analysis_fingerprint: replica.analysis_fingerprint,
+                immutable_segments: replica.immutable_segments,
+                tombstones: replica.tombstones,
+                log_position: replica.log_position.map(Into::into),
+            },
+        );
+        state.revision = revision;
+        if let Err(error) = self.persist_locked(&state) {
+            *state = before;
+            return Err(Status::internal(error));
+        }
+        Ok(())
+    }
+
+    /// The role a report states, after the checks that need no plane
+    /// state: a known role, an ordered hash range, tombstones
+    /// within the rows, and a slot range that holds the rows.
+    fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
         let role = match ShardReplicaRole::try_from(replica.role) {
             Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
             Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
@@ -179,51 +233,20 @@ impl DurableControlPlane {
             replica.rows,
         )
         .map_err(Status::invalid_argument)?;
-        let mut state = self.lock_state()?;
-        let revision = state
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
-        let before = state.clone();
-        let node_addr =
-            Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?
-                .addr
-                .clone();
-        if !replica.node_id.is_empty() && replica.node_id != request.node_id {
-            return Err(Status::invalid_argument(
-                "shard report node_id differs from the lease owner",
-            ));
+        Ok(role)
+    }
+
+    /// The plane owns roles once it holds a record: a node reporting from
+    /// a plan older than a promotion must not undo it.
+    fn check_recorded_role(state: &StoredState, key: &str, role: StoredRole) -> Result<(), Status> {
+        match state.replicas.get(key) {
+            Some(held) if held.role != role => Err(Status::failed_precondition(format!(
+                "shard {:?} on node {:?} is a {:?} in the plane's record, but the report \
+                 states {:?}; report the role the current plan holds",
+                held.shard_id, held.node_id, held.role, role
+            ))),
+            _ => Ok(()),
         }
-        Self::check_range_is_free(&state, &replica)?;
-        let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
-        let key = replica_key(&replica.shard_id, &request.node_id);
-        state.replicas.insert(
-            key,
-            StoredReplica {
-                shard_id: replica.shard_id,
-                node_id: request.node_id,
-                addr,
-                generation: replica.generation,
-                hash_lo: replica.hash_lo,
-                hash_hi: replica.hash_hi,
-                slot_offset: replica.slot_offset,
-                slot_limit: replica.slot_limit,
-                rows: replica.rows,
-                bytes: replica.bytes,
-                role,
-                ready: replica.ready,
-                scoring_fingerprint: replica.scoring_fingerprint,
-                analysis_fingerprint: replica.analysis_fingerprint,
-                immutable_segments: replica.immutable_segments,
-                tombstones: replica.tombstones,
-            },
-        );
-        state.revision = revision;
-        if let Err(error) = self.persist_locked(&state) {
-            *state = before;
-            return Err(Status::internal(error));
-        }
-        Ok(())
     }
 
     /// Fail a report whose range overlaps another shard's recorded range

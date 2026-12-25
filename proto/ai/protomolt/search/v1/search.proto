@@ -918,6 +918,12 @@ service ClusterControl {
   rpc ReconcileCluster(ReconcileClusterRequest) returns (ClusterPlan);
   rpc GetClusterPlan(GetClusterPlanRequest) returns (ClusterPlan);
   rpc RollbackCluster(RollbackClusterRequest) returns (ClusterPlan);
+  // Make a named replica the primary of a shard that has none, when no
+  // replica has applied through the primary's last reported log position
+  // and the plane refuses to promote one by itself. The records the
+  // replica lacks are given up: the plan records how many, as far as
+  // the positions show it (docs/cluster-control.md, "Promotion").
+  rpc ForcePromoteReplica(ForcePromoteReplicaRequest) returns (ClusterPlan);
 
   // Balance dry run (docs/bandwidth-budget.md): with each node's observed
   // scan rate and the index bytes it serves, the whole-shard moves that
@@ -7702,6 +7708,29 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // How far this copy's log reaches. A primary states its own WAL: its
+  // generation and the clock of the last record it holds. A replica
+  // states the primary's WAL position it has applied through (its
+  // catch-up cursor). Unset when the copy has no clocked WAL to state
+  // one; such a copy is never promoted by the plane on its own.
+  //
+  // The plane promotes a replica only when its position is in the same
+  // generation as the primary's last reported one and at least as far.
+  // Writes the primary acknowledged after its last report cannot be
+  // checked: with asynchronous replication a promotion can still lose
+  // them. The node agent reports every --node-report-ms (10 s unless
+  // set) and after every flush, so the unchecked writes are the ones the
+  // primary acknowledged in at most one report interval before it
+  // stopped (docs/cluster-control.md, "Promotion").
+  LogPosition log_position = 18;
+}
+
+// A position in a shard's write-ahead log. Two positions compare only
+// within one generation: a compaction starts a new generation and
+// renumbers the clock.
+message LogPosition {
+  uint64 wal_generation = 1;
+  uint64 clock = 2;
 }
 
 message ReportShardRequest {
@@ -7803,6 +7832,34 @@ message PlanBalanceResponse {
   uint32 max_moves = 9;
 }
 
+message ForcePromoteReplicaRequest {
+  // The collection the shard belongs to (docs/collections.md).
+  string collection = 1;
+  string shard_id = 2;
+  // The node whose ready replica becomes the primary.
+  string node_id = 3;
+  // Must be true: the caller accepts that the records the replica has
+  // not applied are lost. Refused with INVALID_ARGUMENT otherwise.
+  bool accept_record_loss = 4;
+}
+
+// A promotion an operator forced with ForcePromoteReplica.
+message ForcedPromotion {
+  string shard_id = 1;
+  // The node made primary, and the primary it replaced.
+  string node_id = 2;
+  string replaced_node_id = 3;
+  // The records given up: the replaced primary's last reported clock
+  // minus the replica's, when both stated a position in one log
+  // generation. Unset when the positions cannot be compared, so the
+  // number is unknown.
+  optional uint64 records_given_up = 4;
+  // Both positions as the plane last saw them.
+  LogPosition replaced_position = 5;
+  LogPosition promoted_position = 6;
+  uint64 unix_ms = 7;
+}
+
 message RollbackClusterRequest {
   // Historical topology generation to restore as a NEW generation. Zero
   // selects the immediately previous published topology.
@@ -7879,6 +7936,8 @@ message ClusterPlan {
   // split while a shard states no slot limit. Each is also logged as a
   // warning.
   repeated RefusedPlacementAction refused_actions = 9;
+  // Every promotion forced with ForcePromoteReplica, oldest first.
+  repeated ForcedPromotion forced_promotions = 10;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,113 @@
+//! Forced promotion: an operator makes a named replica the primary of a
+//! shard the plane will not promote on its own, and the plane records
+//! what that gave up.
+
+use tonic::Status;
+
+use crate::pb::ForcePromoteReplicaRequest;
+
+use super::state::{
+    replica_key, StoredForcedPromotion, StoredNodeState, StoredReplica, StoredRole, StoredState,
+};
+use super::DurableControlPlane;
+
+impl DurableControlPlane {
+    pub(super) fn force_promote(
+        &self,
+        request: ForcePromoteReplicaRequest,
+        now: u64,
+    ) -> Result<(), Status> {
+        if !request.accept_record_loss {
+            return Err(Status::invalid_argument(
+                "ForcePromoteReplica needs accept_record_loss = true: the records the replica \
+                 has not applied are lost",
+            ));
+        }
+        let mut state = self.lock_state()?;
+        let revision = state
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
+        let before = state.clone();
+        let forced = Self::forced_promotion(&state, &request, now)?;
+        Self::make_primary(&mut state, &request.shard_id, &request.node_id);
+        eprintln!(
+            "warning: control plane: forced promotion of shard {:?} to node {:?} in place of \
+             node {:?}; records given up: {}",
+            forced.shard_id,
+            forced.node_id,
+            forced.replaced_node_id,
+            forced
+                .records_given_up
+                .map_or_else(|| "unknown".to_string(), |count| count.to_string())
+        );
+        state.forced_promotions.push(forced);
+        state.revision = revision;
+        if let Err(error) = self.persist_locked(&state) {
+            *state = before;
+            return Err(Status::internal(error));
+        }
+        Ok(())
+    }
+
+    /// Check the request against the state and describe the promotion.
+    fn forced_promotion(
+        state: &StoredState,
+        request: &ForcePromoteReplicaRequest,
+        now: u64,
+    ) -> Result<StoredForcedPromotion, Status> {
+        let shard = &request.shard_id;
+        let target = state
+            .replicas
+            .get(&replica_key(shard, &request.node_id))
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "node {:?} holds no copy of shard {shard:?}",
+                    request.node_id
+                ))
+            })?;
+        let active = |node_id: &str| {
+            state
+                .nodes
+                .get(node_id)
+                .is_some_and(|node| node.state == StoredNodeState::Active)
+        };
+        if target.role != StoredRole::Replica || !target.ready || !active(&target.node_id) {
+            return Err(Status::failed_precondition(format!(
+                "node {:?}'s copy of shard {shard:?} is not a ready replica on an active node",
+                request.node_id
+            )));
+        }
+        let primary: Option<&StoredReplica> = state
+            .replicas
+            .values()
+            .find(|held| &held.shard_id == shard && held.role == StoredRole::Primary);
+        if let Some(primary) = primary {
+            if primary.ready && active(&primary.node_id) {
+                return Err(Status::failed_precondition(format!(
+                    "shard {shard:?} has a serving primary on node {:?}; drain that node to \
+                     move the primary instead",
+                    primary.node_id
+                )));
+            }
+        }
+        let replaced_position = primary.and_then(|primary| primary.log_position);
+        let records_given_up = match (replaced_position, target.log_position) {
+            (Some(from), Some(to)) if from.wal_generation == to.wal_generation => {
+                Some(from.clock.saturating_sub(to.clock))
+            }
+            _ => None,
+        };
+        Ok(StoredForcedPromotion {
+            shard_id: shard.clone(),
+            node_id: request.node_id.clone(),
+            replaced_node_id: primary
+                .map(|primary| primary.node_id.clone())
+                .unwrap_or_default(),
+            records_given_up,
+            replaced_position,
+            promoted_position: target.log_position,
+            unix_ms: now,
+        })
+    }
+}

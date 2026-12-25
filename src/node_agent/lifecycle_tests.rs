@@ -138,6 +138,13 @@ impl ClusterControl for ScriptedPlane {
         not_served()
     }
 
+    async fn force_promote_replica(
+        &self,
+        _: Request<crate::pb::ForcePromoteReplicaRequest>,
+    ) -> Plan {
+        not_served()
+    }
+
     async fn plan_balance(
         &self,
         _: Request<PlanBalanceRequest>,

@@ -526,6 +526,62 @@ response carries the topology generation and control revision it was
 computed from and the thresholds it used. Cluster trust, like the other
 control routes; it is not a public route.
 
+## Promotion
+
+When a shard's primary is not ready or its node's lease has ended, the
+plane promotes a replica only if that replica has applied every write
+the primary last reported. Each copy states its log position in its
+report (`ShardReplicaState.log_position`): a primary states its WAL
+generation and the clock of the last record it holds; a placed replica
+states the primary's WAL position it has applied through, which is its
+catch-up cursor.
+
+A replica qualifies when its position is in the same WAL generation as
+the primary's last reported one, its clock is at least as far, and it
+holds at least as many rows. A position in another generation is not
+comparable: a compaction starts a new generation and renumbers the
+clock, so it counts as neither ahead nor behind. Of the qualifying
+replicas on active nodes, the one with the highest clock becomes the
+primary.
+
+With no qualifying replica the shard stays without a primary. The plan
+lists a `PROMOTE_REPLICA` entry in `refused_actions` that names the
+primary's last position and each replica's position (records behind,
+another generation, or no position), and the plane logs it as a
+warning once, when it first appears or changes. Searches keep going:
+the coordinator fails over to the replica. Writes have no primary to
+go to.
+
+The ways out:
+
+- Bring the old primary back. As long as no replica has been promoted,
+  the plane's record still holds it as the primary, and it takes over
+  again when it reports, with no step by anyone.
+- `ForcePromoteReplica` with `accept_record_loss = true` makes a named
+  ready replica the primary. It is refused while the shard has a
+  serving primary. The plan keeps a `ForcedPromotion` entry with both
+  positions and the records given up: the old primary's clock minus the
+  replica's when they share a generation, unknown otherwise.
+
+After any promotion, automatic or forced, the plane's record holds the
+old primary as a replica. A report that states another role than the
+record is refused, so a node reporting from a plan older than the
+promotion cannot undo it. The node itself does not yet refuse client
+writes as a replica (issue #592).
+
+Limits, stated plainly:
+
+1. The plane knows only what the primary last reported. Writes it
+   acknowledged after that report cannot be checked, and with
+   asynchronous replication a promotion can lose them. The node agent
+   reports every `--node-report-ms` (10 seconds unless set) and after
+   every flush, so those are the writes of at most one report
+   interval. Only synchronous replication or quorum acknowledgement
+   would close this; neither exists yet.
+2. Row counts alone would not do: a delete keeps the count and a
+   compaction renumbers rows. The log position decides; rows are only
+   a cross-check.
+
 ## Action protocol
 
 `GetClusterPlan` returns durable, idempotent actions (and, since

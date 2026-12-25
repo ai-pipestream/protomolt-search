@@ -10,7 +10,7 @@ use tonic::Status;
 
 use crate::pb::ClusterPlan;
 
-use super::state::{StoredNodeState, StoredState, StoredTopology};
+use super::state::{StoredNodeState, StoredRefusal, StoredState, StoredTopology};
 use super::DurableControlPlane;
 
 impl DurableControlPlane {
@@ -19,7 +19,7 @@ impl DurableControlPlane {
             .revision
             .checked_add(1)
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
-        state.refused.clear();
+        let before = std::mem::take(&mut state.refused);
         for node in state.nodes.values_mut() {
             if node.expires_unix_ms <= now && node.state != StoredNodeState::Expired {
                 node.state = StoredNodeState::Expired;
@@ -37,9 +37,21 @@ impl DurableControlPlane {
         self.queue_merges(state)?;
         Self::queue_rebalance(state)?;
 
+        Self::warn_new_promotion_refusals(&before, &state.refused);
         let topology_changed = self.publish_routes(state)?;
         state.revision = revision;
         Ok(topology_changed)
+    }
+
+    /// Log a refused promotion once, when it first appears or its reason
+    /// changes, not on every reconcile it stands.
+    fn warn_new_promotion_refusals(before: &[StoredRefusal], now: &[StoredRefusal]) {
+        let promote = crate::pb::PlacementActionKind::PromoteReplica as i32;
+        for refusal in now.iter().filter(|refusal| refusal.kind == promote) {
+            if !before.contains(refusal) {
+                eprintln!("warning: control plane: {}", refusal.reason);
+            }
+        }
     }
 
     pub(super) fn reconcile(&self, dry_run: bool, now: u64) -> Result<(ClusterPlan, bool), Status> {

@@ -110,6 +110,49 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// How far the copy's log reaches, as last reported; `None` when the
+    /// copy stated no position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log_position: Option<StoredLogPosition>,
+}
+
+/// A WAL position: comparable only within one generation.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredLogPosition {
+    pub(super) wal_generation: u64,
+    pub(super) clock: u64,
+}
+
+impl From<crate::pb::LogPosition> for StoredLogPosition {
+    fn from(position: crate::pb::LogPosition) -> Self {
+        Self {
+            wal_generation: position.wal_generation,
+            clock: position.clock,
+        }
+    }
+}
+
+impl From<StoredLogPosition> for crate::pb::LogPosition {
+    fn from(position: StoredLogPosition) -> Self {
+        Self {
+            wal_generation: position.wal_generation,
+            clock: position.clock,
+        }
+    }
+}
+
+/// A promotion an operator forced, with what it gave up.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredForcedPromotion {
+    pub(super) shard_id: String,
+    pub(super) node_id: String,
+    pub(super) replaced_node_id: String,
+    pub(super) records_given_up: Option<u64>,
+    pub(super) replaced_position: Option<StoredLogPosition>,
+    pub(super) promoted_position: Option<StoredLogPosition>,
+    pub(super) unix_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -193,6 +236,9 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// Promotions forced with ForcePromoteReplica, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) forced_promotions: Vec<StoredForcedPromotion>,
 }
 
 impl Default for StoredState {
@@ -213,6 +259,7 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            forced_promotions: Vec::new(),
         }
     }
 }
