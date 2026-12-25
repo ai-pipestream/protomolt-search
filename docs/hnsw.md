@@ -97,11 +97,37 @@ The query beam (`ef`) is deliberately not configuration: it is the request's
 candidate depth, the number of candidates the planner asked the shard to
 consider.
 
-- `search(queries, k, options)` walks at `max(k, candidate_depth, 16)`:
-  `options.candidate_depth` when the request names one, else `k`, never below
-  16. Sixteen is the smallest breadth in the harness's sweep, so a product
-  query never runs a beam narrower than one the harness measured; below it
-  the walk degenerates toward a greedy descent.
+- `search(queries, k, options)` walks at the larger of `k` and
+  `options.candidate_depth`, plus a **spare** of `0.4 · sqrt(rows)`
+  candidates, where `rows` is what this graph holds: 126 on 100,000 rows, 400
+  on 1,000,000. The beam is never below 16, the smallest breadth in the
+  harness's sweep. A shard of several segments keeps the spare in each graph
+  it walks.
+- The spare is there because a beam only as wide as a small `k` settles on the
+  first good rows it meets, and the larger the graph, the more of the best
+  ones it misses. Rows found of the exact best `k`, on one shard of court
+  vectors (256 dims, 200 queries):
+
+  | rows, graph | `k` | beam `k` | with the spare | time per walk |
+  |---|---|---|---|---|
+  | 1,000,000, `M` 16, build beam 200 | 10 | 65.0% | 98.6% | 0.13 to 1.43 ms |
+  | | 100 | 81.0% | 96.3% | 0.41 to 1.69 ms |
+  | | 1,000 | 92.2% | 94.7% | 3.3 to 4.6 ms |
+  | 1,000,000, `M` 32, build beam 400 | 10 | 72.8% | 99.8% | 0.40 to 2.08 ms |
+  | | 100 | 88.6% | 98.8% | 0.71 to 2.68 ms |
+  | | 1,000 | 97.2% | 98.3% | 4.5 to 5.9 ms |
+
+  At `k = 10` the first beam is 16. The factor was chosen on 100,000 and
+  1,000,000 rows with other queries; at 300,000 rows (`M` 16) it finds about
+  97% at `k = 10` and 95% at `k = 100`.
+- A named depth (`selection_k`, a policy point's `candidates`) is a number of
+  rows to hand on, not a beam, and gets the spare too. Only
+  `search_with_stats`, the harness's entry, takes a beam, and walks at exactly
+  that.
+- The widest beam any shard walked with is reported:
+  `ShardScanStats.widest_beam`, `StreamSearchSummary.widest_beam`,
+  `SearchResponse.widest_beam` and `DenseExecutionOutcome.widest_beam`
+  (withheld on document-scoped responses). It is 0 when no graph was walked.
 - Streaming (`search_streaming_controlled`) has no `k`, so the depth must
   arrive in `VectorSearchOptions::candidate_depth`. The coordinator sends
   the request's depth in `StartStreamSearch.candidate_depth`, the node
@@ -769,6 +795,10 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   similar shares of the answer, and the seed finds what a graph walk of its
   width finds. `SearchRequest.seed_depth_percent` multiplies the depth, up to
   `k`, where the seed is as deep as `LOCAL_ONLY` and finds what it finds.
+
+  The two tables below were measured before walks kept spare candidates
+  ("The beam") and before a streamed walk sent only its own best rows, so
+  today's searches find more at a small `k` and stream faster.
 
   Best rows found, and mean time, on eight shards in one process on four
   cores, three sets of queries, streamed unless it says unary

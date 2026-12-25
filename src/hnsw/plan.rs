@@ -11,8 +11,8 @@ use crate::vector::{
 
 use super::graph::{Filter, FloorPrune, Patience, Route};
 use super::{
-    HnswIndex, ENUMERATE_ROWS_PER_PLAIN_ROW, ENUMERATE_ROWS_PER_WALK_ROW, HNSW, PLAIN_LOCAL_SHARE,
-    WALK_WORK_ENUMERATE_ROWS,
+    HnswIndex, EF_FLOOR, ENUMERATE_ROWS_PER_PLAIN_ROW, ENUMERATE_ROWS_PER_WALK_ROW, HNSW,
+    PLAIN_LOCAL_SHARE, SPARE_CANDIDATES_PER_SQRT_ROW, WALK_WORK_ENUMERATE_ROWS,
 };
 
 /// The mask of one search with what the regimes need of it.
@@ -163,6 +163,14 @@ impl HnswIndex {
             }
         }
         Ok(())
+    }
+
+    /// How many candidates a walk keeps when it is asked for `depth` rows:
+    /// those, and a spare that grows with the index
+    /// ([`SPARE_CANDIDATES_PER_SQRT_ROW`]), never fewer than [`EF_FLOOR`].
+    pub(super) fn query_beam(&self, depth: usize) -> usize {
+        let spare = (self.len() as f64).sqrt() * SPARE_CANDIDATES_PER_SQRT_ROW;
+        depth.saturating_add(spare as usize).max(EF_FLOOR)
     }
 
     pub(super) fn m0(&self) -> usize {

@@ -9,6 +9,10 @@ use crate::vector::{FilterRegimeCounts, Mask};
 const K: usize = 10;
 const EF: usize = 32;
 
+/// The provider walks at a wider beam than `EF`, whose enumerate threshold
+/// the mask does not reach, so its searches name the one of `EF`.
+const EF_THRESHOLD: usize = 4 * EF * 12;
+
 /// The mask built to defeat the probe, with the descent facts it rests on.
 struct Trap {
     ep: u32,
@@ -326,6 +330,7 @@ fn the_unary_search_reports_the_handoff(case: &BudgetCase<'_>) {
             k,
             VectorSearchOptions::new()
                 .with_mask(allow)
+                .with_enumerate_max_rows(EF_THRESHOLD)
                 .with_candidate_depth(ef),
         )
         .unwrap();
@@ -352,6 +357,7 @@ fn the_stream_emits_every_allowed_row_once(case: &BudgetCase<'_>) {
             query,
             VectorSearchOptions::new()
                 .with_mask(allow)
+                .with_enumerate_max_rows(EF_THRESHOLD)
                 .with_candidate_depth(ef),
             &mut |batch| {
                 streamed.extend(
@@ -410,7 +416,7 @@ fn enumerate_max_rows_scales_the_budget(case: &BudgetCase<'_>) {
             ef,
             VectorSearchOptions::new()
                 .with_mask(allow)
-                .with_enumerate_max_rows(1_536),
+                .with_enumerate_max_rows(EF_THRESHOLD),
         )
         .unwrap();
     assert!(tight.budget_handoff);

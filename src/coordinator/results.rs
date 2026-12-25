@@ -79,6 +79,11 @@ pub(super) fn summed_patience_stopped(summaries: &[StreamSearchSummary]) -> u32 
     })
 }
 
+pub(super) fn widest_beam(summaries: &[StreamSearchSummary]) -> u32 {
+    let beams = summaries.iter().map(|summary| summary.widest_beam);
+    beams.max().unwrap_or(0)
+}
+
 pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u32 {
     summaries
         .iter()

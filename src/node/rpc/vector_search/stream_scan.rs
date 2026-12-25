@@ -296,6 +296,7 @@ fn build_stream_summary(
         filter_regimes: summary.regimes.to_proto(),
         tail_enumerated_rows: summary.tail_enumerated_rows,
         patience_stopped: summary.patience_stopped,
+        widest_beam: summary.parts.widest_beam,
         end_reason,
         floor_pruned: summary.floor_pruned,
         parts_total: summary.parts.total,
