@@ -349,9 +349,8 @@ async fn bm25_query_min_score_seeds_floor() {
     let unseeded = query(&addr_a, 0.0).await;
     assert_eq!(unseeded.len(), 2);
     assert!(unseeded[0].score > unseeded[1].score);
-    // The filter expectation must use the docs' TRUE f64 scores (the
-    // node compares the floor against those, not against the
-    // f32-rounded hit scores). The corpus is known: N=2, avgdl=3.5,
+    // A floor keeps every hit whose score, as the answer shows it, is the
+    // floor or more. The corpus is known: N=2, avgdl=3.5,
     // doc0 rust tf=2 dl=4, doc1 rust tf=1 dl=3, k1/b defaults.
     let idf = pipestream_search::bm25::idf(2, 2);
     let params = pipestream_search::bm25::Bm25Params::default();
@@ -365,7 +364,7 @@ async fn bm25_query_min_score_seeds_floor() {
         true_scores
             .iter()
             .enumerate()
-            .filter(|&(_, &s)| s >= f64::from(floor))
+            .filter(|&(_, &s)| s as f32 >= floor)
             .map(|(id, &s)| (id as u64, (s as f32).to_bits()))
             .collect()
     };
@@ -688,6 +687,20 @@ async fn bm25_stream_relay_matches_unary_exactly() {
             hit_signature(&live),
             "streamed != unary ({query:?}, k={k})"
         );
+
+        // A minimum score is inclusive on both routes: the hit it was read
+        // from is kept, whichever way its score was rounded.
+        for (kept, hit) in reference.iter().enumerate() {
+            for route in [&unary, &streamed] {
+                let hits = route
+                    .fanout_bm25_seeded(query, k, None, hit.score)
+                    .await
+                    .unwrap();
+                let hits = hit_signature(&hits);
+                assert!(hits.len() > kept, "{query:?}: min_score {}", hit.score);
+                assert_eq!(hits, hit_signature(&reference)[..hits.len()]);
+            }
+        }
 
         // Client-seeded through the streaming route: the relay's floors
         // arrive on top of the seed, and seeded must equal unseeded
