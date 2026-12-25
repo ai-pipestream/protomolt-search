@@ -229,7 +229,7 @@ impl NodeServiceImpl {
         }
     }
 
-    pub(in crate::node) fn write_awaited(&self) -> RwLockWriteGuard<'_, ShardState> {
+    fn write_awaited(&self) -> RwLockWriteGuard<'_, ShardState> {
         #[cfg(test)]
         if let Some(path) = self.config.index_path.as_deref() {
             use crate::compaction::segment_staging_hook::{run_in_call, Point};

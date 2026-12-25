@@ -497,7 +497,8 @@ the same split:
    catch-up gets the shard's one place for streams. Some rows of such a stream
    can be in the copy; the client got no yes for them and sends the stream
    again to the new primary. A row that is going in at that moment is in the
-   copy before it closes, and every later one is refused. The copy opens when
+   copy before it closes, and every later one is refused. The same goes for the
+   mapping that a mapped stream brings with its first message. The copy opens when
    it is the primary again and the plan does not have its split, or when a new
    image takes its place.
 

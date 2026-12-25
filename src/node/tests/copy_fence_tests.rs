@@ -1,6 +1,7 @@
 //! When a shard becomes a copy for its clients: not while a row of theirs goes
 //! in, and no stream gets a yes after it.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use std::sync::RwLockWriteGuard;
 
@@ -69,6 +70,65 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
     install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
     node.fence_clients(REASON.to_string());
     assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
+}
+
+/// Who takes the write lock of a shard without asking for the fence on the
+/// way, how often, and what keeps the write of a client out there. Everything
+/// else goes through `write_unfenced` or `write_in_stream`.
+const OTHER_WAYS: [(&str, usize, &str); 13] = [
+    ("compaction/cutover.rs", 1, "asks right before it installs"),
+    (
+        "compaction/from_segments.rs",
+        1,
+        "asks right before it installs",
+    ),
+    ("compaction/shadow/tail.rs", 2, "syncs the log as it is"),
+    ("node/ingest/mutations/binding.rs", 1, "opens the shard"),
+    ("node/publication/maintenance.rs", 2, "changes no row"),
+    ("node/publication/mod.rs", 1, "only reads the shard"),
+    ("node/service/attach.rs", 3, "opens the shard"),
+    ("node/service/fence.rs", 1, "is the way that asks"),
+    ("node/service/mod.rs", 1, "keeps what it read from the rows"),
+    ("node/service/open.rs", 1, "opens the shard"),
+    ("node/storage/seal.rs", 2, "puts to disk what the shard has"),
+    (
+        "node/storage/seal_flush.rs",
+        3,
+        "puts to disk what the shard has",
+    ),
+    ("node/vectors/mod.rs", 1, "asks on the next line"),
+];
+
+/// A write that takes the lock in a new place fails here until somebody has
+/// decided whether it has to ask.
+#[test]
+fn every_way_to_the_write_lock_of_a_shard_is_known() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = BTreeMap::new();
+    let mut directories = vec![root.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() && name != "tests" {
+                directories.push(path);
+            } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let ways = ["write_shard(", "state.write()", "state.try_write()"];
+                let taken: usize = ways.iter().map(|way| text.matches(way).count()).sum();
+                let file = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                found.insert(file.to_string(), taken);
+            }
+        }
+    }
+    // `write_shard` itself, and the two ways it takes the lock.
+    assert_eq!(
+        found.insert("node/shard/state/mod.rs".to_string(), 0),
+        Some(3)
+    );
+    found.retain(|_, taken| *taken > 0);
+    let known = OTHER_WAYS.map(|(file, taken, _)| (file.to_string(), taken));
+    assert_eq!(found, BTreeMap::from(known));
 }
 
 /// Its split goes on then, and a client may finish the last row.
