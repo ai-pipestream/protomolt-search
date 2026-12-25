@@ -11,7 +11,7 @@ use crate::live_docs::LiveDocs;
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::wal::{wal_record, FlushMarker};
 use crate::segments::{
-    OpenedSegmentSet, SegmentCatalog, SegmentMetadata, SegmentSetManifest, SegmentSource,
+    OpenedSegmentSet, SegmentCatalog, SegmentMetadata, SegmentSetManifest, SegmentSource, COMPACTED,
 };
 use crate::vector::VectorIndex;
 use crate::wal::WalWriter;
@@ -58,7 +58,7 @@ pub(in crate::compaction) fn stage_compacted_images(
         live_paths.push(path);
     }
     let ids: Vec<String> = (0..spec.images.len())
-        .map(|i| format!("cmp-{:06}-{i:04}", spec.id_generation))
+        .map(|i| format!("{COMPACTED}{:06}-{i:04}", spec.id_generation))
         .collect();
     let sources: Vec<SegmentSource<'_>> = spec
         .images
