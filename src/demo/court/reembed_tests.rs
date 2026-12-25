@@ -120,6 +120,7 @@ fn record() -> Provenance {
             .to_string(),
         tokenizer_sha256: "af73a080c821a3281ad2a08fb4da59f955620cf6ab5d16a1d2ea58757cb264dd"
             .to_string(),
+        skipped: None,
     }
 }
 

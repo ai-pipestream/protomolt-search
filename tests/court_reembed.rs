@@ -10,6 +10,9 @@ use std::process::Command;
 use pipestream_search::demo::court::{Chunk, EmbeddingReader, Provenance};
 use protomolt_embedder::StaticEmbedder;
 
+#[path = "court_reembed/skip.rs"]
+mod skip;
+
 const MODEL: &str = "made-up/f16-model@1";
 
 fn scratch(name: &str) -> PathBuf {
@@ -166,6 +169,7 @@ fn every_chunk_is_embedded_from_its_whole_text_with_a_model_record() {
             records: 3,
             safetensors_sha256: sha256_of(&dir.join("model.safetensors")),
             tokenizer_sha256: sha256_of(&dir.join("tokenizer.json")),
+            skipped: None,
         }
     );
 

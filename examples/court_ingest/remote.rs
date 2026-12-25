@@ -4,6 +4,7 @@
 //! channel window, so the driver stays in the tens of MB at any corpus
 //! size.
 
+use super::corpus::{corpus_count, Corpus};
 use super::*;
 
 #[path = "blocks.rs"]
@@ -35,6 +36,10 @@ struct Plan {
     block_rows: usize,
     /// What made the embeddings file, when it records that.
     model_record: Option<court::Provenance>,
+    /// The chunks the run leaves out, as the record names them.
+    skip: Option<court::SkipList>,
+    /// The chunks in the source: the rows kept and the chunks left out.
+    corpus: Corpus,
 }
 
 /// Ingest into the nodes listed in `nodes_arg`, this driver's shard range
@@ -57,6 +62,7 @@ pub(crate) async fn run(
                 Default::default(),
             );
     configure_backends(&coordinator, plan.dim, &shift, &scale).await;
+    let mut indexed = 0u64;
     for (shard, addr) in plan
         .node_addrs
         .iter()
@@ -64,10 +70,46 @@ pub(crate) async fn run(
         .take(plan.end_shard)
         .skip(plan.first_shard)
     {
-        ingest_shard(&plan, &security, shard, addr).await?;
+        indexed += ingest_shard(&plan, &security, shard, addr).await?;
     }
+    report_indexed(&plan, indexed)?;
     eprintln!("remote ingest complete");
     Ok(())
+}
+
+/// Check what this driver's shards hold: their share of the rows, and, when
+/// the driver covers every shard, the rows plus the chunks left out against
+/// the source.
+fn report_indexed(plan: &Plan, indexed: u64) -> Result<(), String> {
+    let share: usize = plan.bounds[plan.first_shard..plan.end_shard]
+        .iter()
+        .map(|(start, end)| end - start)
+        .sum();
+    if indexed != share as u64 {
+        return Err(format!(
+            "shards {}..{} hold {indexed} rows, but their share is {share}",
+            plan.first_shard, plan.end_shard
+        ));
+    }
+    let corpus = plan.corpus;
+    if plan.first_shard != 0 || plan.end_shard != plan.node_addrs.len() {
+        eprintln!(
+            "shards {}..{} hold their {share} rows of {}",
+            plan.first_shard, plan.end_shard, corpus.rows
+        );
+        return Ok(());
+    }
+    match corpus.lines {
+        Some(source) => report_totals(plan.skip.as_ref(), indexed, corpus.left_out, source),
+        None => {
+            eprintln!(
+                "{indexed} rows indexed, {} left out; the chunks file was not counted \
+                 (--chunk-count or --vectors-only)",
+                corpus.left_out
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Refuse to touch any node of this driver's range whose model is not the
@@ -119,7 +161,9 @@ fn plan(
     let resume = std::env::args().any(|a| a == "--resume");
     let columns = Columns::from_args()?;
     let (first_shard, end_shard, split_points) = shard_range(n_shards)?;
-    let m = corpus_count(vectors_only, &chunks_path, &embeddings_path)?;
+    let skip = skip_list_arg()?;
+    let corpus = corpus_count(vectors_only, &chunks_path, &embeddings_path, skip.as_ref())?;
+    let m = corpus.rows;
     let bounds = shard_bounds(m, n_shards, &split_points)?;
     eprintln!(
         "remote ingest: {m} chunks over {n_shards} nodes ({}/shard equal basis), \
@@ -135,6 +179,7 @@ fn plan(
     let (dim, _) = court::EmbeddingReader::open(std::path::Path::new(&embeddings_path))?;
     let dim = dim as usize;
     let model_record = checked_record(&embeddings_path, dim, m)?;
+    court::check_skips(model_record.as_ref(), skip.as_ref())?;
     let calibration_path = arg("calibration", "");
     let block_rows: usize = arg("ingest-block", "8192")
         .parse()
@@ -163,6 +208,8 @@ fn plan(
         dim,
         block_rows,
         model_record,
+        skip,
+        corpus,
     };
     Ok(Some((plan, shift, scale)))
 }
@@ -223,46 +270,6 @@ fn shard_range(n_shards: usize) -> Result<(usize, usize, Vec<usize>), Box<dyn st
     Ok((first_shard, end_shard, split_points))
 }
 
-/// Counts: positional ids == file order, established by the stage-1
-/// integrity check (chunk count == embedding count). Vectors-only
-/// ingest reads the count straight off the fixed-stride embeddings
-/// file instead of walking the chunks file.
-/// `--chunk-count=<m>` skips the counting walk, which reads the whole
-/// chunks file (a rebuild's N parallel drivers would each pay it to
-/// learn the same number). Correctness does not rest on the walk: the
-/// doc feeder asserts (opinion_id, ordinal) equality at EVERY position
-/// against the embeddings file, and each shard asserts it sent exactly
-/// its share, so a wrong count cannot silently mis-join — it fails the
-/// ingest. The plan stage prints the count to pass here.
-fn corpus_count(
-    vectors_only: bool,
-    chunks_path: &str,
-    embeddings_path: &str,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let declared_count: usize = arg("chunk-count", "0").parse()?;
-    let m = if vectors_only || declared_count > 0 {
-        let (dim_probe, _) = court::EmbeddingReader::open(std::path::Path::new(embeddings_path))?;
-        let rec = 12 + dim_probe as u64 * 4;
-        let from_file = ((std::fs::metadata(embeddings_path)?.len() - 12) / rec) as usize;
-        if declared_count > 0 && declared_count != from_file {
-            return Err(format!(
-                "--chunk-count={declared_count} disagrees with the embeddings file's \
-                 {from_file} records"
-            )
-            .into());
-        }
-        from_file
-    } else {
-        let mut m = 0usize;
-        for chunk in court::read_chunks(std::path::Path::new(chunks_path))? {
-            chunk?;
-            m += 1;
-        }
-        m
-    };
-    Ok(m)
-}
-
 /// Shard block bounds: equal blocks, or the explicit split points.
 fn shard_bounds(
     m: usize,
@@ -301,7 +308,7 @@ async fn ingest_shard(
     security: &ToolClient,
     shard: usize,
     addr: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<u64, Box<dyn std::error::Error>> {
     let t0 = Instant::now();
     let (start, end) = plan.bounds[shard];
     let n = end - start;
@@ -334,7 +341,11 @@ async fn ingest_shard(
         flushed.num_documents,
         t0.elapsed()
     );
-    Ok(())
+    Ok(if plan.vectors_only {
+        flushed.num_vectors
+    } else {
+        flushed.num_documents
+    })
 }
 
 /// The rows the node already holds: its document count, after sending
@@ -362,10 +373,11 @@ async fn resume_shard(
         // The last block's documents landed, its vectors did not.
         let ep = plan.embeddings_path.clone();
         let cp = plan.chunks_path.clone();
+        let skip = plan.skip.clone();
         let from = start + vectors;
         let count = docs - vectors;
         let vf = tokio::task::spawn_blocking(move || {
-            paired_vectors(&cp, &ep, shard, from..from + count, dim)
+            paired_vectors(&cp, &ep, skip.as_ref(), shard, from..from + count, dim)
         });
         let (values, spans) = vf.await??;
         let batches = court::vector_batches(&values, &spans, dim, 512)?;
@@ -392,22 +404,21 @@ async fn resume_shard(
 fn paired_vectors(
     chunks_path: &str,
     embeddings_path: &str,
+    skip: Option<&court::SkipList>,
     shard: usize,
     rows: std::ops::Range<usize>,
     dim: usize,
 ) -> Result<(Vec<f32>, Vec<OffsetSpan>), String> {
-    use std::io::BufRead;
     let mut emb =
         EmbBlock::open(embeddings_path, rows.start as u64, dim).map_err(|e| e.to_string())?;
     let file = std::fs::File::open(chunks_path).map_err(|e| e.to_string())?;
-    let mut lines = std::io::BufReader::new(file).lines().skip(rows.start);
+    let mut lines = court::kept_lines(std::io::BufReader::new(file), skip).skip(rows.start);
     let mut values = Vec::with_capacity(rows.len() * dim);
     let mut spans = Vec::with_capacity(rows.len());
     for position in rows {
         let line = lines
             .next()
-            .ok_or_else(|| format!("the chunks file ends before row {position}"))?
-            .map_err(|e| e.to_string())?;
+            .ok_or_else(|| format!("the chunks file ends before row {position}"))??;
         let chunk: Chunk = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let (key, vector) = emb.next_record().map_err(|e| e.to_string())?;
         check_pair(shard, position, &chunk, key)?;

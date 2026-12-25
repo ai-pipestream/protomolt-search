@@ -18,13 +18,21 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     std::fs::create_dir_all(&out_dir)?;
     let columns = Columns::from_args()?;
 
-    let (joined, dim) = load_joined(&chunks_path, &embeddings_path, limit)?;
+    let record = court::Provenance::read(std::path::Path::new(&embeddings_path))?;
+    let skip = skip_list_arg()?;
+    court::check_skips(record.as_ref(), skip.as_ref())?;
+    let source = ChunkSource {
+        chunks_path: &chunks_path,
+        embeddings_path: &embeddings_path,
+        limit,
+        skip: skip.as_ref(),
+    };
+    let (joined, dim, walked) = load_joined(&source)?;
     let m = joined.len();
     let (shift, scale) = fit_on_stride(&joined, dim);
     let (sidecar_child, analysis_addr) = start_analysis(sidecar_port).await?;
 
     let embedding = pipestream_search::security::embedding_flags(dim)?;
-    let record = court::Provenance::read(std::path::Path::new(&embeddings_path))?;
     court::check_model(record.as_ref(), &embedding.model, "each in-process node")?;
     let per = m / n_shards;
     let (node_addrs, node_handles) =
@@ -38,7 +46,10 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     configure_backends(&coordinator, dim, &shift, &scale).await;
 
     ingest_shards(&security, &node_addrs, &joined, dim, &columns).await?;
-    flush_shards(&security, &node_addrs).await;
+    let indexed = flush_shards(&security, &node_addrs).await;
+    if limit == 0 {
+        report_totals(skip.as_ref(), indexed, walked.left_out, walked.lines)?;
+    }
     sample_queries(&security, &coordinator, &node_addrs, &joined).await?;
 
     for handle in node_handles {
@@ -51,20 +62,43 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Load the chunks (the first `limit`, when not 0) and join each with its
-/// embedding by (opinion, ordinal). A key either file holds twice, a
-/// chunk without an embedding, or (when every chunk is read) an embedding
-/// without a chunk, is an error.
-fn load_joined(
-    chunks_path: &str,
-    embeddings_path: &str,
+/// The files the local run reads, how many chunks it takes and which it
+/// leaves out.
+struct ChunkSource<'a> {
+    chunks_path: &'a str,
+    embeddings_path: &'a str,
+    /// The first chunks kept to load, or 0 for all.
     limit: usize,
-) -> Result<(Joined, usize), Box<dyn std::error::Error>> {
+    skip: Option<&'a court::SkipList>,
+}
+
+/// How many chunks file lines the walk read, and how many of them it left
+/// out.
+struct Walked {
+    lines: u64,
+    left_out: u64,
+}
+
+/// Load the chunks (the first `limit` kept, when not 0) and join each with
+/// its embedding by (opinion, ordinal). A key either file holds twice, a
+/// chunk without an embedding, or (when every chunk is read) an embedding
+/// without a chunk or a listed chunk the file lacks, is an error.
+fn load_joined(
+    source: &ChunkSource<'_>,
+) -> Result<(Joined, usize, Walked), Box<dyn std::error::Error>> {
+    let (chunks_path, embeddings_path, limit) =
+        (source.chunks_path, source.embeddings_path, source.limit);
     let t0 = Instant::now();
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut chunk_keys = std::collections::HashSet::new();
+    let mut tally = source.skip.map(court::SkipList::tally);
+    let mut lines = 0u64;
     for chunk in court::read_chunks(std::path::Path::new(chunks_path))? {
         let chunk = chunk?;
+        lines += 1;
+        if tally.as_mut().is_some_and(|t| t.leave_out(chunk.chunk_id)) {
+            continue;
+        }
         if !chunk_keys.insert((chunk.opinion_id, chunk.ordinal)) {
             return Err(repeated_key("chunks", chunk.opinion_id, chunk.ordinal).into());
         }
@@ -102,12 +136,17 @@ fn load_joined(
     if !missing.is_empty() || !unmatched.is_empty() {
         return Err(join_error(&missing, &unmatched).into());
     }
+    let left_out = match tally {
+        Some(tally) if limit == 0 => tally.finish()?,
+        Some(tally) => tally.left_out(),
+        None => 0,
+    };
     eprintln!(
         "loaded {} chunks joined with dim-{dim} embeddings in {:?}",
         joined.len(),
         t0.elapsed()
     );
-    Ok((joined, dim))
+    Ok((joined, dim, Walked { lines, left_out }))
 }
 
 /// The error for a key (opinion, ordinal) that a file holds twice: the
@@ -298,8 +337,9 @@ async fn ingest_block(
     (shard, n, t0.elapsed())
 }
 
-/// Flush every shard for persistence.
-async fn flush_shards(security: &ToolClient, node_addrs: &[String]) {
+/// Flush every shard for persistence; returns the documents they hold.
+async fn flush_shards(security: &ToolClient, node_addrs: &[String]) -> u64 {
+    let mut documents = 0;
     for (shard, addr) in node_addrs.iter().enumerate() {
         let mut client = NodeServiceClient::new(security.connect(addr).await.unwrap());
         let flushed = client.flush(FlushRequest {}).await.unwrap().into_inner();
@@ -308,7 +348,9 @@ async fn flush_shards(security: &ToolClient, node_addrs: &[String]) {
             "shard {shard}: flushed {} vectors + {} docs",
             flushed.num_vectors, flushed.num_documents
         );
+        documents += flushed.num_documents;
     }
+    documents
 }
 
 /// Sample hybrid cascade queries: the first, middle and last chunk's text

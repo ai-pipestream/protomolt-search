@@ -9,6 +9,9 @@ mod plan;
 mod reembed;
 #[cfg(test)]
 mod reembed_tests;
+mod skip;
+#[cfg(test)]
+mod skip_tests;
 #[cfg(test)]
 mod tests;
 mod vectors;
@@ -22,6 +25,7 @@ pub use files::{
 };
 pub use plan::{check_vector, cosine, plan_chunks, pool_block_vectors, ChunkPlan, ChunkSource};
 pub use reembed::{embed_batch, embed_chunk, unusable_chunks, Embed, Provenance};
+pub use skip::{check_skips, chunk_id_of, kept_lines, SkipList, SkipTally, Skipped};
 pub use vectors::{check_model, vector_batches, whole_body_span};
 
 /// One line of the opinions NDJSON corpus. Ids arrive as quoted strings

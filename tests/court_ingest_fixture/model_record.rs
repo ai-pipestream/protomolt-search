@@ -14,6 +14,7 @@ pub(super) fn write_record(dir: &Path, model: &str) {
         records: ROWS as u64,
         safetensors_sha256: digest.clone(),
         tokenizer_sha256: digest,
+        skipped: None,
     }
     .write(&dir.join("embeddings.bin"))
     .unwrap();
