@@ -145,6 +145,9 @@ async fn a_fenced_shard_refuses_every_write() {
         let before = client.health(HealthRequest {}).await.unwrap();
         for call in WRITES {
             let answer = send(&mut client, call, &image).await;
+            let refused = answer.as_ref().err().map(tonic::Status::message);
+            let as_a_copy = refused.is_some_and(|why| why.contains("holds a copy"));
+            assert!(!as_a_copy, "{call}: {refused:?}");
             assert_fenced(answer, &format!("{call} on a {fence} shard"));
         }
         // It is the primary, so nobody has anything to bring it.
