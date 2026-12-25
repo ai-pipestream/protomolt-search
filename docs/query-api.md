@@ -729,7 +729,9 @@ the filter would leave out what was asked for:
 
 - one that is excluded: "not in Berlin", "except in 2024", "no hotels from
   Berlin", "avoid Berlin", "far from Berlin". A comma, or the end of a sentence,
-  ends the reach of the "not";
+  ends the reach of the "not"; a colon does not ("exclude the following:
+  Berlin"), and neither does a comma right behind it ("except, of course,
+  Berlin");
 - one of several: "in Berlin or Paris", "before 2024 or after 2025";
 - an end of a range that the analyzer read as one value: "between $5000 and
   $7000", "10-25 kg", "from $5000", "$5000 or less", "starting in 2024". A range
