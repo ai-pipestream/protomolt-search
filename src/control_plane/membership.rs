@@ -173,7 +173,7 @@ impl DurableControlPlane {
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
-        Self::check_recorded_role(&state, &key, role)?;
+        let role = Self::recorded_role(&state, &key, role);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -242,16 +242,23 @@ impl DurableControlPlane {
         Ok(role)
     }
 
-    /// The plane owns roles once it holds a record: a node reporting from
-    /// a plan older than a promotion must not undo it.
-    fn check_recorded_role(state: &StoredState, key: &str, role: StoredRole) -> Result<(), Status> {
+    /// The role to record for a report. The plane owns roles once it holds
+    /// a record: a node reporting from a plan older than a promotion keeps
+    /// the recorded role, and the rest of its report (rows, readiness,
+    /// position) is taken. Turning the report down would leave a node that
+    /// never learns the plan unable to report anything, a draining node
+    /// among them.
+    fn recorded_role(state: &StoredState, key: &str, role: StoredRole) -> StoredRole {
         match state.replicas.get(key) {
-            Some(held) if held.role != role => Err(Status::failed_precondition(format!(
-                "shard {:?} on node {:?} is a {:?} in the plane's record, but the report \
-                 states {:?}; report the role the current plan holds",
-                held.shard_id, held.node_id, held.role, role
-            ))),
-            _ => Ok(()),
+            Some(held) if held.role != role => {
+                eprintln!(
+                    "warning: control plane: shard {:?} on node {:?} reported as {:?}, \
+                     but the plane's record holds {:?}; the record stands",
+                    held.shard_id, held.node_id, role, held.role
+                );
+                held.role
+            }
+            _ => role,
         }
     }
 

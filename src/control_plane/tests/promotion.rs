@@ -238,25 +238,20 @@ fn the_old_primary_takes_back_over_while_no_replica_was_promoted() {
 }
 
 /// After a promotion the old primary's copy is a replica in the record:
-/// a report from it as primary is refused, so it cannot replace the new
-/// primary by itself, and as a replica it changes nothing.
+/// a report from it as primary is taken with the recorded role, so it
+/// cannot replace the new primary by itself, and as a replica it changes
+/// nothing.
 fn assert_old_primary_stays_a_replica(plane: &DurableControlPlane, new_primary: &str) {
     let back = register(plane, "a", "http://a", "az-a", 11_000);
-    let error = report_at(plane, &back, ShardReplicaRole::Primary, 15, (1, 15), 11_000)
-        .expect_err("a report as primary after a promotion");
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        error.message().contains("Replica in the plane's record"),
-        "{}",
-        error.message()
-    );
-    report_at(plane, &back, ShardReplicaRole::Replica, 15, (1, 15), 11_000).unwrap();
-    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
-    assert_eq!(role_of(&plan, "a"), ShardReplicaRole::Replica as i32);
-    assert_eq!(
-        role_of(&plan, new_primary),
-        ShardReplicaRole::Primary as i32
-    );
+    for role in [ShardReplicaRole::Primary, ShardReplicaRole::Replica] {
+        report_at(plane, &back, role, 15, (1, 15), 11_000).unwrap();
+        let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+        assert_eq!(role_of(&plan, "a"), ShardReplicaRole::Replica as i32);
+        assert_eq!(
+            role_of(&plan, new_primary),
+            ShardReplicaRole::Primary as i32
+        );
+    }
 }
 
 #[test]
@@ -295,6 +290,41 @@ fn a_position_in_another_log_is_not_comparable() {
     assert!(
         reason.contains(
             "node \"d\" follows log \"log-a\" generation 1, the primary last \
+             reported log \"log-c\" generation 1: not comparable"
+        ),
+        "{reason}"
+    );
+}
+
+/// The old primary a returns after c took over, with writes c never got:
+/// it reports as primary, further along in its own log. The report is
+/// taken as a replica's, and when c's lease ends a is not promoted, since
+/// its log is not the one c last reported.
+#[test]
+fn a_returning_old_primary_further_along_in_its_log_is_not_promoted() {
+    let (plane, plan) = primary_lost(&[("c", 15, (1, 15))]);
+    assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
+    let c = register(&plane, "c", "http://c", "az-b", 11_000);
+    report_in_log_of(
+        "log-c",
+        &plane,
+        &c,
+        ShardReplicaRole::Primary,
+        15,
+        (1, 3),
+        11_000,
+    )
+    .unwrap();
+    let a = register(&plane, "a", "http://a", "az-a", 12_000);
+    report_at(&plane, &a, ShardReplicaRole::Primary, 20, (1, 20), 12_000).unwrap();
+    renew(&plane, &a, 20_000);
+    let (plan, _) = plane.reconcile(false, 21_001).unwrap();
+    assert_eq!(role_of(&plan, "a"), ShardReplicaRole::Replica as i32);
+    assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
+    let reason = promote_refusal(&plan);
+    assert!(
+        reason.contains(
+            "node \"a\" follows log \"log-a\" generation 1, the primary last \
              reported log \"log-c\" generation 1: not comparable"
         ),
         "{reason}"

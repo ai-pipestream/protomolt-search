@@ -702,9 +702,13 @@ The ways out:
 
 After any promotion, automatic or forced, the plane's record holds the
 old primary as a replica. A report that states another role than the
-record is refused, so a node reporting from a plan older than the
-promotion cannot undo it. The node itself does not yet refuse client
-writes as a replica (issue #592).
+record is taken with the recorded role, and the log notes the
+difference, so a node reporting from a plan older than the promotion
+cannot undo it, while its rows, readiness and position are still
+recorded. A returning old primary further along in its own log is not
+promoted at a later failover: its log is not the one the current
+primary reported. The node itself does not yet refuse client writes as
+a replica (issue #592).
 
 Limits, stated plainly:
 
