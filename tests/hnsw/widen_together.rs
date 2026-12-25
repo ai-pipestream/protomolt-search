@@ -18,17 +18,17 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use tonic::Streaming;
 
-const ROWS: usize = 3_000;
+pub(super) const ROWS: usize = 3_000;
 const K: u32 = 50;
 /// The beam of [`K`] rows of [`ROWS`].
 const BEAM: u32 = K + 21;
 /// Rows deleted before any request, so that a compaction numbers the rest
 /// anew.
-const GONE: usize = 5;
+pub(super) const GONE: usize = 5;
 
 /// `count` rows on one side of the space, or on the other. A query from the
 /// other side has its best rows far from each other: its walk widens.
-fn on_side(count: usize, side: f32, seed: u64) -> Vec<f32> {
+pub(super) fn on_side(count: usize, side: f32, seed: u64) -> Vec<f32> {
     let mut rows = unit_vectors(count, DIM, seed);
     for row in rows.as_chunks_mut::<DIM>().0 {
         row[0] = side * 1.6;
@@ -42,13 +42,13 @@ fn far_query(q: u64) -> Vec<f32> {
     on_side(1, -1.0, 0x71DE_F000 + q)
 }
 
-struct Shard {
-    dir: TestDir,
-    addr: String,
-    faults: Faults,
+pub(super) struct Shard {
+    pub(super) dir: TestDir,
+    pub(super) addr: String,
+    pub(super) faults: Faults,
 }
 
-fn config(dir: &TestDir, shard: usize) -> NodeConfig {
+pub(super) fn config(dir: &TestDir, shard: usize) -> NodeConfig {
     NodeConfig {
         slot_offset: (shard * 2 * ROWS) as u64,
         ..super::seeded_changes::config(dir)
@@ -57,7 +57,7 @@ fn config(dir: &TestDir, shard: usize) -> NodeConfig {
 
 /// A shard on disk, its rows sealed in one segment with a graph, that lets
 /// paused walks hold `most` bytes.
-async fn shard(tag: &str, shard: usize, most: Option<usize>) -> Shard {
+pub(super) async fn shard(tag: &str, shard: usize, most: Option<usize>) -> Shard {
     let dir = tempdir(&format!("widen_{tag}_{shard}"));
     let mut node = NodeServiceImpl::open(config(&dir, shard), None).unwrap();
     if let Some(most) = most {
@@ -75,7 +75,7 @@ async fn shard(tag: &str, shard: usize, most: Option<usize>) -> Shard {
     Shard { dir, addr, faults }
 }
 
-async fn flush(addr: &str) {
+pub(super) async fn flush(addr: &str) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
 }
@@ -400,7 +400,7 @@ async fn an_offer_a_stream_cannot_serve_is_refused() {
     }
 }
 
-fn ask(q: u64, k: u32) -> SearchRequest {
+pub(super) fn ask(q: u64, k: u32) -> SearchRequest {
     SearchRequest {
         request_id: format!("whole-{q}"),
         vector: far_query(q),
@@ -411,12 +411,15 @@ fn ask(q: u64, k: u32) -> SearchRequest {
     }
 }
 
-async fn search(coordinator: &CoordinatorServiceImpl, ask: SearchRequest) -> SearchResponse {
+pub(super) async fn search(
+    coordinator: &CoordinatorServiceImpl,
+    ask: SearchRequest,
+) -> SearchResponse {
     let answer = coordinator.search(Request::new(ask)).await;
     answer.unwrap().into_inner()
 }
 
-fn rows_of(answer: &SearchResponse) -> Vec<(u64, u32)> {
+pub(super) fn rows_of(answer: &SearchResponse) -> Vec<(u64, u32)> {
     let hits = answer.hits.iter();
     hits.map(|hit| (hit.vector_id, hit.score.to_bits()))
         .collect()

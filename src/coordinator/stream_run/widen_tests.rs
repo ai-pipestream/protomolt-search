@@ -5,6 +5,9 @@
 use super::*;
 use crate::pb::{StreamUnsettled, StreamWidenBar, StreamWidening};
 
+#[path = "widen_race_tests.rs"]
+mod widen_race_tests;
+
 const A: CopyTag = CopyTag::first(0);
 const B: CopyTag = CopyTag::first(1);
 
