@@ -16,6 +16,9 @@ pub(in crate::hnsw) struct LayerSearch<'a> {
     pub(in crate::hnsw) allow: Option<Mask<'a>>,
     pub(in crate::hnsw) patience: Patience,
     pub(in crate::hnsw) floor_prune: FloorPrune,
+    /// Go on from the graph's entry when the links run out before the walk
+    /// has reached it.
+    pub(in crate::hnsw) start_over: bool,
     /// The per-node locks while a parallel build writes the links.
     pub(in crate::hnsw) locks: Option<&'a Locks>,
 }
@@ -155,6 +158,9 @@ pub(super) struct Beam {
     record: bool,
     allowed_scored: usize,
     pruned_by_floor: bool,
+    /// Set out again from the entry, with no row expanded since that meets
+    /// the floor.
+    climbing: bool,
     saturation: Saturation,
     opportunistic: Option<Opportunistic>,
 }
@@ -186,6 +192,7 @@ impl Beam {
             record,
             allowed_scored: 0,
             pruned_by_floor: false,
+            climbing: false,
             saturation: Saturation::new(patience, ef, scratch),
             opportunistic,
         }
@@ -253,6 +260,23 @@ impl Beam {
             scratch.cand.push(item);
         }
         true
+    }
+
+    pub(super) fn is_full(&self, scratch: &Scratch) -> bool {
+        scratch.res.len() >= self.ef
+    }
+
+    /// The floor pruned a candidate, or the walk is past its deterministic
+    /// end: running out of candidates then says nothing about the graph.
+    pub(super) fn cut_short(&self) -> bool {
+        self.pruned_by_floor || self.switched()
+    }
+
+    /// The walk sets out again from the graph's entry, far from the query:
+    /// the floor prunes nothing until it has climbed back to a row that
+    /// meets the floor.
+    pub(super) fn climb(&mut self) {
+        self.climbing = true;
     }
 
     /// Open the expansion of a candidate [`View::gate`] let through.
@@ -323,13 +347,20 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
     #[inline]
     fn floor_prunes<H: Hook>(&self, beam: &Beam, item: Scored, hook: &H) -> bool {
         beam.prune.enabled
+            && !beam.climbing
             && beam.allowed_scored >= beam.prune.gate
-            && self.below_floor(
-                item.node,
-                item.score,
-                hook.current_floor(),
-                beam.prune.slack_per_norm,
-            )
+            && self.under_floor(beam, item, hook)
+    }
+
+    /// True when `item` is provably below the hook's current floor.
+    #[inline]
+    fn under_floor<H: Hook>(&self, beam: &Beam, item: Scored, hook: &H) -> bool {
+        self.below_floor(
+            item.node,
+            item.score,
+            hook.current_floor(),
+            beam.prune.slack_per_norm,
+        )
     }
 
     /// True when `item` is provably below the hook's candidate floor, the
@@ -394,6 +425,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             if c.score < worst {
                 return Gate::End(Walk::Completed);
             }
+        }
+        if beam.climbing && !self.under_floor(beam, c, hook) {
+            beam.climbing = false;
         }
         if self.floor_prunes(beam, c, hook) {
             self.prune(beam, c, hook);

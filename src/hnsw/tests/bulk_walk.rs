@@ -370,6 +370,7 @@ fn layer_searches_seed_from_many_and_repeated_entries_as_the_reference_walk_does
                     allow,
                     patience: Patience::OFF,
                     floor_prune: FloorPrune::OFF,
+                    start_over: false,
                     locks: None,
                 };
                 let mut trace = Trace(Vec::new());

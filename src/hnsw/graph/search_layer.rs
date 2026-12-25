@@ -131,7 +131,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let mut outcome = Walk::Completed;
         loop {
             let Some(c) = scratch.cand.pop() else {
-                if beam.switch(scratch, hook) {
+                if self.start_over(&mut beam, search, scratch, hook, stats)
+                    || beam.switch(scratch, hook)
+                {
                     continue;
                 }
                 break;
@@ -171,6 +173,38 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         }
         scratch.nbrs = nbrs;
         beam.finish(outcome, scratch)
+    }
+
+    /// Go on from the graph's entry when the walk has run out of links with
+    /// room left in its beam and without having reached the entry. Links are
+    /// one-way: a few near-equal rows can link to each other only, and a walk
+    /// that lands among them sees nothing else. The entry leads to every row,
+    /// so once it is on the frontier the walk can run out of links only by
+    /// having seen them all. False when the beam is full, when the entry was
+    /// reached, or when the floor ended the walk.
+    fn start_over<H: Hook>(
+        &self,
+        beam: &mut Beam,
+        search: &LayerSearch<'_>,
+        scratch: &mut Scratch,
+        hook: &mut H,
+        stats: &mut SearchStats,
+    ) -> bool {
+        if !search.start_over
+            || beam.is_full(scratch)
+            || beam.cut_short()
+            || scratch.seen(self.entry)
+        {
+            return false;
+        }
+        let entry = Scored {
+            score: self.kernel.dot(search.q, self.row(self.entry)),
+            node: self.entry,
+        };
+        stats.scored += 1;
+        beam.climb();
+        self.seed_beam(beam, &[entry], search.allow, scratch, hook);
+        true
     }
 
     /// The filter-aware beam at layer 0 (the predicate-subgraph idea of

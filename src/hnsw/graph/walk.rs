@@ -47,6 +47,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             allow: None,
             patience,
             floor_prune,
+            start_over: true,
             locks: None,
         };
         let walk = match filter {
@@ -118,6 +119,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             allow: None,
             patience: steering.patience,
             floor_prune: steering.floor_prune,
+            start_over: true,
             locks: None,
         };
         let walk = match steering.filter {
