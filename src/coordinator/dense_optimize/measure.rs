@@ -391,8 +391,14 @@ mod tests {
     }
 
     /// An id that counts its comparisons.
-    #[derive(Clone, Copy, Eq, Hash)]
+    #[derive(Clone, Copy, Eq)]
     struct Id(u64);
+
+    impl std::hash::Hash for Id {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
 
     impl PartialEq for Id {
         fn eq(&self, other: &Self) -> bool {
