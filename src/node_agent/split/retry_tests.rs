@@ -27,6 +27,8 @@ use super::super::placed::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
 
+#[path = "calls_tests.rs"]
+mod calls;
 #[path = "fence_tests.rs"]
 mod fence;
 #[path = "open_row_tests.rs"]

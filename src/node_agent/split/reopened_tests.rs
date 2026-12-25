@@ -146,6 +146,24 @@ async fn a_source_that_is_no_primary_any_more_opens_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// It is there, and the link to it leads nowhere that can be read.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_whose_record_cannot_be_reached_takes_no_write() {
+    for place in ["splits/s0", "retired/s0"] {
+        let dir = directory("record-out-of-reach");
+        stored_source(&dir, Home::Configuration).await;
+        let path = dir.join("data/unnamed").join(place);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("s0", &path).unwrap();
+        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        let refused = running.write_to_source().await.expect_err(place);
+        assert!(refused.message().contains(place), "{refused}");
+        running.stop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// A record that cannot be read could be the one of a finished split. A marker
 /// says so by being there, whatever is in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
