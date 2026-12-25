@@ -318,6 +318,9 @@ pub(crate) mod segment_staging_hook {
     /// Where in the run the hook fires.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) enum Point {
+        /// In a calibration: before it looks at the rows of the shard, with
+        /// no shard lock held.
+        Calibrating,
         /// From segments: once the outputs are staged, before the tail
         /// catch-up.
         Staged,
@@ -384,14 +387,13 @@ pub(crate) mod segment_staging_hook {
         }
     }
 
-    /// Runs the shard's hook at `point` of a flush, on the flushing
-    /// thread.
-    pub(crate) fn run_in_flush(
+    /// Runs the shard's hook at `point` of a call to the node.
+    pub(crate) fn run_in_call(
         point: Point,
         node: &super::NodeServiceImpl,
         index_path: &Path,
     ) -> Result<(), tonic::Status> {
         run(point, node, index_path)
-            .map_err(|error| tonic::Status::internal(format!("flush hook: {error}")))
+            .map_err(|error| tonic::Status::internal(format!("test hook: {error}")))
     }
 }

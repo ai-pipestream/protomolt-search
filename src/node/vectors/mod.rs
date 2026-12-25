@@ -7,6 +7,8 @@ mod splade;
 
 pub(in crate::node) use self::batch::check_sealed_rows_have_vectors;
 
+#[cfg(test)]
+use crate::compaction::segment_staging_hook::{self, Point};
 use crate::node::*;
 
 impl NodeServiceImpl {
@@ -140,6 +142,10 @@ impl NodeServiceImpl {
             req.config
                 .ok_or_else(|| Status::invalid_argument("vector backend config is required"))?,
         )?;
+        #[cfg(test)]
+        if let Some(path) = self.config.index_path.as_ref() {
+            segment_staging_hook::run_in_call(Point::Calibrating, self, path)?;
+        }
         let mut guard = write_shard(&self.state);
         guard.check_index_owned_write()?;
         self.check_bound_store_width(&guard, dim)?;
