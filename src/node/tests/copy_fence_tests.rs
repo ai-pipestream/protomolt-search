@@ -60,6 +60,17 @@ fn a_shard_is_not_closed_for_clients_while_a_row_goes_in() {
     }
 }
 
+/// The agent asks on every tick, and what waits for the shard holds up the
+/// searches that come after it.
+#[test]
+fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
+    let (node, path) = node("closed-again");
+    node.fence_clients(REASON.to_string());
+    install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
+    node.fence_clients(REASON.to_string());
+    assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
+}
+
 /// The primary may not have what the stream has brought, and a client that
 /// hears no yes sends it there.
 #[tokio::test]

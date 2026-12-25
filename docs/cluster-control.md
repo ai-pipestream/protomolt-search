@@ -496,8 +496,14 @@ the same split:
    that was open before ends with it, also one that sends nothing, so that the
    catch-up gets the shard's one place for streams. Some rows of such a stream
    can be in the copy; the client got no yes for them and sends the stream
-   again to the new primary. The copy opens when it is the primary again and
-   the plan does not have its split, or when a new image takes its place.
+   again to the new primary. A row that is going in at that moment is in the
+   copy before it closes, and every later one is refused. The copy opens when
+   it is the primary again and the plan does not have its split, or when a new
+   image takes its place.
+
+   A failed publication or a pending recovery closes a shard as well. A copy
+   that is closed for both takes nothing, also not from its primary, and stays
+   closed for clients when the other reason is gone.
 
    Nothing brings such a copy up to date by itself yet. The agent does not
    follow a primary with a shard of the configuration. It does so with a placed
