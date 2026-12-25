@@ -1,6 +1,7 @@
 //! The layer searches: the plain beam of the paper and the filter-aware
 //! beam at layer 0.
 
+use crate::hnsw::counters;
 use crate::vector::Mask;
 
 use super::beam::{Beam, Gate, LayerSearch};
@@ -143,9 +144,13 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             if let Some(next) = scratch.cand.peek() {
                 self.prefetch_links(next.node, search.layer);
             }
+            counters::count(counters::POPS, 1);
             match self.gate(&mut beam, c, scratch, hook) {
                 Gate::Expand => {}
-                Gate::Skip => continue,
+                Gate::Skip => {
+                    counters::count(counters::GATE_SKIPS, 1);
+                    continue;
+                }
                 Gate::End(Walk::Completed) if beam.switch(scratch, hook) => continue,
                 Gate::End(walk) => {
                     // Keep the stopping candidate on the frontier so a
@@ -158,7 +163,10 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             beam.begin_hop(scratch);
             stats.hops += 1;
             self.copy_links(c.node, search.layer, search.locks, &mut nbrs);
+            counters::count(counters::HOPS, 1);
+            counters::count(counters::LINKS, nbrs.len() as u64);
             nbrs.retain(|&v| scratch.visit(v));
+            counters::count(counters::SCORED, nbrs.len() as u64);
             stats.scored += nbrs.len() as u64;
             self.for_each_scored(search.q, &nbrs, |v, s| {
                 let allowed = search.allow.is_none_or(|a| a.test(v as usize));

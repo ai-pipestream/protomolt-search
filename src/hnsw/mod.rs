@@ -47,6 +47,7 @@ macro_rules! with_view {
 
 mod answer;
 pub mod config;
+pub mod counters;
 pub mod distance;
 pub mod graph;
 pub mod image;
