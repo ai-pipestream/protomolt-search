@@ -83,6 +83,7 @@ impl NodeAgent {
         // off what lets it go on.
         if split.state.fenced {
             self.refuse_what_stays_behind(&mut split).await?;
+            self.refuse_an_older_stream(&mut split).await?;
         }
         // 1. Build the baseline children from the source's WAL and place
         //    them on fresh listeners.
@@ -313,9 +314,8 @@ impl NodeAgent {
 
     /// Refuse a source whose last row is not whole, that has a deleted row, or
     /// whose log was rewritten, and take the fence off it, from this tick or
-    /// an earlier one.
-    /// Which of these it is, if any, shows only once the rows that the last
-    /// stop kept in the log are back.
+    /// an earlier one. Which of these it is, if any, shows only once the rows
+    /// that the last stop kept in the log are back.
     async fn refuse_what_stays_behind(&self, split: &mut Split<'_>) -> Result<(), String> {
         let shard = &split.action.shard_id;
         if !split.source.node.has_its_rows() {
@@ -348,12 +348,33 @@ impl NodeAgent {
         } else {
             return Ok(());
         };
+        Self::take_the_fence_off(split)?;
+        Err(refusal)
+    }
+
+    /// Refuse a source that an earlier tick fenced, while a stream to it is
+    /// still open, and take the fence off for this tick. The stream may never
+    /// end, and the fence holds off what every other client sends. The next
+    /// tick tails what came meanwhile before it puts the fence up again.
+    async fn refuse_an_older_stream(&self, split: &mut Split<'_>) -> Result<(), String> {
+        if !node_health(&split.source.addr).await?.ingest_active {
+            return Ok(());
+        }
+        Self::take_the_fence_off(split)?;
+        Err(format!(
+            "a stream that writes to the source {:?} has been open for a tick, so the source \
+             takes other writes again; continuing next tick",
+            split.action.shard_id
+        ))
+    }
+
+    fn take_the_fence_off(split: &mut Split<'_>) -> Result<(), String> {
         split.source.node.lift_ingest_fence(&split.state.fence());
         if split.state.fenced {
             split.state.fenced = false;
             split.save()?;
         }
-        Err(refusal)
+        Ok(())
     }
 
     /// The children as primaries at the target generation, once they are

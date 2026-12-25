@@ -42,8 +42,9 @@ impl NodeServiceImpl {
 
     /// [`Self::fence_ingest`] for a shard that hands its rows over: a stream
     /// of what the last row still waits for is let in, so that no client is
-    /// left with half a row. The stream shows in the shard's health, and what
-    /// it brings moves the log's clock.
+    /// left with half a row. It is asked at its start only, so it can bring
+    /// more than that. The stream shows in the shard's health, and what it
+    /// brings moves the log's clock.
     pub fn fence_new_rows(&self, reason: String) {
         self.raise_fence(reason, LetsIn::OpenRow);
     }
@@ -108,8 +109,15 @@ impl NodeServiceImpl {
         if passes {
             return Ok(());
         }
+        let copy = match fence.lets_in {
+            LetsIn::Primary => {
+                ". This node holds a copy of the shard now. A copy takes only what its primary \
+                 has, from a sender that may replay a log"
+            }
+            LetsIn::Nothing | LetsIn::OpenRow => "",
+        };
         Err(Status::failed_precondition(format!(
-            "ingest is fenced on this shard: {}",
+            "ingest is fenced on this shard: {}{copy}",
             fence.reason
         )))
     }
@@ -122,6 +130,21 @@ impl NodeServiceImpl {
             true => Brings::Replay,
             false => or,
         }
+    }
+
+    /// The shard for a write outside a stream, or the refusal of the fence.
+    pub(in crate::node) fn write_unfenced(
+        &self,
+        brings: Brings,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, ShardState>, Status> {
+        #[cfg(test)]
+        if let Some(path) = self.config.index_path.as_deref() {
+            use crate::compaction::segment_staging_hook::{run_in_call, Point};
+            run_in_call(Point::ShardAwaited, self, path)?;
+        }
+        let guard = write_shard(&self.state);
+        self.check_fence_for(brings)?;
+        Ok(guard)
     }
 
     /// Claim the single-writer ingest gate, or refuse the stream.

@@ -188,8 +188,7 @@ impl NodeServiceImpl {
             index_contract: req.index_contract,
         };
         let _mutation = self.mutation_gate.read().await;
-        let mut guard = write_shard(&self.state);
-        self.check_fence_for(brings)?;
+        let mut guard = self.write_unfenced(brings)?;
         let analysis_sha = incoming.analysis_sha.clone();
         let vector_binding = incoming.vector_binding.clone();
         let index_contract = incoming.index_contract.clone();

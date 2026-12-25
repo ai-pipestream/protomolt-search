@@ -147,8 +147,7 @@ impl NodeServiceImpl {
             let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
-            let mut guard = write_shard(&self.state);
-            self.check_fence_for(brings)?;
+            let mut guard = self.write_unfenced(brings)?;
             self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
                 .map(Response::new)
         })
@@ -163,8 +162,7 @@ impl NodeServiceImpl {
             let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
-            let mut guard = write_shard(&self.state);
-            self.check_fence_for(brings)?;
+            let mut guard = self.write_unfenced(brings)?;
             self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,

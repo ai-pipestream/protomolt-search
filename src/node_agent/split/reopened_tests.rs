@@ -41,6 +41,64 @@ async fn a_source_opens_again_for_the_vector_of_an_older_stream() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The stream sends nothing and does not end. The fence holds off what other
+/// clients send, so it comes off for a tick, and goes up again after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_opens_for_every_other_tick_while_a_stream_stays_open() {
+    let dir = directory("endless-stream");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (split, client) = tailed(&agent, &planned).await;
+    let (action, plan) = &planned;
+    let node = split.source.node.clone();
+    let stream = OpenStream::to(&split, ROWS).await;
+    for says in ["is still open", "takes other writes", "is still open"] {
+        let waits = agent.execute_split(action, plan).await.unwrap_err();
+        assert!(waits.contains(says), "{says}: {waits}");
+        let closed = says == "is still open";
+        assert_eq!(node.ingest_fence().is_some(), closed, "{waits}");
+        assert_eq!(fence_on_record(&agent), closed, "{waits}");
+    }
+    agent.execute_split(action, plan).await.unwrap_err();
+    for answer in delete_both_ways(client).await {
+        answer.unwrap();
+    }
+    let stopped = agent.execute_split(action, plan).await.unwrap_err();
+    assert!(stopped.contains("source has deletes"), "{stopped}");
+    drop(stream);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What came while the source was open is in the log, and what still comes
+/// when it closes again holds the drain up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_gets_every_row_that_came_between_two_fences() {
+    let dir = directory("between-fences");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (split, mut client) = tailed(&agent, &planned).await;
+    let (action, plan) = &planned;
+    let stream = OpenStream::to(&split, ROWS).await;
+    for _tick in ["it closes the source", "it opens it again"] {
+        agent.execute_split(action, plan).await.unwrap_err();
+    }
+    assert_eq!(split.source.node.ingest_fence(), None);
+    stream.send().await.unwrap();
+    add_vector(&mut client, ROWS).await.unwrap();
+    let late = OpenStream::to(&split, ROWS + 1).await;
+    let waits = agent.execute_split(action, plan).await.unwrap_err();
+    assert!(waits.contains("is still open"), "{waits}");
+    late.send().await.unwrap();
+    let waits = agent.execute_split(action, plan).await.unwrap_err();
+    assert!(waits.contains("has no vector yet"), "{waits}");
+    add_vector(&mut client, ROWS + 1).await.unwrap();
+    let mut split = opened(&agent, &planned).await.unwrap();
+    assert_drains(&agent, &mut split, ROWS + 2).await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The document got in before the fence, and an orderly stop kept it in the
 /// log. The split and the vector both wait until it is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
