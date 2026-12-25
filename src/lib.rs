@@ -165,6 +165,7 @@ mod read_to_end;
 pub(crate) mod source_archive;
 mod source_owner;
 mod stream_signal;
+mod usable_memory;
 pub(crate) mod vector_read;
 
 /// Max gRPC message size (encoding and decoding) applied to every client

@@ -7,10 +7,11 @@
 //! next one, up to a limit. One [`ScanMemory`] covers every image a process
 //! maps; what does not fit under the limit is arranged again by each scan.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use turbovec::ChunkCache;
+
+use crate::usable_memory::usable_memory;
 
 /// A memory limit for arranged vectors, shared by its clones.
 #[derive(Clone, Debug)]
@@ -102,9 +103,7 @@ impl ScanMemory {
 /// that does not say how much it has.
 impl Default for ScanMemory {
     fn default() -> Self {
-        static USABLE: OnceLock<Option<u64>> = OnceLock::new();
-        let usable = USABLE.get_or_init(|| usable_memory(Path::new("/")));
-        Self::with_limit(usable.map_or(u64::MAX, |bytes| bytes / 2))
+        Self::with_limit(usable_memory().map_or(u64::MAX, |bytes| bytes / 2))
     }
 }
 
@@ -116,26 +115,6 @@ fn usage(cache: &ChunkCache) -> ScanMemoryUse {
         kept: stats.kept_assemblies,
         repeated: stats.unkept_assemblies,
     }
-}
-
-/// The machine's memory, or the container's where that is less: a process
-/// past its container's limit is killed however much the machine has.
-fn usable_memory(root: &Path) -> Option<u64> {
-    let read = |path: &str| std::fs::read_to_string(root.join(path)).ok();
-    let machine = read("proc/meminfo").and_then(|text| {
-        let line = text.lines().find(|line| line.starts_with("MemTotal:"))?;
-        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        kib.checked_mul(1024)
-    });
-    // Version 2 writes `max` where there is no limit, which does not
-    // parse; version 1 writes a number past any machine's memory.
-    let container = [
-        "sys/fs/cgroup/memory.max",
-        "sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ]
-    .iter()
-    .find_map(|path| read(path)?.trim().parse::<u64>().ok());
-    machine.into_iter().chain(container).min()
 }
 
 #[cfg(test)]
