@@ -123,6 +123,7 @@ async fn a_flush_call_ends_the_waiting_of_a_split() {
     add_document(&mut client, ROWS).await.unwrap();
     let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
     assert_open(&refused, &split);
+    assert!(refused.contains("Flush"), "{refused}");
     client.flush(FlushRequest {}).await.unwrap();
     let source = agent.fence_and_drain(&mut split).await.unwrap();
     assert_eq!(source.document_slots, ROWS + 1);
