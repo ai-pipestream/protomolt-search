@@ -354,3 +354,33 @@ async fn read_out_resolves_once_the_client_has_all_of_it_or_is_gone() {
     drop(rx);
     assert_eq!(out.await.unwrap(), Err(Refused::Closed));
 }
+
+/// The client of a scoped scan reads its first message, then those of the
+/// other shards, then the rows. The scan waits for no room, and the time the
+/// client spends on the others is not held against it, only what it takes
+/// before the first message or after the second.
+#[tokio::test(start_paused = true)]
+async fn a_scan_whose_client_reads_others_first_neither_waits_nor_is_let_go() {
+    let budget = StreamBacklog::letting_go_after(2 * STARTS_AT_ONCE, STOPPED);
+    let (other, _other_rx) = backlog::<StreamSearchResponse>(&budget);
+    let _full = other.take_room(3 * STARTS_AT_ONCE);
+    for reads in [0, 1, 2] {
+        let (tx, mut rx) = backlog(&budget);
+        let room = tx.take_room(STARTS_AT_ONCE);
+        assert_eq!(budget.used(), 4 * STARTS_AT_ONCE);
+        fill(&tx, 3);
+        drop(room);
+        let began = Instant::now();
+        for _ in 0..reads {
+            tokio::time::sleep(STOPPED / 2).await;
+            rx.next().await.unwrap().unwrap();
+        }
+        let ended = tokio::time::timeout(100 * STOPPED, tx.read_out()).await;
+        if reads == 1 {
+            ended.expect_err("the client waits for other shards");
+        } else {
+            assert_eq!(ended, Ok(Err(Refused::LetGo)), "{reads} read");
+            assert_eq!(began.elapsed(), STOPPED + reads * STOPPED / 2);
+        }
+    }
+}

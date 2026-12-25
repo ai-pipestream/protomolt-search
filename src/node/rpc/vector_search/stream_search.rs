@@ -190,13 +190,22 @@ async fn answer_bytes(scan: &StreamScanCtx) -> Result<u64, tokio::task::JoinErro
 /// Run the scan on the blocking pool, once there is room for the answer that
 /// its client may leave unread. The wait for it has no thread and no lock,
 /// and comes before the workers of an exact scan are taken.
+///
+/// A scoped scan does not wait. Its receipt comes with its start, and the
+/// caller reads the rows of no shard before it has the receipts of all, so
+/// the room it waited for could be full of what those shards have found.
 async fn run_scan(
     scan: StreamScanCtx,
     parallel: usize,
     workers: Arc<tokio::sync::Semaphore>,
 ) -> Result<StreamScanResult, tokio::task::JoinError> {
     let tx = scan.scan_tx.clone();
-    let Ok(room) = tx.make_room(answer_bytes(&scan).await?).await else {
+    let bytes = answer_bytes(&scan).await?;
+    let room = if scan.start.read_context.is_some() {
+        tx.take_room(bytes)
+    } else if let Ok(room) = tx.make_room(bytes).await {
+        room
+    } else {
         return Ok(Err(Status::cancelled("response stream closed")));
     };
     if !scan.start.exact_fp32_scan {

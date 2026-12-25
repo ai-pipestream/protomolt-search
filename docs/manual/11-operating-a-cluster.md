@@ -45,10 +45,14 @@ Useful settings:
     of a shard, starts only when the budget has room for that answer, or half
     of the budget for a larger one. It waits its turn before it scans, with no
     thread and no lock. Smaller answers start at once, whatever the budget
-    says.
+    says, and so does a search with access limits: its caller reads no
+    shard's rows before all its shards have started, so one that waited could
+    be waiting for the others.
   - When more is in use than the budget allows, or a search waits for room, a
     client that has taken nothing for 30 seconds loses its stream, with
-    RESOURCE_EXHAUSTED. A client that reads keeps it, however slow it is.
+    RESOURCE_EXHAUSTED. A client that reads keeps it, however slow it is. The
+    time that a search with access limits waits for its other shards to start
+    does not count.
 
   A scan that runs is not held back, so the memory can go over the budget by
   what the running scans still find: at most 12 bytes for each row of a shard,
