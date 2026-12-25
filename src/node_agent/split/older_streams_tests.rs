@@ -67,7 +67,7 @@ impl Writer {
                 }
             }
         });
-        while !health(client).await.ingest_active {
+        while !health(client).await.ingest_active && !call.is_finished() {
             tokio::task::yield_now().await;
         }
         Self { rows, call }
