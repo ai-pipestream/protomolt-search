@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
-use super::files::{create_dir_durably, move_to, remove_dir};
-use super::split::restore_placed_fence;
+use super::files::{create_dir_durably, move_to, names_in, remove_dir};
+use super::split::{end_split, restore_placed_fence};
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
@@ -21,7 +21,7 @@ impl NodeAgent {
         let root = self.root()?;
         let shards = root.join(super::state::SHARDS_DIR);
         create_dir_durably(&shards)?;
-        if let Err(error) = remove_dir(&root.join(super::state::REMOVED_DIR)) {
+        if let Err(error) = self.end_removals(&root.join(super::state::REMOVED_DIR)) {
             eprintln!("node {:?}: {error}", self.inner.config.node_id);
         }
         let mut opened = Vec::new();
@@ -49,6 +49,26 @@ impl NodeAgent {
             );
         }
         Ok(opened)
+    }
+
+    /// Delete what removals have left in `rest`. A node can stop before it has
+    /// written down that the split of such a shard is over, too.
+    fn end_removals(&self, rest: &Path) -> Result<(), String> {
+        let ended = names_in(rest)?.into_iter().map(|id| self.end_removal(&id));
+        let failed: Vec<String> = ended.filter_map(Result::err).collect();
+        match failed.is_empty() {
+            true => remove_dir(rest),
+            false => Err(failed.join("; ")),
+        }
+    }
+
+    fn end_removal(&self, shard_id: &str) -> Result<(), String> {
+        // A later shard can have the name, and a split of its own.
+        if self.shard_dir(shard_id)?.exists() {
+            return Ok(());
+        }
+        let config = &self.inner.config;
+        end_split(&config.data_dir, &config.collection, shard_id, |_| true)
     }
 
     /// Open (or create) the placed shard's files and put them on a
@@ -220,13 +240,15 @@ impl NodeAgent {
         }))
     }
 
-    /// Stop serving a removed placed shard and delete its directory.
+    /// Stop serving a removed placed shard, and delete its directory and the
+    /// record of its split, which has ended without its source.
     pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
         shard_id: &str,
     ) -> Result<PathBuf, String> {
         let removed = self.move_away(shard, shard_id).await?;
+        remove_dir(&self.split_dir(shard_id)?)?;
         remove_dir(&removed)?;
         self.shard_dir(shard_id)
     }

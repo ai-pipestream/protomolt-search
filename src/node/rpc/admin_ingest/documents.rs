@@ -4,9 +4,9 @@ use crate::node::*;
 
 impl NodeServiceImpl {
     /// WAL replay requires ADMIN, except on a verified cluster-member channel.
-    fn authorize_wal_replay(
+    pub(in crate::node) fn authorize_wal_replay<T>(
         &self,
-        request: &Request<Streaming<AddDocumentsRequest>>,
+        request: &Request<T>,
         replay: bool,
     ) -> Result<Option<crate::authorization::AccessPermit>, Status> {
         if !replay {
@@ -105,7 +105,8 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::AddDocuments, request, |request| async move {
             let replay = replay_first_id(request.metadata())?;
             let replay_permit = self.authorize_wal_replay(&request, replay.is_some())?;
-            let _ingest = self.claim_ingest_of(RowPart::Document)?;
+            let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
+            let _ingest = self.claim_ingest_for(brings)?;
             let addr = self.config.analysis_addr.clone().ok_or_else(|| {
                 Status::unavailable("no analysis backend configured for this shard (analysis_addr)")
             })?;
@@ -143,10 +144,11 @@ impl NodeServiceImpl {
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         crate::metrics::timed(Route::DeleteDocuments, request, |request| async move {
+            let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = write_shard(&self.state);
-            self.check_ingest_fence()?;
+            self.check_fence_for(brings)?;
             self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
                 .map(Response::new)
         })
@@ -158,10 +160,11 @@ impl NodeServiceImpl {
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         crate::metrics::timed(Route::CommitReplacements, request, |request| async move {
+            let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = write_shard(&self.state);
-            self.check_ingest_fence()?;
+            self.check_fence_for(brings)?;
             self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,

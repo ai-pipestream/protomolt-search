@@ -13,7 +13,6 @@ use crate::pb::{
     ShardReplicaState,
 };
 
-use super::files::remove_dir;
 use super::host::{node_health, rows_of};
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 
@@ -278,17 +277,10 @@ impl NodeAgent {
         match removed {
             Some(shard) => {
                 let dir = self.remove_placed(shard, shard_id).await?;
-                self.forget_split(shard_id)?;
                 Ok(Some(dir))
             }
             None => Ok(None),
         }
-    }
-
-    /// Delete the record of a split of `shard_id`, which has ended without its
-    /// source. A copy that a later plan places here is not part of it.
-    fn forget_split(&self, shard_id: &str) -> Result<(), String> {
-        remove_dir(&self.split_dir(shard_id)?)
     }
 }
 

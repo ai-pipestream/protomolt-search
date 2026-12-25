@@ -2,14 +2,20 @@
 //! is not in the list below fails the first test, and one that does not ask
 //! for the fence the second.
 
+use std::sync::Arc;
+
 use super::fence::assert_fenced;
 use super::open_row::{add_document, add_vector, delete_both_ways, Client};
 use super::*;
 use crate::pb::install_snapshot_from_request::Source;
+use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ApplyWalBindingRequest, CompactShardRequest, ExportSnapshotRequest, HealthRequest,
+    AccessAction, AccessPolicy, ApplyWalBindingRequest, CollectionGrant, CollectionResource,
+    CompactShardRequest, DeleteDocumentsRequest, ExportSnapshotRequest, HealthRequest,
     InstallSnapshotFromRequest,
 };
+use crate::replication::{ReplicaCursor, REPLICA_WRITE_METADATA};
+use crate::security::{PrincipalConfig, Principals};
 
 /// The calls that change the rows of a shard, its log, or how it reads them.
 const WRITES: [&str; 9] = [
@@ -140,10 +146,116 @@ async fn a_fenced_shard_refuses_every_write() {
             let answer = send(&mut client, call, &image).await;
             assert_fenced(answer, &format!("{call} on a {fence} shard"));
         }
+        // It is the primary, so nobody has anything to bring it.
+        let replayed = client.delete_documents(delete_of_a_primary()).await;
+        assert_fenced(
+            replayed.map(|_| ()),
+            &format!("a replay on a {fence} shard"),
+        );
         let after = client.health(HealthRequest {}).await.unwrap();
         assert_eq!(after.into_inner(), before.into_inner(), "{fence}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// It holds what its primary holds, so what it gets has to come from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_is_closed_for_clients_refuses_what_they_send() {
+    let dir = directory("every-write-replica");
+    let served = source(&dir).await;
+    let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
+    let image = dir.join("image").display().to_string();
+    let export = ExportSnapshotRequest {
+        directory: image.clone(),
+    };
+    client.export_snapshot(export).await.unwrap();
+    // Its last row waits for a vector, which a source would take.
+    add_document(&mut client, ROWS).await.unwrap();
+    served.node.fence_new_rows("it moves".to_string());
+    served.node.fence_clients("it moves".to_string());
+    for call in WRITES {
+        let answer = send(&mut client, call, &image).await;
+        match call {
+            "InstallSnapshotFrom" => answer.unwrap(),
+            _ => assert_fenced(answer, call),
+        }
+    }
+    served.node.lift_ingest_fence("it moves");
+    served.node.fence_ingest("a publication failed".to_string());
+    served.node.fence_clients("it moves".to_string());
+    let answer = send(&mut client, "InstallSnapshotFrom", &image).await;
+    assert_fenced(answer, "an image over another fence");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A client could set the mark of a catch-up as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_who_may_replay_a_log_writes_into_a_replica_that_is_closed_for_clients() {
+    let dir = directory("who-replays");
+    let served = source(&dir).await;
+    let node = served.node.with_principals(writer_and_admin());
+    node.fence_clients("it moves".to_string());
+    for (sender, marked, let_in) in [
+        ("writer", false, false),
+        ("writer", true, false),
+        ("admin", false, false),
+        ("admin", true, true),
+    ] {
+        let mut delete = delete_of_a_primary();
+        let token = format!("Bearer {sender}-token-0123456789");
+        let metadata = delete.metadata_mut();
+        metadata.insert("authorization", token.parse().unwrap());
+        if !marked {
+            metadata.remove(REPLICA_WRITE_METADATA);
+        }
+        let answer = NodeService::delete_documents(&node, delete).await;
+        match let_in {
+            true => assert_eq!(answer.unwrap().into_inner().deleted, 1),
+            false => assert_fenced(answer.map(|_| ()), &format!("{sender}, {marked}")),
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A delete as a catch-up sends it to a replica.
+fn delete_of_a_primary() -> Request<DeleteDocumentsRequest> {
+    let mut delete = Request::new(DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    });
+    let mark = MetadataValue::from_static("1");
+    delete.metadata_mut().insert(REPLICA_WRITE_METADATA, mark);
+    delete
+}
+
+/// Two senders: one may add rows to every collection here, one may do it all.
+fn writer_and_admin() -> Arc<Principals> {
+    let senders = [
+        ("writer", AccessAction::Ingest),
+        ("admin", AccessAction::Admin),
+    ];
+    let configs = senders.map(|(name, _)| PrincipalConfig {
+        name: name.to_string(),
+        token: format!("{name}-token-0123456789"),
+        ..Default::default()
+    });
+    let grants = senders.map(|(name, action)| CollectionGrant {
+        principal: name.to_string(),
+        workspace: "workspace".to_string(),
+        actions: vec![action as i32],
+        ..Default::default()
+    });
+    let policy = AccessPolicy {
+        format_version: 3,
+        revision: 1,
+        resources: vec![CollectionResource {
+            workspace: "workspace".to_string(),
+            ..Default::default()
+        }],
+        grants: grants.into(),
+    };
+    let principals = Principals::from_configs(&configs).unwrap();
+    Arc::new(principals.with_policy(policy).unwrap())
 }
 
 /// The children get the mapping of the source with its log, and none that
@@ -159,5 +271,36 @@ async fn a_fenced_shard_gets_no_mapping() {
     assert_fenced(bound, "a mapping");
     node.lift_ingest_fence("it moves");
     send(&mut client, "ApplyWalBinding", "").await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A primary logs its mapping before the first row, and a replica of it that
+/// is closed for clients has to get it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_is_closed_for_clients_gets_the_mapping_of_its_primary() {
+    let dir = directory("replayed-mapping");
+    let mut ends = Vec::new();
+    for end in ["primary", "replica"] {
+        let node = NodeServiceImpl::open(shard_config(Some(dir.join(end))), None).unwrap();
+        let (addr, _server) = serve_node(node.clone()).await;
+        let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        ends.push((node, addr, client));
+    }
+    let [(_, primary, source), (node, replica, copy)] = ends.as_mut_slice() else {
+        unreachable!("two were pushed");
+    };
+    send(source, "ApplyWalBinding", "").await.unwrap();
+    node.fence_clients("it moves".to_string());
+    assert_fenced(
+        send(copy, "ApplyWalBinding", "").await,
+        "a client's mapping",
+    );
+    let cursor = ReplicaCursor {
+        primary: primary.clone(),
+        replica: replica.clone(),
+        ..Default::default()
+    };
+    let synced = crate::replication::sync_once(&cursor).await.unwrap();
+    assert_eq!(synced.clock, 1, "the mapping is all that the log has");
     std::fs::remove_dir_all(&dir).unwrap();
 }

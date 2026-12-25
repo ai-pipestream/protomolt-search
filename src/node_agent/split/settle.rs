@@ -9,7 +9,9 @@ use crate::node::NodeServiceImpl;
 use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
 
 use super::super::files::remove_dir;
-use super::super::state::{last_split, retired_fence, retired_marker, write_retired_marker};
+use super::super::state::{
+    last_split, retired_fence, retired_marker, split_dir, write_retired_marker,
+};
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitState};
 
 /// Raise the ingest fence of a configured shard that a split has replaced, or
@@ -58,6 +60,39 @@ fn fence_open_split(
     }
 }
 
+/// Write down that the last split of `shard_id` is over, if `is_over` finds so
+/// and its record does not say it yet. A node can stop after it has put the
+/// source out of use, and no tick looks at such a source again.
+pub(in crate::node_agent) fn end_split(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+    is_over: impl FnOnce(&SplitState) -> bool,
+) -> Result<(), String> {
+    let Some(mut state) = last_split(data_dir, collection, shard_id)? else {
+        return Ok(());
+    };
+    if state.completed || !is_over(&state) {
+        return Ok(());
+    }
+    state.completed = true;
+    state.write(&split_dir(data_dir, collection, shard_id)?)
+}
+
+/// [`end_split`] for a configured shard with the marker of that split. The
+/// marker can be one of an earlier split, while a plan has placed a shard with
+/// that name here again.
+pub(in crate::node_agent) fn end_split_of_retired(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<(), String> {
+    let marker = retired_marker(data_dir, collection, shard_id)?;
+    end_split(data_dir, collection, shard_id, |state| {
+        std::fs::read_to_string(marker).is_ok_and(|text| text == state.retirement())
+    })
+}
+
 fn fence_unread(node: &NodeServiceImpl, shard_id: &str, error: &str) {
     node.fence_ingest(format!(
         "what the last split of shard {shard_id:?} left cannot be read, and it may have \
@@ -89,13 +124,23 @@ impl NodeAgent {
         let Some(shard) = self.served(shard_id) else {
             return Ok(());
         };
-        let Some(mut state) = self.open_split_of(&shard)? else {
+        let Some(mut state) = self.last_split_of(&shard)? else {
             return Ok(());
         };
+        if !state.is_open_for(shard.placed.as_ref()) {
+            // It was one of an image that has been here before.
+            shard.node.lift_ingest_fence(&state.fence());
+            return Ok(());
+        }
         if self.has_taken_the_children(&state, plan) {
             return self.retire_split_source(&mut state).await;
         }
-        if state.fenced && self.takes_writes_again(&state, plan) {
+        let Some(source) = self.record_here(shard_id, plan) else {
+            return Ok(());
+        };
+        if state.fenced && source.role != ShardReplicaRole::Primary as i32 {
+            shard.node.fence_clients(state.fence());
+        } else if state.fenced && !is_planned(&state, source, plan) {
             shard.node.lift_ingest_fence(&state.fence());
             state.fenced = false;
             state.write(&self.split_dir(shard_id)?)?;
@@ -103,10 +148,14 @@ impl NodeAgent {
         Ok(())
     }
 
+    fn last_split_of(&self, shard: &ServedShard) -> Result<Option<SplitState>, String> {
+        let config = &self.inner.config;
+        last_split(&config.data_dir, &config.collection, &shard.shard_id)
+    }
+
     /// The split of `shard` that has not ended, if there is one.
     fn open_split_of(&self, shard: &ServedShard) -> Result<Option<SplitState>, String> {
-        let config = &self.inner.config;
-        let state = last_split(&config.data_dir, &config.collection, &shard.shard_id)?;
+        let state = self.last_split_of(shard)?;
         Ok(state.filter(|state| state.is_open_for(shard.placed.as_ref())))
     }
 
@@ -128,21 +177,6 @@ impl NodeAgent {
             self.record_here(&child.shard_id, plan)
                 .is_some_and(|record| record.slot_offset == child.slot_offset)
         })
-    }
-
-    /// The plan routes to the source, so it has not taken the children, and
-    /// this node does not get to complete the split: the plan does not have it
-    /// any more, or the source is not the primary it was planned for.
-    fn takes_writes_again(&self, state: &SplitState, plan: &ClusterPlan) -> bool {
-        self.record_here(&state.shard_id, plan)
-            .is_some_and(|source| {
-                source.role != ShardReplicaRole::Primary as i32
-                    || !plan.actions.iter().any(|action| {
-                        action.action_id == state.action_id
-                            && action.shard_id == state.shard_id
-                            && action.source_generation == source.generation
-                    })
-            })
     }
 
     fn record_here<'a>(
@@ -170,12 +204,8 @@ impl NodeAgent {
         let config = &self.inner.config;
         let is_placed = self.placed(&state.shard_id).is_some();
         if !is_placed {
-            let (action, children) = (state.action_id, state.child_names());
             let marker = retired_marker(&config.data_dir, &config.collection, &state.shard_id)?;
-            write_retired_marker(
-                &marker,
-                &format!("split by action {action} into {children}\n"),
-            )?;
+            write_retired_marker(&marker, &state.retirement())?;
         }
         let source = self.shards().remove(&state.shard_id);
         let removed = match source {
@@ -197,4 +227,13 @@ impl NodeAgent {
         );
         removed.map_or(Ok(()), |removed| remove_dir(&removed))
     }
+}
+
+/// Whether `plan` still has the split of `source`, as this node began it.
+fn is_planned(state: &SplitState, source: &ShardReplicaState, plan: &ClusterPlan) -> bool {
+    plan.actions.iter().any(|action| {
+        action.action_id == state.action_id
+            && action.shard_id == state.shard_id
+            && action.source_generation == source.generation
+    })
 }

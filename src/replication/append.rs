@@ -11,7 +11,7 @@ use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 
 use super::batch::{Held, Piece, Run, MAX_STREAM_ROWS};
 use super::sync::ReplicaWriter;
-use super::vector_row;
+use super::{to_replica, vector_row};
 use crate::replication_wire::{
     encode_replay_first_id, encode_stable_keys, plan_keyed_streams, STABLE_KEYS_METADATA,
     WAL_REPLAY_METADATA,
@@ -24,7 +24,7 @@ fn keyed_stream<T>(
     requests: Vec<T>,
     keys: &[Vec<u8>],
 ) -> Result<tonic::Request<tokio_stream::Iter<std::vec::IntoIter<T>>>, String> {
-    let mut request = tonic::Request::new(tokio_stream::iter(requests));
+    let mut request = to_replica(tokio_stream::iter(requests));
     if !keys.is_empty() {
         request.metadata_mut().insert_bin(
             STABLE_KEYS_METADATA,

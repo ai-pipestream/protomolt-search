@@ -487,10 +487,18 @@ the same split:
    puts it up again before the source's listener accepts, so no write gets
    in between, whether the plane has taken the children or not. The source
    takes writes again when its split cannot go on here: a row was deleted
-   or its log was rewritten while it was open, it is no longer the
-   primary, or the plane does not have the split any more. A split record
-   that cannot be read keeps the source closed, and the refusal names the
-   file.
+   or its log was rewritten while it was open, or the plane does not have
+   the split any more. A split record that cannot be read keeps the source
+   closed, and the refusal names the file.
+
+   A source that is no longer the primary stays closed for clients: what
+   one of them writes there would be in that copy alone. The copy takes
+   what its catch-up brings from the new primary, and a whole snapshot.
+   Every write of the catch-up says that it is one
+   (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
+   replay; a closed copy refuses a coordinator of an older version, which
+   does not say it. The copy opens when it is the primary again and the
+   plan does not have its split, or when a new image takes its place.
 
    The fenced source is reported so the plane's record carries its final
    counts, and the children's rows are checked against them here as well.
@@ -513,7 +521,9 @@ the same split:
 A node that stops after the plane took the children, or that never heard
 the plane's answer, ends the split by itself: at its start before the first
 report, and on every tick, it looks in the plan for the children of its open
-splits, marks them ready and retires the source.
+splits, marks them ready and retires the source. A start also ends the record
+of a split whose source is already retired or removed, so a later shard can
+have that name.
 
 The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child
