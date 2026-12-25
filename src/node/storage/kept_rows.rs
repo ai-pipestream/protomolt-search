@@ -277,6 +277,7 @@ impl NodeServiceImpl {
         let writes = Arc::clone(&self.mutation_gate).write_owned().await;
         let restored = Restorer::new(self, writes).run().await;
         let Err(status) = restored else {
+            self.config.write_memory.report_past_limit();
             return Ok(());
         };
         read_shard(&self.state).rows_are_back_or(status.message())?;

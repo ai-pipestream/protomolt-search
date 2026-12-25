@@ -3,6 +3,7 @@
 use super::wal_clock::delete_row;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
+use crate::node::WriteMemory;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{AddVectorsRequest, CompactShardRequest, GetVectorBackendRequest, HealthRequest};
 use crate::snapshot_repository::RepositoryManifest;
@@ -152,6 +153,32 @@ async fn no_part_of_the_rows_is_sealed_before_the_others_are_back() {
     drop(node);
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     assert_eq!(physical_rows(&read_shard(&node.state)), 1 + rows);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// A start under a limit below what the log keeps: the rows are the shard's
+/// already, so they come back whatever the limit says. They count, and the
+/// next write has them written out before it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_come_back_past_the_write_memory_limit() {
+    let (mut config, node) = shard_that_kept("kept-limit", 300, &[]).await;
+    drop(node);
+    config.write_memory = WriteMemory::with_limit(1_000);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    node.rows_restored().await.unwrap();
+    assert_eq!(physical_rows(&read_shard(&node.state)), 301);
+    let held = config.write_memory.usage();
+    assert!(held.unsealed_bytes > held.limit_bytes, "{held:?}");
+    assert_eq!(node.immutable_segments(), 1);
+
+    node.write_room().await.unwrap();
+    let held = config.write_memory.usage();
+    assert_eq!(
+        (held.unsealed_bytes, held.early_seals, held.refused),
+        (0, 1, 0)
+    );
+    assert_eq!(node.immutable_segments(), 2);
     drop(node);
     remove_shard(&config);
 }

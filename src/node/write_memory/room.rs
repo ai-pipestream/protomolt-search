@@ -156,6 +156,18 @@ impl WriteMemory {
         }
     }
 
+    /// Say that the rows a start took back from the log are past the limit.
+    pub(in crate::node) fn report_past_limit(&self) {
+        let (held, limit) = (self.shared.held(), self.shared.limit);
+        if held > limit {
+            eprintln!(
+                "write memory: with the rows from the log this node holds {held} bytes of rows \
+                 that are in no segment yet, past its limit of {limit} (--write-memory-bytes). \
+                 The next write first has them written out"
+            );
+        }
+    }
+
     /// The least of a tail worth writing out by itself.
     fn share(&self) -> u64 {
         self.shared.limit / 4 / self.shards().len().max(1) as u64
@@ -238,8 +250,12 @@ impl NodeServiceImpl {
     /// [`Self::write_room`] for a document. When the last row of a tail with
     /// documents is a vector alone, the tail can be written out only once a
     /// whole row follows, so the document of that row always gets in, and
-    /// then its vector does.
+    /// then its vector does. So does one that the shard takes back from its
+    /// own log: none of its rows can be written out before they all are back.
     pub(in crate::node) async fn document_room(&self) -> Result<Room, Status> {
+        if self.restores_rows {
+            return Ok(Room::Free);
+        }
         let shared = &self.config.write_memory.shared;
         if shared.held() > shared.limit && self.awaited_part() == Some(RowPart::Document) {
             return Ok(Room::Apply);
