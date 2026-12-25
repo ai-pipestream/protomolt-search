@@ -81,5 +81,7 @@ mod stream_share;
 mod stream_single;
 #[path = "hnsw/stream_top_rows.rs"]
 mod stream_top_rows;
+#[path = "hnsw/stream_walk_cost.rs"]
+mod stream_walk_cost;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
