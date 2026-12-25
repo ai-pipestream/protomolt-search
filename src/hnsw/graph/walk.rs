@@ -93,6 +93,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             allow: None,
             patience: steering.patience,
             floor_prune: steering.floor_prune,
+            start_over: true,
             locks: None,
         };
         let walk = self.widen_layer(&search, results, scratch, hook, stats);
