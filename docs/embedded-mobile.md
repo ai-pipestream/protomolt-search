@@ -388,14 +388,14 @@ IVF revisions still match their live branch tips; rejects Python bindings from
 the search/IVF graph; verifies the exact action SHAs against the newest live
 major tags; and audits all four lockfiles against RustSec.
 
-Forgejo runs it in `.forgejo/workflows/dependency-gate.yml`: every day and after
-a merge on main, where it fails for anything that is not the newest, and on pull
-requests that touch a manifest, a lockfile or a workflow. A pull request answers
-for what it changes (`--against`). A crate, git dependency or action that was as
-stale in the commit it starts from is listed at the end under `THIS TREE IS NOT
-UP TO DATE` and left to main, so a release elsewhere does not turn open pull
-requests red. Advisories, turboembed pins that disagree and Python bindings fail
-everywhere, and so does a pull request that cannot be compared. Renovate opens
+Forgejo runs it in `.forgejo/workflows/dependency-gate.yml`. The daily run on
+main fails for anything that is not the newest. A pull request that touches a
+manifest, a lockfile or a workflow, and a push to main that does, answer for what
+they change (`--against`). A crate, git dependency or action that was as stale in
+the commit they start from is listed at the end under `THIS TREE IS NOT UP TO
+DATE` and left to the daily run, so a release elsewhere turns neither open pull
+requests nor the next merge red. Advisories, turboembed pins that disagree and
+Python bindings fail everywhere, and so does a change that cannot be compared. Renovate opens
 the pull request that brings the lockfiles up to date (`lockFileMaintenance` in
 `renovate.json`).
 
