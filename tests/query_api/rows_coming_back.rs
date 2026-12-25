@@ -17,6 +17,10 @@ use pipestream_search::pb::{
 };
 use tonic::{Code, Status};
 
+#[path = "rows_coming_back/listings.rs"]
+mod listings;
+use listings::listings;
+
 /// Rows of shard 1 that its last stop kept in the log: a whole one that every
 /// search here finds, and a document without its vector behind it.
 const KEPT: u64 = 2;
@@ -142,7 +146,7 @@ fn shapes(qvec: &[f32]) -> Vec<(&'static str, QueryRequest)> {
         selection: Some(selection),
         ..Default::default()
     };
-    vec![
+    let mut shapes = vec![
         ("dense", shape(dense_leaf("vec", qvec))),
         ("fp32", shape(fp32_dense_leaf("vec", qvec))),
         ("lexical", shape(lexical_leaf("lex", "zebra"))),
@@ -162,7 +166,9 @@ fn shapes(qvec: &[f32]) -> Vec<(&'static str, QueryRequest)> {
                 ..shape(lexical_leaf("lex", "zebra"))
             },
         ),
-    ]
+    ];
+    shapes.extend(listings());
+    shapes
 }
 
 async fn searched(
@@ -373,7 +379,6 @@ async fn ask_those_that_need_every_row(
     let decomposed = selection_score_strategy::Strategy::Decomposed(DecomposedScore::default());
     let either = SelectionOperator::Or;
     let selections = [
-        ("browse", cel_filter("f", "year >= 2")),
         ("Boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
         (
             "cascade",
@@ -407,6 +412,14 @@ async fn ask_those_that_need_every_row(
         }],
         ..Default::default()
     };
+    let [(_, listing), _] = listings();
+    let over_a_listing = QueryRequest {
+        aggregate: Some(count.clone()),
+        allow_partial_results: Some(true),
+        ..listing
+    };
+    let over_a_listing = query(fleet, over_a_listing).await.map(drop);
+    said.push(("a count over a browse", over_a_listing));
     let counted = fleet.aggregate(Request::new(count)).await.map(drop);
     said.push(("Aggregate", counted));
     let completed = SuggestRequest {

@@ -512,7 +512,8 @@ without the message lacks none.
   the shard and says how many rows it is bringing back. It has no stage, since
   every part of the query goes without them. The shard counts as partial, a
   dense receipt certifies no exhaustive coverage, a document group is not
-  `complete`, and no cursor is minted.
+  `complete`, and no cursor is minted. A browse is served like that too, by id
+  or sorted: it lists the rows that are there.
 - A request that refuses a partial answer, one that carries a cursor
   included, fails with `UNAVAILABLE` and the same words.
 - So does a route that needs every shard ([next section](#routes-that-need-every-shard)),
