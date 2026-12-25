@@ -143,7 +143,8 @@ impl LiveClamp {
         if self.r >= self.max_r {
             return;
         }
-        let want = (self.above + self.margin).clamp(self.min_r, self.max_r);
+        let room = self.margin.max((self.above as f64 * grow_ratio()) as usize);
+        let want = (self.above + room).clamp(self.min_r, self.max_r);
         if want <= self.r {
             return;
         }
@@ -164,6 +165,21 @@ impl LiveClamp {
     fn bound(&self) -> Option<f32> {
         (self.r < self.max_r).then(|| self.top.bound()).flatten()
     }
+}
+
+/// Trial: the room a widening walk keeps past the rows it found above the
+/// shared floor, as a share of them, when that is more than its margin
+/// (`PROTOMOLT_TRIAL_SHARE_FIRST_GROW`, default 0). Rows pruned while the
+/// walk was narrower are not found again, so the room has to be there
+/// before they are reached.
+fn grow_ratio() -> f64 {
+    static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *G.get_or_init(|| {
+        std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_GROW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    })
 }
 
 /// Streaming walk hook: rescores with the scalar scorer every allowed row

@@ -200,7 +200,12 @@ fn stream_profile_fleet_oracle() {
             let share_answer = merged(&share_rows, k);
             tallies[t].add(&share_scored, &share_answer, &truth);
             t += 1;
-            let kth = if share_answer.len() >= k {
+            // PROFILE_FLOOR_EXACT: the exact k-th score, the highest floor a
+            // coordinator can ever hold, as when every other shard finished
+            // long before this one.
+            let kth = if std::env::var("PROFILE_FLOOR_EXACT").is_ok() {
+                exact.last().map_or(f32::NEG_INFINITY, |r| r.1)
+            } else if share_answer.len() >= k {
                 share_answer[k - 1].1
             } else {
                 f32::NEG_INFINITY
@@ -262,6 +267,10 @@ fn stream_profile_fleet_oracle() {
                 tallies[t].add(&sc, &merged(&r, k), &truth);
             }
         }
+        println!(
+            "-- k {k}: parked candidates that came back so far: {}",
+            pipestream_search::hnsw::trial_unparked()
+        );
         let n = queries_n as f64;
         let spread: Vec<String> = share_of_answer
             .iter()

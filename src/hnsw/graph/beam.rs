@@ -157,6 +157,19 @@ pub(super) struct Beam {
     pruned_by_floor: bool,
     saturation: Saturation,
     opportunistic: Option<Opportunistic>,
+    /// Trial (`PROTOMOLT_TRIAL_PARK`): candidates the floor pruned, kept to
+    /// come back if the floor drops; the flag marks a row that was never
+    /// offered to the results.
+    parked: Option<Vec<(Scored, bool)>>,
+    /// The floor at the last look at `parked`.
+    parked_at: f32,
+    /// Parked candidates that came back.
+    pub(super) unparked: u64,
+}
+
+fn park_trial() -> bool {
+    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_PARK").is_ok())
 }
 
 impl Beam {
@@ -187,6 +200,9 @@ impl Beam {
             allowed_scored: 0,
             pruned_by_floor: false,
             saturation: Saturation::new(patience, ef, scratch),
+            parked: (park_trial() && opportunistic.is_none() && prune.enabled).then(Vec::new),
+            parked_at: f32::INFINITY,
+            unparked: 0,
             opportunistic,
         }
     }
@@ -347,8 +363,12 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
     /// The floor pruned `item`: an opportunistic walk keeps it for the walk
     /// past its deterministic end unless it is below the candidate floor.
     #[inline]
-    fn prune<H: Hook>(&self, beam: &mut Beam, item: Scored, hook: &H) {
+    fn prune<H: Hook>(&self, beam: &mut Beam, item: Scored, hook: &H, fresh: bool) {
         beam.pruned_by_floor = true;
+        if let Some(parked) = beam.parked.as_mut() {
+            parked.push((item, fresh));
+            beam.parked_at = beam.parked_at.min(hook.current_floor());
+        }
         if beam.opportunistic.is_some() && !self.below_candidate_floor(beam, item, hook) {
             if let Some(phase) = beam.opportunistic.as_mut() {
                 phase.deferred.push(item);
@@ -396,13 +416,45 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
         }
         if self.floor_prunes(beam, c, hook) {
-            self.prune(beam, c, hook);
+            self.prune(beam, c, hook, false);
             return Gate::Skip;
         }
         if beam.saturation.exhausted() {
             return Gate::End(Walk::Patience);
         }
         Gate::Expand
+    }
+
+    /// Trial: when the floor has dropped since the parked candidates were
+    /// pruned, put back on the frontier those it no longer prunes, and offer
+    /// the results the ones they never saw. Nothing is scored again.
+    #[inline]
+    pub(super) fn unpark<H: Hook>(&self, beam: &mut Beam, scratch: &mut Scratch, hook: &H) {
+        let Some(mut parked) = beam.parked.take() else {
+            return;
+        };
+        let floor = hook.current_floor();
+        if parked.is_empty() || floor >= beam.parked_at {
+            beam.parked = Some(parked);
+            return;
+        }
+        beam.parked_at = floor;
+        parked.retain(|&(item, fresh)| {
+            if self.floor_prunes(beam, item, hook) {
+                return true;
+            }
+            beam.unparked += 1;
+            scratch.cand.push(item);
+            if fresh {
+                let full = scratch.res.len() >= beam.ef;
+                let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
+                if !full || item.score > worst {
+                    beam.saturation.admit(&mut scratch.res, beam.ef, item);
+                }
+            }
+            false
+        });
+        beam.parked = Some(parked);
     }
 
     /// Take one scored neighbor into the beam. `allowed` rows are reported
@@ -438,7 +490,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
         if !full || scored.score > worst {
             if self.floor_prunes(beam, scored, hook) {
-                self.prune(beam, scored, hook);
+                self.prune(beam, scored, hook, allowed);
                 return;
             }
             scratch.cand.push(scored);

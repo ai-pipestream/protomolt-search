@@ -160,6 +160,8 @@ pub struct SearchStats {
     pub bridges: u64,
     /// Rows the far probe looked at (links and mask only, never scored).
     pub probed: u64,
+    /// Trial: pruned candidates that came back when the floor dropped.
+    pub unparked: u64,
 }
 
 #[cfg(test)]
