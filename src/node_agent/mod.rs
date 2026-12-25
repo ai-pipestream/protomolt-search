@@ -30,6 +30,8 @@ mod report_tests;
 mod split;
 mod state;
 mod worker;
+#[cfg(test)]
+mod worker_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

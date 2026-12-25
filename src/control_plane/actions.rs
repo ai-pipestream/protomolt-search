@@ -153,7 +153,8 @@ impl DurableControlPlane {
 
         let before = state.clone();
         let applied = match &source {
-            None => Self::require_no_outputs("DROP_REPLICA", &outputs),
+            None => Self::require_no_outputs("DROP_REPLICA", &outputs)
+                .map(|()| Self::forget_leftover(&mut state, &action)),
             Some(source) => {
                 let completion = Completion {
                     action: &action,

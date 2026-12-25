@@ -358,17 +358,21 @@ given pair — a replica's single-writer ingest gate makes a race between
 them a loud refusal, not a corruption).
 
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
-completes with no output; the plane lists drops for retired copies
-after a promotion, and for the copies that other nodes hold of a shard
-that a split or a merge has replaced, once the published routes no longer
-lead to them and each output has as many ready copies as the replication
-factor asks for, or as the shard had if that is fewer. Until then the
-node needs the space for both. A drop is refused, and the action stays pending, when the
-plane still lists this node's copy as the shard's primary, or when the
-shard is configured statically on the node (remove it from the
-configuration instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as
-unhandled by name and stay pending; `SPLIT_SHARD` runs the sequence
-below.
+completes with no output; the plane lists drops for retired copies after
+a promotion, and for the copies that other nodes hold of a shard that a
+split or a merge has replaced, once the published routes no longer lead
+to them and the rows are safe without them: each output has as many
+ready copies as the replication factor asks for, or the node has a ready
+copy of every output itself. A copy that is to go itself does not count.
+The plane takes such a drop back when this no longer holds, and the node
+asks for the plan again before it removes anything. Until then the node
+needs the space for the old copy and the new ones together.
+
+A drop is refused, and the action stays pending, when the plane still
+lists this node's copy as the shard's primary, or when the shard is
+configured statically on the node (remove it from the configuration
+instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as unhandled by
+name and stay pending; `SPLIT_SHARD` runs the sequence below.
 
 ## Shard split
 

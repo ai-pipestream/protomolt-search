@@ -2,7 +2,7 @@
 //! so that a report that comes late does not bring one back, and it has the
 //! copies removed that other nodes still hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tonic::Status;
 
@@ -19,6 +19,46 @@ const REMEMBERED: usize = 1_024;
 
 const COPY: i32 = PlacementActionKind::CopyReplica as i32;
 const DROP: i32 = PlacementActionKind::DropReplica as i32;
+
+/// Whether `action` removes `copy`.
+fn drops(action: &StoredAction, copy: &StoredReplica) -> bool {
+    action.kind == DROP && action.shard_id == copy.shard_id && action.target_node_id == copy.node_id
+}
+
+/// The nodes with a ready copy of each shard that holds a part of a replaced
+/// one's range now. A copy that has fallen behind since counts too: it began
+/// with all that its source had, so it has the rows of the replaced shard. One
+/// that its node is to remove does not count.
+struct OutputCopies<'a>(BTreeMap<&'a str, BTreeSet<&'a str>>);
+
+impl<'a> OutputCopies<'a> {
+    fn of(state: &'a StoredState, replaced: &StoredReplaced) -> Self {
+        let stays = |held: &StoredReplica| !state.actions.iter().any(|action| drops(action, held));
+        let mut nodes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for held in state.replicas.values() {
+            if held.hash_lo <= replaced.hash_hi && replaced.hash_lo <= held.hash_hi {
+                let ready = (held.ready && stays(held)).then_some(held.node_id.as_str());
+                nodes.entry(&held.shard_id).or_default().extend(ready);
+            }
+        }
+        Self(nodes)
+    }
+
+    /// Whether each of the shards is ready on `wanted` nodes that are there.
+    fn are_on(&self, wanted: usize, state: &StoredState) -> bool {
+        let is_there = |node_id: &&&str| DurableControlPlane::active_node(state, node_id);
+        self.are_each(|nodes| nodes.iter().filter(is_there).count() >= wanted)
+    }
+
+    /// Whether `node_id` has a ready copy of each of the shards.
+    fn are_all_on(&self, node_id: &str) -> bool {
+        self.are_each(|nodes| nodes.contains(node_id))
+    }
+
+    fn are_each(&self, holds: impl Fn(&BTreeSet<&str>) -> bool) -> bool {
+        !self.0.is_empty() && self.0.values().all(holds)
+    }
+}
 
 impl DurableControlPlane {
     /// Take the shard of `source` off the record for `outputs`, which
@@ -106,24 +146,16 @@ impl DurableControlPlane {
         )))
     }
 
-    /// Queue the removal of each copy that a replaced shard has left, once the
-    /// published routes no longer lead to it and the rows are on as many nodes
-    /// without it. The outputs start with one copy each, on the node that
-    /// built them, and until they have more, a leftover is the only other one.
-    pub(super) fn queue_leftover_drops(&self, state: &mut StoredState) -> Result<(), Status> {
-        let mut unused = Vec::new();
-        let mut records = std::mem::take(&mut state.replaced);
-        for replaced in &mut records {
-            if !self.is_copied_again(state, replaced) {
-                continue;
-            }
-            let (routed, left) = std::mem::take(&mut replaced.copies)
-                .into_iter()
-                .partition(|copy| state.topology.leads_to(copy));
-            replaced.copies = routed;
-            unused.extend::<Vec<StoredReplica>>(left);
-        }
-        state.replaced = records;
+    /// Queue the removal of each copy that a replaced shard has left and that
+    /// the cluster can do without, and take back one that it needs again: its
+    /// node can be away for long, and the copy can be the last one by then.
+    pub(super) fn settle_leftovers(&self, state: &mut StoredState) -> Result<(), Status> {
+        let unused = self.unused_leftovers(state);
+        let is_needed = |action: &StoredAction| {
+            let mut left = state.replaced.iter().flat_map(|replaced| &replaced.copies);
+            left.any(|copy| drops(action, copy)) && !unused.iter().any(|copy| drops(action, copy))
+        };
+        state.actions.retain(|action| !is_needed(action));
         for copy in unused {
             let spec = ActionSpec {
                 kind: PlacementActionKind::DropReplica,
@@ -139,24 +171,35 @@ impl DurableControlPlane {
         Ok(())
     }
 
-    /// Whether each shard that has taken over a part of `replaced` has as many
-    /// ready copies as the policy asks for, or as `replaced` had if that is
-    /// fewer. A copy that had fallen behind counts too: it has most rows.
-    fn is_copied_again(&self, state: &StoredState, replaced: &StoredReplaced) -> bool {
-        let had = 1 + replaced.copies.len();
-        let wanted = self.policy.replication_factor.min(had);
-        let mut ready: BTreeMap<&str, usize> = BTreeMap::new();
-        for held in state.replicas.values() {
-            if held.hash_lo <= replaced.hash_hi && replaced.hash_lo <= held.hash_hi {
-                let is_ready = held.ready && Self::active_node(state, &held.node_id);
-                *ready.entry(&held.shard_id).or_default() += usize::from(is_ready);
-            }
+    /// The copies left of replaced shards that no published route leads to and
+    /// whose rows are safe without them. The outputs start with one copy each,
+    /// on the node that built them, and until they have more, a leftover is the
+    /// only other one. It can go when they have as many as the policy asks for,
+    /// or when its own node has one of each: with too few nodes for the policy,
+    /// nothing else would end it.
+    fn unused_leftovers(&self, state: &StoredState) -> Vec<StoredReplica> {
+        let mut unused = Vec::new();
+        for replaced in state.replaced.iter().filter(|one| !one.copies.is_empty()) {
+            let outputs = OutputCopies::of(state, replaced);
+            let is_copied_again = outputs.are_on(self.policy.replication_factor, state);
+            let is_unused = |copy: &&StoredReplica| {
+                !state.topology.leads_to(copy)
+                    && (is_copied_again || outputs.are_all_on(&copy.node_id))
+            };
+            unused.extend(replaced.copies.iter().filter(is_unused).cloned());
         }
-        !ready.is_empty() && ready.values().all(|copies| *copies >= wanted)
+        unused
+    }
+
+    /// The copy that `action` was to remove is gone.
+    pub(super) fn forget_leftover(state: &mut StoredState, action: &StoredAction) {
+        for replaced in &mut state.replaced {
+            replaced.copies.retain(|copy| !drops(action, copy));
+        }
     }
 
     /// Whether `action` removes a copy that is on no record: one of a shard
-    /// that was replaced. Nothing is left to change when it is done.
+    /// that was replaced.
     pub(super) fn drops_a_leftover(state: &StoredState, action: &StoredAction) -> bool {
         let copy = replica_key(&action.shard_id, &action.target_node_id);
         action.kind == DROP && !state.replicas.contains_key(&copy)

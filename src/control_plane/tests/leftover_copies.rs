@@ -8,7 +8,7 @@ use super::*;
 use crate::pb::PlacementAction;
 
 /// Policy for a shard with a copy that is over the split size.
-fn splitting() -> ControlPolicy {
+pub(super) fn splitting() -> ControlPolicy {
     ControlPolicy {
         replication_factor: 2,
         split_rows: 100,
@@ -17,7 +17,7 @@ fn splitting() -> ControlPolicy {
 }
 
 /// The removals the plane lists of copies of `shard`.
-fn drops_of(plane: &DurableControlPlane, shard: &str) -> Vec<PlacementAction> {
+pub(super) fn drops_of(plane: &DurableControlPlane, shard: &str) -> Vec<PlacementAction> {
     let (plan, _) = plane.reconcile(false, 100).unwrap();
     let kind = PlacementActionKind::DropReplica as i32;
     let of_shard = |action: &PlacementAction| action.kind == kind && action.shard_id == shard;
