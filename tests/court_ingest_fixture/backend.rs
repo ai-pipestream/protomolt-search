@@ -134,7 +134,8 @@ async fn a_resumed_shard_of_another_setup_stops_the_run() {
     let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
     let path = dir.join("shard-0.tv");
     let (addr, task) = harness::start_empty_node(shard_config(&analysis, 0, path)).await;
-    resume::left_behind(&addr, 90, 61).await;
+    let rows: Vec<usize> = (0..ROWS).collect();
+    resume::left_behind(&addr, &rows, &rows[..90], 61).await;
     let mut args = vec![
         format!("--nodes={}", addr.trim_start_matches("http://")),
         format!("--analysis-addr={analysis}"),

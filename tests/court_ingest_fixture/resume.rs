@@ -5,18 +5,20 @@
 use super::*;
 use pipestream_search::pb::{AddDocumentsRequest, AddVectorsRequest, DocLineage, OffsetSpan};
 
-/// The documents of rows `0..docs` and the vectors of rows `0..vectors`, as a
-/// driver that died left them.
-pub(super) async fn left_behind(addr: &str, docs: usize, vectors: usize) {
+/// The documents of the fixture rows `rows` and the vectors of the first
+/// `vectors` of them, as a driver that died left them. The resumed run keeps
+/// the rows `kept`.
+pub(super) async fn left_behind(addr: &str, kept: &[usize], rows: &[usize], vectors: usize) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     // The rows the tool samples: a resumed run must fit the same backend.
-    let sample: Vec<f32> = (0..ROWS).step_by(300).flat_map(vector).collect();
+    let sample: Vec<f32> = kept.iter().step_by(300).flat_map(|&i| vector(i)).collect();
     let (shift, scale) = harness::fit_calibration(DIM, 4, &sample);
     client
         .configure_vector_backend(harness::embedded_backend_request(DIM, 4, &shift, &scale))
         .await
         .unwrap();
-    let held = &chunks()[..docs];
+    let fixture = chunks();
+    let held: Vec<&Chunk> = rows.iter().map(|&i| &fixture[i]).collect();
     let documents: Vec<AddDocumentsRequest> = held
         .iter()
         .map(|chunk| AddDocumentsRequest {
@@ -39,7 +41,7 @@ pub(super) async fn left_behind(addr: &str, docs: usize, vectors: usize) {
         return;
     }
     let batch = AddVectorsRequest {
-        vectors: (0..vectors).flat_map(vector).collect(),
+        vectors: rows[..vectors].iter().flat_map(|&i| vector(i)).collect(),
         dim: DIM as u32,
         materialized_rows: Vec::new(),
         source_spans: held[..vectors]
@@ -64,7 +66,8 @@ async fn resumed(name: &str, docs: usize, vectors: usize) {
     let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
     let path = dir.join("shard-0.tv");
     let (addr, task) = harness::start_empty_node(shard_config(&analysis, 0, path.clone())).await;
-    left_behind(&addr, docs, vectors).await;
+    let rows: Vec<usize> = (0..ROWS).collect();
+    left_behind(&addr, &rows, &rows[..docs], vectors).await;
     let node = addr.trim_start_matches("http://");
     run_court_ingest(
         &dir,
@@ -111,7 +114,8 @@ async fn a_resume_refuses_a_vector_of_another_chunk() {
     let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
     let path = dir.join("shard-0.tv");
     let (addr, task) = harness::start_empty_node(shard_config(&analysis, 0, path)).await;
-    left_behind(&addr, 90, 61).await;
+    let rows: Vec<usize> = (0..ROWS).collect();
+    left_behind(&addr, &rows, &rows[..90], 61).await;
     let node = addr.trim_start_matches("http://");
     let stderr = court_ingest_failure(
         &dir,
