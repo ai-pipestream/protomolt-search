@@ -168,6 +168,7 @@ impl NodeServiceImpl {
             pinned_fingerprints: pins.as_deref(),
             columns: pre.columns.as_ref(),
             derived: derived.as_ref(),
+            layers: Some(&pre.layers),
             hnsw_sources: pre.hnsw_sources.as_ref(),
             ..crate::reshard::CompactionRequest::new(&pre.gen_dir, pre.cutoff_clock, &build_dir)
         };

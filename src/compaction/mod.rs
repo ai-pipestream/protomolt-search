@@ -131,6 +131,8 @@ struct Preflight {
     /// The live shard's column tables on the segment layout, given to
     /// the build so every output declares them.
     columns: Option<crate::reshard::ColumnTables>,
+    /// The live shard's positions and sentence layers, for the same reason.
+    layers: crate::reshard::FieldLayers,
     /// Sealed HNSW segments available for donor transplant and join-set
     /// graph merge during compaction.
     hnsw_sources: Option<crate::reshard::HnswCompactionSources>,
@@ -231,6 +233,9 @@ impl NodeServiceImpl {
             request.tail_bound
         } as usize;
         let _gate = self.claim_compaction()?;
+        if !request.dry_run {
+            self.check_ingest_fence()?;
+        }
         let preflight = self.preflight_at_row_boundary(request)?;
         let preflight = match preflight {
             PreflightKind::Wal(preflight) => preflight,
@@ -308,16 +313,19 @@ impl NodeServiceImpl {
 
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
-    //! A test seam in a compaction or a flush: called on the thread that
-    //! runs it at a [`Point`], so a test can write through the node
-    //! exactly then (or fail the run there). Keyed by point and index
-    //! path; one-shot.
+    //! A test seam in a compaction, a flush or the start of a write: called
+    //! on the thread that runs it at a [`Point`], so a test can write through
+    //! the node exactly then (or fail the run there). Keyed by point and
+    //! index path; one-shot.
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     /// Where in the run the hook fires.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) enum Point {
+        /// In a calibration: before it looks at the rows of the shard, with
+        /// no shard lock held.
+        Calibrating,
         /// From segments: once the outputs are staged, before the tail
         /// catch-up.
         Staged,
@@ -343,6 +351,13 @@ pub(crate) mod segment_staging_hook {
         /// In any flush of the shard: once its rows are sealed, with no
         /// lock held.
         FlushSealed,
+        /// In a write of a row, a delete, a replacement or a mapping, and
+        /// where a shard is closed for clients as a copy: before it waits for
+        /// the shard's lock.
+        ShardAwaited,
+        /// In a stream that writes: once the shard's fence allows it, before
+        /// it takes the shard's one place for such a stream.
+        IngestAllowed,
     }
 
     type Hook = Box<dyn FnOnce(&super::NodeServiceImpl) -> Result<(), String> + Send>;
@@ -384,14 +399,13 @@ pub(crate) mod segment_staging_hook {
         }
     }
 
-    /// Runs the shard's hook at `point` of a flush, on the flushing
-    /// thread.
-    pub(crate) fn run_in_flush(
+    /// Runs the shard's hook at `point` of a call to the node.
+    pub(crate) fn run_in_call(
         point: Point,
         node: &super::NodeServiceImpl,
         index_path: &Path,
     ) -> Result<(), tonic::Status> {
         run(point, node, index_path)
-            .map_err(|error| tonic::Status::internal(format!("flush hook: {error}")))
+            .map_err(|error| tonic::Status::internal(format!("test hook: {error}")))
     }
 }

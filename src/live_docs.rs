@@ -272,7 +272,8 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("fixed header"))
 }
 
-fn unique_temp_path(path: &Path) -> PathBuf {
+/// A name beside `path` for a file that is renamed onto it once it is whole.
+pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".tmp-{}-{sequence}", std::process::id()));

@@ -1,0 +1,163 @@
+//! When a shard becomes a copy for its clients: not while a row of theirs goes
+//! in, and no stream gets a yes after it.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::channel;
+use std::sync::RwLockWriteGuard;
+
+use super::*;
+use crate::compaction::segment_staging_hook::{install_at, Point};
+
+/// Why the split has closed the shard.
+const REASON: &str = "it moves";
+
+/// A shard of its own for the test `name`. It does not touch the disk.
+fn node(name: &str) -> (NodeServiceImpl, PathBuf) {
+    let path = std::env::temp_dir().join(format!("psearch-{name}-{}", std::process::id()));
+    let config = NodeConfig {
+        index_path: Some(path.clone()),
+        ..Default::default()
+    };
+    (NodeServiceImpl::new(None, config), path)
+}
+
+/// What the closing tells first.
+#[derive(Debug, PartialEq)]
+enum Closing {
+    WaitsForTheShard,
+    IsDone,
+}
+
+/// A row asks for the fence and goes in under one hold of the shard. A closing
+/// in between would leave a row in the copy that came after it.
+#[test]
+fn a_shard_is_not_closed_for_clients_while_a_row_goes_in() {
+    type LetIn = fn(&NodeServiceImpl) -> Result<RwLockWriteGuard<'_, ShardState>, Status>;
+    let rows: [(&str, LetIn); 2] = [
+        ("stream", |node| node.write_in_stream()),
+        ("single", |node| node.write_unfenced(Brings::Other)),
+    ];
+    for (row, let_in) in rows {
+        let (node, path) = node(&format!("row-of-a-{row}"));
+        let held = let_in(&node).unwrap();
+        let (tell, told) = channel();
+        let waits = tell.clone();
+        install_at(Point::ShardAwaited, path, move |_| {
+            waits.send(Closing::WaitsForTheShard).unwrap();
+            Ok(())
+        });
+        let closing = node.clone();
+        let closing = std::thread::spawn(move || {
+            closing.fence_clients(REASON.to_string());
+            tell.send(Closing::IsDone).unwrap();
+        });
+        assert_eq!(told.recv().unwrap(), Closing::WaitsForTheShard, "{row}");
+        assert_eq!(node.ingest_fence(), None, "{row}");
+        drop(held);
+        closing.join().unwrap();
+        assert_eq!(told.recv().unwrap(), Closing::IsDone, "{row}");
+        let refused = let_in(&node).err().expect(row);
+        assert!(refused.message().contains(REASON), "{row}: {refused}");
+    }
+}
+
+/// The agent asks on every tick, and what waits for the shard holds up the
+/// searches that come after it.
+#[test]
+fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
+    let (node, path) = node("closed-again");
+    node.fence_clients(REASON.to_string());
+    install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
+    node.fence_clients(REASON.to_string());
+    assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
+}
+
+/// Who takes the write lock of a shard without asking for the fence on the
+/// way, how often, and what keeps the write of a client out there. Everything
+/// else goes through `write_unfenced` or `write_in_stream`.
+const OTHER_WAYS: [(&str, usize, &str); 13] = [
+    ("compaction/cutover.rs", 1, "asks right before it installs"),
+    (
+        "compaction/from_segments.rs",
+        1,
+        "asks right before it installs",
+    ),
+    ("compaction/shadow/tail.rs", 2, "syncs the log as it is"),
+    ("node/ingest/mutations/binding.rs", 1, "opens the shard"),
+    ("node/publication/maintenance.rs", 2, "changes no row"),
+    ("node/publication/mod.rs", 1, "only reads the shard"),
+    ("node/service/attach.rs", 3, "opens the shard"),
+    ("node/service/fence.rs", 1, "is the way that asks"),
+    ("node/service/mod.rs", 1, "keeps what it read from the rows"),
+    ("node/service/open.rs", 1, "opens the shard"),
+    ("node/storage/seal.rs", 2, "puts to disk what the shard has"),
+    (
+        "node/storage/seal_flush.rs",
+        3,
+        "puts to disk what the shard has",
+    ),
+    ("node/vectors/mod.rs", 1, "asks on the next line"),
+];
+
+/// A write that takes the lock in a new place fails here until somebody has
+/// decided whether it has to ask.
+#[test]
+fn every_way_to_the_write_lock_of_a_shard_is_known() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = BTreeMap::new();
+    let mut directories = vec![root.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() && name != "tests" {
+                directories.push(path);
+            } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let ways = ["write_shard(", "state.write()", "state.try_write()"];
+                let taken: usize = ways.iter().map(|way| text.matches(way).count()).sum();
+                let file = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                found.insert(file.to_string(), taken);
+            }
+        }
+    }
+    // `write_shard` itself, and the two ways it takes the lock.
+    assert_eq!(
+        found.insert("node/shard/state/mod.rs".to_string(), 0),
+        Some(3)
+    );
+    found.retain(|_, taken| *taken > 0);
+    let known = OTHER_WAYS.map(|(file, taken, _)| (file.to_string(), taken));
+    assert_eq!(found, BTreeMap::from(known));
+}
+
+/// Its split goes on then, and a client may finish the last row.
+#[test]
+fn a_shard_that_is_the_primary_again_is_no_copy() {
+    let (node, _) = node("primary-again");
+    node.fence_clients(REASON.to_string());
+    node.fence_new_rows(REASON.to_string());
+    for (sent, brings) in [("a write", Brings::Other), ("a replay", Brings::Replay)] {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert!(refused.message().ends_with(REASON), "{sent}: {refused}");
+    }
+}
+
+/// The primary may not have what the stream has brought, and a client that
+/// hears no yes sends it there.
+#[tokio::test]
+async fn a_stream_that_ends_as_its_shard_is_closed_for_clients_gets_no_yes() {
+    let (node, _) = node("last-moment");
+    for (brings, goes_on) in [
+        (Brings::Part(RowPart::Document), false),
+        (Brings::Replay, true),
+    ] {
+        let served = async {
+            node.fence_clients(REASON.to_string());
+            Ok(())
+        };
+        let answer = node.for_stream(brings).unless_fenced(served).await;
+        assert_eq!(answer.is_ok(), goes_on, "{answer:?}");
+        node.lift_ingest_fence(REASON);
+    }
+}

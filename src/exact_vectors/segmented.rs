@@ -101,6 +101,19 @@ impl ExactVectorStore {
     }
 }
 
+impl ExactVectorStore {
+    /// The exact rows beside an index of dimension `dim` over the sealed
+    /// rows of `set`. A sealed document without a vector takes its place
+    /// here as it does in the index. While no dimension is known there is
+    /// no place to take.
+    pub(crate) fn beside_index(set: &OpenedSegmentSet, dim: Option<usize>) -> io::Result<Self> {
+        match dim {
+            Some(dim) => Self::from_segments(set, dim),
+            None => Ok(Self::empty(None)),
+        }
+    }
+}
+
 impl SegmentedExact {
     pub(super) fn part_index(&self, slot: usize) -> Option<usize> {
         let i = self.parts.partition_point(|part| part.end <= slot);

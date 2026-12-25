@@ -75,6 +75,7 @@ impl NodeServiceImpl {
                 }
                 continue;
             };
+            self.check_ingest_fence()?;
             let previous = self.install(pre, shadow, commit, &mut guard)?;
             let held = started.elapsed().as_millis() as u64;
             drop(guard);

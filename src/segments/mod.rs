@@ -24,6 +24,7 @@ use crate::vector::{
 };
 use prost::Message;
 
+mod analysis;
 mod artifact;
 mod begin;
 mod catalog;
@@ -46,6 +47,7 @@ mod validate;
 #[cfg(test)]
 pub(crate) mod write_steps;
 
+pub(crate) use analysis::{has_text, TextAnalysis};
 #[cfg(test)]
 pub(crate) use artifact::FAIL_SET_SYNC;
 use artifact::{
@@ -161,6 +163,8 @@ pub struct OpenedSegmentSet {
     root: PathBuf,
     binding: Option<StoredBinding>,
     declaration: Option<crate::pb::storage::IndexGenerationDeclaration>,
+    /// The analyzer fingerprint the segments agree on for each text field.
+    analysis: TextAnalysis,
     manifest: SegmentSetManifest,
     /// Shared with the set this one was published from: a segment that
     /// is already open and verified stays open across a publish.
