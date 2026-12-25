@@ -11,9 +11,9 @@ pub(in crate::node) struct IngestFence {
 
 impl NodeServiceImpl {
     /// Fence ingest on this shard: every later ingest stream, delete,
-    /// replacement, snapshot install and compaction is refused naming
-    /// `reason`, and so is a first vector backend; queries, flushes and
-    /// exports are unaffected. Idempotent.
+    /// replacement, mapping, vector backend, snapshot install and compaction
+    /// is refused naming `reason`; queries, flushes and exports are
+    /// unaffected. Idempotent.
     pub fn fence_ingest(&self, reason: String) {
         self.raise_fence(reason, false);
     }

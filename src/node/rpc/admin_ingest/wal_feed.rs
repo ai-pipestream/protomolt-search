@@ -188,6 +188,7 @@ impl NodeServiceImpl {
         };
         let _mutation = self.mutation_gate.read().await;
         let mut guard = write_shard(&self.state);
+        self.check_ingest_fence()?;
         let analysis_sha = incoming.analysis_sha.clone();
         let vector_binding = incoming.vector_binding.clone();
         let index_contract = incoming.index_contract.clone();

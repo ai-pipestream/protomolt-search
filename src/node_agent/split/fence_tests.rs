@@ -187,10 +187,6 @@ async fn a_fenced_shard_gets_no_vector_backend() {
     assert_fenced(configured, "a backend");
     node.lift_ingest_fence("it moves");
     client.configure_vector_backend(backend()).await.unwrap();
-    // It is there, so this changes nothing.
-    node.fence_ingest("it moves".to_string());
-    let again = client.configure_vector_backend(backend()).await.unwrap();
-    assert!(again.into_inner().already_configured);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

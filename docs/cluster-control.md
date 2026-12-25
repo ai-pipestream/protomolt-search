@@ -457,11 +457,12 @@ the same split:
 4. Fence and drain: the source's ingest is fenced
    (`NodeServiceImpl::fence_new_rows`), the tail runs once more, and the
    source's watermark must not move past it. A fenced shard refuses every
-   later ingest stream, delete, replacement, snapshot install, compaction
-   and first vector backend with `FAILED_PRECONDITION`, naming the children
-   and the action; queries, `Flush` and exports keep answering. A stream
-   says that it is open before it asks for the fence, so either it is
-   refused or the split sees it, and the split waits until it has ended.
+   later ingest stream, delete, replacement, mapping (`ApplyWalBinding`),
+   vector backend, snapshot install and compaction with
+   `FAILED_PRECONDITION`, naming the children and the action; queries,
+   `Flush` and exports keep answering. A stream says that it is open before
+   it asks for the fence, so either it is refused or the split sees it, and
+   the split waits until it has ended.
 
    One stream is let in: the vectors of documents that are already there
    (or the documents, when the vectors came first). The split sees that

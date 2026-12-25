@@ -7,8 +7,8 @@ use super::open_row::{add_document, add_vector, delete_both_ways, Client};
 use super::*;
 use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{
-    ApplyWalBindingRequest, CompactShardRequest, ConfigureVectorBackendRequest,
-    ExportSnapshotRequest, HealthRequest, InstallSnapshotFromRequest,
+    ApplyWalBindingRequest, CompactShardRequest, ExportSnapshotRequest, HealthRequest,
+    InstallSnapshotFromRequest,
 };
 
 /// The calls that change the rows of a shard, its log, or how it reads them.
@@ -95,7 +95,8 @@ async fn send(client: &mut Client, call: &str, image: &str) -> Result<(), tonic:
             client.compact_shard(compact).await.map(|_| ())
         }
         "ConfigureVectorBackend" => {
-            let backend = ConfigureVectorBackendRequest::default();
+            let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
+            let backend = embedded_backend_request(DIM, 4, &shift, &scale);
             client.configure_vector_backend(backend).await.map(|_| ())
         }
         "DeleteDocuments" => delete_both_ways(client.clone()).await[0].clone(),

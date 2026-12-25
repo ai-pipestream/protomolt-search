@@ -149,8 +149,11 @@ pub(super) async fn serve_shard(
         None => node,
     };
     if let Some(membership) = &cfg.membership {
-        let (data_dir, collection) = (&membership.data_dir, &shard.collection);
-        restore_split_fence(data_dir, collection, &shard_id(shard), &node);
+        let (data_dir, shard_id) = (&membership.data_dir, shard_id(shard));
+        restore_split_fence(data_dir, &shard.collection, &shard_id, &node);
+        if let Some(reason) = node.ingest_fence() {
+            eprintln!("shard {shard_id:?}: ingest refused: {reason}");
+        }
     }
     let listener = TcpListener::bind(shard.listen).await?;
     let addr: SocketAddr = listener.local_addr()?;

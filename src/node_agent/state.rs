@@ -155,8 +155,13 @@ impl SplitState {
         dir.join("split.toml")
     }
 
+    /// The record in `dir`, if there is one. That it is out of reach does not
+    /// say that there is none.
     pub fn load(dir: &Path) -> Result<Option<Self>, String> {
-        load_toml(&Self::path(dir))
+        let path = Self::path(dir);
+        path.try_exists()
+            .map_err(|e| format!("look for {}: {e}", path.display()))?;
+        load_toml(&path)
     }
 
     pub fn write(&self, dir: &Path) -> Result<(), String> {
