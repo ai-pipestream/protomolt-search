@@ -5,8 +5,8 @@
 use super::*;
 use crate::pb::{StreamUnsettled, StreamWidenBar, StreamWidening};
 
-const A: CopyTag = CopyTag::primary(0);
-const B: CopyTag = CopyTag::primary(1);
+const A: CopyTag = CopyTag::first(0);
+const B: CopyTag = CopyTag::first(1);
 
 fn query(filters: &RequestFilters) -> StreamQuery<'_> {
     StreamQuery {
@@ -65,9 +65,8 @@ fn bars(requests: &mut mpsc::Receiver<StreamSearchRequest>) -> Vec<StreamWidenBa
 /// Read what waits on the merged lane, as the collection loop would.
 async fn take(run: &mut StreamRun<'_>, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
     let until = tokio::time::Instant::now() + SHARD_TIMEOUT;
-    while run.fanout.queued() > 0 {
-        let inbound = run.fanout.next_inbound().await?;
-        run.inbound(coordinator, inbound)?;
+    while let Some(delivery) = run.fanout.queued_delivery() {
+        run.inbound(coordinator, delivery)?;
         run.widen(coordinator, until).await?;
     }
     Ok(())

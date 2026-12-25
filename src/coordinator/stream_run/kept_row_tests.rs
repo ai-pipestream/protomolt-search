@@ -21,12 +21,12 @@ mod failover_seed_tests;
 mod failover_tests;
 #[path = "late_delivery_tests.rs"]
 mod late_delivery_tests;
-#[path = "tagged_row_tests.rs"]
-mod tagged_row_tests;
 #[path = "race_exchange_tests.rs"]
 mod race_exchange_tests;
 #[path = "stale_copy_tests.rs"]
 mod stale_copy_tests;
+#[path = "tagged_row_tests.rs"]
+mod tagged_row_tests;
 #[path = "widen_tests.rs"]
 mod widen_tests;
 
