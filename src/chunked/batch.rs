@@ -416,6 +416,7 @@ fn searched_one(
     (options.patience, options.floor_prune) = (query.patience, query.floor_prune);
     options.prune_floor = query.prune_floor;
     options.opportunistic_hops = query.opportunistic_hops;
+    options.beam = query.controls.beam;
     if let Some(floor) = floor.filter(|f| !f.is_nan() && *f != f32::NEG_INFINITY) {
         options = options.with_minimum_score(floor);
         stats.floor_updates_applied = 1;

@@ -197,6 +197,9 @@ pub struct VectorSearchOptions<'a> {
     /// deterministic rows and never counted in a local floor. Requires
     /// enabled floor pruning; `Some(0)` is refused.
     pub opportunistic_hops: Option<usize>,
+    /// Trial: the candidates a graph walk asks for in place of
+    /// `max(k, candidate_depth)`; it still returns at most `k` rows.
+    pub beam: Option<usize>,
     /// How many of the best rows the reader of a stream keeps. A stream may
     /// leave out a row that scores under this many others it has scored for
     /// the same query; it sends a row that ties. A provider that does not

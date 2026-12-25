@@ -212,6 +212,8 @@ pub(in crate::node) struct ScanJob {
     /// How far each walk may go on past its deterministic end
     /// (`StartShardSearch`).
     pub(in crate::node) max_opportunistic_hops: Option<u32>,
+    /// The graph beam asked for in place of `k` (`StartShardSearch.shard_beam`).
+    pub(in crate::node) shard_beam: Option<u32>,
     /// Polled between chunks for the best coordinator-pushed floor
     /// (returns `None` when floor sharing is off or no floor arrived).
     pub(in crate::node) external: Box<dyn FnMut() -> Option<f32> + Send>,
@@ -373,6 +375,9 @@ impl NodeServiceImpl {
             start.floor_greediness_ppm,
             start.floor_clamp_min,
         )?;
+        if start.shard_beam == Some(0) {
+            return Err(Status::invalid_argument("shard_beam must be at least 1"));
+        }
         check_prune_floor(
             start.prune_floor,
             start.floor_prune,

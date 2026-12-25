@@ -54,6 +54,7 @@ pub(super) fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilte
         floor_clamp_min: start.floor_clamp_min,
         share_first_lambda: None,
         share_first_spare: None,
+        shard_beam_multiple: None,
         floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
         seed_depth_percent: None,
         prune_floor: start.prune_floor,

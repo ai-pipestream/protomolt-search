@@ -74,3 +74,22 @@ fn the_spare_finds_rows_a_beam_of_k_misses() {
     assert!(spared > narrow, "{spared} against {narrow} of {asked}");
     assert!(spared * 100 >= asked * 98, "{spared} of {asked}");
 }
+
+/// A beam named in place of `k` sets the walk's width, narrower or wider
+/// than `k`, with the spare beside it; the answer still holds `k` slots.
+#[test]
+fn a_named_beam_replaces_k_as_the_walk_width() {
+    let (vectors, queries) = corpus_with_queries(ROWS, 1, DIM, 0x2562);
+    let index = built(&vectors, DIM, BuildMode::FixedOrder);
+    let mut narrow = VectorSearchOptions::new();
+    narrow.beam = Some(25);
+    let results = index.search(&queries, 1_000, narrow).unwrap();
+    assert_eq!(results.parts.widest_beam as usize, 25 + SPARE);
+    assert_eq!(results.result_count, 1_000);
+    let found = results.slots_for_query(0).iter().filter(|&&s| s >= 0).count();
+    assert!(found <= 25 + SPARE, "{found} rows from a beam of {}", 25 + SPARE);
+    let mut wide = VectorSearchOptions::new();
+    wide.beam = Some(300);
+    let results = index.search(&queries, K, wide).unwrap();
+    assert_eq!(results.parts.widest_beam as usize, 300 + SPARE);
+}

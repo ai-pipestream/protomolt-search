@@ -32,6 +32,9 @@ pub struct RequestFilters {
     /// (`SearchRequest.share_first_lambda` / `share_first_spare`).
     pub share_first_lambda: Option<f32>,
     pub share_first_spare: Option<f32>,
+    /// Each shard's beam as a multiple of `k` times its share of the rows
+    /// (`SearchRequest.shard_beam_multiple`).
+    pub shard_beam_multiple: Option<f32>,
     /// Which deterministic floor a pruning walk cuts against; only a
     /// root coordinator reads it.
     pub floor_prune_mode: crate::pb::FloorPruneMode,
@@ -145,6 +148,7 @@ impl RequestFilters {
             floor_clamp_min: None,
             share_first_lambda: None,
             share_first_spare: None,
+            shard_beam_multiple: None,
             floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
             seed_depth_percent: None,
             prune_floor: None,

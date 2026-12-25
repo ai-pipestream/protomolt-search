@@ -341,6 +341,19 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.floor_clamp_min = req.floor_clamp_min;
     filters.share_first_lambda = req.share_first_lambda;
     filters.share_first_spare = req.share_first_spare;
+    if let Some(m) = req.shard_beam_multiple {
+        if !(m.is_finite() && m > 0.0) {
+            return Err(Status::invalid_argument(
+                "shard_beam_multiple must be finite and above zero",
+            ));
+        }
+        if req.floor_prune == Some(true) {
+            return Err(Status::invalid_argument(
+                "shard_beam_multiple runs with no cutoff; leave floor_prune unset or false",
+            ));
+        }
+    }
+    filters.shard_beam_multiple = req.shard_beam_multiple;
     filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
         .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
     filters.seed_depth_percent = req.seed_depth_percent;

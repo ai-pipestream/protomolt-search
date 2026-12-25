@@ -145,8 +145,19 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
+            shard_beam: shard_beam(shard, ctx),
         })),
     })
+}
+
+/// The beam `SearchRequest.shard_beam_multiple` gives `shard`: the multiple
+/// times `k` times the shard's share of the rows, at least 1; `None` when
+/// the request names no multiple or the shard has no share.
+fn shard_beam(shard: u32, ctx: &ShardQueryCtx) -> Option<u32> {
+    let multiple = f64::from(ctx.filters.shard_beam_multiple?);
+    let share_ppm = ctx.shard_floor_shares.get(shard as usize).copied().flatten()?;
+    let beam = (multiple * f64::from(ctx.k) * f64::from(share_ppm) / 1_000_000.0).ceil();
+    Some((beam as u32).max(1))
 }
 
 /// Merge one shard's published floor into the global one.
