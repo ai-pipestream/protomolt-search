@@ -86,12 +86,17 @@ fn shard() -> NodeServiceImpl {
 }
 
 fn start(scan: Scan) -> Frame {
+    start_keeping(scan, None)
+}
+
+fn start_keeping(scan: Scan, keep_rows: Option<u32>) -> Frame {
     frame(Inbound::Start(StartStreamSearch {
         vector_field: "vector".into(),
         embedding_model: crate::harness::TEST_MODEL.into(),
         request_id: "held".into(),
         vector: vec![0.25; DIM],
         exact_fp32_scan: matches!(scan, Scan::ExactFp32),
+        keep_rows,
         ..Default::default()
     }))
 }
@@ -201,5 +206,61 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_summary() {
         let sent = records(&[first]) + records(&later);
         assert_eq!(done.emitted, sent, "{scan:?}");
         stream.await.unwrap();
+    }
+}
+
+/// One whole stream with no word from the coordinator: its summary, and the
+/// rows it sent as (row, score bits), best first.
+async fn whole_stream(
+    scan: Scan,
+    keep_rows: Option<u32>,
+) -> (StreamSearchSummary, Vec<(u64, f32)>) {
+    let (leg, inbound) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(4);
+    leg.send(start_keeping(scan, keep_rows)).await.unwrap();
+    let stream = tokio::spawn(drive_stream_search(
+        ReceiverStream::new(inbound),
+        tx,
+        shard().stream_driver(),
+    ));
+    let read = tokio::time::timeout(HANDLER_WAIT, terminal(&mut rx)).await;
+    let (done, batches) = read.expect("the scan ended");
+    stream.await.unwrap();
+    assert_eq!(done.emitted, records(&batches), "{scan:?}");
+    let hits = batches.iter().flat_map(|b| b.hits.as_chunks::<STRIDE>().0);
+    let mut rows: Vec<(u64, f32)> = hits
+        .map(|hit| {
+            let (row, score) = hit.split_at(8);
+            let row = u64::from_le_bytes(row.try_into().unwrap());
+            (row, f32::from_le_bytes(score.try_into().unwrap()))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    (done, rows)
+}
+
+/// A shard that is told how many rows the caller keeps sends its best that
+/// many, every row that ties the last of them, and few others.
+#[tokio::test]
+async fn a_stream_leaves_out_the_rows_under_its_own_best() {
+    for scan in Scan::BOTH {
+        let (_, all) = whole_stream(scan, None).await;
+        assert_eq!(all.len(), ROWS, "{scan:?}: no number, every row");
+        for keep in [1, 10, 1_000] {
+            let (done, sent) = whole_stream(scan, Some(keep as u32)).await;
+            let last = all[keep - 1].1;
+            let due = all.partition_point(|&(_, score)| score >= last);
+            assert_eq!(sent[..due], all[..due], "{scan:?}: keep {keep}");
+            assert_eq!(done.status, QueryStatus::Success as i32, "{scan:?}");
+            assert_eq!(done.blocks_scanned, scan.chunks() as u64, "{scan:?}");
+            // Each chunk may send its own best rows, with their ties.
+            assert!(
+                sent.len() < ROWS / 4,
+                "{scan:?}: keep {keep}: {}",
+                sent.len()
+            );
+        }
+        let (_, sent) = whole_stream(scan, Some(ROWS as u32 + 1)).await;
+        assert_eq!(sent, all, "{scan:?}: more than the shard holds");
     }
 }

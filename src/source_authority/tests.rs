@@ -209,6 +209,17 @@ fn strict_open_refuses_missing_wrong_identity_and_corrupt_state_without_creating
     assert_eq!(std::fs::read(corrupt).unwrap(), b"not a redb database");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_store_is_free_while_something_else_has_its_file_open() {
+    let dir = Directory::new("shared-file");
+    let (store, authority) = create(&dir, limits());
+    let _others = crate::test_support::share_open_files(&dir.store());
+    assert!(SourceAuthorityStore::open(&dir.store(), &authority).is_err());
+    drop(store);
+    SourceAuthorityStore::open(&dir.store(), &authority).unwrap();
+}
+
 #[test]
 fn concurrent_exact_commands_converge_on_one_durable_decision() {
     let dir = Directory::new("concurrent");
