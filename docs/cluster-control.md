@@ -366,7 +366,9 @@ ready copies as the replication factor asks for, or the node has a ready
 copy of every output itself. A copy that is to go itself does not count.
 The plane takes such a drop back when this no longer holds, and the node
 asks for the plan again before it removes anything. Until then the node
-needs the space for the old copy and the new ones together.
+needs the space for the old copy and the new ones together. The drop of a
+retired copy is taken back too, once no other ready copy of the shard is
+on a node that holds its lease or drains.
 
 A drop is refused, and the action stays pending, when the plane still
 lists this node's copy as the shard's primary, or when the shard is

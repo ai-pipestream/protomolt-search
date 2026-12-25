@@ -92,6 +92,7 @@ impl DurableControlPlane {
         shard_id: &str,
     ) -> Result<(), Status> {
         Self::promote_ready_replica(state, shard_id);
+        Self::keep_last_copy(state, shard_id);
         let primary = state
             .replicas
             .values()
@@ -147,6 +148,30 @@ impl DurableControlPlane {
                 StoredRole::Replica
             };
         }
+    }
+
+    /// Take back the removal of a copy that has no ready one beside it on a
+    /// node that is still there. The copy was replaced, but its node can be
+    /// away for long, and the one that replaced it can be lost by then.
+    fn keep_last_copy(state: &mut StoredState, shard_id: &str) {
+        let is_there = |node_id: &str| {
+            let node = state.nodes.get(node_id);
+            node.is_some_and(|node| node.state != StoredNodeState::Expired)
+        };
+        let others: Vec<&str> = state
+            .replicas
+            .values()
+            .filter(|held| held.shard_id == shard_id && held.ready && is_there(&held.node_id))
+            .map(|held| held.node_id.as_str())
+            .collect();
+        let is_last = |action: &StoredAction| {
+            action.kind == PlacementActionKind::DropReplica as i32
+                && action.shard_id == shard_id
+                && others
+                    .iter()
+                    .all(|node_id| *node_id == action.target_node_id)
+        };
+        state.actions.retain(|action| !is_last(action));
     }
 
     /// Queue a replica copy when the shard is under its replication
