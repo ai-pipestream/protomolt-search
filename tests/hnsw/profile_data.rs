@@ -31,8 +31,10 @@ pub(crate) fn read_rows(path: &str, first: usize, n: usize, dim: usize) -> Vec<f
     let mut bytes = vec![0u8; n * dim * 4];
     file.read_exact(&mut bytes).unwrap();
     bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
         .collect()
 }
 
@@ -178,6 +180,26 @@ impl ProfileData {
             .corpus
             .par_chunks_exact(self.dim)
             .enumerate()
+            .map(|(i, row)| (i as u64, pipestream_search::exact_vectors::dot(row, query)))
+            .collect();
+        scored.par_sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        scored.truncate(k);
+        scored
+    }
+
+    /// The exact top `k` of the rows `keep` allows, as [`Self::exact_top`].
+    pub(crate) fn exact_top_where(
+        &self,
+        query: &[f32],
+        k: usize,
+        keep: &(dyn Fn(usize) -> bool + Sync),
+    ) -> Vec<(u64, f32)> {
+        use rayon::prelude::*;
+        let mut scored: Vec<(u64, f32)> = self
+            .corpus
+            .par_chunks_exact(self.dim)
+            .enumerate()
+            .filter(|(i, _)| keep(*i))
             .map(|(i, row)| (i as u64, pipestream_search::exact_vectors::dot(row, query)))
             .collect();
         scored.par_sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));

@@ -18,6 +18,11 @@
 //!   `PROTOMOLT_TRIAL_LIVE_PRUNE_G` set by the caller.
 //!
 //! Each shard returns its best `depth` rows, as a unary search would.
+//!
+//! `PROFILE_KEEP` (a fraction) filters every walk and the exact answer to
+//! the rows a filter keeps: scattered rows, or with `PROFILE_KEEP_RUNS`
+//! whole runs of 1,000 neighboring rows, which in the court corpus are
+//! mostly the same few documents.
 
 use std::collections::HashSet;
 
@@ -125,6 +130,25 @@ struct Fleet {
     sizes: Vec<usize>,
     /// Per shard, the extra spare `c*sqrt(shard rows)` (`PROFILE_EXTRA_SPARE`).
     spare: Vec<usize>,
+    /// Per shard, the rows a filter keeps (`PROFILE_KEEP`); empty for none.
+    masks: Vec<Vec<bool>>,
+}
+
+/// Whether a filter keeping the fraction `keep` keeps global row `row`:
+/// scattered, or by runs of 1,000 rows when `runs`.
+fn kept(row: usize, keep: f64, runs: bool) -> bool {
+    let key = if runs { row / 1_000 } else { row } as u64;
+    let mut h = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    (h % 1_000_000) < (keep * 1e6) as u64
+}
+
+/// The `PROFILE_KEEP` filter: the fraction kept and whether by runs.
+fn env_keep() -> Option<(f64, bool)> {
+    let keep = std::env::var("PROFILE_KEEP").ok()?.parse().ok()?;
+    Some((keep, std::env::var("PROFILE_KEEP_RUNS").is_ok()))
 }
 
 impl Fleet {
@@ -132,18 +156,28 @@ impl Fleet {
         self.indexes.len()
     }
 
+    /// Shard `s`'s search options: its filter, when there is one.
+    fn options(&self, s: usize) -> VectorSearchOptions<'_> {
+        match self.masks.get(s) {
+            Some(mask) => VectorSearchOptions::new().with_allowlist(mask),
+            None => VectorSearchOptions::new(),
+        }
+    }
+
+    /// The exact top `k`, of the rows the filter keeps when there is one.
+    fn exact_top(&self, q: &[f32], k: usize) -> Vec<(u64, f32)> {
+        match env_keep() {
+            Some((keep, runs)) => self.data.exact_top_where(q, k, &|i| kept(i, keep, runs)),
+            None => self.data.exact_top(q, k),
+        }
+    }
+
     /// Every shard walked at the beam `depth` gives it, with no floor.
     fn run_all(&self, q: &[f32], depth: &dyn Fn(usize) -> usize) -> Walked {
         (0..self.shards())
             .map(|s| {
                 let base = self.data.starts[s];
-                walk(
-                    &self.indexes[s],
-                    base,
-                    q,
-                    depth(s),
-                    VectorSearchOptions::new(),
-                )
+                walk(&self.indexes[s], base, q, depth(s), self.options(s))
             })
             .unzip()
     }
@@ -168,7 +202,7 @@ impl Fleet {
                     base,
                     q,
                     k + self.spare[s],
-                    VectorSearchOptions::new(),
+                    self.options(s),
                 );
                 rows[s] = r;
                 scored[s].0 += sc.0;
@@ -186,7 +220,7 @@ impl Fleet {
         let share_ppm = (1e6 / self.shards() as f64) as u32;
         (0..self.shards())
             .map(|s| {
-                let mut options = VectorSearchOptions::new().with_floor_prune(FloorPruneSpec {
+                let mut options = self.options(s).with_floor_prune(FloorPruneSpec {
                     enabled: true,
                     floor_k: k,
                     share_ppm,
@@ -255,11 +289,32 @@ fn stream_profile_fleet_oracle() {
         "{shards} shards, sizes {sizes:?}, {queries_n} queries, lambda {lambda}, spare {spare_c}*sqrt(rows) = {spare:?}, {}",
         data.label
     );
+    let masks: Vec<Vec<bool>> = match env_keep() {
+        Some((keep, runs)) => {
+            println!(
+                "filter keeps {keep} of the rows, {}",
+                if runs {
+                    "by runs of 1,000"
+                } else {
+                    "scattered"
+                }
+            );
+            (0..shards)
+                .map(|s| {
+                    (data.starts[s]..data.starts[s + 1])
+                        .map(|i| kept(i, keep, runs))
+                        .collect()
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
     let fleet = Fleet {
         data,
         indexes,
         sizes,
         spare,
+        masks,
     };
     for &k in &ks {
         oracle_k(&fleet, k, lambda, &beams);
@@ -286,7 +341,7 @@ fn oracle_k(fleet: &Fleet, k: usize, lambda: f64, beams: &[f64]) {
     let mut tallies = vec![Tally::default(); names.len()];
     let mut share_of_answer = vec![0f64; fleet.shards()];
     for q in data.queries.chunks_exact(data.dim) {
-        let exact = data.exact_top(q, k);
+        let exact = fleet.exact_top(q, k);
         let truth: HashSet<u64> = exact.iter().map(|r| r.0).collect();
         for (id, _) in &exact {
             let s = data.starts.partition_point(|&st| st <= *id as usize) - 1;

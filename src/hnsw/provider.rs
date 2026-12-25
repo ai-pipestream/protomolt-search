@@ -184,7 +184,7 @@ impl VectorProvider for HnswIndex {
                 if answer.floor_pruned {
                     floor_pruned = floor_pruned.saturating_add(1);
                 }
-                graph_rows_scored = graph_rows_scored.saturating_add(answer.stats.scored as u64);
+                graph_rows_scored = graph_rows_scored.saturating_add(answer.stats.scored);
                 if answer.budget_handoff {
                     regimes.count_budget_handoff();
                 } else if let Some(regime) = answer.regime {
