@@ -89,16 +89,21 @@ pub(super) async fn delete(shard: &mut Client, id: u64) {
     shard.delete_documents(request).await.unwrap();
 }
 
+/// Bind the shard in `directory`, which has not been opened yet.
+pub(super) fn bind(directory: &Path) {
+    let catalog = SegmentCatalog::open(segments_root(&directory.join("shard"))).unwrap();
+    let binding = StoredBinding {
+        plan_fingerprint: "plan".into(),
+        body_path: "body".into(),
+        ..Default::default()
+    };
+    catalog.publish_binding(&binding).unwrap();
+}
+
 /// A calibrated shard that can compact: one without a log has to be bound.
 pub(super) async fn shard_to_compact(directory: &Path, wal: bool) -> Client {
     if !wal {
-        let catalog = SegmentCatalog::open(segments_root(&directory.join("shard"))).unwrap();
-        let binding = StoredBinding {
-            plan_fingerprint: "plan".into(),
-            body_path: "body".into(),
-            ..Default::default()
-        };
-        catalog.publish_binding(&binding).unwrap();
+        bind(directory);
     }
     let (_, mut shard) = serve_config(keeps_layers(directory, wal)).await;
     calibrate(&mut shard).await;

@@ -21,11 +21,14 @@ impl CatalogShape {
     /// contiguous id space, names the same analysis for a field or none, and
     /// carries the same vector provider state with exact rows, or no vector; a
     /// difference is refused naming the segment.
-    pub(super) fn check(set: &OpenedSegmentSet) -> Result<Self, String> {
+    pub(super) fn check(
+        set: &OpenedSegmentSet,
+        calibration: Option<&(usize, VectorBackendConfig)>,
+    ) -> Result<Self, String> {
         let mut tables = segment_tables(set.bm25(0));
         let derived = set.bm25(0).derived().cloned();
         check_stores(set, &mut tables, derived.as_ref())?;
-        let (dim, backend_config) = check_provider(set)?;
+        let (dim, backend_config) = check_provider(set, calibration)?;
         Ok(Self {
             tables,
             derived,
@@ -98,8 +101,11 @@ fn check_stores(
 
 /// One provider state: the segments' own vector images carry it, and the
 /// outputs must reproduce it exactly. A segment of documents alone has no
-/// image, so one of the others has to.
-fn check_provider(set: &OpenedSegmentSet) -> Result<(usize, VectorBackendConfig), String> {
+/// image, so one of the others or the `calibration` of the shard has to.
+fn check_provider(
+    set: &OpenedSegmentSet,
+    calibration: Option<&(usize, VectorBackendConfig)>,
+) -> Result<(usize, VectorBackendConfig), String> {
     let root = set.root().display();
     let mut provider: Option<(usize, VectorBackendConfig)> = None;
     for i in 0..set.len() {
@@ -130,10 +136,10 @@ fn check_provider(set: &OpenedSegmentSet) -> Result<(usize, VectorBackendConfig)
             ));
         }
     }
-    provider.ok_or_else(|| {
+    provider.or_else(|| calibration.cloned()).ok_or_else(|| {
         format!(
-            "{root}: no segment has a vector image; a compaction from segments needs the \
-             provider state the sealed images carry"
+            "{root}: no segment has a vector image and the shard has no calibration; a \
+             compaction from segments needs the provider state of one"
         )
     })
 }

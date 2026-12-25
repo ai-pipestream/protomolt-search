@@ -127,7 +127,7 @@ pub(in crate::compaction) fn open_segmented_vectors(
 
 /// The vector side of a set without one vector, over the shard's empty tail
 /// image: its documents keep their places and the calibration.
-fn open_documents_alone(
+pub(in crate::compaction) fn open_documents_alone(
     set: &Arc<OpenedSegmentSet>,
     tail: VectorIndex,
 ) -> Result<(VectorIndex, ExactVectorStore), Status> {

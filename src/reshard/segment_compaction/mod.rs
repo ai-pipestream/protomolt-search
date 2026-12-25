@@ -34,6 +34,9 @@ pub struct SegmentCompactionOptions {
     /// count times it, must fit. A plan that cannot fit is refused by
     /// name; nothing is lowered to fit. `None` enforces no check.
     pub build_memory: Option<u64>,
+    /// The vector dimension and provider state of a catalog whose segments
+    /// hold documents alone and so carry none.
+    pub calibration: Option<(usize, crate::vector::VectorBackendConfig)>,
 }
 
 impl Default for SegmentCompactionOptions {
@@ -42,6 +45,7 @@ impl Default for SegmentCompactionOptions {
             build_threads: 1,
             build_queue: None,
             build_memory: None,
+            calibration: None,
         }
     }
 }
@@ -76,8 +80,9 @@ pub struct SegmentCompactionBuild {
 /// shard-wide live-document overlay at the cutoff: a row either names is
 /// tombstoned and does not move. Every segment must share one field
 /// table, one fingerprint per field it uses, one column table, one
-/// derived-column declaration, and one vector provider state, which at least
-/// one of them has to carry; a difference is refused naming the segment. The outputs pin those tables and the
+/// derived-column declaration, and one vector provider state, which
+/// `options.calibration` gives if none of them carries it; a difference is
+/// refused naming the segment. The outputs pin those tables and the
 /// declaration (the kind-15 entry) on every image, and `binding` is the
 /// catalog's own generation binding.
 ///
@@ -98,7 +103,7 @@ pub fn compact_segments_partitioned(
     options: &SegmentCompactionOptions,
 ) -> Result<SegmentCompactionBuild, String> {
     let binding = check_request(set, spec, options)?;
-    let shape = CatalogShape::check(set)?;
+    let shape = CatalogShape::check(set, options.calibration.as_ref())?;
     let rows = CatalogRows {
         set,
         overlay,
