@@ -28,6 +28,8 @@ fn stopped(tag: &str) -> (PathBuf, PathBuf) {
     assert_eq!(writer.high_watermark(), 9);
     writer.keep_for_the_next_start().unwrap();
     let generation = writer.dir().to_path_buf();
+    let on_disk: Vec<u64> = (1..=9).collect();
+    assert_eq!(clocks(&generation), on_disk, "ahead of the note");
     (dir, generation)
 }
 
@@ -170,14 +172,18 @@ fn a_note_that_cannot_be_read_stops_the_open() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A stop that comes while the rows are on their way back.
+/// A stop that comes while the rows are on their way back. The note is there
+/// already, so a disk that takes no other one costs no row.
 #[test]
 fn a_stop_keeps_rows_that_are_not_back_yet() {
     let (dir, generation) = stopped("kept-again");
     let before = bytes_of(&generation);
     let mut writer = open(&dir, 2).unwrap();
+    let blocked = note_path(&generation).with_extension("toml.tmp");
+    std::fs::create_dir(&blocked).unwrap();
     assert!(writer.leave_rows_for_the_next_start());
     writer.keep_for_the_next_start().unwrap();
+    std::fs::remove_dir(&blocked).unwrap();
     assert!(!writer.rows_are_back(), "the process ends");
     drop(writer);
     assert_eq!(bytes_of(&generation), before);
