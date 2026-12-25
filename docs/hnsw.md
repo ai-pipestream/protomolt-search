@@ -726,9 +726,10 @@ deterministic answer can always be recovered from a response.
   the other. When a
   shard's `rows_version` in the main pass is not the seed's (another copy
   answered after a failover or a hedge, or rows were deleted, replaced or
-  compacted in between, or the shard restarted), or a shard is lost between
-  the passes, nothing of the seed is used: the main pass runs again as
-  `LOCAL_ONLY`, a stream with a fresh collector, within the request's one
+  compacted in between, or the shard restarted), when its seed rows were
+  dropped for a replica that won a race and then broke, or when a shard is
+  lost between the passes, nothing of the seed is used: the main pass runs
+  again as `LOCAL_ONLY`, a stream with a fresh collector, within the request's one
   deadline, and the response says so (`SearchResponse.seeded_cap_dropped`,
   with `floor_prune_mode = LOCAL_ONLY`). Appended rows do not end the seed:
   the rows it found still stand, so its cap does too. The answer is the same

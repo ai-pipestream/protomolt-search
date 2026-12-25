@@ -2733,7 +2733,7 @@ dependencies = [
 [[package]]
 name = "turbovec"
 version = "1.1.2"
-source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#422fb90b3ea10e10d13a81b94a384fafc7808b39"
+source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#a53b814d20b019ebae102f74aa1bc911e25060a3"
 dependencies = [
  "memmap2",
  "ordered-float 4.6.0",
