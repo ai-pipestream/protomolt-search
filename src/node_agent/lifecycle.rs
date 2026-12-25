@@ -27,10 +27,16 @@ impl NodeAgent {
     /// grants a lease), renew a third of the granted lease after the
     /// request that granted it, report on the timer and after every
     /// flush, and run the worker every reconcile interval. Each loop
-    /// ends when `shutdown` turns true.
-    pub fn start(&self, shutdown: watch::Receiver<bool>) -> Vec<tokio::task::JoinHandle<()>> {
+    /// ends when `shutdown` turns true. A data directory in the layout
+    /// from before collection roots fails here, before the agent
+    /// registers ([`super::check_data_dir_layout`]).
+    pub fn start(
+        &self,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
+        super::check_data_dir_layout(&self.inner.config.data_dir)?;
         let agent = self.clone();
-        vec![tokio::spawn(async move { agent.run(shutdown).await })]
+        Ok(vec![tokio::spawn(async move { agent.run(shutdown).await })])
     }
 
     async fn run(self, mut shutdown: watch::Receiver<bool>) {

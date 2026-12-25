@@ -173,7 +173,7 @@ fn staging_refuses_an_existing_private_directory_without_touching_its_files() {
     // Only its owner may remove the private directory. A later retry can
     // then stage normally, without publishing a manifest on its own.
     std::fs::remove_dir_all(&private).unwrap();
-    let staged = stage_segment(&root, source(&data, "output", 0)).unwrap();
+    let (staged, _claim) = stage_segment(&root, source(&data, "output", 0)).unwrap();
     assert_eq!(staged.rows, 2);
     assert_eq!(catalog.snapshot().epoch(), 0);
 }
@@ -183,12 +183,16 @@ fn cleanup_retains_artifacts_when_it_cannot_establish_the_committed_manifest() {
     let data = publication_fixture("uncertain-cleanup", &["one", "two"]);
     let root = data.root.join("catalog");
     let catalog = SegmentCatalog::open(&root).unwrap();
-    let metadata = stage_segment(&root, source(&data, "orphan", 0)).unwrap();
+    let (metadata, _claim) = stage_segment(&root, source(&data, "orphan", 0)).unwrap();
+    let begun = std::fs::read(SegmentCatalog::manifest_path(&root)).unwrap();
     std::fs::write(SegmentCatalog::manifest_path(&root), b"broken JSON").unwrap();
     cleanup_staged(&root, std::slice::from_ref(&metadata));
     assert!(SegmentCatalog::segment_dir(&root, "orphan").exists());
     assert!(catalog.append(source(&data, "orphan", 0)).is_err());
     std::fs::remove_file(SegmentCatalog::manifest_path(&root)).unwrap();
+    cleanup_staged(&root, std::slice::from_ref(&metadata));
+    assert!(SegmentCatalog::segment_dir(&root, "orphan").exists());
+    std::fs::write(SegmentCatalog::manifest_path(&root), &begun).unwrap();
     cleanup_staged(&root, &[metadata]);
     assert!(!SegmentCatalog::segment_dir(&root, "orphan").exists());
 }

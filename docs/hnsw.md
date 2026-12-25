@@ -716,16 +716,61 @@ deterministic answer can always be recovered from a response.
   the cap was measured from. A seed with fewer than `k` rows proves no cap
   and the main pass runs as `LOCAL_ONLY`. The seed reports under
   `QUERY_STAGE_DENSE_SEED`, so a shard lost during it is named with that
-  stage. The answer is the same on every run only while every shard answers
-  both passes: a cap measured without a lost shard's rows can differ, and the
-  request then answers with a WARN status (or fails when partial results are
-  not allowed) rather than claiming the same answer. The cap is a row
+  stage. The seed's rows and its cap hold for the shard copies and the rows
+  they were read from. Every shard answer names both in `rows_version`, read
+  under the scan's own lock: the copy's lifetime, whose identity is random,
+  and a count of the changes to its rows other than appends. A relay combines
+  its children's, and names none when a child gave none or was left out. The
+  main pass, unary or streamed, asks the copy that answered the seed first,
+  since each copy numbers its rows on its own and may be behind or ahead of
+  the other. When a
+  shard's `rows_version` in the main pass is not the seed's (another copy
+  answered after a failover or a hedge, or rows were deleted, replaced or
+  compacted in between, or the shard restarted), or a shard is lost between
+  the passes, nothing of the seed is used: the main pass runs again as
+  `LOCAL_ONLY`, a stream with a fresh collector, within the request's one
+  deadline, and the response says so (`SearchResponse.seeded_cap_dropped`,
+  with `floor_prune_mode = LOCAL_ONLY`). Appended rows do not end the seed:
+  the rows it found still stand, so its cap does too. The answer is the same
+  on every run only while every shard answers both passes over the same rows:
+  a cap measured without a lost shard's rows can differ, and the request then
+  answers with a WARN status (or fails when partial results are not allowed)
+  rather than claiming the same answer. The cap is a row
   floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
   `collapse_parents` and an exact fp32 scan. The cap costs a little recall:
   on the four-shard, 3,000-rows-per-shard test fleet at `k = 200`, forty
   queries held 7,992 of the 8,000 true top rows with the cap against 7,999
   without it, and eight 25,000-row shards at `k = 1000` measured recall
   0.9946 against 0.9999.
+  A second run costs the time of both passes, which matters where rows
+  change often.
+- **Opportunistic rows past the deterministic end
+  (`VectorSearchOptions::opportunistic_hops`).** A pruning walk normally
+  stops where its prune floor leaves nothing to expand. With a bound of
+  `h >= 1` expansions it keeps the candidates the floor pruned, down to the
+  lower of the prune floor and the live floor, and walks on from the best of
+  them once the deterministic walk is over. Up to that point the walk is the
+  deterministic walk hop for hop, its results stay the deterministic answer,
+  and its outcome is the one the deterministic walk had. Every allowed row
+  scored after it is opportunistic: reported apart from the deterministic
+  rows (a separate per-query list in unary results, batches tagged
+  `opportunistic` in a stream) at the same floor, and never counted in the
+  stream's local `k`-th. So setting the opportunistic rows aside gives back
+  exactly the deterministic answer, whatever the live floor did. Neither a full beam nor patience ends this
+  phase, since the beam is the deterministic answer and every candidate in it
+  is one the deterministic walk would not expand; `h`, a candidate below the
+  candidate floor, or a stop does. Every deterministic row is sent before
+  the phase starts, and a stop past the last walk's deterministic end leaves
+  the stream completed. The bound needs enabled floor pruning, `0` is
+  refused, and `search_with_stats`, which has no place for the extra rows,
+  refuses it. A segmented index refuses it too: one segment's phase would
+  run before the later segments' deterministic walks, so a stop during it
+  could cost their deterministic rows. No request field sets the bound yet.
+  On one 25,000-row shard of eight under the fleet's cap, a bound of 8 adds
+  8 expansions per walk: at most 0.1 ms, for 0.4 opportunistic rows per
+  query at `k = 10` (where the cap leaves the shard nothing to walk, so the
+  phase is all extra work), 13.6 at `k = 1,000` and 0.1 at `k = 10,000`
+  (`tests/hnsw/opportunistic_cost.rs`).
 - **Provenance and telemetry.** When `floor_prune = true` (with optional
   `floor_greediness_ppm` and `floor_clamp_min` on the shard scan), shards ending
   via `Walk::Floor` report `end_reason = FLOOR_PRUNED`, summed across relays

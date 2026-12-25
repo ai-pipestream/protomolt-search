@@ -77,23 +77,38 @@ pub(super) fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<(
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".tmp-{}", std::process::id()));
     let temp = PathBuf::from(temp);
-    let bytes =
-        serde_json::to_vec_pretty(value).map_err(|error| format!("encode JSON: {error}"))?;
-    {
-        let mut file = std::fs::File::create(&temp)
-            .map_err(|error| format!("create {}: {error}", temp.display()))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|error| format!("write {}: {error}", temp.display()))?;
+    write_json(&temp, value)?;
+    #[cfg(test)]
+    let set = path.file_name().is_some_and(|name| name == SET_FILE);
+    #[cfg(test)]
+    if set {
+        write_steps::reached(write_steps::Step::ManifestWritten);
     }
     std::fs::rename(&temp, path).map_err(|error| format!("replace {}: {error}", path.display()))?;
     #[cfg(test)]
-    if path.file_name().is_some_and(|name| name == SET_FILE)
-        && FAIL_SET_SYNC.with(|fail| fail.replace(false))
-    {
+    if set {
+        write_steps::reached(write_steps::Step::ManifestRenamed);
+    }
+    #[cfg(test)]
+    if set && FAIL_SET_SYNC.with(|fail| fail.replace(false)) {
         return Err("injected directory sync failure after manifest rename".into());
     }
-    std::fs::File::open(parent)
+    sync_directory(parent)
+}
+
+/// Write `value` to `path` where it stands, and sync the file.
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let bytes =
+        serde_json::to_vec_pretty(value).map_err(|error| format!("encode JSON: {error}"))?;
+    let mut file = std::fs::File::create(path)
+        .map_err(|error| format!("create {}: {error}", path.display()))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+pub(super) fn sync_directory(path: &Path) -> Result<(), String> {
+    std::fs::File::open(path)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| format!("sync {}: {error}", parent.display()))
+        .map_err(|error| format!("sync {}: {error}", path.display()))
 }

@@ -16,7 +16,65 @@ impl CoordinatorServiceImpl {
         spec: Option<&crate::pb::AnalysisSpec>,
         ids: &[u64],
     ) -> Result<HashMap<u64, f32>, Status> {
+        let terms = self.signal_terms(text, spec).await?;
         let analysis_fingerprint = crate::analyzer::analysis_fingerprint(spec);
+        self.lexical_signal_terms(&terms, analysis_fingerprint, ids, None)
+            .await
+    }
+
+    /// [`Self::lexical_signal`] for more rows of the request's own lexical
+    /// selection, scored under the statistics the selection was scored
+    /// under. They hold when a shard was lost since: read again, they would
+    /// lack it, and every score would differ from the selection's.
+    pub(crate) async fn selection_lexical_signal(
+        &self,
+        text: &str,
+        spec: Option<&crate::pb::AnalysisSpec>,
+        ids: &[u64],
+    ) -> Result<HashMap<u64, f32>, Status> {
+        let terms = self.signal_terms(text, spec).await?;
+        let analysis_fingerprint = crate::analyzer::analysis_fingerprint(spec);
+        let basis = self
+            .request_scope
+            .as_ref()
+            .and_then(|scope| scope.lexical_basis(&terms, analysis_fingerprint));
+        if let Some(basis) = basis.filter(|_| !ids.is_empty()) {
+            self.hold_shards();
+            let by_shard = self.signal_shards(ids, "document mode")?;
+            let scored = self
+                .fanout_bm25_rescore_scores(
+                    &terms,
+                    analysis_fingerprint,
+                    &basis.global,
+                    &basis.claims,
+                    by_shard,
+                    &[],
+                )
+                .await;
+            match scored {
+                // A shard moved on since: read its statistics again below.
+                Err(error) if is_stale_stats(&error) => self.stats_cache.invalidate_all(),
+                scored => return scored,
+            }
+        }
+        self.lexical_signal_terms(&terms, analysis_fingerprint, ids, None)
+            .await
+    }
+
+    /// Remember what this request's lexical selection was scored under, for
+    /// [`Self::selection_lexical_signal`].
+    pub(super) fn remember_lexical_basis(&self, basis: super::request_scope::LexicalBasis) {
+        if let Some(scope) = &self.request_scope {
+            scope.set_lexical_basis(basis);
+        }
+    }
+
+    /// The distinct terms of a signal's text, in first-occurrence order.
+    async fn signal_terms(
+        &self,
+        text: &str,
+        spec: Option<&crate::pb::AnalysisSpec>,
+    ) -> Result<Vec<String>, Status> {
         if text.is_empty() {
             return Err(Status::invalid_argument(
                 "boost.text must be non-empty when boost is present",
@@ -32,8 +90,7 @@ impl CoordinatorServiceImpl {
                 terms.push(term);
             }
         }
-        self.lexical_signal_terms(&terms, analysis_fingerprint, ids, None)
-            .await
+        Ok(terms)
     }
 
     /// Candidate-scoped lexical scoring when the planner already analyzed the

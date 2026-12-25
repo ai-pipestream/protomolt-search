@@ -31,6 +31,9 @@ pub(super) struct Plan<'a> {
     pub(super) patience: PatienceSpec,
     /// Clamped local allowed-row gate when floor pruning is enabled.
     pub(super) floor_prune_gate: Option<usize>,
+    /// Expansions past the deterministic walk's floor stop
+    /// (`VectorSearchOptions::opportunistic_hops`).
+    pub(super) opportunistic_hops: Option<usize>,
 }
 
 impl Plan<'_> {
@@ -42,6 +45,7 @@ impl Plan<'_> {
         budget: None,
         patience: PatienceSpec::OFF,
         floor_prune_gate: None,
+        opportunistic_hops: None,
     };
 
     /// An unfiltered walk over `eligible` rows.
@@ -97,6 +101,7 @@ impl Plan<'_> {
                 enabled: true,
                 gate,
                 slack_per_norm,
+                opportunistic_hops: self.opportunistic_hops,
             },
             None => FloorPrune::OFF,
         }
@@ -203,6 +208,28 @@ impl HnswIndex {
         Ok(Some(spec))
     }
 
+    /// The opportunistic bound of `options`: only on a walk that prunes,
+    /// and at least one expansion.
+    fn check_opportunistic(
+        options: &VectorSearchOptions<'_>,
+        floor_prune: Option<FloorPruneSpec>,
+    ) -> Result<Option<usize>, VectorError> {
+        let Some(hops) = options.opportunistic_hops else {
+            return Ok(None);
+        };
+        if hops == 0 {
+            return Err(VectorError::new(format!(
+                "{HNSW} opportunistic_hops must be at least 1"
+            )));
+        }
+        if !floor_prune.is_some_and(|spec| spec.enabled) {
+            return Err(VectorError::new(format!(
+                "{HNSW} opportunistic_hops requires enabled floor pruning"
+            )));
+        }
+        Ok(Some(hops))
+    }
+
     /// Choose how a search at beam `ef` answers under `options`: the regime
     /// the caller pinned, or the one the mask's cardinality calls for.
     ///
@@ -227,6 +254,7 @@ impl HnswIndex {
         self.check_allow(options.allow)?;
         let patience = Self::check_patience(options.patience)?;
         let floor_prune = Self::check_floor_prune(options.floor_prune)?;
+        let opportunistic_hops = Self::check_opportunistic(options, floor_prune)?;
         let Some(allow) = options.allow else {
             if let Some(regime) = options.filter_regime {
                 return Err(VectorError::new(format!(
@@ -234,7 +262,10 @@ impl HnswIndex {
                     regime.name()
                 )));
             }
-            return Ok(Plan::unfiltered(patience, floor_prune, self.len()));
+            return Ok(Plan {
+                opportunistic_hops,
+                ..Plan::unfiltered(patience, floor_prune, self.len())
+            });
         };
         if let (Some(regime), Some(rows)) = (options.filter_regime, options.enumerate_max_rows) {
             return Err(VectorError::new(format!(
@@ -248,7 +279,10 @@ impl HnswIndex {
         let (regime, route, budget) = match options.filter_regime {
             Some(regime) => (regime, None, None),
             None if allowed == allow.len() => {
-                return Ok(Plan::unfiltered(patience, floor_prune, self.len()));
+                return Ok(Plan {
+                    opportunistic_hops,
+                    ..Plan::unfiltered(patience, floor_prune, self.len())
+                });
             }
             None => Self::route_mask(walk_units, allowed, options),
         };
@@ -261,6 +295,7 @@ impl HnswIndex {
             budget,
             patience,
             floor_prune_gate,
+            opportunistic_hops,
         })
     }
 
