@@ -486,8 +486,10 @@ the same split:
    the split any more. A split record that cannot be read keeps the source
    closed, and the refusal names the file.
 
-   A source that is no longer the primary stays closed for clients: what
-   one of them writes there would be in that copy alone. The copy takes
+   A source that its split has closed stays closed for clients when it is no
+   longer the primary: what one of them writes there would be in that copy
+   alone. One that loses its role at a tick at which it is open goes on taking
+   what clients send it, like any other shard that loses its role. The copy takes
    what its catch-up brings from the new primary, and a whole snapshot.
    Every write of the catch-up says that it is one
    (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
