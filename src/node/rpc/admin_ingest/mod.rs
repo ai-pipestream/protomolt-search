@@ -69,7 +69,7 @@ impl NodeServiceImpl {
             .as_ref()
             .is_some_and(ExactVectorStore::is_mapped);
         let physical_docs = guard.rows_with_the_log();
-        let deleted_docs = guard.live_docs.deleted_count().min(physical_docs);
+        let deleted_docs = guard.deleted_with_the_log();
         let (wal_generation, wal_high_watermark, wal_clocked) =
             guard.wal.as_ref().map_or((0, 0, false), |wal| {
                 (wal.generation(), wal.high_watermark(), true)
@@ -109,10 +109,7 @@ impl NodeServiceImpl {
         _request: Request<GetVectorBackendRequest>,
     ) -> Result<Response<GetVectorBackendResponse>, Status> {
         let guard = read_shard(&self.state);
-        let deleted_docs = guard
-            .live_docs
-            .deleted_count()
-            .min(guard.rows_with_the_log());
+        let deleted_docs = guard.deleted_with_the_log();
         let (wal_generation, wal_high_watermark) = guard
             .wal
             .as_ref()

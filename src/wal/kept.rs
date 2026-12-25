@@ -172,6 +172,11 @@ impl KeptRows {
         (slots(self.vector_tip), slots(self.document_tip))
     }
 
+    /// The slot of a row that the log names.
+    pub(crate) fn slot_of(&self, row: u64) -> u64 {
+        row.wrapping_sub(self.slot_offset)
+    }
+
     /// How many rows they are.
     pub(crate) fn rows(&self) -> u64 {
         let (vectors, documents) = self.slots();

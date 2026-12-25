@@ -3,7 +3,8 @@
 use super::wal_clock::delete_row;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
-use crate::pb::{AddVectorsRequest, CompactShardRequest};
+use crate::pb::node_service_server::NodeService;
+use crate::pb::{AddVectorsRequest, CompactShardRequest, GetVectorBackendRequest, HealthRequest};
 use crate::snapshot_repository::RepositoryManifest;
 
 /// A started shard with one sealed row, and two more in its log.
@@ -13,11 +14,21 @@ async fn shard_with_kept_rows(label: &str) -> (NodeConfig, NodeServiceImpl) {
 
 /// The same with `rows` in the log, and the deletes of `deleted`.
 async fn shard_that_kept(label: &str, rows: u64, deleted: &[u64]) -> (NodeConfig, NodeServiceImpl) {
-    let (mut config, node) = wal_shard(label);
+    shard_that_kept_at(label, 0, rows, deleted).await
+}
+
+/// The same with `offset` as the id of its first row. `deleted` are slots.
+async fn shard_that_kept_at(
+    label: &str,
+    offset: u64,
+    rows: u64,
+    deleted: &[u64],
+) -> (NodeConfig, NodeServiceImpl) {
+    let (mut config, node) = wal_shard_at(label, offset);
     flush_rows(&node, "sealed", 1);
     append_rows(&node, "kept", rows);
     for row in deleted {
-        delete_row(&node, *row);
+        delete_row(&node, offset + *row);
     }
     let index_path = config.index_path.clone().unwrap();
     let full = |_: &NodeServiceImpl| Err("no space left".into());
@@ -179,4 +190,26 @@ async fn the_vocabulary_counts_no_document_twice() {
     assert_eq!(counted(), 1);
     drop(node);
     remove_shard(&config);
+}
+
+/// `Health` counts the rows in the log from the first moment, so it has to
+/// count their deletes too. A split asks it whether a shard has any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_row_in_the_log_counts_as_deleted() {
+    for offset in [0, 100] {
+        let (config, node) = shard_that_kept_at("kept-counts", offset, 2, &[2]).await;
+        for restored in [false, true] {
+            if restored {
+                node.rows_restored().await.unwrap();
+            }
+            let request = tonic::Request::new(HealthRequest {});
+            let health = node.health(request).await.unwrap().into_inner();
+            let request = tonic::Request::new(GetVectorBackendRequest {});
+            let backend = node.get_vector_backend(request).await.unwrap().into_inner();
+            let counts = (health.live_docs, health.deleted_docs, backend.deleted_docs);
+            assert_eq!(counts, (2, 1, 1), "offset {offset}, restored {restored}");
+        }
+        drop(node);
+        remove_shard(&config);
+    }
 }

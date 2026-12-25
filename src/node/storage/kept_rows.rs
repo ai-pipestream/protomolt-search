@@ -5,7 +5,7 @@
 //! are the next ids. They go through the ingest that a replica uses, so
 //! their documents are analyzed again.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
 use prost::Message;
@@ -62,6 +62,21 @@ impl ShardState {
     pub(in crate::node) fn rows_with_the_log(&self) -> u64 {
         let (vectors, documents) = self.vector_and_document_slots();
         physical_rows(self).max(vectors).max(documents)
+    }
+
+    /// The deleted and replaced rows of the shard, those included that its
+    /// log retires. The shard retires them itself once all rows are back.
+    pub(in crate::node) fn deleted_with_the_log(&self) -> u64 {
+        let mut deleted = self.live_docs.deleted_count();
+        if let (Some(wal), Some(kept)) = (self.wal.as_ref(), self.rows_in_the_log()) {
+            let slots: HashSet<u64> = wal
+                .retired_after(wal.durable_clock())
+                .map(|(_, row)| kept.slot_of(row))
+                .filter(|slot| !self.live_docs.is_deleted(*slot as usize))
+                .collect();
+            deleted += slots.len() as u64;
+        }
+        deleted.min(self.rows_with_the_log())
     }
 }
 

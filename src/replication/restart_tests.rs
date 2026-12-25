@@ -160,6 +160,7 @@ async fn deletes_and_replacements_beside_an_open_row_survive_a_restart() {
     shard.client.commit_replacements(request).await.unwrap();
     assert_eq!(shard.restart().await, 3);
     assert_eq!(shard.rows_read().await, [1]);
+    assert_eq!(shard.counts().await, (4, 5, 2, 3));
     shard.settle().await;
     assert_eq!(shard.rows_read().await, [2, 4]);
     assert_eq!(shard.counts().await, (4, 5, 2, 3));
