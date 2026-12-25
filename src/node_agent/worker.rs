@@ -3,7 +3,9 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::pb::{ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole};
+use crate::pb::{
+    ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
+};
 use crate::replication::{sync_once, ReplicaCursor};
 
 use super::host::node_health;
@@ -98,7 +100,7 @@ impl NodeAgent {
             }) else {
                 continue;
             };
-            if let Err(error) = self.catch_up(&shard_id, &primary.addr, 1).await {
+            if let Err(error) = self.catch_up(&shard_id, primary, 1).await {
                 eprintln!(
                     "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
                     primary.addr
@@ -115,7 +117,7 @@ impl NodeAgent {
     pub(super) async fn catch_up(
         &self,
         shard_id: &str,
-        primary_addr: &str,
+        primary: &ShardReplicaState,
         rounds: u32,
     ) -> Result<u64, String> {
         let shard = self
@@ -124,11 +126,14 @@ impl NodeAgent {
         let placed = shard
             .placed
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
+        // sync_once refuses a primary whose live log is not the cursor's:
+        // after a promotion the new primary numbers its own log.
         let mut cursor = ReplicaCursor {
-            primary: primary_addr.to_string(),
+            primary: primary.addr.clone(),
             replica: shard.addr,
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
+            log_id: placed.cursor_log,
         };
         let mut lag = u64::MAX;
         for _ in 0..rounds {
@@ -136,8 +141,9 @@ impl NodeAgent {
             self.update_placed(shard_id, |placed| {
                 placed.cursor_generation = cursor.wal_generation;
                 placed.cursor_clock = cursor.clock;
+                placed.cursor_log = cursor.log_id.clone();
             })?;
-            let source = node_health(primary_addr).await?;
+            let source = node_health(&primary.addr).await?;
             lag = source.wal_high_watermark.saturating_sub(cursor.clock);
             if lag <= self.inner.config.lag_bound {
                 break;

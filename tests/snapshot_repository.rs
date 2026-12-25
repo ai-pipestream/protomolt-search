@@ -952,14 +952,14 @@ async fn the_manifest_cutoff_is_where_replication_resumes() {
     let ahead = health(&primary).await;
     assert_eq!(ahead.num_vectors, (DOCS + 6) as u64);
     assert!(ahead.wal_high_watermark > manifest.wal_high_watermark);
-    // Catch-up from exactly the manifest's clock: the tail after the
-    // image, nothing before it (a replay of the image's own records
-    // would refuse as a vector gap or a partial batch).
+    // Catch-up from exactly the manifest's clock and log: the tail after
+    // the image, nothing before it (those records refuse as a gap).
     let cursor = ReplicaCursor {
         primary: primary.clone(),
         replica: replica.clone(),
         wal_generation: manifest.wal_generation,
         clock: manifest.wal_high_watermark,
+        log_id: manifest.wal_log_id.clone(),
     };
     let advanced = sync_once(&cursor).await.unwrap();
     assert_eq!(advanced.wal_generation, ahead.wal_generation);

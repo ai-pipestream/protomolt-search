@@ -42,7 +42,7 @@ impl NodeAgent {
         }
         let node = self.install_copy(action, source).await?;
         let lag = self
-            .catch_up(&action.shard_id, &source.addr, CATCH_UP_ROUNDS)
+            .catch_up(&action.shard_id, source, CATCH_UP_ROUNDS)
             .await?;
         if lag > self.inner.config.lag_bound {
             return Err(format!(
@@ -59,10 +59,7 @@ impl NodeAgent {
         // a completion the plane refuses (its record of the source is
         // older or newer than the live source) is retried next tick.
         for _ in 0..COMPLETION_ROUNDS {
-            match self
-                .complete_copy(action, plan, &node, &source.addr)
-                .await?
-            {
+            match self.complete_copy(action, plan, &node, source).await? {
                 Completion::Done => return Ok(()),
                 Completion::SourceMoved => continue,
             }
@@ -142,6 +139,7 @@ impl NodeAgent {
             placed.source_generation = action.target_generation;
             placed.cursor_generation = manifest.wal_generation;
             placed.cursor_clock = manifest.wal_high_watermark;
+            placed.cursor_log = manifest.wal_log_id.clone();
             placed.ready = false;
         })?;
         Ok(node)
@@ -154,14 +152,14 @@ impl NodeAgent {
         action: &PlacementAction,
         plan: &ClusterPlan,
         node: &NodeServiceImpl,
-        source_addr: &str,
+        source: &ShardReplicaState,
     ) -> Result<Completion, String> {
-        self.catch_up(&action.shard_id, source_addr, 1).await?;
+        self.catch_up(&action.shard_id, source, 1).await?;
         let local = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("local health: {e}"))?
             .into_inner();
-        let live = node_health(source_addr).await?;
+        let live = node_health(&source.addr).await?;
         if rows_of(&local) != rows_of(&live) || local.deleted_docs != live.deleted_docs {
             self.inner
                 .stats
@@ -204,8 +202,8 @@ impl NodeAgent {
             .copies_completed
             .fetch_add(1, Ordering::Relaxed);
         eprintln!(
-            "node {:?}: replica {:?} bootstrapped from {source_addr} (action {})",
-            self.inner.config.node_id, action.shard_id, action.action_id
+            "node {:?}: replica {:?} bootstrapped from {} (action {})",
+            self.inner.config.node_id, action.shard_id, source.addr, action.action_id
         );
         Ok(Completion::Done)
     }

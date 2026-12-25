@@ -71,11 +71,24 @@ impl Default for ControlPolicy {
     }
 }
 
+/// The leases a reopened plane finds in its store. While it was down no
+/// node could renew, so their stored ends say nothing about the nodes:
+/// each gets one lease length from the reopening to renew in.
+#[derive(Clone, Copy)]
+struct EarlierLeases {
+    /// The first token this process grants; smaller ones are earlier.
+    next_token: u64,
+    held_until_unix_ms: u64,
+}
+
 #[derive(Clone)]
 pub struct DurableControlPlane {
     state: Arc<Mutex<StoredState>>,
     path: Option<PathBuf>,
     policy: ControlPolicy,
+    /// Leases granted before this process opened the stored state; `None`
+    /// for a plane with no store.
+    earlier_leases: Option<EarlierLeases>,
     // Shared by every clone. Set while holding `state`; checked only after
     // acquiring that same lock, so a queued operation cannot miss the failure.
     persistence_uncertain: Arc<AtomicBool>,
@@ -125,10 +138,15 @@ impl DurableControlPlane {
                 ))
             }
         };
+        let earlier_leases = EarlierLeases {
+            next_token: state.next_token,
+            held_until_unix_ms: state::now_ms().saturating_add(policy.lease_ms),
+        };
         let this = Self {
             state: Arc::new(Mutex::new(state)),
             path: Some(path),
             policy,
+            earlier_leases: Some(earlier_leases),
             persistence_uncertain: Arc::new(AtomicBool::new(false)),
             writer: StateWriter::default(),
             _ownership_lock: Some(ownership_lock),
@@ -142,6 +160,7 @@ impl DurableControlPlane {
             state: Arc::new(Mutex::new(StoredState::default())),
             path: None,
             policy,
+            earlier_leases: None,
             persistence_uncertain: Arc::new(AtomicBool::new(false)),
             writer: StateWriter::default(),
             _ownership_lock: None,

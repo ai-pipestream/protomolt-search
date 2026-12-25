@@ -62,6 +62,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         immutable_segments: 4,
         tombstones: (1u64 << 53) + 5,
         log_position: Some(StoredLogPosition {
+            log_id: "log-a".into(),
             wal_generation: (1u64 << 53) + 7,
             clock: (1u64 << 53) + 9,
         }),
@@ -170,6 +171,7 @@ fn complete_state() -> StoredState {
             replaced_node_id: "node-a".into(),
             records_given_up: Some((1u64 << 53) + 11),
             replaced_position: Some(StoredLogPosition {
+                log_id: "log-a".into(),
                 wal_generation: 3,
                 clock: (1u64 << 53) + 13,
             }),

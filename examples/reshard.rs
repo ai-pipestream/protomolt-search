@@ -427,7 +427,10 @@ fn run_logs_or_single_reshard(
         .bm25_fields(ctx.bm25_fields);
     if ctx.stable_routing {
         let stable = reshard::split_stable_logs_with(&req, analyze)?;
-        Ok(Some((stable.images, Some(stable.source_cutoffs[0]))))
+        Ok(Some((
+            stable.images,
+            stable.source_cutoffs.first().cloned(),
+        )))
     } else {
         Ok(Some((reshard::split_logs_with(&req, analyze)?, None)))
     }
@@ -447,8 +450,8 @@ fn write_reshard_outputs(
         std::fs::write(
             &cutoff_path,
             format!(
-                "generation = {}\nhigh_watermark = {}\n",
-                cutoff.generation, cutoff.high_watermark
+                "generation = {}\nhigh_watermark = {}\nlog_id = \"{}\"\n",
+                cutoff.generation, cutoff.high_watermark, cutoff.log_id
             ),
         )?;
         eprintln!("wrote {}", cutoff_path.display());

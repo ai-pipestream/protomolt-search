@@ -62,6 +62,7 @@ fn manifest() -> WalManifest {
         derived: Vec::new(),
         columns: None,
         vector_field: String::new(),
+        log_id: wal::new_log_id().unwrap(),
     }
 }
 
@@ -86,7 +87,7 @@ fn concurrent_open(wal_dir: &Path, openers: usize, manifest: &WalManifest) -> Ve
             })
         })
         .collect();
-    handles
+    let writers: Vec<WalWriter> = handles
         .into_iter()
         .map(|h| {
             let mut w = h.join().unwrap().expect("concurrent WAL open failed");
@@ -94,7 +95,14 @@ fn concurrent_open(wal_dir: &Path, openers: usize, manifest: &WalManifest) -> Ve
             w.flush().expect("flush on the opened writer");
             w
         })
-        .collect()
+        .collect();
+    // Every opener holds the one generation, so one log identity.
+    let first = writers[0].log_id().to_string();
+    assert!(
+        writers.iter().all(|w| w.log_id() == first),
+        "openers disagree on the log id"
+    );
+    writers
 }
 
 /// One fully-formed generation 0 on disk, and nothing half-made.
@@ -106,7 +114,13 @@ fn assert_one_wellformed_generation(wal_dir: &Path, expected: &WalManifest) {
     assert_eq!(gens, ["gen-000000"], "entries in {}", wal_dir.display());
     let gen = wal_dir.join("gen-000000");
     let on_disk = wal::read_manifest(&gen).unwrap();
-    assert_eq!(&on_disk, expected);
+    // The log id is drawn by whichever opener created the generation.
+    assert!(!on_disk.log_id.is_empty());
+    let expected = WalManifest {
+        log_id: on_disk.log_id.clone(),
+        ..expected.clone()
+    };
+    assert_eq!(on_disk, expected);
     // The markers file exists and scans clean (empty log, no torn tail).
     let scan = wal::scan_records(&wal::markers_path(&gen)).unwrap();
     assert_eq!((scan.last_seq, scan.valid_len), (0, 0));

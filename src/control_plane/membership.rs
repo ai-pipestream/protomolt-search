@@ -221,6 +221,11 @@ impl DurableControlPlane {
                 "shard report hash range is inverted",
             ));
         }
+        if (replica.log_position.as_ref()).is_some_and(|position| position.log_id.is_empty()) {
+            return Err(Status::invalid_argument(
+                "shard log position needs the log_id of the log it is in",
+            ));
+        }
         if replica.tombstones > replica.rows {
             return Err(Status::invalid_argument(
                 "shard tombstone count exceeds physical rows",

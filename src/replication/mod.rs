@@ -80,6 +80,8 @@ pub struct LiveReshardState {
     pub source_hash_hi: u64,
     pub source_wal_generation: u64,
     pub source_clock: u64,
+    /// The identity of the source log the children follow.
+    pub source_log_id: String,
     pub old_topology_generation: u64,
     pub new_topology_generation: u64,
     pub children: Vec<LiveChild>,
@@ -185,6 +187,12 @@ pub struct ReplicaCursor {
     pub replica: String,
     pub wal_generation: u64,
     pub clock: u64,
+    /// The identity of the primary log the cursor is in
+    /// (`HealthResponse::wal_log_id`). Empty only before the first
+    /// catch-up of a cursor at clock 0, which adopts the primary's live
+    /// log.
+    #[serde(default)]
+    pub log_id: String,
 }
 
 /// Every replica cursor a process keeps.

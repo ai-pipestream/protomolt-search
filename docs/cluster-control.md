@@ -531,26 +531,48 @@ control routes; it is not a public route.
 When a shard's primary is not ready or its node's lease has ended, the
 plane promotes a replica only if that replica has applied every write
 the primary last reported. Each copy states its log position in its
-report (`ShardReplicaState.log_position`): a primary states its WAL
-generation and the clock of the last record it holds; a placed replica
-states the primary's WAL position it has applied through, which is its
-catch-up cursor.
+report (`ShardReplicaState.log_position`): a primary states its live
+log's identity, WAL generation and the clock of the last record it
+holds; a placed replica states the primary's WAL position it has
+applied through, which is its catch-up cursor.
 
-A replica qualifies when its position is in the same WAL generation as
-the primary's last reported one, its clock is at least as far, and it
-holds at least as many rows. A position in another generation is not
-comparable: a compaction starts a new generation and renumbers the
-clock, so it counts as neither ahead nor behind. Of the qualifying
-replicas on active nodes, the one with the highest clock becomes the
-primary.
+Every WAL generation of every copy is a log of its own, named by a
+random identity drawn when the generation is created and reported as
+`wal_log_id` in health and in a snapshot manifest. Every log numbers
+its records from 1: a compaction or a snapshot install starts a new
+one, a new primary writes its own, and a node replaced under the same
+name and address starts from the beginning again. Equal numbers in two
+logs say nothing about each other, so a position names its log.
+
+A replica qualifies when its position is in the log the primary last
+reported, its clock is at least as far, and it holds at least as many
+rows. A position in another log is not comparable, neither ahead nor
+behind. After a promotion the other copies still stand in the old
+primary's log: none of them can follow the new primary (catch-up
+refuses a log of another identity, and so does `ReadWal`) or be
+promoted until it is copied from the new primary again. Of the
+qualifying replicas on active nodes, the one with the highest clock
+becomes the primary.
 
 With no qualifying replica the shard stays without a primary. The plan
 lists a `PROMOTE_REPLICA` entry in `refused_actions` that names the
 primary's last position and each replica's position (records behind,
-another generation, or no position), and the plane logs it as a
+another log, or no position), and the plane logs it as a
 warning once, when it first appears or changes. Searches keep going:
 the coordinator fails over to the replica. Writes have no primary to
 go to.
+
+A copy left in an old primary's log is still counted as a copy, so no
+new one is placed for it; until an operator acts the shard has no copy
+that can take over, and searches that fail over to such a copy get its
+old contents.
+
+The shard keeps its published route meanwhile, and the promotions of
+other shards are published without waiting for it.
+
+A plane that starts again gives every lease it finds in its store one
+lease length to renew in. While it was down no node could renew or
+report, and a primary may have gone on taking writes.
 
 The ways out:
 
@@ -561,7 +583,7 @@ The ways out:
   ready replica the primary. It is refused while the shard has a
   serving primary. The plan keeps a `ForcedPromotion` entry with both
   positions and the records given up: the old primary's clock minus the
-  replica's when they share a generation, unknown otherwise.
+  replica's when both stand in one log, unknown otherwise.
 
 After any promotion, automatic or forced, the plane's record holds the
 old primary as a replica. A report that states another role than the
@@ -575,8 +597,9 @@ Limits, stated plainly:
    acknowledged after that report cannot be checked, and with
    asynchronous replication a promotion can lose them. The node agent
    reports every `--node-report-ms` (10 seconds unless set) and after
-   every flush, so those are the writes of at most one report
-   interval. Only synchronous replication or quorum acknowledgement
+   every flush, so those are the writes of one report interval, or of
+   as long as the primary took writes while its reports could not reach
+   the plane. Only synchronous replication or quorum acknowledgement
    would close this; neither exists yet.
 2. Row counts alone would not do: a delete keeps the count and a
    compaction renumbers rows. The log position decides; rows are only

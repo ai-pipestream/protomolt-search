@@ -61,6 +61,10 @@ pub struct RepositoryManifest {
     pub wal_generation: u64,
     pub wal_high_watermark: u64,
     pub wal_clocked: bool,
+    /// The identity of the log `wal_generation` names; empty exactly
+    /// when `wal_clocked` is false.
+    #[serde(default)]
+    pub wal_log_id: String,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -93,6 +97,14 @@ impl RepositoryManifest {
             return Err(format!(
                 "{MANIFEST_FILE} names layout {:?}; this build reads only {LAYOUT_SEGMENTS:?}",
                 self.layout
+            ));
+        }
+        if self.wal_clocked == self.wal_log_id.is_empty() {
+            return Err(format!(
+                "{MANIFEST_FILE} has wal_clocked={} with wal_log_id {:?}: a clocked image names \
+                 the log it was cut from, an unclocked one names none (an image from before \
+                 log identities is rebuilt)",
+                self.wal_clocked, self.wal_log_id
             ));
         }
         let has_retained = self.artifacts.iter().any(|artifact| {
@@ -143,6 +155,7 @@ impl RepositoryManifest {
             wal_generation: self.wal_generation,
             wal_high_watermark: self.wal_high_watermark,
             wal_clocked: self.wal_clocked,
+            wal_log_id: self.wal_log_id.clone(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -171,6 +184,7 @@ impl RepositoryManifest {
             wal_generation: manifest.wal_generation,
             wal_high_watermark: manifest.wal_high_watermark,
             wal_clocked: manifest.wal_clocked,
+            wal_log_id: manifest.wal_log_id.clone(),
             artifacts: manifest
                 .artifacts
                 .iter()

@@ -42,6 +42,7 @@ pub async fn initialize_live_reshard(
         source_hash_hi: source.hash_hi,
         source_wal_generation: source_cutoff.generation,
         source_clock: source_cutoff.high_watermark,
+        source_log_id: source_cutoff.log_id.clone(),
         old_topology_generation,
         new_topology_generation,
         children,
@@ -49,6 +50,7 @@ pub async fn initialize_live_reshard(
     state.validate_child_ranges()?;
     let source_health = health_of(&state.source, "source").await?;
     if source_health.wal_generation != source_cutoff.generation
+        || source_health.wal_log_id != source_cutoff.log_id
         || source_health.wal_high_watermark < source_cutoff.high_watermark
     {
         return Err(format!(
@@ -100,10 +102,16 @@ struct LiveTail {
 pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveReshardState, String> {
     state.validate_child_ranges()?;
     let source_health = health_of(&state.source, "source").await?;
-    if source_health.wal_generation != state.source_wal_generation {
+    if source_health.wal_generation != state.source_wal_generation
+        || source_health.wal_log_id != state.source_log_id
+    {
         return Err(format!(
-            "source WAL rotated from generation {} to {}; install a new baseline",
-            state.source_wal_generation, source_health.wal_generation
+            "source WAL moved from log {:?} generation {} to log {:?} generation {}; install a \
+             new baseline",
+            state.source_log_id,
+            state.source_wal_generation,
+            source_health.wal_log_id,
+            source_health.wal_generation
         ));
     }
     if source_health.deleted_docs != 0 {
@@ -117,6 +125,7 @@ pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveResh
         .read_wal(ReadWalRequest {
             generation: state.source_wal_generation,
             after_clock: state.source_clock,
+            log_id: state.source_log_id.clone(),
         })
         .await
         .map_err(|error| format!("read live source WAL: {error}"))?

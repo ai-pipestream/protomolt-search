@@ -35,7 +35,9 @@ format 1) records:
   `analysis_fingerprints`;
 - the WAL cutoff the artifacts contain — `wal_generation`,
   `wal_high_watermark`, `wal_clocked` — every record at or before that
-  clock is in the image, none after it;
+  clock is in the image, none after it, and `wal_log_id`, the random
+  identity of the log that clock counts in (empty exactly when
+  `wal_clocked` is false);
 - `artifacts`: each file's repository-relative path, byte size, and
   lower-case hex SHA-256.
 
@@ -121,7 +123,7 @@ generation on the exporting node's disk.
 The manifest's cutoff is exactly where replication resumes: a replica
 installed from the repository and then driven by
 `replication::sync_once` with a cursor of `{wal_generation,
-clock: wal_high_watermark}` receives the primary's tail after the image
+clock: wal_high_watermark, log_id: wal_log_id}` receives the primary's tail after the image
 and nothing before it (a replay of the image's own records would refuse
 as a vector gap or a partial batch, by the existing positional-tip
 rule). `docs/cluster-control.md` "Replica bootstrap" is that sequence

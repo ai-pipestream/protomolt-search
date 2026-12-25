@@ -144,7 +144,8 @@ async fn a_cutover_needs_every_row_of_the_source() {
     let child = Shard::start("every-row-child").await;
     source.add_document(0, "a row".to_string()).await;
     source.add_vector(0).await;
-    let state = empty_reshard(&source.addr, &[&child.addr]);
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
     let state = catch_up_children_once(&state).await.unwrap();
     require_every_row(&state).await.unwrap();
     source.client.flush(FlushRequest {}).await.unwrap();

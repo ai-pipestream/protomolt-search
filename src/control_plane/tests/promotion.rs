@@ -17,9 +17,22 @@ fn plane() -> DurableControlPlane {
     })
 }
 
-/// Report `lease`'s copy of s0 with `rows` rows at `clock` of WAL
-/// generation `generation`.
+/// Report `lease`'s copy of s0 with `rows` rows at `clock` of generation
+/// `generation` of log "log-a", node a's.
 fn report_at(
+    plane: &DurableControlPlane,
+    lease: &NodeLease,
+    role: ShardReplicaRole,
+    rows: u64,
+    position: (u64, u64),
+    now: u64,
+) -> Result<(), tonic::Status> {
+    report_in_log_of("log-a", plane, lease, role, rows, position, now)
+}
+
+/// [`report_at`], at a position of the log `log`.
+fn report_in_log_of(
+    log: &str,
     plane: &DurableControlPlane,
     lease: &NodeLease,
     role: ShardReplicaRole,
@@ -31,6 +44,7 @@ fn report_at(
     replica.log_position = Some(LogPosition {
         wal_generation: generation,
         clock,
+        log_id: log.into(),
     });
     plane.report(
         ReportShardRequest {
@@ -124,6 +138,15 @@ fn a_replica_behind_its_primary_is_not_promoted() {
     assert!(reason.contains("ForcePromoteReplica"), "{reason}");
 }
 
+/// A delete adds a record and no row: a replica that lacks only deletes
+/// holds as many rows as its primary, and its clock alone tells.
+#[test]
+fn a_replica_that_lacks_only_deletes_is_not_promoted() {
+    let (_, plan) = primary_lost(&[("b", 15, (1, 10))]);
+    assert_eq!(role_of(&plan, "b"), ShardReplicaRole::Replica as i32);
+    assert!(promote_refusal(&plan).contains("5 records behind"));
+}
+
 #[test]
 fn the_caught_up_replica_furthest_along_is_promoted() {
     let (_, plan) = primary_lost(&[
@@ -149,7 +172,7 @@ fn another_log_generation_is_not_comparable() {
     assert_eq!(role_of(&plan, "e"), ShardReplicaRole::Replica as i32);
     let reason = promote_refusal(&plan);
     assert!(
-        reason.contains("node \"e\" is at log generation 2, not comparable"),
+        reason.contains("node \"e\" follows log \"log-a\" generation 2"),
         "{reason}"
     );
 }
@@ -241,6 +264,112 @@ fn the_old_primary_does_not_take_back_over_after_a_promotion() {
     let (plane, plan) = primary_lost(&[("c", 15, (1, 15))]);
     assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
     assert_old_primary_stays_a_replica(&plane, "c");
+}
+
+/// Every log numbers its own records. Once c has taken over from a, a
+/// copy that followed a's log stands at a higher number of the same
+/// generation than c's own log, and lacks c's ten deletes: it is not
+/// promoted.
+#[test]
+fn a_position_in_another_log_is_not_comparable() {
+    let (plane, plan) = primary_lost(&[("c", 15, (1, 15)), ("d", 15, (1, 15))]);
+    assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
+    let c = register(&plane, "c", "http://c", "az-b", 11_000);
+    report_in_log_of(
+        "log-c",
+        &plane,
+        &c,
+        ShardReplicaRole::Primary,
+        15,
+        (1, 12),
+        11_000,
+    )
+    .unwrap();
+    let d = register(&plane, "d", "http://d", "az-b", 12_000);
+    report_at(&plane, &d, ShardReplicaRole::Replica, 15, (1, 15), 12_000).unwrap();
+    renew(&plane, &d, 20_000);
+    let (plan, _) = plane.reconcile(false, 21_001).unwrap();
+    assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
+    assert_eq!(role_of(&plan, "d"), ShardReplicaRole::Replica as i32);
+    let reason = promote_refusal(&plan);
+    assert!(
+        reason.contains(
+            "node \"d\" follows log \"log-a\" generation 1, the primary last \
+             reported log \"log-c\" generation 1: not comparable"
+        ),
+        "{reason}"
+    );
+}
+
+/// Two shards on a, one with a caught-up replica and one without. The
+/// promotion of the first is published although the second has none: until
+/// it is, writes to the first still go to a, and are lost with it.
+#[test]
+fn a_promotion_is_published_while_another_shard_is_refused_one() {
+    let plane = plane();
+    let half = u64::MAX / 2;
+    let a = register(&plane, "a", "http://a", "az-a", 100);
+    let b = register(&plane, "b", "http://b", "az-b", 100);
+    for (shard, range, behind) in [("s0", 0..=half, 0), ("s1", half + 1..=u64::MAX, 5)] {
+        let primary = replica_state(shard, ShardReplicaRole::Primary, 15, 1, range.clone());
+        report_replica(&plane, &a, primary, 100);
+        let replica = replica_state(shard, ShardReplicaRole::Replica, 15 - behind, 1, range);
+        report_replica(&plane, &b, replica, 100);
+    }
+    let (before, _) = plane.reconcile(false, 100).unwrap();
+    let addrs = |plan: &ClusterPlan| -> Vec<String> {
+        plan.topology
+            .iter()
+            .map(|route| route.addr.clone())
+            .collect()
+    };
+    assert_eq!(addrs(&before), ["http://a", "http://a"]);
+    renew(&plane, &b, 5_000);
+    let (plan, changed) = plane.reconcile(false, AFTER_PRIMARY_LEASE).unwrap();
+    assert!(promote_refusal(&plan).contains("\"s1\""));
+    assert!(changed);
+    assert_eq!(addrs(&plan), ["http://b", "http://a"]);
+}
+
+/// While the plane is down no node can renew or report, and the primary
+/// may go on taking writes. A plane that starts again gives the leases it
+/// finds one lease length to renew in, so the replica that reaches it
+/// first is not promoted over a primary that is up.
+#[test]
+fn a_reopened_plane_does_not_take_old_leases_as_ended() {
+    let dir = std::env::temp_dir().join(format!("control-reopened-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = || ControlPolicy {
+        lease_ms: 10_000,
+        replication_factor: 2,
+        ..Default::default()
+    };
+    let start = crate::control_plane::state::now_ms();
+    let plane = DurableControlPlane::open(dir.join("state.json"), policy()).unwrap();
+    // Both leases end long before the plane is opened again.
+    let granted = start - 60_000;
+    let a = register(&plane, "a", "http://a", "az-a", granted);
+    let primary = ShardReplicaRole::Primary;
+    report_at(&plane, &a, primary, 15, (1, 15), granted).unwrap();
+    let b = register(&plane, "b", "http://b", "az-b", granted);
+    let replica = ShardReplicaRole::Replica;
+    report_at(&plane, &b, replica, 15, (1, 15), granted).unwrap();
+    drop(plane);
+
+    let plane = DurableControlPlane::open(dir.join("state.json"), policy()).unwrap();
+    let opened = crate::control_plane::state::now_ms();
+    let b = register(&plane, "b", "http://b", "az-b", opened);
+    report_at(&plane, &b, replica, 15, (1, 15), opened).unwrap();
+    let (plan, _) = plane.reconcile(false, opened + 1).unwrap();
+    assert_eq!(role_of(&plan, "a"), primary as i32);
+    // A primary that does not come back in that time is replaced.
+    let b = register(&plane, "b", "http://b", "az-b", opened + 10_001);
+    report_at(&plane, &b, replica, 15, (1, 15), opened + 10_001).unwrap();
+    let (plan, _) = plane.reconcile(false, opened + 10_002).unwrap();
+    assert_eq!(role_of(&plan, "b"), primary as i32);
+    drop(plane);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn force(plane: &DurableControlPlane, node: &str, accept: bool) -> Result<(), tonic::Status> {

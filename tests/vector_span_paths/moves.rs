@@ -98,7 +98,7 @@ async fn the_live_reshard_tail_sends_each_row_its_own_span() {
         addr: source_addr,
         hash_lo: 0,
         hash_hi: u64::MAX,
-        cutoff: baseline.source_cutoffs[0],
+        cutoff: baseline.source_cutoffs[0].clone(),
     };
     let state = initialize_live_reshard(source, 1, 2, children)
         .await

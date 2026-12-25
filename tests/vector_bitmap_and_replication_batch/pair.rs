@@ -219,9 +219,11 @@ fn encoded(ops: &[Op]) -> Vec<Vec<u8>> {
 pub(crate) async fn appended(addr: &str) -> Vec<Op> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let health = client.health(pb::HealthRequest {}).await.unwrap();
+    let health = health.into_inner();
     let request = pb::ReadWalRequest {
-        generation: health.into_inner().wal_generation,
+        generation: health.wal_generation,
         after_clock: 0,
+        log_id: health.wal_log_id,
     };
     let mut stream = client.read_wal(request).await.unwrap().into_inner();
     let mut ops = Vec::new();

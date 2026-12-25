@@ -173,7 +173,7 @@ async fn live_reshard_of_one_shard_of_two_keeps_the_sibling_and_the_derived_colu
         addr: source.clone(),
         hash_lo,
         hash_hi,
-        cutoff: baseline.source_cutoffs[0],
+        cutoff: baseline.source_cutoffs[0].clone(),
     };
     let state = initialize_live_reshard(live_source, 1, 2, children)
         .await

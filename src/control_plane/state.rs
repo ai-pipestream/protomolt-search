@@ -116,17 +116,27 @@ pub(super) struct StoredReplica {
     pub(super) log_position: Option<StoredLogPosition>,
 }
 
-/// A WAL position: comparable only within one generation.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+/// A WAL position: comparable only within one log, named by its random
+/// identity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredLogPosition {
+    pub(super) log_id: String,
     pub(super) wal_generation: u64,
     pub(super) clock: u64,
+}
+
+impl StoredLogPosition {
+    /// Whether the two positions number the same log.
+    pub(super) fn same_log(&self, other: &Self) -> bool {
+        self.log_id == other.log_id && self.wal_generation == other.wal_generation
+    }
 }
 
 impl From<crate::pb::LogPosition> for StoredLogPosition {
     fn from(position: crate::pb::LogPosition) -> Self {
         Self {
+            log_id: position.log_id,
             wal_generation: position.wal_generation,
             clock: position.clock,
         }
@@ -136,6 +146,7 @@ impl From<crate::pb::LogPosition> for StoredLogPosition {
 impl From<StoredLogPosition> for crate::pb::LogPosition {
     fn from(position: StoredLogPosition) -> Self {
         Self {
+            log_id: position.log_id,
             wal_generation: position.wal_generation,
             clock: position.clock,
         }

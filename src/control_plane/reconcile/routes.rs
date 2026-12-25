@@ -12,21 +12,31 @@ use crate::control_plane::DurableControlPlane;
 impl DurableControlPlane {
     fn desired_routes(state: &StoredState) -> Result<Option<Vec<StoredRoute>>, String> {
         let mut by_shard: BTreeMap<&str, Vec<&StoredReplica>> = BTreeMap::new();
-        for replica in state.replicas.values().filter(|replica| replica.ready) {
+        for replica in state.replicas.values() {
             by_shard.entry(&replica.shard_id).or_default().push(replica);
         }
         let mut routes = Vec::new();
         for (_shard_id, replicas) in by_shard {
-            let Some(primary) = replicas.iter().copied().find(|replica| {
-                replica.role == StoredRole::Primary && Self::active_node(state, &replica.node_id)
-            }) else {
+            let Some(primary) = replicas
+                .iter()
+                .copied()
+                .find(|replica| replica.role == StoredRole::Primary)
+            else {
                 continue;
             };
+            // A shard whose primary is down keeps the route it has, so that
+            // another shard's promotion is published at once: until it is,
+            // the coordinator goes on writing to that shard's old primary.
+            if !primary.ready || !Self::active_node(state, &primary.node_id) {
+                routes.extend(Self::published_route(state, primary));
+                continue;
+            }
             let replica = replicas
                 .iter()
                 .copied()
                 .find(|replica| {
                     replica.role == StoredRole::Replica
+                        && replica.ready
                         && Self::active_node(state, &replica.node_id)
                         && replica.generation == primary.generation
                         && replica.scoring_fingerprint == primary.scoring_fingerprint
@@ -54,6 +64,16 @@ impl DurableControlPlane {
             }
         }
         Ok((!routes.is_empty()).then_some(routes))
+    }
+
+    /// The route the current topology holds for `primary`'s range at its
+    /// address.
+    fn published_route(state: &StoredState, primary: &StoredReplica) -> Option<StoredRoute> {
+        let held = |route: &&StoredRoute| {
+            route.addr == primary.addr
+                && (route.hash_lo, route.hash_hi) == (primary.hash_lo, primary.hash_hi)
+        };
+        state.topology.routes.iter().find(held).cloned()
     }
 
     /// Publish the desired routes when they are complete and differ from

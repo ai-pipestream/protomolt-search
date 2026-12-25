@@ -172,10 +172,12 @@ pub struct ReshardOutput {
     pub children: Vec<ChildImage>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalCutoff {
     pub generation: u64,
     pub high_watermark: u64,
+    /// The identity of the source log ([`wal::WalManifest::log_id`]).
+    pub log_id: String,
 }
 
 #[derive(Debug)]

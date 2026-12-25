@@ -1225,6 +1225,10 @@ message ReadWalRequest {
   uint64 generation = 1;
   // Resume strictly after this generation-wide logical clock.
   uint64 after_clock = 2;
+  // REQUIRED: the identity of the log the reader follows (HealthResponse
+  // wal_log_id). A log of another identity is refused even when its
+  // generation number matches: its clocks number other records.
+  string log_id = 3;
 }
 
 message ReadWalResponse {
@@ -1420,6 +1424,11 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The identity of the live WAL generation: a random id drawn when the
+  // generation is created and never reused, so two logs that number
+  // their records alike are still told apart. Empty when wal_clocked is
+  // false.
+  string wal_log_id = 26;
 }
 
 message ClusterHealthRequest {
@@ -2406,6 +2415,9 @@ message SnapshotRepositoryManifest {
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // The identity of the log `wal_generation` names (HealthResponse
+  // wal_log_id); empty when wal_clocked is false.
+  string wal_log_id = 16;
 }
 
 message ExportSnapshotRequest {
@@ -7720,17 +7732,24 @@ message ShardReplicaState {
   // checked: with asynchronous replication a promotion can still lose
   // them. The node agent reports every --node-report-ms (10 s unless
   // set) and after every flush, so the unchecked writes are the ones the
-  // primary acknowledged in at most one report interval before it
-  // stopped (docs/cluster-control.md, "Promotion").
+  // primary acknowledged since its last report that reached the plane
+  // (docs/cluster-control.md, "Promotion").
   LogPosition log_position = 18;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only
-// within one generation: a compaction starts a new generation and
-// renumbers the clock.
+// within one log: every generation of every copy's log is its own log,
+// with a random identity drawn when it is created. A compaction or a
+// snapshot install starts a new one and renumbers the clock, and two
+// copies number their logs independently, so equal numbers in two logs
+// say nothing about each other.
 message LogPosition {
   uint64 wal_generation = 1;
   uint64 clock = 2;
+  // REQUIRED: the identity of the log (HealthResponse wal_log_id). A
+  // primary names its own live log; a replica names the log it has
+  // applied from.
+  string log_id = 3;
 }
 
 message ReportShardRequest {

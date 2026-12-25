@@ -3,7 +3,8 @@
 use pipestream_search::wal::{self, WalManifest};
 
 /// A manifest at `dim` dimensions with `bucket_count` buckets: generation
-/// 0, no collection, no preexisting state and no backend configuration.
+/// 0, a fresh log id, no collection, no preexisting state and no backend
+/// configuration.
 pub fn wal_manifest(dim: u32, bucket_count: u32) -> WalManifest {
     WalManifest {
         collection: String::new(),
@@ -22,5 +23,6 @@ pub fn wal_manifest(dim: u32, bucket_count: u32) -> WalManifest {
         derived: Vec::new(),
         columns: None,
         vector_field: String::new(),
+        log_id: wal::new_log_id().unwrap(),
     }
 }

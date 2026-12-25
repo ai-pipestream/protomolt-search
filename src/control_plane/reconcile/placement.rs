@@ -356,8 +356,9 @@ fn reserve_split_ranges(
 }
 
 /// The replica to promote in place of `primary`: among `candidates`, the
-/// one furthest along of those whose log position is in the primary's
-/// last reported generation and at least as far, with as many rows. A
+/// one furthest along of those whose log position is in the log and the
+/// generation the primary last reported and at least as far, with as many
+/// rows. A
 /// shard whose primary record is gone, or stated no position, has no
 /// replica the plane can show holds its acknowledged writes.
 fn caught_up_replica<'a>(
@@ -371,7 +372,7 @@ fn caught_up_replica<'a>(
              writes a primary acknowledged; force one with ForcePromoteReplica"
         ));
     };
-    let Some(target) = primary.log_position else {
+    let Some(target) = &primary.log_position else {
         return Err(format!(
             "shard {shard:?}: primary on node {:?} stated no log position, so no replica can be \
              shown to hold its acknowledged writes; bring node {:?} back or force a replica \
@@ -380,13 +381,15 @@ fn caught_up_replica<'a>(
         ));
     };
     let caught_up = |replica: &&&StoredReplica| {
-        replica.log_position.is_some_and(|position| {
-            position.wal_generation == target.wal_generation && position.clock >= target.clock
-        }) && replica.rows >= primary.rows
+        replica
+            .log_position
+            .as_ref()
+            .is_some_and(|position| position.same_log(target) && position.clock >= target.clock)
+            && replica.rows >= primary.rows
     };
     if let Some(best) = candidates.iter().filter(caught_up).max_by_key(|replica| {
         (
-            replica.log_position.map(|position| position.clock),
+            replica.log_position.as_ref().map(|position| position.clock),
             replica.generation,
             std::cmp::Reverse(replica.node_id.clone()),
         )
@@ -412,13 +415,14 @@ fn caught_up_replica<'a>(
 }
 
 /// One replica's position against the primary's last reported one.
-fn describe_lag(replica: &StoredReplica, target: StoredLogPosition, primary_rows: u64) -> String {
+fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_rows: u64) -> String {
     let node = &replica.node_id;
-    match replica.log_position {
+    match &replica.log_position {
         None => format!("node {node:?} stated no position"),
-        Some(position) if position.wal_generation != target.wal_generation => format!(
-            "node {node:?} is at log generation {}, not comparable",
-            position.wal_generation
+        Some(position) if !position.same_log(target) => format!(
+            "node {node:?} follows log {:?} generation {}, the primary last reported log {:?} \
+             generation {}: not comparable",
+            position.log_id, position.wal_generation, target.log_id, target.wal_generation
         ),
         Some(position) if position.clock < target.clock => format!(
             "node {node:?} is at clock {}, {} records behind",

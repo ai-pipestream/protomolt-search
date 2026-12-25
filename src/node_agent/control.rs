@@ -15,7 +15,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
-use super::{NodeAgent, ServedShard};
+use super::{NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
     pub(super) async fn control(&self) -> Result<ClusterControlClient<Channel>, String> {
@@ -222,12 +222,19 @@ impl NodeAgent {
             health.wal_clocked.then_some(LogPosition {
                 wal_generation: health.wal_generation,
                 clock: health.wal_high_watermark,
+                log_id: health.wal_log_id.clone(),
             })
         } else {
-            shard.placed.as_ref().map(|placed| LogPosition {
-                wal_generation: placed.cursor_generation,
-                clock: placed.cursor_clock,
-            })
+            let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty();
+            shard
+                .placed
+                .as_ref()
+                .filter(known)
+                .map(|placed| LogPosition {
+                    wal_generation: placed.cursor_generation,
+                    clock: placed.cursor_clock,
+                    log_id: placed.cursor_log.clone(),
+                })
         };
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {

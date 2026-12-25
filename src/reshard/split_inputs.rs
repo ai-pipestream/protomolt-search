@@ -157,6 +157,7 @@ pub(super) fn replay_clocked(
         cutoffs.push(WalCutoff {
             generation: current.generation,
             high_watermark: reached_clock(gen)?,
+            log_id: current.log_id.clone(),
         });
         replay_buckets(
             gen,

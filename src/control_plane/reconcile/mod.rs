@@ -21,7 +21,12 @@ impl DurableControlPlane {
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
         let before = std::mem::take(&mut state.refused);
         for node in state.nodes.values_mut() {
-            if node.expires_unix_ms <= now && node.state != StoredNodeState::Expired {
+            let held_until = self
+                .earlier_leases
+                .filter(|earlier| node.lease_token < earlier.next_token)
+                .map_or(0, |earlier| earlier.held_until_unix_ms);
+            if node.expires_unix_ms.max(held_until) <= now && node.state != StoredNodeState::Expired
+            {
                 node.state = StoredNodeState::Expired;
             }
         }

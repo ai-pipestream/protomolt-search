@@ -33,6 +33,12 @@ pub struct PlacedShard {
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
+    /// The identity of the log the cursor is in (the source's
+    /// `wal_log_id`). Empty in a record written before log identities:
+    /// such a copy states no position and is refused catch-up until it
+    /// is copied again.
+    #[serde(default)]
+    pub cursor_log: String,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action whose completion the plane acknowledged, when one did.

@@ -125,9 +125,10 @@ impl NodeAgent {
         let built = self
             .build_split_images(&split.state, &split.source, &work)
             .await?;
-        let cutoff = *built
+        let cutoff = built
             .source_cutoffs
             .first()
+            .cloned()
             .ok_or_else(|| "the split reported no source cutoff".to_string())?;
         let mut live_children = Vec::with_capacity(split.state.children.len());
         for (child, image) in split.state.children.iter().zip(&built.images.children) {
@@ -145,6 +146,7 @@ impl NodeAgent {
             source_hash_hi: split.action.hash_hi,
             source_wal_generation: cutoff.generation,
             source_clock: cutoff.high_watermark,
+            source_log_id: cutoff.log_id,
             old_topology_generation: topology,
             new_topology_generation: topology.saturating_add(1),
             children: live_children,

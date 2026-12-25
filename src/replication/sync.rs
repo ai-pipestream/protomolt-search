@@ -72,6 +72,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
             cursor.wal_generation
         ));
     }
+    check_cursor_log(cursor, &source)?;
     let target = replica
         .health(HealthRequest {})
         .await
@@ -92,6 +93,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         .read_wal(ReadWalRequest {
             generation,
             after_clock,
+            log_id: source.wal_log_id.clone(),
         })
         .await
         .map_err(|error| format!("read primary WAL: {error}"))?
@@ -114,7 +116,33 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         replica: cursor.replica.clone(),
         wal_generation: generation,
         clock: high_watermark,
+        log_id: source.wal_log_id,
     })
+}
+
+/// A cursor past clock 0 stands in one log: the primary's live log must
+/// be that log, or its clocks number other records. That is the case
+/// after a promotion (the new primary numbers its own log) and after the
+/// primary's node is replaced under the same address.
+fn check_cursor_log(cursor: &ReplicaCursor, source: &HealthResponse) -> Result<(), String> {
+    if cursor.clock == 0 && cursor.log_id.is_empty() {
+        return Ok(());
+    }
+    if cursor.log_id.is_empty() {
+        return Err(format!(
+            "the replica cursor at clock {} names no log: it was written before log identities; \
+             install a new base snapshot from {}",
+            cursor.clock, cursor.primary
+        ));
+    }
+    if cursor.log_id != source.wal_log_id {
+        return Err(format!(
+            "the replica follows log {:?}; the live log of {} is {:?}, which numbers other \
+             records; install a new base snapshot from it before resuming catch-up",
+            cursor.log_id, cursor.primary, source.wal_log_id
+        ));
+    }
+    Ok(())
 }
 
 impl ReplicaWriter {

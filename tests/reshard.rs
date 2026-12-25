@@ -46,6 +46,9 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Error as TransportError;
 #[path = "common/dir.rs"]
 mod dir;
+
+#[path = "common/wal_manifest.rs"]
+mod wal_manifest;
 use dir::tempdir;
 
 const N: usize = 3_000;
@@ -344,24 +347,7 @@ async fn split_reconstructs_parent_topk() {
 /// A full-history manifest at `DIM` with `bucket_count` buckets, generation
 /// 0 and no backend configuration yet.
 fn bare_manifest(bucket_count: u32) -> pipestream_search::wal::WalManifest {
-    pipestream_search::wal::WalManifest {
-        collection: String::new(),
-        dim: DIM as u32,
-        vector_backend: String::new(),
-        vector_config_format: String::new(),
-        vector_config_payload: Vec::new(),
-        slot_offset: 0,
-        generation: 0,
-        bucket_bits: bucket_count.trailing_zeros(),
-        bucket_count,
-        preexisting_vectors: 0,
-        preexisting_documents: 0,
-        format_version: pipestream_search::wal::FORMAT_VERSION,
-        derived_fingerprint: String::new(),
-        derived: Vec::new(),
-        columns: None,
-        vector_field: String::new(),
-    }
+    wal_manifest::wal_manifest(DIM as u32, bucket_count)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

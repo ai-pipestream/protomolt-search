@@ -65,6 +65,7 @@ fn replica_state(
         log_position: Some(crate::pb::LogPosition {
             wal_generation: 1,
             clock: rows,
+            log_id: "log-a".into(),
         }),
         ..Default::default()
     }

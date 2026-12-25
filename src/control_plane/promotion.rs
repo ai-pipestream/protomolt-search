@@ -91,9 +91,9 @@ impl DurableControlPlane {
                 )));
             }
         }
-        let replaced_position = primary.and_then(|primary| primary.log_position);
-        let records_given_up = match (replaced_position, target.log_position) {
-            (Some(from), Some(to)) if from.wal_generation == to.wal_generation => {
+        let replaced_position = primary.and_then(|primary| primary.log_position.clone());
+        let records_given_up = match (&replaced_position, &target.log_position) {
+            (Some(from), Some(to)) if from.same_log(to) => {
                 Some(from.clock.saturating_sub(to.clock))
             }
             _ => None,
@@ -106,7 +106,7 @@ impl DurableControlPlane {
                 .unwrap_or_default(),
             records_given_up,
             replaced_position,
-            promoted_position: target.log_position,
+            promoted_position: target.log_position.clone(),
             unix_ms: now,
         })
     }

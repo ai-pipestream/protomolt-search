@@ -87,6 +87,7 @@ pub(crate) fn wal_manifest(
         collection: config.collection.clone(),
         slot_offset: config.slot_offset,
         generation,
+        log_id: String::new(),
         bucket_bits: config.wal_buckets.trailing_zeros(),
         bucket_count: config.wal_buckets,
         preexisting_vectors: preexisting.0,

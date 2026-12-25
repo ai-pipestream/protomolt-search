@@ -89,6 +89,14 @@ impl NodeServiceImpl {
                 wal.generation()
             )));
         }
+        if req.log_id != wal.log_id() {
+            return Err(Status::failed_precondition(format!(
+                "WAL log mismatch: the reader follows log {:?}, this shard's live log is {:?}; \
+                 its clocks number other records, so the reader needs a new base snapshot",
+                req.log_id,
+                wal.log_id()
+            )));
+        }
         if req.after_clock > wal.high_watermark() {
             return Err(Status::invalid_argument(format!(
                 "after_clock {} is beyond WAL high watermark {}",

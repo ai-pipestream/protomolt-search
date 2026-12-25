@@ -30,6 +30,7 @@ use serde::Deserialize;
 struct CutoffFile {
     generation: u64,
     high_watermark: u64,
+    log_id: String,
 }
 
 fn option(name: &str) -> Result<String, String> {
@@ -86,6 +87,7 @@ async fn init() -> Result<(), Box<dyn std::error::Error>> {
         cutoff: pipestream_search::reshard::WalCutoff {
             generation: cutoff.generation,
             high_watermark: cutoff.high_watermark,
+            log_id: cutoff.log_id,
         },
     };
     let state = pipestream_search::replication::initialize_live_reshard(

@@ -250,9 +250,16 @@ async fn read_wal_exports_no_record_a_reopen_would_cut() {
     })
     .await
     .unwrap();
+    let log_id = read_shard(&node.state)
+        .wal
+        .as_ref()
+        .expect("a WAL shard")
+        .log_id()
+        .to_string();
     let request = ReadWalRequest {
         generation: 0,
         after_clock: 0,
+        log_id,
     };
     let mut feed = node
         .read_wal(Request::new(request))

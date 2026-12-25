@@ -77,6 +77,21 @@ pub struct WalManifest {
     /// that names none; a replay that meets a logged span then refuses.
     #[serde(default)]
     pub vector_field: String,
+    /// This generation's identity: random, drawn by [`new_log_id`] when
+    /// the generation is created, whatever the caller's manifest held.
+    /// Two logs may number their records alike (every copy and every
+    /// generation counts from 1), so a replication position names the
+    /// log it is in by this id. A manifest without one was written before
+    /// identities and is refused on read.
+    #[serde(default)]
+    pub log_id: String,
+}
+
+/// A fresh log identity: 128 random bits as 32 hex digits.
+pub fn new_log_id() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("draw a log id: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The complete column table of one shard, in table order
@@ -263,6 +278,13 @@ pub fn read_manifest(gen_dir: &Path) -> io::Result<WalManifest> {
     let manifest: WalManifest = toml::from_str(&text)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad manifest: {e}")))?;
     check_version(&manifest)?;
+    if manifest.log_id.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the generation names no log id: it was written before log identities; rebuild the \
+             shard or install a snapshot",
+        ));
+    }
     if !manifest.bucket_count.is_power_of_two()
         || manifest.bucket_count == 0
         || 1u64 << manifest.bucket_bits != u64::from(manifest.bucket_count)

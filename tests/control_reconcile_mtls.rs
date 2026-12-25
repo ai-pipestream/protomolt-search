@@ -228,6 +228,7 @@ async fn join(
                 log_position: Some(LogPosition {
                     wal_generation: 1,
                     clock: 10,
+                    log_id: "silent-log".into(),
                 }),
                 ..Default::default()
             }),
