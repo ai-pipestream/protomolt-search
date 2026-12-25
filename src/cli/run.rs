@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use pipestream_search::config::{Config, Role};
 use pipestream_search::harness;
-use pipestream_search::node::{LastFlush, NodeServiceImpl};
+use pipestream_search::node::{LastFlush, NodeServiceImpl, WriteMemory};
 use pipestream_search::node_agent::NodeAgent;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::SearchRequest;
@@ -58,6 +58,9 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         scan_memory: cfg
             .scan_memory_bytes
             .map_or_else(ScanMemory::default, ScanMemory::with_limit),
+        write_memory: cfg
+            .write_memory_bytes
+            .map_or_else(WriteMemory::default, WriteMemory::with_limit),
     };
 
     let mut shards = node_role::NodeShards::default();

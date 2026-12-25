@@ -1,54 +1,13 @@
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use protomolt_embedder::StaticEmbedder;
 use turbo_client::{EmbedPromptRole, LocalEmbedEngine, LocalEncoderOptions, MultiResOptions};
 
-use crate::scratch::{scratch_path, ScratchPath};
+use crate::bundles::{encode_safetensors, file_entries, manifest_produced_by, TempFixtureDir};
 
 const VOCAB_SIZE: usize = 8;
 const DIM: usize = 16;
 const MAX_SEQ: u32 = 8;
-
-static NEXT_FIXTURE_ID: AtomicUsize = AtomicUsize::new(1);
-
-struct TempFixtureDir {
-    bundle_dir: PathBuf,
-    native_dir: PathBuf,
-    _root: ScratchPath,
-}
-
-impl TempFixtureDir {
-    fn new(tag: &str) -> Self {
-        let id = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
-        let root = scratch_path(&format!(
-            "turbo-static-parity-{tag}-{}-{id}",
-            std::process::id()
-        ));
-        let bundle_dir = root.join("bundle");
-        let native_dir = root.join("native");
-        std::fs::create_dir_all(bundle_dir.join("weights")).unwrap();
-        std::fs::create_dir_all(bundle_dir.join("reference")).unwrap();
-        std::fs::create_dir_all(&native_dir).unwrap();
-        Self {
-            bundle_dir,
-            native_dir,
-            _root: root,
-        }
-    }
-}
-
-fn encode_safetensors(header_json: &str, payload: &[u8]) -> Vec<u8> {
-    let mut header = header_json.as_bytes().to_vec();
-    while !(8 + header.len()).is_multiple_of(8) {
-        header.push(b' ');
-    }
-    let mut out = Vec::with_capacity(8 + header.len() + payload.len());
-    out.extend_from_slice(&(header.len() as u64).to_le_bytes());
-    out.extend_from_slice(&header);
-    out.extend_from_slice(payload);
-    out
-}
 
 fn synthetic_tokenizer_bytes() -> Vec<u8> {
     let vocab = [
@@ -167,26 +126,7 @@ fn manifest_tokenizer_spec() -> serde_json::Value {
     })
 }
 
-fn manifest_produced_by() -> serde_json::Value {
-    serde_json::json!({
-        "tool": "parity-fixture",
-        "tool_version": "0.1.0",
-        "container": "host",
-        "reproducible": true
-    })
-}
-
 fn write_bundle_manifest(bundle_dir: &Path, normalize: &str, files: &[(&str, &[u8])]) {
-    let file_entries: Vec<serde_json::Value> = files
-        .iter()
-        .map(|(rel, bytes)| {
-            serde_json::json!({
-                "path": rel,
-                "size": bytes.len(),
-                "sha256": turbo_sha256::sha256(bytes).to_hex(),
-            })
-        })
-        .collect();
     let produced_by = manifest_produced_by();
     let manifest = serde_json::json!({
         "bundle_version": 1,
@@ -234,7 +174,7 @@ fn write_bundle_manifest(bundle_dir: &Path, normalize: &str, files: &[(&str, &[u
             ],
             "produced_by": produced_by
         },
-        "files": file_entries
+        "files": file_entries(files)
     });
     std::fs::write(
         bundle_dir.join("manifest.json"),

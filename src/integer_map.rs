@@ -75,6 +75,16 @@ impl<T: Integer> Store<T> {
             rows: Vec::new(),
         }
     }
+    /// The heap bytes row `row`'s entries take.
+    pub fn row_bytes(&self, row: u32) -> u64 {
+        self.rows
+            .get(row as usize)
+            .map_or(0, crate::heap_size::vec_bytes)
+    }
+    /// The heap bytes of the table of rows, without their entries.
+    pub fn table_bytes(&self) -> u64 {
+        crate::heap_size::vec_bytes(&self.rows)
+    }
     pub fn key_ord(&self, key: &str) -> Option<u32> {
         self.index.get(key).copied()
     }

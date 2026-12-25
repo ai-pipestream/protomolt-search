@@ -35,6 +35,8 @@ mod wal_collection;
 mod wal_cutover;
 #[path = "wal_fence_tests.rs"]
 mod wal_fence;
+#[path = "wal_write_memory_tests.rs"]
+mod wal_write_memory;
 
 const DIM: usize = 64;
 

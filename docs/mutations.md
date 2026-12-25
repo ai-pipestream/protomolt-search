@@ -89,7 +89,11 @@ The shape is the live reshard's, in one process:
    `commit_replacements_locked`, `apply_binding_locked`. Appends get shadow
    ids and extend the id map; deletes and replacements map through it, and an
    id the map does not know is an error, never a skip; documents are analyzed
-   through the node's own analysis backend in one batch per pass. The loop
+   through the node's own analysis backend, a few megabytes of the log at a
+   time. Each time the shadow's tail takes its part of the write memory
+   limit (`docs/immutable-segments.md`), it is written out as another staged
+   output, so the tail stays bounded however many rows arrive during the
+   build. The loop
    repeats until a pass consumes fewer than `tail_bound` records (default 256). Eight consecutive passes that do not improve on
    the smallest pass refuse with "writes outpace compaction".
 5. **Cutover.** Reserve the commit gate, then wait for any seal in flight

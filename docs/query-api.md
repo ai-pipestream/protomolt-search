@@ -384,13 +384,17 @@ the selected profile and depth. The profile describes an all-live
 generation: any tombstone refuses the measured policy until compaction
 produces a new generation and that generation is remeasured.
 
-Exact rows are scheduled by 4 KiB page and scored through a bounded worker
-pool shared across concurrent requests (`--rerank-parallel`, automatic and
-capped at four by default; explicit values stop at 64), then restored to
-request order. Each dot product retains scalar accumulation order, so parallel
-and serial score bits match. `--max-rerank-mib` (256 MiB by default) bounds
-logical FP32 row bytes before fan-out; the shard timeout applies to every
-rescore RPC. Query profiles report rows, logical bytes, mmap pages, and tasks.
+Exact rows are scheduled by 4 KiB page and scored on the processor lanes of
+`--rerank-parallel`: half the processors by default, at most 64 when set, and
+one pool for all the shards of a process. A request keeps one lane until its
+shard has its result and takes the lanes that are free for each piece of rows it
+scores, so a lone exact scan runs on all of them and several run side by side.
+How fast the caller reads does not matter: a scan never waits for it. The rows
+are then restored to request order. Each dot product retains scalar
+accumulation order, so parallel and serial score bits match. `--max-rerank-mib`
+(256 MiB by default) bounds logical FP32 row bytes before fan-out; the shard
+timeout applies to every rescore RPC. Query profiles report rows, logical
+bytes, mmap pages, and tasks.
 
 The configured file uses this strict shape (unknown keys are refused;
 `format_version = 1` files with points only still load):

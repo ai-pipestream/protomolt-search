@@ -80,15 +80,18 @@ impl GroupMount {
             .filter(|path| !path.components().any(|part| part == Component::ParentDir))
             .unwrap_or(Path::new(""));
         let point = root.join(self.point.strip_prefix("/").ok()?);
-        let file = match self.v2 {
-            true => "memory.max",
-            false => "memory.limit_in_bytes",
+        // Past `memory.high` a process is not killed, but held up on every
+        // allocation until it has given memory back.
+        let files: &[&str] = match self.v2 {
+            true => &["memory.max", "memory.high"],
+            false => &["memory.limit_in_bytes"],
         };
         // Version 2 writes `max` where there is no limit, which does not
         // parse; version 1 writes a number past any machine's memory.
         below
             .ancestors()
-            .filter_map(|path| std::fs::read_to_string(point.join(path).join(file)).ok())
+            .flat_map(|path| files.iter().map(move |file| path.join(file)))
+            .filter_map(|file| std::fs::read_to_string(point.join(file)).ok())
             .filter_map(|limit| limit.trim().parse().ok())
             .min()
     }

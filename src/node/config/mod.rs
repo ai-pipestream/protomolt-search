@@ -18,14 +18,20 @@ pub const MAX_RERANK_PARALLEL: usize = 64;
 /// heap store never reaches disk.
 pub const LAYOUT_MEMORY: &str = "memory";
 
+/// The lanes `--rerank-parallel` asks for: zero is half the processors.
 pub(in crate::node) fn resolved_rerank_parallel(configured: usize) -> usize {
     if configured == 0 {
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(4)
+        half_the_processors(std::thread::available_parallelism().map_or(1, usize::from))
     } else {
         configured.min(MAX_RERANK_PARALLEL)
     }
+}
+
+/// Half of the processors, rounded up, so at least one: the share that the
+/// quantized scans have as well ([`NodeConfig::scan_parallel`]). Many exact
+/// scans at once on every processor would leave those too few.
+pub(in crate::node) fn half_the_processors(processors: usize) -> usize {
+    processors.div_ceil(2)
 }
 
 /// How a node scans and whether it participates in floor sharing.
@@ -147,6 +153,9 @@ pub struct NodeConfig {
     /// Memory for keeping mapped images ready to scan. Every shard of a
     /// process is given the same one, so its limit covers them together.
     pub scan_memory: crate::vector::ScanMemory,
+    /// Memory for rows in no segment yet. Every shard of a process is given
+    /// the same one, so its limit covers them together.
+    pub write_memory: WriteMemory,
     /// On a segmented shard, seal the tail into a segment once it holds
     /// this many documents, so a bulk ingest stays bounded in heap
     /// without waiting for a flush. 0 seals only on flush.
@@ -181,10 +190,13 @@ pub struct NodeConfig {
     /// Concurrent batched scans (blocking threads). 0 sizes from the
     /// machine: half the available cores, at least one.
     pub scan_parallel: usize,
-    /// Bounded worker lanes for page-local FP32 candidate reranking. Zero
-    /// sizes from the machine, capped at four to avoid competing with vector
-    /// scans by default.
+    /// Processor lanes for exact FP32 scans and candidate reranking. Zero is
+    /// half the processors, rounded up. The shards of a process that ask for
+    /// the same number share one pool.
     pub rerank_parallel: usize,
+    /// The memory for stream results that clients have not read. Shards whose
+    /// configurations hold clones of one budget share it.
+    pub stream_backlog: crate::node::StreamBacklog,
     /// Optional index-generation cryptographic handshake verified at shard
     /// startup/bind and during ingest.
     pub turbo_handshake: Option<turbo_client::IndexGenerationHandshake>,
@@ -284,6 +296,7 @@ impl Default for NodeConfig {
             udp_hmac_key: None,
             vector_mmap: true,
             scan_memory: crate::vector::ScanMemory::default(),
+            write_memory: WriteMemory::default(),
             seal_tail_docs: 500_000,
             bigram_fields: Vec::new(),
             wal: false,
@@ -294,6 +307,7 @@ impl Default for NodeConfig {
             coalesce: true,
             scan_parallel: 0,
             rerank_parallel: 0,
+            stream_backlog: Default::default(),
             turbo_handshake: None,
             matryoshka_prefix_dims: Vec::new(),
             matryoshka_active_dim: None,

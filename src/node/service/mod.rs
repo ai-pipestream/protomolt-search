@@ -1,5 +1,6 @@
 //! Shard service state container, startup initialization, and runtime diagnostics.
 
+use crate::node::storage::TailSealer;
 use crate::node::*;
 
 mod attach;
@@ -38,8 +39,9 @@ pub struct NodeServiceImpl {
     /// Shared scan queue for coalesced searches; the scheduler task is
     /// spawned on first use (shared across service clones).
     pub(in crate::node) scan_jobs: Arc<std::sync::OnceLock<mpsc::Sender<ScanJob>>>,
-    /// Lane budget shared by every exact-rerank request on this node.
-    pub(in crate::node) rerank_slots: Arc<tokio::sync::Semaphore>,
+    /// The lanes exact FP32 scoring runs on, shared with the process's other
+    /// shards.
+    pub(in crate::node) exact_lanes: ExactLanes,
     /// UDP fast-lane registry: stream token -> that stream's monotone floor
     /// and advisory cancellation flag. Fed by [`Self::spawn_floor_listener`]
     /// and polled by the streaming scan before every chunk.
@@ -54,6 +56,8 @@ pub struct NodeServiceImpl {
     pub(crate) phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     /// Mutex serializing tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
+    /// Writes the tail out, over the same state and lock.
+    pub(in crate::node) sealer: Arc<TailSealer>,
     /// Single-compaction gate per shard; concurrent `CompactShard` calls refuse.
     pub(crate) compacting: Arc<std::sync::atomic::AtomicBool>,
     /// Notification fired after each flush so the node agent reports to the control plane.
@@ -147,39 +151,37 @@ impl NodeServiceImpl {
             .and_then(|wal| wal.kept_rows())
             .map_or_else(Default::default, |kept| kept.watch());
         let vocab = open_vocab(&config);
-        let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
+        let exact_lanes = ExactLanes::shared(resolved_rerank_parallel(config.rerank_parallel));
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
-        Ok(Self {
-            knobs,
+        let sealer = Arc::new(TailSealer {
             state: Arc::new(RwLock::new(ShardState {
                 index,
-                empty_image: Default::default(),
-                exact_vectors: None,
-                multi_res_vectors: Default::default(),
-                bm25: None,
-                live_docs: LiveDocs::default(),
                 wal,
-                parents: None,
                 mapped_binding,
                 vector_field: config.vector_field.clone(),
                 vector_embedding: config.vector_embedding.clone(),
                 stats_epoch: 1,
-                rows_revision: 0,
-                files_current: false,
-                stats_incarnation: Default::default(),
-                pending_compaction: None,
+                ..ShardState::default()
             })),
+            config: config.clone(),
+            seal_lock: Arc::default(),
+        });
+        config.write_memory.cover(&sealer);
+        Ok(Self {
+            knobs,
+            state: Arc::clone(&sealer.state),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
             ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
             stream_brings: fence::Brings::Other,
-            seal_lock: Arc::new(std::sync::Mutex::new(())),
+            seal_lock: Arc::clone(&sealer.seal_lock),
+            sealer,
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config,
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
-            rerank_slots: Arc::new(tokio::sync::Semaphore::new(rerank_parallel)),
+            exact_lanes,
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),

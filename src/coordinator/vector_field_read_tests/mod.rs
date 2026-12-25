@@ -7,6 +7,7 @@ use prost::Message;
 
 mod dense_policy_tests;
 mod hybrid_leg_tests;
+mod lane_tests;
 mod query_grant_tests;
 mod scan_tests;
 mod vector_read_tests;
@@ -24,6 +25,21 @@ fn node_rows(
 }
 fn node_rows_with_private_terms(
     offset: u64,
+    fingerprint_override: bool,
+    docs: u32,
+    rows: usize,
+    private_terms: u32,
+) -> Arc<crate::node::NodeServiceImpl> {
+    let config = crate::node::NodeConfig {
+        vector_field: "semantic".into(),
+        slot_offset: offset,
+        facet_fields: vec!["audience".into()],
+        ..crate::harness::stated_embedding("test-model", 16)
+    };
+    node_of(config, fingerprint_override, docs, rows, private_terms)
+}
+fn node_of(
+    node_config: crate::node::NodeConfig,
     fingerprint_override: bool,
     docs: u32,
     rows: usize,
@@ -52,7 +68,13 @@ fn node_rows_with_private_terms(
     }));
     for row in 0..docs {
         let count = if row == 0 { 1 } else { private_terms };
-        store.add_document(
+        let lineage = crate::postings::DocLineage {
+            parent_id: 1 + node_config.slot_offset + u64::from(row / 4),
+            group_id: 1,
+            span_start: row % 4,
+            span_end: row % 4 + 1,
+        };
+        store.add_document_with_lineage(
             row,
             vec!["word"; count as usize].join(" "),
             crate::postings::AnalyzedDoc::body(
@@ -63,6 +85,7 @@ fn node_rows_with_private_terms(
                 )],
                 count,
             ),
+            Some(lineage),
         );
         store.set_facet(0, row, if row == 0 { "public" } else { "private" });
     }
@@ -71,20 +94,12 @@ fn node_rows_with_private_terms(
     let mut index = crate::vector::VectorIndex::from_backend_config(16, &config).unwrap();
     index.add(&vectors, 16).unwrap();
     Arc::new(
-        crate::node::NodeServiceImpl::new(
-            Some(index),
-            crate::node::NodeConfig {
-                vector_field: "semantic".into(),
-                slot_offset: offset,
-                facet_fields: vec!["audience".into()],
-                ..crate::harness::stated_embedding("test-model", 16)
-            },
-        )
-        .with_bm25(Some(crate::node::Bm25Shard::Building(store)))
-        .with_exact_vectors(Some(
-            crate::exact_vectors::ExactVectorStore::from_values(16, vectors).unwrap(),
-        ))
-        .unwrap(),
+        crate::node::NodeServiceImpl::new(Some(index), node_config)
+            .with_bm25(Some(crate::node::Bm25Shard::Building(store)))
+            .with_exact_vectors(Some(
+                crate::exact_vectors::ExactVectorStore::from_values(16, vectors).unwrap(),
+            ))
+            .unwrap(),
     )
 }
 fn access(field: &str, action: FieldAction) -> AccessDecision {
