@@ -102,6 +102,8 @@ impl ReplicaWriter {
         self.require_keyed(&add.stable_routing_keys, rows, "vector")?;
         let tip = self.vector_tip();
         if !Self::admit(add.first_id, rows, tip, "vector")? {
+            // An earlier attempt may have stopped before it sealed them.
+            self.unsealed_vectors = true;
             return Ok(());
         }
         let requests = if add.stable_routing_keys.is_empty() {
@@ -219,12 +221,12 @@ impl ReplicaWriter {
     }
 
     /// The row of the replica's next document, as far as its documents tell.
-    fn document_tip(&self) -> u64 {
+    pub(super) fn document_tip(&self) -> u64 {
         self.target.slot_offset + self.target.document_slots
     }
 
     /// The row of the replica's next vector.
-    fn vector_tip(&self) -> u64 {
+    pub(super) fn vector_tip(&self) -> u64 {
         self.target.slot_offset + self.target.num_vectors
     }
 
@@ -257,6 +259,7 @@ impl ReplicaWriter {
                     .await
             }
             Held::Vectors(run) => {
+                self.unsealed_vectors = true;
                 let request = keyed_stream(run.requests, &run.keys)?;
                 let response = self.add_vectors(request).await?;
                 if response.first_id != run.first_id || response.added != run.rows {

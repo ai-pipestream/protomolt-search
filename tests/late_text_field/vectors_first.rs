@@ -167,7 +167,7 @@ async fn a_compaction_by_a_column_keeps_the_order_of_the_rows_without_a_value() 
 }
 
 /// A primary and its replica, both calibrated, and where the replica starts.
-async fn pair(directory: &Path) -> ([Client; 2], ReplicaCursor) {
+pub(super) async fn pair(directory: &Path) -> ([Client; 2], ReplicaCursor) {
     let served = [directory.join("primary"), directory.join("replica")];
     let [(primary, mut source), (replica, mut copy)] = [
         serve_config(keeps_layers(&served[0], true)).await,

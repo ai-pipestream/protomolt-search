@@ -12,6 +12,7 @@ use crate::pb::{
 
 use super::batch::Held;
 use super::binding::apply_logged_binding;
+use super::undecided::{Undecided, MAX_BYTES};
 use super::{client, to_replica, ReplicaCursor};
 
 /// The primary's counts at the end of the exported prefix.
@@ -51,10 +52,21 @@ pub(super) struct ReplicaWriter {
     /// Whether the replica may hold a document of this catch-up that is not
     /// in a segment yet.
     pub(super) unsealed_documents: bool,
+    /// The same for a vector.
+    pub(super) unsealed_vectors: bool,
+    pub(super) undecided: Undecided,
 }
 
 /// Bring one replica to the primary's current durable WAL high watermark.
 pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
+    sync_within(cursor, MAX_BYTES).await
+}
+
+/// [`sync_once`] with at most `undecided` bytes of records that wait.
+pub(super) async fn sync_within(
+    cursor: &ReplicaCursor,
+    undecided: usize,
+) -> Result<ReplicaCursor, String> {
     let mut primary = client(&cursor.primary)?;
     let mut replica = client(&cursor.replica)?;
     let source = primary
@@ -105,6 +117,8 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         requires_flush: false,
         held: Held::Nothing,
         unsealed_documents: false,
+        unsealed_vectors: false,
+        undecided: Undecided::within(undecided),
     };
     let (high_watermark, prefix) = writer
         .apply_stream(stream, generation, cursor.clock)
@@ -152,16 +166,17 @@ impl ReplicaWriter {
             }
             let record = WalRecord::decode(frame.record.as_slice())
                 .map_err(|error| format!("decode WAL record: {error}"))?;
-            self.apply(record).await?;
+            self.take(record).await?;
         }
         let Some(prefix) = prefix else {
             return Err("primary WAL stream ended without completion".to_string());
         };
+        self.documents_are_alone().await?;
         self.send_held().await?;
         Ok((high_watermark, prefix))
     }
 
-    async fn apply(&mut self, record: WalRecord) -> Result<(), String> {
+    pub(super) async fn apply(&mut self, record: WalRecord) -> Result<(), String> {
         self.requires_flush |= matches!(
             record.op.as_ref(),
             Some(
@@ -235,6 +250,7 @@ impl ReplicaWriter {
             return Err("replica did not persist the WAL prefix (Flush.written=false)".into());
         }
         self.unsealed_documents = false;
+        self.unsealed_vectors = false;
         Ok(())
     }
 

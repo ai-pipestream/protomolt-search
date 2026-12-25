@@ -34,6 +34,9 @@ mod restore_tests;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod undecided;
+#[cfg(test)]
+mod undecided_tests;
 
 use std::path::{Path, PathBuf};
 

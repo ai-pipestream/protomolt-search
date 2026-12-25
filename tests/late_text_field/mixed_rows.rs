@@ -3,9 +3,10 @@
 //! last ones were sealed before their vectors came.
 
 use super::vectors_first::{
-    delete, in_order, keeps_layers, row, sealed, shard_to_compact, write_rows, Row,
+    delete, in_order, keeps_layers, pair, row, sealed, shard_to_compact, write_rows, Row,
 };
 use super::*;
+use pipestream_search::replication::sync_once;
 
 /// The row at `at` with its document and no vector.
 fn document_alone(at: usize) -> Row {
@@ -102,5 +103,47 @@ async fn a_failed_compaction_leaves_nothing_in_the_way_of_the_next() {
         write_rows(&mut shard, 2, &[true]).await;
         compact(&mut shard, "year", 256).await.unwrap();
         assert_eq!(sealed(&directory), [row(2, true), row(1, false)]);
+    }
+}
+
+/// A replica that starts from nothing, from the log as it was written and
+/// from the one that a compaction wrote anew, and one that catches up after
+/// every flush of the source.
+#[tokio::test]
+async fn a_new_replica_catches_up_over_every_kind_of_row() {
+    for how in ["written", "compacted", "every flush"] {
+        let directory = directory("mixed-replicated");
+        let ([mut source, mut copy], mut cursor) = pair(&directory).await;
+        write_rows(&mut source, 0, &[false, false, true, true]).await;
+        if how == "every flush" {
+            cursor = sync_once(&cursor).await.unwrap();
+        }
+        for at in [4, 5] {
+            write_document(&mut source, at, true).await;
+        }
+        flush(&mut source).await;
+        delete(&mut source, 1).await;
+        if how == "compacted" {
+            compact(&mut source, "", 256).await.unwrap();
+        }
+        let synced = sync_once(&cursor).await;
+        cursor = synced.unwrap_or_else(|refused| panic!("{how}: {refused}"));
+        let replica = directory.join("replica");
+        assert_eq!(
+            sealed(&replica),
+            sealed(&directory.join("primary")),
+            "{how}"
+        );
+        assert_eq!(rows(&mut copy).await, rows(&mut source).await, "{how}");
+        assert_eq!(sync_once(&cursor).await.unwrap(), cursor, "{how}");
+
+        write_document(&mut source, 6, true).await;
+        flush(&mut source).await;
+        sync_once(&cursor).await.unwrap();
+        assert_eq!(
+            sealed(&replica),
+            sealed(&directory.join("primary")),
+            "{how}"
+        );
     }
 }
