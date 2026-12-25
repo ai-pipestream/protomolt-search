@@ -229,6 +229,7 @@ fn fleet_routes() -> (
                 replica: shard.replica.clone(),
                 hash_range: Some((lo, hi)),
                 placement: shard.placement.map(|code| code as i64),
+                slot_offset: shard.slot_offset,
             });
         }
     }

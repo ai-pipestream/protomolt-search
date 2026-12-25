@@ -109,6 +109,7 @@ fn complete_state() -> StoredState {
         replica: replica.map(str::to_owned),
         hash_lo: lo,
         hash_hi: hi,
+        slot_offset: Some(1 << 20),
     };
     StoredState {
         format: 1,

@@ -83,6 +83,7 @@ mod vector_fanout;
 #[cfg(test)]
 mod vector_field_read_tests;
 mod vector_rows;
+mod written_shards;
 
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
@@ -378,6 +379,9 @@ pub struct CoordinatorServiceImpl {
     /// Inclusive stable-key ranges parallel to `node_addrs`. Empty for the
     /// legacy explicitly addressed topology.
     hash_ranges: Vec<Option<(u64, u64)>>,
+    /// Each shard's first id as the map states it, parallel to `node_addrs`;
+    /// empty when nothing states them.
+    slot_offsets: Vec<Option<u64>>,
     /// Placement codes parallel to `node_addrs` and their validated tree
     /// (`Empty` and `None` when unplaced).
     placement_codes: Vec<Option<i64>>,

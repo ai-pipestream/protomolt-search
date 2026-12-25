@@ -138,7 +138,7 @@ pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<
     let children = state.children.iter().map(|child| ShardMapShard {
         addr: child.addr.clone(),
         replica: child.replica.clone(),
-        slot_offset: child.slot_offset,
+        slot_offset: Some(child.slot_offset),
         slot_limit: None,
         hash_lo: Some(child.hash_lo),
         hash_hi: Some(child.hash_hi),
@@ -147,6 +147,13 @@ pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<
     let mut map = live.clone();
     map.generation = state.new_topology_generation;
     map.shards.splice(index..=index, children);
+    if let Some(shard) = map.shards.iter().find(|shard| shard.slot_offset.is_none()) {
+        return Err(format!(
+            "the live shard map states no slot_offset for the shard at {}; routed writes are \
+             checked against it, so add the node's before the cutover",
+            shard.addr
+        ));
+    }
     crate::coordinator::check_shard_map(&map).map_err(|error| {
         format!("the shard map with the children in it is not one the coordinator serves: {error}")
     })?;
@@ -169,6 +176,7 @@ async fn publish(
             hash_hi: shard.hash_hi.unwrap_or_default(),
             has_placement: shard.placement.is_some(),
             placement: shard.placement.unwrap_or_default(),
+            slot_offset: shard.slot_offset,
         })
         .collect();
     let published = control

@@ -87,6 +87,7 @@ async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() 
         source,
         source_hash_lo: 0,
         source_hash_hi: u64::MAX,
+        source_slot_offset: None,
         source_wal_generation,
         source_clock: 0,
         old_topology_generation: 1,

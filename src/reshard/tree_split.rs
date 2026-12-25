@@ -225,7 +225,7 @@ pub fn tree_shard_map_toml(
             .map(|(image, child)| crate::config::ShardMapShard {
                 addr: "TODO".to_string(),
                 replica: None,
-                slot_offset: image.slot_offset,
+                slot_offset: Some(image.slot_offset),
                 slot_limit: None,
                 hash_lo: Some(image.hash_lo),
                 hash_hi: Some(image.hash_hi),

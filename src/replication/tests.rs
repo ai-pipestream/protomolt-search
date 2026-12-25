@@ -27,6 +27,7 @@ fn state(source: (u64, u64), children: &[(u64, u64)]) -> LiveReshardState {
         source: "http://source:1".to_string(),
         source_hash_lo: source.0,
         source_hash_hi: source.1,
+        source_slot_offset: None,
         source_wal_generation: 1,
         source_clock: 0,
         old_topology_generation: 7,
@@ -111,11 +112,16 @@ fn children_that_do_not_tile_the_source_range_refuse() {
     }
 }
 
-fn shard(addr: &str, range: Option<(u64, u64)>, placement: Option<u64>) -> ShardMapShard {
+fn shard(
+    addr: &str,
+    slot_offset: u64,
+    range: Option<(u64, u64)>,
+    placement: Option<u64>,
+) -> ShardMapShard {
     ShardMapShard {
         addr: addr.to_string(),
         replica: None,
-        slot_offset: 0,
+        slot_offset: Some(slot_offset),
         slot_limit: None,
         hash_lo: range.map(|range| range.0),
         hash_hi: range.map(|range| range.1),
@@ -150,10 +156,10 @@ fn live_map() -> ShardMap {
     ShardMap {
         generation: 7,
         shards: vec![
-            shard("http://low:1", Some((0, 99)), Some(old)),
-            shard("source:1", Some((100, 199)), Some(old)),
-            shard("http://high:1", Some((200, u64::MAX)), Some(old)),
-            shard("http://other:1", Some((0, u64::MAX)), Some(rest)),
+            shard("http://low:1", 1_000, Some((0, 99)), Some(old)),
+            shard("source:1", 2_000, Some((100, 199)), Some(old)),
+            shard("http://high:1", 3_000, Some((200, u64::MAX)), Some(old)),
+            shard("http://other:1", 4_000, Some((0, u64::MAX)), Some(rest)),
         ],
         placement: Some(tree()),
         derived: vec![DerivedColumnConfig {
@@ -209,7 +215,7 @@ fn the_children_take_the_sources_entry_and_the_rest_of_the_map_is_kept() {
     );
     assert_eq!(
         (map.shards[1].slot_offset, map.shards[2].slot_offset),
-        (150, 100)
+        (Some(150), Some(100))
     );
 }
 
@@ -225,11 +231,14 @@ fn a_live_map_the_children_cannot_enter_refuses() {
     resized.shards[1].hash_hi = Some(198);
     let mut unranged = live_map();
     (unranged.shards[1].hash_lo, unranged.shards[1].hash_hi) = (None, None);
+    let mut unnamed = live_map();
+    unnamed.shards[2].slot_offset = None;
     for (live, cause) in [
         (stale, "is at generation 6"),
         (moved, "has no shard at the source http://source:1"),
         (resized, "the range 100..=198"),
         (unranged, "no hash range"),
+        (unnamed, "no slot_offset for the shard at http://high:1"),
     ] {
         let error = children_map(&live, &state((100, 199), &[(100, 149), (150, 199)]))
             .expect_err("the map does not hold the source as recorded");
@@ -238,8 +247,9 @@ fn a_live_map_the_children_cannot_enter_refuses() {
 }
 
 /// The children enter a map that other shards already serve from, so a
-/// child that names a sibling's endpoint is refused with the rest of what
-/// the coordinator would refuse, before the map is written anywhere.
+/// child that names a sibling's endpoint or first id is refused with the
+/// rest of what the coordinator would refuse, before the map is written
+/// anywhere.
 #[test]
 fn children_the_coordinator_would_not_serve_next_to_the_siblings_refuse() {
     let reshard = || state((100, 199), &[(100, 149), (150, 199)]);
@@ -249,6 +259,8 @@ fn children_the_coordinator_would_not_serve_next_to_the_siblings_refuse() {
     replica_at_a_sibling.children[1].replica = Some("http://other:1".to_string());
     let mut twins = reshard();
     twins.children[1].addr = twins.children[0].addr.clone();
+    let mut at_a_siblings_id = reshard();
+    at_a_siblings_id.children[0].slot_offset = 1_000;
     for (state, cause) in [
         (at_a_sibling, "duplicate topology endpoint \"http://low:1\""),
         (
@@ -256,6 +268,7 @@ fn children_the_coordinator_would_not_serve_next_to_the_siblings_refuse() {
             "duplicate topology endpoint \"http://other:1\"",
         ),
         (twins, "duplicate topology endpoint \"http://child-0:1\""),
+        (at_a_siblings_id, "both start at id 1000"),
     ] {
         let error =
             children_map(&live_map(), &state).expect_err("the coordinator would refuse this map");

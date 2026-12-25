@@ -563,6 +563,11 @@ service SearchService {
   // and forwards one ordinary IngestMapped stream per owning shard. A write
   // must name the exact generation it was planned against; zero is refused.
   // This prevents an automatic retry from silently crossing a reshard cutover.
+  //
+  // The topology must state the first id of every shard, FAILED_PRECONDITION
+  // otherwise. Each call to a shard names the shard it is meant for
+  // (ShardIdentity). If any primary is another shard, or does not check, the
+  // whole write is refused before a document is sent.
   rpc RoutedIngestMapped(stream RoutedIngestMappedRequest) returns (RoutedIngestMappedResponse);
 
   // Control-plane cutover handshake. Freeze waits for every routed write in
@@ -1355,6 +1360,22 @@ message CompactShardResponse {
   string partition_column = 14;
 }
 
+// One shard: the one a call is meant for, or the one a node is. A shard's
+// primary and its replica are the same one, and no two shards are.
+//
+// A caller that means one shard names it in the metadata entry
+// `x-protomolt-shard-bin`, which holds this message. A node that is another
+// shard refuses the call with UNAVAILABLE before it reads or stores anything,
+// so a wrong address in a shard map or a reused port cannot put a document
+// into the wrong shard. A call that names none is for the node at that
+// address, whichever shard it is.
+message ShardIdentity {
+  // The collection the shard belongs to; empty for the unnamed dataset.
+  string collection = 1;
+  // The first id the shard gives out.
+  uint64 slot_offset = 2;
+}
+
 // One shard's liveness and shape.
 message HealthResponse {
   // Vectors resident in the vector index (0 for an empty shard).
@@ -1414,6 +1435,10 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The shard this node is. A node that states it refuses every call that
+  // names another one (ShardIdentity). Absent from a relay, and from a node
+  // that does not check: nothing is copied to or from that one.
+  ShardIdentity shard = 28;
 }
 
 message ClusterHealthRequest {
@@ -2237,6 +2262,10 @@ message GetVectorBackendResponse {
   // library-embedded node that states none; a dense quality profile or
   // execution policy is then refused.
   VectorEmbedding vector_embedding = 12;
+  // The shard this node is. A node that states it refuses every call that
+  // names another one (ShardIdentity). Absent from a relay, and from a node
+  // that does not check: no routed write goes to that one.
+  ShardIdentity shard = 13;
 }
 
 message ConfigureVectorBackendRequest {
@@ -7545,6 +7574,10 @@ message PublishedTopologyShard {
   // The placement code this shard serves, when the map has a tree.
   bool has_placement = 5;
   uint64 placement = 6;
+  // The first id of the shard. PublishTopology requires it: a routed write
+  // goes to a node only if that is the node's first id too (ShardIdentity).
+  // Absent from a plan whose topology was stored without it.
+  optional uint64 slot_offset = 7;
 }
 
 message PublishTopologyRequest {

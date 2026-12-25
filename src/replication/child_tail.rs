@@ -11,14 +11,16 @@
 
 use std::collections::VecDeque;
 
-use tonic::transport::Channel;
-
-use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::LoggedBinding;
-use crate::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthResponse};
+use crate::pb::{
+    AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthRequest, HealthResponse,
+    ShardIdentity,
+};
 
 use super::binding::apply_logged_binding;
-use super::{client, health_of, keyed_request, require_fresh_ingest_replay, LiveChild};
+use super::{
+    health_of, keyed_request, require_fresh_ingest_replay, shard_client, LiveChild, ShardClient,
+};
 
 /// The most rows without a document that are held back for one child. A
 /// longer run of them costs the child one segment more.
@@ -52,7 +54,7 @@ enum Unsealed {
 }
 
 pub(super) struct ChildTail {
-    client: NodeServiceClient<Channel>,
+    client: ShardClient,
     addr: String,
     /// The rows passed so far: the slot of the next one.
     rows: u64,
@@ -76,10 +78,16 @@ pub(super) struct ChildTail {
 }
 
 impl ChildTail {
-    /// Connect to `child` at the point its state records. Every row was
-    /// whole there, so the larger of its two counts is the number of rows.
-    pub(super) async fn open(child: &LiveChild) -> Result<Self, String> {
+    /// Connect to `child`, a shard of the source's `collection`, at the point
+    /// its state records. Every row was whole there, so the larger of its two
+    /// counts is the number of rows.
+    pub(super) async fn open(child: &LiveChild, collection: &str) -> Result<Self, String> {
         let health = health_of(&child.addr, "child").await?;
+        let shard = ShardIdentity {
+            collection: collection.to_string(),
+            slot_offset: child.slot_offset,
+        };
+        let client = shard_client(&child.addr, &health, &shard)?;
         let vectors = child.base_vectors + child.applied_vectors;
         let documents = child.base_document_slots + child.applied_documents;
         if health.num_vectors < vectors || health.document_slots < documents {
@@ -89,7 +97,7 @@ impl ChildTail {
             ));
         }
         Ok(Self {
-            client: client(&child.addr)?,
+            client,
             addr: child.addr.clone(),
             rows: child.rows(),
             held_rows: health.num_vectors.max(health.document_slots),
@@ -282,7 +290,11 @@ impl ChildTail {
 
     /// The child's health, held to the rows of the log.
     pub(super) async fn verified_health(&self) -> Result<HealthResponse, String> {
-        let health = health_of(&self.addr, "live child").await?;
+        let mut client = self.client.clone();
+        let health = client.health(HealthRequest {}).await;
+        let health = health
+            .map_err(|error| format!("live child health {}: {error}", self.addr))?
+            .into_inner();
         let (vectors, documents) = self.tips();
         if (health.num_vectors, health.document_slots) != (vectors, documents) {
             return Err(format!(

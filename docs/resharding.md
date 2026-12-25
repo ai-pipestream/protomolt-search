@@ -204,6 +204,21 @@ query keeps the old snapshot, and every public `Query` response reports the
 generation it served. A client may require an exact generation and receives a
 precondition failure rather than silently crossing a cutover.
 
+A shard is its collection and its first id. The map says which shard an
+address is meant to be, and every call that writes to a shard or copies its
+log names the shard in the `x-protomolt-shard-bin` metadata entry (a
+`ShardIdentity`). A node that is another shard refuses the call with
+`UNAVAILABLE` before it reads or stores anything, so an address that was
+reused, or mistyped in the map, cannot put rows in the wrong shard. Routed
+ingest therefore needs `slot_offset` on every map entry and refuses with
+`FAILED_PRECONDITION` without it: the id a node reports for itself is no
+stand-in, because the wrong node reports one too. A map with two shards at
+one first id is refused as a whole.
+
+First ids may change with a reshard or a rebuild. The map that states the new
+ones is a new generation; writes to it reach the new shard, and a node that
+still has the old ids at that address refuses them.
+
 Routed ingest requires the old generation explicitly. Final cutover takes a
 write barrier only on that routed ingest RPC, catches children through the
 parent's last durable clock, verifies counts and scoring identity, writes the
@@ -383,9 +398,15 @@ ranges, or mismatched scoring fingerprints fail loudly.
    ```bash
    cargo run --release --example reshard -- \
      --log=/data/source.tv.wal --split=2 --stable-routing \
-     --out-dir=/data/next --slot-base=0 --slot-stride=25000000 \
+     --out-dir=/data/next --slot-base=25000000 --slot-stride=25000000 \
      --analysis-addr=http://analysis:50051
    ```
+
+   Give the children ids that no shard of the live map uses, here the ones
+   above a source that starts at 0. Source and children serve side by side
+   until the cutover, and the first id is what tells them apart. A child
+   that would start at the source's first id is refused before the log is
+   replayed.
 
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
@@ -421,6 +442,12 @@ ranges, or mismatched scoring fingerprints fail loudly.
    old generation and the source's hash range from it, and the children must
    tile that range.
 
+   `init` also records the source's first id, and refuses a child address at
+   which another shard answers. Every round names the source and the children
+   in each call. When another node has taken one of the addresses, or the node
+   there does not say which shard it is because its build is older, the round
+   stops with an error, and nothing is recorded past the last whole round.
+
    A child gets whole rows. The document of a row waits for its vector until
    the source has sealed it without one, so a round that ends while a writer
    is between the two records the point before that row, and the next round
@@ -436,9 +463,9 @@ ranges, or mismatched scoring fingerprints fail loudly.
    source's entry (every other shard, the placement tree and the derived
    columns stay as they are), publishes generation 8, and releases writes. A
    live map that is missing, is not at generation 7, does not hold the
-   source at the range `init` recorded, or that the coordinator would not
-   serve with the children in it (a child at another shard's address, for
-   one) refuses before anything is frozen. The freeze does not reach a
+   source at the range `init` recorded, lacks a shard's `slot_offset`, or
+   that the coordinator would not serve with the children in it (a child at
+   another shard's address, for one) refuses before anything is frozen. The freeze does not reach a
    client that writes to the source node itself. When such a write lands
    after the final prefix was read, the cutover refuses, releases the freeze
    and keeps generation 7; stop that client and cut over again:

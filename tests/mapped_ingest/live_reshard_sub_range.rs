@@ -105,8 +105,11 @@ fn live_map(sibling: &str, source: &str) -> ShardMap {
     }
 }
 
-/// `(addr, slot_offset, hash_lo, hash_hi)` per entry, in map order.
-fn entries(map: &ShardMap) -> Vec<(String, u64, Option<u64>, Option<u64>)> {
+/// `(addr, slot_offset, hash_lo, hash_hi)` of a shard map entry.
+type Entry = (String, Option<u64>, Option<u64>, Option<u64>);
+
+/// Every entry, in map order.
+fn entries(map: &ShardMap) -> Vec<Entry> {
     map.shards
         .iter()
         .map(|shard| {
@@ -205,7 +208,7 @@ async fn live_reshard_of_one_shard_of_two_keeps_the_sibling_and_the_derived_colu
     assert_eq!(published.derived, before.derived);
     let child = |i: usize| {
         let (lo, hi) = CHILD_RANGES[i];
-        let slot_offset = CHILD_SLOT_OFFSETS[i];
+        let slot_offset = Some(CHILD_SLOT_OFFSETS[i]);
         (
             done.children[i].addr.clone(),
             slot_offset,

@@ -329,7 +329,11 @@ and re-sends its completion, which the plane acknowledges):
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under
    continuous ingest never is — give a bound there). Ready is reported
-   then.
+   then. Both ends must be the same shard, by collection and first id.
+   Every call names it, and a node that is another shard, or that does
+   not say which one it is, ends the catch-up before a record is read
+   from it or written to it (`docs/resharding.md`, "Hot shard map and
+   write barrier").
 4. Complete: sync once more, compare the copy's rows and tombstones to
    the source's live health — a source that moved is synced again before
    anything is sent — and `CompletePlacementAction` with the copy's
@@ -406,7 +410,8 @@ the same split:
      for it and start the agent again. The step refuses a shard with no
      record, a limit at or below its offset, and a change to a limit
      already stated. There is no automatic default.
-   - A shard map entry: `slot_limit`, beside `slot_offset`.
+   - A shard map entry: `slot_limit`, beside `slot_offset`. A limit
+     without the offset is refused.
 
    Startup and the plane's `ReportShard` both fail a limit at or below
    the shard's offset, or below the ids it already holds. Health and

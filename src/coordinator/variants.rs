@@ -63,17 +63,23 @@ pub(super) fn variant_text(variant: &crate::pb::SearchVariant) -> &str {
 
 impl CoordinatorServiceImpl {
     /// Broadcast one vector backend configuration to every configured shard
-    /// node, reporting per-node outcomes rather than failing fast.
+    /// node, reporting per-node outcomes rather than failing fast. A shard
+    /// whose first id the map states is named, so that no other shard at its
+    /// address is configured.
     pub async fn fanout_vector_backend(
         &self,
         req: &BroadcastVectorBackendRequest,
     ) -> Vec<VectorBackendApplyResult> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for node in &self.node_addrs {
+        for (shard, node) in self.node_addrs.iter().enumerate() {
             let node = node.clone();
             let request = ConfigureVectorBackendRequest {
                 dim: req.dim,
                 config: req.config.clone(),
+            };
+            let request = match self.shard_name(shard) {
+                Some(meant) => crate::shard_name::meant_for(&meant, request),
+                None => Request::new(request),
             };
             let client = self.node_client(&node);
             tasks.push(tokio::spawn(async move {

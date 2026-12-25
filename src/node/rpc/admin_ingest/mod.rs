@@ -106,6 +106,7 @@ impl NodeServiceImpl {
             wal_high_watermark,
             wal_clocked,
             document_slots,
+            shard: Some(self.shard_identity()),
         }))
     }
 
@@ -136,6 +137,7 @@ impl NodeServiceImpl {
                 stats_incarnation,
                 leaf_shards: 1,
                 vector_embedding,
+                shard: Some(self.shard_identity()),
             }));
         };
         let config = index
@@ -153,6 +155,7 @@ impl NodeServiceImpl {
             stats_incarnation,
             leaf_shards: 1,
             vector_embedding,
+            shard: Some(self.shard_identity()),
         }))
     }
 

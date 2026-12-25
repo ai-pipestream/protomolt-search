@@ -1263,13 +1263,16 @@ matching `[[shards]]` node config blocks. Invariants, enforced hard:
 - **Ids are generation-scoped.** Children re-assign dense local slots in
   original id order and take their slot base from the new shard map
   (stride 25M by default, matching deploy/court-e2e); parent ids never
-  leak into a child.
+  leak into a child. Under `--stable-routing`, where the parent goes on
+  serving, no child may start at the parent's first id.
 - **The shard map is the id-to-shard authority.** `--shard-map=<file>`
   (`PIPESTREAM_SEARCH_SHARD_MAP`) on the coordinator replaces `--nodes` (passing
   both is an error): `generation = N` plus `[[shards]]` with `addr`,
   an optional `replica` (failover and hedged retries; see
   "Operability"), `slot_offset`, and the child's `hash_lo`/`hash_hi`
-  range. The coordinator logs the generation at startup; plain `--nodes`
+  range. Routed writes need the `slot_offset` of every entry: the
+  coordinator names the shard it means by it, and a node that is another
+  shard refuses the write. The coordinator logs the generation at startup; plain `--nodes`
   keeps working as the implicit generation 0.
 
 `--stable-routing` is the hitless 1→N baseline for a source that covers the

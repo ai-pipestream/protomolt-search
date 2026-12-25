@@ -67,6 +67,19 @@ hashes each document's stable key into one topology generation and forwards one
 ordinary stream per owning shard. The generation must be named explicitly; zero
 is rejected, so an automatic retry cannot cross a reshard cutover.
 
+The shard map must state `slot_offset`, the first global id, for every shard.
+The coordinator asks each address which shard it is before it sends a
+document, and names the shard again in each stream, so a node that is another
+shard stores nothing. A write is refused:
+
+- with `FAILED_PRECONDITION` when the map leaves out a first id, or when a
+  node does not say which shard it is (a relay, or an older build);
+- with `UNAVAILABLE` when another shard answers at a shard's address. The
+  message names the shard, its address, and what the node there is.
+
+A direct `IngestMapped`, `AddDocuments` or `AddVectors` call to a node names
+no shard and goes to the node that answers.
+
 - Under a placement tree (`docs/placement.md`, predicate partitioning: the
   partition function is a filter-dialect predicate) the coordinator first evaluates
   the tree over the document's own columns, first match per level and the

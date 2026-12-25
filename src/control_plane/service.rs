@@ -110,7 +110,9 @@ impl ClusterControlService {
         }
         let current = coordinator.current_topology_generation();
         if generation == current {
-            if routes == coordinator.current_topology_routes() {
+            let live = coordinator.current_topology_routes();
+            let mut pairs = routes.iter().zip(&live);
+            if routes.len() == live.len() && pairs.all(|(stored, live)| stored.agrees_with(live)) {
                 return Ok(());
             }
             return Err(Status::failed_precondition(format!(

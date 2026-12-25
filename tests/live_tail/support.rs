@@ -322,7 +322,7 @@ pub async fn serve_coordinator(source: &str, root: &Path) -> (String, PathBuf) {
         shards: vec![ShardMapShard {
             addr: source.to_string(),
             replica: None,
-            slot_offset: 0,
+            slot_offset: Some(0),
             slot_limit: None,
             hash_lo: Some(0),
             hash_hi: Some(u64::MAX),

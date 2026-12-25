@@ -38,6 +38,7 @@ impl DurableControlPlane {
                 replica,
                 hash_lo: primary.hash_lo,
                 hash_hi: primary.hash_hi,
+                slot_offset: Some(primary.slot_offset),
             });
         }
         routes.sort_by_key(|route| route.hash_lo);

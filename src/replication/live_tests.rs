@@ -36,7 +36,11 @@ async fn round(
     records: Vec<wal_record::Op>,
     rows: u64,
 ) -> Result<LiveReshardState, String> {
-    let mut tail = LiveTail::open(state).await?;
+    let source = ShardIdentity {
+        collection: String::new(),
+        slot_offset: 0,
+    };
+    let mut tail = LiveTail::open(state, &source).await?;
     let mut clock = state.source_clock;
     for op in records {
         clock += 1;

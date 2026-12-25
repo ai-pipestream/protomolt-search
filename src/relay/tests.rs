@@ -57,6 +57,7 @@ fn fixed_relay() -> RelayService {
             replica: None,
             hash_range: None,
             placement: None,
+            slot_offset: None,
         })
         .collect();
     let map = MapSnapshot {

@@ -35,6 +35,7 @@ impl DurableControlPlane {
                     replica: route.replica.clone(),
                     hash_range: Some((route.hash_lo, route.hash_hi)),
                     placement: None,
+                    slot_offset: route.slot_offset,
                 })
                 .collect(),
         )
@@ -73,6 +74,7 @@ impl DurableControlPlane {
                     hash_hi: route.hash_hi,
                     has_placement: false,
                     placement: 0,
+                    slot_offset: route.slot_offset,
                 })
                 .collect(),
         }

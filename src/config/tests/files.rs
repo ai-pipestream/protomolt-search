@@ -304,7 +304,7 @@ slot_offset = 25000000
     let map = cfg.shard_map.expect("shard map parsed");
     assert_eq!(map.generation, 7);
     assert_eq!(map.shards.len(), 2);
-    assert_eq!(map.shards[1].slot_offset, 25_000_000);
+    assert_eq!(map.shards[1].slot_offset, Some(25_000_000));
     assert_eq!(map.shards[1].hash_lo, None);
     assert_eq!(
         cfg.node_addrs,

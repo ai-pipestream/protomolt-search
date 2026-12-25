@@ -119,6 +119,11 @@ pub(super) struct StoredRoute {
     pub(super) replica: Option<String>,
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
+    /// The shard's first id. A route stored before it was recorded lacks it,
+    /// and so differs from the one its shard's report asks for: the next
+    /// reconciliation publishes the route with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) slot_offset: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

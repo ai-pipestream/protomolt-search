@@ -1,8 +1,6 @@
 //! A logged mapped binding applied to a receiver of the source's log.
 
-use tonic::transport::Channel;
-
-use crate::pb::node_service_client::NodeServiceClient;
+use super::ShardClient;
 use crate::pb::wal::LoggedBinding;
 use crate::pb::{ApplyWalBindingRequest, ApplyWalBindingResponse};
 
@@ -11,7 +9,7 @@ use crate::pb::{ApplyWalBindingRequest, ApplyWalBindingResponse};
 /// receiver already bound to exactly this mapping acknowledges it again,
 /// so a retry is safe.
 pub(super) async fn apply_logged_binding(
-    client: &mut NodeServiceClient<Channel>,
+    client: &mut ShardClient,
     binding: &LoggedBinding,
     receiver: &str,
 ) -> Result<(), String> {

@@ -1,18 +1,15 @@
 //! One replica brought to its primary's durable WAL high watermark.
 
-use prost::Message;
-use tonic::transport::Channel;
-
-use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::{wal_record, WalRecord};
 use crate::pb::{
     CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest, HealthRequest, HealthResponse,
-    ReadWalRequest, ReadWalResponse,
+    ReadWalRequest, ReadWalResponse, ShardIdentity,
 };
+use prost::Message;
 
 use super::batch::Held;
 use super::binding::apply_logged_binding;
-use super::{client, ReplicaCursor};
+use super::{health_of, shard_client, ReplicaCursor, ShardClient};
 
 /// The primary's counts at the end of the exported prefix.
 struct PrefixHealth {
@@ -40,7 +37,7 @@ impl PrefixHealth {
 /// The replica a catch-up writes to, with its append tips as they move.
 /// The tips count every admitted row, held or sent.
 pub(super) struct ReplicaWriter {
-    pub(super) client: NodeServiceClient<Channel>,
+    pub(super) client: ShardClient,
     pub(super) target: HealthResponse,
     /// An earlier attempt may have applied a record but failed before
     /// flushing or acknowledging it. In-memory tips and already_bound do
@@ -52,13 +49,7 @@ pub(super) struct ReplicaWriter {
 
 /// Bring one replica to the primary's current durable WAL high watermark.
 pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
-    let mut primary = client(&cursor.primary)?;
-    let mut replica = client(&cursor.replica)?;
-    let source = primary
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("primary health {}: {error}", cursor.primary))?
-        .into_inner();
+    let source = health_of(&cursor.primary, "primary").await?;
     if !source.wal_clocked {
         return Err(format!(
             "primary {} has no fully clocked WAL generation",
@@ -72,17 +63,14 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
             cursor.wal_generation
         ));
     }
-    let target = replica
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("replica health {}: {error}", cursor.replica))?
-        .into_inner();
-    if source.slot_offset != target.slot_offset {
-        return Err(format!(
-            "replica slot offset {} does not match primary {}",
-            target.slot_offset, source.slot_offset
-        ));
-    }
+    let target = health_of(&cursor.replica, "replica").await?;
+    // The replica has to be the shard that the primary is.
+    let shard = ShardIdentity {
+        collection: source.collection.clone(),
+        slot_offset: source.slot_offset,
+    };
+    let mut primary = shard_client(&cursor.primary, &source, &shard)?;
+    let replica = shard_client(&cursor.replica, &target, &shard)?;
     let after_clock = if cursor.wal_generation == generation {
         cursor.clock
     } else {

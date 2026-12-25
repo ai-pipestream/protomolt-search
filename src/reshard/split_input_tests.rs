@@ -80,6 +80,9 @@ fn vector() -> Op {
     })
 }
 
+/// The first ids of the two children of a split.
+const CHILD_IDS: [u64; 2] = [5_000, 6_000];
+
 /// Two children from each of the splits that replay the log into images.
 fn flat_splits(
     gens: &[PathBuf],
@@ -90,7 +93,8 @@ fn flat_splits(
     let (hash_dir, stable_dir) = (out.join("hash"), out.join("stable"));
     let request = |out_dir| {
         SplitRequest::new(gens, 2, out_dir)
-            .slot_stride(100)
+            .slot_base(CHILD_IDS[0])
+            .slot_stride(CHILD_IDS[1] - CHILD_IDS[0])
             .vectors_only(vectors_only)
     };
     let hash = split_logs_with(&request(&hash_dir), analyze).unwrap();
@@ -101,7 +105,7 @@ fn flat_splits(
         gens,
         &halves,
         &ranged_dir,
-        &[0, 100],
+        &CHILD_IDS,
         vectors_only,
         None,
         analyze,
@@ -109,7 +113,7 @@ fn flat_splits(
     .unwrap();
     let leaves = [1, 2].map(|code| PlacementChild { lo: code, hi: code });
     let placement_dir = out.join("placement");
-    let placement = PlacementSplitRequest::new(gens, "leaf", &leaves, &placement_dir, &[0, 100])
+    let placement = PlacementSplitRequest::new(gens, "leaf", &leaves, &placement_dir, &CHILD_IDS)
         .default_child(Some(1))
         .vectors_only(vectors_only);
     let placement = split_placement_logs_with(&placement, analyze).unwrap();
@@ -192,6 +196,36 @@ fn the_children_of_a_split_without_the_documents_are_all_unbound() {
     let gens = [2, 3].map(|shard| dir.log(shard, vec![bind()]).dir().to_path_buf());
     let children = merged(&gens, &dir.0.join("merged"), true);
     assert_eq!(bindings(&children), vec![None]);
+}
+
+/// A live move could not tell such a child from its source. It is refused
+/// before the log is replayed, which takes hours for a large shard.
+#[test]
+fn a_child_that_would_start_where_a_source_starts_is_refused_before_the_replay() {
+    let dir = Directory::new();
+    let gens = [1, 2].map(|shard| dir.log(shard, vec![bind(), vector()]).dir().to_path_buf());
+    let halves = [(0, u64::MAX / 2), (u64::MAX / 2 + 1, u64::MAX)];
+    let analyze: &mut Analyzer = &mut |_| panic!("the log is not replayed");
+    BEFORE_CUTOFF.set(Some(Box::new(|| panic!("the log is not replayed"))));
+    for (child, first_ids, source, log) in [(0, [100, 150], 100, 0), (1, [150, 200], 200, 1)] {
+        let out = dir.0.join("refused");
+        let request = SplitRequest::new(&gens, 2, &out)
+            .slot_base(first_ids[0])
+            .slot_stride(50);
+        let stable = split_stable_logs_with(&request, analyze);
+        let ranged =
+            split_stable_logs_ranged(&gens, &halves, &out, &first_ids, true, None, analyze);
+        let expected = format!(
+            "child {child} would start at id {source}, where the shard of {} starts; the child \
+             runs beside that shard until the cutover and needs a first id of its own",
+            gens[log].display()
+        );
+        for refused in [stable, ranged] {
+            assert_eq!(refused.err().as_deref(), Some(expected.as_str()));
+        }
+        assert!(!out.exists());
+    }
+    BEFORE_CUTOFF.set(None);
 }
 
 /// A source that still takes writes is bound after its inputs were checked

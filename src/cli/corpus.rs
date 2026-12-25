@@ -232,7 +232,9 @@ fn with_shard_map(
         .placement
         .clone()
         .map(|tree| (tree, routes.iter().map(|route| route.placement).collect()));
-    coordinator = coordinator.with_hot_topology_placed(ranges, placement)?;
+    coordinator = coordinator
+        .with_slot_offsets(routes.iter().map(|route| route.slot_offset).collect())?
+        .with_hot_topology_placed(ranges, placement)?;
     // The map's [[derived]] table is the index's declaration; the
     // coordinator routes and scopes with it for the life of the process.
     if !map.derived.is_empty() {

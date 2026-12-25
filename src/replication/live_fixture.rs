@@ -132,6 +132,7 @@ pub(super) fn empty_reshard(source: &str, children: &[&str]) -> LiveReshardState
         source: source.to_string(),
         source_hash_lo: 0,
         source_hash_hi: u64::MAX,
+        source_slot_offset: Some(0),
         source_wal_generation: 0,
         source_clock: 0,
         old_topology_generation: 1,

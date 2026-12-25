@@ -71,6 +71,7 @@ impl CoordinatorServiceImpl {
             dense_execution_policy: Default::default(),
             topology_generation: 0,
             hash_ranges: Vec::new(),
+            slot_offsets: Vec::new(),
             placement_codes: Vec::new(),
             placement: None,
             derived: None,

@@ -15,11 +15,13 @@ pub struct ShardMapShard {
     /// deterministic, so identical data returns identical results from
     /// either copy.
     pub replica: Option<String>,
-    /// The shard's global id base.
-    #[serde(default)]
-    pub slot_offset: u64,
-    /// The exclusive upper end of the shard's ids, when stated. A map
-    /// whose stated ranges overlap is refused.
+    /// The first id of the shard, when stated. No two entries may state the
+    /// same one. A routed write needs it from every entry: it goes only to a
+    /// node whose own first id is the one stated here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_offset: Option<u64>,
+    /// The exclusive upper end of the shard's ids, when stated, beside
+    /// `slot_offset`. A map whose stated ranges overlap is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_limit: Option<u64>,
     /// Inclusive hash-range bounds (`fnv1a64(vector_id)` space).

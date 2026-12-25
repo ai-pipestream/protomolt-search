@@ -115,3 +115,5 @@ mod topology_freeze;
 mod vector_bindings_and_compaction;
 #[path = "mapped_ingest/wire_boundaries_and_utf8.rs"]
 mod wire_boundaries_and_utf8;
+#[path = "mapped_ingest/wrong_shard.rs"]
+mod wrong_shard;

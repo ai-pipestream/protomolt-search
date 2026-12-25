@@ -15,6 +15,7 @@ pub mod faulty_node;
 pub mod files;
 pub mod in_process_node;
 pub mod mock;
+pub mod older_node;
 pub mod policy;
 pub mod sealed_bm25;
 

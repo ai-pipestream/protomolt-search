@@ -14,6 +14,9 @@
 //! replay so logged derived values are verified rather than derived
 //! again. The live reshard tail routes each keyed row to its child alone,
 //! and applies the source's mapped binding to every child.
+//!
+//! Every call names the shard it is meant for, so no log is read from, or
+//! written to, another shard that answers at the address.
 
 mod append;
 mod batch;
@@ -32,10 +35,12 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{HealthRequest, HealthResponse};
+use crate::pb::{HealthRequest, HealthResponse, ShardIdentity};
+use crate::shard_name::NamesShard;
 
 pub use self::cutover::{atomic_live_cutover, source_range_in};
 pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource};
@@ -78,6 +83,10 @@ pub struct LiveReshardState {
     pub source: String,
     pub source_hash_lo: u64,
     pub source_hash_hi: u64,
+    /// The source's first id. A state recorded without it takes it from the
+    /// source in the next round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_slot_offset: Option<u64>,
     pub source_wal_generation: u64,
     pub source_clock: u64,
     pub old_topology_generation: u64,
@@ -226,15 +235,37 @@ impl ReplicaState {
     }
 }
 
-fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
+fn channel(addr: &str) -> Result<Channel, String> {
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(addr))
             .map_err(|error| format!("invalid node address {addr}: {error}"))?
             .tcp_nodelay(true)
             .initial_stream_window_size(crate::H2_STREAM_WINDOW)
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
-    let endpoint = crate::security::secure_endpoint(endpoint)?;
-    Ok(NodeServiceClient::new(endpoint.connect_lazy())
+    Ok(crate::security::secure_endpoint(endpoint)?.connect_lazy())
+}
+
+fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
+    Ok(NodeServiceClient::new(channel(addr)?)
+        .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
+}
+
+/// A node client whose every call names the shard it is meant for, so that a
+/// node of another shard that answers at the address refuses it.
+type ShardClient = NodeServiceClient<InterceptedService<Channel, NamesShard>>;
+
+/// [`client`] for `shard`, which `health` came from. Refused when that node
+/// is another shard, or does not check the calls it gets.
+fn shard_client(
+    addr: &str,
+    health: &HealthResponse,
+    shard: &ShardIdentity,
+) -> Result<ShardClient, String> {
+    crate::shard_name::confirm(health.shard.as_ref(), shard)
+        .map_err(|error| format!("node {addr}: {error}"))?;
+    let names = NamesShard(shard.clone());
+    Ok(NodeServiceClient::with_interceptor(channel(addr)?, names)
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
 }

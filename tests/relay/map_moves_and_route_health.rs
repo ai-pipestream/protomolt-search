@@ -2,83 +2,105 @@
 
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_map_move_refuses_the_decisions_pinned_under_the_older_map() {
-    let leaves = leaves().await;
-    let l0 = leaves.addrs[0].clone();
+/// Move the relay's map on to revision 1, with `leaf` as its only shard.
+fn move_map(relay: &pipestream_search::relay::RelayService, leaf: &str) {
+    let route = TopologyRoute {
+        addr: leaf.to_string(),
+        replica: None,
+        hash_range: None,
+        placement: None,
+        slot_offset: None,
+    };
+    relay.base().reload_topology(1, vec![route], None).unwrap();
+}
 
-    // The token is pinned to the map revision it was issued under.
-    let hot = CoordinatorServiceImpl::new(vec![l0.clone()])
-        .with_hot_topology(vec![None])
+/// A coordinator over `addrs` whose map can move.
+fn movable(addrs: Vec<String>) -> CoordinatorServiceImpl {
+    let ranges = vec![None; addrs.len()];
+    CoordinatorServiceImpl::new(addrs)
+        .with_hot_topology(ranges)
         .unwrap()
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-    let (relay_addr, relay, _handle) = start_relay_over(hot).await;
-    let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
-    let token = client
-        .term_stats(stats_request())
-        .await
-        .unwrap()
-        .into_inner()
-        .stats_epoch;
-    assert_eq!(relay.map().control_revision, 0);
-    assert!(relay.token_tuple(token).is_ok());
-    relay
-        .base()
-        .reload_topology(
-            1,
-            vec![TopologyRoute {
-                addr: l0.clone(),
-                replica: None,
-                hash_range: None,
-                placement: None,
-            }],
-            None,
-        )
-        .unwrap();
-    assert_eq!(relay.map().control_revision, 1);
-    let refused = relay.token_tuple(token).unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        refused.message().starts_with("stale stats epoch")
-            && refused.message().contains("revision"),
-        "{}",
-        refused.message()
-    );
-    let fresh = client
-        .term_stats(stats_request())
-        .await
-        .unwrap()
-        .into_inner()
-        .stats_epoch;
-    assert_ne!(fresh, token);
-    assert_eq!(relay.token_tuple(fresh).unwrap().control_revision, 1);
+        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+}
 
-    // A stream opened under one map and still waiting on a child when
-    // the map moves is refused by name, not completed under the old map.
-    let hold = capability_probe::Peer::start("StreamSearch").await;
-    let hot = CoordinatorServiceImpl::new(vec![l0.clone(), hold.addr.clone()])
-        .with_hot_topology(vec![None, None])
-        .unwrap()
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-    let (relay_addr, relay, _handle) = start_relay_over(hot).await;
-    let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
+/// A stream search through the relay at `relay`, held open by the sender.
+async fn open_stream(
+    relay: String,
+    request_id: &str,
+) -> (
+    mpsc::Sender<StreamSearchRequest>,
+    tonic::Streaming<StreamSearchResponse>,
+) {
+    let mut client = NodeServiceClient::connect(relay).await.unwrap();
     let (tx, rx) = mpsc::channel(4);
     tx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            request_id: "moved".into(),
+            request_id: request_id.into(),
             vector: unit_vectors(1, DIM, 0x0C0D_E001),
             ..Default::default()
         })),
     })
     .await
     .unwrap();
-    let mut inbound = client
-        .stream_search(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
+    let inbound = client.stream_search(ReceiverStream::new(rx)).await;
+    (tx, inbound.unwrap().into_inner())
+}
+
+/// The stream is refused by the name of the map it was opened under.
+async fn assert_refused_by_the_move(
+    inbound: &mut tonic::Streaming<StreamSearchResponse>,
+    when: &str,
+) {
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        read_until_summary_or_error(inbound),
+    )
+    .await
+    .expect(when)
+    .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let message = refused.message();
+    assert!(message.contains("moved from revision 0"), "{message}");
+}
+
+/// The token is pinned to the map revision it was issued under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_map_move_refuses_the_token_pinned_under_the_older_map() {
+    let leaves = leaves().await;
+    let l0 = leaves.addrs[0].clone();
+    let (relay_addr, relay, _handle) = start_relay_over(movable(vec![l0.clone()])).await;
+    let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
+    let stats = client.term_stats(stats_request()).await.unwrap();
+    let token = stats.into_inner().stats_epoch;
+    assert_eq!(relay.map().control_revision, 0);
+    assert!(relay.token_tuple(token).is_ok());
+    move_map(&relay, &l0);
+    assert_eq!(relay.map().control_revision, 1);
+    let refused = relay.token_tuple(token).unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let message = refused.message();
+    assert!(
+        message.starts_with("stale stats epoch") && message.contains("revision"),
+        "{message}"
+    );
+    let stats = client.term_stats(stats_request()).await.unwrap();
+    let fresh = stats.into_inner().stats_epoch;
+    assert_ne!(fresh, token);
+    assert_eq!(relay.token_tuple(fresh).unwrap().control_revision, 1);
+}
+
+/// A stream opened under one map and still waiting on a child when the map
+/// moves is refused by name, not completed under the old map.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_map_move_refuses_a_stream_opened_under_the_older_map() {
+    let leaves = leaves().await;
+    let l0 = leaves.addrs[0].clone();
+    let hold = capability_probe::Peer::start("StreamSearch").await;
+    let hot = movable(vec![l0.clone(), hold.addr.clone()]);
+    let (relay_addr, relay, _handle) = start_relay_over(hot).await;
+    let (_open, mut inbound) = open_stream(relay_addr, "moved").await;
     // The live leaf's first batch arrives through the relay while the
     // holding child keeps the attempt open.
     let first = tokio::time::timeout(std::time::Duration::from_secs(5), inbound.message())
@@ -90,86 +112,25 @@ async fn a_map_move_refuses_the_decisions_pinned_under_the_older_map() {
         first.payload,
         Some(stream_search_response::Payload::Batch(_))
     ));
-    relay
-        .base()
-        .reload_topology(
-            1,
-            vec![TopologyRoute {
-                addr: l0.clone(),
-                replica: None,
-                hash_range: None,
-                placement: None,
-            }],
-            None,
-        )
-        .unwrap();
-    let refused = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        read_until_summary_or_error(&mut inbound),
-    )
-    .await
-    .expect("map movement must interrupt established fanout")
-    .unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        refused.message().contains("moved from revision 0"),
-        "{}",
-        refused.message()
-    );
+    move_map(&relay, &l0);
+    let when = "map movement must interrupt established fanout";
+    assert_refused_by_the_move(&mut inbound, when).await;
+}
 
-    // A transport-hung sibling (accepts TCP, never speaks HTTP/2) holds
-    // capability discovery for the whole shard timeout. A map move in the
-    // meantime refuses the attempt by name, as it does an established one.
+/// A transport-hung sibling (accepts TCP, never speaks HTTP/2) holds
+/// capability discovery for the whole shard timeout. A map move in the
+/// meantime refuses the attempt by name, as it does an established one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_map_move_refuses_a_stream_whose_discovery_a_hung_child_holds_up() {
+    let leaves = leaves().await;
+    let l0 = leaves.addrs[0].clone();
     let raw_hold = holding_child().await;
-    let hot = CoordinatorServiceImpl::new(vec![l0.clone(), raw_hold])
-        .with_hot_topology(vec![None, None])
-        .unwrap()
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+    let hot = movable(vec![l0.clone(), raw_hold]);
     let (relay_addr, relay, server) = start_relay_over(hot).await;
-    let mut client = NodeServiceClient::connect(relay_addr).await.unwrap();
-    let (tx, rx) = mpsc::channel(4);
-    tx.send(StreamSearchRequest {
-        payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
-            vector_field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            request_id: "moved-raw-tcp".into(),
-            vector: unit_vectors(1, DIM, 0x0C0D_E001),
-            ..Default::default()
-        })),
-    })
-    .await
-    .unwrap();
-    let mut inbound = client
-        .stream_search(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
-    relay
-        .base()
-        .reload_topology(
-            1,
-            vec![TopologyRoute {
-                addr: l0.clone(),
-                replica: None,
-                hash_range: None,
-                placement: None,
-            }],
-            None,
-        )
-        .unwrap();
-    let refused = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        read_until_summary_or_error(&mut inbound),
-    )
-    .await
-    .expect("map movement must interrupt discovery held by a transport-hung sibling")
-    .unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(
-        refused.message().contains("moved from revision 0"),
-        "{}",
-        refused.message()
-    );
+    let (_open, mut inbound) = open_stream(relay_addr, "moved-raw-tcp").await;
+    move_map(&relay, &l0);
+    let when = "map movement must interrupt discovery held by a transport-hung sibling";
+    assert_refused_by_the_move(&mut inbound, when).await;
     server.abort();
 }
 

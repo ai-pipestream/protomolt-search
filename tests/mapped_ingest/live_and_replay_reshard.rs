@@ -61,7 +61,7 @@ pub(crate) fn map_shard(addr: &str, slot_offset: u64, range: (u64, u64)) -> Shar
     ShardMapShard {
         addr: addr.to_string(),
         replica: None,
-        slot_offset,
+        slot_offset: Some(slot_offset),
         slot_limit: None,
         hash_lo: Some(range.0),
         hash_hi: Some(range.1),
@@ -88,16 +88,20 @@ pub(crate) fn mock_analyzer(analysis: &str) -> Box<pipestream_search::reshard::A
     })
 }
 
+/// Split the shard at `source_path` in two, the children's ids above its own.
 pub(crate) fn split_mapped_baseline(
     source_path: &std::path::Path,
     out_dir: &std::path::Path,
     analysis: &str,
 ) -> StableReshardOutput {
     let g = resolve_gen(&pipestream_search::wal::wal_dir(source_path)).unwrap();
+    let source_first_id = pipestream_search::wal::read_manifest(&g)
+        .unwrap()
+        .slot_offset;
     let mut analyze = mock_analyzer(analysis);
     let fields = ["body".to_string(), "meta_author".to_string()];
     let req = SplitRequest::new(std::slice::from_ref(&g), 2, out_dir)
-        .slot_base(10_000)
+        .slot_base(source_first_id + 10_000)
         .slot_stride(10_000)
         .bm25_fields(Some(&fields));
     split_stable_logs_with(&req, analyze.as_mut()).unwrap()

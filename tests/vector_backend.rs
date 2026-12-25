@@ -254,10 +254,10 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
         DIM,
     ))
     .await;
-    let (addr_c, handle_c) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
-    ))
+    let (addr_c, handle_c) = start_empty_node(NodeConfig {
+        slot_offset: 1_000,
+        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
+    })
     .await;
     let corpus = unit_vectors(96, DIM, 0xBACC_E010);
     let (shift_a, scale_a) = fit_calibration(DIM, 4, &unit_vectors(512, DIM, 0xBACC_E011));
@@ -303,7 +303,9 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
     // Two ways: refused before a shard is asked, named in health, and no
     // rows taken.
     let mixed = CoordinatorServiceImpl::new(vec![addr_a.clone(), addr_c.clone()])
-        .with_topology_generation(1);
+        .with_topology_generation(1)
+        .with_slot_offsets(vec![Some(0), Some(1_000)])
+        .unwrap();
     check_two_ways_refused(&mixed, query).await;
     handle_a.abort();
     handle_b.abort();
